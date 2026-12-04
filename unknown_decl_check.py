@@ -40,7 +40,7 @@ import os
 import re
 
 import fire_compiler as N
-from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES
+from fire_compiler import _COMPTIME_TYPE_FUNCS
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
 # declaration rather than a read.
@@ -102,7 +102,7 @@ _COMPILE_TIME_INTRINSICS = frozenset({
 
 _RUNTIME_NAMES = frozenset({
     'self', 'Self', '__file__', '__name__', '__init__', '__class__',
-}) | _KEYWORDS | _COMPILE_TIME_INTRINSICS | _BUILTIN_NAMES  # direct import: `getattr(N, ...)` on a module is a dynamic lookup in the compiled compiler (None/True/... read as undeclared)
+}) | _KEYWORDS | _COMPILE_TIME_INTRINSICS | frozenset(getattr(N, '_BUILTIN_NAMES', ()))
 
 _STDLIB_DECL_RE = re.compile(
     r'^(?:def|fn|struct|trait|class|alias|comptime|var)\s+([A-Za-z_]\w*)'

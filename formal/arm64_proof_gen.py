@@ -508,7 +508,7 @@ def _str_addr_term(e, scope) -> str:
 def _known_string_length(arg, scope=None, term=None):
     """Return the character length (numeral) of a string whose text is known
     to the image/model, else None."""
-    # (a) StringLiteral
+    # (a) StringLiteral or TstringLiteral
     try:
         is_strlit = False
         try:
@@ -522,7 +522,13 @@ def _known_string_length(arg, scope=None, term=None):
                     is_strlit = True
             except Exception:
                 pass
-        if not is_strlit and type(arg).__name__ in ('StringLiteral', 'String'):
+        if not is_strlit:
+            try:
+                if hasattr(F, 'TstringLiteral') and isinstance(arg, F.TstringLiteral):
+                    is_strlit = True
+            except Exception:
+                pass
+        if not is_strlit and type(arg).__name__ in ('StringLiteral', 'String', 'TstringLiteral'):
             is_strlit = True
         if is_strlit:
             try:
@@ -1584,6 +1590,9 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
                 raise NotImplementedError(
                     f"model: a FloatLiteral has no value in the semantic model")
     if isinstance(e, String):
+        return _str_addr_term(e, scope)
+    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        # Template string (PEP 750): model as the address of its Template object.
         return _str_addr_term(e, scope)
     if isinstance(e, Unary):
         op = _expr_go(e.operand, param, env, vtypes, call_types, scope)

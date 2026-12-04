@@ -3652,13 +3652,6 @@ class GimpleGen:
         # The current function's unannotated parameter names (emit_infra `_reset_func`
         # fills it); declared so the compiled `GimpleGen` has the field the readers use.
         self._cur_untyped_params: set = set()
-        # Names whose kind only the runtime knows (emit_infra `_reset_func` seeds it from
-        # `_cur_untyped_params`); declared for the same reason: an attribute created only by
-        # an annotated assignment in another module is a dynamic getattr in the compiled
-        # compiler, and `name in gen._dyn_word_locals` answered False for every parameter.
-        self._dyn_word_locals: set = set()
-        self._dict_get_boxed_temps: set = set()
-        self._cur_default_none_params: set = set()
         # `_nid(body)` of every function body whose return type was widened to the tagged word
         # (infra_infer records, emit_stmts and module_gen read).
         self._mixed_return_bodies: set = set()
@@ -6902,7 +6895,7 @@ def _selfhost_register_gimplegen(gen):
 
 # doc/OWNERSHIP_MODEL.md Phase 4 — `mut` exclusivity ENFORCEMENT (Phase 2's
 # analysis had been landed and validated since 2026-09-15 but never actually
-# wired into a real compile — `ownership_check.check_module_ownership` was reachable
+# wired into a real compile — `ownership_check.check_module` was reachable
 # only from its own test suite and `__main__` block, so a real violation
 # compiled clean either way). Wired in here, right after parsing and BEFORE
 # `ast_rewriter.rewrite` (matching exactly the AST shape the 664-file real
@@ -6917,7 +6910,7 @@ def _selfhost_register_gimplegen(gen):
 def _check_ownership(stmts: list, filename: str) -> None:
     if os.environ.get('MOJO_SKIP_OWNERSHIP_CHECK'):
         return
-    diags = ownership_check.check_module_ownership(stmts)
+    diags = ownership_check.check_module(stmts)
     if not diags:
         return
     label = filename or '<source>'
@@ -8092,8 +8085,7 @@ def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "
 
 
 def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
-                                      filename: str = "", auto_gpu: bool = True,
-                                      gpu_target: str = 'metal') -> str:
+                                      filename: str = "", auto_gpu: bool = True) -> str:
     """Parallel parse + frozen-snapshot emission (option a, steps 1-4).
 
     Phase A (serial): parse all imported modules and build frozen snapshot.

@@ -7,7 +7,6 @@ imports this module for the shared pieces.
 from __future__ import annotations
 
 from __future__ import annotations
-from fire_compiler import _ann_absent
 import dataclasses
 import re
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _sms_key
@@ -1843,7 +1842,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                 if isinstance(_def, FloatLiteral):
                     inferred[_fpn] = 'double'
                     continue
-        if (_ann_absent(_fp[1]) and _fpn not in inferred
+        if (_fp[1] is None and _fpn not in inferred
                 and isinstance(_fdefaults.get(_fpn), FloatLiteral)):
             inferred[_fpn] = 'double'
 
@@ -2129,7 +2128,7 @@ def _param_annotation_cached(gen, pname: str, ann_ctype, body) -> str | None:
     if cache is None:
         cache = {}
         gen._param_conflict_cache = cache
-    key = (id(body) * 2 + 1, _as_str(pname), _as_str(ann_ctype))  # odd: see exprtypes._nid
+    key = (id(body), _as_str(pname), _as_str(ann_ctype))
     got = cache.get(key)
     if got is not None:
         return got if got != '<none>' else None
@@ -2315,7 +2314,7 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
         _p: list = _as_list(_plist[_pi])
         # `object` is no representation decision: "any value", so it carries the
         # tagged word exactly as an unannotated parameter does (decision rule 2).
-        _ann_has[_as_str(_p[0])] = (len(_p) > 1 and not _ann_absent(_p[1])
+        _ann_has[_as_str(_p[0])] = (len(_p) > 1 and _p[1] is not None
                                     and _as_str(_p[1]).strip() != 'object')
     _coro_fn = bool(getattr(func, 'is_generator', False)
                     or getattr(func, 'is_async', False))
@@ -4377,7 +4376,7 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     _up: set = set()
     if func_def is not None:
         for _fp in (func_def.params or []):
-            if len(_fp) > 1 and _ann_absent(_fp[1]) and not _as_str(_fp[0]).startswith('*'):
+            if len(_fp) > 1 and _fp[1] is None and not _as_str(_fp[0]).startswith('*'):
                 _up.add(_as_str(_fp[0]))
     gen._cur_untyped_params = _up
     try:

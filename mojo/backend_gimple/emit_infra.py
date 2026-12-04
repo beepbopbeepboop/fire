@@ -8,7 +8,6 @@ the class; cross-module references are qualified.
 """
 from __future__ import annotations
 
-from fire_compiler import _ann_absent
 import dataclasses
 import os
 import re
@@ -194,11 +193,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     if params is not None:
         for _p in params:
             gen._cur_func_params.add(_as_str(_p[0] if isinstance(_p, (tuple, list)) else _p))
-            if (isinstance(_p, (tuple, list)) and len(_p) > 1 and _ann_absent(_p[1])
+            if (isinstance(_p, (tuple, list)) and len(_p) > 1 and _p[1] is None
                     and not _as_str(_p[0]).startswith('*')):
                 gen._cur_untyped_params.add(_as_str(_p[0]))
             if (isinstance(_p, (tuple, list)) and len(_p) > 1
-                    and not _ann_absent(_p[1])
+                    and _p[1] is not None
                     and not _as_str(_p[0]).startswith('*')):
                 # An annotated parameter's declared kind, for the mixed-kind
                 # scans, plus the annotation as WRITTEN. A resolution this
@@ -514,12 +513,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     # was already the input to the truthiness question. Seeded here, at the
     # one point the set is created, because every kind-sensitive consumer
     # asks `_dyn_word_locals` and not `_cur_untyped_params`.
-    # An explicit add loop, not `set(other_set)`: the self-hosted copy constructor
-    # of a set did not carry the names across, so `_is_dyn_word` was false for an
-    # untyped parameter and `1 + a` lowered through the plain-add arm.
-    gen._dyn_word_locals: set = set()
-    for _up in gen._cur_untyped_params:
-        gen._dyn_word_locals.add(_as_str(_up))
+    gen._dyn_word_locals: set = set(gen._cur_untyped_params)
     # Temp names `_ldm_get` boxed for a no-default `d.get(k)`: a store of one
     # into a container/pointer local unwraps it (see emit_stmts). Temp names
     # restart per function, so the set does too.
@@ -6053,7 +6047,7 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
         _fn = defs[_k]
         _s: set = set()
         for _p in (getattr(_fn, 'params', None) or []):
-            if isinstance(_p, (tuple, list)) and len(_p) > 1 and not _ann_absent(_p[1]):
+            if isinstance(_p, (tuple, list)) and len(_p) > 1 and _p[1] is not None:
                 _s.add(_as_str(_p[0]))
         _annot[_k] = _s
     for entry in bodies:
@@ -6246,7 +6240,7 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
         for _pn in pnames[_k]:
             try:
                 _has_ann = any(_as_str(_p[0]) == _as_str(_pn)
-                               and len(_p) > 1 and not _ann_absent(_p[1])
+                               and len(_p) > 1 and _p[1] is not None
                                for _p in (getattr(_d, 'params', None) or []))
             except Exception:
                 _has_ann = True
@@ -6525,7 +6519,7 @@ def collect_mixed_field_param_names(gen, all_structs) -> dict:
                 pn = _as_str(p[0])
                 if pn.startswith('*') or pn == 'self' or pn == 'cls':
                     continue
-                if isinstance(p, (tuple, list)) and len(p) > 1 and not _ann_absent(p[1]):
+                if isinstance(p, (tuple, list)) and len(p) > 1 and p[1] is not None:
                     continue
                 pset.append(pn)
             if len(pset) == 0:

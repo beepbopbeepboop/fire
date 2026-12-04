@@ -1090,10 +1090,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # exports under (BUG-2026-032's arena.mojo/ast_nodes.mojo chain,
                 # discovered once the direct 2-level case above was fixed).
                 temp_gen._imported_struct_home = gen._imported_struct_home
-                # share: a skipped generator registered in a sibling unit
-                # must be visible to THIS unit's import-extern emission
-                # (`_unsupported_generator_names`, weak stub re-emission).
-                temp_gen._unsupported_generator_names = gen._unsupported_generator_names
                 # share: same reasoning as _imported_struct_home just above,
                 # for free functions (SB-1 fix, _func_qualifier) — a 3-level
                 # chain must see a function's home qualifier no matter which

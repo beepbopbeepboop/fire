@@ -820,7 +820,7 @@ def _check_function(fn, diags, funcs, methods, struct_table):
     _check_block(fn.body, state, diags, funcs, methods, types, struct_table)
 
 
-def check_module_ownership(stmts: list):
+def check_module(stmts: list):
     """Run Phase 1 move-tracking + Phase 2 single-call borrow-exclusivity
     checking over every function and struct method in a parsed module's
     top-level statement list. Returns a list of Diagnostic, in the order
@@ -859,7 +859,7 @@ if __name__ == '__main__':
     src = open(path).read()
     tokens = N.py_tokenize(src)
     stmts = N.Parser(tokens).with_filename(path).parse_module()
-    diags = check_module_ownership(stmts)
+    diags = check_module(stmts)
     for d in diags:
         print(f"{path}:{d}")
     if diags:

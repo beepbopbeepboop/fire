@@ -9523,6 +9523,24 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                                     here_offset=-4)
             return
 
+        if isinstance(expr, F.TstringLiteral):
+            # Template string (PEP 750): evaluate as a Template object.
+            # For now, emit the plain string representation (like f-string)
+            # by concatenating all literal parts.
+            parts = expr.parts
+            plain = ''
+            for kind, text, spec, conv in parts:
+                if kind == 'lit':
+                    plain += text
+                else:
+                    plain += '{' + text + '}'
+            # Create a synthetic StringLiteral with the plain representation
+            synthetic = F.StringLiteral(value=plain, line=expr.line, col=expr.col)
+            self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+            self.asm.emit_label_rip(self._intern_string(synthetic),
+                                    here_offset=-4)
+            return
+
         if isinstance(expr, F.UnaryOp):
             self._emit_unary(expr)
             return

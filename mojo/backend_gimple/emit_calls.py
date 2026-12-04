@@ -8,7 +8,6 @@ references are qualified (single-emission closure rule).
 """
 from __future__ import annotations
 
-from fire_compiler import _ann_absent
 import os
 import re
 
@@ -255,7 +254,7 @@ def _sole_local_def_params(gen, fname_raw: str):
         return None
 
 
-def _adopt_emitted_sig(gen, fname) -> str | None:
+def _adopt_emitted_sig(gen, fname):
     """Make this symbol's CALL SITE coerce against the definition's EMITTED
     signature.
 
@@ -281,26 +280,6 @@ def _adopt_emitted_sig(gen, fname) -> str | None:
     while _i < len(_pl):
         _pts.append(_as_str(_pl[_i]))
         _i = _i + 1
-    # The packing sentinel is not a type: a `*args` slot is `'...'` in the
-    # name-keyed entry (or the mangled signature, which `_emit_call` also
-    # consults) and `'MojoList *'` in the emitted record. `_emit_call` packs the
-    # call's loose positionals only while the sentinel is there, so adopting the
-    # record's concrete spelling over it left `a.h(x, 1)` calling the one-slot
-    # `a_h(MojoList *)` with two arguments (gcc: "too many arguments to function
-    # 'cas__hash'"). Keep the sentinel at every position that carries it.
-    _old = gen.func_param_types.get(_as_str(fname))
-    _msig = (getattr(gen, '_mangled_signature_ctypes', None) or {}).get(_as_str(fname))
-    _keep = None
-    if _old is not None and len(_old) > 0 and _as_str(_old[len(_old) - 1]) == '...':
-        _keep = _old
-    elif _msig is not None and len(_msig) > 0 and _as_str(_msig[len(_msig) - 1]) == '...':
-        _keep = _msig
-    if _keep is not None and len(_keep) == len(_pts):
-        _j = 0
-        while _j < len(_pts):
-            if _as_str(_keep[_j]) == '...':
-                _pts[_j] = '...'
-            _j = _j + 1
     gen.func_param_types[_as_str(fname)] = _pts
     return _as_str(_rec[0])
 
@@ -837,8 +816,8 @@ def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
     if not pnames or not pctypes or len(pnames) != len(pctypes):
         return None
     for _pn in pnames:
-        _pname_s = _as_str(_pn)      # not `_p`: that name is the int prefix count below
-        if _pname_s.startswith('*'):
+        _p = _as_str(_pn)
+        if _p.startswith('*'):
             return None          # a `*args`/`**kwargs` pack owns the surplus
     _n = len(pnames)
     _p = len(_prefix)
@@ -5384,7 +5363,7 @@ def _lower_out_param_call(gen, node):
     _first_tmp = None
     for _p in _params:
         _pn = _as_str(_p[0])
-        _pt = _as_str(_p[1]) if len(_p) > 1 and not _ann_absent(_p[1]) else ''
+        _pt = _as_str(_p[1]) if len(_p) > 1 and _p[1] is not None else ''
         if _convs.get(_pn) != 'out':
             _args.append(next(_pos))
             continue
@@ -7733,7 +7712,7 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
     _unknown_word = (gimple_ctypes.TypeLattice.is_c_int(type_name) and gimple_ctypes.TypeLattice.is_word(obj_type)
                      and (gen._word_is_dyn(_ov_name)
                           or _ov_name in gen._dyn_word_locals
-                          or _ov_name in gen._cur_untyped_params))
+                          or _ov_name in getattr(gen, '_cur_untyped_params', ())))
     # `isinstance(True, bool)`: a BoolLiteral lowers to a plain C `int` (the
     # same word an integer literal takes), so the C-type table cannot tell
     # the two apart and the runtime stub answered False -- where CPython says
@@ -14043,7 +14022,7 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
             or (gimple_ctypes.TypeLattice.is_double(_bt) or gimple_ctypes.TypeLattice.is_c_float(_bt))
             or (gimple_ctypes.TypeLattice.is_word(_bt) and (
                 gen._word_is_dyn(_bv) or _bv in gen._dyn_word_locals
-                or _bv in gen._cur_untyped_params
+                or _bv in getattr(gen, '_cur_untyped_params', ())
                 or ginf.mixed_box_name(gen, _as_str(_bv))))) :
         # A string's truth is its length, a float's is `x != 0.0` (not
         # "its integer part is nonzero"), and a word of unknown kind's is
@@ -14940,40 +14919,24 @@ def _direct_call_binding_error(gen, fname_raw: str, node) -> tuple[str, str] | N
     return _emit_binding_type_error(gen, _msg)
 
 
-def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> str:
+def _direct_call_binding_message(gen, fname_raw: str, node) -> str:
     """The TypeError text CPython would raise for this direct call, or ''.
 
     Split from `_direct_call_binding_error` because a bare statement call
     (`_gen_stmt_ExprStmt`) never reaches `_lower_named_call` and has to ask
     the same question before it lowers the arguments itself."""
-    # Presence test + indexed read, never `.get(k)`: on the self-hosted path a
-    # miss of an untyped `.get` is the shared None BOX (non-null, truthy), so
-    # `not _names` was false for every callee this module does not define and
-    # `len(_names)` below dereferenced it (SIGSEGV on the first bare call to a
-    # builtin such as `print`).
-    if fname_raw not in gen._func_param_names:
-        return ''
-    _names: list = gen._func_param_names[fname_raw]
+    _names = gen._func_param_names.get(fname_raw)
     if not _names:
         return ''
     # `_func_param_names` is built from THIS module's `all_functions`, so a
     # hit already means "a definition of this translation unit"; its key is
     # the SOURCE name while `func_return_types` is keyed by the mangled
     # symbol, so that table cannot answer this question.
-    # A typed receiver and a typed local, not `node.args or []` over an
-    # untyped `node`: that ternary erases to a word the compiled loop then
-    # walked as a list (nondeterministic SIGSEGV, 'iiii...' as the list).
-    _cargs: list = node.args
-    _ckwargs: list = node.kwargs
-    for _a in _cargs:
+    for _a in (node.args or []):
         if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
             return ''
-    _kwonly: set = set()
-    if fname_raw in gen._func_kwonly:
-        _kwonly = gen._func_kwonly[fname_raw]
-    _has_star = False
-    if fname_raw in gen.func_param_types:
-        _has_star = '...' in gen.func_param_types[fname_raw]
+    _kwonly = getattr(gen, '_func_kwonly', {}).get(fname_raw) or ()
+    _has_star = '...' in (gen.func_param_types.get(fname_raw) or [])
     if not _has_star:
         # A callee with `*args` accepts any positional surplus, and its
         # concrete C signature no longer carries the `'...'` sentinel once the
@@ -14989,13 +14952,13 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
                 break
     _has_kwargs = fname_raw in gen._func_kwargs_slot
     _n_pos = len(_names) - len(_kwonly)
-    _nargs = len(_cargs)
+    _nargs = len(node.args or [])
     if not _has_star and _nargs > _n_pos:
         return '%s() takes %d positional argument%s but %d %s given' % (
             _as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
             _nargs, 'was' if _nargs == 1 else 'were')
     if not _has_kwargs:
-        for _kn, _kv in _ckwargs:
+        for _kn, _kv in (getattr(node, 'kwargs', None) or []):
             if _as_str(_kn) not in _names:
                 return "%s() got an unexpected keyword argument '%s'" % (
                     _as_str(fname_raw), _as_str(_kn))
@@ -15014,7 +14977,7 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     # left alone, and a `**kwargs` callee accepts anything by name.
     if _kwonly and not _has_kwargs:
         _given = set()
-        for _kn, _kv in _ckwargs:
+        for _kn, _kv in (getattr(node, 'kwargs', None) or []):
             _given.add(_as_str(_kn))
         _fd = _root_function_def(gen, fname_raw)
         _has_dflt = getattr(_fd, 'param_has_default', None) if _fd is not None else None

@@ -5660,6 +5660,82 @@ class MojoString(str):
         return list(self)
 
 
+class MojoInterpolation:
+    """Represents a single interpolation in a template string (PEP 750).
+    
+    Matches the Python 3.16 string.templatelib.Interpolation interface:
+    - value: the evaluated expression value
+    - expression: the source text of the expression
+    - conversion: 'r', 's', 'a', or None
+    - format_spec: the format specifier string
+    """
+    __match_args__ = ('value', 'expression', 'conversion', 'format_spec')
+    
+    def __init__(self, value, expression, conversion, format_spec):
+        self.value = value
+        self.expression = expression
+        self.conversion = conversion
+        self.format_spec = format_spec
+    
+    def __repr__(self):
+        return (f"Interpolation({self.value!r}, {self.expression!r}, "
+                f"{self.conversion!r}, {self.format_spec!r})")
+    
+    def __eq__(self, other):
+        if not isinstance(other, MojoInterpolation):
+            return False
+        return (self.value == other.value and
+                self.expression == other.expression and
+                self.conversion == other.conversion and
+                self.format_spec == other.format_spec)
+
+
+class MojoTemplate:
+    """Template string object (PEP 750).
+    
+    Matches the Python 3.16 string.templatelib.Template interface:
+    - strings: tuple of literal string parts
+    - interpolations: tuple of MojoInterpolation objects
+    - values: tuple of evaluated expression values
+    """
+    def __init__(self, *parts):
+        # parts alternate between strings and interpolations
+        self.strings = []
+        self.interpolations = []
+        for i, part in enumerate(parts):
+            if i % 2 == 0:
+                self.strings.append(part)
+            else:
+                self.interpolations.append(part)
+        self.strings = tuple(self.strings)
+        self.interpolations = tuple(self.interpolations)
+    
+    @property
+    def values(self):
+        return tuple(interp.value for interp in self.interpolations)
+    
+    def __iter__(self):
+        # Iterate alternating strings and interpolations
+        for i in range(len(self.strings)):
+            yield self.strings[i]
+            if i < len(self.interpolations):
+                yield self.interpolations[i]
+    
+    def __str__(self):
+        # For display purposes, show as Template(strings=..., interpolations=...)
+        return (f"Template(strings={self.strings}, "
+                f"interpolations={self.interpolations})")
+    
+    def __repr__(self):
+        return str(self)
+    
+    def __eq__(self, other):
+        if not isinstance(other, MojoTemplate):
+            return False
+        return (self.strings == other.strings and
+                self.interpolations == other.interpolations)
+
+
 class _MojoBoolType:
     MIN = False
     MAX = True
@@ -9668,6 +9744,81 @@ class Interpreter:
                 return MojoString(value)
             return MojoString(result)
         return MojoString(N.decoded_literal(expr))
+
+    def eval_TstringLiteral(self, expr):
+        """Evaluate a template string literal (PEP 750 t-string).
+        
+        Returns a MojoTemplate object with strings and interpolations.
+        Each interpolation contains the evaluated value, expression text,
+        conversion, and format spec.
+        """
+        parts = expr.parts  # List of (kind, text, spec, conv) tuples
+        template_parts = []
+        
+        for kind, text, spec, conv in parts:
+            if kind == 'lit':
+                template_parts.append(text)
+            else:  # 'expr'
+                # Evaluate the expression text
+                try:
+                    value = self._eval_tstring_expr(text)
+                except Exception:
+                    # Graceful degradation - use the expression text as value
+                    value = text
+                
+                # Handle self-documenting form (conv == '=')
+                is_selfdoc = (conv == '=')
+                if is_selfdoc:
+                    conv = 'r'  # self-doc uses !r conversion
+                
+                # Apply conversion if specified
+                if conv == 'r':
+                    display_value = repr(value)
+                elif conv == 'a':
+                    display_value = _ascii_repr(value)
+                else:
+                    display_value = str(value)
+                
+                # Apply format spec if specified
+                if spec:
+                    display_value = self._apply_fstring_format_spec(display_value, spec)
+                
+                interp = MojoInterpolation(
+                    value=value,
+                    expression=text,
+                    conversion=conv if conv else None,
+                    format_spec=spec if spec else ''
+                )
+                
+                if is_selfdoc:
+                    # Self-documenting: prepend expression text + "=" to previous literal
+                    # or create new literal if no previous literal
+                    selfdoc_text = text + '='
+                    if template_parts and isinstance(template_parts[-1], str):
+                        # Append to previous literal string
+                        template_parts[-1] = template_parts[-1] + selfdoc_text
+                    else:
+                        # No previous literal, insert new one
+                        template_parts.append(selfdoc_text)
+                
+                template_parts.append(interp)
+        
+        # Ensure template has trailing empty string (len(strings) == len(interpolations) + 1)
+        if template_parts and not isinstance(template_parts[-1], str):
+            template_parts.append('')
+        
+        return MojoTemplate(*template_parts)
+
+    def _eval_tstring_expr(self, expr_text: str):
+        """Evaluate an expression from a t-string interpolation.
+        
+        Uses the interpreter's own tokenizer and parser to evaluate the expression.
+        """
+        from fire_compiler import py_tokenize, Parser
+        tokens = list(py_tokenize(expr_text))
+        parser = Parser(tokens)
+        ast = parser._parse_expr(0)
+        return self.eval_expr(ast)
 
     def _format_fstring_body(self, body: str) -> str:
         # Parse an f-string body (prefix/quotes already stripped) into its

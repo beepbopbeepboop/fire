@@ -9,7 +9,6 @@ struct/bracket-parameter annotation utilities. Bodies, comments, and
 module-level constants are byte-identical to their originals.
 """
 from __future__ import annotations
-from fire_compiler import _ann_absent
 import re
 from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
 from mojo.middle.types import _base_ctype
@@ -745,7 +744,7 @@ def record_bool_params(gen, node) -> None:
         _pn = _as_str(_p[0])
         if not _pn or _pn.startswith('*'):
             continue
-        if not _ann_absent(_p[1]) and TypeLattice.is_cpp_bool(_as_str(_p[1]).strip()):
+        if _p[1] is not None and TypeLattice.is_cpp_bool(_as_str(_p[1]).strip()):
             _names.add(_pn)
             continue
         # An UNANNOTATED parameter whose DEFAULT is a bool literal
@@ -820,7 +819,7 @@ def bool_default_param_in_scope(gen, name: str) -> bool:
         return False
     for _p in (getattr(_fd, 'params', None) or []):
         if isinstance(_p, (tuple, list)) and len(_p) > 1 and _as_str(_p[0]) == name:
-            return _ann_absent(_p[1])
+            return _p[1] is None
     return False
 
 

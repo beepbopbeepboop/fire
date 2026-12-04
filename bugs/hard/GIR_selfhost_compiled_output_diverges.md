@@ -353,39 +353,6 @@ argument binding. Next round: find the box-holding-parameter decision (`boxed_pa
 reach, and the SIGSEGV in the four class programs should go with it. The `None` representation itself
 is `bugs/mid/GIR_stage5c_none_representation.md`, so the fix belongs to that vocabulary.
 
-## Status 2026-12-04 — the compiled compiler builds and runs again: corpus 2 -> 14 of 18 identical
-
-The self-host closure had regressed (2026-12-01..03 landings) to a binary that did
-not build (gcc errors), then did not start, then matched 2 of 18 probes. Landed:
-
-- build: NVIDIA sidecar entry points renamed `nvidia_*` (two sibling modules shared a
-  free-function name, so the self-host import was "ambiguous"); `ownership_check.check_module`
-  -> `check_module_ownership` and both modules added to `_SELFHOST_SIBLING_MODULE_PREFIXES`;
-  `_adopt_emitted_sig` keeps the `'...'` sentinel; `gen._cast` instead of inline `(void *)`
-  in call operands; class-attr `TypeLattice` aliases (`T = TypeLattice`) removed (dynamic
-  getattr); `_as_set` views in `ownership_destruct`; `compile_to_gimple` prototype carries
-  `auto_gpu`/`gpu_target`.
-- startup: `comptime._HOST_MACHINE`, `stdlib_path` (no `os.environ_snapshot`), module-level
-  `import os` in `closures.py`, `tsolve.lower` imported as `_lower`.
-- raw `id(list)` dict keys -> odd keys `id(x)*2+1` (a list key was classified by value and
-  raised "unhashable type: 'list'"); `readers: dict[int, bool]` annotation in `tsolve/solve.py`.
-- the None-as-argument class, three more sites: `_lie_global_window` tested
-  `_imp_fields is not None` on a None passed as a call argument (true -> every module-global
-  read became `__globals.`); `_param_struct_name` tested `ptype is None` on the word 0;
-  `_direct_call_binding_message` used untyped `.get()` (a miss is the shared None BOX, truthy)
-  and iterated an untyped `node.args or []` (flaky SIGSEGV: a string walked as a list).
-  Rule: presence test + indexed read, typed locals, never `.get(k) or ...` / `x or []` on
-  an untyped receiver in the self-hosted path.
-
-Remaining 4 of 18 (all small, all the word-representation class): m6 (`if x:` on an untyped
-parameter lowers to `x != 0` instead of `mojo_truthy_word`), q2/t5 (`1 + a` constant folded
-operand emitted as a `1LL` literal word instead of the reference's two-temp `mojo_add_words`),
-tc (a `char *` temp where the reference has `int64_t`). Next: probe `p1.mojo`
-(`f(None)`) and these four with `selfhost_probe.py probe ... -v`. Verification this round:
-compile_stdlib FAILED 0 (0 unexpected); test_ownership_check 40/40, test_tsolve 84 OK,
-test_type_lattice_predicates, test_type_string_ratchet pass; test_gimple_lint has 1 failure
-(`emit_nvidia.py:219`, not touched here). Not run: bootstrap/gate (owner's call).
-
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min

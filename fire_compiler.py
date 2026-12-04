@@ -294,9 +294,34 @@ class StringLiteral:
 
 @dataclass
 class TstringLiteral:
-    value: str
+    """Template string literal (PEP 750 t-string).
+    
+    Stores the parsed template parts as a list of tuples:
+    - ('lit', literal_text, '', '') for literal string parts
+    - ('expr', expr_text, format_spec, conversion) for interpolation parts
+    """
+    parts: list  # List of (kind, text, spec, conv) tuples
     line: int = 0
     col: int = 0
+    
+    @property
+    def value(self) -> str:
+        """For backward compatibility - reconstruct the raw t-string text."""
+        # This is used by code that expects a string value
+        # We reconstruct a representation for debugging
+        result = []
+        for kind, text, spec, conv in self.parts:
+            if kind == 'lit':
+                result.append(text)
+            else:
+                s = '{' + text
+                if conv:
+                    s += '!' + conv
+                if spec:
+                    s += ':' + spec
+                s += '}'
+                result.append(s)
+        return 't"""' + ''.join(result) + '"""'
 
 def is_fstring_literal(node) -> bool:
     """True iff `node` is a `StringLiteral` this parser built from an
@@ -2240,6 +2265,21 @@ def decoded_literal(lit) -> str:
     the source wrote a backslash."""
     if isinstance(lit, str):
         return lit
+    # Handle TstringLiteral - reconstruct the template text
+    if hasattr(lit, 'parts'):
+        result = []
+        for kind, text, spec, conv in lit.parts:
+            if kind == 'lit':
+                result.append(text)
+            else:
+                s = '{' + text
+                if conv:
+                    s += '!' + conv
+                if spec:
+                    s += ':' + spec
+                s += '}'
+                result.append(s)
+        return ''.join(result)
     if getattr(lit, "is_raw", False):
         return lit.value
     return decode_c_escapes(lit.value)
@@ -5111,17 +5151,6 @@ def _as_str(e: object) -> str:
     return e
 
 
-def _ann_absent(a: object) -> bool:
-    """True when a parameter's annotation slot (`params[i][1]`) says "no annotation".
-
-    `a is None` alone is not enough on the self-hosted compiled path: an absent
-    annotation reaches a tuple element as the word 0 (None and 0 share bits, GIR
-    stage 5c), and `0 is None` is false there, so every unannotated parameter
-    read as annotated (empty `_cur_untyped_params`, truthiness as `word != 0`).
-    A real annotation is a non-empty string or an AST node, both truthy."""
-    return a is None or not a
-
-
 def _as_set(e: object) -> set:
     """`MojoSet *` view of a value the compiled backend erased to int64_t
     (e.g. a `set` slot round-tripped through a returned tuple / a
@@ -5446,6 +5475,9 @@ class Parser:
         # still what part 3 of that doc has to replace.
         self._comptime_rhs_failures: list = []
         self._struct_param_names = []
+        # Stack of try-finally contexts for PEP 765: disallow return/break/continue
+        # that would exit a finally block. Each entry is (has_finally, line, col).
+        self._try_finally_stack: list = []
         # `struct Box[T: Movable]:` — a generic TYPE parameter bound by a
         # trait, syntactically identical to `struct SIMD[width: Int]:`'s
         # genuine comptime VALUE parameter (`name: Ident` either way). This
@@ -6588,8 +6620,13 @@ class Parser:
         if self._is_kw("else"):
             self._advance(); self._expect("COLON"); else_body = self._parse_block()
         finally_body = None
+        _has_finally = False
         if self._is_kw("finally"):
+            _has_finally = True
+            # Push try-finally context for PEP 765 check BEFORE parsing finally body
+            self._try_finally_stack.append((line, self._peek().line if self._peek() else line))
             self._advance(); self._expect("COLON"); finally_body = self._parse_block()
+            self._try_finally_stack.pop()
         self._lazy_import_blockers.pop()
         return TryStmt(body=body, handlers=handlers,
                        else_body=else_body, finally_body=finally_body,
@@ -7102,6 +7139,10 @@ class Parser:
     def _parse_return(self):
         t = self._peek()
         self._expect("KW", 'return')
+        # PEP 765: Disallow return that would exit a finally block
+        if self._try_finally_stack:
+            _try_line, _finally_line = self._try_finally_stack[-1]
+            raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'return' not allowed inside a 'finally' block")
         if self._peek().kind in ("NEWLINE","EOF","DEDENT"):
             return ReturnStmt(value=None, line=t.line, col=t.col)
         expr = self._parse_expr(0)
@@ -7144,11 +7185,21 @@ class Parser:
         return RaiseStmt(value=val)
 
     def _parse_break(self):
+        t = self._peek()
         self._expect("KW", 'break')
+        # PEP 765: Disallow break that would exit a finally block
+        if self._try_finally_stack:
+            _try_line, _finally_line = self._try_finally_stack[-1]
+            raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'break' not allowed inside a 'finally' block")
         return BreakStmt()
 
     def _parse_continue(self):
+        t = self._peek()
         self._expect("KW", 'continue')
+        # PEP 765: Disallow continue that would exit a finally block
+        if self._try_finally_stack:
+            _try_line, _finally_line = self._try_finally_stack[-1]
+            raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'continue' not allowed inside a 'finally' block")
         return ContinueStmt()
 
     def _parse_assert(self, is_comptime=False):
@@ -7917,8 +7968,9 @@ class Parser:
 
     def _merge_string_literals(self, raws: list, line: int, col: int):
         """Fold a run of adjacent implicitly-concatenated STRING tokens
-        into one StringLiteral. If any is an f/t-string the result is a
-        single f-string (`f<q>...<q>`); otherwise it is a plain string."""
+        into one StringLiteral or TstringLiteral. If any is a t-string the
+        result is a TstringLiteral with parsed parts; if any is an f-string
+        the result is a single f-string; otherwise it is a plain string."""
         _any_ft = False
         for _r in raws:
             if self._raw_string_is_ftstring(_r):
@@ -7967,17 +8019,102 @@ class Parser:
                                 else _m.group(2) * 2,
                                 _inner)
             _merged += _inner
+        if _is_t:
+            # Parse the merged t-string content into structured parts
+            parts = self._parse_tstring_parts(_merged)
+            return TstringLiteral(parts, line=line, col=col)
         _dq3 = '"' * 3
         _sq3 = "'" * 3
-        _prefix = 't' if _is_t else 'f'
+        _prefix = 'f'
         if _dq3 not in _merged:
             return StringLiteral(_prefix + _dq3 + _merged + _dq3, line=line, col=col,
-                                 is_interpolated=True, is_tstring=_is_t)
+                                 is_interpolated=True, is_tstring=False)
         if _sq3 not in _merged:
             return StringLiteral(_prefix + _sq3 + _merged + _sq3, line=line, col=col,
-                                 is_interpolated=True, is_tstring=_is_t)
+                                 is_interpolated=True, is_tstring=False)
         return StringLiteral(_prefix + '"' + _merged.replace('"', '\\"') + '"',
-                             line=line, col=col, is_interpolated=True, is_tstring=_is_t)
+                             line=line, col=col, is_interpolated=True, is_tstring=False)
+
+    def _parse_tstring_parts(self, inner: str) -> list:
+        """Parse t-string body into list of (kind, text, spec, conv) tuples.
+        
+        Same parsing logic as _parse_fstring_parts in resolve_shared.py.
+        kind is 'lit' for literal text, 'expr' for interpolation expressions.
+        """
+        parts: list = []
+        i = 0
+        buf = []
+        while i < len(inner):
+            c = inner[i]
+            if c == '{':
+                if i + 1 < len(inner) and inner[i+1] == '{':
+                    buf.append('{'); i += 2; continue
+                if buf:
+                    parts.append(('lit', ''.join(buf), '', '')); buf = []
+                i += 1
+                depth = 1
+                expr_chars = []
+                _q = ''
+                while i < len(inner) and depth > 0:
+                    ch = inner[i]
+                    if _q != '':
+                        if ch == _q:
+                            _q = ''
+                    elif ch == '"' or ch == "'":
+                        _q = ch
+                    elif ch == '{': depth += 1
+                    elif ch == '}': depth -= 1
+                    if depth > 0:
+                        expr_chars.append(ch)
+                    i += 1
+                expr_src = ''.join(expr_chars)
+                # Split the expression from its optional format spec / conversion
+                _spec = ''
+                _conv = ''
+                _depth = 0
+                _q = ''
+                for _k, _ch in enumerate(expr_src):
+                    if _q != '':
+                        if _ch == _q:
+                            _q = ''
+                    elif _ch == '"' or _ch == "'":
+                        _q = _ch
+                    elif _ch in '([{':
+                        _depth += 1
+                    elif _ch in ')]}':
+                        _depth -= 1
+                    elif _ch == ':' and _depth == 0:
+                        _spec = expr_src[_k + 1:]
+                        expr_src = expr_src[:_k]
+                        break
+                    elif (_ch == '!' and _depth == 0
+                          and not expr_src[_k + 1:_k + 2] == '='):
+                        # `!=` is the operator, not a `!r` conversion.
+                        _conv = expr_src[_k + 1:]
+                        expr_src = expr_src[:_k]
+                        # `{x!r:>8}`: the spec follows the conversion.
+                        _cc = _conv.find(':')
+                        if _cc >= 0:
+                            _spec = _conv[_cc + 1:]
+                            _conv = _conv[:_cc]
+                        break
+                # `{x=}` is the self-documenting form: the expression text + "="
+                # should be included in the output before the value (with !r conversion)
+                _selfdoc = expr_src.rstrip()
+                if (_selfdoc.endswith('=') and _selfdoc[-2:] not in ('==', '!=', '<=', '>=')
+                        and len(_selfdoc) > 1):
+                    # Mark as self-documenting by using '=' as conversion
+                    expr_src = _selfdoc[:-1]
+                    if _conv == '' and _spec == '':
+                        _conv = '='  # special marker for self-documenting
+                parts.append(('expr', expr_src.strip(), _spec, _conv))
+            elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
+                buf.append('}'); i += 2
+            else:
+                buf.append(c); i += 1
+        if buf:
+            parts.append(('lit', ''.join(buf), '', ''))
+        return parts
 
     def _parse_primary(self):
         t = self._peek()
@@ -8045,11 +8182,16 @@ class Parser:
             if self._raw_string_is_bytes(_raw0):
                 return StringLiteral(self._decode_bytes_literal(_raw0),
                                      line=line, col=col, is_bytes=True)
+            if self._raw_string_is_tstring(_raw0):
+                # Single t-string: parse into TstringLiteral with structured parts
+                inner = self._string_literal_inner(_raw0)
+                parts = self._parse_tstring_parts(inner)
+                return TstringLiteral(parts, line=line, col=col)
             return StringLiteral(self._strip_string_prefix_and_quotes(_raw0),
                                  line=line, col=col,
                                  is_raw=self._raw_string_is_raw(_raw0),
                                  is_interpolated=self._raw_string_is_ftstring(_raw0),
-                                 is_tstring=self._raw_string_is_tstring(_raw0))
+                                 is_tstring=False)
         if t.kind == "LBRACKET": return self._parse_list_or_compr()
         if t.kind == "LBRACE": return self._parse_dict_or_set()
         if t.kind == "LPAREN":

@@ -8,7 +8,6 @@ statements); returns the generated C source string.
 """
 from __future__ import annotations
 
-from fire_compiler import _ann_absent
 import copy
 import os
 import re
@@ -4149,7 +4148,7 @@ def _ctor_param_evidence(gen, struct_name, param, xf_own) -> str:
 
 def _gmi_collect_self_reads(_method_names: set, body, found: dict) -> None:
     """Hoisted out of `gen_module_impl` — see `_gmi_collect_self_assigns`."""
-    _key = (id(body) * 2 + 1, str(_method_names) if isinstance(_method_names, set) else str(_method_names))
+    _key = (id(body), str(_method_names) if isinstance(_method_names, set) else str(_method_names))
     _hit = self_assign_memo_get((_key, 'reads'))
     if _hit is not None:
         for fn in _hit:
@@ -5998,7 +5997,7 @@ def _gmi_specialize_literal_kind_clones(stmts: list) -> list:
         _annotated = False
         for _p in _fn.params:
             _pnames.append(_as_str(_p[0]))
-            if not _ann_absent(_p[1]):
+            if _p[1] is not None:
                 _annotated = True
         if _annotated:
             continue
@@ -8078,22 +8077,10 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                     break
 
 
-def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: list[str], _gen_only: list[str],
-                                   _def_pts_by_name: dict | None = None) -> None:
+def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: list[str], _gen_only: list[str]) -> None:
     """Generator / async functions this backend cannot compile: stub them or refuse the module.
 
-    One pass of `gen_module_impl`, which calls this once.
-
-    `_def_pts_by_name` is `{name: _def_param_ctypes(...)}` for the FunctionDef
-    nodes this pass is stubbing. The stub's SYMBOL must hash the DEFINITION's
-    own parameter list, not whatever tier `_effective_param_types(name)`
-    happens to resolve at this moment. `_def_param_ctypes` is documented to
-    give "a definition and every call site that resolves to it hash the
-    identical suffix"; measured on Tools/c-analyzer, the `read_table`
-    generator is skipped in a sibling unit while call sites resolve a
-    different imported signature (a defaulted `_open=open`/`_get_reader=csv.reader`
-    spelling `std::function<int64_t()>`), so the weak stub was emitted as
-    `..._9f0256` while callers named `..._55d2ea`, failing `ld`."""
+    One pass of `gen_module_impl`, which calls this once."""
     if _gen_only or _async_only or _async_gen:
         _categories = []
         if _gen_only:
@@ -8112,10 +8099,7 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
             _debug_note('relaxed_imports: skipping unsupported functions',
                         '; '.join(_categories))
             for _fn_name in _gen_only + _async_only + _async_gen:
-                _dpts = None
-                if _def_pts_by_name:
-                    _dpts = _def_pts_by_name.get(_fn_name)
-                _csym = self._func_csym(_fn_name, _dpts)
+                _csym = self._func_csym(_fn_name)
                 _g = _stub_guard_name(_csym)
                 # A WEAK DEFINITION, not a bare declaration: the skipped
                 # generator/async function has no ordinary C definition
@@ -8136,13 +8120,12 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
                 # once the call site started naming the definition's own
                 # suffix. The blank list is only for a name with no known
                 # signature.
-                _stub_pts = _dpts
-                if not _stub_pts:
-                    try:
-                        import mojo.backend_gimple.emit_funcs as _efn_stub
-                        _stub_pts = _efn_stub._effective_param_types(self, _fn_name)
-                    except Exception:
-                        _stub_pts = None
+                _stub_pts = None
+                try:
+                    import mojo.backend_gimple.emit_funcs as _efn_stub
+                    _stub_pts = _efn_stub._effective_param_types(self, _fn_name)
+                except Exception:
+                    _stub_pts = None
                 if _stub_pts:
                     _stub_sig = ', '.join([_as_str(_sp) for _sp in _stub_pts])
                 else:
@@ -13473,30 +13456,6 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                                      + signature[_rt_match.end():])
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
                 parts.append(f"#ifndef {safe}\nextern {signature};  /* from {module} */\n#endif")
-                # A SKIPPED generator (`_gmp_refuse_or_stub_generators` added
-                # it to `_unsupported_generator_names`) has no real C
-                # definition, and `_gmp_refuse...`'s own weak stub is keyed by
-                # a symbol computed in the DEFINING unit, which can differ
-                # from `safe` computed HERE from this importer's view. Calls
-                # use `safe`; emit a matching WEAK stub under `safe` too, with
-                # the exact `signature` just declared, so call site and stub
-                # agree by construction. Measured: `c_common_tables_parse_table_
-                # 57bf70` vs `..._9f0256`, `match_filter_forward_2dbb98` vs
-                # `..._d07985`. WEAK => harmless if `_gmp_refuse...` also
-                # defined the other spelling. `_orig` name in message.
-                _orig_for_stub = _as_str(orig_name)
-                if (_as_str(_sn) in self._unsupported_generator_names
-                        or _orig_for_stub in self._unsupported_generator_names):
-                    _ws_g = _stub_guard_name(_as_str(safe))
-                    _sig_body = signature.strip()
-                    if _sig_body.endswith(';'):
-                        _sig_body = _sig_body[:-1]
-                    _ws = ('#ifndef ' + _ws_g + '\n#define ' + _ws_g + '\n'
-                           + '__attribute__((weak)) ' + _sig_body
-                           + ' { mojo_print ((char *)"' + _orig_for_stub
-                           + ': unavailable in compiled mode (unsupported generator/async function skipped)"); '
-                           + 'return (int64_t)0; }\n#endif')
-                    parts.append(_ws)
         else:
             _raw_ret = _as_str(sym_info.get('return_type', 'int64_t'))
             ret_type = self._resolve_type(_raw_ret) if _raw_ret != 'unknown' else 'int'
@@ -13646,12 +13605,12 @@ def _gmp_emit_utility_stubs(self, _renamed_lines: list[str], _util_stubs: list[s
         # The self-host forward declaration must match the definition's
         # arity or the closure fails with "conflicting types for
         # 'compile_to_gimple'". `auto_gpu` is keyword-with-default at every
-        # call site, but a 4th/5th PARAMETER (`auto_gpu`, `gpu_target`) still changes the type. `_Bool`,
+        # call site, but a 4th PARAMETER still changes the type. `_Bool`,
         # not `int`: the definition is emitted from the `bool` parameter
         # annotations (6a88e6ea's entry-point unification added them) and
         # maps them to `_Bool`, so an `int` here is a different C type —
         # "conflicting types for 'compile_to_gimple'".
-        'char *compile_to_gimple(char *mojo_src, _Bool do_imports, char *filename, _Bool auto_gpu, char *gpu_target);',
+        'char *compile_to_gimple(char *mojo_src, _Bool do_imports, char *filename, _Bool auto_gpu);',
         'int64_t mojo_open_file(char *path);',
         *([] if ('open' in self.func_return_types or 'open' in self.imported_symbols) else ['void *mojo_open(char *filename, char *mode);']),
         'int64_t int_write (int64_t, char *);',
@@ -15340,7 +15299,7 @@ def _gmp_emit_device_sidecar(self, _device_kernels_meta: dict, _device_parts: li
         # declaration of `float *` vs `int64_t` is a "conflicting types"
         # error reported against the wrong line.
         if _gpu_target == 'nvidia':
-            parts.append(_gmi_device_glue_nvidia.nvidia_emit_device_sidecar(
+            parts.append(_gmi_device_glue_nvidia.emit_device_sidecar(
                 _device_parts, sorted(self._device_kernels), _device_kernels_meta,
                 module_name=_as_str(self.module_name),
                 grids=getattr(self, '_device_launch_grids', None)))
@@ -22247,19 +22206,7 @@ def gen_module_impl(self, stmts: list):
     _gen_only = sorted(_gen_only_names)
     _async_only = sorted(_async_only_names)
     _async_gen = sorted(_async_gen_names)
-    _stub_def_pts: dict = {}
-    try:
-        import mojo.backend_gimple.emit_funcs as _efn_stub_dp
-        for _sdp_fn in list(_generator_fns.values()) + list(_async_fns.values()):
-            _sdp_nm = _as_str(getattr(_sdp_fn, 'name', ''))
-            if _sdp_nm and _sdp_nm not in _stub_def_pts:
-                try:
-                    _stub_def_pts[_sdp_nm] = _efn_stub_dp._def_param_ctypes(self, _sdp_fn)
-                except Exception:
-                    pass
-    except Exception:
-        _stub_def_pts = {}
-    _gmp_refuse_or_stub_generators(self, _async_gen, _async_only, _gen_only, _stub_def_pts)
+    _gmp_refuse_or_stub_generators(self, _async_gen, _async_only, _gen_only)
 
     _gmp_infer_unannotated_function_returns(self, all_functions)
 
@@ -23753,9 +23700,9 @@ def gen_module_impl(self, stmts: list):
             else [_gmi_device_glue.emit_introspection_prototypes()])
            if getattr(self, '_gpu_target', 'metal') == 'metal'
            else (['#include <fire_cuda.h>',
-                  _gmi_device_glue_nvidia.nvidia_emit_launch_prototypes(_device_kernels_meta)]
+                  _gmi_device_glue_nvidia.emit_launch_prototypes(_device_kernels_meta)]
                  if _device_kernels_meta
-                 else [_gmi_device_glue_nvidia.nvidia_emit_introspection_prototypes()])),
+                 else [_gmi_device_glue_nvidia.emit_introspection_prototypes()])),
         '#include <fire_sqlite3.h>',
         '#include <fire_zlib.h>',
         '#include <fire_ssl.h>',
