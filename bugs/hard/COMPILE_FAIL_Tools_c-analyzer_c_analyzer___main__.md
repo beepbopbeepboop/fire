@@ -2334,7 +2334,9 @@ import_inlined`; `py_compile`. `dangling_doc_refs --ratchet` clean.
 
 ### Still open
 linking succeeds; remaining are NOT link-symbol issues in this doc:
-- runtime `AttributeError: pprint` on the built c-analyzer;
+- runtime failure on the built c-analyzer (`IndexError: list index
+  out of range` on `.tmp/ca`; `AttributeError: pprint` seen on other
+  runs); NOT a link-symbol issue;
 - `read_table`/`parse_table`/`filter_forward` are LINK-fixed via WEAK stub
   but still print `unavailable in compiled mode` and return 0 at RUNTIME
   (need real cpp-generator eligibility; `filter_forward`'s `set(...)`);
