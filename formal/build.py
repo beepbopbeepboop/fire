@@ -402,7 +402,7 @@ class FormalClosureCtx:
     def _resolve_type(self, ptype):
         return "int64_t"
 
-    def _infer_return_type(self, body):
+    def _infer_return_type(self, body, func_def=None):
         return "int64_t"
 
     def _struct_method_overload_ids(self, s):
@@ -676,6 +676,8 @@ def _lift_lambdas(functions) -> list:
         return name
 
     def make_fn(lam: F.LambdaExpr, base: str) -> str:
+        import sys
+        print(f"DEBUG make_fn: called with lam={lam}, base={base}", file=sys.stderr)
         name = fresh_name(base)
         # Determine captured variables
         declared = set(pn for pn, _pd in (lam.params or []))
@@ -688,6 +690,7 @@ def _lift_lambdas(functions) -> list:
         capture_types = {}
         
         if free:
+            print(f"DEBUG make_fn: free variables = {free}", file=sys.stderr)
             # Capturing lambda: prepend environment pointer as first parameter
             # The environment is passed as a pointer to a heap-allocated struct
             params.append(("__env", "Pointer[UInt8]"))
@@ -696,6 +699,8 @@ def _lift_lambdas(functions) -> list:
                 capture_names.append(fname)
                 # For now, assume all captures are Int (will be refined later)
                 capture_types[fname] = "Int"
+        else:
+            print(f"DEBUG make_fn: no free variables", file=sys.stderr)
         
         for pname, pdefault in (lam.params or []):
             ptype = "int"
@@ -718,7 +723,9 @@ def _lift_lambdas(functions) -> list:
         
         # Rewrite the lambda body to access captured variables through the environment
         if capture_names:
+            print(f"DEBUG _lift_lambdas: before rewrite, lam_body = {lam_body}", file=sys.stderr)
             lam_body = _rewrite_captured_vars(lam_body, capture_names)
+            print(f"DEBUG _lift_lambdas: after rewrite, lam_body = {lam_body}", file=sys.stderr)
         
         fdef = F.FunctionDef(
             name=name,
@@ -826,6 +833,8 @@ def _lift_lambdas(functions) -> list:
         if expr is None or isinstance(expr, (str, int, float, bool)):
             return
         if isinstance(expr, F.LambdaExpr):
+            import sys
+            print(f"DEBUG walk_expr: LambdaExpr found, owner={owner_name}", file=sys.stderr)
             make_fn(expr, owner_name)
             return
         if isinstance(expr, F.CallExpr):
@@ -1519,6 +1528,16 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     same reason read from the other end: a callee in another image has a
     parameter list this build cannot see unless it is handed over."""
     dylibs = list(dylibs or [])
+    # Compute runtime libraries early so they're included in dylib_syms and dylib_exports
+    runtime_libs, runtime_calls = _runtime_library_for(ordered, arch, fmt)
+    # Add known runtime functions that codegen may emit (e.g., heap_malloc for closures)
+    # Only heap_malloc is actually emitted by the codegen; the others are not used.
+    # Only add heap_malloc to runtime_calls if the runtime library is actually linked,
+    # otherwise the audit will fail because heap_malloc is not provided.
+    if runtime_libs:
+        known_runtime_calls = {"heap_malloc"}
+        runtime_calls = set(runtime_calls) | known_runtime_calls
+        dylibs = dylibs + runtime_libs
     dylib_syms = {}
     for d in dylibs:
         for bare, mangled in (d.get("map") or {}).items():
@@ -1576,7 +1595,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                                external_syms=external_syms,
                                deps=needed,
                                globals_image=globals_image(fmt))
-        return code, info, external_syms, binary
+        return code, info, external_syms, binary, runtime_calls
 
     # The extern entry offset depends on the linked dylibs: each adds a load
     # command, and the code starts after the whole list. `has_globals` moves it
@@ -1595,33 +1614,57 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         [d["install_name"] for d in dylibs], has_globals=has_globals)
     base_noextern = TEXT_BASE + (NOEXTERN_GLOBALS_ENTRYOFF if has_globals
                                  else NOEXTERN_ENTRYOFF)
+    import sys
+    print(f"DEBUG _codegen_and_link: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
+    for fn in ordered:
+        print(f"DEBUG _codegen_and_link:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms, comptime_hook,
                             dylib_exports, import_aliases, extern_decls, opt)
+    codegen._pass_num = 1
     try:
+        import sys
         code, info = codegen.compile(ordered, base_addr=base_noextern,
                                      structs=structs)
         external_syms = info.get("external_syms") or []
+        print(f"DEBUG build: first compilation external_syms={external_syms}", file=sys.stderr)
+        # runtime_calls already computed earlier, add known runtime functions
+        # Only add heap_malloc if runtime_libs is not empty (i.e., runtime library is linked)
+        if runtime_libs:
+            known_runtime_calls = {"heap_malloc"}
+            runtime_calls = set(runtime_calls) | known_runtime_calls
+        print(f"DEBUG: runtime_calls = {runtime_calls}", file=sys.stderr)
         if external_syms:
             # Re-emit at the extern entry base (the layout differs, and so do
             # every address the code computed off its own base).
             codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                                     comptime_hook, dylib_exports,
                                     import_aliases, extern_decls, opt)
+            codegen._pass_num = 2
+            import sys
             code, info = codegen.compile(ordered, base_addr=base_extern,
                                          structs=structs)
             external_syms = info.get("external_syms") or []
+            print(f"DEBUG build: second compilation external_syms={external_syms}", file=sys.stderr)
             # The stub addresses must be computed for the SAME entry offset
             # the code was emitted at, which a linked dylib moves.
+            # Include runtime_calls in external_syms for stub address computation.
+            all_external_syms = sorted(set(external_syms) | set(runtime_calls))
             stub_addrs = compute_macho_got_addrs(
-                len(code), external_syms, vaddr=info["base_addr"], arch=arch,
+                len(code), all_external_syms, vaddr=info["base_addr"], arch=arch,
                 entryoff=extern_entry_offset(
                     [d["install_name"] for d in dylibs],
                     has_globals=has_globals))
             codegen.asm.resolve_extern(stub_addrs)
             code = bytes(codegen.asm.sections["text"])
+            print(f"DEBUG build: using second compilation code, len={len(code)}", file=sys.stderr)
+        else:
+            print(f"DEBUG build: using first compilation code, len={len(code)}", file=sys.stderr)
+            # No external symbols in first compilation, so no stub addresses needed.
+            all_external_syms = []
     except CodegenError as e:
         raise FormalBuildError(str(e))
-    unaccounted = _audit_bound_symbols(external_syms, dylib_syms,
+    # Use all_external_syms for audit and build_macho to include runtime calls
+    unaccounted = _audit_bound_symbols(all_external_syms, dylib_syms,
                                         "image", dylib_exports)
     if unaccounted:
         raise FormalBuildError(
@@ -1629,12 +1672,14 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                                 "image",
                                 _image_bare_callee_symbols(ordered)))
     info["peephole"] = dict(getattr(codegen, "peephole_stats", None) or {})
-    binary = build_macho(code, external_syms=external_syms, arch=arch,
+    import sys
+    print(f"DEBUG compile_formal: calling build_macho with external_syms={all_external_syms}", file=sys.stderr)
+    binary = build_macho(code, external_syms=all_external_syms, arch=arch,
                          dylibs=[{"install_name": d["install_name"],
-                                  "symbols": set((d.get("map") or {}).values())}
+                                  "symbols": set((d.get("map") or {}).keys())}
                                  for d in dylibs] or None,
                          globals_image=globals_image(fmt))
-    return code, info, external_syms, binary
+    return code, info, all_external_syms, binary, runtime_calls
 
 
 def _without_own_template_bodies(source_path: str, stmts: list,
@@ -2386,10 +2431,11 @@ def compile_formal(source_path: str, output: str = None,
         linked = linked + [d for d in import_manifests
                            if d["install_name"] not in have]
 
-    # The gimple runtime's C library, on this image's link line, if and only if
-    # the program names an entry point of it that the library really provides
-    runtime_libs, runtime_calls = _runtime_library_for(ordered, arch, fmt)
-    linked = linked + runtime_libs
+    # runtime_libs and runtime_calls already computed earlier for stub address computation
+    # (in _codegen_and_link). They are not in scope here, so we need to compute them.
+    # But for the executable path, this is done in _codegen_and_link.
+    # For dylib path, it's done at line 23804.
+    pass
 
 
     # `comptime f(...)` is resolved by RUNNING f through this same backend
@@ -2439,7 +2485,11 @@ def compile_formal(source_path: str, output: str = None,
     # entry (`model.entry_function` puts it first, and the stub branches to it).
     test_input = M.entry_arg_values(
         test_input, M.entry_arity(ordered[0]) if ordered else 1)
-    code, info, external_syms, binary = _codegen_and_link(
+    import sys
+    print(f"DEBUG compile_formal: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
+    for fn in ordered:
+        print(f"DEBUG compile_formal:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
+    code, info, external_syms, binary, runtime_calls = _codegen_and_link(
         arch, fmt, ordered, test_input, dylibs=linked,
         comptime_hook=comptime_hook,
         structs=structs, source_path=source_path,
@@ -15952,8 +16002,12 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 continue
             if shape.positional and shape.positional[0] in M.struct_receivers(fdef):
                 continue
+            # For closure calls, the first parameter (__env) is implicit
+            implicit_args = 1 if getattr(fdef, "_capture_names", None) else 0
+            import sys
+            print(f"DEBUG check_module_symbols: call.args={call.args}, implicit_args={implicit_args}, fdef._capture_names={getattr(fdef, '_capture_names', None)}", file=sys.stderr)
             slots, _dropped, _err = M.bind_call_arguments(
-                fdef.name, fdef, call.args or [], call.kwargs or [])
+                fdef.name, fdef, call.args or [], call.kwargs or [], implicit_args=implicit_args)
             if slots is None:
                 continue
             for pname, value in zip(shape.positional, slots):
@@ -21624,6 +21678,10 @@ def load_dylib_manifests(dylib_paths: list) -> list:
         amap = {}
         for e in exports:
             amap.setdefault(e["name"], e["symbol"])
+        # "symbols" is the set of mangled symbol names that this library exports.
+        # It's used by the executable builder to construct the bind info.
+        # Derive it from the map values (the mangled symbols).
+        symbols = set(amap.values())
         out.append({
             "install_name": payload.get("load_path") or payload["dylib"],
             "path": dylib,
@@ -21634,6 +21692,7 @@ def load_dylib_manifests(dylib_paths: list) -> list:
             "reexports": payload.get("reexports") or {},
             "constants": payload.get("constants") or {},
             "variables": list(payload.get("variables") or []),
+            "symbols": symbols,
             # A module-level name whose only writer is its own module-level
             # statement and whose value is a container or string blob the linker
             # placed in `__DATA`. NOT a variable, and the reason this is a
@@ -22099,6 +22158,8 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
     §3.1 for the word-shaped surface (1086 entry points, 531 of them word-shaped,
     measured over every header in `runtime/`).
     """
+    import sys
+    print(f"DEBUG _runtime_library_for: arch={arch}, fmt={fmt}", file=sys.stderr)
     named = _runtime_word_calls(ordered)
     
     # Also check for capturing lambdas that need heap_malloc
@@ -22106,9 +22167,11 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
         getattr(fn, "_capture_names", None) 
         for fn in (ordered or [])
     )
+    print(f"DEBUG _runtime_library_for: named={named}, has_captures={has_captures}", file=sys.stderr)
     
     # Need runtime dylib if there are mojo_* calls OR capturing lambdas
     if not named and not has_captures or fmt != "macho":
+        print(f"DEBUG _runtime_library_for: returning empty", file=sys.stderr)
         return [], []
     libs_out = []
     covered = set()
@@ -22117,12 +22180,15 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
     # reported by the downstream bind/audit path with the library on the line).
     # Also add when there are capturing lambdas that need heap_malloc.
     lib = runtime_library(arch, fmt)
+    print(f"DEBUG _runtime_library_for: lib={lib}", file=sys.stderr)
     if lib is not None:
         amap = lib.get("map") or {}
         core_covers = [n for n in named if n in amap]
+        print(f"DEBUG _runtime_library_for: core_covers={core_covers}, named={named}, has_captures={has_captures}", file=sys.stderr)
         if core_covers or named or has_captures:
             libs_out.append(lib)
             covered.update(core_covers)
+            print(f"DEBUG _runtime_library_for: added lib to libs_out", file=sys.stderr)
     # Optional units in registry order, after core. A name is covered by the
     # first library whose map contains it.
     try:
@@ -22145,9 +22211,13 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
                 if mlib not in libs_out:
                     libs_out.append(mlib)
                 covered.update(unit_covers)
-    except Exception:
+    except Exception as e:
+        import sys
+        print(f"DEBUG _runtime_library_for: exception in optional units: {e}", file=sys.stderr)
         raise
+    print(f"DEBUG _runtime_library_for: libs_out={libs_out}", file=sys.stderr)
     if not libs_out:
+        print(f"DEBUG _runtime_library_for: libs_out is empty, returning empty", file=sys.stderr)
         return [], []
     return libs_out, [n for n in named if n in covered]
 

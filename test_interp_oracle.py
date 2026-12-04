@@ -673,6 +673,8 @@ def main():
 ''', '510\n510\n'),
     # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
     # The interpreter must expose it and preserve CPython's behavior/repr.
+    # (The empty one repr's as `frozendict()` on 3.15.2 -- the old
+    # `frozendict({})` snapshot predates the host frozendict.)
     "frozendict_builtin_basic": ('''\
 def main():
     d = frozendict({"b": 2, "a": 1})
@@ -690,7 +692,7 @@ def main():
     print(frozendict())
     print(frozendict(d))
     print(d == frozendict({"b": 2, "a": 1}))
-''', '2\n1\n9\nTrue\nFalse\n[\'b\', \'a\']\n[\'b\', \'a\']\n[2, 1]\n[(\'b\', 2), (\'a\', 1)]\n3\nfrozendict({})\nfrozendict({\'b\': 2, \'a\': 1})\nTrue\n'),
+''', '2\n1\n9\nTrue\nFalse\n[\'b\', \'a\']\n[\'b\', \'a\']\n[2, 1]\n[(\'b\', 2), (\'a\', 1)]\n3\nfrozendict()\nfrozendict({\'b\': 2, \'a\': 1})\nTrue\n'),
 }
 
 

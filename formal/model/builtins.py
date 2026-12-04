@@ -2459,12 +2459,18 @@ def gimple_runtime_callable(name: str, provided: bool = False) -> bool:
     library and the compiler's own shims rather than the runtime's ABI, and
     refusing those would be this rule refusing code it never claimed to cover.
     """
+    import sys
+    print(f"DEBUG gimple_runtime_callable: name={name}, provided={provided}", file=sys.stderr)
     if not isinstance(name, str) or not name.startswith(GIMPLE_RUNTIME_PREFIX):
+        print(f"DEBUG gimple_runtime_callable: not mojo_ prefix, returning True", file=sys.stderr)
         return True
     entry = runtime_abi_entry(name)
     if entry is None:
+        print(f"DEBUG gimple_runtime_callable: no entry, returning False", file=sys.stderr)
         return False        # no declaration anywhere: no shape, so not callable
-    return entry['word'] and provided
+    result = entry['word'] and provided
+    print(f"DEBUG gimple_runtime_callable: entry={entry}, result={result}", file=sys.stderr)
+    return result
 
 
 def gimple_runtime_void_result_refusal(name: str, signature: str = "") -> str:

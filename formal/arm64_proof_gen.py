@@ -12636,7 +12636,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                   f"mem_read_after_write_u64_ne, mem_read_two_writes_same, UInt64.add_zero]")
                                 A(f"{IND}  all_goals try rfl")
                                 _hpriors.append(_hp)
-                if not _is_bit_test and (not _Xs or _fl is None):
+                # Constant conditions (e.g. `if 1:`) have no frame reads and no
+                # flag lemma; evaluate them directly via `_eval_closed_cond`.
+                const_cond = (
+                    _ast_conds[_i] if _i < len(_ast_conds) else "")
+                if not _is_bit_test and (not _Xs or _fl is None) and not const_cond:
                     # `NotImplementedError`, not `ValueError`: this is the same
                     # "I will not write a model I do not have" signal every
                     # other refusal in this file raises, and the TYPE is what
