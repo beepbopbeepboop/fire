@@ -2248,7 +2248,7 @@ def _type_obj_static_name(gen, arg) -> str:
     # (`describe(True)` yields 42 or "forty-two"), so answering 'int' for it
     # made `type(b) == str` a compile-time False (flow/33). The literal shapes
     # and `_STATIC_TYPE_NAMES` above still name a genuine int.
-    if _t == 'int':
+    if gimple_ctypes.TypeLattice.is_c_int(_t):
         return 'int'
     return ''
 
@@ -5962,7 +5962,8 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
             # runner test, `def t1(): return frame.f_generator`).
             _ann = _as_str(getattr(_fd, 'return_type', None)) or ''
             _fam = _annotation_scalar_family(_ann)
-            if _fam is None and _ann.strip() in ('int', 'bool'):
+            if _fam is None and (gimple_ctypes.TypeLattice.is_c_int(_ann.strip())
+                                     or gimple_ctypes.TypeLattice.is_cpp_bool(_ann.strip())):
                 # `_annotation_scalar_family` speaks the MOJO spellings
                 # (`Int`, `Int64`, `Bool`); a plain Python source's `-> int`
                 # / `-> bool` is the same declaration in the corpus's own
@@ -7586,7 +7587,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # 2`), so the words go through the runtime's overflow-checked helpers,
     # which answer a bare int when it fits and an 'I' box otherwise. The
     # result is marked a dynamic word so print/compare/repeat ask its kind.
-    if (c_op in ('+', '-', '*') and res_type == 'int64_t'
+    if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
             and gimple_ctypes.TypeLattice.is_int_word(rt)
             and lt not in gimple_ctypes._NARROW_INT_CTYPES

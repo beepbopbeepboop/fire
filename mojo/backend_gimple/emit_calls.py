@@ -11252,7 +11252,8 @@ def _seed_captured_append_kinds(gen, lam_node) -> None:
             continue
         _cap = _as_str(_n.func.obj.name)
         _cur = gimple_ctypes._elem_name(gen._elem_types.get(_cap))
-        if _cur not in (None, '', 'int64_t', 'int'):
+        if not (gimple_ctypes.TypeLattice.is_int_word_or_none(_cur)
+                    or gimple_ctypes.TypeLattice.is_no_type(_cur)):
             continue
         _an = _n.args[0]
         _vt = _as_str(gen._quick_type(_an) or '')

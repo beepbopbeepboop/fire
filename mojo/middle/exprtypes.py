@@ -915,7 +915,8 @@ def is_python_bool_expr(gen, node) -> bool:
         # symbol returns the plain `int` this predicate exists to see
         # through; a module that shadows the name with its own `def bool`
         # keeps whatever that definition's return says.
-        if (isinstance(node.func, IdentExpr) and node.func.name == 'bool'
+        if (isinstance(node.func, IdentExpr)
+                and TypeLattice.is_cpp_bool(node.func.name)
                 and not gen._locally_binds_name('bool')
                 and 'bool' not in getattr(gen, 'imported_symbols', ())):
             return True

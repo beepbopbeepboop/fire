@@ -2657,6 +2657,18 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         _cattr_w = gmp._resolve_class_attr_write_target(gen, node.target)
         if _cattr_w is not None:
             gtype, gname = _cattr_w
+            if (gimple_ctypes.TypeLattice.is_int_word(gtype)
+                    and not gimple_ctypes.TypeLattice.is_int_word(vtype)
+                    and (gimple_ctypes.TypeLattice.is_list(vtype)
+                         or gimple_ctypes.TypeLattice.is_dict(vtype)
+                         or gimple_ctypes.TypeLattice.is_set(vtype)
+                         or gimple_ctypes.TypeLattice.is_bytes(vtype))):
+                # The global's recorded type is the word placeholder the
+                # field-typing pass leaves for a container; the value has
+                # its real container type, and the global is declared as
+                # that container. Store the pointer, not a boxed word (which
+                # would assign int64_t to a MojoList * global).
+                gtype = vtype
             gen._safe_coerce_emit(vtype, gtype, v, gname)
             return
         _dv = gen._annotation_dict_val_type(getattr(node, 'type_ann', None))
@@ -3641,6 +3653,18 @@ def _gen_stmt_AugAssignStmt(gen, node):
         _cattr_w = gmp._resolve_class_attr_write_target(gen, node.target)
         if _cattr_w is not None:
             gtype, gname = _cattr_w
+            if (gimple_ctypes.TypeLattice.is_int_word(gtype)
+                    and not gimple_ctypes.TypeLattice.is_int_word(vtype)
+                    and (gimple_ctypes.TypeLattice.is_list(vtype)
+                         or gimple_ctypes.TypeLattice.is_dict(vtype)
+                         or gimple_ctypes.TypeLattice.is_set(vtype)
+                         or gimple_ctypes.TypeLattice.is_bytes(vtype))):
+                # The global's recorded type is the word placeholder the
+                # field-typing pass leaves for a container; the value has
+                # its real container type, and the global is declared as
+                # that container. Store the pointer, not a boxed word (which
+                # would assign int64_t to a MojoList * global).
+                gtype = vtype
             gen._safe_coerce_emit(vtype, gtype, v, gname)
             return
         _dv = gen._annotation_dict_val_type(getattr(node, 'type_ann', None))
@@ -7728,14 +7752,14 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     being materialized on a path that was never measured.
     """
     T = gimple_ctypes.TypeLattice
-    # The two literal arguments go through a REAL temp each, at the top:
-    # `_rt_void` takes VALUES, and a cast spelled as one (`'(int64_t)1'`) has
-    # no C type the repr-fix can find, so it was emitted verbatim — and
-    # `-fgimple` rejects a cast as a call operand ("expected expression
-    # before '(' token", then "invalid argument to gimple call"). The WORD
-    # arm below also needs them before the type dispatch runs.
-    n64 = gen._new_val('int64_t', f'(int64_t){n_targets}')
-    _m64 = gen._new_val('int64_t', f'(int64_t){mode}')
+    # The two literal arguments go through REAL temps each, at the top:
+    # `_rt_void` takes VALUES, and an int64_t temp is what the WORD arm
+    # below needs before the type dispatch runs. The temps are declared
+    # int64_t, so the initializer needs no cast — a cast spelled in the
+    # text would be a cast-as-text (and -fgimple rejects a cast as a call
+    # operand).
+    n64 = gen._new_val('int64_t', str(n_targets))
+    _m64 = gen._new_val('int64_t', str(mode))
     if T.is_list(vtype):
         ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
     elif T.is_cstr(vtype):
