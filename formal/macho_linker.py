@@ -157,6 +157,8 @@ def stub_size(arch: str = "arm64") -> int:
 # dyld bind opcodes (classic LC_DYLD_INFO binding)
 BIND_DONE = 0x00
 BIND_SET_DYLIB_ORDINAL_IMM = 0x10
+# 0x40 = BIND_SET_SYMBOL_TRAILING_FLAGS_IMM. 0x30 is not a bind opcode:
+# dyld misparses the stream and image startup dies with "Symbol not found: (null)".
 BIND_SET_SYMBOL_TRAILING_FLAGS_IMM = 0x40
 BIND_SET_TYPE_IMM = 0x50
 # The segment index is the low nibble OF THE OPCODE: ld emits a literal 0x72
