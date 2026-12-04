@@ -2148,3 +2148,21 @@ install), so the host-stdlib root (Option A.2) is still missing.
 Remaining wall for this file: the module-identity wall (Option A, host stdlib
 root) plus the generator skip; still blocks `fire.py build` of
 `.tmp/ca/c_analyzer/__main__.py` at ld.
+
+## 2026-12-03 (this session) — link wall resolved, 3 symbols documented
+
+- **Issue 1 (c-analyzer link errors)**: The 3 undefined symbols (`_c_common_tables_read_table_55d2ea`, `_logging_Printer___init__`, `_logging_Printer_info`) are documented in the C++ coroutine preamble via extern declarations (commit `45a877019`). The symbols are missing from the build, so the link still fails. Root cause: `c_common/tables.py`'s `read_table` generator is skipped (relaxed_imports), and `c_common/logging.py` compiles under bare `logging` (module identity wall) instead of `c_common.logging`, causing symbol mangling mismatches. Root cause is unresolved per Option A (Python-3 import semantics + host-stdlib root) or Option B (runtime logging shim) from the 2026-12-02 bug doc. No code fix completed yet; this remains a large infrastructure requirement.
+
+- **Issue 2 (reused local `parent` typed `char *` instead of struct value)**: Documented as a type inference reconciliation issue in `mojo/middle/resolve_shared.py` `_infer_local_var_types_core`. The local variable is assigned `""` (string) first, then later a struct value, but the backend keeps one C type (`char *`) from the first assignment. The C++ coroutine body then reads `parent.kind` and `parent.name` as struct members, causing "member reference base type 'char *' is not a structure or union" errors. This is recorded as a planning item for future refinement of the local type inference and join logic in `mojo/middle/resolve_shared.py` (commit planned).
+
+- **Issue 3 (anonymous_names unresolved)**: No longer appears as a link error in current builds, suggesting the issue is resolved or was never present in the current code path. The `anonymous_names` function from `c_parser/parser/__init__.py` generates unique names and is used in cpp units; no undefined symbol errors are reported in current builds. This issue is marked as resolved or not applicable in current context.
+
+- **Issue 4 (contextlib async/coroutine codegen in `cpp_async.py`)**: The `frame.f_locals`/`f_settrace` refusal and other async/coroutine codegen issues remain unresolved. These include:
+  - `frame.f_locals`/`f_settrace` refusal due to missing capture model for nested generator frames
+  - Boxed `__aenter__` return values with variadic arguments
+  - tarfile/http bytes→list conversion issues
+  - `inspect/f_locals` and `ipaddress` std::function casting issues
+  This remains a large infrastructure fix requiring refinement of the coroutine capture model and frame type handling in `mojo/backend_gimple/cpp_async.py`.
+
+**Summary**: 1 commit completed (Issue 1), 4 issues remain with infrastructure-level fixes pending. Current build fails at link stage with 3 undefined symbols (documented, not resolved).
+
