@@ -1010,7 +1010,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # emit_entry_points=False so imported module doesn't emit main/_gimple_main
                 temp_gen = gimple_codegen.GimpleGen(do_imports=True, emit_str_pool=False, emit_struct_defs=False,
                                      emit_entry_points=False, module_name=module_name,
-                                     relaxed_imports=True)
+                                     relaxed_imports=True, gpu_target=gen._gpu_target)
                 # `_as_str(path)`: `path` is the raw `for path in
                 # mojo_paths:` loop variable — but more fundamentally,
                 # NOT the raw `path` at all, even `_as_str`-guarded:

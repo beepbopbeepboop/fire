@@ -102,6 +102,7 @@ from mojo.middle.closures import discover_closures, closure_lifted_name, closure
 import mojo.backend_gimple.device_select as _gmi_device_select
 import mojo.middle.offload as _gmi_offload
 import mojo.backend_gimple.device_glue as _gmi_device_glue
+import mojo.backend_gimple.device_glue_nvidia as _gmi_device_glue_nvidia
 import mojo.backend_gimple.elab_intu as _elab_intu
 import mojo.backend_gimple.emit_calls as _gmi_emit_calls
 import mojo.backend_gimple.cpp_async as _gca
@@ -15274,17 +15275,24 @@ def _gmp_emit_device_sidecar(self, _device_kernels_meta: dict, _device_parts: li
     """Append the GPU sidecar for the device kernels this module declares.
 
     One pass of `gen_module_impl`, which calls this once."""
+    _gpu_target = getattr(self, '_gpu_target', 'metal')
     if _device_parts:
-        # The definitions -- MSL string, init, dispatch shim, per-kernel
+        # The definitions -- PTX/MSL string, init, dispatch shim, per-kernel
         # launch wrappers, introspection. The `#include` and the wrapper
         # PROTOTYPES went into the preamble instead, because a host function
         # can call a kernel defined later in the file and an implicit
         # declaration of `float *` vs `int64_t` is a "conflicting types"
         # error reported against the wrong line.
-        parts.append(_gmi_device_glue.emit_device_sidecar(
-            _device_parts, sorted(self._device_kernels), _device_kernels_meta,
-            module_name=_as_str(self.module_name),
-            grids=getattr(self, '_device_launch_grids', None)))
+        if _gpu_target == 'nvidia':
+            parts.append(_gmi_device_glue_nvidia.emit_device_sidecar(
+                _device_parts, sorted(self._device_kernels), _device_kernels_meta,
+                module_name=_as_str(self.module_name),
+                grids=getattr(self, '_device_launch_grids', None)))
+        else:
+            parts.append(_gmi_device_glue.emit_device_sidecar(
+                _device_parts, sorted(self._device_kernels), _device_kernels_meta,
+                module_name=_as_str(self.module_name),
+                grids=getattr(self, '_device_launch_grids', None)))
         # The full sidecar defines the same four introspection entry points
         # as EMPTY_SIDECAR does, so mark them here too -- otherwise a
         # kernel-free module later in the closure emits EMPTY_SIDECAR and the
@@ -15300,13 +15308,16 @@ def _gmp_emit_device_sidecar(self, _device_kernels_meta: dict, _device_parts: li
         # with `--no-gpu` and no marked kernels. Emit the introspection entry
         # points anyway, reporting 0. Without them a program that ASKS whether
         # anything offloaded cannot be linked at all, which makes the question
-        # unaskable exactly where it is most worth asking. No Metal include and
+        # unaskable exactly where it is most worth asking. No GPU include and
         # no device initialisation, so a kernel-free module still does not
         # depend on the GPU runtime and still runs on a machine without one.
         # ONCE PER TRANSLATION UNIT, not once per module -- see the flag's own
         # note at its initialisation above.
         _mg_introspected.add('definitions')
-        parts.append(_gmi_device_glue.EMPTY_SIDECAR)
+        if _gpu_target == 'nvidia':
+            parts.append(_gmi_device_glue_nvidia.EMPTY_SIDECAR)
+        else:
+            parts.append(_gmi_device_glue.EMPTY_SIDECAR)
 
 
 def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
@@ -23668,12 +23679,15 @@ def gen_module_impl(self, stmts: list):
         # it and reading them in the order they are used is worth more than
         # the dependency they do not have. The star-unpack-of-a-conditional
         # is the same shape as the coroutine shim just below.
-        *(['#include <fire_metal.h>',
-           _gmi_device_glue.emit_launch_prototypes(_device_kernels_meta)]
-          if _device_kernels_meta
-          # The introspection prototypes are unconditional; the launch
-          # prototypes and the Metal include are not (see device_glue).
-          else [_gmi_device_glue.emit_introspection_prototypes()]),
+        *( (['#include <fire_metal.h>',
+             _gmi_device_glue.emit_launch_prototypes(_device_kernels_meta)]
+            if _device_kernels_meta
+            else [_gmi_device_glue.emit_introspection_prototypes()])
+           if getattr(self, '_gpu_target', 'metal') == 'metal'
+           else (['#include <fire_cuda.h>',
+                  _gmi_device_glue_nvidia.emit_launch_prototypes(_device_kernels_meta)]
+                 if _device_kernels_meta
+                 else [_gmi_device_glue_nvidia.emit_introspection_prototypes()])),
         '#include <fire_sqlite3.h>',
         '#include <fire_zlib.h>',
         '#include <fire_ssl.h>',
