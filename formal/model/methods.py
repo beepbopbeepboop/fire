@@ -3396,6 +3396,20 @@ def subscript_base_lowering(fn, obj, decls: dict, functions: dict = None,
     from a caller whose argument this image cannot place. The census above is
     the number that decides it, and it is why the fallback stays.
     """
+    # A declared LIST/TUPLE base is a `[count][e…]` BLOB, not a pointer to its
+    # element: the count at offset 0 is not a value, and the element address is
+    # `base + BLOB_HEADER_BYTES + i*stride`. `dereference_lowering` would answer
+    # "load" for the blob pointer and drop the header, so `bs[0]` returned the
+    # count (the list length) instead of the first element. The declared
+    # container names the spelling outright; no call-site inference is needed,
+    # and an unannotated/pointer parameter must still take the "load" spelling.
+    if isinstance(obj, F.IdentExpr):
+        _ann, _pointee = _receiver_declared_annotation(fn, obj, decls)
+        _base = annotation_base_name(_ann) if _ann else None
+        import sys as _sys
+        print(f"DBG LOWSUB name={getattr(obj, 'name', None)!r} ann={_ann!r} base={_base!r}", file=_sys.stderr)
+        if _base in frozenset({"List", "Tuple", "Dict"}):
+            return ("blob", 8, False, None)
     how, why = dereference_lowering(fn, obj, decls, functions, structs_by_name,
                                     index_scaled=True)
     if how is not None:

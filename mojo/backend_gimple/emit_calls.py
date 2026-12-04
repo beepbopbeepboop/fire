@@ -17311,6 +17311,7 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov) -> tuple[str, str]:
 
 
 def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
+    import sys as _s; print('DBG EMITSUB', type(node.obj).__name__, getattr(node.obj, 'name', None), file=_s.stderr)
     # Keyword-parametrized slice, e.g. `x[byte=:-1]` (slice by byte offset).
     # The parser stashes the real SliceExpr in node.attrs (obj=None, since
     # the object wasn't known yet at that point) and leaves node.index as a

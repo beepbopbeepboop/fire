@@ -1,3 +1,5 @@
+# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 from contextvars import ContextVar
 import keyword
 from . import *
@@ -5,6 +7,9 @@ try:
     import fire_compiler as F
 except Exception:
     import fire_compiler as F  # type: ignore
+
+# Sentinel for implicit arguments in bind_call_arguments (e.g., __env for closures)
+_IMPLICIT_ARG_SENTINEL = object()
 
 # ── The module BODY: the top-level statements that are not declarations ──
 #
@@ -17,8 +22,8 @@ except Exception:
 #     import sys
 #     sys.exit(3)
 #
-# built, linked, passed the bind audit and computed NOTHING — exit 0 where the
-# source says 3 — and the coverage sweep counted it a pass. That is the
+# built, linked, passed the bind audit and computed NOTHING -- exit 0 where the
+# source says 3 -- and the coverage sweep counted it a pass. That is the
 # worst outcome this project has (a false pass), and it was silent because
 # nothing asked.
 #
@@ -26,32 +31,32 @@ except Exception:
 # both front ends share, and the classification is by KIND rather than by
 # inspection:
 #
-#   * a DECLARATION — `def`, `struct`, `trait`, `import`, `from … import`,
+#   * a DECLARATION -- `def`, `struct`, `trait`, `import`, `from ... import`,
 #     and a module-level `comptime` binding (a compile-time binding, not a
-#     runtime store) — is not body. Each has its own lowering or its own
+#     runtime store) -- is not body. Each has its own lowering or its own
 #     refusal already.
-#   * a module DOCSTRING — a bare string `ExprStmt` — is not body. Python
+#   * a module DOCSTRING -- a bare string `ExprStmt` -- is not body. Python
 #     stores it in `__doc__` and runs nothing; `model._UNRESOLVED_NAME_ALLOWED`
 #     already answers a read of `__doc__` from a Python-level value, so there
 #     is nothing to execute and nothing to lose. The test is
 #     `is_docstring_statement`, and it is NAMED rather than inlined here because
-#     the TEXT ENCODING scan asks the same question — a docstring's bytes are not
-#     a string value — and two answers to "is a bare string statement a value"
+#     the TEXT ENCODING scan asks the same question -- a docstring's bytes are not
+#     a string value -- and two answers to "is a bare string statement a value"
 #     is how 229 files came to be refused over six lines of em-dash prose.
 #   * `pass` at file level is not body: it is the statement that does nothing.
 #   * a module-level BINDING whose value FOLDS to a literal, bound once, is not
-#     body either — and this is the exemption `collect_module_symbols` already
+#     body either -- and this is the exemption `collect_module_symbols` already
 #     computes, read as a lookup rather than as a second analysis. The
 #     substitution (`build.py:_substitute_module_constants`) puts the literal
 #     at every read site inside the unit, which is exactly what executing the
 #     store would have achieved for a name nothing else can see. Anything ELSE
-#     at file level — a call, an `if`, a `for`, a binding of a value the folder
-#     cannot fold — IS body, because its effect is not observable anywhere else
+#     at file level -- a call, an `if`, a `for`, a binding of a value the folder
+#     cannot fold -- IS body, because its effect is not observable anywhere else
 #     and dropping it is a wrong answer rather than a harmless one.
 #
 # A `ComptimeVarStmt` is a DECLARATION here, deliberately and against the
 # measurement: 539 of the module-level statements in this repository and the
-# stdlib are `comptime X = …` bindings, and `refuse_module_level_mlir_templates`
+# stdlib are `comptime X = ...` bindings, and `refuse_module_level_mlir_templates`
 # / `collect_module_symbols` already own every one of them. Counting them as
 # body would put 88 stdlib modules into "this module has a body" for a
 # construct that has no runtime store at all, which is the same category of
@@ -89,7 +94,7 @@ MODULE_BODY_NAME = "__module_body__"
 # name apart (`__module_body____ov2`) because the emitters key their function
 # tables by name. Matching the name would find one of N bodies in a library built
 # from N files with one, and the load-time initializer array would then run one
-# file's top level and silently drop the rest — which is the silent no-op this
+# file's top level and silently drop the rest -- which is the silent no-op this
 # mechanism exists to end, reintroduced one level down.
 MODULE_BODY_TAG = "_module_body"
 
@@ -127,9 +132,9 @@ def entry_arg_values(values, arity: int = 1) -> list:
 
     The formal entry convention used to be "one argument, in x0", and
     `fire --formal -n <int>` still says so: `values` is one integer.  But a
-    `def main(n: Int, m: Int)` is a legal program on both architectures — the
+    `def main(n: Int, m: Int)` is a legal program on both architectures -- the
     startup stub simply left `m` in whatever the process started with, i.e.
-    `0` — and the PROOF side has to know what it was, or a run test claims the
+    `0` -- and the PROOF side has to know what it was, or a run test claims the
     machine returned the model of inputs the binary never received.
 
     So the value list is widened here, once, for every consumer: the startup
@@ -168,7 +173,7 @@ def entry_function(functions: list):
 
       1. the MODULE BODY first, when the module has one. The module's own
          top-level statements are the program's own code and run before
-         anything else — that is what CPython does, and it is the whole of
+         anything else -- that is what CPython does, and it is the whole of
          `FORMAL_toplevel_statements_dropped`;
       2. then a declared `main`, which is an ordinary function the body may
          call and which used to be the entry;
@@ -176,7 +181,7 @@ def entry_function(functions: list):
 
     A body-less module therefore behaves exactly as it did before this rule
     existed, which is why every file in the formal suites is unaffected: they
-    are all `def f(): …` with nothing at file level.
+    are all `def f(): ...` with nothing at file level.
 
     Returns the ordered list; `functions[0]` is the entry. `emit_startup=False`
     callers (the dylib path) do not reorder, because a library has no entry and
@@ -191,8 +196,8 @@ def entry_function(functions: list):
                        if getattr(f, "name", None) == "main"]
     # By IDENTITY, not by `not in`: `F.FunctionDef` is a dataclass, so `in`
     # compares by VALUE, and two functions that happen to be spelled the same
-    # way — `def f(): return 0` twice, which Mojo overloads and this tree
-    # does contain — would make the second one compare equal to the first and
+    # way -- `def f(): return 0` twice, which Mojo overloads and this tree
+    # does contain -- would make the second one compare equal to the first and
     # be dropped from `rest`. That is a silently missing function, which is
     # the failure this whole module exists to remove.
     taken = {id(f) for f in body}
@@ -204,9 +209,9 @@ def module_body(stmts: list, symbols: dict = None) -> list:
     """The top-level statements of `stmts` that HAVE TO RUN, in source order.
 
     The counterpart of `_extract_functions`, and the answer to what it drops.
-    Empty for a module that is only declarations and foldable constants — the
+    Empty for a module that is only declarations and foldable constants -- the
     overwhelming majority of this repository, and every file the existing
-    formal suites build — so a caller that lowers this into a function changes
+    formal suites build -- so a caller that lowers this into a function changes
     nothing for them.
 
     `symbols` is `collect_module_symbols(stmts)`'s table, which the caller
@@ -218,8 +223,8 @@ def module_body(stmts: list, symbols: dict = None) -> list:
     there are two ways that can be so: the value FOLDS and is substituted at each
     read (`X = 5`), or the name is a `__DATA` SLOT whose initializer the linker
     lays out before the program starts (`X = [1, 2, 3]`, which is storage-shaped
-    rather than foldable). Both exemptions ask the same question — "would
-    dropping this store change the program's answer?" — and a store that passes
+    rather than foldable). Both exemptions ask the same question -- "would
+    dropping this store change the program's answer?" -- and a store that passes
     either one is the image's business, not the body's. See
     `_is_image_initialized` for the second, and for the entry point that a
     leftover store silently changes."""
@@ -242,8 +247,8 @@ def module_body(stmts: list, symbols: dict = None) -> list:
     def _is_image_initialized(stmt) -> bool:
         """A module-level store the IMAGE already contains.
 
-        The same question `_is_folded_constant` asks — "does this store have an
-        effect the program would miss if the store were not emitted?" — with the
+        The same question `_is_folded_constant` asks -- "does this store have an
+        effect the program would miss if the store were not emitted?" -- with the
         other of the two answers, and it is the answer that became reachable when
         module globals got storage. A module-level name whose value is a
         CONTAINER literal is a `__DATA` slot whose words are laid out by the
@@ -257,7 +262,7 @@ def module_body(stmts: list, symbols: dict = None) -> list:
         `NUMS = [10, 20, 30]` above a `def main` left the binding in the body,
         so `entry_function` chose the MODULE BODY as the entry (rule 1 is "the
         body first"), `main` was never called, and the image materialised the
-        list on its own stack, discarded it and exited 0 — printing nothing,
+        list on its own stack, discarded it and exited 0 -- printing nothing,
         silently, on both architectures. The same source under
         `NUMS = [10, 20, 30]` and a body that does nothing else has no other
         statement to run, so the body was pure loss.
@@ -294,13 +299,13 @@ def module_body(stmts: list, symbols: dict = None) -> list:
     #
     # `total = 0` at file level folds, so the store is normally left out and
     # the literal is substituted at each read. But if the body then writes the
-    # name — `for i in range(5): total = total + i` — the substitution does
+    # name -- `for i in range(5): total = total + i` -- the substitution does
     # NOT fire inside the body (the body binds the name, which is what
     # `_substitute_module_constants` checks), so the read at the top of the
     # loop has no store to read: the allocator gave the name a register and
     # nothing ever wrote it, and the program printed 10 on the same source
     # where CPython says 10. Measured, both backends, and the identical
-    # program inside a `def` is right — the difference is exactly the missing
+    # program inside a `def` is right -- the difference is exactly the missing
     # store. `NUMS = [10, 20, 30]` under a body that writes `NUMS` is the same
     # shape with the slot as the module's home rather than a register.
     #
@@ -389,7 +394,7 @@ def _emitted_nodes(node):
 def _emitted_regions(try_stmt) -> tuple:
     """The three statement lists of a `TryStmt` that reach the image.
 
-    `body`, `else_body`, `finally_body` — everything but `handlers`, which is
+    `body`, `else_body`, `finally_body` -- everything but `handlers`, which is
     the arm the emitters skip. A `raise` in any of the three leaves the image
     the same way, so all three are one question; `else_body` counts because it
     is emitted inline on the success path and a `raise` in it is just as
@@ -403,27 +408,27 @@ def _emitted_regions(try_stmt) -> tuple:
 def _call_keys(node, bound_modules=None, caller_fn=None, defined=None) -> tuple:
     """The distinct callee KEYS of an emitted subtree.
 
-    `(kind, name, module)`: `("plain", "boom", "")` for `boom(…)`,
-    `("method", "get", "")` for `x.get(…)`, `("method", "boom", "h2")` for
-    `h2.boom(…)`, `("plain", "boom", "h2")` for `boom(…)` in a unit that wrote
+    `(kind, name, module)`: `("plain", "boom", "")` for `boom(...)`,
+    `("method", "get", "")` for `x.get(...)`, `("method", "boom", "h2")` for
+    `h2.boom(...)`, `("plain", "boom", "h2")` for `boom(...)` in a unit that wrote
     `from h2 import boom`. Deduplicated because the question is "can this region
     reach a raise", not "how many times". A callee that is neither shape gets
-    `("other", "", "")`, and `external_call[…]` gets none at all: it is a C
+    `("other", "", "")`, and `external_call[...]` gets none at all: it is a C
     symbol by construction, it returns, and there is no frame of ours for it to
     raise into.
 
     **The third element is what makes an imported callee resolvable, and it is
     here rather than in `RaiseGraph` because the AST is where the two spellings
-    differ.** `x.get(…)` and `h2.boom(…)` are the same node shape — a
-    `MemberExpr` callee — and the receiver is the ONLY thing that tells a
+    differ.** `x.get(...)` and `h2.boom(...)` are the same node shape -- a
+    `MemberExpr` callee -- and the receiver is the ONLY thing that tells a
     method on a value from a function on a module. `bound_modules` is
     `{bare name: module}` for the unit's own `from mod import f` statements,
-    which `import_bindings` reads and which is the other half: `boom(…)` in a
+    which `import_bindings` reads and which is the other half: `boom(...)` in a
     unit that wrote `from h2 import boom` names a bare callee, so without the
     binding it is the same unresolved name as `dict.get`.
 
-    Both are EMPTY/None by default so that a caller with no unit in hand — the
-    `RaiseGraph` constructor's own per-function walk — gets the conservative
+    Both are EMPTY/None by default so that a caller with no unit in hand -- the
+    `RaiseGraph` constructor's own per-function walk -- gets the conservative
     answer it always got.
     """
     out = set()
@@ -451,7 +456,7 @@ def _call_keys(node, bound_modules=None, caller_fn=None, defined=None) -> tuple:
         elif isinstance(func, F.MemberExpr):
             # The receiver decides. A `MemberExpr` whose object is a plain name
             # is a MODULE call when that name is a module this unit imported and
-            # a METHOD call otherwise, and the two need different answers — so
+            # a METHOD call otherwise, and the two need different answers -- so
             # the qualifier is carried and `RaiseGraph` asks the published
             # module table with it rather than guessing here.
             obj = getattr(func, "obj", None)
@@ -470,7 +475,7 @@ class RaiseGraph:
 
     **A `raise` is not an exception on this path, it is `exit(1)`.**
     `_emit_diverge` flushes the pending `finally` clauses and then traps, from
-    WHATEVER function contains the statement — so no frame anywhere can catch
+    WHATEVER function contains the statement -- so no frame anywhere can catch
     one, not even across a call into a linked library, whose own `raise` exits
     that library's process just the same. That single fact is what this whole
     class exists to propagate: which of an image's functions can end the
@@ -490,28 +495,28 @@ class RaiseGraph:
     callee inside a `try` with arms is exactly where the conservative answer
     would refuse. Measured over this repository's 479 `.py`/`.mojo` files by
     asking this question and nothing else (parse-only, no codegen): the definite
-    answer is 14 files, the unknown answer is 82 — a five-fold over-refusal of
-    the whole corpus, nearly all of it `try: … except OSError:` around I/O this
+    answer is 14 files, the unknown answer is 82 -- a five-fold over-refusal of
+    the whole corpus, nearly all of it `try: ... except OSError:` around I/O this
     path cannot raise from, bought against a POSSIBILITY rather than a fact.
 
     **"Cannot see" no longer includes a module this image COMPILES.** That
     branch of the unknown answer was measured on a `RaiseGraph` built from one
-    unit, and an imported callee was in it — so the 82 was not all host
+    unit, and an imported callee was in it -- so the 82 was not all host
     modules and builtins, and the part that was a resolvable module was a WRONG
     answer rather than a shrug. `publish_module_raisers` records each compiled
     module's raisers and `_callee_raises` asks it, so the unknown tier is now
     exactly what it says it is: a host module, a `--link-dylib` library, or a
-    builtin method — none of which this pass can read the body of.
+    builtin method -- none of which this pass can read the body of.
 
     **What the residual is NOT is a call into another image.** That was the
     largest part of it, and it is now answered: a module this build links is
     source on disk and `module_statements` already parses it, so the FUNCTION
-    question is the published per-module table and the METHOD question — the
-    one dispatch reaches by NAME alone — is `formal/imports.py`'s
+    question is the published per-module table and the METHOD question -- the
+    one dispatch reaches by NAME alone -- is `formal/imports.py`'s
     `CrossModuleRaises` over the separated sets `module_raising_names` keeps.
     Three spellings of "a function of another module" were being read as
-    something local — `mod.f(…)` as a method call, a from-imported name as a
-    bare name, and a linked struct's method as a method declared here — and each
+    something local -- `mod.f(...)` as a method call, a from-imported name as a
+    bare name, and a linked struct's method as a method declared here -- and each
     was therefore decided by whatever THIS image happened to declare. The corpus
     cost of answering them is measured at zero files (every file whose answer
     moved is already refused for an unresolvable import, which outranks this
@@ -521,27 +526,27 @@ class RaiseGraph:
     the 82 still rests on: **refuse on a FACT, and say so where the fact is
     missing.** The expression tier (`("other", "")`) is the one whose answer
     changed with this fix: it used to be `False`, i.e. "cannot raise", which is
-    the one direction a refusal must never be wrong in. It is now `True` —
-    unknown, so refuse — and the cost is measured at the files it now refuses
+    the one direction a refusal must never be wrong in. It is now `True` --
+    unknown, so refuse -- and the cost is measured at the files it now refuses
     rather than the files it used to let through.
     """
 
     def __init__(self, functions, externs=(), bound_modules=None,
                  cross=None):
         """`bound_modules` is this unit's import table (see `_call_keys`), and
-        `cross` is `formal/imports.py`'s `CrossModuleRaises` — the two
+        `cross` is `formal/imports.py`'s `CrossModuleRaises` -- the two
         cross-module readers, or None/empty when this build has no cross-module
         table to ask.
 
         They answer the two questions about a callee in ANOTHER image that this
         class used to answer `False` for without being able to place it: a
-        FUNCTION of another module — `mod.f(…)` and `from lib import f`, which
+        FUNCTION of another module -- `mod.f(...)` and `from lib import f`, which
         before were read as a METHOD call and a bare name of this image and so
-        decided by whatever THIS unit happened to declare — is answered by the
+        decided by whatever THIS unit happened to declare -- is answered by the
         published per-module table (`publish_module_raisers`), and a METHOD of a
-        linked struct is answered by `cross.method(…)`, out of the separated
+        linked struct is answered by `cross.method(...)`, out of the separated
         method sets that keep an exported function called `read_file` from
-        raising the question for every `x.read(…)`. `None` for both keeps every
+        raising the question for every `x.read(...)`. `None` for both keeps every
         in-file answer byte for byte what it was.
         """
         self._cross = cross
@@ -553,14 +558,14 @@ class RaiseGraph:
         self.externs = frozenset(externs or ())
         self.defined = frozenset(by_name)
         # `{bare name: module}` for the unit's own `from mod import f`
-        # statements. Kept because the EDGE pass needs it too: `boom(…)` in a
+        # statements. Kept because the EDGE pass needs it too: `boom(...)` in a
         # unit that wrote `from h2 import boom` is a call into another module,
         # and without this it is indistinguishable from a free name.
         self.bound_modules = dict(bound_modules or {})
-        # Method dispatch on this path is BY NAME — a call site carries no
-        # receiver type — so `x.f(…)` is answered by every method of that name
+        # Method dispatch on this path is BY NAME -- a call site carries no
+        # receiver type -- so `x.f(...)` is answered by every method of that name
         # in THIS image, which is the same over-approximation the dispatch itself
-        # makes. `cross.method(…)` extends that one rule across the boundary
+        # makes. `cross.method(...)` extends that one rule across the boundary
         # rather than adding a second, looser one, and it is asked per call site
         # by `_callee_raises` rather than folded into `raising_methods`: this
         # image's table is a fixed point over functions, and a cross-module
@@ -579,7 +584,7 @@ class RaiseGraph:
                     # A call into ANOTHER module of this image. It cannot be an
                     # edge to one of this unit's functions, and it is answered
                     # by the published per-module table at ASK time rather than
-                    # here — a module's raisers are not known until it has been
+                    # here -- a module's raisers are not known until it has been
                     # compiled, which happens after this graph is built. So it
                     # contributes no edge and is not `other` either: it is a
                     # question with an answer, asked elsewhere.
@@ -593,8 +598,8 @@ class RaiseGraph:
             # A method name resolves to every lifted name `<Struct>_<method>`,
             # and a callee that is an EXPRESSION rather than a name is as
             # unresolved here as it is in the emitter until the link resolves it
-            # — so `other` seeds the unknown set for this function, not just for
-            # the region. A `mod.f(…)` is NOT `other`: it is answered by the
+            # -- so `other` seeds the unknown set for this function, not just for
+            # the region. A `mod.f(...)` is NOT `other`: it is answered by the
             # published table and `_calls_raising_export` below, which is a
             # fact rather than a shrug.
             edges[name] = plain | {n for n in by_name
@@ -607,8 +612,8 @@ class RaiseGraph:
         # A function that calls INTO another image's raising function ends the
         # process just as surely as one that calls a raising function of its own,
         # so the cross-module answer enters the same fixed point rather than
-        # being consulted only at the `try`. These are definite answers — the
-        # callee's own module published them — so they belong here, and
+        # being consulted only at the `try`. These are definite answers -- the
+        # callee's own module published them -- so they belong here, and
         # `_UNRESOLVED` is deliberately not how they arrive: that sentinel is
         # excluded from propagation on purpose (an unplaceable callee is not
         # evidence), and a published answer IS evidence.
@@ -675,13 +680,13 @@ class RaiseGraph:
         `try: h2.boom()` and `try: boom()` (after `from h2 import boom`) are
         both answerable. The three outcomes are kept distinct on purpose:
 
-          * a module this image compiled, with `name` in its raisers — a FACT,
+          * a module this image compiled, with `name` in its raisers -- a FACT,
             and the refusal names the callee;
-          * a module this image compiled, with `name` NOT in them — also a fact,
+          * a module this image compiled, with `name` NOT in them -- also a fact,
             and `False`, which is what stops every call into a compiled module
             from becoming a possibility again;
           * a module it did not compile (a host module, a `--link-dylib`
-            library, a builtin method) — still `False`, still the residual.
+            library, a builtin method) -- still `False`, still the residual.
 
         So the third case is the doc's residual and the first two are what it
         said had to be built; the measurement to watch is the third falling
@@ -689,7 +694,7 @@ class RaiseGraph:
 
         **`("other", "")` is the one tier that is NOT a fact and NOT a residual
         of the above.** It is a callee that is an EXPRESSION rather than a name
-        — `f(…)` where `f` is a local holding a function value, `self.callbacks[k]()`,
+        -- `f(...)` where `f` is a local holding a function value, `self.callbacks[k]()`,
         a `__getitem__`-dispatched call. `_call_keys` cannot see a binding, but
         the image can: this function's local `f` holds a function VALUE, and
         that value may be this image's own raiser. The class's own refusal
@@ -714,7 +719,7 @@ class RaiseGraph:
             if name in self.raising_methods:
                 return True
             # An imported struct's method of this name. Dispatch is by name, so
-            # `b.get(…)` is the same question whichever image declared `get`,
+            # `b.get(...)` is the same question whichever image declared `get`,
             # and answering it from this image's table alone is what let a `try`
             # around a raising method of a LINKED struct build, print nothing
             # and exit 1 where CPython catches and continues.
@@ -755,7 +760,7 @@ def publish_module_raisers(module: str, names) -> None:
     **This is the doc's step 1, and the reason it has to be a PUBLISHED table
     is that the answer is not available where it is asked.** `RaiseGraph` is
     built in `formal/build.py::_prepare_functions` from ONE unit's function
-    list, and the imported units have been compiled and thrown away by then —
+    list, and the imported units have been compiled and thrown away by then --
     each `build_module_dylib` is a nested `_prepare_functions` that publishes
     ITS module's globals over ours on the way out (see the order note above
     `check_module_symbols` in `build.py`, which is why those two tables are
@@ -764,7 +769,7 @@ def publish_module_raisers(module: str, names) -> None:
     answered `False`.
 
     **That `False` was a wrong answer and not a shrug.** Measured on both
-    architectures, `h2.mojo` with `def boom(): raise ValueError(…))` imported by
+    architectures, `h2.mojo` with `def boom(): raise ValueError(...))` imported by
     an entry whose `main` is
 
         try:
@@ -774,14 +779,14 @@ def publish_module_raisers(module: str, names) -> None:
         printf("caught\\n")
 
     BUILT, printed nothing and exited 1, where CPython prints `caught` and exits
-    0 — the whole-program class `uncatchable_raise` exists to refuse, reached
+    0 -- the whole-program class `uncatchable_raise` exists to refuse, reached
     through the one door its own call graph cannot see. So this table is what
     turns that build into a refusal that names the callee.
 
     **REPLACES per module, ACCUMULATES across modules, and the two directions
     are the same argument as `publish_non_ascii_strings` made.** A unit's own
     answer is a fact about that unit and a second answer for the same module in
-    one image would be a conflict rather than a union — so a module's entry is
+    one image would be a conflict rather than a union -- so a module's entry is
     replaced. But which modules EXIST in an image is the union over its units,
     exactly as the non-ASCII literal list is: `h2` compiled first and `main`
     second is the ordinary order, and `main` must be able to ask about `h2`.
@@ -802,7 +807,7 @@ def module_raisers(module: str):
 
     **None and an EMPTY set are different answers and must stay different.**
     None means "this image never compiled a module by that name", which is the
-    residual — the callee is unresolved and nothing is known. An empty set means
+    residual -- the callee is unresolved and nothing is known. An empty set means
     "it was compiled, and none of its functions can raise", which is a fact and
     the cheap one: it is what lets an ordinary `try: mod.helper()` around a
     module that raises nothing keep building, instead of every call into a
@@ -879,7 +884,7 @@ def refuse_dropped_handler_arm(fn, found) -> str:
     The refusal exists because the alternative was SILENCE, and this file has
     been shown what that costs: a handler body can store, call and print, and
     with nothing to say so the program built, ran, and was not the program that
-    was written — `except ValueError: printf("HANDLER RAN")` printed nothing and
+    was written -- `except ValueError: printf("HANDLER RAN")` printed nothing and
     exited 0, with no diagnostic on either stream. That is the failure class
     CLAUDE.md names ("a wrong-but-exit-0 artifact that every other check is
     structurally blind to"), and 921 arms in this repository's own 400 files
@@ -892,13 +897,13 @@ def refuse_dropped_handler_arm(fn, found) -> str:
     ways out are all named, because they are different edits:
 
       * move the body into the `try` or after it, when it is really cleanup for
-        the success path — which is what most `except: log-and-carry-on` arms
+        the success path -- which is what most `except: log-and-carry-on` arms
         are, and what a `finally` expresses;
       * `raise` at the end of the arm, when the program means to fail: `raise`
         IS emitted (it flushes the pending `finally` clauses and exits), so an
         arm that only re-raises changes no answer;
       * return the value the program wants on failure, in the arm's own `return`
-        — but note that a `return` is an effect too, so it is refused as well.
+        -- but note that a `return` is an effect too, so it is refused as well.
         This is deliberate: a program whose answer DEPENDS on which arm ran is a
         program this path cannot compute, and saying so is the point.
     """
@@ -909,13 +914,13 @@ def refuse_dropped_handler_arm(fn, found) -> str:
         f"{where}{exception_type_spelling(handler)} is a handler arm with a body "
         f"this path cannot put in the image, so it is refused rather than "
         f"dropped: `formal` has no exception unwinder, so no edge runs from a "
-        f"raise site into an arm — a `raise` flushes the enclosing `finally` "
-        f"clauses and exits the process — and every statement in this arm "
+        f"raise site into an arm -- a `raise` flushes the enclosing `finally` "
+        f"clauses and exits the process -- and every statement in this arm "
         f"(`{type(stmt).__name__}`) would be absent from the program that runs. "
         f"Its effects would be silently missing: the image would build, exit 0, "
         f"and not be the program you wrote, which is the one failure a value "
         f"this compiler cannot detect on its own. An arm whose body is `pass`, "
-        f"`raise`, `continue` or `break` still builds — nothing is lost by "
+        f"`raise`, `continue` or `break` still builds -- nothing is lost by "
         f"leaving it out. Otherwise: move the work into the `try` body or after "
         f"the statement (a `finally` if it is cleanup for the success path), or "
         f"end the arm with `raise` if the program is meant to fail there.")
@@ -935,7 +940,7 @@ def refuse_uncatchable_raise(found) -> str:
     unwinder, so no edge runs from a raise site into an arm. `refuse_dropped_
     handler_arm` says that when the arm holds a statement whose absence is
     visible; this says it when the arm holds nothing and the `raise` still goes
-    past it — which is the shape `except: pass` is, and the commonest one in the
+    past it -- which is the shape `except: pass` is, and the commonest one in the
     corpus (`_HANDLER_ARM_NO_EFFECT`'s comment says so and is right about the
     ARM, which loses nothing, while saying nothing about the control flow that
     follows).
@@ -944,14 +949,14 @@ def refuse_uncatchable_raise(found) -> str:
     written, and the exit status makes it worse rather than better: CPython
     enters the arm and continues, so the statements after the `try` are part of
     the program's answer; here the `raise` leaves the image with status 1 and
-    those statements are not in it at all. The two halves of the old behaviour —
-    the arm skipped, the raise terminal — were each defensible alone. Together
+    those statements are not in it at all. The two halves of the old behaviour --
+    the arm skipped, the raise terminal -- were each defensible alone. Together
     they are a `try` that catches nothing and a program that stops where CPython
     does not.
 
     The ways out are the three that are true of this path, and the first is the
     one most of these programs want: **nothing in the `try` can raise**, so drop
-    the `except` and keep the `try` for its `finally` — which IS emitted, on
+    the `except` and keep the `try` for its `finally` -- which IS emitted, on
     every path out including the one that raises.
     """
     stmt, _try, handler, callee = found
@@ -967,11 +972,11 @@ def refuse_uncatchable_raise(found) -> str:
             # are the same function reached two ways, and the message has to
             # say which one this call site used so the reader knows which file
             # to look in.
-            how = f"the `try` body calls `{module}.{name}(…)`"
+            how = f"the `try` body calls `{module}.{name}(...)`"
         elif kind == "plain":
-            how = f"the `try` body calls `{name}(…)`"
+            how = f"the `try` body calls `{name}(...)`"
         elif kind == "method":
-            how = f"the `try` body calls the method `{name}(…)`"
+            how = f"the `try` body calls the method `{name}(...)`"
         else:
             how = ("the `try` body calls something this pass cannot resolve to a "
                    "definition")
@@ -983,7 +988,7 @@ def refuse_uncatchable_raise(found) -> str:
         f"unwinder, so no edge runs from a raise site into an arm. A `raise` "
         f"here flushes the enclosing `finally` clauses and exits the process "
         f"with status 1, which is what CPython does for an exception nothing "
-        f"catches — but CPython DOES catch this one and goes on to the "
+        f"catches -- but CPython DOES catch this one and goes on to the "
         f"statements after the `try`, so the image would build, print nothing "
         f"and exit 1 where the program prints its answer and exits 0. Nothing "
         f"is lost by leaving the ARM out (an arm of `pass`, `raise`, `continue` "
@@ -992,7 +997,7 @@ def refuse_uncatchable_raise(found) -> str:
         f"loses everything. If nothing in the `try` can raise, drop the arm and "
         f"keep the `finally`, which is emitted on every path. If the program "
         f"means to fail here, let the `raise` stand on its own outside any "
-        f"`try` — that is emitted and is CPython's own answer.")
+        f"`try` -- that is emitted and is CPython's own answer.")
 
 
 def call_result_frame_struct(call, functions: dict, decls: dict):
@@ -1007,7 +1012,7 @@ def call_result_frame_struct(call, functions: dict, decls: dict):
 
     Three conditions, each load-bearing:
 
-      * the callee is a bare name in `functions` — a lifted method call
+      * the callee is a bare name in `functions` -- a lifted method call
         (`A_m`), a dotted call (`mod.f`) and an `external_call` all name
         something whose return type is not stated here, and a receiver's own
         declared type is a different question with a different answer;
@@ -1044,9 +1049,9 @@ def module_body_refusal(stmt):
     """Why a top-level statement cannot be lowered as the module body, or None.
 
     The entry point runs the body as a function, so a statement that means
-    something only at file level — a bare `return`, a `global`/`nonlocal` that
+    something only at file level -- a bare `return`, a `global`/`nonlocal` that
     names a scope which does not exist, a `yield`/`await` that would make the
-    module a generator or a coroutine — has no meaning inside one, and the
+    module a generator or a coroutine -- has no meaning inside one, and the
     wrapper function must refuse it BEFORE it is wrapped.
 
     None for everything else, and that is most things: an ordinary statement
@@ -1066,7 +1071,7 @@ def module_body_refusal(stmt):
                 f"Move it inside a `def`")
     if kind in ("GlobalStmt", "NonlocalStmt"):
         return (f"{where}a `{kind[:-4].lower()}` declaration at file level "
-                f"names a scope that does not exist — the module's own "
+                f"names a scope that does not exist -- the module's own "
                 f"top-level statements are not a scope a `global` can refer "
                 f"to, and the synthetic function they run in has a real local "
                 f"frame instead. Move it inside a `def`")
@@ -1105,7 +1110,7 @@ def yield_bearing_functions(functions) -> list:
     stops at a nested `def`, a lambda and a comprehension because those are
     Python's own scope boundaries). A second walk with a second rule would be a
     second answer to "whose `yield` is this", and the two would disagree on
-    exactly the case that is hardest to see — a `yield` inside an inner `def`
+    exactly the case that is hardest to see -- a `yield` inside an inner `def`
     belonging to the outer one.
 
     Nested definitions are included, each reported as the function that OWNS its
@@ -1134,7 +1139,7 @@ def generator_function_refusal(functions) -> str:
     """Why a generator function is not in the image, or None when there is none.
 
     `None` is the answer for every unit without one, which is the answer for the
-    overwhelming majority — this is a scan over the module's own functions, not
+    overwhelming majority -- this is a scan over the module's own functions, not
     a per-function flag threaded through two emitters.
 
     THE ALTERNATIVE WAS THE WORST FAILURE ON THIS PATH, and it is measured
@@ -1162,7 +1167,7 @@ def generator_function_refusal(functions) -> str:
     stream, and the third printed a number CPython cannot print.
 
     So the refusal names the construct, says what CPython does, says what this
-    path would have done instead, and names a spelling that works — because a
+    path would have done instead, and names a spelling that works -- because a
     reader told only "not supported" has no next edit. A generator EXPRESSION is
     that spelling and it really does lower here, so the sentence offers it; the
     list-and-append rewrite is the other, for when the laziness is the point.
@@ -1180,17 +1185,17 @@ def generator_function_refusal(functions) -> str:
     head = names if len(gens) > 1 else f"`{gens[0].name}`"
     return (
         f"{where}{head} {'are' if len(gens) > 1 else 'is'} a GENERATOR FUNCTION "
-        f"— a `def` whose body holds a `yield`. CPython makes calling it produce "
+        f"-- a `def` whose body holds a `yield`. CPython makes calling it produce "
         f"a generator object and runs NONE of the body until something iterates "
         f"that object, one value per `next()`. This path has no value to hold a "
         f"generator and no way to resume a body part-way through, so a `yield` "
         f"lowers to its value evaluated in place and discarded: calling "
-        f"`{gens[0].name}(…)` runs the whole body at once and returns whatever "
-        f"its last statement computed, and a `for x in {gens[0].name}(…)` then "
-        f"reads that word as a container header — measured, the program died on "
+        f"`{gens[0].name}(...)` runs the whole body at once and returns whatever "
+        f"its last statement computed, and a `for x in {gens[0].name}(...)` then "
+        f"reads that word as a container header -- measured, the program died on "
         f"SIGSEGV on both backends. Build the values into a list instead "
-        f"(`xs = []` and `xs.append(…)` in a loop, then iterate `xs`), or use a "
-        f"generator EXPRESSION — `(x * 2 for x in xs)` — which is a different "
+        f"(`xs = []` and `xs.append(...)` in a loop, then iterate `xs`), or use a "
+        f"generator EXPRESSION -- `(x * 2 for x in xs)` -- which is a different "
         f"construct, is not a `def`, and does lower here.")
 
 
@@ -1228,13 +1233,13 @@ def import_bindings(stmt) -> list:
     THE reader of what an import binds in this file, and the three pieces are
     all of them load-bearing somewhere:
 
-      * the LOCAL name, which is what every read and every call site spells —
+      * the LOCAL name, which is what every read and every call site spells --
         `from m import f as g` binds `g`, and a compiler that resolves `g` by
         itself produces a BL against a symbol nothing defines;
       * the MODULE AS SPELLED, because that is the key the linked library's
         manifest is filed under. `model.dylib_export_module` falls back to
         `abi_module_name(spelling)`, so `os.path`, `._syscalls` and
-        `.._syscalls` each reach the one library that was built for them —
+        `.._syscalls` each reach the one library that was built for them --
         including the relative spellings, whose manifests are keyed by the dot
         flattened (`__syscalls`);
       * the DEFINING name, which is only ever different from the local one when
@@ -1300,10 +1305,10 @@ def imported_module_bindings(stmts) -> dict:
     """`{name this unit binds: module it came from}` over `stmts`' imports.
 
     THE reader of "which module does a bare call in this unit reach", asked by
-    `RaiseGraph` so that `f(…)` in a unit which wrote `from m import f` is a call
-    into a KNOWN module rather than a free name — the bare half of what makes an
+    `RaiseGraph` so that `f(...)` in a unit which wrote `from m import f` is a call
+    into a KNOWN module rather than a free name -- the bare half of what makes an
     imported callee resolvable, and the half that costs nothing because it is a
-    fact about this unit's own statements. The dotted half (`m.f(…)`) needs no
+    fact about this unit's own statements. The dotted half (`m.f(...)`) needs no
     binding at all: the qualifier is in the AST.
 
     **A name bound twice keeps its FIRST module**, matching `dylib_syms`'s
@@ -1317,7 +1322,7 @@ def imported_module_bindings(stmts) -> dict:
         # Three, not two: `_imported_names` keeps the DEFINING name beside the
         # local one and this table is keyed by the LOCAL spelling, so the third
         # is not wanted here. It was unpacked as two, which is a `ValueError` on
-        # every module-level import — measured as seven rows of
+        # every module-level import -- measured as seven rows of
         # `test_formal_unicode.py` red with `too many values to unpack`, and
         # invisible in every suite whose programs import nothing.
         for _bound, _module, _defining in _imported_names(stmt):
@@ -1329,14 +1334,14 @@ def imported_module_bindings(stmts) -> dict:
 # purpose: this list exists so that the X19 fall-through can be DELETED, and
 # every entry on it is a place where the fall-through survives as an accepted
 # answer. A name belongs here only because something ELSE on the path already
-# gives it a value — a backend special case, or a Python-level value that is
+# gives it a value -- a backend special case, or a Python-level value that is
 # the same in every program. `None`/`True`/`False` are deliberately NOT here:
 # both backends already materialize them before `_load_var` is reached, so
 # listing them would be a second place that decides the same thing.
 _UNRESOLVED_NAME_ALLOWED = frozenset({
     # Python's singletons. BOTH backends materialise them in `_emit_expr`
     # before `_load_var` is reached (`arm64_codegen.py:2073`,
-    # `x86_64_codegen.py:3183`), so they are placed with no local — and they
+    # `x86_64_codegen.py:3183`), so they are placed with no local -- and they
     # are on the list rather than handled here because a diagnostic that
     # re-derives their value would be a second answer to a question both
     # backends have already answered. `True`/`False` normally parse as
@@ -1398,7 +1403,7 @@ def nonlocal_write_refusal(functions) -> str:
     """Why a `nonlocal` that ASSIGNS is refused, or None when there is none.
 
     Both emitters reach the statement as `unsupported statement NonlocalStmt on
-    the formal <arch> path`, which names the AST node and nothing else — and the
+    the formal <arch> path`, which names the AST node and nothing else -- and the
     only thing that differs between the two is which machine refused. So the
     construct is named here, once, and asked from the shared pipeline.
 
@@ -1424,14 +1429,14 @@ def nonlocal_write_refusal(functions) -> str:
     time this runs, `_extract_functions` has already lifted the nested `def`'s
     body into its caller, so the frame reads as one statement list in which the
     ENCLOSING function's own initializers come FIRST and the declaration
-    follows them. Those initializers are not writes through the `nonlocal` — they
+    follows them. Those initializers are not writes through the `nonlocal` -- they
     are the cell's first value, and no later reader of the lifted copy can see
     them change. Measured on both architectures: `outer` writes `c` twice and
     `get` only READS it through `nonlocal`, and counting the enclosing frame's
     writes refused that program where CPython answers 8.
 
     **The reader is `callee_is_a_bound_value`, and it was `_names_bound_in` until
-    2026-10-05 — which does not exist in this file and never did.**
+    2026-10-05 -- which does not exist in this file and never did.**
     `_names_bound_in` is `formal/build.py`'s, and a `nonlocal` that WRITES
     reached this line and raised `NameError: name '_names_bound_in' is not
     defined`, so the whole refusal was unreachable and the construct left the
@@ -1451,7 +1456,7 @@ def nonlocal_write_refusal(functions) -> str:
         build: name '_names_bound_in' is not defined
         Traceback (most recent call last):
           File "fire.py", line 413, in _formal_executable
-          …
+          ...
           File "formal/model.py", line 41587, in nonlocal_write_refusal
             stored = _names_bound_in(fn) | {
         NameError: name '_names_bound_in' is not defined
@@ -1462,7 +1467,7 @@ def nonlocal_write_refusal(functions) -> str:
     bind this name' would be a second answer to a question `_collect_var_names`
     has already answered for the register file, and the two would disagree on
     exactly the shapes that disagree". What is asked here is the narrower
-    question the sentence above is about — is the name STORED — and it is
+    question the sentence above is about -- is the name STORED -- and it is
     `assignment_target_names` over `iter_statement_nodes(..., enter_nested_defs=
     False)`, which is the reader `formal/model.py` already has for one
     assignment's targets and the walk that reaches them. **The frame boundary is
@@ -1480,8 +1485,8 @@ def nonlocal_write_refusal(functions) -> str:
 
     The first has no store of `c` in the frame that declares the `nonlocal` and
     must keep building (CPython prints 5); the second has one and is refused.
-    A reader that asked the ENCLOSING function — which is what `iter_nodes` does,
-    because it descends into a nested `def`'s body — cannot tell them apart: both
+    A reader that asked the ENCLOSING function -- which is what `iter_nodes` does,
+    because it descends into a nested `def`'s body -- cannot tell them apart: both
     names are locals of `main`. Nor can one that counts the WHOLE flattened
     frame, which is what the `_extract_functions` lifting above makes the only
     frame there is: the third program, `outer` writing `c` twice and `get`
@@ -1725,7 +1730,7 @@ def capturing_lambda_refusal(free, base: str) -> str:
     `free` is `free_names_in_lambda`'s answer minus the lambda's own parameters:
     the names the body reads that the enclosing function, not the lambda, holds.
     `base` is the name the lambda would have been lifted under, which is the
-    caller's local (`f` for `f = lambda …`, the enclosing function's name for one
+    caller's local (`f` for `f = lambda ...`, the enclosing function's name for one
     written at a call site) and is quoted so a reader can find the line.
 
     The lift is to a module-level function of the lambda's OWN declared
@@ -1762,31 +1767,31 @@ def name_resolves_without_a_local(name: str) -> bool:
 
     The complete list, and it is short. Anything not on it and not a parameter,
     not a local of the reading function and not a folded module constant is a
-    name the build cannot place, and `_load_var` refuses it — which is the
+    name the build cannot place, and `_load_var` refuses it -- which is the
     whole point: the arm64 X19 fall-through and the x86-64 zero fall-through
     were the two architectures' answers to a question neither of them had."""
     return name in _UNRESOLVED_NAME_ALLOWED
 
 
 def is_type_name(name: str) -> bool:
-    """True when `name` spells a TYPE on this path — not a value.
+    """True when `name` spells a TYPE on this path -- not a value.
 
     The union of the four tables that already know type names, and the union is
     the point: each answers a different question, so a name in only one of them
     is still a type.
 
-      * `POINTEE_WIDTHS` — types with a known width, and the only table
+      * `POINTEE_WIDTHS` -- types with a known width, and the only table
         `NoneType` is in;
-      * `INT_TYPE_CTORS` / `IDENTITY_TYPE_CTORS` — what a bare call `T(x)`
+      * `INT_TYPE_CTORS` / `IDENTITY_TYPE_CTORS` -- what a bare call `T(x)`
         means, read through `type_constructor_kind`;
-      * `UNREPRESENTABLE_TYPE_CTORS` — real types this path cannot build a
-        value of (`DType`, `Optional`, `SIMD`, …), which is a statement about
+      * `UNREPRESENTABLE_TYPE_CTORS` -- real types this path cannot build a
+        value of (`DType`, `Optional`, `SIMD`, ...), which is a statement about
         the VALUE and not about whether the name is a type;
       * `Self`, which is a type and appears in no table.
 
     A struct this unit compiles is deliberately NOT here: `check_module_symbols`
-    already places those names, and its own docstring says why — "a struct is
-    not a value and has no register" — which is the same fact stated for the
+    already places those names, and its own docstring says why -- "a struct is
+    not a value and has no register" -- which is the same fact stated for the
     case that reaches it.
 
     Read this only to decide which WORD a refusal uses. It must never be used to
@@ -1803,7 +1808,7 @@ def type_as_value_refusal(name: str, fn_name: str) -> str:
     """A TYPE read where a value is required.
 
     `unresolved_name_refusal` enumerates the four places a NAME can live on this
-    path — a register, a spill slot, a receiver field's frame, a folded
+    path -- a register, a spill slot, a receiver field's frame, a folded
     module-level constant. That enumeration is right for a value and it is
     wrong here in a way worth naming: a type is in none of the four because a
     type is not a value and never was. The reader is sent to the register
@@ -1811,16 +1816,16 @@ def type_as_value_refusal(name: str, fn_name: str) -> str:
 
     The measured cost of that: `check_module_symbols` over the 664 stdlib
     `.mojo` files reported 93 files as "'<name>' has no home", and 52 of those
-    names are types — `NoneType`, `DType`, `Int`, `Self`, `String`, `Byte`,
+    names are types -- `NoneType`, `DType`, `Int`, `Self`, `String`, `Byte`,
     `UInt8`, `UInt64`. The other 41 are unchanged and correct: they name values
-    (`debug_assert`, `rebind`, `__is_run_in_comptime_interpreter`, …) that
+    (`debug_assert`, `rebind`, `__is_run_in_comptime_interpreter`, ...) that
     really are read where there is no storage, and for those the storage
     enumeration is the right story. `std/sys/_assembly.mojo:94`'s
     `comptime if result_type == NoneType:` is one of the 52.
 
     A COMPARISON of two types is the common shape, and it is the one this
     message is really about: `t == NoneType` with `t` a `comptime` type
-    parameter compares two types, which needs a type to BE a value — a tag per
+    parameter compares two types, which needs a type to BE a value -- a tag per
     type, interned, and the SAME on both sides of a dylib boundary, so it
     cannot be a per-unit small integer. That is reflection-table work and it
     belongs to whoever owns the type table; this message says so rather than
@@ -1837,33 +1842,33 @@ def type_as_value_fact(name: str, fn_name: str = "") -> str:
     """The type-is-not-a-value SENTENCE, on its own.
 
     Split from `type_as_value_refusal` because a name can be a type AND have a
-    more specific story — a module symbol imported from another module, whose
-    message `tools/formal_sweep.py` parses — and in that case the two facts are
+    more specific story -- a module symbol imported from another module, whose
+    message `tools/formal_sweep.py` parses -- and in that case the two facts are
     both true and both worth saying. `fn_name` is optional here because this
     half is also appended to a message that already carries it."""
     who = f"{fn_name}: " if fn_name else ""
     return (f"{who}{name!r} is a TYPE, and a type is not a value on this path: "
             f"a value here is one 64-bit word, and a type is not one thing a "
             f"word can hold. So there is no register, spill slot, frame field "
-            f"or folded constant this could live in — the question those four "
+            f"or folded constant this could live in -- the question those four "
             f"places answer is the wrong question for a type. Comparing a "
             f"`comptime` type parameter against a type name (`t == {name}`), "
             f"testing one with `is`, or passing one as an argument all need "
             f"types to be values: an interned tag per type, identical on both "
             f"sides of a dylib boundary, which is reflection-table work this "
             f"path does not have. Branch on something the word model can tell "
-            f"apart — a flag or an extra parameter the caller passes, a "
+            f"apart -- a flag or an extra parameter the caller passes, a "
             f"separate function per case, or a property of the value itself "
             f"rather than of its type.")
 
 
 def comptime_fold_refusal(name: str) -> str:
-    """The refusal for a `comptime NAME = …` whose value is not a constant.
+    """The refusal for a `comptime NAME = ...` whose value is not a constant.
 
     ARCH-FREE and shared, which is the whole point: arm64 carried the text
     inline and x86-64 had no version of it at all, so one construct came back
     with two different messages from the two architectures that are supposed to
-    be one language implementation. x86-64's was worse than merely different —
+    be one language implementation. x86-64's was worse than merely different --
     it refused the *statement shape* one layer up, so a program whose only
     problem was a `len()` over a runtime parameter was told it used a statement
     this path does not support, and a reader went looking for that statement.
@@ -1877,7 +1882,7 @@ def comptime_fold_refusal(name: str) -> str:
         f"comptime {name} = ... does not fold to a compile-time constant on "
         f"this path, so there is no value to materialize at the reads that "
         f"follow. A `comptime` binding is compile-time state, which is why it "
-        f"cannot be a value that only exists while the function runs — an "
+        f"cannot be a value that only exists while the function runs -- an "
         f"initializer over a parameter, or over anything computed, is not "
         f"knowable here. Make the initializer a literal (or an expression of "
         f"literals and other `comptime` names), or bind it with an ordinary "
@@ -1890,7 +1895,7 @@ def export_rule_for(name: str, module: str, link_line=None,
 
     The one reader of `reflect.export_exclusions` for a REFUSAL, so that a
     message about "the export rule" can name the rule that actually applied
-    instead of enumerating the four candidates — and can say, for the case that
+    instead of enumerating the four candidates -- and can say, for the case that
     is not an exclusion at all, that the module declares no such name.
 
     The source comes from either
@@ -1902,13 +1907,13 @@ def export_rule_for(name: str, module: str, link_line=None,
         the diagnostic itself uses.
 
     Returns `(rule, declared)`:
-      * `(EXCL_*, True)`  — the module declares `name` and the rule excluded it;
-      * `(None, False)`   — the module declares no function or struct by that
+      * `(EXCL_*, True)`  -- the module declares `name` and the rule excluded it;
+      * `(None, False)`   -- the module declares no function or struct by that
         name at all (the `now` in `runtime/stdlib_wrapper.mojo`, and an alias
         spelled as its target's name);
-      * `(None, True)`    — declared and NOT excluded, which cannot be why a call
+      * `(None, True)`    -- declared and NOT excluded, which cannot be why a call
         reached a refusal (see `(None, None)` in the caller);
-      * `(None, None)`    — no source could be read, so nothing is claimed.
+      * `(None, None)`    -- no source could be read, so nothing is claimed.
     """
     text = None
     if source:
@@ -1932,7 +1937,7 @@ def export_rule_for(name: str, module: str, link_line=None,
             break
     if text is None:
         return None, None
-    import reflect                                   # lazy — pulls the backend
+    import reflect                                   # lazy -- pulls the backend
     try:
         parsed = reflect.Parser(reflect.py_tokenize(text)).parse_module()
         excluded = reflect.export_exclusions(text, parsed)
@@ -1952,11 +1957,11 @@ def _export_rule_why() -> dict:
     import reflect
     return {
         reflect.EXCL_PRIVATE:
-            "a name with a leading `_` is private — the source saying it is not "
+            "a name with a leading `_` is private -- the source saying it is not "
             "for another module",
         reflect.EXCL_GENERIC:
             "a generic template is not one symbol but one per instantiation, "
-            "and each instantiation is the boundary symbol — "
+            "and each instantiation is the boundary symbol -- "
             "`formal/monomorph.py` compiles one into the defining module's "
             "library when an importer asks for it, and a bare call asks for "
             "none",
@@ -1975,20 +1980,20 @@ def _generic_inference_tail(name: str) -> str:
     return (
         f"A generic template's instantiations ARE compiled into that module's "
         f"library when an importer asks for them (`formal/monomorph.py`), so "
-        f"this call is one that asked for none — it names no type argument, or "
+        f"this call is one that asked for none -- it names no type argument, or "
         f"names one that is a value rather than a type, or spells the template "
         f"as `module.{name}`. **If the call names no type argument at all, the "
         f"SOURCE is right and this path is short**: Mojo infers a template "
-        f"call's type arguments, so `{name}(…)` with no bracket is correct "
-        f"code — the stdlib's own `FormatStruct(writer, \"Allocation\")` is "
-        f"spelled that way — and this path infers them only from DECLARED argument types (a written annotation, `x^` of one, a `self.f` field, or a call with a declared `->`), never from a literal or an unwritten type. Its demand "
+        f"call's type arguments, so `{name}(...)` with no bracket is correct "
+        f"code -- the stdlib's own `FormatStruct(writer, \"Allocation\")` is "
+        f"spelled that way -- and this path infers them only from DECLARED argument types (a written annotation, `x^` of one, a `self.f` field, or a call with a declared `->`), never from a literal or an unwritten type. Its demand "
         f"pipeline otherwise reads type arguments off an explicit bracket, so this bare call "
         f"arrives here with no instantiation to bind; the inference, the 123 "
         f"measured files it is worth, and the shape of the missing piece are "
         f"in bugs/FORMAL_a_bare_call_to_a_template_whose_type_arguments_are_"
         f"inferrable.md. So write the operation in this module, or call a "
-        f"public function that does it — which is the same program with a "
-        f"definition this image can bind. Spelling it `{name}[<a type>](…)` "
+        f"public function that does it -- which is the same program with a "
+        f"definition this image can bind. Spelling it `{name}[<a type>](...)` "
         f"will carry the instantiation, and is a workaround for this gap rather "
         f"than a correction to your code")
 
@@ -2029,7 +2034,7 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     (`formal/build.py::export_rule_for`) because that is the only place the rule
     can be stated truthfully. It is one of `reflect.EXCL_PRIVATE`/`_GENERIC`/
     `_OVERLOADED`/`_CLIB`, or `reflect.EXCL_ABSENT` when the module declares no
-    name under this spelling at all — which is the fifth answer and is NOT an
+    name under this spelling at all -- which is the fifth answer and is NOT an
     exclusion. When it is None (a caller with no link line or no readable
     source, and the module-level-store path in `formal/imports.py`) the sentence
     falls back to enumerating the four candidate rules, which is what it did
@@ -2041,7 +2046,7 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     Distinct from `module_global_refusal` because the two are different facts,
     and the generic one is FALSE about this one. `f[x](...)` roots at a name,
     `check_module_symbols` sees a bare `IdentExpr` that is not a local, and the
-    imported case answered "a module-level name is not exported as a word —
+    imported case answered "a module-level name is not exported as a word --
     there is no storage for it" about what is a call: a call needs a SYMBOL, and
     the question is whether the library has one, not whether a value has a home.
     A reader sent by the old wording to look for storage finds a `_`-prefixed
@@ -2051,7 +2056,7 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     is `reflect.collect_exports_src`'s rule and is the same rule the dylib
     build's own `no_public_api_reason` reports by: a leading `_`, a generic
     template (each instantiation is its own symbol, compiled into the defining
-    module's library on demand — `formal/monomorph.py`), an overload (no one
+    module's library on demand -- `formal/monomorph.py`), an overload (no one
     symbol denotes it) or a C library name. `_get_kgen_string` in
     `std/sys/_assembly.mojo` is the first two at once, and it is the terminal
     construct for nineteen swept files.
@@ -2061,16 +2066,16 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     module's own source. The fallback below (no source readable) still
     enumerates the four, but every caller that has the source passes the answer,
     so a reader of the export-gate row gets "it is a generic template" rather
-    than four candidates — and the file whose name the module does not declare
+    than four candidates -- and the file whose name the module does not declare
     at all (`runtime/stdlib_wrapper.mojo`'s `from time import now`) gets
     `declared=False` and the sentence that says so.
 
     **The generic clause is no longer a claim that this path cannot do the
-    thing** — it can, and it did so the moment it was asked, so saying so here
+    thing** -- it can, and it did so the moment it was asked, so saying so here
     would be false in the direction this document opens with.  What is left is
     narrower and is what the sentence now says: the call that arrives here has
     NOT been resolved to an instantiation, and the three ways that happens are
-    all in `formal/monomorph.py::demands` — a BARE call names no type argument
+    all in `formal/monomorph.py::demands` -- a BARE call names no type argument
     at all, an argument that is a VALUE rather than a type (`Pair[t]()` with
     `var t = Float64` above it) has no concrete spelling to mangle, and a
     DOTTED application `mod.G[T]()` is refused by
@@ -2081,8 +2086,8 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     **And the last sentence says the BARE case is CORRECT SOURCE, because it
     was telling a reader to edit working stdlib.** In Mojo a template call's type
     arguments are inferred: `FormatStruct(writer, "Allocation")` with no bracket
-    is the spelling the stdlib uses, and the previous wording — "spell it as
-    `name[<a type>](…)` and the library will carry the instantiation" — asked
+    is the spelling the stdlib uses, and the previous wording -- "spell it as
+    `name[<a type>](...)` and the library will carry the instantiation" -- asked
     exactly that file to be changed for a gap in this path. That is the
     `refuse_without:` defect in its purest form: a repair that is wrong about
     correct code. So the sentence now names what is missing (the inference),
@@ -2093,7 +2098,7 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     who = f"{fn_name}: " if fn_name else ""
     mod = getattr(sym, "module", None)
     # The rule that ACTUALLY applied, when the defining module's source was read
-    # (`export_rule_for`) — one sentence instead of four candidates, so a reader
+    # (`export_rule_for`) -- one sentence instead of four candidates, so a reader
     # is not sent to look for an underscore, a bracket, a second definition and
     # a C name in a file that has none of them.
     if rule is not None:
@@ -2111,23 +2116,23 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
                     f"template's instantiations ARE compiled into that module's "
                     f"library when an importer asks for them "
                     f"(`formal/monomorph.py`), so this call is one that asked "
-                    f"for none — it names no type argument, or names one that is "
+                    f"for none -- it names no type argument, or names one that is "
                     f"a value rather than a type, or spells the template as "
                     f"`module.{name}`. **If the call names no type argument at "
                     f"all, the SOURCE is right and this path is short**: Mojo "
-                    f"infers a template call's type arguments, so `{name}(…)` "
-                    f"with no bracket is correct code — the stdlib's own "
+                    f"infers a template call's type arguments, so `{name}(...)` "
+                    f"with no bracket is correct code -- the stdlib's own "
                     f"`FormatStruct(writer, \"Allocation\")` is spelled that way "
-                    f"— and this path infers them only from DECLARED argument types (a written annotation, `x^` of one, a `self.f` field, or a call with a declared `->`), never from a literal or an unwritten type. Its demand "
+                    f"-- and this path infers them only from DECLARED argument types (a written annotation, `x^` of one, a `self.f` field, or a call with a declared `->`), never from a literal or an unwritten type. Its demand "
                     f"pipeline otherwise reads type arguments off an explicit bracket, so "
                     f"this bare call arrives here with no instantiation to bind; "
                     f"the inference, the 123 measured files it is worth, and the "
                     f"shape of the missing piece are in "
                     f"bugs/FORMAL_a_bare_call_to_a_template_whose_type_"
                     f"arguments_are_inferrable.md. So write the operation in this "
-                    f"module, or call a public function that does it — which is "
+                    f"module, or call a public function that does it -- which is "
                     f"the same program with a definition this image can bind. "
-                    f"Spelling it `{name}[<a type>](…)` will carry the "
+                    f"Spelling it `{name}[<a type>](...)` will carry the "
                     f"instantiation, and is a workaround for this gap rather "
                     f"than a correction to your code")
         return (f"{who}`{name}` is called, and it is imported from `{mod}`, so "
@@ -2136,7 +2141,7 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
                 f"rule applied to the DECLARATION: {why}. The exclusion is "
                 f"measured and settled in bugs/FORMAL_known_limits.md §1.1, and "
                 f"the generic case in §1.2.")
-    # …and the case that is NOT an exclusion at all: the module's own source
+    # ...and the case that is NOT an exclusion at all: the module's own source
     # declares no such name. `runtime/stdlib_wrapper.mojo`'s `from time import
     # now` is this, and the old four-candidate sentence sent the reader to look
     # for an underscore, a bracket, a second definition and a libSystem name in
@@ -2148,8 +2153,8 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
                 f"`doc/ABI.md`'s export rule (a leading `_`, a generic template, "
                 f"an overload, a C library name) is not the reason and none of "
                 f"its four clauses applies. The name is coming from somewhere "
-                f"other than `{mod}`'s own source — an alias or a re-export "
-                f"spelled in the importer, or a misspelling — so check the "
+                f"other than `{mod}`'s own source -- an alias or a re-export "
+                f"spelled in the importer, or a misspelling -- so check the "
                 f"spelling and what `{mod}` actually declares before changing "
                 f"the call.")
     return (f"{who}`{name}` is called, and it is imported from `{mod}`, so the "
@@ -2157,7 +2162,7 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
             f"export it, and the reason is `doc/ABI.md`'s export rule rather "
             f"than anything about this call: a name with a leading `_` is "
             f"private, a generic template is not one symbol but one per "
-            f"instantiation (`_get_kgen_string[asm]()` is the measured case — "
+            f"instantiation (`_get_kgen_string[asm]()` is the measured case -- "
             f"both at once), an overload has no single symbol, and a C library "
             f"name like `exit` or `write` is provided by libSystem. The "
             f"exclusion is measured and settled in "
@@ -2173,7 +2178,7 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
         f"That module does not export it, and the reason is `doc/ABI.md`'s "
         f"export rule rather than anything about this call: a name with a "
         f"leading `_` is private, a generic template is not one symbol but one "
-        f"per instantiation (`_get_kgen_string[asm]()` is the measured case — "
+        f"per instantiation (`_get_kgen_string[asm]()` is the measured case -- "
         f"both at once), an overload has no single symbol, and a C library "
         f"name like `exit` or `write` is provided by libSystem. The exclusion "
         f"is measured and settled in bugs/FORMAL_known_limits.md §1.1, and the "
@@ -2187,7 +2192,7 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
 
     A DIFFERENT fact from `module_global_refusal`'s "imported" arm, and the
     difference is the whole of this function. That arm is raised about a BARE
-    name — `from sys import argv`, then `argv` — and it says "this name's value
+    name -- `from sys import argv`, then `argv` -- and it says "this name's value
     is a real global with nowhere to live". It is true there, because `argv`
     genuinely is a global of `sys`.
 
@@ -2196,7 +2201,7 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
     library on the link line, and the thing being read is its ATTRIBUTE `argv`.
     Saying "there is no storage for a variable called `sys`" is a claim about a
     variable that does not exist, and it sends the reader to look for storage for
-    the one name in the program that needs none — measured, this is what
+    the one name in the program that needs none -- measured, this is what
     `t_argv.mojo`, `mojo.mojo`, `tools/ab_filelist.py`, `tools/audit_determinism.py`,
     `tools/ci_line.py` and `tools/detach.py` were each refused with, on both
     architectures, all six of them naming `sys`.
@@ -2205,32 +2210,32 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
     publish, which is the same fact `dylib_extern_symbol` states for a dotted
     CALL: a dylib exports functions (as symbols) and module-level names the
     build FOLDED TO A LITERAL (as values, because a literal needs no storage to
-    cross). `sys.argv` is neither — it is a list, and §(4) of
+    cross). `sys.argv` is neither -- it is a list, and §(4) of
     `FORMAL_module_state_no_storage.md (deleted)` records that the command line is
     gone before the first statement runs, so there is nothing in it either.
 
     **`variables` is the half that keeps the sentence true.** "A list, an
     object or a stream has no representation as a word" is FALSE about a name
     like `G` in `mylib.G` where `mylib` declares `G = 5` and also writes it
-    through `global` — an `Int` crosses fine, and what stops it is that its
+    through `global` -- an `Int` crosses fine, and what stops it is that its
     value is not the same in both modules. So a leaf the module publishes as a
     VARIABLE gets its own sentence, naming the reason and the repair: the
     module's own accessor is the spelling, and that one WORKS (measured both
-    architectures — `mylib.setg(9)` then `mylib.get()` answers 9, where
+    architectures -- `mylib.setg(9)` then `mylib.get()` answers 9, where
     `mylib.G` used to answer the folded 5). A refusal whose stated reason is
     false about the name it names sends the reader after a capability the name
     does not need, which is the defect this function was written to remove.
 
     **`containers` is the second half of the same repair, and it exists because
     the variable arm was reached with a name it is false about.** A module-level
-    `TABLE = [10,20,30]` that nothing writes has a `__DATA` slot — the blob is
-    static data — and used to be published in the same list as `G`, so
+    `TABLE = [10,20,30]` that nothing writes has a `__DATA` slot -- the blob is
+    static data -- and used to be published in the same list as `G`, so
     `mylib.TABLE` was refused for "that module's own functions write it through
     `global`" in a module that writes nothing at all (measured, both
     architectures). It is a CONSTANT: the build knows its value, and what does
     not cross is the ADDRESS, because `doc/ABI.md`'s export rule publishes
     functions and folded words and a blob is neither. So it gets its own
-    sentence too, and the repair is an accessor that hands back an element —
+    sentence too, and the repair is an accessor that hands back an element --
     the same spelling that works for a variable, and for the same reason: the
     accessor is code, and code is what a dylib exports.
 
@@ -2242,13 +2247,13 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
     **And it is what makes the LAST arm possible, which is the third instance of
     the disease this function was written to remove.** With the published set in
     hand, "`{module}` publishes no `{leaf}`" is a question this function can
-    answer, and until 2026-10-04 it did not — every name that was not a
+    answer, and until 2026-10-04 it did not -- every name that was not a
     published variable and not a published container fell into one arm that
     said "`{leaf}` is one: a list, an object or a stream". That is FALSE of most
     of what reaches it. Measured, `formal/hostmods/sys.mojo` declares NONE of
-    `argv`, `stderr`, `stdout`, `path`, `modules` or `executable` — its own
+    `argv`, `stderr`, `stdout`, `path`, `modules` or `executable` -- its own
     module docstring lists them as deliberately absent, and the doc's §(4)
-    records why — so all six were refused with a claim about a value on the
+    records why -- so all six were refused with a claim about a value on the
     other side of the boundary that was not there. `sys.executable` is the
     sharpest instance: a PATH is a `char *`, which is one folded word and is
     exactly what the message two clauses earlier says crosses, and the reason
@@ -2256,14 +2261,14 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
     on this path, and the `__file__` route would put one build's `-o` into a
     content-addressed dylib's cache key) rather than a representation. So the
     arm now asks the published set first, and keeps the VARIABLE sentence for
-    the names it is true of — which is the discipline this function's own
+    the names it is true of -- which is the discipline this function's own
     docstring states for the two arms above it, applied to the third."""
     who = f"{fn_name}: " if fn_name else ""
     shown = ", ".join(sorted(published)[:8])
     if len(published) > 8:
-        shown += ", …"
+        shown += ", ..."
     if not shown:
-        shown = ("nothing under a name a caller can bind — every name it "
+        shown = ("nothing under a name a caller can bind -- every name it "
                  "publishes is re-exported, and the modules it re-exports from "
                  "publish none of this one")
     if leaf in set(variables or ()):
@@ -2275,8 +2280,8 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
                 f"declares it at module level: a name whose one value the build "
                 f"knows crosses the boundary by substitution, because there is "
                 f"exactly one of it in a whole program, and this one has a second "
-                f"writer — so the importer would materialize the value `{module}` "
-                f"STARTED at. What `{module}` publishes: {shown} — give the "
+                f"writer -- so the importer would materialize the value `{module}` "
+                f"STARTED at. What `{module}` publishes: {shown} -- give the "
                 f"module an accessor (`def get_{leaf}(): global {leaf}; return "
                 f"{leaf}`) and call that, which reads the same slot and lowers "
                 f"today. `FORMAL_module_state_no_storage.md (deleted)` §(2) records "
@@ -2284,14 +2289,14 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
                 f"function that reads it")
     if leaf in set(containers or ()):
         return (f"{who}{spelling} reads {leaf!r}, which is a module-level "
-                f"CONSTANT of `{module}` — its only writer is its own "
+                f"CONSTANT of `{module}` -- its only writer is its own "
                 f"module-level statement, so there is exactly one value of it in "
-                f"a whole program — whose value is laid out in `{module}`'s own "
+                f"a whole program -- whose value is laid out in `{module}`'s own "
                 f"`__DATA` as a run of words. What does not cross is the "
                 f"ADDRESS: a dylib publishes its functions (as symbols, so "
                 f"`{module}.fn(...)` lowers) and its module-level names the "
                 f"build FOLDED TO A LITERAL (as values, so `{module}.K = 1` "
-                f"lowers), and a container is neither — it is a block of static "
+                f"lowers), and a container is neither -- it is a block of static "
                 f"data at an address chosen when the library was linked, which "
                 f"this image cannot have known. So this is a missing "
                 f"capability and not a missing value, and the spelling that "
@@ -2305,14 +2310,14 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
         return (f"{who}{spelling} reads {leaf!r} out of the imported module "
                 f"`{module}`, and a module is not a value this path can place: "
                 f"there is no register, frame slot or `__DATA` word for it "
-                f"because it is not one — it is the library on this link line, "
+                f"because it is not one -- it is the library on this link line, "
                 f"and what a dylib publishes is its FUNCTIONS (as symbols, so "
                 f"`{module}.fn(...)` lowers) and its module-level names the "
                 f"build FOLDED TO A LITERAL (as values, so `{module}.K = 1` "
-                f"lowers — there is exactly one value of a folded module-level "
+                f"lowers -- there is exactly one value of a folded module-level "
                 f"name in a whole program, so the importer materializes the "
                 f"same one). `{module}` publishes no {leaf!r}, so there is "
-                f"nothing on the other side of the boundary to read — which is "
+                f"nothing on the other side of the boundary to read -- which is "
                 f"a DIFFERENT fact from \"it is there and cannot cross\", and "
                 f"the two have different repairs: a name the module's own "
                 f"functions write through `global` gets the sentence above, "
@@ -2328,10 +2333,10 @@ def module_attribute_refusal(spelling: str, module: str, leaf: str,
     return (f"{who}{spelling} reads {leaf!r} out of the imported module "
             f"`{module}`, and a module is not a value this path can place: "
             f"there is no register, frame slot or `__DATA` word for it because "
-            f"it is not one — it is the library on this link line, and what a "
+            f"it is not one -- it is the library on this link line, and what a "
             f"dylib publishes is its FUNCTIONS (as symbols, so "
             f"`{module}.fn(...)` lowers) and its module-level names the build "
-            f"FOLDED TO A LITERAL (as values, so `{module}.K = 1` lowers — "
+            f"FOLDED TO A LITERAL (as values, so `{module}.K = 1` lowers -- "
             f"there is exactly one value of a folded module-level name in a "
             f"whole program, so the importer materializes the same one). What "
             f"it cannot publish is a VARIABLE, and `{leaf}` is one: a list, an "
@@ -2348,7 +2353,7 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
     """The one-line diagnostic for a module-level name this path cannot read.
 
     Says which of the four kinds it is and what would have to be true, because
-    the four have four different repairs and the previous answer — a register —
+    the four have four different repairs and the previous answer -- a register --
     named none of them."""
     who = f"{fn_name}: " if fn_name else ""
     if sym is None:
@@ -2366,20 +2371,20 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
         # The module is spelled in BACKTICKS, not in single quotes, and that is
         # not a style preference. `tools/formal_sweep.py` reads a quoted
         # identifier, asks whether the swept file imports it, and files the
-        # verdict as `not-answerable/unresolved-import` when it does — so a
+        # verdict as `not-answerable/unresolved-import` when it does -- so a
         # single-quoted module name here reclassified thirteen stdlib files
         # from `codegen/dependency` (an accurate "the backend refused a
         # construct in a module this file imports") into "imports a module
         # that is neither host nor in this backend's module set", which is
         # false: the module resolves, and a construct inside it does not
-        # lower. The sweep's own comment says the house style — "a codegen
+        # lower. The sweep's own comment says the house style -- "a codegen
         # diagnostic quotes nothing of this shape (`self.<field>` is in
-        # backticks)" — and this is the case that makes it load-bearing.
+        # backticks)" -- and this is the case that makes it load-bearing.
         #
         # What a dylib DOES publish, because the sentence has to be true as
         # well as discouraging and the previous one named a repair that does
         # not lower: its FUNCTIONS, as symbols, and its module-level names the
-        # build FOLDED TO A LITERAL, as values — a literal needs no storage to
+        # build FOLDED TO A LITERAL, as values -- a literal needs no storage to
         # cross the boundary (there is exactly one value of a folded
         # module-level name in a whole program), so the importer materializes
         # the same one in its own image. A name that reached this refusal is
@@ -2392,8 +2397,8 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
         # `from lookups import TABLE`, where `lookups` declares
         # `TABLE = [10,20,30]` and writes nothing, was refused as "this name's
         # value is a real global with nowhere to live" (measured, both
-        # architectures). It has a home — the defining library lays the blob out
-        # in its `__DATA` — and it is a CONSTANT, so the two facts worth saying
+        # architectures). It has a home -- the defining library lays the blob out
+        # in its `__DATA` -- and it is a CONSTANT, so the two facts worth saying
         # are "nothing writes it" and "the ADDRESS is what does not cross". The
         # dotted spelling of the same read has said both since
         # `module_attribute_refusal` grew its arms, and a refusal must not be
@@ -2407,14 +2412,14 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
                     f"declares it at module level: a name whose one value the "
                     f"build knows crosses the boundary by substitution, because "
                     f"there is exactly one of it in a whole program, and this "
-                    f"one has a second writer — so the importer would "
+                    f"one has a second writer -- so the importer would "
                     f"materialize the value `{mod}` STARTED at. Give `{mod}` an "
                     f"accessor (`def get_{name}(): global {name}; return {name}`) "
                     f"and call that, which reads the same slot and lowers today")
         if name in set(containers or ()):
             return (f"{who}{name!r} is imported from `{mod}`, where it is a "
                     f"module-level CONSTANT whose only writer is its own "
-                    f"module-level statement — its value is laid out in "
+                    f"module-level statement -- its value is laid out in "
                     f"`{mod}`'s `__DATA` as a run of words, and there is exactly "
                     f"one of it in a whole program. What does not cross is the "
                     f"ADDRESS: a dylib publishes functions and folded literals, "
@@ -2428,13 +2433,13 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
         return (f"{who}{name!r} is imported from `{mod}`, and it is a "
                 f"module-level name of another module. This path compiles an "
                 f"import into a dylib, and a dylib publishes FUNCTIONS and "
-                f"folded CONSTANTS — a name whose value the build knows "
+                f"folded CONSTANTS -- a name whose value the build knows "
                 f"(`{mod}.K = 1`, `{mod}.S = \"x\"`, a `comptime` constant) "
                 f"lowers, and a call `{mod}.fn(...)` lowers. What it cannot "
                 f"publish is a VARIABLE: there is no storage for one here, "
                 f"because every value a formal program can name lives in a "
                 f"function's own stack scratch, which is reclaimed when the "
-                f"function returns — and a list, a stream object or a function "
+                f"function returns -- and a list, a stream object or a function "
                 f"used as a value is one of those, not a constant. So this "
                 f"name's value is a real global with nowhere to live, which is "
                 f"a property of the value model rather than of this call: "
@@ -2454,7 +2459,7 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
                 f"this path. A function's own `comptime NAME = ...` is a "
                 f"compile-time value the backend can materialize at its read, "
                 f"but a MODULE-level one is not in scope in any function, so "
-                f"there is no binding for the read to consult — and a name "
+                f"there is no binding for the read to consult -- and a name "
                 f"with no binding is not answered from a register. Make the "
                 f"value a literal, or move the `comptime` declaration into "
                 f"the function that reads it")
@@ -2463,7 +2468,7 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
             f"function's own stack scratch, and that scratch is reclaimed "
             f"when the function returns, so a name that outlives every frame "
             f"has nowhere to live. A module-level name whose value the build "
-            f"can FOLD is substituted at every read and needs no storage — "
+            f"can FOLD is substituted at every read and needs no storage -- "
             f"this one is not literal-only, so its value is not known before "
             f"the program runs. Make the module-level binding a literal (or "
             f"literal-only arithmetic on literals), or move the computation "
@@ -2485,14 +2490,14 @@ def module_global_refusal(name: str, sym, fn_name: str, variables=None,
 # disagree about WHICH names have a slot or WHERE one is, because the bytes the
 # linker writes into `__DATA` and the address a backend loads from are two halves
 # of one fact. A backend that computed the offset itself would agree with the
-# linker only by coincidence — the class of bug this file was written to stop
+# linker only by coincidence -- the class of bug this file was written to stop
 # (arm64 reading X19 where x86-64 read 0, for one program and one name).
 #
 # ONE WORD PER SLOT, and that is the value model rather than a simplification.
 # A formal value is one 64-bit word, so a slot is one word: an int, a bool, or a
 # pointer to a container blob that ALSO lives in `__DATA`. What it cannot hold
 # is a pointer into a frame, because a frame is reclaimed when its function
-# returns — which is why `collect_global_slots` accepts a module-level container
+# returns -- which is why `collect_global_slots` accepts a module-level container
 # literal (its blob is built once, statically, and has the lifetime a global
 # needs) and `global_value_refusal` is where a value that does not fit is said.
 
@@ -2507,7 +2512,7 @@ container global needs a BLOB beside the slot rather than more words here."""
 #: How many words `__DATA` reserves AFTER the slots for the BACKEND's own
 #: bookkeeping: the initializer flag, the stack floor, the cached `RLIMIT_STACK`
 #: and the 16-byte `getrlimit` scratch (two words). **One number, and four places
-#: have to agree about it** — the allocation in `build_data_image`, the three
+#: have to agree about it** -- the allocation in `build_data_image`, the three
 #: `GlobalDataImage.stack_*_offset` properties, and `build_data_image`'s
 #: `tail_base`.
 #:
@@ -2517,7 +2522,7 @@ container global needs a BLOB beside the slot rather than more words here."""
 #: floor, the cached limit and the scratch were a container's elements. arm64's
 #: guard writes 16 bytes of `RLIMIT_STACK` into the scratch once per process, on
 #: a path nothing else writes, and measured on `L = [1, 2]` with
-#: `print("v:", L[0])` the image built, printed nothing and exited 1 — on both
+#: `print("v:", L[0])` the image built, printed nothing and exited 1 -- on both
 #: architectures, with nothing refused. An `int` or a `str` global was
 #: unaffected, because their slot words are not in the tail.
 GLOBAL_RESERVED_WORDS = 5
@@ -2529,16 +2534,16 @@ class GlobalSlot:
     `index` is the slot's ordinal in the image's slot table. The linker places it
     at `GLOBAL_SLOT_BYTES * index` into `__DATA` and a backend loads from that
     same address, so the two agree by construction rather than by both being
-    right — `build_data_image` below is where the offset becomes bytes, and both
+    right -- `build_data_image` below is where the offset becomes bytes, and both
     sides read their number from here.
 
     `init` is the static initializer, one of
 
-      * `("int", n)`    — a literal integer, already a signed 64-bit word
-      * `("blob", shape, w)` — the address of a container blob `w` of that
+      * `("int", n)`    -- a literal integer, already a signed 64-bit word
+      * `("blob", shape, w)` -- the address of a container blob `w` of that
         shape, also in `__DATA`
-      * `("str", text)` — the address of NUL-terminated `text`, also in `__DATA`
-      * `("frame", struct, w)` — the address of a FRAME of `struct`'s fields,
+      * `("str", text)` -- the address of NUL-terminated `text`, also in `__DATA`
+      * `("frame", struct, w)` -- the address of a FRAME of `struct`'s fields,
         `w` being one word per slot in `struct_frame_slots` order, also in
         `__DATA`. `module_frame_slot_initializer` is what produces it, and the
         lifetime reason it exists is that a frame's bytes belong to whoever
@@ -2546,7 +2551,7 @@ class GlobalSlot:
         the address of the MODULE BODY's own block in the slot, and that block
         is reclaimed the moment the body returns. So the frame is built in the
         image, where it lives as long as the process does.
-      * `("unknown", _)`— no initializer the build can compute; see below
+      * `("unknown", _)`-- no initializer the build can compute; see below
 
     The three address forms carry an ADDRESS, and an address written into a data
     segment has to be REBASED by the dynamic linker, because the image is mapped
@@ -2561,20 +2566,20 @@ class GlobalSlot:
     (`G = compute()` at file level), so the slot is written by the module's own
     top-level statements before anything reads it. It is a FACT about where the
     value comes from rather than about what it is, so it is a flag beside `init`
-    rather than a fourth `init` kind — `build_data_image` still lays the word out
+    rather than a fourth `init` kind -- `build_data_image` still lays the word out
     as zeros (nothing static to write), and `static_initializer_refusal_reason`
     is what must NOT refuse, because an unwritten slot here is not an
     uninitialized one: the body writes it first.
 
     The flag is set for a slot whose value is ALREADY in the image too, when the
-    body also rebinds the name — `G = [1, 2]` then a top-level `G = [3, 4]` has
-    both — so it answers "does the body write this", and the initializer is
+    body also rebinds the name -- `G = [1, 2]` then a top-level `G = [3, 4]` has
+    both -- so it answers "does the body write this", and the initializer is
     whatever the image holds before the first such write.
 
     `body_site` is the `BodyStoreSite` `module_body_store_sites` recorded for it,
     and it is what `module_slot_readable_in` turns into a verdict about a read at
     a particular place. `None` for a slot the body does not fill, and for a body
-    store this build could not place in the body's statement list at all — which
+    store this build could not place in the body's statement list at all -- which
     `module_slot_readable_in` then refuses rather than assumes, because the
     conservative answer there is the one that cannot be a wrong number.
 
@@ -2582,7 +2587,7 @@ class GlobalSlot:
     answer: **is there a writer besides the module-level binding?** True for a name
     a function writes through `global` and for a name the MODULE BODY stores, false
     for a name whose only writer is its own module-level statement. It is carried
-    here for the reason the other fields are — `collect_global_slots` is the only
+    here for the reason the other fields are -- `collect_global_slots` is the only
     function with the unit's statements AND its bodies in hand, so it is the only
     place the two can be compared, and every later reader (`write_dylib_manifest`'s
     `variables`/`containers` split, and through them the refusal that names the
@@ -2590,22 +2595,22 @@ class GlobalSlot:
 
     **A `__DATA` slot is NOT the same fact as `mutable`, and reading it as one is
     what produced a false refusal.** `NUMS = [10,20,30]` gets a slot because its
-    value is a container blob the linker places — nothing writes it, so it is a
-    CONSTANT with a home — and the manifest published it in the same list as `G`
+    value is a container blob the linker places -- nothing writes it, so it is a
+    CONSTANT with a home -- and the manifest published it in the same list as `G`
     in `G = 5` plus `def bump(): global G`. Both have a slot; only one has a second
     writer, and the sentence about the second ("that module's own functions write
     it through `global`") is then false of the first. Measured on both
     architectures before the split: `from lookups import TABLE` where `lookups`
     declares `TABLE = [10,20,30]` and writes nothing was refused as "a module-level
-    name … that `lookups`'s OWN functions write through `global`".
+    name ... that `lookups`'s OWN functions write through `global`".
 
     `kind` is the `ValueKinds` kind the slot's value has, and `is_dict` is the
     one distinction that kind cannot carry, for the slots whose initializer does
-    not state them: a slot the MODULE BODY fills is `("unknown", …)`, so the
+    not state them: a slot the MODULE BODY fills is `("unknown", ...)`, so the
     only thing that says what lands in it is the call the store makes, and that
     call's declared return type says it. Both are carried on the slot rather
     than derived at each read because `global_slot_kind` and
-    `global_slot_is_dict` have no access to the unit's functions — and because
+    `global_slot_is_dict` have no access to the unit's functions -- and because
     "what does this name hold" must be ONE answer whether the value folded, was
     laid out in `__DATA`, or is computed by the module's own top-level
     statements. `is_dict` is a separate field and not a kind for a reason the
@@ -2631,7 +2636,7 @@ class GlobalSlot:
         self.mutable = mutable
         # The container literal a FUNCTION's entry may assume for this name, or
         # None. Set for a static-container slot that no statement writes AND
-        # that no statement uses in a position that could mutate it in place —
+        # that no statement uses in a position that could mutate it in place --
         # see `_module_container_entry_literals`, which is where those two
         # questions are answered together because it is the only place with the
         # unit's statements AND its function bodies in hand. Read by
@@ -2647,8 +2652,8 @@ class GlobalSlot:
         a dyld rebase opcode and ELF with an `R_X86_64_RELATIVE`, and both are
         correct only for the words this property selects.
 
-        `("frame", …)` is on it — a slot pointing at a struct frame in `__DATA`
-        carries an address exactly as `("blob", …)` does — but the property is
+        `("frame", ...)` is on it -- a slot pointing at a struct frame in `__DATA`
+        carries an address exactly as `("blob", ...)` does -- but the property is
         NOT the mechanism, and saying otherwise would send a reader looking for a
         relocation emitted from here. The relocation comes from
         `build_data_image`'s `fixups` list, which each address-valued kind
@@ -2667,7 +2672,7 @@ class GlobalDataImage:
     """The whole data image for one unit, plus where its fixups go.
 
     `blob` is the bytes, laid out slot-first, then the container blobs the
-    address-valued slots point at, and `fixups` is `[(offset, target)]` — for
+    address-valued slots point at, and `fixups` is `[(offset, target)]` -- for
     each address-valued slot word, the offset WITHIN `blob` of the thing it
     points at. Both are expressed as OFFSETS rather than addresses precisely
     because the linker knows the segment's base address and the backend does not
@@ -2678,7 +2683,7 @@ class GlobalDataImage:
     different list rather than a second entry in `fixups` because its target is
     not in this image at all. A word holding a string is a pointer to
     NUL-terminated bytes, and on this path those bytes are the INTERNED literal
-    — one copy per distinct literal, in `__TEXT`, shared by every expression
+    -- one copy per distinct literal, in `__TEXT`, shared by every expression
     that spells the string. So a `string_cells` entry is `(offset, text)`: the
     offset of the word to write, and the string whose interned address belongs
     in it. Only the CODE can carry that out, because only the codegen interns;
@@ -2728,7 +2733,7 @@ class GlobalDataImage:
         **Nothing writes it yet.** The word exists, it is in every image, and it
         reads as zero; `STACK_FLOOR_BUDGET_BYTES` below is the policy the writer
         will use. It is here, and not later with the writer, because the word has
-        to exist in an image with no module globals at all — which is what
+        to exist in an image with no module globals at all -- which is what
         `deep(N)`, the reproducer of the frame-size bug, compiles to.
         """
         return self.init_flag_offset + GLOBAL_SLOT_BYTES
@@ -2739,11 +2744,11 @@ class GlobalDataImage:
 
         A third reserved word, and the reason it is needed is a measurement: the
         floor could not stay a compile-time constant, because a budget larger
-        than the process's real stack is a guard that never fires — the same
+        than the process's real stack is a guard that never fires -- the same
         binary at the same depth gives `exit 2` under the default `ulimit -s
         8176` and `exit 139` (a SIGSEGV with no output) under `ulimit -s 2048`.
         So the guard reads the limit at run time, and reading it is a CALL, so
-        it is made once per process rather than once per call — which needs a
+        it is made once per process rather than once per call -- which needs a
         word to remember the answer in, and `__DATA` is the only place in the
         image that outlives the frame that read it.
 
@@ -2767,14 +2772,14 @@ class GlobalDataImage:
           * **the frame.** Emitted before `sub sp, #_SCRATCH`, a `sub sp, #16` /
             `add sp, #16` pair around the call leaves SP 16 bytes lower across an
             extern call, and the C library reads SP-relative state across that
-            boundary — measured as a hang or a SIGSEGV on *every* program,
+            boundary -- measured as a hang or a SIGSEGV on *every* program,
             including `def helper(x): return x + 1` with a `main` that calls it,
             with no recursion and no output. Reusing the caller's red zone at
             `[sp, #16)` is worse: those are the caller's own frame, and
             overwriting them hangs immediately.
           * **the frame's blob region.** The original placement, after
             `sub sp, #_SCRATCH`, where `[sp, #0..#16)` is where a RECEIVER FRAME
-            lives (`struct_constructor_sites`) — a store there corrupts the
+            lives (`struct_constructor_sites`) -- a store there corrupts the
             struct the call was handed.
 
         `__DATA` is writable, already addressed by the ADRP/ADD pair two
@@ -2783,7 +2788,7 @@ class GlobalDataImage:
         runs once per process.
 
         Two words rather than one, because `struct rlimit` is two `rlim_t` and
-        only `rlim_cur` (the first) is read — but the C library writes both, and a
+        only `rlim_cur` (the first) is read -- but the C library writes both, and a
         16-byte store into the last word of the image would be a write past it.
         """
         return self.init_flag_offset + 3 * GLOBAL_SLOT_BYTES
@@ -2799,7 +2804,7 @@ class GlobalDataImage:
 # (arm64: `_SCRATCH`, 128 KiB; x86-64: `_BLOB_BYTES` plus the computed locals)
 # and nothing compares the result against a floor, so the reachable recursion
 # depth is the stack size divided by the frame size and crossing it is a
-# SIGSEGV — no output, no message, no status a caller can read. Measured on this
+# SIGSEGV -- no output, no message, no status a caller can read. Measured on this
 # tree (2026-10-02, `ulimit -s` 8176 KiB, `RLIMIT_STACK` 8372224), same
 # three-line `deep`: arm64 answers at 61 and dies with exit -11 at 62; x86-64
 # answers at 450 and dies at 500. So the usable stack below the startup stub's SP
@@ -2809,25 +2814,25 @@ class GlobalDataImage:
 # run-time fact (which is why the floor is a word and not an address), but
 # BUDGET is a POLICY number: how much of the process's stack this compiler is
 # willing to promise before it refuses instead of dying. It has to be BELOW the
-# real floor to be worth having — a budget above it fires after the kernel has
-# already killed the process — and it costs depth when it is below: at 128 KiB a
+# real floor to be worth having -- a budget above it fires after the kernel has
+# already killed the process -- and it costs depth when it is below: at 128 KiB a
 # frame, 256 KiB of margin is two levels of recursion on arm64.
 #
 # 7.5 MiB is that trade made explicitly: under the measured usable floor by
-# 128–256 KiB (one to two arm64 frames), and 480 KiB under the process limit.
+# 128-256 KiB (one to two arm64 frames), and 480 KiB under the process limit.
 # The failure mode of being wrong is stated here because it is the whole risk:
 # a BUDGET that overestimates the real stack (a thread stack rather than the
 # main one, or a host with a smaller `ulimit -s`) leaves the guard silent and the
-# program dies as it does today — no worse than the defect being fixed — while a
+# program dies as it does today -- no worse than the defect being fixed -- while a
 # BUDGET that underestimates costs depth, which is a refusal and never a crash.
 #
 # **The depth this affords is PER-ARCHITECTURE, and that is the budget's shape
 # rather than a defect of the guard.** The budget is in BYTES because the thing
-# it bounds — the stack a runaway recursion may spend before it is refused — is
+# it bounds -- the stack a runaway recursion may spend before it is refused -- is
 # in bytes, and it is the SAME stack on both machines. But the frames are not
 # the same size: arm64's is `ARM64_CONTAINER_BUDGET` (128 KiB) and x86-64's is
 # `X86_64_CONTAINER_BUDGET` (16 KiB), so the one budget is 60 frames of arm64
-# and 480 of x86-64 — 8x, the frame ratio spelled out. A DEPTH budget instead
+# and 480 of x86-64 -- 8x, the frame ratio spelled out. A DEPTH budget instead
 # would either refuse x86-64 8x earlier than it needs to, or (if sized for
 # x86-64's depth) let arm64 spend 60 MiB of a 7.5 MiB stack and crash exactly as
 # it did before the guard existed. `stack_floor_depth(arch)` is the one place
@@ -2842,7 +2847,7 @@ def stack_floor_depth(arch: str) -> int:
     One budget in BYTES, two frame sizes, so the depth is per-architecture and
     this is the single place it is derived: arm64's frame is
     `ARM64_CONTAINER_BUDGET` (128 KiB) and x86-64's is `X86_64_CONTAINER_BUDGET`
-    (16 KiB), giving 60 and 480 — the 8x that is exactly the frame ratio, and a
+    (16 KiB), giving 60 and 480 -- the 8x that is exactly the frame ratio, and a
     property of the byte policy rather than of the guard. The MEASURED edge is
     one or two frames below the quotient (the real frame is at least the budget,
     and the 256 KiB margin is a level), which is why `tools/formal_fuzz.py`
@@ -2859,7 +2864,7 @@ def stack_floor_depth(arch: str) -> int:
 # constant.
 #
 # `STACK_FLOOR_BUDGET_BYTES` says how much stack this compiler is willing to
-# spend. It cannot say how much there IS, because that is `RLIMIT_STACK` — a
+# spend. It cannot say how much there IS, because that is `RLIMIT_STACK` -- a
 # fact about the process the kernel established, which a caller may have
 # lowered before exec and which nothing in the source mentions. Measured on this
 # tree with a 128 KiB-frame C probe, so the frame is the only variable
@@ -2874,7 +2879,7 @@ def stack_floor_depth(arch: str) -> int:
 #      32768 KiB  33554432       33292288         262144
 #
 # **256 KiB, and it does not scale.** That is the guard page, the kernel's own
-# bookkeeping and the startup stub's frame — a fixed cost, which is why the
+# bookkeeping and the startup stub's frame -- a fixed cost, which is why the
 # RATIO of usable stack to limit runs from 0.75 at 1 MiB to 0.99 at 32 MiB while
 # the DIFFERENCE stays flat. A margin written as a fraction of the limit would
 # be wrong at one end or the other, and this constant is what says so.
@@ -2888,7 +2893,7 @@ STACK_FLOOR_MARGIN_BYTES = 256 * 1024
 # this one.
 #
 # **In the model, not in either backend**, because both backends' guards now read
-# the limit and a literal in each file is two copies of one answer — which is how
+# the limit and a literal in each file is two copies of one answer -- which is how
 # they came to disagree about the arm64 threshold once already (see
 # `stack_floor_guarded_names` for the rule that is genuinely per-backend, which is
 # a different thing: WHICH prologues carry the guard, not what they compare).
@@ -2900,7 +2905,7 @@ RLIMIT_STACK = 3
 # A process whose limit is BELOW the margin has by definition less usable stack
 # than the margin reserves, so `limit - margin` is negative; an unsigned subtract
 # wraps it to a huge positive, the floor word is stored far ABOVE the stack
-# pointer, and the guard's "SP >= floor" is then trivially true forever — a guard
+# pointer, and the guard's "SP >= floor" is then trivially true forever -- a guard
 # that is silent, which is the crash this mechanism exists to replace. Measured
 # reachable rather than theoretical: macOS's own default stack for a non-main
 # thread is 512 KiB, which is the margin itself, so a thread's recursion lands
@@ -2909,7 +2914,7 @@ RLIMIT_STACK = 3
 # **TWO arm64 frames, and the second one is load-bearing.** The guard runs before
 # the frame reservation (`stack_floor_budget_for_limit`'s frame term below), so a budget of a single
 # frame would put the floor exactly at the current SP, where `SP >= floor` is true
-# by construction and the guard never fires — the silent-crash failure mode this
+# by construction and the guard never fires -- the silent-crash failure mode this
 # whole mechanism exists to prevent, reached by the clamp meant to prevent it.
 # Two frames always leaves at least one frame of depth to recurse into.
 STACK_FLOOR_MIN_BUDGET_BYTES = 2 * ARM64_CONTAINER_BUDGET
@@ -2935,17 +2940,17 @@ def stack_floor_budget_for_limit(limit_bytes: int,
     to spend, it never claims more of the stack than the kernel leaves usable,
     and it never claims a whole frame the first call has not taken yet. That last
     term is the one that was missing, and it is now INSIDE the budget both
-    emitters charge directly — `floor = SP - budget`, with no second frame
+    emitters charge directly -- `floor = SP - budget`, with no second frame
     subtraction anywhere.
 
     `frame_bytes` defaults to the largest frame either backend emits
     (`ARM64_CONTAINER_BUDGET`), which is the conservative choice for a caller
-    with no particular function in mind — a smaller frame would buy one more
+    with no particular function in mind -- a smaller frame would buy one more
     level of depth on a host with stack to spare, and the guard's own docstring
     is where that trade is argued.
 
     **An integer in, an integer out, with no syscall in here**, because the
-    emitter cannot call `getrlimit` — its whole job is to emit instructions, and
+    emitter cannot call `getrlimit` -- its whole job is to emit instructions, and
     reading the limit IS a call, emitted where the guard is emitted. What the
     emitter does with the answer is `arm64_codegen._emit_stack_floor_guard`'s
     business; keeping the arithmetic here is what lets a test pin the relation
@@ -2966,10 +2971,10 @@ def stack_floor_budget_for_limit(limit_bytes: int,
 # it was removed because it was UNCALLED and WRONG if called: the frame term
 # moved INTO the budget (`stack_floor_budget_for_limit` computes
 # `limit - MARGIN - frame` above), so both emitters now charge the budget
-# DIRECTLY — `arm64_codegen._emit_stack_floor_guard`'s `floor = SP - budget` and
+# DIRECTLY -- `arm64_codegen._emit_stack_floor_guard`'s `floor = SP - budget` and
 # `x86_64_codegen._emit_stack_floor_init`'s `budget = limit - (MARGIN + frame)`.
 # Routing them through a helper that subtracted the frame AGAIN would have put
-# the floor one frame lower and let the guard fire one frame LATE — the
+# the floor one frame lower and let the guard fire one frame LATE -- the
 # `budget + frame` column of the four-limit measurement, which is the crash
 # direction. The measurement itself lives at
 # `_emit_stack_floor_guard`'s sibling `_emit_stack_floor_init`: over
@@ -2984,7 +2989,7 @@ def stack_trap_message() -> str:
     shared: two architectures naming one limit differently is how a reader ends
     up looking for a construct one of them invented. The siblings are
     `list_append_overflow_message`, `dict_store_overflow_message` and
-    `int_parse_trap_message`, and this is the fourth member of that family —
+    `int_parse_trap_message`, and this is the fourth member of that family --
     **the one that was missing**, because the stack-floor trap was the only
     bounded stop on this path that said nothing at all:
 
@@ -2996,7 +3001,7 @@ def stack_trap_message() -> str:
     program's bounds it hit. Every other bound on this path names itself.
 
     **It takes no arguments, and that is a decision rather than an omission.**
-    The text is an interned literal in `__TEXT` — this path has no `printf`, so
+    The text is an interned literal in `__TEXT` -- this path has no `printf`, so
     every number in it is spelled in at BUILD time, which is exactly what
     `list_append_overflow_message`'s capacity and `int_parse_trap_message`'s
     base are. So it cannot quote the process's `RLIMIT_STACK`, which is a run-time
@@ -3019,9 +3024,9 @@ def stack_trap_message() -> str:
         saying only "too much recursion" sends the reader to their recursion
         when the answer is their frame layout;
       * **the budget, the margin, and that the budget is the SMALLER of the two**
-        — which is what tells a reader that a smaller stack refuses sooner
+        -- which is what tells a reader that a smaller stack refuses sooner
         rather than failing to refuse at all;
-      * **what to do** — CPython's remedy for a deep recursion is
+      * **what to do** -- CPython's remedy for a deep recursion is
         `sys.setrecursionlimit`, and `formal/hostmods/sys.mojo`'s
         `setrecursionlimit` says in its own docstring that it changes nothing,
         so a program that follows CPython's advice verbatim gets no warning
@@ -3031,7 +3036,7 @@ def stack_trap_message() -> str:
     return (f"RecursionError: this program's call stack went past the stack "
             f"budget of {STACK_FLOOR_BUDGET_BYTES} bytes, which is the smaller "
             f"of that number and this process's own stack limit less "
-            f"{STACK_FLOOR_MARGIN_BYTES} bytes of reserve — so a process with "
+            f"{STACK_FLOOR_MARGIN_BYTES} bytes of reserve -- so a process with "
             f"a smaller stack refuses SOONER, and never later than this. "
             f"CPython raises RecursionError for a recursion this deep, and "
             f"sys.setrecursionlimit cannot help here: this target has no "
@@ -3055,7 +3060,7 @@ def stack_trap_message() -> str:
 # is real: an overflow is a statement about the program RECURING and an operand
 # being a negative amount is a statement about one line. 1 is taken by the
 # divide-by-zero arm of each backend's shift/div emitter (`SHIFT_TRAP_STATUS`),
-# so this is 2, and both backends read the constant rather than the literal —
+# so this is 2, and both backends read the constant rather than the literal --
 # the same reason that one is a constant.
 STACK_TRAP_STATUS = 2
 
@@ -3089,7 +3094,7 @@ def stack_limit_address(base: int, table: dict = None) -> int:
     derived (SP minus a budget) and the limit is read (`getrlimit`), they are
     written at different moments by different instructions, and a backend that
     spelled the second as an offset from the first would be relying on the two
-    staying adjacent in `__DATA` — which is `GlobalDataImage`'s layout to decide
+    staying adjacent in `__DATA` -- which is `GlobalDataImage`'s layout to decide
     and this file's to name.
 
     The offset is read out of the IMAGE rather than recomputed, for the same
@@ -3104,7 +3109,7 @@ def stack_scratch_address(base: int, table: dict = None) -> int:
     """Where this unit's 16-byte `getrlimit` scratch is, as an absolute address.
 
     The word after the cached limit, and `GlobalDataImage.stack_scratch_offset`
-    is where the reason it is `__DATA` and not the stack is written down — the
+    is where the reason it is `__DATA` and not the stack is written down -- the
     short version is that all three stack answers corrupt the program, and the
     measurements are on that property's docstring. It is a separate function for
     the same reason `stack_limit_address` is: three words with three different
@@ -3117,19 +3122,19 @@ def stack_scratch_address(base: int, table: dict = None) -> int:
 
 
 def call_graph_edges(functions, structs: dict = None) -> dict:
-    """`{caller: {callee, …}}` for one image's functions, as the emitter sees them.
+    """`{caller: {callee, ...}}` for one image's functions, as the emitter sees them.
 
     The one place an edge is added, so the stack-floor guard's rule
     (`stack_floor_guarded_names`) and the depth census that measures whether that
     rule leaves a hole (`tools/formal_call_depth_census.py`) cannot come apart on
-    what a call is — the same reason `call_callee_name` is one function rather
+    what a call is -- the same reason `call_callee_name` is one function rather
     than one copy per backend.
 
     **The edges are a SUPERSET of the calls the emitter makes, deliberately,
     since a missed edge means a missed cycle and an unguarded recursion.**
     `call_callee_name` answers the two spellings that name a function of this
     image by a bare name, and a `recv.m(x)` callee contributes `Struct_m` for
-    EVERY struct in the image that declares an `m` — which is the symbol the
+    EVERY struct in the image that declares an `m` -- which is the symbol the
     method-call rewriting emits, and over-approximating the owner is the safe
     direction because it can only add an edge. A call out of the image (a dylib
     symbol, an extern) is not an edge: nothing in this image calls back into it,
@@ -3150,7 +3155,7 @@ def call_graph_edges(functions, structs: dict = None) -> dict:
             # A StructDef, or anything else that is not a function. Both
             # backends pass their `_functions` table, which is FunctionDefs
             # only, so this is the guard against a caller that hands over the
-            # module's whole statement list — and skipping is the right answer
+            # module's whole statement list -- and skipping is the right answer
             # rather than an error, because a struct has no calls of its own.
             continue
         for node in iter_nodes(body):
@@ -3181,8 +3186,8 @@ def call_graph_depth(edges: dict) -> int:
 
     **The depth the budget affords is PER ARCHITECTURE, because the budget is
     bytes and the frame is not.** `STACK_FLOOR_BUDGET_BYTES` is one 7.5 MiB
-    constant on both machines, but `(BUDGET - frame) // frame` — the depth the
-    guard's direct `budget` charge admits — is 59 on arm64 against a 128 KiB frame
+    constant on both machines, but `(BUDGET - frame) // frame` -- the depth the
+    guard's direct `budget` charge admits -- is 59 on arm64 against a 128 KiB frame
     (`ARM64_CONTAINER_BUDGET`) and 479 on x86-64 against a 16 KiB one
     (`X86_64_CONTAINER_BUDGET`) before the function's own spills, which is why
     the measured x86-64 edge is 471 and not 479 (`tools/formal_recursion_depth.py`,
@@ -3197,7 +3202,7 @@ def call_graph_depth(edges: dict) -> int:
     strongly-connected component to a node weighted by its SIZE, and take the
     longest weighted path in the condensation. A simple path enters a component
     once (the condensation is acyclic, so it cannot leave and come back) and
-    visits at most `size` distinct members inside it, so that sum bounds it —
+    visits at most `size` distinct members inside it, so that sum bounds it --
     and it is reached only when a component is a clique-like blob, which the
     measured images are not.
 
@@ -3256,7 +3261,7 @@ def call_graph_depth(edges: dict) -> int:
     # its SIZE and no further: the bound is about the acyclic tail.  Kosaraju's
     # second pass emits the components in TOPOLOGICAL order of the
     # condensation, so walking the list backwards is a valid relaxation order
-    # and the DP needs no recursion of its own — which matters, because a deep
+    # and the DP needs no recursion of its own -- which matters, because a deep
     # chain is exactly the shape this is measured on.
     succ: dict = {}
     for caller, callees in edges.items():
@@ -3285,17 +3290,17 @@ def body_has_conditional_branch(fn) -> bool:
     `stack_floor_guarded_names` widens the stack-floor guard from the call-graph
     cycles to every function whose body already branches, and the price is the
     per-export contract proof: `arm64_proof_gen._dylib_contract_proof` returns
-    `""` — no contract — for an export whose body contains a conditional branch
+    `""` -- no contract -- for an export whose body contains a conditional branch
     that is not an overflow guard on its normal path (`_overflow_normal_path`),
     so the guard's own `cbnz`/`b.hs` costs a contract only in a body that had
     one to lose. For that to be an argument rather than a hope, this
     predicate must never answer True for a body the EMITTER lays out
-    straight-line — over-counting would take a contract away from an export that
+    straight-line -- over-counting would take a contract away from an export that
     has one. So:
 
       * counted: `if`, `while`, `for`, `assert`, `try`, `match`, and a
         comprehension with a condition. Each of these lowers to a compare and a
-        branch on BOTH backends with no purity gate in front of it —
+        branch on BOTH backends with no purity gate in front of it --
         `_emit_if` and `_emit_loop` always emit one, and `_emit_compr_gen`'s
         condition arm always emits a `cbz`;
       * NOT counted: a ternary (`a if c else b`) and a short-circuit chain
@@ -3303,12 +3308,12 @@ def body_has_conditional_branch(fn) -> bool:
         purity predicate, so a body whose only branch is one of them can still be
         straight-line in the image;
       * NOT descended: a nested `def`. Its branches are in ITS prologue, not this
-        one's — the same rule `ValueKinds._scan` follows for the same reason.
+        one's -- the same rule `ValueKinds._scan` follows for the same reason.
 
     Under-counting is the safe direction and is where the residual lives:
     `tools/formal_call_depth_census.py`'s `unguard` column is what this
     predicate's complement leaves unguarded, measured over the corpus. (It was
-    written `no-brch`, which is a name the census does not print — the column is
+    written `no-brch`, which is a name the census does not print -- the column is
     `unguard`, and it is the DEPTH of the deepest chain through unguarded
     bodies rather than a per-image flag. Fixed 2026-10-05, with the residual
     re-measured the same day: **7 frames**, unchanged, which is what
@@ -3351,15 +3356,15 @@ def stack_floor_guarded_names(functions, structs: dict = None,
 
     Three rules, and only the third is new:
 
-      * **`every_function`** — the whole image. This is the rule for an image
+      * **`every_function`** -- the whole image. This is the rule for an image
         that has a STARTUP STUB and therefore no exports, and it exists because
         the guard's floor is written by the FIRST guarded function to run
         (`CBNZ X16, done` in the sequence below): a guard that only some
         prologues carry is a guard whose floor is set by whichever of those
         prologues the program happens to reach FIRST, so a chain of unguarded
         functions below that one is below a floor that was already too deep to
-        catch anything. Measured on the shape — 600 straight-line functions in a
-        chain from a straight-line `main`, so no cycle and no branch anywhere —
+        catch anything. Measured on the shape -- 600 straight-line functions in a
+        chain from a straight-line `main`, so no cycle and no branch anywhere --
         arm64 answers `exit 139`: a SIGSEGV with no output and no status, which
         is the defect this whole mechanism exists to replace. With `main` in the
         set the chain traps at the budget instead.
@@ -3368,7 +3373,7 @@ def stack_floor_guarded_names(functions, structs: dict = None,
         does not close it: the check runs once, at main's prologue, where the
         stack is one frame deep. It is the whole SET that has to be guarded, and
         the whole set is affordable here for the reason the per-export contract
-        argument gives — a program image has no exports, so no export loses a
+        argument gives -- a program image has no exports, so no export loses a
         contract. That is why this is a parameter and not the rule: a MODULE
         DYLIB, where every function may be an export with a proved contract, must
         keep the two rules below.
@@ -3384,7 +3389,7 @@ def stack_floor_guarded_names(functions, structs: dict = None,
         with the guard, and it is the measured answer to the question
         spent its life asking. Every formal prologue subtracts a fixed 128 KiB frame on
         arm64 (16 KiB on x86-64), so the depth at which the stack runs out is a
-        constant — 60 frames against `STACK_FLOOR_BUDGET_BYTES` on arm64 — and
+        constant -- 60 frames against `STACK_FLOOR_BUDGET_BYTES` on arm64 -- and
         the cycle rule left a DAG of DISTINCT functions free to walk straight
         past it. Measured over this repository and the stdlib with
         `python3 tools/formal_call_depth_census.py` (12 s, no build): the
@@ -3394,7 +3399,7 @@ def stack_floor_guarded_names(functions, structs: dict = None,
         one the corpus is already inside.
 
         **Those figures were 76 and 69 (1.3x) until 2026-10-05, and the number
-        is a MEASUREMENT of the tree rather than a property of the rule** — the
+        is a MEASUREMENT of the tree rather than a property of the rule** -- the
         repository has grown from 413 to 474 images since, and the two deepest
         are still the two this backend's own codegen lives in. It is written
         here with the command that produces it for that reason: a figure quoted
@@ -3404,7 +3409,7 @@ def stack_floor_guarded_names(functions, structs: dict = None,
     **And the second rule costs nothing the first one was careful not to.** The
     per-export contract proof (`arm64_proof_gen._dylib_contract_proof`) declines
     to emit a contract for an export whose body contains a conditional branch
-    that is not an overflow guard on its normal path — `Refine.Block.step` is one
+    that is not an overflow guard on its normal path -- `Refine.Block.step` is one
     function of one state, and a conditional branch that can go either way does
     not have one. An overflow guard is handled by its not-taken condition. So a body that already branches has no contract to lose,
     and a body that does not is left exactly as it was. "Every function" would
@@ -3414,14 +3419,14 @@ def stack_floor_guarded_names(functions, structs: dict = None,
 
     **What the widening does not reach**, measured rather than argued: a chain
     of bodies that have no branch at all. The census's `unguard` column is that
-    chain's depth, and its maximum over the same corpus is **7 frames** — a
+    chain's depth, and its maximum over the same corpus is **7 frames** -- a
     median of 3, against the 60 the arm64 budget affords (59 measured, one frame
     spent by the caller). So the residual is a bounded 7 rather than an
     unbounded "finite", and it is bounded by a module's size rather than by the
     guard. 600 straight-line functions in a chain still walk off the end of the
     stack; that is what `test_formal_run.py`'s
     `guard_a_straight_line_chain_is_left_alone` row says out loud, and closing
-    it is `lib/Refine.lean` — a `Block` per arm with a join — not an emitter.
+    it is `lib/Refine.lean` -- a `Block` per arm with a join -- not an emitter.
 
     The edges are `call_graph_edges`, and its docstring carries why they are a
     superset and why a call out of the image is not an edge. `call_graph_depth`
@@ -3506,7 +3511,7 @@ def library_floor_init_needed(functions: list, structs: list = None) -> bool:
 #   that failure before the initializer landed (a dylib's stack-floor guard never fires).
 # * **Zero means "not stored yet", and that is SAFE, not a hole.** The compare
 #   is an UNSIGNED lower test, and a stack pointer is never below zero, so an
-#   unset floor cannot fire — the guard is silent rather than wrong. The word
+#   unset floor cannot fire -- the guard is silent rather than wrong. The word
 #   is zero only before the load-time initializer has run, and the initializer
 #   runs before any export or entry can be called, so no guarded prologue ever
 #   compares against an unset floor.
@@ -3516,7 +3521,7 @@ def library_floor_init_needed(functions: list, structs: list = None) -> bool:
 #   conservative direction.
 # * **The compare reads SP into a scratch register first on arm64** rather than
 #   using `CMP SP, Xm`. Both spell the same instruction to the hardware, and the
-#   model now reads both correctly — `arm64_reg_or_sp` gives an `Rn` of 31 the
+#   model now reads both correctly -- `arm64_reg_or_sp` gives an `Rn` of 31 the
 #   meaning A64 gives it in the forms that HAVE that encoding, so the register
 #   `CMP` (`SUBS XZR, Rn, Rm`) is `cmp sp, floor` and `ADD Xd, SP, #imm` is the
 #   sp-based add. The two-instruction spelling is kept because it predates that
@@ -3528,7 +3533,7 @@ def library_floor_init_needed(functions: list, structs: list = None) -> bool:
 #
 # The obvious place to fill an address-valued slot is the executable's startup
 # stub, which runs before `main` and is free to emit as much setup as it likes.
-# That works — it is the first thing this did, and it is verified — but it does
+# That works -- it is the first thing this did, and it is verified -- but it does
 # not work for a DYLIB, and a dylib is half of where module state lives: a
 # module compiled into a library has `emit_startup=False` precisely because a
 # library has no entry point, so a stub that runs once per process does not
@@ -3565,7 +3570,7 @@ def functions_writing_globals(functions) -> dict:
 
     The DECLARATION is what makes a write a write: a function body that assigns
     a name it has not declared global binds a LOCAL of that name, which shadows
-    the module's — the rule the folding path above already depends on. So this
+    the module's -- the rule the folding path above already depends on. So this
     reads `GlobalStmt` and not the assignment targets, and the difference is the
     whole of the answer. A module with `G = 5` and a function that assigns `G`
     locally is a READ-ONLY global and is still folded; the same module with
@@ -3612,7 +3617,7 @@ def declared_global_names(fn) -> tuple:
 
 
 def module_body_store_names(functions) -> set:
-    """The names the MODULE BODY assigns — which are the MODULE's own writes.
+    """The names the MODULE BODY assigns -- which are the MODULE's own writes.
 
     The counterpart of `functions_writing_globals`, and the same fact read from
     the other end. `G = compute()` at file level is a store of `G`, and the
@@ -3622,7 +3627,7 @@ def module_body_store_names(functions) -> set:
 
     This is why the module body cannot be scoped like an ordinary function.
     Read as one, `G` is a local of `__module_body__`, so `module_slot_for` sends
-    its reads and writes to a register — and a register dies with the body,
+    its reads and writes to a register -- and a register dies with the body,
     which is the whole of `FORMAL_module_state_no_storage.md (deleted)`'s subject: the
     module's own value computed somewhere nobody can read it. The name needs the
     module's `__DATA` slot for the same reason a name written through
@@ -3634,8 +3639,8 @@ def module_body_store_names(functions) -> set:
     so "which names the body binds" has one answer here and in both emitters.
     It is deliberately NOT filtered to names with a slot: that filter is
     `global_names_bound_in`'s, and it is what leaves a body-local with no module
-    home — a `for` target, a `with` alias, an ordinary temporary of a top-level
-    statement — in a register, where it belongs.
+    home -- a `for` target, a `with` alias, an ordinary temporary of a top-level
+    statement -- in a register, where it belongs.
     """
     bodies = [f for f in (functions or [])
               if getattr(f, "name", None) == MODULE_BODY_NAME]
@@ -3653,7 +3658,7 @@ def module_body_store_names(functions) -> set:
 
 
 def module_body_store_sites(functions) -> dict:
-    """`{name: BodyStoreSite}` — what the module body can reach before a store.
+    """`{name: BodyStoreSite}` -- what the module body can reach before a store.
 
     The ORDER facts that decide whether a body-filled slot's value is there yet
     when a read happens, and they are order facts plus a transitive closure
@@ -3666,10 +3671,10 @@ def module_body_store_sites(functions) -> dict:
     the body is a straight line of statements, which makes it two closures of
     the same call graph:
 
-      * `earlier` — every function this unit defines reachable from a call in a
+      * `earlier` -- every function this unit defines reachable from a call in a
         statement ABOVE the store. A reader in that set can run before the slot
         holds anything, whatever order the rest of the body is in.
-      * `self_reaches` — the same closure from the store statement's OWN value.
+      * `self_reaches` -- the same closure from the store statement's OWN value.
         `G = compute()` runs `compute` before the store completes, so a
         `compute` that reads `G` is the same hazard one statement higher, and a
         direct-callee check misses it.
@@ -3677,21 +3682,21 @@ def module_body_store_sites(functions) -> dict:
     `opaque_above` / `opaque_self` are the two shapes no closure can answer: a
     call through a value rather than through a function of this unit, or through
     one rooted at a name this unit binds (`S.helper()`, `h.method()`). Both may
-    be this unit's own code, so both are treated as reaching everything — the
+    be this unit's own code, so both are treated as reaching everything -- the
     conservative direction, and the only one that can produce a refusal rather
     than a wrong number.
 
     Why a closure and not "the first call in the body": the first call is almost
     always the store of ANOTHER computed global, and refusing every reader below
     it would refuse `NUMS = make()` followed by `NAME = greet()` with both read
-    from `main` — a correct program whose readers `main` reaches from nothing
+    from `main` -- a correct program whose readers `main` reaches from nothing
     the body calls before the assignment. A reader's NAME is the question, and a
     closure answers it.
 
     `_call_reach` splits a call three ways, and the split is what keeps the other
     image out of this: `REPO = os.path.dirname(HERE)` roots at `os`, which is
     another IMAGE, and code in another image has no symbol for this unit's
-    `__DATA` slot — so it cannot read the value however deep the chain goes, and
+    `__DATA` slot -- so it cannot read the value however deep the chain goes, and
     a call like that must not make every later reader look premature."""
     bodies = [f for f in (functions or [])
               if getattr(f, "name", None) == MODULE_BODY_NAME]
@@ -3731,15 +3736,15 @@ def module_body_store_sites(functions) -> dict:
     def _call_reach(call) -> str:
         """Can this call reach a function of THIS unit, so could it read us?
 
-        `"follow"` — a bare-name callee, which the closures walk, and which is
+        `"follow"` -- a bare-name callee, which the closures walk, and which is
         harmless when this unit defines no such name (a builtin or an unbound
         symbol, and neither can read this unit's slot).
 
-        `"safe"` — a dotted callee rooted at a name this unit does NOT bind, i.e.
+        `"safe"` -- a dotted callee rooted at a name this unit does NOT bind, i.e.
         another image's namespace. Nothing over there has a symbol for this
         unit's slot.
 
-        `"opaque"` — a dotted callee rooted at a name this unit binds (a struct's
+        `"opaque"` -- a dotted callee rooted at a name this unit binds (a struct's
         static method, a local receiver), or a callee this path cannot decompose
         at all (a subscript, a call result). Both may be this unit's own code.
         """
@@ -3807,7 +3812,7 @@ def module_body_store_sites(functions) -> dict:
 class BodyStoreSite:
     """What the module body can reach before it stores one name.
 
-    Five fields, and the only reader is `module_slot_readable_in` — kept
+    Five fields, and the only reader is `module_slot_readable_in` -- kept
     together in a record rather than a tuple because "a reader in this set" and
     "this call cannot be followed" are the two halves of one question and a
     caller that had to remember which is which is a caller that will eventually
@@ -3832,14 +3837,14 @@ def global_names_bound_in(fn) -> set:
     a register or a spill slot in the declaring function: the register would be
     a SECOND home for a word that already has one in `__DATA`, and the read would
     pick whichever the emitter consulted first. That is not a theoretical
-    disagreement — it is the exact shape of the X19/zero fall-through this file
+    disagreement -- it is the exact shape of the X19/zero fall-through this file
     exists to prevent, reintroduced through the allocator instead of the
     emitter.
 
     **The MODULE BODY is the second spelling of the same declaration**, and it is
     here for the reason `module_body_store_names` gives: a file-level
     `G = compute()` is a write of `G` by the MODULE, so `G` is not a local of
-    `__module_body__` — its home is the module's `__DATA`, exactly as a
+    `__module_body__` -- its home is the module's `__DATA`, exactly as a
     `global G` inside a function has. Gated on the name HAVING a slot, which is
     what keeps a body-local with no module home (a `for` target, a `with` alias,
     an ordinary temporary of a top-level statement) out of this and in a
@@ -3856,7 +3861,7 @@ def module_slot_for(name: str, local_names):
 
     The scoping decision, in one place because both backends have to make it and
     a rule written twice is a rule that will be written two ways. `local_names`
-    is the emitting function's local set — `_collect_var_names` is the shared
+    is the emitting function's local set -- `_collect_var_names` is the shared
     allocation order, so the register allocator and this cannot disagree.
 
     CPython's rule for a bare name inside a function:
@@ -3872,10 +3877,10 @@ def module_slot_for(name: str, local_names):
         G = 5
 
         def bump_local():
-            G = G + 1        # NO `global` — a LOCAL; the module stays 5
+            G = G + 1        # NO `global` -- a LOCAL; the module stays 5
 
         def read_only():
-            return G         # no assignment anywhere — the MODULE's 5
+            return G         # no assignment anywhere -- the MODULE's 5
 
         def set_it():
             global G
@@ -3895,7 +3900,7 @@ def module_slot_for(name: str, local_names):
             G = G + 1        # the right-hand G is a LOCAL read
 
     Python decides a name's scope at COMPILE time from the whole body, so `G` is
-    local throughout `bump` and the right-hand read raises `UnboundLocalError` —
+    local throughout `bump` and the right-hand read raises `UnboundLocalError` --
     it does NOT read the module's 5. Verified against CPython:
 
         $ python3 -c 'G = 5
@@ -3905,14 +3910,14 @@ def module_slot_for(name: str, local_names):
         UnboundLocalError: cannot access local variable 'G' where it is not
         associated with a value
 
-    So this function returning a slot for that read — had nothing refused the
-    program first — would compute a 6 CPython never produces. `read_before_store`
+    So this function returning a slot for that read -- had nothing refused the
+    program first -- would compute a 6 CPython never produces. `read_before_store`
     is what refuses it, and it is the general rule rather than a special case
     here; `test_formal_globals.py` pins that it fires for this shape on both
     architectures, because the read name is a real module global and the
     alternative was a live `__DATA` load rather than a dead register.
 
-    (The Mojo interpreter disagrees here — `fire.py run` prints 6. The images'
+    (The Mojo interpreter disagrees here -- `fire.py run` prints 6. The images'
     contract is CPython's semantics, and a program CPython raises on has no
     reference answer to be lowered to.)"""
     if name in local_names:
@@ -3932,7 +3937,7 @@ def module_global_method_refusal(obj, method: str, local_names,
     and the chain fell through to `_callee_symbol`. That flattened `H.append`
     to a dotted name, the extern path emitted a call to a symbol no library
     defines, and the build failed four stages later with the LINK AUDIT's
-    sentence — "the image would bind `H.append` and nothing provides it" —
+    sentence -- "the image would bind `H.append` and nothing provides it" --
     which is a true statement about the link line and a false one about the
     program.
 
@@ -3991,14 +3996,14 @@ def module_global_method_refusal(obj, method: str, local_names,
 def _module_container_entry_literals(stmts, functions, candidates: dict) -> dict:
     """`{name: literal-node}` for the module containers a function entry may assume.
 
-    `candidates` is `{name: (initializer statement, literal node)}` — the
+    `candidates` is `{name: (initializer statement, literal node)}` -- the
     static-container slots `collect_global_slots` found. A name is dropped when
     it occurs ANYWHERE in the unit other than as its own initializer's TARGET or
     as the ITERABLE of a `for`, because those two are the only positions in which
     a container is neither stored nor passed where a callee could change it.
 
     This is the half `mutable`/`filled_by_body` do not cover: both key on a
-    STORE, and a container changes in place without one — `XS.append(1)`,
+    STORE, and a container changes in place without one -- `XS.append(1)`,
     `helper(XS)` for a helper that mutates, `XS[i] = v`. The store spellings that
     this path lowers (`XS[0] = 9` at module level, or under `global XS`) are
     already `mutable`/`filled_by_body`, so this catches the RESIDUAL, the
@@ -4048,8 +4053,8 @@ def collect_global_slots(stmts: list, functions: list, int_names=(),
                          frame_slots: dict = None) -> dict:
     """`{name: GlobalSlot}` for every module-level name that needs STORAGE.
 
-    The question is one — "can the build FOLD this name, or does something in
-    this image change it while the program runs?" — with three answers, and the
+    The question is one -- "can the build FOLD this name, or does something in
+    this image change it while the program runs?" -- with three answers, and the
     storage table is what serves the last two:
 
       * **a function WRITES it.** `global G; G = G + 1` changes G's value while
@@ -4057,28 +4062,28 @@ def collect_global_slots(stmts: list, functions: list, int_names=(),
         This was the case the folding path was already correct to refuse, and it
         was refused by NAME rather than by a mechanism. Measured before this
         existed: `G = 5` with `bump()` called twice printed `G=5` where CPython
-        prints `G=7` — a silently wrong answer, because the read was the folded
+        prints `G=7` -- a silently wrong answer, because the read was the folded
         5 and the write went into a register nothing else named.
       * **its value is a CONTAINER literal, or a repetition of one.** `[1,2,3]`
-        is not a value the substitution path can express at all — there is no
-        literal to put at the read — but it IS static data: the blob is a flat
+        is not a value the substitution path can express at all -- there is no
+        literal to put at the read -- but it IS static data: the blob is a flat
         run of words whose first word is the count, so the linker can place it in
         `__DATA` and the slot can hold its address. `NUMS = [10,20,30]` read from
         a function is the case `FORMAL_module_state_no_storage.md (deleted)` §1
         measured as the first one, and it builds and runs correctly now.
         `[0] * 624` is the same value as the written-out literal, and
-        `_is_static_container` asks the same question of it — see
+        `_is_static_container` asks the same question of it -- see
         `_repeated_container` for why missing that spelling was a silent wrong
         image rather than a refusal.
       * **the MODULE BODY writes it.** `G = compute()` at file level is the
         module's own top-level statement, compiled as the synthetic
-        `__module_body__` and run before anything else — so it is a store, not
+        `__module_body__` and run before anything else -- so it is a store, not
         an image initializer, and the slot it needs is filled by that store. This
         is the third of the doc's "three things a slot cannot be" that turned out
         to be two: a value computed before the program runs has no STATIC
         initializer, but it does have a module-level statement that computes it,
         and that statement is already the entry point.
-      * **the IMAGE holds a FRAME of its own** — `frame_slots`, which
+      * **the IMAGE holds a FRAME of its own** -- `frame_slots`, which
         `prepare_module_frame_slots` decided and handed over rather than this
         function re-deriving. That is the fourth bullet and it is NOT a third
         "where the value comes from": the frame is static data like the
@@ -4124,7 +4129,7 @@ def collect_global_slots(stmts: list, functions: list, int_names=(),
     rets = function_return_types(functions)
     # `{name: [FunctionDef]}` for the definitions of a name, because the
     # ELEMENT question `_body_store_shape` asks is a question about every
-    # definition of the callee and not about the last one — `std/builtin/reversed`
+    # definition of the callee and not about the last one -- `std/builtin/reversed`
     # is defined eight times over and Mojo overloads are ordinary. Same name-keyed
     # shape `module_body_store_sites` builds, for the same reason.
     by_name: dict = {}
@@ -4155,7 +4160,7 @@ def collect_global_slots(stmts: list, functions: list, int_names=(),
     # slots, minus every name any statement uses in a position that could mutate
     # the value in place. One computation for the whole unit and read back per
     # slot, because `_module_container_entry_literals` is the only place with the
-    # statements and the bodies in hand — see its own docstring.
+    # statements and the bodies in hand -- see its own docstring.
     entry_containers = _module_container_entry_literals(
         stmts, functions,
         {name: (finals[name], getattr(finals[name], "value", None))
@@ -4189,7 +4194,7 @@ def _body_store_shape(value, by_name: dict, rets: dict, int_names, string_names,
     The third source of a value's shape, beside a folded literal and a container
     literal, and it completes the set: a name bound at module level to
     `compute()` is stored by the module body, and the only thing that says what
-    lands in the slot is the call — so the call's DECLARED return type says it,
+    lands in the slot is the call -- so the call's DECLARED return type says it,
     which is the same evidence `declared_type_kind` reads everywhere else and the
     same discipline: a callee this unit does not define, or one with no
     annotation, claims nothing.
@@ -4199,8 +4204,8 @@ def _body_store_shape(value, by_name: dict, rets: dict, int_names, string_names,
     `declared_type_kind` cannot make (it maps a blob annotation to a blob without
     reading its element, because an annotation is a statement about a TYPE and
     the element question is asked of a value). Both backends have always
-    answered that question the other way round — `_callee_kind` takes the
-    annotation for a scalar and the RETURN STATEMENTS for everything else — so
+    answered that question the other way round -- `_callee_kind` takes the
+    annotation for a scalar and the RETURN STATEMENTS for everything else -- so
     `def make() -> List[Int]: return [3, 14, 0]` has been `list:int` for a LOCAL
     bound from it since before a module-level slot could exist at all, and
     `print(l[0])` lowering while `print(L[0])` was refused is what that costs.
@@ -4219,8 +4224,8 @@ def _body_store_shape(value, by_name: dict, rets: dict, int_names, string_names,
     declares NOTHING claims nothing here either, so the dict-vs-sequence question
     stays refused rather than guessed for the same reason the kind does.
 
-    Asked only of a bare `CallExpr` to a name. Anything else — a binop, a
-    subscript, a dotted call into another image — claims nothing rather than
+    Asked only of a bare `CallExpr` to a name. Anything else -- a binop, a
+    subscript, a dotted call into another image -- claims nothing rather than
     being guessed at, for the reason every other kind hook in this file
     underwrites deliberately."""
     if not isinstance(value, F.CallExpr) or not isinstance(value.func,
@@ -4249,7 +4254,7 @@ def _callee_blob_elem_kind(candidates, int_names, string_names):
     callee, so a no-hook reading of `def a() -> List[Int]: return b()` is a word
     where a hooked one would be `list:str`. Undecidable is the direction that
     refuses, and a bare `LIST_PREFIX` is exactly the answer a container of
-    unstated elements already gets — so the one shape this gets less precise
+    unstated elements already gets -- so the one shape this gets less precise
     about is the one that was already refused.
 
     UNANIMITY over every definition of the name, or nothing, for the rule every
@@ -4272,10 +4277,10 @@ def _callee_blob_elem_kind(candidates, int_names, string_names):
 def _is_container_literal(value) -> bool:
     """True for a container literal, which is a blob rather than a foldable value.
 
-    A `dict` counts: its blob is `[npairs][k0][v0]…`, the same flat-word shape a
+    A `dict` counts: its blob is `[npairs][k0][v0]...`, the same flat-word shape a
     list's is (`arm64_codegen._emit_dict`), so it is storage-shaped too. Whether
     this particular literal's ELEMENTS are static is a separate question, asked
-    by `_static_container_words` — this only asks whether the shape is one a
+    by `_static_container_words` -- this only asks whether the shape is one a
     `__DATA` slot can point at."""
     return isinstance(value, (F.ListExpr, F.TupleExpr, F.SetExpr, F.DictExpr))
 
@@ -4285,8 +4290,8 @@ def _repeated_container(value):
 
     `[0] * 4` IS `[0, 0, 0, 0]`: the repetition evaluates to a fresh container
     of `N` copies, and a module-level binding to one is the same static data a
-    written-out literal is. That is the spelling this exists for — a 624-word
-    table is `[0] * 624` and not 624 commas in the source — and the failure of
+    written-out literal is. That is the spelling this exists for -- a 624-word
+    table is `[0] * 624` and not 624 commas in the source -- and the failure of
     not recognising it is a SILENT one rather than a refusal: with the
     repetition unclassified, `collect_global_slots` gave it no slot and
     `module_body` kept the store, so `__module_body__` became the entry point,
@@ -4296,7 +4301,7 @@ def _repeated_container(value):
 
     Either operand order is accepted, because `4 * [0]` is the same container.
     `N` must be a word this can read (an int literal, or a unary sign of one),
-    and a count or element this cannot compute answers None — the caller's
+    and a count or element this cannot compute answers None -- the caller's
     fallbacks then refuse rather than guess, which is deliberately NOT a partial
     expansion."""
     if not isinstance(value, F.BinaryOp) or value.op != "*":
@@ -4317,9 +4322,9 @@ def _is_static_container(value) -> bool:
     (`_repeated_container`), which is the wider question the module-slot and
     module-body paths have to ask: both are storage-shaped data and neither is a
     value the substitution path can fold. Kept beside `_is_container_literal`
-    rather than widening it, because that predicate has a second reader —
+    rather than widening it, because that predicate has a second reader --
     `ValueKinds._value_kind`, where "is a container" decides whether an
-    unclassified local keeps its blob kind or falls to the word default — and a
+    unclassified local keeps its blob kind or falls to the word default -- and a
     repetition local is bound by a `BinaryOp` that `kind_of` already answers, so
     widening it there would change a local's classification for no reason."""
     return _is_container_literal(value) or _repeated_container(value) is not None
@@ -4328,7 +4333,7 @@ def _is_static_container(value) -> bool:
 # The names a `None` VALUE is spelled with, read as a bare name because that is
 # how Python's parser leaves it: `None` in a container literal arrives as
 # `IdentExpr("None")`, not as `F.NoneLiteral`, and `_static_word` had no arm for
-# either — so a module-level table whose first element is `None` was reported as
+# either -- so a module-level table whose first element is `None` was reported as
 # having an element "computed by a call". `NoneType` is here because it is the
 # same value under its type name and a corpus that writes `NoneType` writes the
 # same program; `Ellipsis` is deliberately NOT, because this path has no word for
@@ -4340,8 +4345,8 @@ def _static_initializer(value):
     """The `init` tuple for a module-level binding's value, or `("unknown", _)`.
 
     Deliberately exhaustive over what a `__DATA` word can hold and honest about
-    the rest. A value that lands on `("unknown", …)` gets a slot with no
-    initializer, and `check_module_symbols` refuses to READ it by name — because
+    the rest. A value that lands on `("unknown", ...)` gets a slot with no
+    initializer, and `check_module_symbols` refuses to READ it by name -- because
     a zero there would be a plausible-looking wrong number rather than a
     refusal, and this backend's whole discipline is that the second is the
     honest answer."""
@@ -4370,7 +4375,7 @@ def _static_initializer(value):
 # `X = Struct(...)` at file level is the one module-level binding whose value
 # does not FIT IN A WORD, and the module body is what makes it awkward: the body
 # compiles to `__module_body__`, a function, so the construction reserves a block
-# in THAT activation and the value is the address of that block — so the store
+# in THAT activation and the value is the address of that block -- so the store
 # `X = <address>` leaves in `__DATA` is an address into a frame the body has
 # already returned from by the time anything reads it. The read is therefore a
 # dereference of reclaimed stack.
@@ -4387,11 +4392,11 @@ def _static_initializer(value):
 # out; `prepare_module_frame_slots` removes the module body's now-redundant store.
 
 def module_frame_slot_initializer(value, structs_by_name: dict):
-    """`(struct name, [word, …])` for a module-level STRUCT CONSTRUCTION, or None.
+    """`(struct name, [word, ...])` for a module-level STRUCT CONSTRUCTION, or None.
 
     The frame `X = S()` needs in `__DATA`, one word per slot in
     `struct_frame_slots` order, or None when the value cannot be written before
-    the program runs — in which case nothing changes and the old store-the-frame-
+    the program runs -- in which case nothing changes and the old store-the-frame-
     address path (and its refusal) stands.
 
     **Four requirements, and each is a way the value could differ between the
@@ -4402,11 +4407,11 @@ def module_frame_slot_initializer(value, structs_by_name: dict):
       * the value is a construction of a struct this unit DECLARES, and that
         struct is FRAMED (more than one field, receiver by reference). A
         one-field struct's receiver IS its field, so its module-level value is a
-        word and belongs to `("int", …)`-shaped handling, not to a frame; and a
+        word and belongs to `("int", ...)`-shaped handling, not to a frame; and a
         struct from another module is compiled over there, so its field layout is
         not a fact this unit holds.
       * the construction takes NO arguments. `S(3)`'s frame depends on `3`, which
-        is a word this image can compute — but the shape that decides it is
+        is a word this image can compute -- but the shape that decides it is
         `__init__`'s parameter list and this path does not evaluate a call at
         image-build time. Zero arguments is the case where the frame is fully
         determined by the field initializers, which is the case
@@ -4414,7 +4419,7 @@ def module_frame_slot_initializer(value, structs_by_name: dict):
       * every slot's initializer is a WORD this build can compute: the
         class-level default, else the value `__init__` assigns, else zero. A
         field assigned by a CALL (`self.items = load()`) has no word before the
-        program runs, so the frame does not either — that is `("unknown", …)`
+        program runs, so the frame does not either -- that is `("unknown", ...)`
         again, and it is refused by the reader that already refuses it.
       * a field `__init__` assigns MORE THAN ONCE must assign the same word both
         times, or there is no single value to write. Unanimity rather than
@@ -4422,7 +4427,7 @@ def module_frame_slot_initializer(value, structs_by_name: dict):
         same discipline `struct_init_field_types` applies to the type.
 
     `_static_word` is the word vocabulary, and it is the SAME one
-    `_lay_out_blob_words` consumes — which is why a frame is laid out by the
+    `_lay_out_blob_words` consumes -- which is why a frame is laid out by the
     blob writer rather than by a second implementation of "these words, in the
     trailing area, with the string and nested-blob fixups". One implementation
     of the word kinds is the point; a second copy is a refusal lifted on a word
@@ -4448,7 +4453,7 @@ def module_frame_slot_initializer(value, structs_by_name: dict):
             if kind == DEFAULT_OPAQUE:
                 return None
             # `(DEFAULT_NONE, None)` is a fresh word of zeros and
-            # `("int"/"string", x)` is the literal the class body wrote — both
+            # `("int"/"string", x)` is the literal the class body wrote -- both
             # are already words, which is why they are appended rather than
             # re-derived from the AST node this branch never looks at.
             if kind == DEFAULT_NONE:
@@ -4472,7 +4477,7 @@ def module_frame_slot_initializer(value, structs_by_name: dict):
 
 def prepare_module_frame_slots(stmts: list, functions: list,
                                structs_by_name: dict) -> dict:
-    """`{name: (struct, [word, …])}` — the module-level values the IMAGE holds.
+    """`{name: (struct, [word, ...])}` -- the module-level values the IMAGE holds.
 
     And it REMOVES the module body's store of each one, which is the other half
     of the same decision and the half that makes the slot safe: the body would
@@ -4484,12 +4489,12 @@ def prepare_module_frame_slots(stmts: list, functions: list,
 
     **Why the removal happens HERE and not at the module body, which is built
     much earlier.** The table it needs is `functions_writing_globals(functions)`,
-    and the list it must ask is the FINAL one — a `global X` inside a lifted
+    and the list it must ask is the FINAL one -- a `global X` inside a lifted
     lambda or a flattened closure declares X a module global just as one inside a
     top-level function does, and a table built from the pre-rewrite list would not
     know. A frame slot that some function ASSIGNS is not a frame slot at all: the
-    store would put whatever that function computed — an int, a container address,
-    a fresh block address — into a word every reader dereferences as `struct`'s
+    store would put whatever that function computed -- an int, a container address,
+    a fresh block address -- into a word every reader dereferences as `struct`'s
     fields. So this runs after every rewrite, and the module body is edited in
     place rather than re-derived, because `module_body_store_sites`' `store_at` is
     a STATEMENT NUMBER and the sites are computed from the same `functions` a few
@@ -4501,13 +4506,13 @@ def prepare_module_frame_slots(stmts: list, functions: list,
     that exists but computes nothing is still the entry and `main` is never
     called. That is exactly the defect `module_body`'s `_is_image_initialized`
     exemption was written for, measured on `NUMS = [10, 20, 30]` above a `def
-    main` — the image built, printed nothing and exited 0. There is no statement
+    main` -- the image built, printed nothing and exited 0. There is no statement
     to exempt here because the body was already compiled, so the exemption is
     applied where the statement is: the statement goes, and a body that has only
     its synthesized `return 0` left goes with it. Removed from `functions` rather
     than left in the list, so `entry_function` falls through to `main` exactly as
     it does for a module that never had a body. Only when something else is left
-    to be the entry — otherwise the list is empty and there is no image at all,
+    to be the entry -- otherwise the list is empty and there is no image at all,
     which is `_extract_functions`' `synthetic` case and not this one's.
 
     Returns the table rather than publishing it, because `collect_global_slots`
@@ -4540,7 +4545,7 @@ def prepare_module_frame_slots(stmts: list, functions: list,
     # file-level `return` is refused before it gets there
     # (`_refuse_unlowerable_module_body`), so a body whose only remaining
     # statement is a `return` is one the image holds entirely. In place, so
-    # `entry_function` sees the same list this pipeline returns — and guarded on
+    # `entry_function` sees the same list this pipeline returns -- and guarded on
     # there being something else to be the entry, because a list with nothing in
     # it is not a program.
     emptied = [fn for fn in bodies
@@ -4563,11 +4568,11 @@ def _container_shape(value) -> str:
     """`"dict"` or `"sequence"`, the two blob layouts there are.
 
     One word, because the two are the whole of what a subscript of the container
-    has to know: `[count][e0][e1]…` against `[npairs][k0][v0]…`, and a pair blob
+    has to know: `[count][e0][e1]...` against `[npairs][k0][v0]...`, and a pair blob
     indexed by a key is a SCAN (`arm64_codegen._emit_dict_lookup_addr`) while a
     sequence's is an address computation. Carried in the slot's initializer
     rather than re-derived at each use, because a use site has only the NAME and
-    the name's value is what says which of the two it is — and getting it wrong
+    the name's value is what says which of the two it is -- and getting it wrong
     is not a refusal: a pair blob indexed with a key as if it were an element
     offset reads a word at a nonsense address."""
     return "dict" if isinstance(value, F.DictExpr) else "sequence"
@@ -4586,8 +4591,8 @@ class StaticNestedBlob:
     A class rather than a bare nested list, because `int` and `str` are the other
     two word kinds and the three are told apart by their type in exactly one
     place (`_lay_out_blob_words`). A nested list would then be indistinguishable
-    from a word the build cannot compute — which is the answer that has to stay
-    reachable, and which `("unknown", …)` is how the refusal says so."""
+    from a word the build cannot compute -- which is the answer that has to stay
+    reachable, and which `("unknown", ...)` is how the refusal says so."""
 
     __slots__ = ("words",)
 
@@ -4602,16 +4607,16 @@ def _static_container_words(value):
     """The blob words a module-level container literal is, or None if not one.
 
     A container on this path is a flat blob of 8-byte words whose FIRST word is
-    the count (`[count][e0][e1]…`; `[npairs][k0][v0]…` for a dict — see
+    the count (`[count][e0][e1]...`; `[npairs][k0][v0]...` for a dict -- see
     `arm64_codegen._emit_list` / `_emit_dict`, and `x86_64_codegen`'s twins for
     the same layout). So a module-level container literal whose elements are all
     INTEGERS is a byte string the linker can place in `__DATA` directly, and the
     slot holds its address: the blob then has STATIC STORAGE DURATION, which is
     exactly what a frame blob does not have and exactly what a global needs.
 
-    A REPETITION of a container (`[e0, e1] * N`) is the same static data — it is
+    A REPETITION of a container (`[e0, e1] * N`) is the same static data -- it is
     the element list written `N` times and nothing about it is computed at run
-    time — so it is expanded here rather than left to the caller. That is the
+    time -- so it is expanded here rather than left to the caller. That is the
     spelling a table too long to write out uses, and `_repeated_container` is the
     one place that decides when the count and elements are all readable.
 
@@ -4619,12 +4624,12 @@ def _static_container_words(value):
     second kind: a string on this path is a `char *`, so a string element is a
     word holding a pointer, and the pointer is filled in from code at first call
     (`GlobalDataImage.string_cells` for why the target is the interned literal
-    and not a copy here). A dict is a DIFFERENT shape from a list — pairs, not
-    elements — so its keys and values are read with their own accessor and
+    and not a copy here). A dict is a DIFFERENT shape from a list -- pairs, not
+    elements -- so its keys and values are read with their own accessor and
     interleaved, and asking one for the other is a silent wrong answer.
 
     A word may also be a `StaticNestedBlob`, which is this same function applied
-    one level down: a nested container element IS a word — a pointer to a blob —
+    one level down: a nested container element IS a word -- a pointer to a blob --
     and what was missing was never a word to put there but the second level of
     fixups, which `build_data_image` now lays out beside the first. The recursion
     terminates on the shape of the SOURCE rather than on a depth argument, since
@@ -4656,7 +4661,7 @@ def _static_container_words(value):
         # `[e0, e1] * N` is the element LIST repeated, not one element: `[1, 2]
         # * 3` is `[1, 2, 1, 2, 1, 2]`. One `_static_word` call PER COPY, so a
         # nested container element is laid out as `count` separate blobs rather
-        # than one shared by every pointer — a subscript store into one element
+        # than one shared by every pointer -- a subscript store into one element
         # must not change the others.
         container, count = repeated
         elements = list(container.elements or [])
@@ -4711,7 +4716,7 @@ def container_element_without_a_word(value):
     Measured on this tree, both architectures, before `_static_word` learned to
     fold: `TBL = [1 + 2, 3]`, `TBL = [7 // 2, 3]`, `TBL = [K, 3]` and
     `TBL = [1.5, 2]` were each refused as *"one of its elements is computed by a
-    call"* — four programs with no call anywhere in them, and the first of those
+    call"* -- four programs with no call anywhere in them, and the first of those
     is arithmetic on two integer literals. Those four build now; what is left is a
     call (`[f(), 1]`), a name the build cannot fold (`[os.pi, 1]`, `[K, 1]` where
     `K` is imported rather than declared), and a value outside one 64-bit word
@@ -4720,7 +4725,7 @@ def container_element_without_a_word(value):
     So the walk is asked WHICH element it could not answer rather than only
     whether it could answer all of them, and the message quotes it. The reporter
     is a `ContextVar` so the recursion needs no extra argument and so a nested
-    container's own missing element — the one a reader has to be sent to — wins
+    container's own missing element -- the one a reader has to be sent to -- wins
     over its parent's, which is what the inner walk reports last.
     """
     missing = []
@@ -4744,8 +4749,8 @@ def _static_word(node):
     string.
 
     **`None` is the fourth, and it is the word 0.** Both emitters already lower
-    a `None` to zero — `arm64_codegen._emit_expr`'s `F.NoneLiteral` arm is
-    `movz xd #0` and `x86_64_codegen`'s twin is the same constant — and the two
+    a `None` to zero -- `arm64_codegen._emit_expr`'s `F.NoneLiteral` arm is
+    `movz xd #0` and `x86_64_codegen`'s twin is the same constant -- and the two
     SPELLINGS of it are the same word and are accepted as the same word
     everywhere else that reads one (`struct_init_shapes`'s own note says so:
     "`None` as a bare name, which is how Python's parser leaves it, and
@@ -4754,8 +4759,8 @@ def _static_word(node):
 
     It did not, and the cost was a misdiagnosis rather than a gap: measured on
     this tree, `TBL = [(None, 7), (3, 9)]` read by a function was refused as
-    **"one of its elements is computed by a call"** — about a literal, with no
-    call anywhere in it — and the same refusal is what
+    **"one of its elements is computed by a call"** -- about a literal, with no
+    call anywhere in it -- and the same refusal is what
     `tools/formal_proof_breadth.py`'s census records for
     `formal/arm64_proof_gen.py`'s `_STEP_CONDS` (50 entries, the first of them
     `(None, 0xd65f03c0)`) and for `gimple_codegen.py`'s `_SELFHOST_SIGS`. The
@@ -4776,13 +4781,13 @@ def _static_word(node):
         TBL = [1.5, 2]        # a float LITERAL
 
     Every one of those is a word the build KNOWS, and the local spelling of each
-    already works — `var xs = [1 + 2, 3]` builds, runs and answers `3 3` on both
-    architectures — because a frame blob is built by INSTRUCTIONS that compute
+    already works -- `var xs = [1 + 2, 3]` builds, runs and answers `3 3` on both
+    architectures -- because a frame blob is built by INSTRUCTIONS that compute
     the element, and only the `__DATA` initializer has to compute it at BUILD
     time. So the gap was never a capability: it was this function asking four
     questions about a node's SHAPE (is it a literal? is it a sign? is it a
     container?) where the tree already has one folder that answers the fifth
-    question — what does this expression COME TO — and whose answer is the same
+    question -- what does this expression COME TO -- and whose answer is the same
     arithmetic the emitter emits.
 
     Three arms, each asking one existing reader rather than writing arithmetic
@@ -4799,13 +4804,13 @@ def _static_word(node):
       * **a float literal** → `float_literal_bits`, the one reader of a literal's
         IEEE-754 pattern both backends ask, as a SIGNED word: `_lay_out_blob_words`
         writes an int with `signed=True`, so an unsigned pattern above `2**63`
-        would raise out of `to_bytes` — a compiler crash rather than a refusal —
+        would raise out of `to_bytes` -- a compiler crash rather than a refusal --
         and the signed reading of the same 64 bits is the value a register
         holds.
       * **a name** → `module_constant_literal`, the read both backends and the
         substitution pass ask for a module-level constant's folded value. It is
         asked for the name alone, which is why a name this unit does not fold
-        (`math.pi`, a `from … import K` alias) still answers None and keeps the
+        (`math.pi`, a `from ... import K` alias) still answers None and keeps the
         refusal: the fold is the build's, not a guess.
     """
     if isinstance(node, F.StringLiteral) and not getattr(node, "is_bytes", 0):
@@ -4828,7 +4833,7 @@ def _static_word(node):
         return None if words is None else StaticNestedBlob(words)
     # The three arms below are the CHANGE, and each is one existing reader. They
     # come after the arms above so every element that already had a word keeps
-    # the word it had — in particular a unary sign of a string or a container,
+    # the word it had -- in particular a unary sign of a string or a container,
     # which the arm above answers and the int-only folder would not.
     return _static_folded_word(node)
 
@@ -4839,7 +4844,7 @@ def _static_folded_word(node, bound=()):
     NAME this unit folds.
 
     None means "the build does not know this", which is a refusal and not a zero
-    — the same distinction `fold_literal_expr` draws, and the reason nothing here
+    -- the same distinction `fold_literal_expr` draws, and the reason nothing here
     invents a value.
 
     `bound` is the names this walk has already read, and it exists for one shape:
@@ -4847,7 +4852,7 @@ def _static_folded_word(node, bound=()):
     `A = B; B = A` is a cycle a fold must refuse rather than chase. The value
     comes from `GlobalSymbol.literal`, which is the FOLDED NODE
     (`IntLiteral` / `StringLiteral` / `BoolLiteral`) `collect_module_symbols`
-    already built in source order — so a name is answered from the build's own
+    already built in source order -- so a name is answered from the build's own
     decision about that name, not from a second fold here.
     """
     if isinstance(node, F.FloatLiteral):
@@ -4858,7 +4863,7 @@ def _static_folded_word(node, bound=()):
         return bits - (1 << 64) if bits >= (1 << 63) else bits
     if isinstance(node, F.IdentExpr):
         if node.name in bound:
-            return None                    # `A = B; B = A` — a cycle, not a value
+            return None                    # `A = B; B = A` -- a cycle, not a value
         sym = module_symbol(node.name)
         literal = getattr(sym, "literal", None) if sym is not None else None
         if literal is None:
@@ -4871,7 +4876,7 @@ def _folded_data_word(node):
     """What an expression of LITERALS comes to, as a word, or None.
 
     **The composition `fold_module_int_expr`'s own `operand` helper already
-    spells, applied to the node ITSELF rather than to each of its operands** —
+    spells, applied to the node ITSELF rather than to each of its operands** --
     which is the whole gap: `fold_module_int_expr` answers a `BinaryOp` or a
     `UnaryOp` and returns None for a bare `IntLiteral`, so a name's folded
     literal (`GlobalSymbol.literal`, always a literal NODE) came out as no value
@@ -4897,18 +4902,18 @@ def _folded_data_word(node):
 def static_initializer_refusal_reason(slot) -> str:
     """Why this slot has no initializer the build can compute, or None.
 
-    A slot can always EXIST — the storage is the easy half — but a slot with no
+    A slot can always EXIST -- the storage is the easy half -- but a slot with no
     initializer would read as zero, and zero is a plausible-looking wrong answer
     rather than a refusal. So this names which of the shapes landed on
-    `("unknown", …)`, because they have different repairs: a value computed by a
+    `("unknown", ...)`, because they have different repairs: a value computed by a
     call needs the module-level sequence that would fill it, a name imported
     from another module needs that module's storage, and a container with an
     element computed by a call needs a value before the program runs.
 
-    **A slot the MODULE BODY fills is the one `("unknown", …)` shape that is not
+    **A slot the MODULE BODY fills is the one `("unknown", ...)` shape that is not
     a refusal**, and it is checked here rather than at the three callers so the
     two cannot disagree. `G = compute()` has no static initializer because the
-    value is not known before the program runs — but the statement that computes
+    value is not known before the program runs -- but the statement that computes
     it IS the module's top level, and that runs first (`module_body_store_names`).
     The zero an unwritten slot gives is therefore not what any read can see, in
     exactly the way it is not what any read can see for a slot that does have an
@@ -4935,7 +4940,7 @@ def module_slot_readable_in(slot, fn) -> bool:
 
     Only a slot the MODULE BODY fills can be unreadable here, and the reason is
     the one thing about the body that is easy to get wrong: it is the ENTRY, so
-    a function cannot run before the module's first statement — but a CALL the
+    a function cannot run before the module's first statement -- but a CALL the
     body makes can, and then the function's read of the slot sees the zero an
     unwritten slot gives. Zero is a plausible number, so this is a refusal and
     not a default.
@@ -4945,7 +4950,7 @@ def module_slot_readable_in(slot, fn) -> bool:
     predicate rather than a whole-program analysis (`module_body_store_sites`):
 
       * a read from another function is premature exactly when the module body
-        can reach THAT function before the store of this name — above it, or
+        can reach THAT function before the store of this name -- above it, or
         through the store's own value, which runs before the store completes;
       * a read from the body itself is `read_before_store`'s question and is
         left to it. It already refuses it, with a message that quotes CPython's
@@ -4953,7 +4958,7 @@ def module_slot_readable_in(slot, fn) -> bool:
         program.
 
     Only a slot with NO static initializer is asked at all. A slot the image
-    already holds — a container literal, a folded literal — has its value before
+    already holds -- a container literal, a folded literal -- has its value before
     the body runs, so no order can make a read of it premature, and asking would
     refuse `NUMS = [1, 2]` read by a function the body calls first, which is a
     real program with a real answer.
@@ -4978,7 +4983,7 @@ def module_slot_unreadable_refusal(slot, fn) -> str:
     """The refusal for a read that would see a `__DATA` slot before it is filled.
 
     Names WHICH of the three ways the read got here ahead of the store, because
-    they have three different fixes, and says what the read would see instead —
+    they have three different fixes, and says what the read would see instead --
     "0" is not a diagnosis, since a program that prints 0 here is
     indistinguishable from one that computed 0."""
     who = f"{getattr(fn, 'name', None) or ''}: "
@@ -4987,7 +4992,7 @@ def module_slot_unreadable_refusal(slot, fn) -> str:
             f"computed by the module's own top-level statements, which this "
             f"path compiles into the synthetic function the startup stub enters. "
             f"That function is the entry, so nothing runs before its first "
-            f"statement — but this read is reached before the store of "
+            f"statement -- but this read is reached before the store of "
             f"{slot.name!r} completes, so the load would read the zero an "
             f"unwritten slot gives. ")
     site = slot.body_site
@@ -4998,8 +5003,8 @@ def module_slot_unreadable_refusal(slot, fn) -> str:
                "before it. ")
     elif site.opaque_above:
         why = (f"A statement above the assignment that fills {slot.name!r} calls "
-               f"something this path cannot follow — through a value rather "
-               f"than through a function of this unit — so it cannot show that "
+               f"something this path cannot follow -- through a value rather "
+               f"than through a function of this unit -- so it cannot show that "
                f"{who_reads} reading it runs after the store. ")
     elif site.opaque_self:
         why = (f"The store of {slot.name!r} is a statement whose value calls "
@@ -5007,13 +5012,13 @@ def module_slot_unreadable_refusal(slot, fn) -> str:
                f"{who_reads.lower()} reading it runs after the store. ")
     elif getattr(fn, "name", None) in site.earlier:
         why = (f"{who_reads} reachable above the assignment at statement "
-               f"{site.store_at + 1} that fills {slot.name!r} — something the "
+               f"{site.store_at + 1} that fills {slot.name!r} -- something the "
                f"module body calls first is a path to it, and that call runs "
                f"before the store. A module-level global cannot be read by a "
                f"function the body reaches above its own assignment. ")
     else:
         why = (f"{who_reads} reachable from the store of {slot.name!r} itself, "
-               f"which is what computes the value — so the call runs before "
+               f"which is what computes the value -- so the call runs before "
                f"the slot holds it. A module-level assignment cannot read, or "
                f"call something that reads, the name it assigns. ")
     return head + why + ("Make the value a literal and the build folds it at "
@@ -5026,45 +5031,45 @@ def _computed_element_clause(slot) -> str:
 
     **This sentence used to say "computed by a CALL" for every shape that reached
     it, and it was false of most of them.** Measured on this tree, both
-    architectures, `TBL = [1 + 2, 3]` — arithmetic on two integer literals — was
+    architectures, `TBL = [1 + 2, 3]` -- arithmetic on two integer literals -- was
     refused with it, and so were `[7 // 2, 3]`, `[2 ** 10, 3]`, `[1 << 4, 3]`,
     `[K, 3]` for a module constant `K = 5`, and `[1.5, 2]`: six programs, no call
     in any of them. That was the same misdiagnosis `static_initializer_refusal_
     reason` records for `None` in 2026-10-04, one level out, and the fix is the
-    same one — `_static_word` now folds what the tree's own folders can answer, so
+    same one -- `_static_word` now folds what the tree's own folders can answer, so
     those six build.
 
     What is left is three shapes with three different reasons, and a reader sent
     after "a call" for the second or third is sent after nothing:
 
-      * a CALL — its result is not known before the program runs, and no
+      * a CALL -- its result is not known before the program runs, and no
         arrangement of `__DATA` changes that;
-      * a NAME the build cannot fold — `os.pi`, or a constant imported from
+      * a NAME the build cannot fold -- `os.pi`, or a constant imported from
         another module. It is a value the program has and this path cannot see;
-      * a value outside one 64-bit word — `2 ** 64`. It is a value the source
+      * a value outside one 64-bit word -- `2 ** 64`. It is a value the source
         does not have, and writing its low bits would be a plausible number rather
         than this one.
 
     So the clause asks `container_element_without_a_word` which element it was and
-    quotes it, and the three cases get their own sentence. The lead — a container
+    quotes it, and the three cases get their own sentence. The lead -- a container
     is a run of words, so an element that is not a word has nothing to put in the
-    blob — is kept because it is true of all three and is what makes the missing
+    blob -- is kept because it is true of all three and is what makes the missing
     thing storage rather than arithmetic.
     """
-    lead = ("a container is laid out here as a run of words — so an element that "
+    lead = ("a container is laid out here as a run of words -- so an element that "
             "is not a word has nothing to put in the blob. An int element, a "
             "string element, a float element and a NESTED container of those all "
             "do (the string as a pointer the initializer fills in, the nested "
             "container as a blob of its own with one more fixup for the word that "
-            "points at it), and so does an element the build can FOLD — "
+            "points at it), and so does an element the build can FOLD -- "
             "`1 + 2`, `7 // 2`, `2 ** 10`, `1 << 4`, or a module-level constant "
-            "this unit folds — because those are the same arithmetic the "
+            "this unit folds -- because those are the same arithmetic the "
             "instructions would emit, computed here instead")
     value = getattr(getattr(slot, "site", None), "value", None)
     element = container_element_without_a_word(value) if value is not None else None
     if element is None:
         # The walk said no without saying which element, which means the shape is
-        # not one it walked at all — a container it does not recognise. Say the
+        # not one it walked at all -- a container it does not recognise. Say the
         # one thing that is true rather than naming an element it cannot name.
         return (f"this build cannot compute its initializer from the source. "
                 f"{lead}, and what this one spells has no word in it")
@@ -5074,7 +5079,7 @@ def _computed_element_clause(slot) -> str:
                 f"result is not known before the program runs. {lead}; no "
                 f"arrangement of `__DATA` changes that")
     if isinstance(element, (F.IdentExpr, F.MemberExpr)):
-        return (f"its element `{spelled}` is a NAME this build cannot fold — a "
+        return (f"its element `{spelled}` is a NAME this build cannot fold -- a "
                 f"value the program has and this path cannot see, which is a "
                 f"different missing thing from a call: an imported constant, a "
                 f"module attribute, or a name bound to something other than a "
@@ -5093,7 +5098,7 @@ def global_value_refusal(name: str, fn_name: str, why: str,
                          slot=None) -> str:
     """The refusal for a module-level value this path cannot give an initializer.
 
-    Reached only for a name that HAS a `__DATA` slot — so the message says the
+    Reached only for a name that HAS a `__DATA` slot -- so the message says the
     storage is there, because that is the fact that changed and the fact a reader
     needs. The previous wording claimed every module-level name had nowhere to
     live, which was true of none of them: `G = 5` with `global G` in one function
@@ -5102,12 +5107,12 @@ def global_value_refusal(name: str, fn_name: str, why: str,
     their program.
 
     **Why the name has a slot is read off the slot and not assumed**, because
-    there are two reasons and only one of them is a writer — and this sentence
+    there are two reasons and only one of them is a writer -- and this sentence
     was the second false diagnostic `GlobalSlot.mutable`'s own comment records
     having already been fixed once, in the MANIFEST, while the refusal kept it.
     Measured on this tree: `TBL = [(None, 7), (3, 9)]` read by a function was
     refused with "it is one of the module-global slots in this image's `__DATA`,
-    because a function writes it through `global TBL`" — and no function writes
+    because a function writes it through `global TBL`" -- and no function writes
     `TBL`, in this program or in any other. The slot is there because its value
     is a CONTAINER BLOB the linker places, which makes the name a CONSTANT with
     a home; saying "a function writes it" sends a reader looking for a writer
@@ -5122,13 +5127,13 @@ def global_value_refusal(name: str, fn_name: str, why: str,
             "its module-level value is computed by a call, and a call's result "
             "is not known before the program runs. The storage is there and is "
             "the right storage; what is missing is the module-level sequence "
-            "that would fill it, which is a separate capability — "
+            "that would fill it, which is a separate capability -- "
             "FORMAL_toplevel_statements_dropped"),
         "imported": (
             "the name is imported from another module, so its value lives in "
             "that module's dylib. A slot in THIS image cannot hold it; what a "
             "cross-module global needs is the other module's slot exported as a "
-            "symbol, which this path does not do yet — "
+            "symbol, which this path does not do yet -- "
             "FORMAL_module_state_no_storage.md (deleted)"),
         "unknown": (
             "the build cannot compute it from the module-level statement, and "
@@ -5150,8 +5155,8 @@ def global_value_refusal(name: str, fn_name: str, why: str,
     else:
         why_has_a_slot = (
             f"because a function writes it through `global {name}`")
-    return (f"{who}{name!r} has storage here — it is one of the module-global "
-            f"slots in this image's `__DATA`, {why_has_a_slot} — but that "
+    return (f"{who}{name!r} has storage here -- it is one of the module-global "
+            f"slots in this image's `__DATA`, {why_has_a_slot} -- but that "
             f"storage has no initializer: {detail}. A slot is eight bytes of "
             f"static storage, so its value has to be known before the program "
             f"runs; one that is not would read as the zero an unwritten slot "
@@ -5161,14 +5166,14 @@ def global_value_refusal(name: str, fn_name: str, why: str,
 def build_data_image(table: dict, base: int) -> GlobalDataImage:
     """The `__DATA` bytes for a slot table, and the fixups that go with them.
 
-    `base` is the address the image's data segment will be MAPPED at — the
+    `base` is the address the image's data segment will be MAPPED at -- the
     Mach-O and ELF constants, which differ. It is a REQUIRED argument rather
     than an offset-relative default, and the reason is a bug this signature is
     shaped to make impossible: both linkers' relocation machinery ADDS the load
     slide to whatever the file already holds (dyld's REBASE opcodes, and
     `R_X86_64_RELATIVE`'s addend). So a slot word must contain the link-time
     ADDRESS. An earlier version wrote the bare offset, which is off by the base
-    — and it failed as a SEGFAULT on the first read of a container global rather
+    -- and it failed as a SEGFAULT on the first read of a container global rather
     than as anything that named the missing base, which is the worst way for it
     to fail.
 
@@ -5184,7 +5189,7 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
     below).
     The two reserved words are the backend's own bookkeeping rather than any
     program's storage, so they exist whether or not the module declares a
-    global — which means `has_globals` is true of every image and `__DATA` is
+    global -- which means `has_globals` is true of every image and `__DATA` is
     emitted unconditionally in both containers. The alternative was a program
     with no module globals having no `__DATA` at all, which is exactly the
     reproducer of the stack-floor bug (`deep` has no globals), so the word the
@@ -5192,7 +5197,7 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
 
     A slot's own word is `base + offset-of-what-it-points-at`, and the fixup
     records where that word is so the codegen can emit one store. A STRING word
-    — a slot bound to a string, or an element of a container literal — is the
+    -- a slot bound to a string, or an element of a container literal -- is the
     other kind: its target is the interned literal in `__TEXT`, which is not in
     this image, so it goes in `string_cells` for the code to fill and its eight
     bytes here are left zero."""
@@ -5200,7 +5205,7 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
     # is at a fixed offset from the slot table and both backends and the linker
     # can name it without another table. The stack floor is the word after
     # that (`GlobalDataImage.stack_floor_offset`), and both are emitted even
-    # with no slots at all — hence `flag_offset` is 0 for an empty table rather
+    # with no slots at all -- hence `flag_offset` is 0 for an empty table rather
     # than a `None` that every reader would have to test for.
     count = max(s.index for s in table.values()) + 1 if table else 0
     flag_offset = count * GLOBAL_SLOT_BYTES
@@ -5209,7 +5214,7 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
     # writes into.
     # The third is there because the floor's budget is read from the process at
     # run time (measured: a constant budget larger than the real stack is a guard
-    # that never fires — same binary, same depth, `exit 2` at the default
+    # that never fires -- same binary, same depth, `exit 2` at the default
     # `ulimit -s` and `exit 139` at `ulimit -s 2048`), reading it is a call, and
     # a call is made once per process only because there is a word to remember
     # the answer in. The fourth and fifth are that call's 16-byte destination,
@@ -5219,7 +5224,7 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
     fixups = []
     string_cells = []
     # The trailing area starts after the RESERVED words, so a slot's address
-    # never depends on how many trailing items there are — and so a container's
+    # never depends on how many trailing items there are -- and so a container's
     # own words cannot land inside the area `getrlimit` writes into. It is
     # `GLOBAL_RESERVED_WORDS` and not a literal precisely because the allocation
     # above and this line were two literals, and the tail was the one that lost.
@@ -5235,7 +5240,7 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
             # NOT a copy of the bytes here. The word is a `char *` and the only
             # `char *` to these bytes on this path is the interned literal, so
             # copying would make a second, different string with the same
-            # content — which is invisible to `printf` and fatal to every
+            # content -- which is invisible to `printf` and fatal to every
             # address comparison. See `GlobalDataImage.string_cells`.
             string_cells.append((at, slot.init[1]))
         elif kind in ("blob", "frame"):
@@ -5244,8 +5249,8 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
             # of 8-byte words in the trailing area, the slot holding its
             # link-time address, and a rebase relocation on that word. The frame
             # case is new and the difference between them is only WHAT the words
-            # are — a blob's first word is a count and a frame's slot `k` is field
-            # `k` — and that difference is in `module_frame_slot_initializer`,
+            # are -- a blob's first word is a count and a frame's slot `k` is field
+            # `k` -- and that difference is in `module_frame_slot_initializer`,
             # which produced the list. Laying them out twice would be two
             # implementations of "a run of words plus its fixups", which is the
             # shape of bug the nested-blob paragraph below is about.
@@ -5257,11 +5262,11 @@ def build_data_image(table: dict, base: int) -> GlobalDataImage:
             blob[at:at + GLOBAL_SLOT_BYTES] = (base + offset).to_bytes(
                 GLOBAL_SLOT_BYTES, "little", signed=True)
             fixups.append((at, offset))
-        # `("unknown", …)` writes eight zero bytes, and the read is refused by
+        # `("unknown", ...)` writes eight zero bytes, and the read is refused by
         # name before anything can observe the zero.
     # The flag starts CLEAR: zero means "not yet filled in". So does the floor:
     # it is the backend's own word, nothing writes it yet, and a reader that
-    # finds it clear must treat the floor as UNKNOWN rather than as zero —
+    # finds it clear must treat the floor as UNKNOWN rather than as zero --
     # which is the safe direction for the guard this word exists for, because a
     # zero floor compares as "nothing is below the stack pointer" and so never
     # fires (`model.STACK_FLOOR_BUDGET_BYTES`).
@@ -5280,16 +5285,16 @@ def _lay_out_blob_words(words, tail, fixups, string_cells, tail_base) -> None:
 
     The three word kinds, and each one's reason for being here:
 
-      * an `int` — its own eight little-endian bytes, and nothing else. A blob
+      * an `int` -- its own eight little-endian bytes, and nothing else. A blob
         that is all integers needs no fixup at all, which is why the flat case
         needed nothing from the initializer to be right.
-      * a `str` — eight ZERO bytes plus a `string_cells` entry, because the only
+      * a `str` -- eight ZERO bytes plus a `string_cells` entry, because the only
         `char *` to these bytes on this path is the interned literal in `__TEXT`,
         which is not in this image and which only the CODE can name
         (`GlobalDataImage.string_cells`). The zero is overwritten before any read
         can reach it: `initialization_is_lazy` is what makes the overwrite
         ordered before the first read, and the flag is set last.
-      * a `StaticNestedBlob` — a reserved word of its own, and one more entry in
+      * a `StaticNestedBlob` -- a reserved word of its own, and one more entry in
         the same `fixups` list the outer blob already used.
 
     **A blob's own words have to be CONTIGUOUS, and that is the whole of what is
@@ -5298,7 +5303,7 @@ def _lay_out_blob_words(words, tail, fixups, string_cells, tail_base) -> None:
     element. Writing an inner blob out as its element word is reached interleaves
     it, and `[[1, 2], [3, 4]][1][0]` then read the first inner blob's COUNT (2)
     where element 1's pointer belongs, indexed 0 into it, and answered 2 from a
-    green build on both architectures — a wrong number that is also a plausible
+    green build on both architectures -- a wrong number that is also a plausible
     one. Hence a WORKLIST rather than a recursion: one pass lays out every word
     of one blob and queues its nested blobs, and the next pass lays out those.
     A recursion that re-scans the shared queue is not a shorter way to write the
@@ -5374,7 +5379,7 @@ def global_slot_kind(name: str):
     function being emitted does not bind. A local gets its kind from the
     assignment it is bound by; a module global's only statement about its value
     is the module-level binding, and the slot table is where that binding's
-    shape ended up — so the two tables are asked the same question and cannot
+    shape ended up -- so the two tables are asked the same question and cannot
     disagree.
 
     A DICT is `LIST_PREFIX` because `F.DictExpr` already classifies that way
@@ -5385,7 +5390,7 @@ def global_slot_kind(name: str):
 
     A blob's kind carries its ELEMENT kind, read from the initializer that
     stated it (`container_literal_elem_kind`), and that is the same answer
-    `ValueKinds.kind_of` gives the same literal bound to a local — so
+    `ValueKinds.kind_of` gives the same literal bound to a local -- so
     `D = {"a": 10}` at module level and `d = {"a": 10}` inside a function are
     one question with one answer, and `print(d["a"])` stops being a refusal in
     one spelling only. The slot's own `site` is the initializer statement, which
@@ -5395,7 +5400,7 @@ def global_slot_kind(name: str):
     ONLY a slot whose initializer is a literal says this. A blob written by a
     function (`global L; L[0] = 5` on a list of strings) has an initializer
     that states no element kind, and `container_literal_elem_kind` answers None
-    for it, which leaves the bare `LIST_PREFIX` — an honest "a container, and
+    for it, which leaves the bare `LIST_PREFIX` -- an honest "a container, and
     nothing here says what is in it" rather than a claim about a word that is
     written at run time.
 
@@ -5403,7 +5408,7 @@ def global_slot_kind(name: str):
     the store makes (`_body_store_shape`), so `len(G)` and `print()` on a
     computed global are the same question with the same answer as the same
     expression bound to a local. Before, this returned None for such a slot
-    because `("unknown", …)` states no kind — and a `None` here is not a missing
+    because `("unknown", ...)` states no kind -- and a `None` here is not a missing
     optimization, it is `len()` refusing a length the image has."""
     slot = module_slot(name)
     if slot is None:
@@ -5421,16 +5426,16 @@ def global_slot_container_init(name: str):
     container literal, or None.
 
     `global_slot_kind`'s shape half: the kind says `list:K` and cannot say
-    WHICH brackets — a list, a tuple, a set and a dict all classify as
+    WHICH brackets -- a list, a tuple, a set and a dict all classify as
     `LIST_PREFIX` blobs, and `print`'s container plan writes different
     brackets (and a dict a different walk) for each. The slot's `site` is the
     initializer statement, and for a literal it is the literal, so the AST
-    node is the one evidence that separates the four — the same evidence the
+    node is the one evidence that separates the four -- the same evidence the
     literal's own spelling is asked of when the container is spelled inline.
 
     Only the LITERAL initializers answer, for the same reason
     `global_slot_kind` answers only from a literal: a blob a function fills
-    (`global L; L = …`) states no shape at module level, and a None there is
+    (`global L; L = ...`) states no shape at module level, and a None there is
     the plan's refusal rather than a guess at the brackets.
     """
     slot = module_slot(name)
@@ -5455,12 +5460,12 @@ def module_entry_literal_facts() -> dict:
     function body may assume at its first instruction", and the evidence is two
     PUBLISHED tables rather than a re-walk:
 
-      * `module_symbols()`' folded literal for a name with no `__DATA` slot —
+      * `module_symbols()`' folded literal for a name with no `__DATA` slot --
         the int/str constant `_substitute_module_constants` puts at a read, so a
         function's entry may assume the same value;
       * a `module_slots()` entry whose `init` is a container `blob`, that no
         function writes and the module body does not fill (`mutable` and
-        `filled_by_body` both false), whose `entry_literal` the slot carries —
+        `filled_by_body` both false), whose `entry_literal` the slot carries --
         and that field is None unless every mention of the name in the unit is
         its own initializer or a `for` iterable, which is what rules out an
         in-place mutation (`XS.append(1)`, `f(XS)`). See
@@ -5476,7 +5481,7 @@ def module_entry_literal_facts() -> dict:
     folds the last one exactly).
 
     Consumed by `read_before_store`'s `entry_facts`, which seeds the preheader
-    walk at the function entry — so a `for` over a module-level literal
+    walk at the function entry -- so a `for` over a module-level literal
     sequence is decided by the same predicate a function-local literal is
     (`_for_emptiness`). It is deliberately NOT `_module_constant_sites`: that
     table excludes a container constant because a blob has no literal to put at
@@ -5520,11 +5525,11 @@ def module_slot_frame_struct(name: str):
 
 
 def module_frame_slot_holders(fn, structs_by_name: dict) -> dict:
-    """`{name: struct}` — the module globals `fn` reads that hold a FRAME.
+    """`{name: struct}` -- the module globals `fn` reads that hold a FRAME.
 
     Per function rather than per image, and that is what makes it seedable: the
     holder tables say which of THIS function's names hold a frame address, so a
-    name the function never mentions must not be added — not because saying so
+    name the function never mentions must not be added -- not because saying so
     would be wrong (it is true of the name) but because a holder the function
     does not use is still read by `_frame_return_status` and by the rebind
     checks, which ask what the function DOES with its names.
@@ -5553,7 +5558,7 @@ def global_slot_is_dict(name: str) -> bool:
     """True when module global `name` holds a DICT pair-blob.
 
     A use site has only the name, and the name's value is what says whether
-    `D[k]` is a key SCAN or an element address computation — so a backend that
+    `D[k]` is a key SCAN or an element address computation -- so a backend that
     cannot answer this emits a pair blob indexed by an element offset, which is
     a load from a nonsense address rather than a refusal. Measured, both
     architectures, on `D = {"a": 1}` read as `D["a"]`: the string literal's
@@ -5561,14 +5566,14 @@ def global_slot_is_dict(name: str) -> bool:
     exited 1.
 
     Asked from the slot's own initializer, which is where the shape is recorded,
-    so the answer cannot disagree with the bytes the linker laid out — and from
+    so the answer cannot disagree with the bytes the linker laid out -- and from
     the CALLEE for the slots the initializer says nothing about, which is the
     same question asked of a different piece of evidence rather than a second
     rule. `D = mk()` where `def mk() -> Dict[String, Int]` is the measured case
-    on this tree: a `__DATA` slot the module BODY fills, whose `("unknown", …)`
+    on this tree: a `__DATA` slot the module BODY fills, whose `("unknown", ...)`
     initializer names no layout, so the subscript was emitted as a SEQUENCE one
     and the image exited 1 on both architectures with a green build. A kind
-    cannot carry the answer (all four container annotations are one word here —
+    cannot carry the answer (all four container annotations are one word here --
     see `_body_store_shape`), which is why this is a field of its own and not a
     fifth `ValueKinds` constant."""
     slot = module_slot(name)
@@ -5590,8 +5595,8 @@ def global_slot_is_string(name: str) -> bool:
     Asked as the KIND rather than as a second predicate over `init`, so the two
     readers of a slot cannot answer "what does this name hold" differently: for
     the literal spellings `global_slot_kind` returns `STR_KIND` exactly when
-    `init[0] == "str"`, and for the one spelling it did not cover — a slot the
-    module body fills from a callee declared `-> String` — it is the answer."""
+    `init[0] == "str"`, and for the one spelling it did not cover -- a slot the
+    module body fills from a callee declared `-> String` -- it is the answer."""
     return string_operand_is_string(global_slot_kind(name))
 
 
@@ -5610,7 +5615,7 @@ def unresolved_name_refusal(name: str, fn_name: str, why: str) -> str:
     return (f"{who}{name!r} has no home: {why}. This path places a name in a "
             f"register or a spill slot allocated for THIS function, a "
             f"receiver field's frame, or a module-level constant the build "
-            f"folded — and a name in none of them is refused rather than read "
+            f"folded -- and a name in none of them is refused rather than read "
             f"out of whatever register the allocator left behind, which is "
             f"how one program returned 10 on arm64 and 0 on x86-64 where the "
             f"source says 5")
@@ -5676,7 +5681,7 @@ class LiftedDef:
 # `publish_pre_lift_defs`. Published rather than threaded for the same reason
 # `_MODULE_SYMBOLS` is, and DELETED-from-nothing: a name is in it only if the
 # lift renamed it, so a name in here is a name the build emitted under a
-# different spelling — which no other table here can recognise, because by this
+# different spelling -- which no other table here can recognise, because by this
 # point `_callee_defs(functions)` holds `make_add` and the source says `add`.
 _PRE_LIFT_DEFS: dict = {}
 
@@ -5685,7 +5690,7 @@ def lifted_closure_value_refusal(name: str, fn_name: str, lifted_name: str,
                                  outer_name: str, captures) -> str:
     """Why a nested `def` cannot be handed BACK to its caller, in its own words.
 
-    ``def make(n): def add(x): return x + n; return add`` — the sentence this
+    ``def make(n): def add(x): return x + n; return add`` -- the sentence this
     replaces is `unresolved_name_refusal`'s, which says the name has no home and
     then lists where a name could live: a register, a spill slot, a receiver
     field's frame, a folded module constant. **Every item of that list is
@@ -5699,12 +5704,12 @@ def lifted_closure_value_refusal(name: str, fn_name: str, lifted_name: str,
     nested `def` to `make_add` and strips it from the enclosing body before
     anything asks whether the name is a function. So the read of `add` is
     answered by no table in the build: it is not a parameter, not a local, not a
-    struct, not a folded module constant, and — the actual gap — not a function
+    struct, not a folded module constant, and -- the actual gap -- not a function
     either, because the function is now called something else. What the read IS
     is a function, and the two facts a reader needs are which symbol the build
     emitted and what makes its value different from a plain function's.
 
-    That last part is why the refusal is not "a function is not a value" — a
+    That last part is why the refusal is not "a function is not a value" -- a
     plain function's value IS a code address here, materialized by each
     backend's `_load_var` and branched through by its `_emit_call`, so that
     sentence is false about the general case and `function_value_refusal` is
@@ -5712,7 +5717,7 @@ def lifted_closure_value_refusal(name: str, fn_name: str, lifted_name: str,
     whose value is NOT its address: the lift prepends its captures as
     parameters, so the word would have to carry an environment as well as a
     code address, and the capture ABI this path implements is a CALL-SITE rewrite
-    in the scope that DEFINES the closure — `add(n, x)`, not a value passed
+    in the scope that DEFINES the closure -- `add(n, x)`, not a value passed
     around. There is no call site at `return add`, so materializing the address
     would print a number nobody wrote and, called back through, drop the capture.
 
@@ -5725,7 +5730,7 @@ def lifted_closure_value_refusal(name: str, fn_name: str, lifted_name: str,
         why_caps = (f"a lifted function's value is not its address: the lift "
                     f"prepends its captures ({caps}) as parameters, so a word "
                     f"holding {lifted_name!r} would have to carry an "
-                    f"environment as well as a code address — and the capture "
+                    f"environment as well as a code address -- and the capture "
                     f"ABI this path implements is a CALL-SITE rewrite in the "
                     f"scope that defines the closure, so there is nothing to "
                     f"pass the captures at here")
@@ -5743,7 +5748,7 @@ def lifted_closure_value_refusal(name: str, fn_name: str, lifted_name: str,
             f"{lifted_name!r}: the lift renames a nested function to a "
             f"module-level symbol and strips it from this body, so the read "
             f"below is in its PRE-LIFT spelling and no table in the build "
-            f"holds that spelling — this is a rename the reader has not been "
+            f"holds that spelling -- this is a rename the reader has not been "
             f"told about, not a name the allocator lost. Handing it back is "
             f"refused for a second reason: {why_caps}. {repair}")
 
@@ -5751,7 +5756,7 @@ def lifted_closure_value_refusal(name: str, fn_name: str, lifted_name: str,
 def function_value_refusal(name: str, fn_name: str) -> str:
     """Why a FUNCTION NAME cannot be read as a value, in its own words.
 
-    `def dbl(x): …` followed by `call2(dbl, 5)` — or by `var g = dbl` — reaches
+    `def dbl(x): ...` followed by `call2(dbl, 5)` -- or by `var g = dbl` -- reaches
     the name as an ordinary read, and the read finds no home for it because a
     function is not a local, a receiver field, or a folded module constant. The
     refusal that stood there was `unresolved_name_refusal`'s, whose `why` clause
@@ -5771,7 +5776,7 @@ def function_value_refusal(name: str, fn_name: str) -> str:
     `UNIMPLEMENTED_BUILTINS` and `FRAME_IDENTITY_CALLS` are: name the thing
     instead of the machinery that failed to hold it.
 
-    **This function was defined TWICE in this module** — an earlier copy of it
+    **This function was defined TWICE in this module** -- an earlier copy of it
     sat ~1700 lines up with its own wording ("is a function of this module read
     as a VALUE"), and Python's rebinding made that one dead, so two sentences
     for this refusal existed and only the second was ever spoken.  The dead copy
@@ -5781,7 +5786,7 @@ def function_value_refusal(name: str, fn_name: str) -> str:
     declared type `Some[Static1DTileUnitFunc]` and the brackets are a
     specialization of a function TYPE.  `specialization_call_refusal` refuses
     that call too, and is right to, but it answers a question about BRACKETS
-    while the wall behind it is that the callee is a value at all — measured,
+    while the wall behind it is that the callee is a value at all -- measured,
     both architectures: passing a function as an argument lands here, before any
     bracket is reached.  `test_formal_external_call.py`'s
     `no_module_level_name_is_bound_twice` is what keeps this file to one
@@ -5804,12 +5809,12 @@ def member_chain_text(expr) -> str:
 
     The read of the base for a diagnostic. `_member_slot_key` (per backend)
     answers the same question for the ACCESS path and returns None when the
-    root is not a plain name — which is exactly the case a refusal is about,
+    root is not a plain name -- which is exactly the case a refusal is about,
     so the two cannot be one function.
 
     THE member-chain spelling, and the reason there is one: three refusals in
     two files used to spell this three ways, and a diagnostic that can print
-    `a.b` and `a.b.…` and `a.b?` for the same source is a diagnostic a reader
+    `a.b` and `a.b....` and `a.b?` for the same source is a diagnostic a reader
     has to learn three conventions to read.  `formal/build.py` was the third
     copy; it now calls this."""
     parts = []
@@ -5817,7 +5822,7 @@ def member_chain_text(expr) -> str:
     while isinstance(node, F.MemberExpr):
         parts.append(node.member)
         node = node.obj
-    parts.append(node.name if isinstance(node, F.IdentExpr) else "…")
+    parts.append(node.name if isinstance(node, F.IdentExpr) else "...")
     parts.reverse()
     return ".".join(parts)
 
@@ -5828,8 +5833,8 @@ def receiver_shape_text(expr) -> str:
     The sibling of `member_chain_text` for the shapes that function cannot
     print: a subscript (`messages[i]`), a call result (`make_x()`), a parenthesised
     or otherwise parenthesised expression. `member_chain_text` renders those as
-    `…`, which is right for an access PATH and useless for a sentence about the
-    source — and a refusal whose whole job is to show the reader the expression
+    `...`, which is right for an access PATH and useless for a sentence about the
+    source -- and a refusal whose whole job is to show the reader the expression
     they wrote cannot be the one that cannot print it.
     """
     if isinstance(expr, F.SubscriptExpr):
@@ -5847,14 +5852,14 @@ def receiver_shape_text(expr) -> str:
     if isinstance(expr, F.IdentExpr):
         return expr.name
     # A LITERAL, spelled as the source spells it. Without this a subscript
-    # prints its index as the node's class name — `bs[IntLiteral].get()` for
-    # `bs[0].get()` — which is a message about the compiler's data model in a
+    # prints its index as the node's class name -- `bs[IntLiteral].get()` for
+    # `bs[0].get()` -- which is a message about the compiler's data model in a
     # sentence whose whole job is to quote the reader's own code back.
     #
     # A STRING keeps its quotes, for the same reason and because the case is
     # measured: `not_a_code_address_refusal` is handed this text so the reader is
     # shown the read they wrote, and a source that says `d["a"]` is not shown by
-    # `d[a]` — the bracket is then a variable subscript, which is a DIFFERENT
+    # `d[a]` -- the bracket is then a variable subscript, which is a DIFFERENT
     # program, and this function's own docstring claims it is "spelled the way
     # the source spells it". The quotes go on as the source most often spells
     # them (a `"` in the text forces the `'`) because a refusal cannot report
@@ -5887,12 +5892,12 @@ CALL_RECEIVER_WHY = {
     "construction":
         "a CONSTRUCTION is not a value this path can pass as a receiver: the "
         "struct is named, and the fields a one-word struct's receiver IS live "
-        "in a frame, which only a construction that PLACES one brings up — a "
+        "in a frame, which only a construction that PLACES one brings up -- a "
         "struct of plain words has no frame to take the address of, so the word "
         "the callee would read is not a number the source wrote",
     "construction_frame":
         "a construction IS placed and its frame is brought up before the "
-        "method reads it, and the bring-up RUNS the constructors it can — but "
+        "method reads it, and the bring-up RUNS the constructors it can -- but "
         "this one it cannot account for: {reason}. So the frame the callee "
         "would read is not the frame the source describes, which is the one "
         "outcome this path may not produce. Assign the field after binding the "
@@ -5901,7 +5906,7 @@ CALL_RECEIVER_WHY = {
     "frame":
         "a struct of {n} fields has its receiver as the ADDRESS of a frame "
         "rather than as a word, and this call site has no frame to take the "
-        "address of — that is a change to the value model the two backends "
+        "address of -- that is a change to the value model the two backends "
         "AND the Lean proof share, and it is refused everywhere else for the "
         "same reason",
     "undeclared":
@@ -5916,17 +5921,17 @@ CALL_RECEIVER_WHY = {
         "so the declaration names the base's method while the value may be "
         "the derived one",
     "receiverless":
-        "the method takes no receiver — a `@staticmethod` — and this path "
+        "the method takes no receiver -- a `@staticmethod` -- and this path "
         "binds one by position, so the call would carry none. That is fine "
         "for a receiver that is a NAME, and not for one that is a CALL: "
         "passing no receiver means the call is never EVALUATED, and dropping "
-        "it would remove its effect from the program — which is a silent "
+        "it would remove its effect from the program -- which is a silent "
         "wrong answer rather than a refusal",
     "other module":
         "this module declares no struct of that name. A method of a struct "
         "another module declares is a symbol in THAT module's library, and "
         "this unit neither imports it nor compiles it, so there is nothing "
-        "here for the call to bind — the receiver's type is written down and "
+        "here for the call to bind -- the receiver's type is written down and "
         "the CALLEE is what is missing",
 }
 
@@ -5934,30 +5939,30 @@ CALL_RECEIVER_WHY = {
 def subscript_receiver_method_refusal(member: str, receiver_text: str,
                                      owners: dict, fn_name: str,
                                      established: tuple = None) -> str:
-    """A method called on a receiver whose STRUCT cannot be used — refused by
+    """A method called on a receiver whose STRUCT cannot be used -- refused by
     name here rather than emitted as a dangling call.
 
     `recv.m(a)` is lifted to `Struct_m(recv, a)` whenever `recv` is a bare name,
     because then dispatch is BY NAME: `owners` says which struct declares `m`,
     and a name two structs declare is ambiguous and is not lifted at all. A
-    receiver that is anything else — `bs[0].get()`, `cells[i].scaled(k)`,
-    `make_x().n` — has no such table entry, so the lift does not happen and the
+    receiver that is anything else -- `bs[0].get()`, `cells[i].scaled(k)`,
+    `make_x().n` -- has no such table entry, so the lift does not happen and the
     dotted spelling falls through to the ordinary call path, which emits a call
     against a symbol spelled after the METHOD NAME.
 
     That is the failure this refusal exists for, and it is worse than a wrong
     number because it is usually silent: the symbol either binds nothing, and
     `_audit_bound_symbols` reports it at the LINK LINE (\"the image would bind 1
-    symbol(s) that nothing provides: get\" — a diagnosis about where the symbol
+    symbol(s) that nothing provides: get\" -- a diagnosis about where the symbol
     should have come from, for a defect in how the call was written), or it
-    collides with a real symbol — a C library function, a gimple runtime entry
-    point — and the image binds THAT and computes a plausible wrong answer with
+    collides with a real symbol -- a C library function, a gimple runtime entry
+    point -- and the image binds THAT and computes a plausible wrong answer with
     nothing anywhere reporting a failure. The link audit catching the first case
     is luck, not design.
 
     So the message names the construct and the missing fact rather than the
     symptom, and says what would establish it: the receiver's type. It does NOT
-    claim the receiver's type cannot be known — for `bs[0]` where `bs` is a list
+    claim the receiver's type cannot be known -- for `bs[0]` where `bs` is a list
     literal of `Box()`, it is statically obvious and inferring it is real work
     this function is not (it needs one \"what struct is this expression\"
     predicate shared with `frame_opaque_position_refusal`, so the two cannot
@@ -5965,18 +5970,18 @@ def subscript_receiver_method_refusal(member: str, receiver_text: str,
     exists, this is the honest answer: refused, naming what is missing.
 
     `owners` is asked only to establish that `member` IS a method of a struct in
-    this module — without that, every dotted call whose receiver is not a plain
+    this module -- without that, every dotted call whose receiver is not a plain
     name would be refused here, including `mod.f()` across a dylib boundary and
     the `external_call` templates, both of which are correct and have their own
     answers. **An AMBIGUOUS name is therefore a decline, not a sentence**, and the
-    analysis's own `frame_opaque_position_refusal` answers that one instead —
+    analysis's own `frame_opaque_position_refusal` answers that one instead --
     which is the right order, because with two structs declaring `m` even a
     receiver with a known type would not settle the callee. Measured, the two
     halves of that question on the same shape: `mk().take(r)` with `take`
     declared once is refused here, and with `take` declared by `A` and `B` it is
     refused there (`test_formal_run.py`'s
     `byref_refuse_an_opaque_position_as_opaque` and
-    `…_when_the_method_name_is_ambiguous`).
+    `..._when_the_method_name_is_ambiguous`).
 
     It now answers for a CALL RESULT as well as a subscript, since 2026-10-03;
     `formal/build.py`'s `_receiver_shape_refusal` asks it of both, and the two
@@ -5989,12 +5994,12 @@ def subscript_receiver_method_refusal(member: str, receiver_text: str,
     missing is the receiver's TYPE" was true of every case that reached here.
     `formal/build.py::_call_receiver_verdict` now reads a CALL's declared
     return type as well, and two of the shapes it declines are declined for a
-    reason that has nothing to do with the type — a construction whose frame is
+    reason that has nothing to do with the type -- a construction whose frame is
     never built, and a struct whose receiver is a frame address.  For those,
     printing the old sentence would send a reader to declare a type the source
     already declares, which is the "false about the file" outcome this file's
     own header calls worse than no message.  So `why` selects one sentence from
-    `CALL_RECEIVER_WHY` — which lives HERE rather than in the build pass that
+    `CALL_RECEIVER_WHY` -- which lives HERE rather than in the build pass that
     produces the keys, because this is the layer that turns a key into English
     and the two must not be able to disagree about which keys exist.
     """
@@ -6014,24 +6019,24 @@ def subscript_receiver_method_refusal(member: str, receiver_text: str,
             n=struct_field_count(established[0]) if why == "frame" else 0,
             base=named,
             reason=established[3] if len(established) > 3 else "").rstrip()
-        return (f"{who}`{receiver_text}.{member}(…)` cannot be lowered: "
-                f"`{receiver_text}` is a `{named}`, and that IS established — "
+        return (f"{who}`{receiver_text}.{member}(...)` cannot be lowered: "
+                f"`{receiver_text}` is a `{named}`, and that IS established -- "
                 f"this is not a missing-type refusal. What this path cannot do "
                 f"is use it as the receiver here, because {detail}.")
-    return (f"{who}`{receiver_text}.{member}(…)` cannot be lowered: dispatch "
+    return (f"{who}`{receiver_text}.{member}(...)` cannot be lowered: dispatch "
             f"here is BY NAME, so a method call is lifted to "
-            f"`{owner}_{member}(receiver, …)` from the name alone — and "
+            f"`{owner}_{member}(receiver, ...)` from the name alone -- and "
             f"`{receiver_text}` is not a bare name, so there is no name to lift "
             f"from. What is missing is the receiver's TYPE: this path has no "
             f"inference that answers \"which struct does `{receiver_text}` "
             f"hold?\", and dispatch is by name rather than by type, so the "
             f"callee cannot be named. Declaring it is the same program with an "
-            f"answer — give the receiver a local of a declared struct type, or "
+            f"answer -- give the receiver a local of a declared struct type, or "
             f"bind it to one (`var x = T()`, `def f(v: T)`) so the lift has a "
             f"name to work from. A caller-spelled subscript receiver is a "
             f"narrower question than it looks: where the source states the "
-            f"element type — a list literal of `T()`, or a parameter declared "
-            f"`List[T]` — `receiver_struct` answers it and the lift runs "
+            f"element type -- a list literal of `T()`, or a parameter declared "
+            f"`List[T]` -- `receiver_struct` answers it and the lift runs "
             f"(`formal/build.py::_subscript_receiver_target`). It is only the "
             f"element type nothing in the source names that reaches this "
             f"refusal.")
@@ -6066,13 +6071,13 @@ def subscript_chain_text(expr) -> str:
     elif isinstance(idx, F.IntLiteral) and getattr(idx, "raw", None) == "":
         # A PLACEHOLDER index, and the source had no 0 there: the parser keeps
         # `IntLiteral(value=0, raw='')` for a subscript whose contents it does
-        # not keep in `index` — an empty `x[]`, a star-unpacked `Tuple[*Ts]`,
+        # not keep in `index` -- an empty `x[]`, a star-unpacked `Tuple[*Ts]`,
         # and a keyword-attribute subscript (see `_parse_subscript`'s three
         # `raw=''` constructions). Spelling it `Tuple[0]` states that the file
         # contains a 0, which is the kind of false claim this function exists to
-        # avoid, so it is spelled as the placeholder it is — the same `{…}`
+        # avoid, so it is spelled as the placeholder it is -- the same `{...}`
         # convention a dict display already uses here.
-        inner = "…"
+        inner = "..."
     else:
         inner = expr_spelling(idx)
     if isinstance(base, F.IdentExpr):
@@ -6101,21 +6106,21 @@ def expr_spelling(node) -> str:
         # The callee is spelled by the same two helpers as any other position,
         # so `TypeList.reduce[Self._mapper]()` and `Intrinsics.read[0]()` come
         # out as themselves. Restricting this arm to a bare `IdentExpr` callee
-        # printed `CallExpr` — a bare placeholder, in a diagnostic whose whole
-        # job is to name the thing — for every specialization in the new-modular
+        # printed `CallExpr` -- a bare placeholder, in a diagnostic whose whole
+        # job is to name the thing -- for every specialization in the new-modular
         # stdlib (`_integral_type_of[Self.dtype]()`, 100+ of them).
         return (f"{expr_spelling(node.func)}"
                 f"({', '.join(expr_spelling(a) for a in (node.args or []))})")
     if isinstance(node, F.UnaryOp):
         # `-1` is an IntLiteral inside a UnaryOp, and `type(node).__name__` is
-        # what the fallback below said about it — "UnaryOp" in a sentence about
+        # what the fallback below said about it -- "UnaryOp" in a sentence about
         # a class attribute whose value the reader is being sent to look at.
         word = "not " if node.op == "not" else node.op
         return f"{word}{expr_spelling(node.operand)}"
     if isinstance(node, F.MemberExpr):
         return member_chain_text(node)
     if isinstance(node, F.SubscriptExpr):
-        # `f[1]`, through the one function that spells a subscript — the same
+        # `f[1]`, through the one function that spells a subscript -- the same
         # reason `member_chain_text` exists. Without it a diagnostic about a
         # comptime specialization prints `SubscriptExpr(r, 1)`, which is the AST
         # and not the source, and the reader has to go and find the call.
@@ -6123,7 +6128,7 @@ def expr_spelling(node) -> str:
     if isinstance(node, F.SliceExpr):
         # `a[0:2]`, because a slice is an ELEMENT of a comprehension often
         # enough to reach `comprehension_element_blob_refusal`, and quoting
-        # `SliceExpr` there named the AST rather than the reader's own line —
+        # `SliceExpr` there named the AST rather than the reader's own line --
         # the same reason the Comprehension arm below exists. Omitted bounds
         # print empty, which is how the source spells them.
         def _bound(v):
@@ -6139,7 +6144,7 @@ def expr_spelling(node) -> str:
     if isinstance(node, F.SetExpr):
         # `{1, 2}` and not `SetExpr`.  An arm the build pass's older copy carried
         # and this one did not, so it is spelled here rather than kept as a second
-        # implementation of the function — a set literal in a refusal about a
+        # implementation of the function -- a set literal in a refusal about a
         # stored or assigned value is a set literal the reader can find in their
         # own file.
         return f"{{{', '.join(expr_spelling(e) for e in (node.elements or []))}}}"
@@ -6149,34 +6154,34 @@ def expr_spelling(node) -> str:
         # BinaryOp` is a true statement, a placeholder, and useless, because the
         # reader's question is WHICH read.  Every refusal that quotes a value goes
         # through this one function, so the fix belongs here rather than in each
-        # caller — and here is also the only place it can live now that there is
+        # caller -- and here is also the only place it can live now that there is
         # one function.
         return (f"{expr_spelling(node.left)} {node.op} "
                 f"{expr_spelling(node.right)}")
     if isinstance(node, F.StringLiteral) and isinstance(node.value, str):
         # QUOTED, and that is the whole of this arm: the `("value", "name")`
-        # loop below prints `str("a")`, which is `a` — a bare name the file does
+        # loop below prints `str("a")`, which is `a` -- a bare name the file does
         # not contain, where the source wrote `"a"`. A diagnostic that
         # reproduces the file with a token missing sends the reader looking for
         # an identifier, and this function's contract is that its output is the
         # source's own spelling. `repr` is the closest available rendering for
         # the general case (it is what the source would have to write for the
-        # same characters) and `b'…'` is kept for the bytes form so a bytes
+        # same characters) and `b'...'` is kept for the bytes form so a bytes
         # literal is not quoted as text.
         if getattr(node, "is_bytes", False):
             return "b" + repr(node.value.encode("utf-8", "surrogateescape"))
         return repr(node.value)
     if isinstance(node, F.DictExpr):
-        return "{…}"
+        return "{...}"
     if isinstance(node, F.Comprehension):
-        # `[<element> for …]` / `{<k>: <v> for …}`, because a comprehension is
-        # the ELEMENT of a comprehension often enough to matter — the nested
+        # `[<element> for ...]` / `{<k>: <v> for ...}`, because a comprehension is
+        # the ELEMENT of a comprehension often enough to matter -- the nested
         # case is what `comprehension_element_blob_refusal` fires on, and a
         # diagnostic that quoted `Comprehension` there named the AST rather
         # than the line the reader has open.
-        kind = {"dict": "{…}", "set": "{…}"}.get(getattr(node, "kind", None),
-                                                 "[…]")
-        return f"{kind} for …"
+        kind = {"dict": "{...}", "set": "{...}"}.get(getattr(node, "kind", None),
+                                                 "[...]")
+        return f"{kind} for ..."
     if isinstance(node, F.SliceExpr):
         # `a[0:2]` and not `SliceExpr`, for the same reason the Comprehension
         # arm above exists: a slice IS a comprehension element often enough to
@@ -6200,12 +6205,12 @@ def expr_spelling(node) -> str:
 # places: `field_access_refusal` below, which is raised by an emitter that has
 # only a slot key, and `undeclared_linked_struct_refusal` after it, which is
 # raised by the build pass where the type IS known and can name the library.
-# Written once because it is a WARNING rather than a diagnosis — both sentences
+# Written once because it is a WARNING rather than a diagnosis -- both sentences
 # are advice about what not to do, and a fix that corrected one of them and not
 # the other would leave a program that re-declares the struct looking like a
 # program that fixed its bug.
 RE_DECLARE_IS_A_DIFFERENT_TYPE = (
-    "Do not re-declare the struct here — that is a different type with the "
+    "Do not re-declare the struct here -- that is a different type with the "
     "same name, and the layout the library's methods use would not be it")
 
 
@@ -6217,13 +6222,13 @@ def field_access_refusal(name: str, fn_name: str, root: str,
     answer, which is why it gets its own words. `b.z = 1` with `b` a plain
     parameter is a field STORE with no home: arm64's `_store_var` used to fall
     through to `mov x19, src` and the store landed in the register the NEXT
-    function reads as its first parameter — wave 5's rule at its most literal,
+    function reads as its first parameter -- wave 5's rule at its most literal,
     a missing branch here is a dropped store, not a wrong value. x86-64's
     `_load_var` read an immediate zero for the same program. Both were silent
     and both were wrong, and a case that checked only a return value never
     noticed.
 
-    `holder` says whether the build DID recognise `root` as a frame receiver —
+    `holder` says whether the build DID recognise `root` as a frame receiver --
     when it did, a disagreement is a bug in the frame analysis and the message
     says so; when it did not, the honest statement is that this path has no
     type inference, so a name this image cannot classify cannot be classified.
@@ -6233,16 +6238,16 @@ def field_access_refusal(name: str, fn_name: str, root: str,
     and nothing else: it cannot see how `root` was bound, only whether the frame
     analysis recognised it. The first version of this message asserted "`root` is
     bound here as a parameter", which is a claim about the caller's source that
-    the raiser had no way to know and which was false about a real program —
+    the raiser had no way to know and which was false about a real program --
     `var b = Bag(); b.n = 4` against a `--link-dylib` library whose source was
     no longer readable, where the binding is a construction and the struct is
     declared in a file this build does not have. So the
-    message states what the raiser knows — the base is not classified, and a
-    field needs a classification to be lowered — and the REPAIRS are the two
+    message states what the raiser knows -- the base is not classified, and a
+    field needs a classification to be lowered -- and the REPAIRS are the two
     that are actually available, which is the other half of the same finding:
     "bind the base from a constructor THIS MODULE declares" is
     impossible to follow for a struct this module does not and cannot declare,
-    and suggesting the reader declare it here would be worse than useless — it
+    and suggesting the reader declare it here would be worse than useless -- it
     would be a DIFFERENT type with the same name, and the frame the library's
     methods are called on would not be it. That other half now has its own
     message, `undeclared_linked_struct_refusal`, raised by the build pass where
@@ -6254,7 +6259,7 @@ def field_access_refusal(name: str, fn_name: str, root: str,
                 f"DOES recognise as a frame receiver, so a field access on it "
                 f"should be a load from `[base, #8k]`. It reached the ordinary "
                 f"local path instead, which means the frame analysis and the "
-                f"emitter disagree about this function's receivers — a "
+                f"emitter disagree about this function's receivers -- a "
                 f"compiler bug rather than a limit of the path, and refused "
                 f"rather than emitted so it cannot be a silent wrong store")
     return (f"{who}{name!r} is a field access through {root!r}, and this "
@@ -6262,7 +6267,7 @@ def field_access_refusal(name: str, fn_name: str, root: str,
             f"three ways and which one applies is decided by the BINDING of "
             f"the base, not by a type: a one-field struct's receiver IS its "
             f"field, a multi-field struct's receiver is the address of a "
-            f"frame, and an ordinary word is an integer — and nothing this "
+            f"frame, and an ordinary word is an integer -- and nothing this "
             f"image can see about {root!r}'s binding establishes which, so a "
             f"store to the field with no home lands in a register the next "
             f"function reads as its first parameter. Bind the base from a "
@@ -6279,7 +6284,7 @@ def undeclared_linked_struct_refusal(struct_name: str, owners: list,
     The build-pass half of `field_access_refusal`'s finding, and the half that
     can NAME the library: an emitter's slot-allocator fall-through is handed a
     slot key and nothing else, so its message can only say "this path has no
-    way to say what the base holds" — which is true and sends the reader after a
+    way to say what the base holds" -- which is true and sends the reader after a
     type inference this backend does not have, when the actual fact is one hop
     away and checkable (`bugs/FORMAL_field_access_refusal_names_the_wrong_
     module.md`). This one is raised where the construction `S()` itself is, and
@@ -6288,7 +6293,7 @@ def undeclared_linked_struct_refusal(struct_name: str, owners: list,
 
     Three facts in the text, each of which the reader can check:
 
-      * a library on this link line DOES have the struct — `owners` is derived
+      * a library on this link line DOES have the struct -- `owners` is derived
         from that library's own `kind: "method"` exports, so "nothing defines
         this name" is not what is wrong, and the bind audit's message says the
         opposite;
@@ -6296,7 +6301,7 @@ def undeclared_linked_struct_refusal(struct_name: str, owners: list,
         manifest says it was read from, so "the source is gone" is a fact with a
         path in it rather than a guess;
       * the two repairs are the two that exist, and neither of them is
-        "declare it here" — a struct re-declared in the importing file is a
+        "declare it here" -- a struct re-declared in the importing file is a
         DIFFERENT type with the same name, whose layout is not the one the
         library's methods were compiled against. That clause is shared with
         `field_access_refusal` rather than written twice.
@@ -6321,8 +6326,8 @@ def undeclared_linked_struct_refusal(struct_name: str, owners: list,
     return (f"{struct_name}() constructs a struct this image has no "
             f"DECLARATION for: `{struct_name}` is not declared in this file, "
             f"and no module this file imports declares it. A linked library "
-            f"does provide its methods — {one} exports "
-            f"{owners[0]['signature']} — so this is not a name nothing "
+            f"does provide its methods -- {one} exports "
+            f"{owners[0]['signature']} -- so this is not a name nothing "
             f"defines; what is missing is the type, and a field list and a "
             f"frame layout are read from the module's source rather than from "
             f"the symbol table.{where} Two repairs, and only two: rebuild the "
@@ -6336,7 +6341,7 @@ def member_base_node(expr):
     """The innermost node of a `a.b.c` chain: the BASE, as an expression.
 
     The emitter needs the node rather than the text because the base is
-    EMITTED before the refusal that follows it — see `member_access_refusal`
+    EMITTED before the refusal that follows it -- see `member_access_refusal`
     for why that ordering is the whole point."""
     node = expr
     while isinstance(node, F.MemberExpr):
@@ -6348,14 +6353,14 @@ def member_base_text(expr) -> str:
     """The BASE of a `a.b.c` chain, spelled the way the source spells it.
 
     `member_chain_text` is the sibling that spells the whole PATH, and it
-    renders a base it cannot name as `…` — which is right for a path (`….x` says
+    renders a base it cannot name as `...` -- which is right for a path (`....x` says
     "a field, somewhere") and useless in a sentence about the reader's own code,
     because `field_access_refusal`'s whole subject IS the base: it says what
     this path cannot say about it.
 
     **`spelled`, not `receiver_shape_text`**, and the two disagreed about the
-    same base in one sentence when this was first written — `g(...).x` is a field
-    access through `g()` — because each has its own partial table for the shapes
+    same base in one sentence when this was first written -- `g(...).x` is a field
+    access through `g()` -- because each has its own partial table for the shapes
     a chain's root can be. `spelled` is the one that spells an arbitrary
     expression (it is what the access itself is spelled with), so spelling the
     base the same way is what makes the two halves of the sentence agree."""
@@ -6368,12 +6373,12 @@ def member_access_refusal(expr, fn_name, frame_holders) -> str:
     **One function for the five sites that raise it**, which is the whole point
     of this existing: the two backends' member fall-throughs each spelled the
     chain themselves, in the same three lines, with `chain.split(".", 1)[0]` for
-    the root — so a base that is not a plain name (`a[0].x`, `g().x`, `C.A.x`)
-    printed `…` as BOTH the access and its base, and a reader could not tell
+    the root -- so a base that is not a plain name (`a[0].x`, `g().x`, `C.A.x`)
+    printed `...` as BOTH the access and its base, and a reader could not tell
     which expression the refusal was about. The ACCESS is `spelled(expr)` and the
     BASE is `member_base_text(expr)`, the two spellings this module already has,
     and they agree with what the old code produced for every chain rooted at a
-    name — so the messages every existing case pins (`is a field access through
+    name -- so the messages every existing case pins (`is a field access through
     'b'`) are unchanged, and a deep chain keeps every hop (`h.f.g`, not `h.g`).
 
     `frame_holders` is the CALLER's frame-holder set, which is per-emission and
@@ -6387,9 +6392,9 @@ def member_access_refusal(expr, fn_name, frame_holders) -> str:
     `p.value().b` reaches this through a call the emitter would refuse with a
     POINTER message ("a STRUCT, and a struct's value on this path is a frame
     ADDRESS"), and emitting the base first is what surfaces that instead of this
-    one. It is also what the code did before the refusals existed — arm64's arm
+    one. It is also what the code did before the refusals existed -- arm64's arm
     evaluated the base "for its side effects" and then answered 0, so the base's
-    refusal came out of that evaluation — and dropping the evaluation when the
+    refusal came out of that evaluation -- and dropping the evaluation when the
     refusal was added replaced a specific message with a generic one. So
     `member_base_node` is what each site emits, and this function is what it
     raises once the base has had its say."""
@@ -6400,7 +6405,7 @@ def member_access_refusal(expr, fn_name, frame_holders) -> str:
 
 def aug_assign_target_refusal(got: str) -> str:
     """The fallback for an augmented-assignment target that is not a NAME, a
-    member of a receiver, or a subscript — ONE sentence for both backends.
+    member of a receiver, or a subscript -- ONE sentence for both backends.
 
     A `MemberExpr` target that is not a frame slot of this function is a
     DIFFERENT question and has its own refusal, the one above: the real premise
@@ -6409,8 +6414,8 @@ def aug_assign_target_refusal(got: str) -> str:
     on purpose, and this one is only reachable for a node type with no lowering
     at all.
 
-    Both backends reach it, and they used to spell it differently — arm64 "must
-    be a plain name", x86-64 "must be a plain name on the formal x86-64 path" —
+    Both backends reach it, and they used to spell it differently -- arm64 "must
+    be a plain name", x86-64 "must be a plain name on the formal x86-64 path" --
     which is the same class of defect
     `bugs/FORMAL_the_two_backends_refuse_different_constructs_in_the_same_
     function.md` is about: one construct, two sentences, and a reader has to
@@ -6447,7 +6452,7 @@ def aug_assign_target_refusal(got: str) -> str:
 #: Every literal node class, in ONE tuple, so the two recognisers below and
 #: every future reader agree on what "a literal" is. `StringLiteral` is in it
 #: and is the one member of the list whose attribute reads are NOT all
-#: AttributeErrors — `"ab".upper` is a bound method — which is why the message
+#: AttributeErrors -- `"ab".upper` is a bound method -- which is why the message
 #: has an arm of its own rather than one sentence for the whole family.
 LITERAL_NODES = (F.IntLiteral, F.FloatLiteral, F.ImagLiteral, F.StringLiteral,
                  F.TstringLiteral, F.BoolLiteral, F.EllipsisLiteral,
@@ -6462,8 +6467,8 @@ def is_literal_base(expr) -> bool:
     ambiguous here (a one-field struct's receiver IS its field, a multi-field
     struct's receiver is a frame address, an ordinary word is an integer), so
     the emitters cannot refuse those without refusing real programs. A literal
-    is not ambiguous — it is the base's own value, in the register or the
-    `__TEXT` slot it is spelled into — so there is no program this refusal
+    is not ambiguous -- it is the base's own value, in the register or the
+    `__TEXT` slot it is spelled into -- so there is no program this refusal
     costs. Measured over the 610-file Mojo stdlib and this tree's own 118
     `.mojo` files: exactly ONE value-position member read through a literal,
     `std/_gpu/globals.mojo:111`'s `"nvvm.maxntid".value`, against 185 string
@@ -6480,7 +6485,7 @@ def literal_base_member_refusal(base, member, fn_name) -> str:
     BOUND METHOD, which exists and is a real Python value this path has no
     representation for, and for a number it is either an AttributeError or one
     of the number's own properties (`(7).real`, `(7).denominator`,
-    `(7).bit_length`) — which are properties OF THE VALUE and not fields of an
+    `(7).bit_length`) -- which are properties OF THE VALUE and not fields of an
     object, and which this path lowers in neither direction. Measured on this
     tree before the refusal: `(7).foo` and `C.A.value` both printed `0` on
     arm64 while CPython raises `AttributeError` for both, and `f = "ab".upper`
@@ -6492,21 +6497,21 @@ def literal_base_member_refusal(base, member, fn_name) -> str:
 
     **The chain is spelled HERE rather than passed in**, because the only base
     this is ever called for is a literal, and the spelling of a literal is
-    exact: `member_chain_text` renders any base it cannot name as `…`, so the
-    caller's version of this sentence said `….foo` about `7.foo` — a message
+    exact: `member_chain_text` renders any base it cannot name as `...`, so the
+    caller's version of this sentence said `....foo` about `7.foo` -- a message
     that names neither the number nor the field it is about."""
     who = f"{fn_name}: " if fn_name else ""
     chain = f"{spelled(base)}.{member}"
     if isinstance(base, (F.StringLiteral, F.TstringLiteral)):
         return (
-            f"{who}{chain} is a METHOD REFERENCE on {spelled(base)} — "
-            f"{member!r} bound to a string — and a value-position method "
+            f"{who}{chain} is a METHOD REFERENCE on {spelled(base)} -- "
+            f"{member!r} bound to a string -- and a value-position method "
             f"reference is a bound method, and a method is not a word: there is "
             f"no slot to read it out of and nothing to store it in, so this path "
             f"has no representation for it. Call it "
             f"({spelled(base)}.{member}(...)), which is a receiver and a call "
-            f"— the method path, which decides what it can lower and refuses "
-            f"the rest — or write the operation out where it was used"
+            f"-- the method path, which decides what it can lower and refuses "
+            f"the rest -- or write the operation out where it was used"
         )
     return (
         f"{who}{chain} reads {member!r} through {spelled(base)}, which is a "
@@ -6514,9 +6519,9 @@ def literal_base_member_refusal(base, member, fn_name) -> str:
         f"there is no word here to read. Python's answer for a member a number "
         f"does not have is an AttributeError, and the members it does have "
         f"({spelled(base)}.real, {spelled(base)}.denominator, "
-        f"{spelled(base)}.bit_length, …) are properties OF THE VALUE rather "
+        f"{spelled(base)}.bit_length, ...) are properties OF THE VALUE rather "
         f"than fields of an object, which this path lowers in neither "
-        f"direction — it has no attribute lowering for a number at all. This "
+        f"direction -- it has no attribute lowering for a number at all. This "
         f"used to answer the word 0, which is a plausible-looking number and "
         f"not the program's: put the value in a name and read the attribute "
         f"from there, which is the same program where the attribute is a "
@@ -6529,7 +6534,7 @@ def literal_base_member_refusal(base, member, fn_name) -> str:
 # ── How a call's arguments bind: the ONE shape, read by everything ─────────
 #
 # `FunctionDef.params` is a flat `[(name, type)]` list in which a variadic
-# parameter is spelled with its star — `*args` and `**kwargs` — and
+# parameter is spelled with its star -- `*args` and `**kwargs` -- and
 # `kwonly` lists the names after a bare `*`. That is the whole of the shape
 # and the parser has always recorded it; nothing CONSUMED it, which is how
 # `f(1, 2, r)` against `def f(x, *rest)` was read as three fixed parameters:
@@ -6544,7 +6549,7 @@ class ParamShape:
 
     `fixed` is `[(name, type)]` in DECLARATION order; `vararg`/`kwarg` are the
     starred names or None, and `vararg_at`/`kwarg_at` are where each sat in
-    the raw `params` list — which is what decides the position of everything
+    the raw `params` list -- which is what decides the position of everything
     after them, because a parameter written after `*rest` is KEYWORD-ONLY in
     the language and must not be reachable by position. `kwonly` is the parser's
     own record of the names after a bare `*`, which is the other spelling of
@@ -6582,7 +6587,7 @@ class ParamShape:
 
     @property
     def positional(self):
-        """`[name]` — the fixed parameters an argument INDEX lands on.
+        """`[name]` -- the fixed parameters an argument INDEX lands on.
 
         Excludes every name written after the `*` (`kwonly` and anything at or
         past `vararg_at`), because in the language those are keyword-only: a
@@ -6644,8 +6649,8 @@ def function_param_shape(fn) -> ParamShape:
 
 
 def bind_call_arguments(name: str, fn, args: list, kwargs: list,
-                        mappings=None) -> tuple:
-    """`(slots, dropped, error)` — a call's arguments in positional form.
+                        mappings=None, implicit_args: int = 0) -> tuple:
+    """`(slots, dropped, error)` -- a call's arguments in positional form.
 
     THE one implementation of "which argument lands on which parameter", for
     both backends. It existed twice, once per file, and the two copies had
@@ -6654,14 +6659,14 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
     call with keywords. `f(1, 2, r)` against `def f(x, *rest)` therefore passed
     three arguments into a one-parameter function with no diagnostic at all.
 
-    `dropped` is the arguments that have NO register home — the positional tail
+    `dropped` is the arguments that have NO register home -- the positional tail
     a variadic callee's `*name` would receive, and any keyword a `**kwargs`
     would swallow. They are not discarded here: CPython evaluates EVERY argument
     expression before the call, so a dropped argument's SIDE EFFECT is
     observable even when the callee never reads its variadic parameter, and the
     emitter runs each of these for effect. This is the fix for a real
     wrong-but-exit-0 answer: `def f(x, *rest): return x` called as
-    `f(1, g())`, where `g` prints, printed only `1` — `g` was never run —
+    `f(1, g())`, where `g` prints, printed only `1` -- `g` was never run --
     against CPython's `g-called / 1`. The old docstring here claimed the drop
     was "exactly what the language observes when the callee's body never reads
     its variadic parameter", and that was FALSE about the side effect; a body
@@ -6674,7 +6679,7 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
       * an argument INDEX lands on `shape.positional`, in order. A parameter
         written after a `*` is keyword-only and is not in that list, so a
         positional argument that would reach one is "too many positional
-        arguments" — which is what Python says, and which this used to accept
+        arguments" -- which is what Python says, and which this used to accept
         silently;
       * a parameter with a DEFAULT fills its own gap from the callee's own
         table (`param_defaults`), and one without is a "missing required
@@ -6687,7 +6692,7 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         and 68 on x86-64** where the source says 14, because `y` was read out
         of X20/R14 in both and the two disagreed about what was in it. The old
         comment here said "trailing optional parameters the caller omitted are
-        dropped — the callee's prologue only consumes the registers actually
+        dropped -- the callee's prologue only consumes the registers actually
         passed", and the second half of that is the bug: it consumes ALL of
         them, it just only WRITES the ones it is passed;
       * everything from the variadic parameter's position onwards belongs to
@@ -6698,13 +6703,16 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         expression, so its side effect has to happen. So the drop is not a gap
         in this function: it is the placement decision, and the evaluation is
         put back at the call site rather than lost."""
+    import sys
+    print(f"DEBUG bind_call_arguments: name={name}, args={args}, implicit_args={implicit_args}", file=sys.stderr)
+
     shape = function_param_shape(fn)
     positional = shape.positional
     # A `**` SPREAD is folded in before the arity is counted, for the reason
     # `_unspread_keyword_mappings` gives: the spread arrives in `args`, so
     # counting it as a positional both invented an argument (and, with one fewer
     # keyword, reported `multiple values for argument` about a duplicate the
-    # source does not contain — measured) and put a mapping where a value
+    # source does not contain -- measured) and put a mapping where a value
     # belonged.
     args, kwargs, spread_refusal = _unspread_keyword_mappings(
         list(args or []), list(kwargs or []), f"call {name}()", mappings)
@@ -6712,6 +6720,11 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         return None, [], spread_refusal
     slots: list = list(args or [])
     dropped: list = []
+    # Handle implicit arguments (e.g., __env for closures) by pre-filling
+    # the first `implicit_args` slots as "provided by calling convention".
+    # These slots are marked with a shared sentinel so _fill_gaps knows
+    # they don't need explicit arguments or defaults.
+    slots = [_IMPLICIT_ARG_SENTINEL] * implicit_args + slots
     if len(slots) > len(positional):
         if not shape.variadic:
             return None, [], (f"call {name}(): too many positional arguments "
@@ -6724,7 +6737,10 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         # emitter evaluates them for their side effects. See the docstring.
         dropped.extend(slots[len(positional):])
         slots = slots[:len(positional)]
-    slots.extend([None] * (len(positional) - len(slots)))
+    # Fill remaining slots (beyond implicit ones) with None for _fill_gaps
+    explicit_needed = len(positional) - implicit_args
+    if len(slots) < implicit_args + explicit_needed:
+        slots.extend([None] * (implicit_args + explicit_needed - len(slots)))
     for k, v in kwargs:
         idx = shape.index_of(k)
         if idx is None or shape.names[idx] not in positional:
@@ -6757,7 +6773,10 @@ def _fill_gaps(name: str, shape, positional: list, slots: list) -> tuple:
     meant both of those were wrong.  See `bind_call_arguments`'s docstring for
     the measurement."""
     for i, s in enumerate(slots):
-        if s is not None:
+        if s is not None and s is not _IMPLICIT_ARG_SENTINEL:
+            continue
+        if s is _IMPLICIT_ARG_SENTINEL:
+            # Implicit argument provided by calling convention (e.g., __env for closures)
             continue
         pname = positional[i]
         if shape.has_default.get(pname):
@@ -6789,8 +6808,8 @@ def try_handler_refusal(fn_name: str, stmt, handlers: list) -> str:
     is `mov w0, #1 ; svc #0x80`. The same is true of a base this image
     DECLARES (`class MyBase` / `class MyErr(MyBase)`), which is why the reason
     below names the runtime and not the base: it is the handler that cannot
-    run, not a class that cannot be built. The construction half is fine — that
-    class builds and runs — so a refusal naming bases would be refusing the
+    run, not a class that cannot be built. The construction half is fine -- that
+    class builds and runs -- so a refusal naming bases would be refusing the
     wrong half.
 
     The project's own rule for this is stated in `formal/hostmods/os` and
@@ -6806,9 +6825,9 @@ def try_handler_refusal(fn_name: str, stmt, handlers: list) -> str:
     arms = "arm" if n == 1 else "arms"
     return (f"{fn_name}: the `try` on line {getattr(stmt, 'line', 0) or 0} "
             f"has {n} except {arms} ({caught}), and this image has no "
-            f"unwinder: a `raise` here is an EXIT — the exception expression is "
+            f"unwinder: a `raise` here is an EXIT -- the exception expression is "
             f"evaluated for its side effects and the process then leaves with "
-            f"status 1 — so no handler can be reached and the code after the "
+            f"status 1 -- so no handler can be reached and the code after the "
             f"`try` would run as if the body had returned normally. Measured on "
             f"both architectures: such a program builds, prints nothing and "
             f"exits 1 where CPython enters the handler. Refused rather than "
@@ -6825,10 +6844,10 @@ def variadic_read_refusal(fn_name: str, name: str, is_kwarg: bool,
     A variadic parameter is where the ABI is missing, and it is missing in one
     place: a formal value is one 64-bit word, so the arguments past the fixed
     ones have nowhere to be packed. The callee's caller-side already does the
-    only correct thing available — it passes the fixed arguments, drops the
+    only correct thing available -- it passes the fixed arguments, drops the
     rest, and (since 2026-10-10) still EVALUATES the dropped ones for their
     side effects, because `bind_call_arguments` returns them and the emitters
-    run them — so a body that never reads the variadic parameter is exact, and
+    run them -- so a body that never reads the variadic parameter is exact, and
     it is the READ that has no answer. Measured before this check existed, on
     both architectures: `def f(*rest): return rest[2]` called as `f(1, 2, r)`
     built and died with SIGSEGV, because `rest` had no home and the index read
@@ -6838,7 +6857,7 @@ def variadic_read_refusal(fn_name: str, name: str, is_kwarg: bool,
     return (f"{fn_name}: the body reads {name!r}, its {kind}-parameter, and "
             f"this path has no variadic ABI. A formal value is one 64-bit "
             f"word, so the arguments a caller passes past the fixed ones "
-            f"({call_note}) have nowhere to be packed — a tuple of them is a "
+            f"({call_note}) have nowhere to be packed -- a tuple of them is a "
             f"container, and a container on this path is a frame-allocated "
             f"blob in the frame of the function that built it, which the "
             f"caller is not. Passing a variable number of arguments is a "
@@ -6855,21 +6874,21 @@ def variadic_read_refusal(fn_name: str, name: str, is_kwarg: bool,
 #    honour ────────────────────────────────────────────────────────────────────
 #
 # `with EXPR as TARGET:` is not "evaluate, bind, run the body".  In CPython it is
-# `mgr = EXPR; TARGET = type(mgr).__enter__(mgr); <body>; type(mgr).__exit__(…)`,
+# `mgr = EXPR; TARGET = type(mgr).__enter__(mgr); <body>; type(mgr).__exit__(...)`,
 # and the two calls are the whole point: a `contextlib.redirect_stdout` that does
 # not redirect, a `TemporaryDirectory` that does not remove, and a
 # `contextlib.closing` that never closes all look like working programs, print
 # their results, and exit 0.  This path used to lower the first line and drop the
-# other two — the emitters' own docstrings said so ("with-items without a
-# context-manager protocol … an `as` alias is bound to the expression result
-# itself") — which made every one of those a wrong-but-exit-0 answer with
+# other two -- the emitters' own docstrings said so ("with-items without a
+# context-manager protocol ... an `as` alias is bound to the expression result
+# itself") -- which made every one of those a wrong-but-exit-0 answer with
 # nothing on the link line to catch it.
 #
 # The fix is not a wider value: a context manager here has to be a value this
 # path can dispatch two methods on, and the only such value is a FRAME ADDRESS
 # (the by-reference receiver, `struct_is_framed`).  So the protocol is lowered
 # for a framed struct that declares both `__enter__` and `__exit__`, and every
-# other `with` is refused by name — which is what CPython itself does with one
+# other `with` is refused by name -- which is what CPython itself does with one
 # that has neither (AttributeError), stated here as a refusal because this
 # backend has no unwinder to raise it through.
 
@@ -6888,8 +6907,8 @@ def struct_is_context_manager(struct_def) -> bool:
         family exists to stop; `__exit__` alone has no way to produce the value
         the alias names.
       * its receiver is a FRAME (`struct_is_framed`).  A one-field struct's
-        receiver IS its field — there is no address to call a method on, and no
-        place to keep a second thing — so a one-field class cannot be a context
+        receiver IS its field -- there is no address to call a method on, and no
+        place to keep a second thing -- so a one-field class cannot be a context
         manager here however the two dunders are written.  This is the price of
         the one-word value model and it is stated rather than hidden: CPython's
         own `TemporaryDirectory` and `nullcontext` both keep more than one
@@ -6897,7 +6916,7 @@ def struct_is_context_manager(struct_def) -> bool:
       * `__enter__` takes no argument other than the receiver and RETURNS a
         value.  `__exit__` takes the receiver alone, CPython's own
         `(self, exc_type, exc_val, tb)`, or the variadic spelling
-        `(self, *exc)` — and each wider spelling is accepted ONLY when the
+        `(self, *exc)` -- and each wider spelling is accepted ONLY when the
         method never reads the words it would receive
         (`context_exit_ignores_its_exception_words` /
         `context_exit_variadic_ignores`).  Those three words are a
@@ -6911,7 +6930,7 @@ def struct_is_context_manager(struct_def) -> bool:
         exception (`context_exit_returns_truthy`).  The same missing unwinder,
         seen from the other side: a `raise` in the body exits the process, so a
         `__exit__` whose value says "carry on" produces a program that runs the
-        cleanup and then leaves anyway — the one divergence in this family that
+        cleanup and then leaves anyway -- the one divergence in this family that
         is a wrong ANSWER rather than a refusal, and measured on both
         architectures before the condition was added.
     """
@@ -6925,7 +6944,7 @@ def struct_is_context_manager(struct_def) -> bool:
     if exit_ is None:
         return False
     params = _dunder_receiver_params(exit_)
-    # `__exit__` may take CPython's own three exception words — but only when it
+    # `__exit__` may take CPython's own three exception words -- but only when it
     # does not READ them.  The words have nowhere to come from (there is no
     # unwinder), so passing a made-up value to a method that looks at it would be
     # a lie; a method that ignores them is the cleanup-only shape and lowers
@@ -6957,8 +6976,8 @@ def _constant_scalar(node):
 
     The VALUE reader `_literal_return_truthiness` needs for a chained comparison
     (`a < b < c`), which compares values rather than truthinesses.  It is the
-    three word folders plus exactly one thing they do not carry — a FLOAT, which
-    no folder reads because a float is not a word — and it keeps `None` as a real
+    three word folders plus exactly one thing they do not carry -- a FLOAT, which
+    no folder reads because a float is not a word -- and it keeps `None` as a real
     scalar so a `None` operand reaches Python's own `TypeError` and is declined.
     """
     if isinstance(node, F.FloatLiteral):
@@ -6983,12 +7002,12 @@ def _literal_return_truthiness(node):
 
     The one reader `context_exit_returns_truthy` asks, and it exists because
     "which constants can this build decide" is not the same question for a
-    TRUTHINESS as it is for a WORD — so this is where the build's constant
+    TRUTHINESS as it is for a WORD -- so this is where the build's constant
     folders are COMPOSED and the one place the answer is a truthiness rather
     than a word:
 
       * a FLOAT literal is read from its own value, because `fold_literal_expr`
-        is the word reader and has no float arm on purpose — that folder is also
+        is the word reader and has no float arm on purpose -- that folder is also
         the struct-field, class-constant and default-parameter reader, where a
         float is not an integer word.  `fold_module_value` is the one that turns
         a float literal into a word, by `int(...)`, and that truncation is
@@ -6997,7 +7016,7 @@ def _literal_return_truthiness(node):
         way for every fraction.  A unary `+`/`-` over one follows it (`-0.5` is
         a `UnaryOp`, `-0.0` is falsy in CPython).
       * `len(<string literal>)` is a constant length, and its truthiness is "the
-        text is non-empty" — which is the same answer for every encoding this
+        text is non-empty" -- which is the same answer for every encoding this
         path interns, because only an EMPTY text has zero bytes.
       * everything else is the three folders `fold_module_value` already
         composes: `fold_literal_expr` (literals and arithmetic, including
@@ -7011,16 +7030,16 @@ def _literal_return_truthiness(node):
     out of a COMPARISON (`return 1 < 2`), a boolean (`return 1 and 2`), a
     bitwise op (`return 1 | 2`), a select (`return 1 if 1 else 0`) or
     `len("abc")` was not seen as truthy at all, and the suppression it names was
-    dropped — measured on both architectures, the same `enter / body / exit`,
+    dropped -- measured on both architectures, the same `enter / body / exit`,
     exit 1, no `after` wrong answer as `return True`, reached through a constant
     the build could read perfectly well.  Composing the folders the module-level
     reader already trusts keeps the two from drifting and is why this is not a
     second operator table.
 
     `None` means "not decided", which every caller reads as "leave the return
-    where it was": this gate is deliberately one-sided — only a return it can
+    where it was": this gate is deliberately one-sided -- only a return it can
     read as truthy is refused, because refusing every computed return would
-    refuse `nullcontext` — and asking more of the folders can only move a
+    refuse `nullcontext` -- and asking more of the folders can only move a
     constant from the undecided side to the decided one, never the reverse.
     """
     if isinstance(node, F.FloatLiteral):
@@ -7042,7 +7061,7 @@ def _literal_return_truthiness(node):
                 and not getattr(arg, "is_bytes", False) \
                 and isinstance(arg.value, str):
             return F.decoded_literal(arg) != ""
-    # A constant ELEMENT of a constant display — `(1, 2)[0]`, `[1, 2][1]` — and
+    # A constant ELEMENT of a constant display -- `(1, 2)[0]`, `[1, 2][1]` -- and
     # only over a display: the element's value is the only thing asked of it, and
     # a name's or a call's is not knowable here.  A starred element makes the
     # positions unknowable, so it refuses; an out-of-range index is CPython's own
@@ -7063,7 +7082,7 @@ def _literal_return_truthiness(node):
     # because the question is the RESULT's truthiness and not its value, and that
     # is one-sided in the safe direction: `a % b` is zero exactly when `b`
     # divides `a`, which is the same fact for Python's floored `%` and the
-    # machine's word, and `a / b` is truthy whenever `a` is — so a constant this
+    # machine's word, and `a / b` is truthy whenever `a` is -- so a constant this
     # arm reads as truthy is one CPython suppresses, and refusing it is the
     # answer; a constant it cannot read is left where it was.  A zero divisor is
     # CPython's own run-time error and not a value, so it leaves the return
@@ -7095,7 +7114,7 @@ def _literal_return_truthiness(node):
     # module-level folder is deliberately int-only there, because a `char *` is
     # non-null for the empty string on the machine), or an operand that is a
     # CONTAINER.  Each is decided here by recursing on the operand whose
-    # truthiness decides the result, so no operator table is restated — the
+    # truthiness decides the result, so no operator table is restated -- the
     # recursion is the same reader, one level down.
     if isinstance(node, F.UnaryOp) and node.op == "not":
         inner = _literal_return_truthiness(node.operand)
@@ -7117,7 +7136,7 @@ def _literal_return_truthiness(node):
             return None
         return _literal_return_truthiness(node.then_val if cond else node.else_val)
     # A container display is truthy exactly when it is non-empty, whatever its
-    # elements are, so its ARITY is the whole question — and a starred element
+    # elements are, so its ARITY is the whole question -- and a starred element
     # (`[*a]`) or a `**` spread (`{**a}`) makes the arity unknowable.
     if isinstance(node, (F.ListExpr, F.TupleExpr, F.SetExpr)):
         elements = list(getattr(node, "elements", None) or ())
@@ -7172,21 +7191,21 @@ def context_exit_returns_truthy(method) -> bool:
             return 0
 
     CPython prints `enter / body 7 / exit / after` and exits 0.  This path
-    printed `enter / body 7 / exit` and exited 1 — the cleanup ran, so nothing
+    printed `enter / body 7 / exit` and exited 1 -- the cleanup ran, so nothing
     looks broken, and `after` is simply never reached.  That is the worst shape a
     wrong answer takes on this path: the visible half is right.
 
     **The test is FOLDABILITY, deliberately, and the direction is one-sided.**
     `_literal_return_truthiness` answers a `return` whose value the build can
-    decide — `return True`, `return 1`, `return 2` are all suppressions; a bare
-    `return`, `return False`, `return None` and `return 0` are all not — and
+    decide -- `return True`, `return 1`, `return 2` are all suppressions; a bare
+    `return`, `return False`, `return None` and `return 0` are all not -- and
     answers None for anything computed.  **The test is the returned value's
     TRUTHINESS and neither its type nor its word**: CPython reads any true return
     as a suppression, so a non-empty string literal (`return "yes"`) and a
     non-zero float literal (`return 0.5`) both suppress exactly as `return 1`
     does and are both refused here, where earlier wordings of this function
     checked `isinstance(value, int)` and let the first through.  Both are
-    measured on both architectures — the image built, printed
+    measured on both architectures -- the image built, printed
     `enter / body 7 / exit` and exited 1 where CPython exits 0, the same wrong
     answer as the `return True` case above.  `return ""`, `return 0.0`, `return
     0`, `return False` and `return None` are all falsy in CPython and all still
@@ -7199,14 +7218,14 @@ def context_exit_returns_truthy(method) -> bool:
     `return 1 < 2` / `return 1 and 2` / `return 1 | 2` / `return len("abc")` are
     refused with the literal ones (measured on both architectures; before the
     composition these built and dropped the suppression, the same wrong answer).
-    **What stays uncounted is a return that depends on a RUN-TIME value** — the
+    **What stays uncounted is a return that depends on a RUN-TIME value** -- the
     remaining limit is cross-FIELD flow (`nullcontext` returns
     `self.exit_result`, and whether that is true depends on a constructor
     argument this function cannot see), and it is the same limit `_expr_is_fd`
     states for a descriptor in a field.  A narrower gate that refused every
     return that is not a single literal would refuse
     `formal/hostmods/contextlib.mojo`'s own `nullcontext`, whose three CPython
-    pairs live in `test_formal_core_hostmods.py`'s `ctx` group — refusing a host
+    pairs live in `test_formal_core_hostmods.py`'s `ctx` group -- refusing a host
     module the corpus depends on to catch a case the corpus does not write is
     the wrong trade, and this says so instead of hiding it.
     """
@@ -7217,10 +7236,10 @@ def context_exit_returns_truthy(method) -> bool:
         # read this return as", so the test is the value's TRUTHINESS rather
         # than its type or its word: it composes the build's three constant
         # folders and answers an int, a `bool` or a STRING for every shape they
-        # can decide — a literal, arithmetic, a comparison, `and`/`or`/`not`, a
-        # select, a bitwise op or `len(<string literal>)` — and a float from its
-        # own value.  Python `None` means "not decided" — a bare `return` and a
-        # return that depends on a run-time value both — and is falsy here, the
+        # can decide -- a literal, arithmetic, a comparison, `and`/`or`/`not`, a
+        # select, a bitwise op or `len(<string literal>)` -- and a float from its
+        # own value.  Python `None` means "not decided" -- a bare `return` and a
+        # return that depends on a run-time value both -- and is falsy here, the
         # refusal-to-decide direction this gate is deliberately one-sided in.
         if _literal_return_truthiness(getattr(node, "value", None)):
             return True
@@ -7233,14 +7252,14 @@ def _exit_return_folds_truthy(value_node) -> bool:
     **CPython's test is truthiness, and truthiness is not "a non-zero `int`".**
     `__exit__` suppresses the exception in flight when it returns something
     true, and a non-empty string (`return "x"`) and a non-zero float
-    (`return 1.5`) suppress exactly as `return 1` does. Both fold here —
+    (`return 1.5`) suppress exactly as `return 1` does. Both fold here --
     `fold_literal_expr` answers a string literal, and both emitters read a
-    `FloatLiteral` as `int(expr.value)`, so the build knows the word — which
+    `FloatLiteral` as `int(expr.value)`, so the build knows the word -- which
     means a gate keyed on `int` alone let them through, and the program built
     and then dropped the suppression on the floor: the same wrong answer as
     `return True`, in a spelling the earlier gate missed.
 
-    A `None` fold — anything computed — is NOT counted. That is the remaining
+    A `None` fold -- anything computed -- is NOT counted. That is the remaining
     limit `context_exit_returns_truthy` states: cross-field flow (`nullcontext`
     returns `self.exit_result`), which is deliberately still answered rather
     than refused.
@@ -7266,16 +7285,16 @@ def _dunder_receiver_params(method) -> int:
     """How many parameters a method declares, receiver included; -1 if variadic.
 
     `*args`/`**kwargs` cannot be counted from the tree and are -1, which fails
-    every comparison here — a variadic context-manager method is refused rather
+    every comparison here -- a variadic context-manager method is refused rather
     than assumed, for the same reason a variadic call is
-    (`refuse_variadic_parameter_read`) — **except** for the one variadic shape a
+    (`refuse_variadic_parameter_read`) -- **except** for the one variadic shape a
     context manager really writes, which `context_exit_variadic_ignores` decides
     and `__exit__`'s gate lets through.
 
     **The star is read from the parameter LIST, not from an attribute.**  This
     used to ask `getattr(method, "vararg", None)`, and no `FunctionDef` on this
-    front end has that attribute — the parser keeps the star IN the name it
-    appends to `params` (`("*args", …)` / `("**kwargs", …)`,
+    front end has that attribute -- the parser keeps the star IN the name it
+    appends to `params` (`("*args", ...)` / `("**kwargs", ...)`,
     `fire_compiler.py::_parse_funcdef`).  So `def __exit__(self, *args)` came
     out as arity 2, was refused with a message about "1 parameters after the
     receiver", and the variadic branch below was dead.  `function_param_shape`
@@ -7288,7 +7307,7 @@ def _dunder_receiver_params(method) -> int:
 
 
 def _param_names(params) -> list:
-    """The NAME of each parameter, in order — `(name, annotation)` tuples on
+    """The NAME of each parameter, in order -- `(name, annotation)` tuples on
     this front end, with `getattr(p, "name", p)` as the fallback for a node
     shape that carries the name itself.  `None` for an entry nothing names."""
     out = []
@@ -7305,7 +7324,7 @@ def context_exit_ignores_its_exception_words(method) -> bool:
     """True when a FOUR-parameter `__exit__` never reads its last three words.
 
     CPython's own signature is `__exit__(self, exc_type, exc_val, tb)`, and the
-    backend has no unwinder to supply them — but the common cleanup-only manager
+    backend has no unwinder to supply them -- but the common cleanup-only manager
     (every temporary-directory and redirect class in the wild) ignores them
     entirely, and for that shape the signature is not a question about the
     unwinder at all.  This is the predicate that tells the two apart.
@@ -7338,8 +7357,8 @@ def context_exit_ignores_its_exception_words(method) -> bool:
 def _body_reads_any_name(method, names) -> bool:
     """Whether any of `names` occurs as an identifier in `method`'s body.
 
-    The shared half of the two ignoring predicates below — the four-fixed-word
-    shape and the variadic one — so a name read inside a nested `def`, a
+    The shared half of the two ignoring predicates below -- the four-fixed-word
+    shape and the variadic one -- so a name read inside a nested `def`, a
     closure, or as an assignment TARGET is one occurrence either way (the
     conservative direction `context_exit_ignores_its_exception_words` states).
     """
@@ -7365,7 +7384,7 @@ def context_exit_variadic_ignores(method) -> bool:
     On a normal exit CPython binds `exc = (None, None, None)`; this path calls
     the method with the receiver alone, so `exc` binds the empty tuple.  A body
     that never looks at `exc` cannot tell the two apart, which is exactly the
-    evidence the four-word predicate uses — so the two are one question and this
+    evidence the four-word predicate uses -- so the two are one question and this
     is its second spelling rather than a second rule.
 
     **Two clauses are structural rather than about reading, and both are the
@@ -7375,7 +7394,7 @@ def context_exit_variadic_ignores(method) -> bool:
     with no `vararg` is refused.  And the receiver must be the ONLY fixed
     parameter: `def __exit__(self, exc_type, *rest)` would leave `exc_type`
     unbound on the receiver-only call this path makes, so it stays refused even
-    though `rest` is ignored — a value the method could read would be the
+    though `rest` is ignored -- a value the method could read would be the
     caller's leftover, which is the failure this whole family refuses.
     """
     shape = function_param_shape(method)
@@ -7393,7 +7412,7 @@ def context_exit_arity(struct_def) -> int:
     same `_dunder_receiver_params` the gate does, so the call and the gate cannot
     disagree; a receiver-only `__exit__` is 1, CPython's own three-word spelling
     is 4, and the variadic shape (`(self, *exc)`, `_dunder_receiver_params` -1)
-    is 1 — it catches the words in an empty tuple the body never reads.  A struct
+    is 1 -- it catches the words in an empty tuple the body never reads.  A struct
     that is not a context manager this path lowers gets the receiver-only
     answer, which is the shape the resource arm (`open`) uses and the only one
     its `close` builtin takes.
@@ -7407,8 +7426,8 @@ def context_exit_arity(struct_def) -> int:
 def with_alias_struct(struct_def, structs_by_name):
     """The struct a `with ... as NAME` alias holds, or None if the source names none.
 
-    The alias names `__enter__`'s RESULT, not the context — CPython's
-    `TARGET = type(mgr).__enter__(mgr)` — so the struct it holds is the one that
+    The alias names `__enter__`'s RESULT, not the context -- CPython's
+    `TARGET = type(mgr).__enter__(mgr)` -- so the struct it holds is the one that
     result is DECLARED to be, and a manager that annotates `__enter__` has
     written it down.  Publishing it is what lets a method call through the alias
     whose NAME a second struct of this image also declares lift from the alias's
@@ -7422,7 +7441,7 @@ def with_alias_struct(struct_def, structs_by_name):
     source says which struct the alias holds, so dispatch stays by name and the
     ambiguous case stays refused (`formal/build.py::_lift_one_word_field_method`
     declines a name two structs declare).  A result whose annotation names a
-    type THIS unit does not declare is None for the same reason — the struct is
+    type THIS unit does not declare is None for the same reason -- the struct is
     in another module and there is nothing here to lift to.
 
     One reader, asked by the ONE lowering that decides the alias's binding
@@ -7446,13 +7465,13 @@ def with_alias_bare_name(item):
 
     **The rule is `str.isidentifier()`, and it is here because the AST cannot
     tell the shapes apart.**  `fire_compiler::_parse_with` parses every alias
-    target — `as x`, `as (a, b)`, `as obj.attr`, `as holder[0]` — with
+    target -- `as x`, `as (a, b)`, `as obj.attr`, `as holder[0]` -- with
     `_parse_unpack_target` and stores the result as a bare STRING in
     `WithItem.alias`, so `'(a, b)'` and `'obj.attr'` arrive as strings that are
     not names.  `build.py::_with_protocol` used to accept any string, which made
     a `VarDecl` for a variable literally called `(a, b)`: the three shapes BUILT,
     ran the body, and exited 0 with nothing bound, and `refuse_unlowerable_with_
-    alias` — written for exactly this — could not fire, for the reason its own
+    alias` -- written for exactly this -- could not fire, for the reason its own
     message gives ("the shape is not in the AST this function is handed").
 
     The shape IS recoverable from the string, and this is the one reader of it:
@@ -7462,7 +7481,7 @@ def with_alias_bare_name(item):
     spelling below) having to agree about a representation it does not share.
 
     A keyword is excluded as well as a non-identifier, because `str.isidentifier`
-    says `class` is one and `with C() as class:` is not a program — the parser
+    says `class` is one and `with C() as class:` is not a program -- the parser
     rejects it, so a build that reached here with one has a front end that does
     not, and binding it would be answering a program nobody wrote.
     """
@@ -7482,13 +7501,13 @@ def with_expr_struct(expr, structs_by_name: dict, functions: dict = None,
     Two sources, in this order, and the order is a fact about what each can
     answer rather than a preference:
 
-      * a CONSTRUCTION the source wrote, spelled `S(...)` or `mod.S(...)` — read
+      * a CONSTRUCTION the source wrote, spelled `S(...)` or `mod.S(...)` -- read
         here, because `mod.S(...)` names a struct through an IMPORT ALIAS, which
         is a spelling `receiver_struct`'s field row does not have (that row needs
         a single-field chain rooted at a local).  `tempfile.TemporaryDirectory` is
         224 `with` sites in this repository's own corpus and every one of them is
         this spelling, so it cannot be left to the reader below.
-      * everything `model.receiver_struct` answers for a field access — a bare
+      * everything `model.receiver_struct` answers for a field access -- a bare
         NAME bound from a construction, a name bound from a CALL to a function of
         this unit whose declared return type names a struct, a FIELD whose
         declared type names one, a declared parameter, a method call's own `-> T`,
@@ -7497,14 +7516,14 @@ def with_expr_struct(expr, structs_by_name: dict, functions: dict = None,
     **The second source is the point, and it is a DELEGATION rather than a new
     inference.**  "What struct does this receiver name" already has exactly one
     reader in this file, and a `with` asks it the same question a field access
-    does — with more at stake, because the answer picks which `__enter__` runs.
+    does -- with more at stake, because the answer picks which `__enter__` runs.
     Two readers would be two answers, and the pair that disagree is exactly how
     the two architectures used to answer `with` differently.  So `with` is a
     CONSUMER of that reader, and this function's construction arm is the one
     thing it adds.
 
     `one_field=False` waives `receiver_struct`'s one-field gate, which is the
-    gate that says "this is a value, not a name" — and a context manager is a
+    gate that says "this is a value, not a name" -- and a context manager is a
     name: `struct_is_context_manager` then requires the struct to be FRAMED, so
     a one-field struct is still refused, with the one-field sentence, by the
     caller.  That gate and this one ask different questions and both are applied.
@@ -7514,20 +7533,20 @@ def with_expr_struct(expr, structs_by_name: dict, functions: dict = None,
     rather than a guess, and both sources are facts about the SOURCE: a
     constructor it wrote, a binding it made, or a type it DECLARED.  What is not
     here is a callee from another module or a dylib, a name bound to two
-    different structs, and a binding made in a nested `def` — each would need
+    different structs, and a binding made in a nested `def` -- each would need
     evidence this image does not have, and each guess is a program that enters
     the wrong `__enter__`.
 
     `bound`, `fn`, `owner` and `elems` default to None, which for
     `receiver_struct` means "no evidence in hand from the caller" and not
-    "nothing is a receiver" — a caller with nothing gets the construction arm
+    "nothing is a receiver" -- a caller with nothing gets the construction arm
     alone, which is the whole of what this function did before 2026-10-05.
     """
     if isinstance(expr, tuple):        # a parenthesised expression
         expr = expr[0] if expr else None
     callee = getattr(expr, "func", None)
     if callee is not None:
-        # `mod.S(...)` is a `MemberExpr`, whose `member` is a plain string — the
+        # `mod.S(...)` is a `MemberExpr`, whose `member` is a plain string -- the
         # same two spellings `_with_item_alias_name` has to ask about, and read
         # here rather than through a helper so this function answers for the AST
         # it is handed.  `mod.S(...)` resolves through the same table as
@@ -7555,32 +7574,32 @@ def with_context_manager_defect(struct_def) -> str:
     **Every sentence here has to be TRUE about the struct, and one of them was
     not until 2026-10-05.**  `refuse_unlowerable_with` used to answer any framed
     struct that was not enterable with "it declares no `__enter__`", asked as
-    `_declares(struct, CONTEXT_ENTER)` — a PRESENCE test.  So a struct declaring
+    `_declares(struct, CONTEXT_ENTER)` -- a PRESENCE test.  So a struct declaring
     BOTH dunders whose `__exit__` is written CPython's way,
-    `(self, exc_type, exc_val, tb)`, was told it had no `__enter__` — false about
+    `(self, exc_type, exc_val, tb)`, was told it had no `__enter__` -- false about
     a class that has one, and a fix that sends the reader to add a dunder they
     already have.  That spelling is what every context manager in the wild
     writes, so this sentence was the FIRST one a reader of real code met.
 
     Four shapes, and they are four different edits:
 
-      * a dunder ABSENT — the fix is a method in the struct.
-      * a dunder whose receiver-parameter count is not 1 — the fix is that
+      * a dunder ABSENT -- the fix is a method in the struct.
+      * a dunder whose receiver-parameter count is not 1 -- the fix is that
         signature, and the sentence has to say which dunder, because
         `__enter__(self, x)` and `__exit__(self, a, b, c)` are different problems
         with different reasons.
-      * a dunder VARIADIC — refused rather than assumed, because `*args` cannot
+      * a dunder VARIADIC -- refused rather than assumed, because `*args` cannot
         be counted from the tree, exactly as a variadic CALL is
         (`refuse_variadic_parameter_read`).
       * an `__exit__` that RETURNS a value CPython reads as suppressing the
-        exception (`context_exit_returns_truthy`) — the fix is that return value,
+        exception (`context_exit_returns_truthy`) -- the fix is that return value,
         and it is the only one of the four that was a wrong ANSWER rather than a
         refusal, so it is the one with the longest explanation.
 
     The counts are read with `_dunder_receiver_params`, the same predicate
     `struct_is_context_manager` gates on, so the sentence and the decision
     cannot come apart: a struct this function says is fine is one the gate lets
-    through, and vice versa.  It takes a struct that IS framed — the caller has
+    through, and vice versa.  It takes a struct that IS framed -- the caller has
     already said so, and "it is a struct of ONE field" is a different sentence
     with a different fix.
     """
@@ -7599,7 +7618,7 @@ def with_context_manager_defect(struct_def) -> str:
         if params < 0:
             if name == CONTEXT_EXIT and context_exit_variadic_ignores(
                     methods[name]):
-                # The gate accepts this shape, so reaching here is impossible —
+                # The gate accepts this shape, so reaching here is impossible --
                 # kept so the sentence and the decision cannot come apart if
                 # `struct_is_context_manager` is ever reordered.
                 continue
@@ -7620,13 +7639,13 @@ def with_context_manager_defect(struct_def) -> str:
                         f"declares, and it lowers")
             return (f"it declares both dunders, but its `{name}` is variadic "
                     f"(`*args`/`**kwargs`), which cannot be counted from the "
-                    f"tree — so this path refuses it rather than assume it "
+                    f"tree -- so this path refuses it rather than assume it "
                     f"takes the receiver and nothing else")
         if name == CONTEXT_EXIT and params == 4:
             # CPython's own signature, and it is refused ONLY because the method
             # READS one of the three words.  The gate accepts this arity when the
             # words are ignored (`context_exit_ignores_its_exception_words`), so
-            # reaching here means at least one of them is used — and a value this
+            # reaching here means at least one of them is used -- and a value this
             # path invented for it would be a lie, which is the whole reason the
             # three words are a question about the missing unwinder rather than a
             # parameter-count rule.
@@ -7643,8 +7662,8 @@ def with_context_manager_defect(struct_def) -> str:
         if name == CONTEXT_EXIT:
             return (
                 f"it declares both dunders, but its `{CONTEXT_EXIT}` takes "
-                f"{params - 1} parameters after the receiver — CPython's own "
-                f"signature is `{CONTEXT_EXIT}(self, exc_type, exc_val, tb)` — "
+                f"{params - 1} parameters after the receiver -- CPython's own "
+                f"signature is `{CONTEXT_EXIT}(self, exc_type, exc_val, tb)` -- "
                 f"and this path calls it with the receiver alone. Those three "
                 f"words are a question about an UNWINDER this backend does not "
                 f"have: there is nothing to pass them, and CPython also uses "
@@ -7656,7 +7675,7 @@ def with_context_manager_defect(struct_def) -> str:
                 f"declares, and it lowers")
         return (f"it declares both dunders, but its `{name}` takes {params - 1} "
                 f"parameters after the receiver and this path calls it with "
-                f"the receiver alone — the protocol's `__enter__` receives the "
+                f"the receiver alone -- the protocol's `__enter__` receives the "
                 f"context manager and nothing else, so the word a second "
                 f"parameter names would be an uninitialised register")
     # Both dunders are present with one receiver parameter each, so the shapes
@@ -7671,20 +7690,20 @@ def with_context_manager_defect(struct_def) -> str:
                 f"unwinder to suppress it with: a `raise` in the body runs this "
                 f"cleanup and then leaves the process, so the statements after "
                 f"the block never run and the status is 1 where CPython "
-                f"continues — the cleanup prints every line CPython printed, "
+                f"continues -- the cleanup prints every line CPython printed, "
                 f"which is what makes it hard to see. Return a falsy value "
                 f"(`False`, `0`, `None`) or nothing: a cleanup-only "
                 f"`{CONTEXT_EXIT}` lowers, and that is what "
                 f"`formal/hostmods/tempfile.mojo`'s `TemporaryDirectory` "
                 f"declares")
-    # Unreachable while `struct_is_context_manager` is the gate — both dunders
+    # Unreachable while `struct_is_context_manager` is the gate -- both dunders
     # present with one receiver parameter each and no truthy return IS that
     # predicate's answer.  Kept rather than `raise`d because a reader who
     # changes the gate should read a sentence here rather than an IndexError
     # from three lines away.
     return "it declares both dunders in the shape this path calls and returns " \
            "nothing CPython would read as a suppression, so the reason is not " \
-           "in the struct — that is a compiler bug, not a program to fix"
+           "in the struct -- that is a compiler bug, not a program to fix"
 
 
 def refuse_unlowerable_with(fn, where, expr, struct, structs_by_name) -> str:
@@ -7694,26 +7713,26 @@ def refuse_unlowerable_with(fn, where, expr, struct, structs_by_name) -> str:
     different edits and a reader who cannot tell them apart looks for the wrong
     one:
 
-      * the expression CONSTRUCTS a struct that is not enterable — not framed
+      * the expression CONSTRUCTS a struct that is not enterable -- not framed
         (the one-word value model), or framed without both dunders in the shape
         the protocol calls.  The fix is in the struct, and
         `with_context_manager_defect` says which half and why.
       * the expression constructs a struct that IS enterable but this image does
-        not compile — which cannot happen here and is not given an arm, because
+        not compile -- which cannot happen here and is not given an arm, because
         an arm that is never reached is a sentence a future reader has to check.
       * the expression is not a construction at all, so nothing says what type it
         is.  The fix is in the spelling: bind the context manager in a `var`
         this build can see the type of, or construct it here.  A call to a
         RESOURCE builtin (`RESOURCE_CONTEXT_MANAGERS`, i.e. `open`) is the one
         non-construction that IS answerable, and `resource_context_manager_exit`
-        answers it before this function is asked — so a reader who lands here
-        for `with open(…)` is reading a message from a build that predates that
+        answers it before this function is asked -- so a reader who lands here
+        for `with open(...)` is reading a message from a build that predates that
         table.
 
     The sentence that matters most is the last one: what this path used to do
     instead.  A `with` lowered as "evaluate, bind, run the body" is a program
     that builds, runs, prints its results and exits 0 while skipping the call
-    that is the entire contract — the failure CLAUDE.md calls the one no check
+    that is the entire contract -- the failure CLAUDE.md calls the one no check
     on this path can see.
     """
     # The `with` ITEM is what carries the line, and it is what the reader's
@@ -7733,14 +7752,14 @@ def refuse_unlowerable_with(fn, where, expr, struct, structs_by_name) -> str:
                if not struct_is_framed(struct) else
                with_context_manager_defect(struct)))
     return (
-        f"{head}{fn.name}: `with {spelled} as …` is CPython's CONTEXT-MANAGER "
-        f"PROTOCOL — `type(mgr).__enter__` binds the name, and "
-        f"`type(mgr).__exit__` runs on the way out — and this path cannot "
+        f"{head}{fn.name}: `with {spelled} as ...` is CPython's CONTEXT-MANAGER "
+        f"PROTOCOL -- `type(mgr).__enter__` binds the name, and "
+        f"`type(mgr).__exit__` runs on the way out -- and this path cannot "
         f"honour it here: {detail}. A formal value is one 64-bit word, so the "
         f"only value this path can enter and exit is a FRAMED struct that "
         f"declares both dunders (`struct_is_context_manager`), whose receiver is "
         f"the frame's address. Binding the name to the expression's own value "
-        f"and running the body — which is what this path used to do — builds a "
+        f"and running the body -- which is what this path used to do -- builds a "
         f"program that exits 0 having skipped the call that IS the contract: "
         f"CPython raises AttributeError on a word, a redirect that does not "
         f"redirect prints the program's own output and looks right, and a "
@@ -7757,19 +7776,19 @@ def refuse_unlowerable_with_alias(fn, where) -> str:
     """Why this `with` item's ALIAS cannot be bound, in reader's terms.
 
     Its own message, and the reason is that the one above became false for the
-    cases that reach this.  It describes the CONTEXT EXPRESSION — a struct that
+    cases that reach this.  It describes the CONTEXT EXPRESSION -- a struct that
     is not framed, a struct with no `__enter__`, an expression this build
-    cannot type — and `with EXPR as (a, b)` has none of those problems: the
+    cannot type -- and `with EXPR as (a, b)` has none of those problems: the
     context is fine and the TARGET is the shape.  Reusing the expression's
     message for it sent the reader to the wrong half of their own line, and
-    saying "this build cannot answer what type it is" about an `open(…)` whose
+    saying "this build cannot answer what type it is" about an `open(...)` whose
     type this module now knows is the same defect one level along.
 
     It opens with the protocol sentence `refuse_unlowerable_with` opens with,
     and that is deliberate rather than decorative: `tools/formal_sweep_causes.py`
     keys its `with` row on that clause, so a file refused for the alias shape is
-    counted in the same row as one refused for the context — which is what a
-    reader deciding where to start needs — while the sentence that says WHY
+    counted in the same row as one refused for the context -- which is what a
+    reader deciding where to start needs -- while the sentence that says WHY
     differs.
 
     ONE sentence for both spellings (`as (a, b)` and `as obj.attr`), because
@@ -7782,8 +7801,8 @@ def refuse_unlowerable_with_alias(fn, where) -> str:
 
     **This refusal was DEAD CODE until 2026-10-05, and the reason is the second
     half of the paragraph above read as an excuse.**  `build.py::_with_protocol`
-    asked `isinstance(alias, str)` — which every alias spelling answers — and so
-    bound `VarDecl('(a, b)', …)`: `with Ctx() as (a, b):` built, ran the body,
+    asked `isinstance(alias, str)` -- which every alias spelling answers -- and so
+    bound `VarDecl('(a, b)', ...)`: `with Ctx() as (a, b):` built, ran the body,
     printed it and exited 0 with nothing bound, on both architectures, with
     nothing anywhere in the tree to see it.  `with_alias_bare_name` above is the
     reader that separates the four spellings, and it is a predicate on the STRING
@@ -7797,8 +7816,8 @@ def refuse_unlowerable_with_alias(fn, where) -> str:
     line = getattr(where, "line", 0) or 0
     head = f"line {line}: " if line else ""
     return (
-        f"{head}{fn.name}: `with … as …` is CPython's CONTEXT-MANAGER "
-        f"PROTOCOL — `type(mgr).__enter__` binds the name — and this `as` "
+        f"{head}{fn.name}: `with ... as ...` is CPython's CONTEXT-MANAGER "
+        f"PROTOCOL -- `type(mgr).__enter__` binds the name -- and this `as` "
         f"clause names somewhere this path cannot put the word `__enter__` "
         f"returns: a formal value is one 64-bit word, and a destructuring "
         f"target or a store into `obj.attr` is not a place one word goes. "
@@ -7809,7 +7828,7 @@ def refuse_unlowerable_with_alias(fn, where) -> str:
 
 
 def dotted_struct_construction(func, structs: dict, import_aliases: dict) -> bool:
-    """True when `mod.S(...)` constructs a struct this image knows — not an extern call.
+    """True when `mod.S(...)` constructs a struct this image knows -- not an extern call.
 
     A dotted call has three readings and the emitters used to know two of them:
     `recv.m(...)` is a method call on a value, and `mod.f(...)` is a call across
@@ -7820,8 +7839,8 @@ def dotted_struct_construction(func, structs: dict, import_aliases: dict) -> boo
     builds the object), so `mod.S(...)` is lowered inline by the caller exactly
     as a bare `S(...)` is.
 
-    Left on the extern path it became `BL mod.S` — a flat symbol no library
-    defines — and the failure arrived as a link-time "the image would bind 1
+    Left on the extern path it became `BL mod.S` -- a flat symbol no library
+    defines -- and the failure arrived as a link-time "the image would bind 1
     symbol(s) that nothing provides", which names a missing provider rather than
     the reading that was wrong.
 
@@ -7830,7 +7849,7 @@ def dotted_struct_construction(func, structs: dict, import_aliases: dict) -> boo
     (`import_aliases` is `{local name: (module, defining name)}`, the same table
     the dotted-callee arm of both emitters already consults), so `recv.m(...)`
     on a local, on a field, on a string literal or on a frame slot is not
-    touched here — those are decided by position and by receiver shape, and they
+    touched here -- those are decided by position and by receiver shape, and they
     are decided earlier.
     """
     if not isinstance(func, F.MemberExpr):
@@ -7846,7 +7865,7 @@ def context_enter_returns_receiver(struct_def) -> bool:
     """True when this struct's `__enter__` hands its own receiver back.
 
     The `with` alias is bound to `__enter__`'s RESULT, so the alias is the struct
-    exactly when `__enter__` returns the receiver — `def __enter__(self): return
+    exactly when `__enter__` returns the receiver -- `def __enter__(self): return
     self`, the spelling whose whole purpose is to let the body call the manager's
     own methods.  `formal/build.py::_one_with_item` publishes the alias's struct
     from this predicate, so a method called through the alias dispatches to the
@@ -7892,20 +7911,20 @@ def context_exit_suppression_at_site(struct_def, expr):
     VALUE is a literal, at the DECLARATION.  This is the other half of the same
     wrong answer, and it is the case that gate cannot see: `__exit__` returns a
     FIELD, so whether CPython would suppress depends on the value the field was
-    given at the site that CONSTRUCTED the manager — `nullcontext` returns its
+    given at the site that CONSTRUCTED the manager -- `nullcontext` returns its
     own `exit_result`, and the doc's `Suppressor` returns `self.quiet`.  The
     declaration alone cannot answer it; the construction site can, when the
     argument is a foldable value.
 
     **What is read, and why that is the whole of it.**  The manager is built by
-    an expression this build already recognises as a CONSTRUCTION — `S(...)` or
-    `mod.S(...)`, the same spelling `with_expr_struct` resolves through — and the
+    an expression this build already recognises as a CONSTRUCTION -- `S(...)` or
+    `mod.S(...)`, the same spelling `with_expr_struct` resolves through -- and the
     argument the field takes is the positional argument at the field's
     declaration slot, or the keyword naming it.  Only the IMPLICIT field-init
     constructor is read: a struct that declares `__init__` binds its parameters
     to fields in a body this reader does not follow, and following it would be
     the cross-FIELD flow `context_exit_returns_truthy`'s docstring names as the
-    remaining limit.  A struct without `__init__` has no such gap — position `i`
+    remaining limit.  A struct without `__init__` has no such gap -- position `i`
     of the argument list IS field `i`.
 
     **A `None` means "not decided" and is read as "leave it alone"**, exactly as
@@ -7931,7 +7950,7 @@ def context_exit_suppression_at_site(struct_def, expr):
         return None
     # The construction has to NAME the struct.  `with make_suppressor() as v:`
     # is a call to a function whose declared return type happens to be this
-    # struct, and its arguments are the function's, not the fields' — reading
+    # struct, and its arguments are the function's, not the fields' -- reading
     # them by position would invent a field value the source never wrote.
     spelled = getattr(callee, "name", None) or getattr(callee, "member", None)
     if not isinstance(spelled, str) or spelled != getattr(struct_def, "name", None):
@@ -7971,7 +7990,7 @@ def is_list_expr(e) -> bool:
     until `==`/`!=` between two containers was lowered: a list, a set and a
     tuple all classify as `list:<elem>` (`is_set_expr`'s docstring says why), so
     nothing but a predicate of this shape can say which of the three an
-    expression builds — and CPython's `==` differs between them (`[1] == (1,)`
+    expression builds -- and CPython's `==` differs between them (`[1] == (1,)`
     is False while `[1] == [1]` is True, and a set is order-independent where
     both others are not).
 
@@ -7994,8 +8013,8 @@ def comprehension_element_not_sized(node_text: str) -> str:
     `blob_bytes_reserved` sizes the region and the emitters that build the blob
     record what they actually reserved, and those are two readers of ONE
     layout. A program that got an answer from one and not the other would get
-    the aliasing bug the region exists to remove — every element of the result
-    pointing at one object — so the disagreement is stopped here instead.
+    the aliasing bug the region exists to remove -- every element of the result
+    pointing at one object -- so the disagreement is stopped here instead.
     Reaching it is a compiler bug rather than a program error, and the sentence
     says so rather than blaming the source."""
     return (f"a comprehension's element (`{node_text}`) reserved a container "
@@ -8003,14 +8022,14 @@ def comprehension_element_not_sized(node_text: str) -> str:
             f"region's size and the blob's own reservation are two readers of "
             f"one blob layout (`model.blob_bytes_reserved` and the emitter's "
             f"record of what it reserved), and this build got different "
-            f"answers from them — which is a compiler bug, not a program error")
+            f"answers from them -- which is a compiler bug, not a program error")
 
 
 def _constructor_argument_for(fields, name, args, kwargs):
     """The argument this construction gives field `name`, or None.
 
-    Keyword first — a construction may spell the field either way, and the
-    keyword is the one spelling that cannot be confused with a different field —
+    Keyword first -- a construction may spell the field either way, and the
+    keyword is the one spelling that cannot be confused with a different field --
     then the positional argument at the field's declaration slot.  An argument
     list shorter than the slot is a field taking its DEFAULT, which this reader
     does not fold and reports as not-decided.
@@ -8027,3 +8046,6 @@ def _constructor_argument_for(fields, name, args, kwargs):
     if index < len(args):
         return args[index]
     return None
+
+"""
+"""

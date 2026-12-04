@@ -176,6 +176,10 @@ def build_macho(
         external_syms = []
 
     if external_syms:
+        import sys
+        print(f"DEBUG build_macho: external_syms={external_syms}", file=sys.stderr)
+        print(f"DEBUG build_macho: dylibs={[d['install_name'] for d in (dylibs or [])]}", file=sys.stderr)
+        print(f"DEBUG build_macho: dylibs symbols={[list(d.get('symbols', []))[:5] for d in (dylibs or [])]}", file=sys.stderr)
         # External symbols: build __stubs + __got + LC_LOAD_DYLIB + bind.
         # The call instructions in `code` must already point at the real stub
         # vmaddrs (see compute_macho_got_addrs + asm.resolve_extern).

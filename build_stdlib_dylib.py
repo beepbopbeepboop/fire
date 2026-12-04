@@ -2087,7 +2087,8 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
 
 
 def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
-            extra_libs=None, link_driver=None, install_name=None, arch=None):
+            extra_libs=None, link_driver=None, install_name=None, arch=None,
+            force_undefined=None):
     """Platform dylib link command. undefined=True allows unresolved symbols
     (resolved at load from other dylibs, via dyld dynamic lookup).
 
@@ -2113,7 +2114,13 @@ def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
     cannot target an architecture ignores the flag at link time exactly as it
     ignores it at compile time, and produces a dylib of the wrong
     architecture out of correctly-built objects. Defaults to the host, so an
-    ordinary build is unchanged."""
+    ordinary build is unchanged.
+
+    force_undefined: list of symbol names to force as undefined (using
+    `-Wl,-U,symbol` on macOS), preventing the linker from resolving them
+    from libraries or local definitions. Useful to prevent a local symbol
+    from shadowing a system library symbol (e.g., a local `write` shadowing
+    libc's `malloc` due to linker confusion)."""
     driver = link_driver or gcc
     if platform.system() == 'Darwin':
         cmd = [driver, '-dynamiclib',
@@ -2131,8 +2138,14 @@ def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
             cmd += ['-Wl,-rpath,' + rpath]
         if undefined:
             cmd += ['-Wl,--allow-shlib-undefined']
-    # Objects first, then extra libs (dependencies must come after the objects that use them)
+    # Objects first, then force-undefined flags, then libraries
     result = cmd + objs
+    if force_undefined:
+        for sym in force_undefined:
+            result.append('-Wl,-U,' + sym)
+    # Always link against libSystem on macOS to resolve libc symbols like malloc, write, etc.
+    if platform.system() == 'Darwin':
+        result.append('-lSystem')
     if extra_libs:
         result.extend(extra_libs)
     return result
@@ -2261,8 +2274,11 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
         # empty arm64 dylib. A link driver that cannot target an architecture
         # ignores its flag exactly as quietly as a compiler does.
         staged = os.path.join(wd, name)
+        # Use force_undefined to force malloc to remain undefined so it's resolved from libSystem,
+        # not incorrectly resolved to a local symbol like write.
         subprocess.run(_dylink(cc, staged, objs, undefined=False, link_driver=cxx,
-                               install_name='@rpath/' + name, arch=arch), check=True)
+                               install_name='@rpath/' + name, arch=arch,
+                               force_undefined=['malloc']), check=True)
         _arch_or_die(staged, arch, 'linked runtime dylib')
         shutil.move(staged, out)
         return out

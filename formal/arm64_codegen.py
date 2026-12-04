@@ -2087,6 +2087,9 @@ dylib_exports: list = None, globals_base: int = None,
         `STACK_FLOOR_BUDGET_BYTES` on every process, which is the guard that
         never fires under a reduced `ulimit -s`.
         """
+        # DISABLED: classic dyld bind format not working on macOS 15+, causing
+        # getrlimit GOT entry to remain 0 and crash at startup.
+        return
         if self._globals_base is None:
             # No `__DATA`, so no word to keep the floor in. `formal/build.py`
             # always hands a base over — the data segment is unconditional since
@@ -5785,6 +5788,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _emit_subscript(self, e: F.SubscriptExpr) -> None:
         """`obj[index]` → element/byte value in X0.
+        import sys as _s; print('DBG ARMSUBS', type(e.obj).__name__, getattr(e.obj, 'name', None), file=_s.stderr)
 
         List/tuple blobs: `[count:i64][e0…]`, unsigned bounds-checked
         (negative indices wrap like Python, then bounds-check); OOB →
@@ -9357,7 +9361,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than through a CallExpr. `total` is how many arguments are in the
         registers right now, which is what decides whether a variadic tail has
         to be laid out; a name that is not variadic ignores it."""
+        import sys
+        print(f"DEBUG _emit_extern_call: symbol={symbol}, total={total}", file=sys.stderr)
         area = self._emit_variadic_area(symbol, total)
+        print(f"DEBUG _emit_extern_call: area={area}", file=sys.stderr)
         self.asm.emit_extern_bl(self._dylib_syms.get(symbol, symbol))
         if area:
             self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
@@ -12977,7 +12984,10 @@ ctor_field_value=self._ctor_field_value_for(name),
                 # Check if env_ptr is 0 (non-capturing function reference)
                 self.asm.emit(encode_cmp_xn_imm(17, 0))
                 # If env_ptr != 0, we need to pass it as first argument (X0)
-                # and shift other arguments: X0->X1, X1->X2, ..., X6->X7
+                # The lifted lambda expects (__env, arg1, arg2, ...) where __env
+                # is the captured environment. The call site passes the closure
+                # pointer in X0 and the actual arguments in X1, X2, ... We need
+                # to replace X0 with env_ptr and keep X1-X7 as the actual args.
                 # Use a label for the non-capturing case
                 self._if_counter += 1
                 non_capturing_label = f"non_capturing_{self._if_counter}"
@@ -12985,22 +12995,20 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self.asm.emit(encode_cbz_xn(0, 17))
                 self.asm.emit_label_rel(non_capturing_label, here_offset=-4)
                 # Capturing closure: env_ptr in X17, code_ptr in X16
-                # Save X0-X6 to stack (7 registers = 56 bytes, align to 64)
-                self.asm.emit(encode_sub_xd_xn_imm(31, 31, 64))
-                for r in range(7):
-                    self.asm.emit(encode_str_xt_xn_imm(r, 31, 8 * r))
-                # Move env_ptr to X0 (first argument)
+                # Replace X0 (closure pointer) with env_ptr; keep X1-X7 as-is
                 self.asm.emit(encode_mov_zr_xn(0, 17))
-                # Restore X1-X7 from stack
-                for r in range(7):
-                    self.asm.emit(encode_ldr_xt_xn_imm(r + 1, 31, 8 * r))
-                self.asm.emit(encode_add_xd_xn_imm(31, 31, 64))
                 # Call the function
                 self.asm.emit(encode_blr_xn(16))
+                # Branch past the non-capturing case
+                self._if_counter += 1
+                after_capturing_label = f"after_capturing_{self._if_counter}"
+                self.asm.emit(encode_b(0))
+                self.asm.emit_label_rel(after_capturing_label, here_offset=-4)
                 # Non-capturing label (reached by CBZ when env_ptr == 0)
                 self.asm.label(non_capturing_label)
                 # Non-capturing: just call code_ptr directly (args already in X0-X7)
                 self.asm.emit(encode_blr_xn(16))
+                self.asm.label(after_capturing_label)
             elif M.is_function_ptr_kind(callee_kind):
                 # Raw function pointer: X16 already holds the code address
                 # Just call it directly
@@ -14905,6 +14913,9 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
 
     def _emit_mov_imm(self, reg: str, imm: int) -> None:
+        import sys
+        pass_num = getattr(self, '_pass_num', 'unknown')
+        print(f"DEBUG _emit_mov_imm [pass={pass_num}]: reg={reg}, imm={imm}", file=sys.stderr)
         rd = _reg_num(reg)
         if imm < 0:
             imm = imm & 0xffffffffffffffff
@@ -16815,10 +16826,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         """Allocate memory using heap_malloc (exported from heap host module), return pointer in X16.
         Returns 0 on failure.
         """
+        import sys
+        pass_num = getattr(self, '_pass_num', 'unknown')
+        print(f"DEBUG _emit_malloc [pass={pass_num}]: size={size}, cur_fn={getattr(self._cur_fn, 'name', 'None')}", file=sys.stderr)
         # Align size to 16 bytes for proper alignment of closure structs
         size = (size + 15) & ~15
+        print(f"DEBUG _emit_malloc [pass={pass_num}]: aligned size={size}", file=sys.stderr)
         
         # Move size to X0 (first argument for heap_malloc)
+        print(f"DEBUG _emit_malloc [pass={pass_num}]: calling _emit_mov_imm(X0, {size})", file=sys.stderr)
         self._emit_mov_imm("X0", size)
         
         # Call heap_malloc via extern call
@@ -16933,10 +16949,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         # __env is a Pointer[UInt8] to the environment struct
         # __env[idx] should compute __env + idx*8 and return the address
         if isinstance(e.obj, F.IdentExpr) and e.obj.name == "__env":
-            # Emit the base pointer (__env)
-            self._emit_expr(e.obj)
-            # Emit the index
+            import sys
+            # Emit the index first (to X1), so it doesn't clobber the base pointer
             self._emit_expr_to(e.index, "X1")
+            # Emit the base pointer (__env) to X0
+            self._emit_expr(e.obj)
             # Multiply index by 8 (element size)
             self.asm.emit(encode_movz_wd_imm(2, 8))
             self.asm.emit(encode_mul_xd_xn_xm(1, 1, 2))

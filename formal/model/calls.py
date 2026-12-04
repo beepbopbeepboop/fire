@@ -2619,7 +2619,7 @@ def bracket_value_params(fn):
 #   * `*args` / `**kwargs` at the call site, for the same reason.
 
 
-def _parameter_argument_shape(arg, rets=None):
+def _parameter_argument_shape(arg, rets=None, functions=None):
     """The KIND an argument's own SHAPE states, or None when it states none.
 
     Two rows and they are the same evidence: what the caller WROTE at this call
@@ -2654,6 +2654,27 @@ def _parameter_argument_shape(arg, rets=None):
     nothing, so one opaque argument withdraws the whole parameter's kind rather
     than leaving it to be guessed at from the others.
     """
+    # Handle lambda expressions (capturing lambdas remain as LambdaExpr after lifting)
+    if isinstance(arg, F.LambdaExpr):
+        capture_names = getattr(arg, "_capture_names", None)
+        import sys
+        print(f"DEBUG _parameter_argument_shape: LambdaExpr, capture_names={capture_names}", file=sys.stderr)
+        if capture_names:
+            return CLOSURE_KIND
+        else:
+            return FUNCTION_PTR_KIND
+    
+    # Handle IdentExpr that refers to a lifted lambda function
+    if isinstance(arg, F.IdentExpr) and functions is not None:
+        fname = arg.name
+        if fname in functions:
+            fn = functions[fname]
+            capture_names = getattr(fn, "_capture_names", None)
+            if capture_names:
+                return CLOSURE_KIND
+            else:
+                return FUNCTION_PTR_KIND
+    
     if isinstance(arg, F.StringLiteral) and not getattr(arg, "is_bytes", 0):
         return STR_KIND
     if isinstance(arg, (F.ListExpr, F.TupleExpr, F.SetExpr)):
@@ -2915,8 +2936,10 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                     passed.setdefault((callee, pname), set()).add(
                         (caller_name, arg.name))
                     continue
-                claims.setdefault((callee, pname), set()).add(
-                    _parameter_argument_shape(arg, rets))
+                shape = _parameter_argument_shape(arg, rets, functions)
+                import sys
+                print(f"DEBUG parameter_kinds_by_call_site: claim for ({callee}, {pname}) = {shape}", file=sys.stderr)
+                claims.setdefault((callee, pname), set()).add(shape)
     # A parameter's OWN DEFAULT is a claim on its kind, on exactly the footing a
     # call site's argument is. `def f(x="plain")` states what `x` holds as
     # plainly as `def f(x: String)` does, and its one call site `f()` says
@@ -2943,7 +2966,7 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                                 or {}).items():
                 if pname not in names:
                     continue
-                shape = _parameter_argument_shape(expr, rets)
+                shape = _parameter_argument_shape(expr, rets, functions)
                 # A default the shape reader cannot classify (`None`, a name,
                 # an arithmetic expression) states NOTHING about the kind and
                 # must not join the set: a `None` in the unanimity set is a
@@ -3039,7 +3062,7 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                             seen.add(agreed((node[0], site.name), active,
                                             depth + 1))
                         else:
-                            seen.add(_parameter_argument_shape(site, rets))
+                            seen.add(_parameter_argument_shape(site, rets, functions))
         active.discard(node)
         memo[node] = _agreed_parameter_kind(seen)
         return memo[node]
@@ -3097,7 +3120,10 @@ class ParameterKindReader:
 
     def for_function(self, fn_name):
         """The `param_kind` hook `ValueKinds` asks, bound to one function."""
-        return lambda pname: self.table().get(fn_name, {}).get(pname)
+        result = lambda pname: self.table().get(fn_name, {}).get(pname)
+        import sys
+        print(f"DEBUG ParameterKindReader.for_function: fn_name={fn_name}, table={self.table()}", file=sys.stderr)
+        return result
 
 
 

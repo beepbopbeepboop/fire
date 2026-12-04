@@ -944,6 +944,16 @@ class Assembler:
 
     def emit(self, data: bytes):
         """Emit raw bytes."""
+        import sys
+        import traceback
+        if len(data) == 4:
+            insn = int.from_bytes(data, 'little')
+            if insn == 0xf9400013:  # ldr x19, [x0]
+                print(f"DEBUG asm.emit: LDR X19, [X0] at offset {len(self.sections['text'])}", file=sys.stderr)
+                traceback.print_stack(file=sys.stderr)
+            elif insn == 0xf9400033:  # ldr x19, [x1]
+                print(f"DEBUG asm.emit: LDR X19, [X1] at offset {len(self.sections['text'])}", file=sys.stderr)
+                traceback.print_stack(file=sys.stderr)
         self.sections["text"].extend(data)
 
     def emit_label_rel(self, label_name: str, here_offset: int = 0):
@@ -977,10 +987,13 @@ class Assembler:
 
     def resolve(self):
         """Backpatch relative branches with correct offsets."""
+        import sys
+        print(f"DEBUG resolve: relocs={len(self.relocs)}", file=sys.stderr)
         for kind, label, pos in self.relocs:
             if label not in self.labels:
                 raise ValueError(f"Undefined label: {label}")
             target = self.labels[label]
+            print(f"DEBUG resolve: kind={kind}, label={label}, target={target:#x}, pos={pos}", file=sys.stderr)
             idx = pos - self._org
 
             if kind == "adrp":
