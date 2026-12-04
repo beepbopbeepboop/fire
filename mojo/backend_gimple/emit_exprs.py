@@ -1635,7 +1635,7 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
                 or ginf.struct_truth_dunder(gen, ot)
                 or (gimple_ctypes.TypeLattice.is_word(ot) and (
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
-                    or ov in getattr(gen, '_cur_untyped_params', ())
+                    or ov in gen._cur_untyped_params
                     or _as_str(ov) in (getattr(gen, '_dict_read_src', None) or {})))):
             # Delegate to _ensure_bool_cond for real Python truthiness
             # (container length / non-empty string), then negate.
@@ -5501,7 +5501,7 @@ def _untyped_word_of_unknown_kind(gen, node, ctype: str) -> bool:
     if not gimple_ctypes.TypeLattice.is_int_word(ctype):
         return False
     _n = _as_str(node.name)
-    if _n not in getattr(gen, '_cur_untyped_params', ()):
+    if _n not in gen._cur_untyped_params:
         return False
     _inferred = (getattr(gen, '_inferred_param_types', None) or {}).get(
         _as_str(getattr(gen, 'current_func_name', '') or ''))
@@ -5765,7 +5765,7 @@ def _lbt_none_eq(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str,
         _t = gen._new_temp('_Bool')
         gen._binop_into(_t, _p, op, '0')
         return '_Bool', _t
-    if gimple_ctypes.TypeLattice.is_word(_ptr_ty) and _ptr_val in getattr(gen, '_cur_untyped_params', ()):
+    if gimple_ctypes.TypeLattice.is_word(_ptr_ty) and _ptr_val in gen._cur_untyped_params:
         # An UNANNOTATED parameter is a word of unknown kind: `f(None)` hands it the
         # null word, so it CAN be None, and `x is None` already answers by testing that
         # word. `x == None` must agree with it, not fold to a constant False.
@@ -5983,7 +5983,7 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
         if (gimple_ctypes.TypeLattice.is_int_word_or_bool(_oann)
                 and _declared_scalar_int_param(gen, _onm)):
             _proven_int = True
-        elif _onm not in getattr(gen, '_cur_untyped_params', ()):
+        elif _onm not in gen._cur_untyped_params:
             try:
                 _proven_int = ginf_mid._local_is_provably_int(
                     gen._cur_func_body, _onm)
@@ -6101,7 +6101,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # untyped parameter has an ARGUMENT (a boxed None or a converted value),
     # while an erased pointer word has a same-shaped NULL.
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
-            and _as_str(_other_node.name) in getattr(gen, '_cur_untyped_params', ())):
+            and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
@@ -7498,7 +7498,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             rv = gen._call_expr('double', 'mojo_box_double',
                                 [('int64_t', gen._ensure_local('int64_t', rv))])
             rt = 'double'
-    if lt != arith_type and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
+    if _as_str(lt) != _as_str(arith_type) and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
         ct = gen._new_temp(arith_type)
         gen._safe_coerce_emit(lt, arith_type, lv, ct)
         # Carry the KNOWN-INTEGER record across the widening cast, for the
@@ -7515,7 +7515,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         if gimple_ctypes.TypeLattice.is_int_word(lt):
             _mark_known_int(gen, [lv], arith_type, ct)
         lv = ct
-    if rt != arith_type and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
+    if _as_str(rt) != _as_str(arith_type) and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
         ct = gen._new_temp(arith_type)
         gen._safe_coerce_emit(rt, arith_type, rv, ct)
         if gimple_ctypes.TypeLattice.is_int_word(rt):

@@ -8,6 +8,7 @@ references are qualified (single-emission closure rule).
 """
 from __future__ import annotations
 
+from fire_compiler import _ann_absent
 import os
 import re
 
@@ -5383,7 +5384,7 @@ def _lower_out_param_call(gen, node):
     _first_tmp = None
     for _p in _params:
         _pn = _as_str(_p[0])
-        _pt = _as_str(_p[1]) if len(_p) > 1 and _p[1] is not None else ''
+        _pt = _as_str(_p[1]) if len(_p) > 1 and not _ann_absent(_p[1]) else ''
         if _convs.get(_pn) != 'out':
             _args.append(next(_pos))
             continue
@@ -7732,7 +7733,7 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
     _unknown_word = (gimple_ctypes.TypeLattice.is_c_int(type_name) and gimple_ctypes.TypeLattice.is_word(obj_type)
                      and (gen._word_is_dyn(_ov_name)
                           or _ov_name in gen._dyn_word_locals
-                          or _ov_name in getattr(gen, '_cur_untyped_params', ())))
+                          or _ov_name in gen._cur_untyped_params))
     # `isinstance(True, bool)`: a BoolLiteral lowers to a plain C `int` (the
     # same word an integer literal takes), so the C-type table cannot tell
     # the two apart and the runtime stub answered False -- where CPython says
@@ -14042,7 +14043,7 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
             or (gimple_ctypes.TypeLattice.is_double(_bt) or gimple_ctypes.TypeLattice.is_c_float(_bt))
             or (gimple_ctypes.TypeLattice.is_word(_bt) and (
                 gen._word_is_dyn(_bv) or _bv in gen._dyn_word_locals
-                or _bv in getattr(gen, '_cur_untyped_params', ())
+                or _bv in gen._cur_untyped_params
                 or ginf.mixed_box_name(gen, _as_str(_bv))))) :
         # A string's truth is its length, a float's is `x != 0.0` (not
         # "its integer part is nonzero"), and a word of unknown kind's is

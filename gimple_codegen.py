@@ -3652,6 +3652,13 @@ class GimpleGen:
         # The current function's unannotated parameter names (emit_infra `_reset_func`
         # fills it); declared so the compiled `GimpleGen` has the field the readers use.
         self._cur_untyped_params: set = set()
+        # Names whose kind only the runtime knows (emit_infra `_reset_func` seeds it from
+        # `_cur_untyped_params`); declared for the same reason: an attribute created only by
+        # an annotated assignment in another module is a dynamic getattr in the compiled
+        # compiler, and `name in gen._dyn_word_locals` answered False for every parameter.
+        self._dyn_word_locals: set = set()
+        self._dict_get_boxed_temps: set = set()
+        self._cur_default_none_params: set = set()
         # `_nid(body)` of every function body whose return type was widened to the tagged word
         # (infra_infer records, emit_stmts and module_gen read).
         self._mixed_return_bodies: set = set()

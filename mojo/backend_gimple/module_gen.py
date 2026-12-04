@@ -8,6 +8,7 @@ statements); returns the generated C source string.
 """
 from __future__ import annotations
 
+from fire_compiler import _ann_absent
 import copy
 import os
 import re
@@ -5997,7 +5998,7 @@ def _gmi_specialize_literal_kind_clones(stmts: list) -> list:
         _annotated = False
         for _p in _fn.params:
             _pnames.append(_as_str(_p[0]))
-            if _p[1] is not None:
+            if not _ann_absent(_p[1]):
                 _annotated = True
         if _annotated:
             continue
