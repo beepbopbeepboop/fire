@@ -2218,3 +2218,85 @@ just the small repro.
 (`_c_common_tables_read_table_55d2ea` has no definition because the generator
 is refused), the relative/absolute module-name canonicalization above, the
 `parent` local typing, and the contextlib async items.
+
+## 2026-12-04 — Issue 1a + 1b LINK halves landed (struct qualifier; skipped-generator stub suffix)
+
+Two real link-error fixes are committed. Both touch how a call site's C symbol
+is qualified; neither tries the Option A.2 host-stdlib-root pull that was
+measured-negative above.
+
+### What landed
+
+1. **`_materialize_imported_struct` uses the defining module, not the file
+   basename** (`mojo/backend_gimple/emit_funcs.py`, commit `f3f614a68`).
+   `_imported_struct_home[local]` was set from
+   `module_name_for_path(_imp_path)`, i.e. the file's BASENAME, but the
+   defining compile emits methods under `module_qualifier(module_name)`.
+   Measured on this c-analyzer: `from c_common.logging import Printer` →
+   home `'logging'`, calls `_logging_Printer___init__` / `_logging_Printer_info`
+   vs the unit defining `_c_common_logging_Printer___init__` /
+   `_c_common_logging_Printer_info`. `_register_imported_structs` runs before
+   `_gmp_pre_register_inline_module_names` seeds `_inline_module_qualifiers`
+   and before `_gmp_compile_imports`' setdefault, so the bad basename won
+   first. Fix order inside the function: `_inline_module_qualifiers`
+   (abspath key, then sanitized-spelling key) →
+   `_resolve_import_module_qualifier(gen, module)` (the SAME resolver
+   `_func_qualifier` uses for imported free functions; module ref itself for
+   unresolvable non-stdlib packages; `module_name_for_path` for resolvable
+   stdlib/test; relative refs resolved against `_current_filename`) →
+   `module_name_for_path`. Verified `_logging_Printer_*` references are gone
+   in BOTH `compile_linked` and `compile_to_gimple_with_cpp` output.
+   `_logging_Printer___init__` / `_logging_Printer_info` are no longer
+   undefined at `ld`.
+
+2. **Skipped-generator weak stub hashes `_def_param_ctypes`**
+   (`mojo/backend_gimple/module_gen.py`, commit `b9b72d68c`).
+   `_gmp_refuse_or_stub_generators` emitted its WEAK stub via
+   `_func_csym(name)` (name-keyed tiers in the defining unit) while call
+   sites in OTHER units resolve the imported signature separately. Measured:
+   stub `..._9f0256` vs caller `..._55d2ea`. `_def_param_ctypes` is
+   documented to make "a definition and every call site that resolves to it
+   hash the identical suffix"; it is now computed for every FunctionDef this
+   pass stubs, hashed for `_func_csym`, used for the stub prototype
+   (`c_client_callable_ctype` → C-valid; `std::function` → `int64_t`), with
+   `_effective_param_types` fallback. WEAK definitions keep it safe.
+   `_c_common_tables_read_table_55d2ea` (`read_table` in `c_common/tables.py`)
+   is no longer undefined on fresh-cache `fire.py build` (verified, 2 runs).
+
+Also committed independently earlier: `compile_to_gimple_parallel_frozen`
+accepts and forwards `gpu_target` (`gimple_codegen.py`, commit `cf871115a`);
+`fire.py --dump-full` previously died with
+`TypeError: ... unexpected keyword argument 'gpu_target'`.
+
+### Still open (NOT removed)
+
+* **`_c_common_tables_parse_table_57bf70` and `_match_filter_forward_2dbb98`**
+  (`c_common.tables.parse_table`, a generator; `c_analyzer.match.filter_forward`,
+  a generator): still undefined at `ld` in SOME fresh-cache runs. This
+  synthetic `.tmp/ca` closure exhibits the documented run-to-run
+  nondeterminism (`_ambient…`/module-compile order); across identical runs
+  read_table vs parse_table vs match_filter_forward surfaces instead. The
+  name-keyed-tier divergence my fix addresses is NOT fully closed for these
+  two. NOT fixed.
+* **`read_table` still prints `unavailable in compiled mode` at RUNTIME when
+  stubbed**, so `test_gimple_tables_consumer_link.py` (unregistered; also
+  failing on clean HEAD) links but exits non-zero. The generator is refused
+  (`_UnsupportedGeneratorShape`: `a call to unresolved callee 'set(...)'` in
+  `filter_forward`'s sibling; `read_table`'s own refusal reason varies). The
+  earlier `read_table_55d2ea has no definition because the generator is
+  refused` note above still describes the runtime half. NOT fixed.
+* **Runtime `AttributeError: pprint`** on the linked `Tools/c-analyzer`
+  binary (`fire.py build` of `c_analyzer/__main__.py` then run; see
+  `reg-analyzer-build`-style e2e). NOT fixed. (Unregistered
+  `reg-analyzer-build` targets `Tools/cases_generator`, a different tree,
+  and is independently red on clean HEAD.)
+* **Relative/absolute module-name canonicalization** — see the section above;
+  explicitly NOT attempted here. NOT fixed.
+* **Issue 2** (`parent` reused local typed `char *` vs struct value in
+  `_infer_local_var_types_core`/`TypeLattice.join_all`): not re-verified
+  this round; a minimal repro timed out under load. NOT fixed.
+* **Issue 3** (`anonymous_names`): stale/not applicable; no undefined symbol
+  in recent clean builds. Not re-opened.
+* **Issue 4** (contextlib async/coroutine in `cpp_async.py`: `frame.f_locals`/
+  `f_settrace` refusal, `@contextlib.asynccontextmanager`, `contextvars`,
+  `async` generator machinery): not started. NOT fixed.
