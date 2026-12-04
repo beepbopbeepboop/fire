@@ -904,9 +904,16 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # Strictly additive: a module that declares the name keeps reading its
     # own field, and a name nobody declares (owner None) is untouched, so
     # both cost one dict-free `is None` comparison and nothing else.
+    # `_imp_fields` is None exactly when the name has no imported home. A None
+    # passed as a CALL ARGUMENT reaches the self-hosted compiled body as a
+    # non-None word (GIR stage 5c), so `_imp_fields is not None` was true for
+    # every plain module global and routed the read to the empty home
+    # (`__globals.`). The home/field strings are real strings, so they carry
+    # the same fact without the None test.
+    _has_imp_fields: bool = len(_imp_home) > 0 and len(_imp_field) > 0 and _imp_fields is not None
     _read_mod = gen._current_module_ctx or "root"
     _read_types = gen._module_global_field_type(_read_mod, name)
-    if _read_types is None and _imp_fields is not None:
+    if _read_types is None and _has_imp_fields:
         _read_types = _imp_fields
         _read_mod = _imp_home
     elif _read_types is None and _imp_pending:
@@ -1142,7 +1149,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # then formatted its ADDRESS (`_root_globals.4387891680`) for every
     # read of a module global.
     _field_name: str = ''
-    if _imp_fields is not None or _imp_pending:
+    if _has_imp_fields or _imp_pending:
         _field_name = gimple_ctypes._c_field_name(_imp_field)
     else:
         _field_name = gimple_ctypes._c_field_name(name)
@@ -1669,7 +1676,7 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
                 or ginf.struct_truth_dunder(gen, ot)
                 or (gimple_ctypes.TypeLattice.is_word(ot) and (
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
-                    or ov in getattr(gen, '_cur_untyped_params', ())
+                    or ov in gen._cur_untyped_params
                     or _as_str(ov) in (getattr(gen, '_dict_read_src', None) or {})))):
             # Delegate to _ensure_bool_cond for real Python truthiness
             # (container length / non-empty string), then negate.
@@ -2004,7 +2011,7 @@ def _stat_module_constant(gen, node):
     the build). None unless `node` is `<stat module name>.<UPPER_CASE int>`."""
     if not (isinstance(node.obj, gimple_ctypes.IdentExpr)
             and node.obj.name not in gen.var_types
-            and node.member.isupper() and node.member.startswith('S_')):
+            and _as_str(node.member).isupper() and _as_str(node.member).startswith('S_')):
         return None
     _imp = getattr(gen, 'imported_symbols', {}).get(node.obj.name) or {}
     if node.obj.name != 'stat' and _imp.get('module') != 'stat':
@@ -2271,18 +2278,17 @@ def _type_obj_static_name(gen, arg) -> str:
         _t = _elem_name(gen._quick_type(arg))
     except Exception:
         return ''
-    T = gimple_ctypes.TypeLattice
-    if T.is_double(_t) or T.is_c_float(_t):
+    if gimple_ctypes.TypeLattice.is_double(_t) or gimple_ctypes.TypeLattice.is_c_float(_t):
         return 'float'
-    if T.is_bool(_t):
+    if gimple_ctypes.TypeLattice.is_bool(_t):
         return 'bool'
-    if T.is_dict(_t):
+    if gimple_ctypes.TypeLattice.is_dict(_t):
         return 'dict'
-    if T.is_set(_t):
+    if gimple_ctypes.TypeLattice.is_set(_t):
         return 'set'
-    if T.is_bytes(_t):
+    if gimple_ctypes.TypeLattice.is_bytes(_t):
         return 'bytes'
-    if T.is_cstr(_t):
+    if gimple_ctypes.TypeLattice.is_cstr(_t):
         return 'str'
     # ONLY the plain `int` C type names a Python int. An `int64_t` is this
     # backend's word: it is also every erased pointer and every MIXED return
@@ -5536,7 +5542,7 @@ def _untyped_word_of_unknown_kind(gen, node, ctype: str) -> bool:
     if not gimple_ctypes.TypeLattice.is_int_word(ctype):
         return False
     _n = _as_str(node.name)
-    if _n not in getattr(gen, '_cur_untyped_params', ()):
+    if _n not in gen._cur_untyped_params:
         return False
     _inferred = (getattr(gen, '_inferred_param_types', None) or {}).get(
         _as_str(getattr(gen, 'current_func_name', '') or ''))
@@ -5800,7 +5806,7 @@ def _lbt_none_eq(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str,
         _t = gen._new_temp('_Bool')
         gen._binop_into(_t, _p, op, '0')
         return '_Bool', _t
-    if gimple_ctypes.TypeLattice.is_word(_ptr_ty) and _ptr_val in getattr(gen, '_cur_untyped_params', ()):
+    if gimple_ctypes.TypeLattice.is_word(_ptr_ty) and _ptr_val in gen._cur_untyped_params:
         # An UNANNOTATED parameter is a word of unknown kind: `f(None)` hands it the
         # null word, so it CAN be None, and `x is None` already answers by testing that
         # word. `x == None` must agree with it, not fold to a constant False.
@@ -6018,7 +6024,7 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
         if (gimple_ctypes.TypeLattice.is_int_word_or_bool(_oann)
                 and _declared_scalar_int_param(gen, _onm)):
             _proven_int = True
-        elif _onm not in getattr(gen, '_cur_untyped_params', ()):
+        elif _onm not in gen._cur_untyped_params:
             try:
                 _proven_int = ginf_mid._local_is_provably_int(
                     gen._cur_func_body, _onm)
@@ -6136,7 +6142,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # untyped parameter has an ARGUMENT (a boxed None or a converted value),
     # while an erased pointer word has a same-shaped NULL.
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
-            and _as_str(_other_node.name) in getattr(gen, '_cur_untyped_params', ())):
+            and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
@@ -7533,7 +7539,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             rv = gen._call_expr('double', 'mojo_box_double',
                                 [('int64_t', gen._ensure_local('int64_t', rv))])
             rt = 'double'
-    if lt != arith_type and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
+    if _as_str(lt) != _as_str(arith_type) and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
         ct = gen._new_temp(arith_type)
         gen._safe_coerce_emit(lt, arith_type, lv, ct)
         # Carry the KNOWN-INTEGER record across the widening cast, for the
@@ -7550,7 +7556,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         if gimple_ctypes.TypeLattice.is_int_word(lt):
             _mark_known_int(gen, [lv], arith_type, ct)
         lv = ct
-    if rt != arith_type and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
+    if _as_str(rt) != _as_str(arith_type) and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
         ct = gen._new_temp(arith_type)
         gen._safe_coerce_emit(rt, arith_type, rv, ct)
         if gimple_ctypes.TypeLattice.is_int_word(rt):
@@ -9850,20 +9856,19 @@ def _dict_key_store_kind(gen, key_node, ktype: str, kname: str = '') -> str:
       `ginf._dict_key_of`), so silence cannot change any reader's C type.
     """
     t = _as_str(ktype)
-    TL = gimple_ctypes.TypeLattice
-    if TL.is_bytes(t) or TL.is_cstr(t) or TL.is_str(t):
+    if gimple_ctypes.TypeLattice.is_bytes(t) or gimple_ctypes.TypeLattice.is_cstr(t) or gimple_ctypes.TypeLattice.is_str(t):
         return ginf._DICT_KEY_STR_MARKER
     if _is_none_literal(key_node):
         return ginf._DICT_KEY_MIXED_MARKER
-    if TL.is_int_word_or_bool(t):
+    if gimple_ctypes.TypeLattice.is_int_word_or_bool(t):
         return (ginf._DICT_KEY_INT_MARKER
                 if _provably_int_word(gen, key_node, kname)
                 else ginf._DICT_KEY_MIXED_MARKER)
-    if TL.is_double(t) or TL.is_c_float(t):
+    if gimple_ctypes.TypeLattice.is_double(t) or gimple_ctypes.TypeLattice.is_c_float(t):
         return (ginf._DICT_KEY_INT_MARKER
                 if _float_key_is_integral(key_node)
                 else ginf._DICT_KEY_MIXED_MARKER)
-    if TL.is_list(t) or TL.is_set(t) or TL.is_dict(t):
+    if gimple_ctypes.TypeLattice.is_list(t) or gimple_ctypes.TypeLattice.is_set(t) or gimple_ctypes.TypeLattice.is_dict(t):
         return ginf._DICT_KEY_MIXED_MARKER
     return ''
 

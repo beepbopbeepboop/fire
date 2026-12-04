@@ -8,6 +8,7 @@ references are qualified (single-emission closure rule).
 """
 from __future__ import annotations
 
+from fire_compiler import _ann_absent
 import os
 import re
 
@@ -1369,7 +1370,7 @@ def _lower_out_param_store(gen, node) -> bool:
     # (`out task: Task[...]`) whose C slot is a word is not a pointer to it.
     _ann = None
     for _p in (getattr(_cur, 'params', None) or []):
-        if _as_str(_p[0]) == _tn and len(_p) > 1 and _p[1] is not None:
+        if _as_str(_p[0]) == _tn and len(_p) > 1 and not _ann_absent(_p[1]):
             _ann_full = _as_str(_p[1]).strip()
             # A generic annotation (`Task[...]`) elaborates to a word, not a pointer.
             _ann = None if '[' in _ann_full else _ann_full
@@ -4668,7 +4669,7 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         return _dtb
     if gimple_ctypes.TypeLattice.is_word(ctype) and (
             gen._word_is_dyn(val) or val in gen._dyn_word_locals
-            or val in getattr(gen, '_cur_untyped_params', ())
+            or val in gen._cur_untyped_params
             or val in ginf.boxed_param_names(gen)):
         # A word of unknown kind: Python truthiness depends on WHAT it is (an
         # empty container or string is false, None is false, 0 is false), and
@@ -7278,7 +7279,7 @@ def _gen_stmt_RaiseStmt(gen, node):
                     and _is_user_exception_class(gen, _rv_sn)):
                 _rv_vt, _rv_vv = gen.lower_expr(val)
                 gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_rv_sn)}"])
-                gen._rt_void('mojo_exc_obj_set', [f'(void *){_rv_vv}'])
+                gen._rt_void('mojo_exc_obj_set', [gen._cast('void *', f"{_rv_vv}")])
                 gen._rt_void('mojo_raise', [])
                 return
 
@@ -7306,7 +7307,7 @@ def _gen_stmt_RaiseStmt(gen, node):
                 and not gen._locally_binds_name(_ie_name)):
             _ie_t, _ie_v = gen.lower_expr(val)
             gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_ie_name)}"])
-            gen._rt_void('mojo_exc_obj_set', [f'(void *){_ie_v}'])
+            gen._rt_void('mojo_exc_obj_set', [gen._cast('void *', f"{_ie_v}")])
             gen._rt_void('mojo_raise', [])
             return
 
@@ -7751,7 +7752,6 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     can ask; a generator or an erased word keeps the old behaviour rather than
     being materialized on a path that was never measured.
     """
-    T = gimple_ctypes.TypeLattice
     # The two literal arguments go through REAL temps each, at the top:
     # `_rt_void` takes VALUES, and an int64_t temp is what the WORD arm
     # below needs before the type dispatch runs. The temps are declared
@@ -7760,19 +7760,19 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     # operand).
     n64 = gen._new_val('int64_t', str(n_targets))
     _m64 = gen._new_val('int64_t', str(mode))
-    if T.is_list(vtype):
+    if gimple_ctypes.TypeLattice.is_list(vtype):
         ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
-    elif T.is_cstr(vtype):
+    elif gimple_ctypes.TypeLattice.is_cstr(vtype):
         # A str unpacks its CHARACTERS, so the count is the codepoint count,
         # not strlen of a UTF-8 byte sequence.
         ln = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [f"{v}"])
-    elif T.is_bytes(vtype):
+    elif gimple_ctypes.TypeLattice.is_bytes(vtype):
         ln = gen._rt_call('int64_t', 'mojo_bytes_len', [f"{v}"])
-    elif T.is_dict(vtype):
+    elif gimple_ctypes.TypeLattice.is_dict(vtype):
         ln = gen._rt_call('int64_t', 'mojo_dict_len', [f"{v}"])
-    elif T.is_set(vtype):
+    elif gimple_ctypes.TypeLattice.is_set(vtype):
         ln = gen._rt_call('int64_t', 'mojo_set_len', [f"{v}"])
-    elif T.is_int_word_or_voidp(vtype):
+    elif gimple_ctypes.TypeLattice.is_int_word_or_voidp(vtype):
         # A WORD whose runtime kind is a CONTAINER (a dict subscript, a boxed
         # member, a call result typed `int64_t`): CPython's unpack raises
         # ValueError on a length mismatch, but with no static container type

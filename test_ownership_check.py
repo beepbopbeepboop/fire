@@ -8,7 +8,7 @@ Phase 1 test plan.
 """
 
 import fire_compiler as N
-from ownership_check import check_module
+from ownership_check import check_module_ownership as check_module
 
 
 def _diags(src):

@@ -114,7 +114,7 @@ documented tradeoffs):
 import dataclasses
 import fire_compiler as N
 from fire_compiler import is_fstring_literal
-from fire_compiler import _as_ident_node, _as_member_node, _as_callexpr_node
+from fire_compiler import _as_ident_node, _as_member_node, _as_callexpr_node, _as_set
 from ownership_check import _terminates, _block_terminates
 
 
@@ -1417,7 +1417,9 @@ def _nested_capture_names(node) -> tuple:
         for item in node:
             c, n = _nested_capture_names(item)
             complete = complete and c
-            names |= n
+            # `n` comes out of a returned tuple, so the compiled backend erases it to
+            # int64_t: `|=` on the bare word is "cannot convert to a pointer type".
+            names |= _as_set(n)
         return complete, names
     if not _is_node(node):
         return True, names
@@ -1443,7 +1445,7 @@ def _nested_capture_names(node) -> tuple:
     for f in dataclasses.fields(node):
         c, n = _nested_capture_names(getattr(node, f.name))
         complete = complete and c
-        names |= n
+        names |= _as_set(n)
     return complete, names
 
 
@@ -1534,7 +1536,7 @@ def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bo
     # two apart, since both leave `captures == []`.
     _caps_complete, _captured = _nested_capture_names(fn.body)
     if _caps_complete:
-        if names & _captured:
+        if names & _as_set(_captured):
             return False
     elif _has_nested_scope(fn.body):
         return False

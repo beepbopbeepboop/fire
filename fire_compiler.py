@@ -5151,6 +5151,17 @@ def _as_str(e: object) -> str:
     return e
 
 
+def _ann_absent(a: object) -> bool:
+    """True when a parameter's annotation slot (`params[i][1]`) says "no annotation".
+
+    `a is None` alone is not enough on the self-hosted compiled path: an absent
+    annotation reaches a tuple element as the word 0 (None and 0 share bits, GIR
+    stage 5c), and `0 is None` is false there, so every unannotated parameter
+    read as annotated (empty `_cur_untyped_params`, truthiness as `word != 0`).
+    A real annotation is a non-empty string or an AST node, both truthy."""
+    return a is None or not a
+
+
 def _as_set(e: object) -> set:
     """`MojoSet *` view of a value the compiled backend erased to int64_t
     (e.g. a `set` slot round-tripped through a returned tuple / a

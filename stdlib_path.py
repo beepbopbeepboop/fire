@@ -105,26 +105,17 @@ def _is_stdlib_root(path):
 def _find_stdlib_path() -> str:
     """Find stdlib path using multiple strategies.
 
-    1. Check MOJO_STDLIB environment variable
+    1. (reserved: environment-variable override, not implemented)
     2. Try each known checkout under each of `_STDLIB_BASE_DIRS`
     3. Search upward from current directory
     4. Return the preferred candidate (runtime handles a missing stdlib gracefully)
     """
-    # Strategy 1: Environment variable override
-    # Use os.environ_snapshot() accessor instead of os.environ (module variable doesn't cross dylib boundary)
-    # Only call this at runtime, not at module load time, because the accessor
-    # only exists in the formal backend's os hostmod, not in the host Python's os module.
-    try:
-        env = os.environ_snapshot()
-        if env != 0:
-            # The accessor returns a snapshot blob; we need to look up the key
-            # For now, use a simple check - the formal backend doesn't support full env access
-            # This is a placeholder - in reality we'd need environ_find/env_get on the snapshot
-            pass
-    except AttributeError:
-        # os.environ_snapshot not available (running in host Python, not formal backend)
-        # Fall through to other strategies
-        pass
+    # Strategy 1 (an environment-variable override) is not implemented: the only
+    # accessor that could read it, `os.environ_snapshot()`, exists in the formal
+    # backend's `os` hostmod alone, and the call here was a placeholder that
+    # discarded its result. The compiled compiler's `os` has no such attribute
+    # and `except AttributeError` does not catch its failed attribute read, so
+    # the placeholder killed the self-hosted binary before its first statement.
 
     # Strategy 2: Known checkout locations. The checkout is the outer loop so
     # `new-modular` stays preferred over `modular` regardless of which base

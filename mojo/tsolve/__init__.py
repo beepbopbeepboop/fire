@@ -8,7 +8,7 @@ uses is `fire_compiler` for the AST node classes. `lower.py` takes the backend's
 """
 from __future__ import annotations
 
-from mojo.tsolve import lower
+from mojo.tsolve import lower as _lower
 from mojo.tsolve import solve as _solve
 from mojo.tsolve import summarize as _summarize
 from mojo.tsolve.summary import func_key
@@ -78,7 +78,7 @@ class Solution:
         t = self.ret_sty(path, name)
         if t is None:
             return None
-        return lower.ret_ctype(gen, t)
+        return _lower.ret_ctype(gen, t)
 
 
 def solve_closure(root_path: str, root_stmts: list, loader) -> Solution:
