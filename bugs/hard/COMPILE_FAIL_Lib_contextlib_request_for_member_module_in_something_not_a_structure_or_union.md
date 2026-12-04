@@ -2361,3 +2361,18 @@ source instead
 ```
 
 Blocker unchanged: async/coroutine codegen. No code change attempted this session.
+
+## 2026-12-03 (this session) — typing.py runtime class creation wall resolved
+
+`Lib/typing.py`'s `type.__new__(NamedTupleMeta, 'NamedTuple', (), {})` wall
+(`CODEGEN_enum_runtime_class_creation`'s metaclass-variable arm) is fixed in
+`mojo/backend_gimple/emit_calls.py::_lower_type_new`: static-class runtime
+metaclasses `NamedTupleMeta` / `_TypedDictMeta` are now accepted alongside the
+`EnumType`/`EnumMeta` family. Measured: `test_runtime_class_creation.py` 30/0
+PASS (all metaclass / `type.__new__` cases), `test_enum_desugar.py` PASS,
+`test_gimple.py` green, `test_link_mode.py` 57/0.
+
+The remaining wall in `contextlib.py` is the async/coroutine codegen for
+`__aexit__` / `_exit_wrapper` / `inner` (see the 2026-10-29 plan above): the
+`cpp_async.py` boxed non-scalar `__aenter__` return plus variadic
+`*args`/`**kwargs` in the coroutine frame, neither started.
