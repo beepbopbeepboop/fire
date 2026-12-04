@@ -13472,6 +13472,30 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                                      + signature[_rt_match.end():])
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
                 parts.append(f"#ifndef {safe}\nextern {signature};  /* from {module} */\n#endif")
+                # A SKIPPED generator (`_gmp_refuse_or_stub_generators` added
+                # it to `_unsupported_generator_names`) has no real C
+                # definition, and `_gmp_refuse...`'s own weak stub is keyed by
+                # a symbol computed in the DEFINING unit, which can differ
+                # from `safe` computed HERE from this importer's view. Calls
+                # use `safe`; emit a matching WEAK stub under `safe` too, with
+                # the exact `signature` just declared, so call site and stub
+                # agree by construction. Measured: `c_common_tables_parse_table_
+                # 57bf70` vs `..._9f0256`, `match_filter_forward_2dbb98` vs
+                # `..._d07985`. WEAK => harmless if `_gmp_refuse...` also
+                # defined the other spelling. `_orig` name in message.
+                _orig_for_stub = _as_str(orig_name)
+                if (_as_str(_sn) in self._unsupported_generator_names
+                        or _orig_for_stub in self._unsupported_generator_names):
+                    _ws_g = _stub_guard_name(_as_str(safe))
+                    _sig_body = signature.strip()
+                    if _sig_body.endswith(';'):
+                        _sig_body = _sig_body[:-1]
+                    _ws = ('#ifndef ' + _ws_g + '\n#define ' + _ws_g + '\n'
+                           + '__attribute__((weak)) ' + _sig_body
+                           + ' { mojo_print ((char *)"' + _orig_for_stub
+                           + ': unavailable in compiled mode (unsupported generator/async function skipped)"); '
+                           + 'return (int64_t)0; }\n#endif')
+                    parts.append(_ws)
         else:
             _raw_ret = _as_str(sym_info.get('return_type', 'int64_t'))
             ret_type = self._resolve_type(_raw_ret) if _raw_ret != 'unknown' else 'int'
