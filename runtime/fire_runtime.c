@@ -3888,12 +3888,14 @@ static size_t _mojo_heap_block_size(uint64_t u)
 #if defined(__linux__)
     /* ASan shadow memory region: reject addresses in the shadow gap [2GB, 1TB)
      * and shadow memory [1TB, 1.5TB). Also reject unrealistically large addresses
-     * (>10TB) which also cause malloc_usable_size to crash. */
+     * (>128TB, the x86_64 user-space limit) which also cause malloc_usable_size to crash. */
     if (u >= 0x80000000ULL && u < 0x18000000000ULL) {
         return 0;
     }
-    /* Also reject unrealistically large addresses (>10TB) which crash malloc_usable_size */
-    if (u >= 0x280000000000ULL) {
+    /* Also reject unrealistically large addresses (>128TB, the x86_64 user-space limit)
+     * which crash malloc_usable_size. The x86_64 canonical address space is 47 bits
+     * (128TB = 0x800000000000). */
+    if (u >= 0x800000000000ULL) {
         return 0;
     }
     
