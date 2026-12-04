@@ -4847,7 +4847,8 @@ def _lc_type_new(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     elif isinstance(_m, gimple_ctypes.IdentExpr):
         # Accept EnumType/metaclasses from enum module
         _mname = _as_str(_m.name)
-        if (_mname in ('EnumType', 'EnumMeta') or _mname.endswith(('EnumType', 'EnumMeta'))
+        if (_mname in ('EnumType', 'EnumMeta', 'NamedTupleMeta', '_TypedDictMeta')
+                or _mname.endswith(('EnumType', 'EnumMeta', 'NamedTupleMeta', 'TypedDictMeta'))
                 or 'Enum' in str(_mname) or 'Flag' in str(_mname)
                 or 'IntFlag' in str(_mname) or str(_mname).endswith('_mcls')
                 or 'EnumType' in _mname):
