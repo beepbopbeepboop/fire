@@ -8085,7 +8085,8 @@ def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "
 
 
 def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
-                                      filename: str = "", auto_gpu: bool = True) -> str:
+                                      filename: str = "", auto_gpu: bool = True,
+                                      gpu_target: str = 'metal') -> str:
     """Parallel parse + frozen-snapshot emission (option a, steps 1-4).
 
     Phase A (serial): parse all imported modules and build frozen snapshot.
