@@ -104,3 +104,57 @@ Whether in-closure read_table refuses at all, or it's purely routing
 (step 1 result). Whether `_supported_generators` sharing has ordering
 hazards (a consumer runs before the home temp_gen populates it; sorted
 module order). No claim that runtime read_table is a small change.
+
+## 2026-12-04 — Part 1 step-1 + minimal-consumer measurements (in progress, not landed)
+
+Round picked **Part 1**. Findings (no compiler change committed yet):
+
+### read_table IS routed to the compiled `_mojogen_*` unit in `compile_linked`
+On a **clean official `Tools/c-analyzer` copy + fresh cache**, a minimal
+consumer `from c_common.tables import read_table` … `for row in
+read_table('data.tsv','a\tb')`:
+- `compile_linked` output emits `extern _mojogen_c_common_tables_read_table_
+  start/resume/send/value/destroy`, `_funcptr_c_common_tables_read_table_
+  9f0256 = (void*)_mojogen_c_common_tables_read_table_start`,
+  `mojo_gen_default_word(...,4/5)`, `_mojogen_...start`, `resume`, `value`,
+  `destroy`. **read_table is NOT a `_MOJO_STUB` here.**
+- `_gmp_refuse_or_stub_generators` is **not** hit with `read_table` in
+  `_gen_only`/`_async_only`/`_async_gen` in this consumer.
+- `read_table in _supported_generators` (this capture) == False; does not
+  prove routing (routing used `_mojogen_*` anyway).
+- HOWEVER `fire.py build` of the same consumer **links** but the produced
+  binary **fails at runtime** (`Unhandled exception: `, exit 1) — so the
+  `compile_linked`-only inspection isn't sufficient; `fire.py build`
+  (driver + `build_executable` fallback) differs. **Confirms Part 1's
+  "linked ≠ runs"; doesn't yet show which sub-path breaks.**
+
+### The ONE `unavailable in compiled mode` stub is `_resolve_column`, not read_table
+Single weak stub emitted: `__attribute__((weak)) int64_t _resolve_column
+(...) { mojo_print("_resolve_column: unavailable..."); return 0; }`.
+**BUT `_resolve_column` is UNREACHABLE in CPython:** `c_common/tables.py`
+(`_normalize`, ~line 331-335) does `raise NotImplementedError` then
+`return _resolve_column(raw)`; `_resolve_column` is **not defined
+anywhere**; CPython read_table **works** because the call after `raise`
+never executes. `_resolve_column` stub != runtime cause. (Separate
+pre-existing oddity; stale `__pycache__` also present.) 
+Cf. `unknown type name 'MojoGenerator'` family; `read_table` separately
+prints `read_table: unavailable...` in the `.tmp/ca` c-analyzer path.
+
+### CPython baseline
+`python3 -c "from c_common.tables import read_table; for row in
+read_table('data.tsv','a\\tb'): print(row)"` on clean copy → `('1','2')`
+`('3','4')`. Compiled binary on identical input → `Unhandled exception`.
+
+### `test_gimple_tables_consumer_link` truth
+It uses **`fire.py build`** (NOT raw `compile_linked`) + run. **Unregistered**
+in `tools/suite.py`. **Red on clean HEAD** (link OK, runtime fail). My
+changes don't regress it.
+
+### `_cpp_refusal_reasons` still unconfirmed for read_table in consumer
+Patched `_gmp_refuse_or_stub_generators` capture did not report read_table;
+`_cpp_refusal_reasons['read_table']` empty/unset in this consumer capture.
+**Step 1 not conclusive.** Likely routing in `fire.py build`'s second
+(inline `build_executable`) pipeline, OR a runtime divergence inside the
+`_mojogen` unit, not a cpp-eligibility refusal. **Next instrumentation:
+compare `compile_linked` C vs. `build_executable` C vs. `driver` client C;
+then `lldb`.** Per `CLAUDE.md` debugging recipe.
