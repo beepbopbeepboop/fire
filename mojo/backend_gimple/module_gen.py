@@ -8078,10 +8078,22 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                     break
 
 
-def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: list[str], _gen_only: list[str]) -> None:
+def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: list[str], _gen_only: list[str],
+                                   _def_pts_by_name: dict | None = None) -> None:
     """Generator / async functions this backend cannot compile: stub them or refuse the module.
 
-    One pass of `gen_module_impl`, which calls this once."""
+    One pass of `gen_module_impl`, which calls this once.
+
+    `_def_pts_by_name` is `{name: _def_param_ctypes(...)}` for the FunctionDef
+    nodes this pass is stubbing. The stub's SYMBOL must hash the DEFINITION's
+    own parameter list, not whatever tier `_effective_param_types(name)`
+    happens to resolve at this moment. `_def_param_ctypes` is documented to
+    give "a definition and every call site that resolves to it hash the
+    identical suffix"; measured on Tools/c-analyzer, the `read_table`
+    generator is skipped in a sibling unit while call sites resolve a
+    different imported signature (a defaulted `_open=open`/`_get_reader=csv.reader`
+    spelling `std::function<int64_t()>`), so the weak stub was emitted as
+    `..._9f0256` while callers named `..._55d2ea`, failing `ld`."""
     if _gen_only or _async_only or _async_gen:
         _categories = []
         if _gen_only:
@@ -8100,7 +8112,10 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
             _debug_note('relaxed_imports: skipping unsupported functions',
                         '; '.join(_categories))
             for _fn_name in _gen_only + _async_only + _async_gen:
-                _csym = self._func_csym(_fn_name)
+                _dpts = None
+                if _def_pts_by_name:
+                    _dpts = _def_pts_by_name.get(_fn_name)
+                _csym = self._func_csym(_fn_name, _dpts)
                 _g = _stub_guard_name(_csym)
                 # A WEAK DEFINITION, not a bare declaration: the skipped
                 # generator/async function has no ordinary C definition
@@ -8121,12 +8136,13 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
                 # once the call site started naming the definition's own
                 # suffix. The blank list is only for a name with no known
                 # signature.
-                _stub_pts = None
-                try:
-                    import mojo.backend_gimple.emit_funcs as _efn_stub
-                    _stub_pts = _efn_stub._effective_param_types(self, _fn_name)
-                except Exception:
-                    _stub_pts = None
+                _stub_pts = _dpts
+                if not _stub_pts:
+                    try:
+                        import mojo.backend_gimple.emit_funcs as _efn_stub
+                        _stub_pts = _efn_stub._effective_param_types(self, _fn_name)
+                    except Exception:
+                        _stub_pts = None
                 if _stub_pts:
                     _stub_sig = ', '.join([_as_str(_sp) for _sp in _stub_pts])
                 else:
@@ -13457,6 +13473,30 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                                      + signature[_rt_match.end():])
                 signature = gimple_ctypes.c_client_sanitize_signature_text(signature)
                 parts.append(f"#ifndef {safe}\nextern {signature};  /* from {module} */\n#endif")
+                # A SKIPPED generator (`_gmp_refuse_or_stub_generators` added
+                # it to `_unsupported_generator_names`) has no real C
+                # definition, and `_gmp_refuse...`'s own weak stub is keyed by
+                # a symbol computed in the DEFINING unit, which can differ
+                # from `safe` computed HERE from this importer's view. Calls
+                # use `safe`; emit a matching WEAK stub under `safe` too, with
+                # the exact `signature` just declared, so call site and stub
+                # agree by construction. Measured: `c_common_tables_parse_table_
+                # 57bf70` vs `..._9f0256`, `match_filter_forward_2dbb98` vs
+                # `..._d07985`. WEAK => harmless if `_gmp_refuse...` also
+                # defined the other spelling. `_orig` name in message.
+                _orig_for_stub = _as_str(orig_name)
+                if (_as_str(_sn) in self._unsupported_generator_names
+                        or _orig_for_stub in self._unsupported_generator_names):
+                    _ws_g = _stub_guard_name(_as_str(safe))
+                    _sig_body = signature.strip()
+                    if _sig_body.endswith(';'):
+                        _sig_body = _sig_body[:-1]
+                    _ws = ('#ifndef ' + _ws_g + '\n#define ' + _ws_g + '\n'
+                           + '__attribute__((weak)) ' + _sig_body
+                           + ' { mojo_print ((char *)"' + _orig_for_stub
+                           + ': unavailable in compiled mode (unsupported generator/async function skipped)"); '
+                           + 'return (int64_t)0; }\n#endif')
+                    parts.append(_ws)
         else:
             _raw_ret = _as_str(sym_info.get('return_type', 'int64_t'))
             ret_type = self._resolve_type(_raw_ret) if _raw_ret != 'unknown' else 'int'
@@ -22207,7 +22247,19 @@ def gen_module_impl(self, stmts: list):
     _gen_only = sorted(_gen_only_names)
     _async_only = sorted(_async_only_names)
     _async_gen = sorted(_async_gen_names)
-    _gmp_refuse_or_stub_generators(self, _async_gen, _async_only, _gen_only)
+    _stub_def_pts: dict = {}
+    try:
+        import mojo.backend_gimple.emit_funcs as _efn_stub_dp
+        for _sdp_fn in list(_generator_fns.values()) + list(_async_fns.values()):
+            _sdp_nm = _as_str(getattr(_sdp_fn, 'name', ''))
+            if _sdp_nm and _sdp_nm not in _stub_def_pts:
+                try:
+                    _stub_def_pts[_sdp_nm] = _efn_stub_dp._def_param_ctypes(self, _sdp_fn)
+                except Exception:
+                    pass
+    except Exception:
+        _stub_def_pts = {}
+    _gmp_refuse_or_stub_generators(self, _async_gen, _async_only, _gen_only, _stub_def_pts)
 
     _gmp_infer_unannotated_function_returns(self, all_functions)
 

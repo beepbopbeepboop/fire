@@ -5572,7 +5572,48 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     _imp_path, _imp_src, _imp_mod = gen._parsed_import(module)
     if _imp_path:
         import module_loader as _mlmod
-        gen._imported_struct_home[local] = _mlmod.module_name_for_path(_imp_path)
+        # Prefer the ONE canonical compiled name the defining module was
+        # actually compiled under, when this compile knows it. A struct's
+        # method symbols are `{compiled-module-qualifier}_{Name}_{method}`
+        # on the DEFINITION side, so the call site must use the same
+        # qualifier. `_inline_module_qualifiers` (shared by every gen in
+        # the closure) records the compiled spelling under both the
+        # module's abspath and every spelling's sanitized form; when it has
+        # nothing for this module (a standalone compile such as
+        # build_stdlib_dylib's per-module build, or link mode's root before
+        # any imported module has compiled) fall through to the shared
+        # import-qualifier resolver rather than the file's basename — see
+        # the comment at that branch for the measured c-analyzer symbols.
+        _imp_abs = gimple_ctypes.os.path.abspath(_imp_path)
+        _iq = getattr(gen, '_inline_module_qualifiers', None)
+        _home = None
+        if _iq:
+            _home = _iq.get(_imp_abs)
+            if not _home:
+                # `_gmp_pre_register_inline_module_names` also keys the map by
+                # each spelling's sanitized form, so a map that has this
+                # module at all answers for the spelling in hand too.
+                _home = _iq.get(gimple_exprtypes.module_qualifier(module))
+        if not _home:
+            # The canonical answer for a `from <mod> import ...` binding is
+            # the SAME one `_func_qualifier` uses for a free function from
+            # that statement (`_resolve_import_module_qualifier`): the
+            # module ref itself when it is not a resolvable stdlib/test
+            # module, and `module_name_for_path` otherwise. The file's
+            # BASENAME is not that answer for a package module — measured
+            # on Tools/c-analyzer, `from c_common.logging import Printer`
+            # registered `_imported_struct_home['Printer'] = 'logging'`
+            # while `c_common/logging.py` compiled as `c_common.logging`,
+            # so every `Printer(...)` call in `c_analyzer/__main__.py`
+            # referenced `_logging_Printer___init__` / `_logging_Printer_
+            # info` while the unit defined `_c_common_logging_Printer___init__`
+            # / `_c_common_logging_Printer_info` — two undefined symbols at
+            # link. Using the shared resolver keeps struct methods and free
+            # functions from the same import statement on ONE qualifier.
+            _home = _resolve_import_module_qualifier(gen, module)
+        if not _home:
+            _home = _mlmod.module_name_for_path(_imp_path)
+        gen._imported_struct_home[local] = _home
     # Transitively materialize element structs of TWO field shapes whose
     # element type is itself a struct defined in the SAME home `module`:
     #   (1) `List[X]` (e.g. `World.blocks: List[Block]`,
