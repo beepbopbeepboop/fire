@@ -1003,7 +1003,8 @@ class GimpleGen:
     def __init__(self, do_imports: bool = False, emit_str_pool: bool = True, emit_struct_defs: bool = True,
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
-                 auto_gpu: bool = True, stdlib_mode: bool = False):
+                 auto_gpu: bool = True, stdlib_mode: bool = False,
+                 gpu_target: str = 'metal'):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1013,6 +1014,7 @@ class GimpleGen:
         # under the string tag.
         self._extra_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
+        self._gpu_target: str = gpu_target
         # (struct name, method name) pairs that are OVERLOADED in this compile —
         # declared more than once on one struct. The UNSUFFIXED C symbol for
         # such a pair is defined by NEITHER overload (each carries a hash of its
@@ -7225,7 +7227,7 @@ def _write_tsolve_ledger(gen) -> None:
 
 
 def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = "",
-                  link_mode: bool = False, auto_gpu: bool = True):
+                  link_mode: bool = False, auto_gpu: bool = True, gpu_target: str = 'metal'):
     """Shared driver behind every public compile_* entry point.
 
     One place owns the per-compile setup so the wrappers cannot drift apart
@@ -7337,7 +7339,7 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     gimple_gen_coro._PY_SRC[0] = bool(filename) and str(filename).endswith('.py')
     stmts, _coro_meta = gimple_gen_coro.lower(stmts)
     gen = GimpleGen(do_imports=do_imports, link_imports=link_mode,
-                    auto_gpu=auto_gpu)
+                    auto_gpu=auto_gpu, gpu_target=gpu_target)
     # The root's own call sites are what an imported module's generators are
     # typed by (see GimpleGen._closure_call_stmts).
     gen._closure_call_stmts = [stmts]
@@ -7977,7 +7979,7 @@ def _transform_enum_classes(stmts: list) -> list:
 
 
 def compile_to_gimple_cached(mojo_src: str, do_imports: bool = False, filename: str = "",
-                            auto_gpu: bool = True) -> str:
+                            auto_gpu: bool = True, gpu_target: str = 'metal') -> str:
     """Like compile_to_gimple but CAS-cached (plus an in-process L1).
 
     The full tokenize -> parse -> AST-rewrite -> gen_module pipeline is
@@ -7995,10 +7997,10 @@ def compile_to_gimple_cached(mojo_src: str, do_imports: bool = False, filename: 
     import cas
     key = cas.compile_key(mojo_src, do_imports, filename,
                           deps_digest=_dep_sources_digest(mojo_src, filename),
-                          auto_gpu=auto_gpu)
+                          auto_gpu=auto_gpu, gpu_target=gpu_target)
     return cas.get_or_build_text(
         key, '.ci',
-        lambda: compile_to_gimple(mojo_src, do_imports, filename, auto_gpu),
+        lambda: compile_to_gimple(mojo_src, do_imports, filename, auto_gpu, gpu_target),
         _compile_cache)
 
 
@@ -8055,7 +8057,7 @@ def _c_client_sanitize_c_text(text: str) -> str:
 
 
 def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "",
-                      auto_gpu: bool = True) -> str:
+                      auto_gpu: bool = True, gpu_target: str = 'metal') -> str:
     """Parse Mojo source and return a C string with __GIMPLE annotations.
 
     If do_imports=True, recursively compile imported modules and inline their code.
@@ -8077,7 +8079,7 @@ def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "
     # while still deduping correctly *within* one call across every nested
     # GimpleGen instance recursive import-inlining creates.
     result, _gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
-                                 auto_gpu=auto_gpu)
+                                 auto_gpu=auto_gpu, gpu_target=gpu_target)
     _refuse_dropped_companion(result, _gen)
     return _c_client_sanitize_c_text(result)
 
@@ -8099,7 +8101,7 @@ def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
     # scaffolding (frozen snapshot, work-unit keying, sorted assembly) is
     # wired below for when the emission phase is fully independent.
     result, _gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
-                                 auto_gpu=auto_gpu)
+                                 auto_gpu=auto_gpu, gpu_target=gpu_target)
     _refuse_dropped_companion(result, _gen)
     return _c_client_sanitize_c_text(result)
 
@@ -8199,7 +8201,7 @@ def _refuse_dropped_companion(code: str, gen) -> None:
 def compile_to_gimple_with_cpp(mojo_src: str, do_imports: bool = False,
                                 filename: str = "",
                                 link_objects_out: list = None,
-                                auto_gpu: bool = True) -> tuple[str, str]:
+                                auto_gpu: bool = True, gpu_target: str = 'metal') -> tuple[str, str]:
     """Like compile_to_gimple, but ALSO returns the companion .cpp text
     (Milestone B's C++20-coroutine translation of this module's supported
     generator function(s), '' if there are none). A separate entry point
@@ -8225,7 +8227,7 @@ def compile_to_gimple_with_cpp(mojo_src: str, do_imports: bool = False,
     is a C++-compiled object, so a consumer must treat their presence like
     a non-empty companion .cpp for final-link-driver selection."""
     c_code, gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
-                                auto_gpu=auto_gpu)
+                                auto_gpu=auto_gpu, gpu_target=gpu_target)
     if link_objects_out is not None:
         link_objects_out.extend(dict.fromkeys(gen._link_objects))
     return _c_client_sanitize_c_text(c_code), gen.generated_cpp
@@ -8271,7 +8273,7 @@ def module_may_have_supported_generator(mojo_src: str, filename: str = "") -> bo
 
 
 def compile_to_gimple_linked(mojo_src: str, filename: str = "",
-                             auto_gpu: bool = True) -> str:
+                             auto_gpu: bool = True, gpu_target: str = 'metal') -> str:
     """Like compile_to_gimple, but in *link mode*: imported symbols become
     `extern` declarations (bodies come from a linked artifact / stdlib dylib;
     see MODULE_CACHE_DESIGN.md and ABI.md) rather than being inlined."""
@@ -8279,7 +8281,7 @@ def compile_to_gimple_linked(mojo_src: str, filename: str = "",
 
 
 def compile_linked(mojo_src: str, filename: str = "",
-                   auto_gpu: bool = True) -> tuple:
+                   auto_gpu: bool = True, gpu_target: str = 'metal') -> tuple:
     """Link-mode compile that also returns what the driver must link: the
     dylibs `import` recorded, the object files elaboration produced
     (generic instantiations — possibly including a C++-compiled coroutine
@@ -8304,7 +8306,7 @@ def compile_linked(mojo_src: str, filename: str = "",
     (`fire.py`'s own `build_executable`, which already had this handling)
     whenever `driver.compile_program` fails, masking the gap."""
     code, gen = _run_pipeline(mojo_src, filename=filename, link_mode=True,
-                              auto_gpu=auto_gpu)
+                              auto_gpu=auto_gpu, gpu_target=gpu_target)
     # `gen._link_needs_cxx_box[0]`: a coroutine unit discovered several
     # `_compile_imported_module` levels deep (a do_imports=True-only nested
     # temp_gen, not `gen` itself) sets this shared box rather than `gen`'s
