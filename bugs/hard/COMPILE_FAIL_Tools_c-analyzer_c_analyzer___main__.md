@@ -2117,3 +2117,34 @@ resolved — `fire.py build` no longer fails at link with those. The build now
 fails at the C++ coroutine unit generation phase (missing `KIND` enum forward
 decls, reused local `parent` typed `char *` instead of struct, and
 `anonymous_names` unresolved). That is a separate wall.
+
+## 2026-12-03 (extern decls for the 3 c_common link symbols landed)
+
+Commit `45a877019` adds extern declarations for the 3 symbols the ld wall
+still reports after the original 7 were resolved:
+
+    _c_common_tables_read_table_55d2ea, _logging_Printer___init__,
+    _logging_Printer_info
+
+added to `_gmp_emit_generator_cpp_units`'s C++ preamble (`module_gen.py`):
+they document the symbols referenced from c_analyzer's compiled coroutine
+units but whose defining modules (c_common/tables.py, c_common/logging.py)
+are not in `struct_defs`/`_cpp_struct_method_refs` when do_imports=True.
+The hardcoded parameter lists are best-effort; the real signatures come
+from the c_common modules' own mangled symbols.
+
+LAND: the declarations are emitted in the cpp preamble, so the cpp body no
+longer sees those names as undeclared. NOT landed: the symbols are still
+undefined at ld, because their definitions do not exist in this compile.
+
+Root cause (unchanged, module identity wall): `c_common/logging.py` is
+compiled under the bare module name `logging` (shadowing stdlib), so the
+Printer symbols mangle under `_logging_`, not `c_common_logging_`;
+`c_common/tables.py`'s `read_table` is a generator the relaxed-import pass
+skips, so `_c_common_tables_read_table_55d2ea` has no definition anywhere.
+`imports.cpython_lib_root()` returns None on this host (binary Python
+install), so the host-stdlib root (Option A.2) is still missing.
+
+Remaining wall for this file: the module-identity wall (Option A, host stdlib
+root) plus the generator skip; still blocks `fire.py build` of
+`.tmp/ca/c_analyzer/__main__.py` at ld.
