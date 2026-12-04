@@ -4148,7 +4148,7 @@ def _ctor_param_evidence(gen, struct_name, param, xf_own) -> str:
 
 def _gmi_collect_self_reads(_method_names: set, body, found: dict) -> None:
     """Hoisted out of `gen_module_impl` — see `_gmi_collect_self_assigns`."""
-    _key = (id(body) * 2 + 1, str(_method_names) if isinstance(_method_names, set) else str(_method_names))
+    _key = (id(body), str(_method_names) if isinstance(_method_names, set) else str(_method_names))
     _hit = self_assign_memo_get((_key, 'reads'))
     if _hit is not None:
         for fn in _hit:
@@ -13605,12 +13605,12 @@ def _gmp_emit_utility_stubs(self, _renamed_lines: list[str], _util_stubs: list[s
         # The self-host forward declaration must match the definition's
         # arity or the closure fails with "conflicting types for
         # 'compile_to_gimple'". `auto_gpu` is keyword-with-default at every
-        # call site, but a 4th/5th PARAMETER (`auto_gpu`, `gpu_target`) still changes the type. `_Bool`,
+        # call site, but a 4th PARAMETER still changes the type. `_Bool`,
         # not `int`: the definition is emitted from the `bool` parameter
         # annotations (6a88e6ea's entry-point unification added them) and
         # maps them to `_Bool`, so an `int` here is a different C type —
         # "conflicting types for 'compile_to_gimple'".
-        'char *compile_to_gimple(char *mojo_src, _Bool do_imports, char *filename, _Bool auto_gpu, char *gpu_target);',
+        'char *compile_to_gimple(char *mojo_src, _Bool do_imports, char *filename, _Bool auto_gpu);',
         'int64_t mojo_open_file(char *path);',
         *([] if ('open' in self.func_return_types or 'open' in self.imported_symbols) else ['void *mojo_open(char *filename, char *mode);']),
         'int64_t int_write (int64_t, char *);',
@@ -15299,7 +15299,7 @@ def _gmp_emit_device_sidecar(self, _device_kernels_meta: dict, _device_parts: li
         # declaration of `float *` vs `int64_t` is a "conflicting types"
         # error reported against the wrong line.
         if _gpu_target == 'nvidia':
-            parts.append(_gmi_device_glue_nvidia.nvidia_emit_device_sidecar(
+            parts.append(_gmi_device_glue_nvidia.emit_device_sidecar(
                 _device_parts, sorted(self._device_kernels), _device_kernels_meta,
                 module_name=_as_str(self.module_name),
                 grids=getattr(self, '_device_launch_grids', None)))
@@ -23700,9 +23700,9 @@ def gen_module_impl(self, stmts: list):
             else [_gmi_device_glue.emit_introspection_prototypes()])
            if getattr(self, '_gpu_target', 'metal') == 'metal'
            else (['#include <fire_cuda.h>',
-                  _gmi_device_glue_nvidia.nvidia_emit_launch_prototypes(_device_kernels_meta)]
+                  _gmi_device_glue_nvidia.emit_launch_prototypes(_device_kernels_meta)]
                  if _device_kernels_meta
-                 else [_gmi_device_glue_nvidia.nvidia_emit_introspection_prototypes()])),
+                 else [_gmi_device_glue_nvidia.emit_introspection_prototypes()])),
         '#include <fire_sqlite3.h>',
         '#include <fire_zlib.h>',
         '#include <fire_ssl.h>',

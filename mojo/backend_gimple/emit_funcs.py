@@ -2216,10 +2216,7 @@ def _param_struct_name(gen, ptype) -> str | None:
     annotations and struct names not registered in struct_field_types.
 
     ptype is a raw annotation (string or AST node)."""
-    # `not ptype` as well as `is None`: an unannotated parameter's annotation reaches
-    # the compiled compiler as the word 0, which is not the None object, and the
-    # `.split(...)[0]` below then indexed an empty list.
-    if ptype is None or not ptype:
+    if ptype is None:
         return None
     if not isinstance(ptype, str):
         ptype = gimple_ctypes._walk_type_expr(ptype)

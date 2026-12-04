@@ -382,7 +382,7 @@ def ptx_module(parts: list[str]) -> str:
     return '\n\n'.join(parts)
 
 
-def nvidia_emit_launch_prototypes(kernels: dict) -> str:
+def emit_launch_prototypes(kernels: dict) -> str:
     """Forward declarations for the launch wrappers.
 
     Emitted in the PREAMBLE, not next to the definitions: a host function
@@ -427,7 +427,7 @@ def c_suffix(module_name: str) -> str:
     return ('_' + out) if not out[0].isdigit() else ('_m' + out)
 
 
-def nvidia_emit_device_sidecar(parts: list[str], kernel_names: list[str],
+def emit_device_sidecar(parts: list[str], kernel_names: list[str],
                         kernels: dict | None = None,
                         module_name: str = '',
                         grids: dict | None = None) -> str:
@@ -525,7 +525,7 @@ def nvidia_emit_device_sidecar(parts: list[str], kernel_names: list[str],
 
 #: The introspection entry points, for a module with NO device code at all.
 #:
-#: ``nvidia_emit_device_sidecar`` is skipped when a module offloads nothing, and it is
+#: ``emit_device_sidecar`` is skipped when a module offloads nothing, and it is
 #: the only definition of these four. So a program that merely ASKS whether the
 #: device path was taken could not be linked -- "implicit declaration of
 #: function '_mojo_gpu_kernel_count'" -- which is precisely the question
@@ -549,7 +549,7 @@ __attribute__((weak)) int64_t _mojo_gpu_failure_count(void)   { return 0; }
 """
 
 
-def nvidia_emit_introspection_prototypes() -> str:
+def emit_introspection_prototypes() -> str:
     """Prototypes for the four introspection entry points, unconditionally.
 
     They are REAL runtime functions registered in _RUNTIME_FUNCS, so a call

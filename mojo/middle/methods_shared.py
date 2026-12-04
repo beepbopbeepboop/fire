@@ -300,8 +300,7 @@ def _is_selfhost_module_name(name: str) -> bool:
 # --- dependency _SELFHOST_SIBLING_MODULE_PREFIXES (from gimple_gen_methods.py) ---
 _SELFHOST_SIBLING_MODULE_PREFIXES = (
     'gimple_', 'mojo.', 'ast_rewriter', 'mlir', 'regex_compile',
-    'module_loader', 'ownership_destruct', 'ownership_check',
-    'unknown_decl_check', 'fire_compiler',
+    'module_loader', 'ownership_destruct', 'fire_compiler',
     'determinism_trace', 'imports', 'elaborate', 'monomorphize', 'comptime',
     'cas', 'build_stdlib_dylib', 'driver')
 

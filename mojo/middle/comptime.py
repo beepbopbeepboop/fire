@@ -1124,11 +1124,7 @@ def _eval_interpolated_string(node, bindings: dict, platform=None, conforms_to_p
 
 _HOST_IS_MACOS = (sys.platform == 'darwin')
 _HOST_IS_LINUX = sys.platform.startswith('linux')
-# `platform` is imported at the top of this module, so there is no fallback to guard:
-# the compiled compiler lowers a direct `platform.machine()` to `mojo_platform_machine`,
-# but read the old `'platform' in globals() ... __import__` ternary as an attribute read
-# on a module object (`AttributeError: machine` before the first statement ran).
-_HOST_MACHINE = (platform.machine() or '').lower()
+_HOST_MACHINE = (platform.machine() or '').lower() if 'platform' in globals() and platform is not None else __import__('platform').machine().lower()
 _HOST_IS_X86 = _HOST_MACHINE in ('x86_64', 'amd64', 'x86')
 _HOST_IS_ARM = _HOST_MACHINE in ('arm64', 'aarch64', 'armv8')
 _HOST_IS_32BIT = sys.maxsize <= 2**32

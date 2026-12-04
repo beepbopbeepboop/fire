@@ -327,9 +327,9 @@ class TypeLattice:
       - If both are unsigned ints, wider wins.
       - If mixed signed/unsigned: if unsigned rank >= signed rank → unsigned; else signed.
     """
-    # No class-level aliases of the generated rank tables: nothing reads
-    # `TypeLattice._SIGNED` and an alias of a `dict` global was the one class
-    # attribute whose C slot (`int64_t`) disagreed with the owner's `MojoDict *`.
+    _SIGNED = _GD_SIGNED
+    _UNSIGNED = _GD_UNSIGNED
+    _FLOAT = _GD_FLOAT
 
     @classmethod
     def is_float(cls, t) -> bool:

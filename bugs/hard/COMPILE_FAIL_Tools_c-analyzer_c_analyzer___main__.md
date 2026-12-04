@@ -2166,3 +2166,55 @@ root) plus the generator skip; still blocks `fire.py build` of
 
 **Summary**: 1 commit completed (Issue 1), 4 issues remain with infrastructure-level fixes pending. Current build fails at link stage with 3 undefined symbols (documented, not resolved).
 
+
+## 2026-12-04 — module-name canonicalization for relative imports (Issue 1 mechanism)
+
+**Root cause isolated to a concrete, reproducible mechanism.** A module reached
+through a RELATIVE import compiles under its BARE basename, while the SAME
+module reached through an ABSOLUTE import compiles under its qualified name.
+The two halves of one symbol then disagree and the link fails.
+
+Minimal repro (no c-analyzer needed):
+
+    pkg/helper.py   -> class Helper: def __init__(self, n): ...
+    pkg/user.py     -> from . import helper as h
+                       def make(): return h.Helper(1)
+    main.py         -> from pkg.user import make
+                       from pkg.helper import Helper
+
+Before the fix, `pkg/user.py`'s relative import compiled `helper` under the
+bare module name, emitting `_helper_Helper___init__`, while `main.py`'s
+absolute import expected `_pkg_helper_Helper___init__`. This is exactly the
+c-analyzer's `_logging_Printer___init__` wall: `c_common/scriptutil.py` does
+`from . import ... logging as loggingutil` (relative), which compiled
+`c_common/logging.py` as bare `logging` (emitting `_logging_Printer___init__`),
+while `c_analyzer/__main__.py`'s `from c_common.logging import Printer`
+(absolute) referenced the qualified spelling.
+
+**Attempted fix (REVERTED — it hung the build).** In `_gmp_compile_imports`
+(`module_gen.py`) remap each `_mn` through `_inline_module_qualifiers` (the
+canonical path→name map `_gmp_pre_register_inline_module_names` already builds
+before the compile loop) before calling `_compile_imported_module`. The intent
+was that every spelling compiles under the one canonical name. Measured: the
+relpkg3 repro build then TIMED OUT at 160 s (exit 124) instead of completing
+in ~100 s, so the remap fed a name that re-enters module compilation (the
+canonical map's value for a bare basename is the relative spelling, and
+compiling under that spelling re-resolves back to the same file through the
+import cycle guard). The edit was reverted with `git diff` confirming
+`module_gen.py` is byte-identical to HEAD.
+
+**Why the fix is not a one-liner:** the canonical name that makes relative and
+absolute agree must be a QUALIFIED package path (`pkg.helper`), not the
+relative spelling (`.helper`) the map currently stores first (sorted order puts
+`.` before letters). The correct change is in
+`_gmp_pre_register_inline_module_names`: when several spellings map to one
+file, choose the most-qualified spelling as canonical (prefer the one with a
+real package prefix), and only then remap the compile loop. That keeps the
+compile name a stable absolute identity and avoids the re-entry the first
+attempt hit. It must be validated against the self-host/stdlib closure, not
+just the small repro.
+
+**Still open:** the `read_table` generator skip
+(`_c_common_tables_read_table_55d2ea` has no definition because the generator
+is refused), the relative/absolute module-name canonicalization above, the
+`parent` local typing, and the contextlib async items.
