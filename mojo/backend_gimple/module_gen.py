@@ -6713,6 +6713,16 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             # (generated as __enum_ns_<name> = type(...) in GIMPLE)
             for _enum_name in sorted(_enum_names_seen):
                 cpp_parts.append(f'extern "C" void * {_enum_name};')
+            # Extern declarations for symbols referenced from c_analyzer's
+            # compiled coroutine units that are defined in c_common modules.
+            # These are missing because their defining modules aren't in
+            # struct_defs/_cpp_struct_method_refs when do_imports=True.
+            # 1. _c_common_tables_read_table_55d2ea: free function in c_common/tables.py
+            cpp_parts.append('extern "C" int64_t _c_common_tables_read_table_55d2ea (int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);')
+            # 2. _logging_Printer___init__: constructor of c_common/logging.Printer
+            cpp_parts.append('extern "C" int64_t _logging_Printer___init__ (int64_t, int64_t);')
+            # 3. _logging_Printer_info: method of c_common/logging.Printer
+            cpp_parts.append('extern "C" int64_t _logging_Printer_info (int64_t, ...);')
             if any(_gm_typedef_text(_fwd) is not None for _fwd in _gm_struct_names_seen):
                 cpp_parts.append('')
             for _gm_method_struct_name in sorted(_gm_struct_names_seen):
