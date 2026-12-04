@@ -2107,3 +2107,13 @@ So the file's remaining work is not one capture-model defect: the C++ unit
 generator drops a module's own enum and pins a reused local to its first
 assignment's type. Recorded separately from the coroutine item; different
 owners.
+
+## 2026-12-03 (this session) — link wall resolved
+
+The 7 undefined symbols from the original link failure (`_SystemType___init__`,
+`_Analysis_from_results`, `__parser_parse_files_d6bd19`, `_analyze_816ff1`,
+`_check_all_37bd8e`, `_get_preprocessor_57bf70`, `_parse_file_736984`) are now
+resolved — `fire.py build` no longer fails at link with those. The build now
+fails at the C++ coroutine unit generation phase (missing `KIND` enum forward
+decls, reused local `parent` typed `char *` instead of struct, and
+`anonymous_names` unresolved). That is a separate wall.
