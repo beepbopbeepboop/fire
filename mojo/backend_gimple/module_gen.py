@@ -6632,12 +6632,15 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('};')
             cpp_parts.append('')
-        if (self._supported_generator_methods or self._cpp_param_struct_names
-                or self._cpp_ctor_struct_names or self._cpp_value_struct_names):
-            # Track enum class names emitted as __enum_ns_<cls_name> by
-            # _gmi_transform_enum_classes, so the C++ preamble can declare them
-            # before generator bodies reference them (e.g. c_parser/info.py's KIND).
-            _enum_names_seen: set = set()
+        # Track enum class names emitted as __enum_ns_<cls_name> by
+        # _gmi_transform_enum_classes, so the C++ preamble can declare them
+        # before generator bodies reference them (e.g. c_parser/info.py's KIND).
+        # Do this whenever we have any generator C++ units (not just generator
+        # methods on structs), because imported modules' enum classes might be
+        # referenced by the C++ coroutine bodies even if no local generator
+        # methods exist.
+        _enum_names_seen: set = set()
+        if self._generator_cpp_units:
             for _sd in stmts:
                 if isinstance(_sd, StructDef):
                     try:
@@ -6647,6 +6650,8 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                             _enum_names_seen.add(f'__enum_ns_{cls_name}')
                     except Exception:
                         pass
+        if (self._supported_generator_methods or self._cpp_param_struct_names
+                or self._cpp_ctor_struct_names or self._cpp_value_struct_names):
             cpp_parts.append('/* Struct layout(s) needed by this module\'s')
             cpp_parts.append('   compiled generator method(s) -- verbatim copy of')
             cpp_parts.append('   the same typedef(s) emitted into the .c/.ci output. */')
@@ -25204,9 +25209,9 @@ def gen_module_impl(self, stmts: list):
     # dispatch's `_mojo_getattr_<Struct>` reads. Computed and emitted HERE,
     # ahead of both the reflection definitions (which call the arms' symbols)
     # and the function bodies.
-    struct_defs = [s for s in stmts if isinstance(s, StructDef) and not _is_enum_class_def(s)]
+    struct_defs = [s for s in stmts if isinstance(s, StructDef) and (not _is_enum_class_def(s) or s.methods)]
     if not self.do_imports:
-        struct_defs += [s for s in (imported_stmts or []) if isinstance(s, StructDef) and not _is_enum_class_def(s)]
+        struct_defs += [s for s in (imported_stmts or []) if isinstance(s, StructDef) and (not _is_enum_class_def(s) or s.methods)]
     # A class this gen had to PUBLISH (its defining module a sibling subtree
     # compiled, or an ancestor still mid-compile — see
     # `_publish_body_class_imports`) is not in `stmts` or `imported_stmts`,
