@@ -598,6 +598,10 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
         # CHARACTER (non-slice subscript), not another substring".
         derived_from_param: set = {param_name}
         single_char_vars: set = set()
+        # Locals assigned `list(<param>)` or `<param>` itself — a later
+        # `for k in names: param[k]` subscript is a string-keyed dict access
+        # (iterating a dict yields its keys, which are char* here).
+        derived_from_list_param: dict[str, str] = {}
         # Dict-vs-list disambiguation signals for the param's own
         # subscripts. This runtime has exactly two subscriptable
         # containers — MojoList (int64_t indices) and MojoDict (char*
@@ -1126,6 +1130,17 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                         # NOT a string, same strength as a literal int key
                         # inline.
                         int_vars.add(_as_ident_node(node.target).name)
+                    # Track locals assigned `list(<param>)` or `<param>`
+                    # itself — a later `for k in names: param[k]`
+                    # subscript is a string-keyed dict access.
+                    if (isinstance(node.target, gimple_ctypes.IdentExpr)
+                            and (_is_param_ident(node.value)
+                                 or (isinstance(node.value, gimple_ctypes.CallExpr)
+                                     and isinstance(node.value.func, gimple_ctypes.IdentExpr)
+                                     and _as_ident_node(node.value.func).name == 'list'
+                                     and node.value.args
+                                     and _is_param_ident(node.value.args[0])))):
+                        derived_from_list_param[_as_ident_node(node.target).name] = param_name
                     scan_expr(node.target)
                     scan_expr(node.value)
                 elif isinstance(node, gimple_ctypes.ExprStmt):
@@ -1146,12 +1161,25 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                     if isinstance(node, gimple_ctypes.ForStmt):
                         # Detect `for x in <param>:` — evidence param is a list
                         it = node.iterable
+                        _ii_iter_derived = False
                         if _is_param_ident(it):
                             _F['is_iterated'] = True
+                            _ii_iter_derived = True
+                        elif isinstance(it, gimple_ctypes.IdentExpr) and _as_ident_node(it).name in derived_from_list_param:
+                            _ii_iter_derived = True
+                        if _ii_iter_derived:
+                            # `for x in <param>:` / `for x in <list-of-param>:`
+                            # iterates the container's keys; each loop target
+                            # is a string var (a later `param[target]`
+                            # subscript is a string-keyed dict access).
+                            _ii_tgt = node.target
+                            if isinstance(_ii_tgt, gimple_ctypes.IdentExpr):
+                                str_vars.add(_as_ident_node(_ii_tgt).name)
+                            elif isinstance(_ii_tgt, gimple_ctypes.TupleExpr):
+                                for _it_el in _ii_tgt.elements:
+                                    if isinstance(_it_el, gimple_ctypes.IdentExpr):
+                                        str_vars.add(_as_ident_node(_it_el).name)
                         # `for name in ('A', 'B', ...):` — every element of
-                        # an all-string-literal tuple/list/set literal is a
-                        # string, so the loop target is a string variable (a
-                        # dict-key source for `param[name]` subscripts).
                         _ii_all0 = False
                         if isinstance(it, (gimple_ctypes.TupleExpr,
                                            gimple_ctypes.ListExpr,
@@ -1201,6 +1229,18 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                 elif isinstance(node, gimple_ctypes.MultiAssignStmt):
                     for t in node.targets:
                         scan_expr(t)
+                        # Chained `a = b = list(<param>)` / `= <param>` — same
+                        # dict-key derivation as the plain AssignStmt branch.
+                        if isinstance(t, gimple_ctypes.IdentExpr):
+                            ln2 = _as_ident_node(t).name
+                            if _is_param_ident(node.value):
+                                derived_from_list_param[ln2] = param_name
+                            elif (isinstance(node.value, gimple_ctypes.CallExpr)
+                                    and isinstance(node.value.func, gimple_ctypes.IdentExpr)
+                                    and _as_ident_node(node.value.func).name == 'list'
+                                    and node.value.args
+                                    and _is_param_ident(node.value.args[0])):
+                                derived_from_list_param[ln2] = param_name
                     scan_expr(node.value)
                 elif isinstance(node, gimple_ctypes.VarDecl):
                     if node.value:
