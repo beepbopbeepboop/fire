@@ -209,3 +209,43 @@ Get `_normalize_fix_read` full __GIMPLE; confirm which `raise`; check
 `callable(fix)` / `isinstance(fix, str)` on int64/word. Honest: **root
 cause localized, not fixed.** read_table linking (done) ≠ read_table
 running. NOT a Part-1 link re-open.
+
+## 2026-12-04 (cont.) — `_normalize_fix_read` __GIMPLE dumped; `_normalize_fix_read` itself is CORRECT; read_table passes `fix` wrong
+
+Dumped `_normalize_fix_read_9f63a2` full __GIMPLE. Structure is **correct C**:
+```
+_t1=mojo_word_is_none(fix); if(_t1) fix=_slit_10020 ("");   // fix is None -> ''
+_t7=mojo_is_callable_word(fix); if(_t7) {...MojoBoundMethod...}
+else { _t13=mojo_isinstance_p((int64_t)fix, 4); if(_t13){...}   // isinstance(fix,str)
+       else { mojo_exc_type_set(108472663); mojo_raise(); } }   // NotImplementedError
+return mojo_vararg_fn_new(_funcptr_..._fix_row_816ff1,0,1,2,0); // MojoBoundMethod
+```
+- `fix is None`→`mojo_word_is_none`, `callable`→`mojo_is_callable_word`,
+  `isinstance(str)`→`mojo_isinstance_p(...,4)`. 
+- raise `_t...; mojo_raise(); goto bb_6;` — but `mojo_raise` doesn't return
+  (`_mojo_exc_top<0` → print+exit; `>=0`→longjmp).
+- `_slit_10020` (empty-string sentinel for `fix=''`).
+- **`_normalize_fix_read` STANDALONE compiled works**: `_normalize_fix_read
+  (None)` builds + calls `f(['1','2'])`. (My standalone test then failed
+  only at `print(<generator>)` = `TypeError: object is not iterable`, i.e.
+  the `fix_row` GENERATOR isn't iterable by `print` in compiled mode — a
+  **separate** observation; NOT the read_table raise.) 
+- The read_table `_mojogen` **C++ unit** calls `c_common_tables__normalize_
+  fix_read_9f63a2` (NOT in generated `.c`; can't `grep` in `.c`). The arg
+  `fix` read_table passes is what reaches `bb_8`. **read_table passes a
+  `fix` that is not None, not callable, and `mojo_isinstance_p(fix,4)`==0**, 
+  in compiled mode. NOT reproducible by `_normalize_fix_read(None)`.
+- **Real read_table `fix` default in compiled `_mojogen...start`: need to
+  inspect read_table's `_mojogen...start` prologue / `_normalize_fix_read`
+  call arg in the coroutine C++.** CPython `fix=None`→`fix=''`→str.
+
+### Secondary separate finding
+`print(<fix_row generator>)` → `TypeError: object is not iterable` compiled
+vs CPython printing `<generator ...>`. Not read_table-runtime blocker per
+se. 
+
+### Status
+`_normalize_fix_read` compiled body is CORRECT. read_table **runs**, calls
+it, and the **`fix` value read_table passes in compiled `_mojogen` differs**
+from CPython's `None`. **NOT fixed.** Need read_table `_mojogen` C++ prologue
+`fix` default lowering. (Doc + temporary instrumentation restored.)
