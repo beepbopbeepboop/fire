@@ -543,9 +543,19 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         if _pc.startswith('MojoTuple_'):
             return gen.lower_expr(_dflt)
         return _null_default_pair(param_ctype, int_ctype='int64_t')
-    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name in ('True',):
+    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'True':
         return ('int', '1')
-    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name in ('False', 'None'):
+    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'False':
+        return _null_default_pair(param_ctype)
+    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'None':
+        # A `None` default on a WORD parameter must pad to a boxed None
+        # (`mojo_box_none()`), not the integer 0: `mojo_word_is_none(0)` is FALSE,
+        # so a callee that tests `if fix is None` (read_table's `_normalize_fix_read`)
+        # fell through to the `else: raise NotImplementedError(fix)` arm and raised
+        # with an empty message. An EXPLICIT `None` argument already lowers to
+        # `mojo_box_none()`; this makes the OMITTED default agree.
+        if not _is_pointer_ctype(param_ctype):
+            return (param_ctype, 'mojo_box_none()')
         return _null_default_pair(param_ctype)
     # A default that is a FOLDABLE module-level constant (`factor=BASE`,
     # `hi=LIMIT`). Before this the fallthrough below turned it into 0 —

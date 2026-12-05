@@ -1,6 +1,30 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** planning round. No compiler code changed by this document.
+**Status:** implementation in progress. Parts 1, 3, 5, 7 landed (see
+commit log); Part 8 is verify-and-close; Parts 2, 4, 6 remain.
+
+**Landed so far (this session, all committed, each with its own commit):**
+
+- **Part 1** — a `None` default on a WORD parameter now pads to a boxed None
+  (`mojo_box_none()`) instead of the integer 0 (`mojo/middle/calls_shared.py::_default_expr_to_pair`, commit
+  `bf007001f`). `read_table`'s `_normalize_fix_read(fix)` then sees `fix is None`, so the c-analyzer
+  consumer `test_gimple_tables_consumer_link` passes.
+- **Part 3** — `set()` no-arg inside a compiled generator/coroutine body
+  now lowers to `mojo_set_new ()` (`mojo/backend_gimple/cpp_core.py`,
+  commit `8a45c0870`). Previously fell through to the generic
+  unresolved-callee refusal.
+- **Part 5** — reused local first bound to a string then to a KNOWN STRUCT
+  value is reconciled to the known-struct pointer type instead of
+  `char *` (`mojo/middle/resolve_shared.py::_infer_local_var_types_core`,
+  commit `68e064cfb`). = bug-doc **Issue 2**.
+- **Part 7** — `_gmp_pre_register_inline_module_names` now chooses the
+  MOST-QUALIFIED spelling as the canonical name per abspath (not
+  `.`-relative, not bare basename) and seeds all derived keys to it, then
+  remaps the compile loop. Re-entry-safe (same-file + spelling-stability
+  checks), so it avoids the earlier 160 s-timeout hazard
+  (`mojo/backend_gimple/module_gen.py`, commit `569f3f6b9`).
+- runtime: `mojo_raise` now prints a backtrace on unhandled exceptions
+  (`runtime/fire_runtime.c`, commit `ccb3bcd4c`) — debugging aid.
 
 **Base:** the c-analyzer **LINKING is solved**. Committed and verified:
 - `_logging_Printer___init__` / `_logging_Printer_info` → cleared

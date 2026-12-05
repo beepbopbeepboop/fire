@@ -2460,6 +2460,10 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
             inferred[_aug_name].extend(aug_inferred[_aug_name])
 
 # Join all types for each variable using TypeLattice
+    # `gen.struct_field_types` keys are the structs this compile has a layout
+    # for; shared by the conflicting-container scan below and the
+    # string-vs-known-struct reconciliation (Part 5 Issue 2).
+    _known_structs = set(gen.struct_field_types)
     result: dict[str, str] = {}
     for vname in inferred:
         # Drop the `None` marker before joining (see `_local_value_type`):
@@ -2584,7 +2588,6 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # `MojoList *`, so the set comprehension's store was refused with
     # `cannot coerce MojoSet * to MojoList *` and the whole module fell out
     # of the compiled path.
-    _known_structs = set(gen.struct_field_types)
     conflicting: set = set()
     for vname in inferred:
         _kinds: set = set()
@@ -2714,6 +2717,54 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # the assignment site).
     for _cv in conflicting:
         result[_cv] = 'int64_t'
+
+    # Part 5 Issue 2 — string-vs-known-struct reconciliation.
+    #
+    # A local reused across assignments — first bound to a string (`x = ""`),
+    # later a KNOWN STRUCT value (`x = S(...)`, `S` in `gen.struct_field_types`)
+    # — has no single C type in `TypeLattice.join`, which short-circuits
+    # `is_cstr` and pointer-wins and answers `char *`. A `char *` slot then
+    # loses the struct layout: member reads `x.kind` / `x.name` cannot resolve
+    # (C++ `member reference base type 'char *' is not a structure or union`),
+    # and `x.name` in particular silently lowers to `os.path.basename` on a
+    # `pathlib.Path`-style `char *` receiver (`int64_t_basename` in
+    # emit_exprs), reading a struct pointer as a string. This is NOT the
+    # conflicting-container case (`_multi_kind_locals` -> `int64_t` box): a
+    # string binding beside a known-struct binding has ONE sound C type.
+    #
+    # matching `_is_known_struct_ptr_ctype`, prefer the known struct POINTER
+    # over `char *`/`MojoStr *` when any binding is a known struct AND the
+    # joined answer is a string AND the name is not otherwise conflicting.
+    # struct-as-pointer convention: `_sce_simple_emit` casts the string
+    # binding into the pointer slot (`x = (S *)""`), and `""`/`None` there is
+    # a NULL/empty first binding re-assigned before any struct read. `is_cstr`
+    # itself is untouched.
+    for _sw_name in inferred:
+        _sw_key = _as_str(_sw_name)
+        if _sw_key in conflicting:
+            continue
+        _sw_cur = result.get(_sw_key)
+        if _sw_cur is None:
+            continue
+        if not (gimple_ctypes.TypeLattice.is_cstr(_sw_cur)
+                or gimple_ctypes.TypeLattice.is_str(_sw_cur)):
+            continue
+        _sw_first = ''
+        _sw_count = 0
+        _sw_seen: set = set()
+        for _sw_t in _as_list(inferred[_sw_name]):
+            _sw_ts = _as_str(_sw_t)
+            if (gimple_exprtypes._is_known_struct_ptr_ctype(_sw_ts, _known_structs)
+                    and _sw_ts not in _sw_seen):
+                _sw_seen.add(_sw_ts)
+                if _sw_count == 0:
+                    _sw_first = _sw_ts
+                _sw_count += 1
+        # Exactly one struct kind. Two different known structs joined with a
+        # string is a genuine multi-kind conflict, not a string-vs-struct
+        # pair; leave it to the conflicting/box path rather than picking one.
+        if _sw_count == 1:
+            result[_sw_key] = _sw_first
 
     return result
 

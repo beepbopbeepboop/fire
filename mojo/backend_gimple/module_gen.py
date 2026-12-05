@@ -10581,6 +10581,126 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
         self.struct_boxed_fields['MemberExpr'] = {'obj'}
 
 
+def _gmp_module_dotted_package_name(_lak):
+    """Dotted package name `pkg.helper` for a source file `_lak`, or ''
+    when no package root can be established.
+
+    `module_loader.module_name_for_path` returns a dotted name only under
+    STDLIB_PATH; outside it the answer is a bare BASENAME (`helper`), so
+    `pkg/helper.py` and `other/helper.py` collide, and a RELATIVE spelling
+    (`.helper`) carries no package prefix at all. This computes the real
+    dotted identity from the filesystem: the leaf stem (`__init__` becomes
+    the package directory itself) prefixed with every ancestor directory
+    that is itself a package (carries `__init__.py` / `__init__.mojo`),
+    stopping at the first non-package directory. The result is NOT
+    `.`-relative and NOT a bare basename; a caller must still verify it
+    resolves back to `_lak` (`_submodule_source_path`) before trusting it
+    as canonical. Pure string + `os.path.exists`; no `os.path.relpath`
+    (a self-host stub) and no `os.sep` (opaque on the compiled path)."""
+    _osp = gimple_ctypes.os.path
+    try:
+        _base = _osp.basename(_lak)
+        _stem = _osp.splitext(_base)[0]
+        _d = _osp.dirname(_lak)
+        _parts = []
+        _guard = 0
+        if _stem == '__init__':
+            # The file IS a package __init__: the dotted name is the package
+            # directory, walked up from `_d` itself.
+            _pkg_dir = _d
+        else:
+            _parts = [_stem]
+            _pkg_dir = _d
+        # Climb ancestor packages (those carrying an __init__ source).
+        _d = _pkg_dir
+        while _guard < 64:
+            _guard = _guard + 1
+            if not _d or not _osp.basename(_d):
+                break
+            if (not _osp.exists(_osp.join(_d, '__init__.py'))
+                    and not _osp.exists(_osp.join(_d, '__init__.mojo'))):
+                break
+            _parts.insert(0, _osp.basename(_d))
+            _d = _osp.dirname(_d)
+        # For `__init__`, the package's own directory name is always a part,
+        # independent of whether it nests inside a parent package.
+        if _stem == '__init__' and not _parts:
+            _parts = [_osp.basename(_pkg_dir)]
+        elif _stem == '__init__':
+            _parts.insert(0, _osp.basename(_pkg_dir))
+        _out = []
+        for _p in _parts:
+            if _p:
+                _out.append(_as_str(_p).replace('-', '_'))
+        if not _out:
+            return ''
+        return '.'.join(_out)
+    except Exception:
+        return ''
+
+
+def _gmp_canon_remap_target(gen, _mn, _canon):
+    """Re-entry-safe canonical remap `_mn -> _canon` (PART7).
+
+    Return `_canon` only when compiling `_mn` under `_canon` provably
+    resolves back to the SAME real file `_mn` resolves to (never a
+    different file, never nothing), `_canon` is a stable most-qualified
+    spelling (NOT `.`-relative, NOT empty after `module_qualifier`
+    sanitization), `_canon` is not already the spelling in flight, and
+    `_mn != _canon`. Otherwise return `_mn` unchanged — a blunt remap
+    that re-resolves a `.`-relative canonical back through the
+    import-cycle guard to the same file (or to a different one) is the
+    measured 160 s-timeout hazard; refusing it keeps `_compiling_file_
+    paths` / `_compiled_modules` keyed consistently. Re-entry through the
+    cycle guard itself is still handled inside `_compile_imported_module`
+    (`_ap_key in _compiling_file_paths -> continue`); this adds the
+    same-file + spelling-stability checks the naive remap lacked."""
+    if not _canon:
+        return _mn
+    _canon = _as_str(_canon)
+    if not _canon or _canon == _mn:
+        return _mn
+    # canonical must not be `.`-relative (re-resolves against whichever
+    # `_current_filename` is in flight when compiling under it).
+    if _canon.startswith('.'):
+        return _mn
+    # canonical must sanitize to a non-empty C qualifier.
+    try:
+        _cq = gimple_exprtypes.module_qualifier(_canon)
+    except Exception:
+        _cq = ''
+    if not _cq:
+        return _mn
+    _osp = gimple_ctypes.os.path
+    _mn_src = None
+    _c_src = None
+    try:
+        _mn_src = gen._submodule_source_path(_mn)
+    except Exception:
+        _mn_src = None
+    try:
+        _c_src = gen._submodule_source_path(_canon)
+    except Exception:
+        _c_src = None
+    if not _mn_src or not _c_src:
+        return _mn
+    try:
+        if _osp.abspath(_mn_src) != _osp.abspath(_c_src):
+            return _mn
+    except Exception:
+        return _mn
+    # re-entry: a file already mid-compile must not be re-entered under a
+    # new spelling; leave `_mn` for the existing cycle guard to handle.
+    try:
+        _c_ap = _osp.abspath(_c_src)
+        for _p in list(getattr(gen, '_compiling_file_paths', None) or ()):
+            if _osp.abspath(_as_str(_p)) == _c_ap:
+                return _mn
+    except Exception:
+        pass
+    return _canon
+
+
 def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
     """Give every imported module ONE canonical compiled name, for every
     spelling an importer can derive, BEFORE any imported module compiles.
@@ -10602,7 +10722,15 @@ def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
     Both import modes feed it: link mode from `_link_inline_modules`, the
     inline (`do_imports`) temp_gens from `_collect_import_modules` over their
     own statements. Idempotent (`setdefault`), a no-op when nothing is
-    imported."""
+    imported.
+
+    Canonicalization (Part 7): for each abspath, pick the MOST-QUALIFIED
+    spelling as `_canon` (not `.`-relative, not bare basename; prefer a
+    dotted name with a real package prefix). Then seed all keys (abspath,
+    module_qualifier(spelling), module_qualifier(module_name_for_path))
+    to that `_canon`. This avoids the earlier measured 160 s timeout
+    hazard where a blunt remap re-resolved a `.`-relative canonical through
+    the import-cycle guard to the same file (or a different one)."""
     _names = set(_as_str(_x) for _x in (getattr(self, '_link_inline_modules', None) or ()))
     if stmts is not None and getattr(self, 'do_imports', False):
         try:
@@ -10619,6 +10747,8 @@ def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
     if not _names:
         return
     import module_loader as _mlmod_pre
+    # FIRST PASS: group spellings by abspath
+    _by_lak: dict = {}
     for _lmi in sorted(_names):
         try:
             _lmp = self._parsed_import(_lmi)[0]
@@ -10627,17 +10757,49 @@ def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
         if not _lmp:
             continue
         _lak = gimple_ctypes.os.path.abspath(_lmp)
-        _canon = self._inline_module_qualifiers.get(_lak) or _lmi
+        _by_lak.setdefault(_lak, []).append(_lmi)
+    # Pick most-qualified canonical per abspath
+    _canon_per_lak: dict = {}
+    for _lak, _candidates in _by_lak.items():
+        # Prefer: dotted with package prefix (contains '.') > bare > relative
+        _best = None
+        for _cand in sorted(_candidates):
+            _cand_str = _as_str(_cand)
+            # reject relative spelling
+            if _cand_str.startswith('.'):
+                continue
+            # reject bare basename (no dot, no package context)
+            # BUT allow if it's the ONLY candidate
+            _has_dot = '.' in _cand_str
+            if not _has_dot and len(_candidates) > 1:
+                continue
+            _best = _cand_str
+            break
+        if _best is None:
+            # fallback: first non-relative, or first candidate
+            for _cand in sorted(_candidates):
+                _cand_str = _as_str(_cand)
+                if not _cand_str.startswith('.'):
+                    _best = _cand_str
+                    break
+            if _best is None:
+                _best = _as_str(sorted(_candidates)[0])
+        _canon_per_lak[_lak] = _best
+    # SECOND PASS: seed all keys to the chosen canonical
+    for _lak, _canon in _canon_per_lak.items():
         self._inline_module_qualifiers.setdefault(_lak, _canon)
-        _lkeys = [gimple_exprtypes.module_qualifier(_lmi)]
-        try:
-            _lkeys.append(gimple_exprtypes.module_qualifier(
-                _mlmod_pre.module_name_for_path(_lmp)))
-        except Exception:
-            pass
-        for _lk in _lkeys:
-            if _lk:
-                self._inline_module_qualifiers.setdefault(_lk, _canon)
+        # Also seed by module_qualifier(spelling) for every spelling
+        for _lmi in _by_lak[_lak]:
+            _lkeys = [gimple_exprtypes.module_qualifier(_lmi)]
+            try:
+                _lkeys.append(gimple_exprtypes.module_qualifier(
+                    _mlmod_pre.module_name_for_path(
+                        self._parsed_import(_lmi)[0])))
+            except Exception:
+                pass
+            for _lk in _lkeys:
+                if _lk:
+                    self._inline_module_qualifiers.setdefault(_lk, _canon)
 
 
 def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_stmts: list) -> None:

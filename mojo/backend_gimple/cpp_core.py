@@ -4497,7 +4497,14 @@ def _cpx_call_member(gen, e) -> Ex:
             and e.func.obj.name in gen._cpp_declared):
         _cont_name = e.func.obj.name
         _cont_ct = gen._cpp_declared.get(_cont_name)
-        _cont_ref = _cont_name
+        # The emitted C++ identifier for this local is the renamed form
+        # (`_cpp_kw_param_renames`, e.g. a local named `public`/`class`
+        # is declared `_kw_public`/`_kw_class`); `_cont_name` keys the
+        # `_cpp_declared` map but is NOT necessarily the C++ identifier.
+        # Reading it bare here emitted a reference to an undeclared (or
+        # C++-keyword) name. Mirrors `_cpp_expr`'s own rename (line 3427)
+        # and `_cpp_in_link`'s `_cpp_expr(b_node)`.
+        _cont_ref = gen._cpp_kw_param_renames.get(_cont_name, _cont_name)
         if (gimple_ctypes.TypeLattice.is_word(_cont_ct) and e.func.member in ('append', 'extend', 'pop')
                 and _cont_name in (getattr(gen, '_cpp_list_word_names', None) or ())):
             # a WORD the body uses as a list (`entries = None if .. else []`,
@@ -4582,8 +4589,8 @@ def _cpx_call_member(gen, e) -> Ex:
                 gen._async_api) or 'int64_t'
             _a = gen._cpp_expr(e.args[0])
             if gimple_ctypes.TypeLattice.is_cstr(_avct):
-                return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_str', [_cont_name, f"(char *)({_a})"]), ex_text('0')))
-            return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_int', [_cont_name, f"(int64_t)({_a})"]), ex_text('0')))
+                return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_str', [_cont_ref, f"(char *)({_a})"]), ex_text('0')))
+            return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_int', [_cont_ref, f"(int64_t)({_a})"]), ex_text('0')))
     # `self.<field>.append(v)`/`cls.<attr>.append(v)`/`.clear()`/
     # `.add(v)` — the MemberExpr-receiver sibling of the plain-
     # local-container case immediately above (real: Lib/test/
@@ -5583,6 +5590,23 @@ def _cpx_call_ident(gen, e) -> Ex:
             _sym = gen._struct_method_csym(_next_struct, '__next__', '')
             gen._cpp_struct_method_refs.add((_next_struct, '__next__'))
             return _cpp_call_ex(_sym, [args[0]])
+    if (fname == 'set' and len(e.args) == 0 and len(e.kwargs or []) == 0
+            and not gen._locally_binds_name('set')
+            and 'set' not in gen.struct_field_types
+            and 'set' not in (gen._cpp_declared or {})):
+        # `set()` no-arg constructor inside a compiled generator/coroutine
+        # body: lower to the same empty `MojoSet *` the ordinary
+        # (non-coroutine) GIMPLE path already builds
+        # (`mojo_set_new ()`, see mojo/middle/types.py
+        # `_EMPTY_CONTAINER_CTOR` and the empty-`SetExpr` arm above).
+        # Previously this fell through to the generic bare-name-call
+        # refusal below (`_UnsupportedGeneratorShape`: unresolved
+        # callee `set(...)`), refusing the whole generator even though
+        # `.add(...)`/`in` on a `MojoSet *` local are already supported.
+        # Same shadowing guard as every other builtin here: a module
+        # that defines/imports its own `set`, or a same-named struct,
+        # still wins.
+        return _as_ex('mojo_set_new ()')
     if (fname in ('list', 'set') and len(e.args) == 1 and len(e.kwargs or []) == 0
             and not gen._locally_binds_name(fname)):
         # `list(<iterable-expr>)` / `set(<iterable-expr>)` where
