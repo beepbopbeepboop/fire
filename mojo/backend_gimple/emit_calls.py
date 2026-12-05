@@ -10784,7 +10784,7 @@ def _bind_closure_kwargs(gen, ci, node, arg_pairs):
     # side-effectful keyword expression a second time.
     node._kw_lowered = kwarg_dict
     _dflt_by_name = {}
-    for _dpn, _ddv in _pdefs_for(gen, lifted, ''):
+    for _dpn, _ddv in (gen._func_param_defaults.get(lifted) or []):
         _dflt_by_name[_dpn] = _ddv
     while len(arg_pairs) < user_param_count:
         _pname = param_names[len(arg_pairs)]
@@ -12968,7 +12968,8 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             gen._rt_void('mojo_args_extend_word', [_lst_v, f"{_w}"])
         else:
             _append_vararg_element(gen, _lst_v, _at, _av, _an)
-    _dflts = _pdefs_for(gen, fname, fname_raw)
+    _dflts = gen._func_param_defaults.get(fname) or \
+        gen._func_param_defaults.get(fname_raw) or []
     _first_dflt = len(expected_params) - len(_dflts)
     _expanded: list = []
     for _pos in range(len(expected_params)):
@@ -13141,23 +13142,6 @@ def _mark_varargs_pack(gen, lst: str) -> None:
     is enforced), so a mark placed before the fills would make the pack's
     own construction raise."""
     gen._rt_void('mojo_mark_as_tuple', [lst])
-
-
-def _pdefs_for(gen, k1, k2) -> list:
-    """`gen._func_param_defaults[k1]`, else `[k2]`, else `[]`: the recorded `(name, default)` pairs of a callee.
-
-    Presence tests into a typed local instead of `d.get(a) or d.get(b) or []` at every call site: an untyped
-    `.get()` miss is the truthy None box in the compiled compiler, so that chain stopped at the miss and the
-    loop that followed iterated a None (SEGV in mojo_list_get_boxed, bootstrap-stage2-dumps:myinterpreter.py)."""
-    _tbl: dict = gen._func_param_defaults
-    _a: str = _as_str(k1)
-    _b: str = _as_str(k2)
-    out: list = []
-    if _a in _tbl:
-        out = _tbl[_a]
-    elif _b and _b in _tbl:
-        out = _tbl[_b]
-    return out
 
 
 def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: list, kwarg_dict: dict,
@@ -13444,7 +13428,8 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     _sentinel_idx = _vararg_ptypes.index('...')
     _n_fixed2 = _sentinel_idx
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
-    _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
+    _trailing_dflts = (gen._func_param_defaults.get(fname)
+                       or gen._func_param_defaults.get(fname_raw) or [])
     _trailing_names_defaults = (_trailing_dflts[-len(_trailing_ptypes):]
                                 if _trailing_ptypes else [])
     _fixed2 = arg_pairs[:_n_fixed2]
@@ -13722,7 +13707,8 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
     if len(_names) < n_fixed:
         return None
     _dflt_by_name = {}
-    for _d in _pdefs_for(gen, fname, fname_raw):
+    for _d in (gen._func_param_defaults.get(fname)
+               or gen._func_param_defaults.get(fname_raw) or []):
         if isinstance(_d, tuple) and len(_d) == 2:
             _dflt_by_name[_as_str(_d[0])] = _d[1]
     _taken = set()
@@ -13752,7 +13738,7 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
     return _NamedSlotFill(_pairs, _rest)
 
 
-def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: list,
+def _bind_spread_vararg_call(gen, fname, fname_raw, node, arg_pairs,
                              kwslot: int, slot_names: list, star_slot: int,
                              kwarg_exprs=None):
     """`f(..., *xs, **kw)` against a callee that declares `*args` and/or
@@ -13777,21 +13763,17 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     Every branch assigns the SAME slot temp and converges, because this
     target has no phi nodes.
     """
-    _ptypes_raw = _callee_expected_params(gen, fname, fname_raw)
-    if not _ptypes_raw:
+    _ptypes = _callee_expected_params(gen, fname, fname_raw)
+    if not _ptypes or len(_ptypes) != len(slot_names):
         return None
-    _ptypes: list = _ptypes_raw
-    if len(_ptypes) != len(slot_names):
-        return None
-    _nargs: list = node.args
     # Locate the `**` spread among the lowered pairs (the parser keeps it in
     # `node.args` as a `**` UnaryOp, and arg_pairs is 1:1 with node.args
     # here). Its pair is the keyword source; every other pair contributes to
     # the positional pack.
     _kw_pair = None
     _dstar_idx = -1
-    for _ai in range(len(_nargs)):
-        _an = _nargs[_ai]
+    for _ai in range(len(node.args or [])):
+        _an = node.args[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
             if _dstar_idx >= 0 or _ai >= len(arg_pairs):
                 return None
@@ -13805,10 +13787,9 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     for _ai in range(len(arg_pairs)):
         if _ai == _dstar_idx:
             continue
-        _apr: list = arg_pairs[_ai]
-        _at = _as_str(_apr[0])
-        _av = _as_str(_apr[1])
-        _an = _nargs[_ai]
+        _at = _as_str(arg_pairs[_ai][0])
+        _av = _as_str(arg_pairs[_ai][1])
+        _an = node.args[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
             _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
             if gimple_ctypes.TypeLattice.is_word(_at):
@@ -13820,7 +13801,8 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     if _kind_bytes:
         _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
     _dflt_by_name = {}
-    for _dp in _pdefs_for(gen, fname, fname_raw):
+    for _dp in (gen._func_param_defaults.get(fname)
+                or gen._func_param_defaults.get(fname_raw) or []):
         if isinstance(_dp, tuple) and len(_dp) == 2:
             _dflt_by_name[_as_str(_dp[0])] = _dp[1]
     _n_fixed = star_slot if star_slot >= 0 else kwslot
@@ -14006,7 +13988,8 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         if _star_slot >= 0 and _slot_names is not None:
             _tptypes = _callee_expected_params(gen, fname, fname_raw)
             _tdflt = {}
-            for _td in _pdefs_for(gen, fname, fname_raw):
+            for _td in (gen._func_param_defaults.get(fname)
+                        or gen._func_param_defaults.get(fname_raw) or []):
                 if isinstance(_td, tuple) and len(_td) == 2:
                     _tdflt[_as_str(_td[0])] = _td[1]
             for _si in range(_star_slot + 1, _kwslot_for_pack):
@@ -14470,7 +14453,7 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
     kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
     # Free-function param defaults: `def greet(name: String = "world")`
     # called as `greet()` must pad with "world", not NULL/0.
-    _dflts = _pdefs_for(gen, fname, fname_raw)
+    _dflts = gen._func_param_defaults.get(fname) or gen._func_param_defaults.get(fname_raw) or []
     if not _dflts:
         _dflts = _as_dict(gen._csym_defaults).get(fname) or _imported_function_param_defaults(gen, fname_raw)
     _dflt_by_pos = {pn: _dv for pn, _dv in _dflts}
@@ -15056,7 +15039,7 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
         _has_dflt = getattr(_fd, 'param_has_default', None) if _fd is not None else None
         if _has_dflt is None:
             _has_dflt = {}
-            for _pn, _dv in _pdefs_for(gen, fname_raw, ''):
+            for _pn, _dv in (gen._func_param_defaults.get(fname_raw) or []):
                 _has_dflt[_as_str(_pn)] = True
         _missing = []
         for _kn in _kwonly:
@@ -15345,7 +15328,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _spread_bound = _try_lower_call_with_dict_spreads(
             gen, node, fname, fname_raw,
             _callee_expected_params(gen, fname, fname_raw),
-            _pdefs_for(gen, fname, fname_raw),
+            (gen._func_param_defaults.get(fname)
+             or gen._func_param_defaults.get(fname_raw) or []),
             (gen._func_param_names.get(fname_raw)
              or gen._func_param_names.get(fname) or []),
             kwslot=_sb_kwslot, for_generator_start=False)

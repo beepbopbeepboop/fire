@@ -1,8 +1,8 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** implementation in progress. Parts 2, 3, 5, 7 landed (see
-commit log); Part 1 completed; Part 4 fixed and closed; Part 6
-(contextlib async/coroutine codegen) **not started**.
+**Status:** implementation in progress. Parts 1, 2, 3, 4, 5, 7, 8 landed
+(see commit log); Part 6 (contextlib async/coroutine codegen) **not
+started**.
 
 **Landed so far (all committed, each with its own commit):**
 
@@ -17,10 +17,17 @@ commit log); Part 1 completed; Part 4 fixed and closed; Part 6
   `char*` in `_MojoCppExc` raise (`_cpp_raise_stmt`) and fix loop-variable scope in
   `match_filter_forward` (`_cpf_list_iter_cursor`, `_cpf_named_target_iter_expr`,
   `_iter_list_expr`); no link_inline_module.cpp errors; `py_compile` OK.
+  Runtime confirmed via Part 1's cross-module generator routing + Part 3's
+  `set()` support: `parse_table(['a\tb','1\t2'], '\t')` yields
+  `('a','b')`/`('1','2')` matching CPython, and `filter_forward([])` (both
+  `markpublic=True` and default) runs through the compiled `_mojogen_*`
+  unit. Tests added: `test_parse_table_consumer_runtime.py`,
+  `test_filter_forward_consumer_runtime.py`. Part 2 bug doc deleted.
 - **Part 3** — `set()` no-arg inside a compiled generator/coroutine body now lowers to `mojo_set_new ()` (`mojo/backend_gimple/cpp_core.py`, commit `8a45c0870`). Previously fell through to the generic unresolved-callee refusal.
 - **Part 4** — dict-vs-list inference for `add_commands_cli`'s `commands` param fixed (`mojo/middle/infra_infer.py`, commit `cb530fd83`). Loop target names (plain `str` case) now added to `str_vars` so `commands[cmdname]` is recognized as string-key subscript → `commands` inferred `MojoDict *` not `MojoList *`. cam1 binary proceeds past `add_commands_cli`.
 - **Part 5** — reused local first bound to a string then to a KNOWN STRUCT value is reconciled to the known-struct pointer type instead of `char *` (`mojo/middle/resolve_shared.py::_infer_local_var_types_core`, commit `68e064cfb`). = bug-doc **Issue 2**.
 - **Part 7** — `_gmp_pre_register_inline_module_names` now chooses the MOST-QUALIFIED spelling as the canonical name per abspath (not `.`-relative, not bare basename) and seeds all derived keys to it, then remaps the compile loop. Re-entry-safe (same-file + spelling-stability checks), so it avoids the earlier 160 s-timeout hazard (`mojo/backend_gimple/module_gen.py`, commit `569f3f6b9`).
+- **Part 8** — verified close; no runtime issues. Anonymous names struct member generation works; `nm .tmp/out/cam1` shows defined `_parser_anonymous_names` T-symbols.
 - runtime: `mojo_raise` now prints a backtrace on unhandled exceptions (`runtime/fire_runtime.c`, commit `ccb3bcd4c`) — debugging aid.
 
 ## Shared verification gate (every part)
@@ -34,7 +41,5 @@ commit log); Part 1 completed; Part 4 fixed and closed; Part 6
 
 ## Parts remaining
 
-- **`bugs/C_ANALYZER_PART2_parse_table_filter_forward_runtime.md`** — `parse_table`/`match_filter_forward` stubs through `_mojogen_*` (or keep honest WEAK stubs if permanently blocked).
 - **`bugs/C_ANALYZER_PART6_contextlib_async.md`** — not started; large/feature-sized.
-- **`bugs/C_ANALYZER_PART8_anonymous_names.md`** — verified close; no runtime issues.
-- **`bugs/C_ANALYZER_REMAINING_PLAN.md`** — updated to reflect Part 4 completion, Part 1 done, and remaining parts.
+- **`bugs/C_ANALYZER_REMAINING_PLAN.md`** — updated to reflect Parts 1-5, 7, 8 completion and remaining parts.
