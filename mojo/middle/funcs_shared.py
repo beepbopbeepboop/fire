@@ -493,7 +493,7 @@ def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
     if cache is None:
         cache = {}
         gen._param_aug_rebind_cache = cache
-    key = (id(func), _as_str(pname), _as_str(base_ctype))
+    key = (id(func) * 2 + 1, _as_str(pname), _as_str(base_ctype))
     if key in cache:
         # `_as_str` + `len`, not `cache[key] if cache[key] else None`: the compiled
         # compiler reads the slot as a bare word and tests `!= 0`, so the cached `''` (the
