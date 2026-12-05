@@ -1,15 +1,27 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
 **Status:** implementation in progress. Parts 1, 2, 3, 4, 5, 7, 8 landed
-(see commit log); Part 6 (contextlib async/coroutine codegen) **not
-started**.
+(see commit log). Part 6 measured and **closed as not-applicable** to this
+bug (2026-12-05): the c-analyzer contains zero `async def`/`await`/
+`asynccontextmanager`/`contextvars`/`f_locals`/`f_settrace`, its only
+contextlib use is the sync `@contextlib.contextmanager`, which is verified
+working end to end, and the `MojoGenerator` async cluster it named is a
+real but unrelated defect. See
+`bugs/C_ANALYZER_PART6_contextlib_async.md`.
 
 **End-to-end state (2026-12-05):** the linked c-analyzer binary now gets
 all the way to `parse_args` and stops there with the honest
 `NotImplementedError: argparse.ArgumentParser: module 'argparse' is not
 compiled into this binary`. No Python stdlib module is compiled into the
 binary at all, so the remaining end-to-end blocker is that feature gap,
-not one of the codegen parts below.
+not one of the codegen parts below. The same binary built from the REAL
+CPython checkout (`.tmp/out/cam_real`, whose entry is under
+`/Users/mrs/net/Python-3.14.6/Tools/`, the one location where
+`cpython_lib_root` can see `Lib/`) reaches the stdlib closure with **zero
+errors in any c-analyzer module** and 158 refusals in stdlib modules
+(`random`, `runpy`, `http.client`, `email.*`, `tarfile`, `multiprocessing.*`,
+`asyncio.*`, ...), and did not finish inside 50 minutes. That is the
+feature project, not a c-analyzer codegen bug.
 
 **Landed so far (all committed, each with its own commit):**
 
@@ -53,5 +65,9 @@ not one of the codegen parts below.
 
 ## Parts remaining
 
-- **`bugs/C_ANALYZER_PART6_contextlib_async.md`** — not started; large/feature-sized.
-- **`bugs/C_ANALYZER_REMAINING_PLAN.md`** — updated to reflect Parts 1-5, 7, 8 completion and remaining parts.
+- **None of the c-analyzer's own codegen parts.** Part 6 closed as
+  not-applicable (measurement in
+  `bugs/C_ANALYZER_PART6_contextlib_async.md`).
+- The remaining end-to-end blocker is a feature project outside this doc's
+  scope: compile CPython's `Lib/` (or provide a compiled `argparse`), with
+  158 module refusals to work through, measured on the real-checkout build.

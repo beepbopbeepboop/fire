@@ -2477,3 +2477,56 @@ is inside the self-host closure and the new field/triple must lower there.
 ### Still open
 Same feature gap as (1): no Python stdlib module is compiled into the
 binary, so `argparse` is the first honest wall once the closure parses.
+
+## 2026-12-05 (3) — measured: the real-checkout build, and Issue 4 is not on this path
+
+### The real-closure build: zero c-analyzer errors, stdlib refusals, no finish in 50 min
+
+    python3 fire.py build -o .tmp/out/cam_real \
+        /Users/mrs/net/Python-3.14.6/Tools/c-analyzer/c_analyzer/__main__.py
+
+`timeout 3000` expired (exit 124) while the build was still compiling the
+**stdlib closure** `argparse` drags in. What the log proves:
+
+- **0 errors in `c_analyzer/*`, `c_common/*`, `c_parser/*`.** Every
+  compile/link defect this doc was filed against is gone from the real
+  closure too (the `.tmp/ca` corpus binary `cam1` already built and linked).
+- **158 `# ERROR: compiling imported module` lines, all in Python stdlib
+  modules**: `random` (19), `runpy` (14), `http.client` (12),
+  `email.message` (12), `email.headerregistry` (12),
+  `email._header_value_parser` (12), `tarfile` (10), `multiprocessing.*`
+  (28 across `.streams`/`.shared_memory`/`.resource_tracker`/`.managers`/
+  `resource_tracker`), `java`/`setuptools`/`unittest.mock`/`getopt`/
+  `asyncio.base_events`/`re`/`pydoc`/`pdb`. Representative shapes:
+  `unable to locate module 'java'`,
+  `import of 'warn' is ambiguous`,
+  `3-argument type(name, bases, namespace)` runtime class creation,
+  a name bound to `MojoBytes *` here and a tagged generator word there.
+- C++ link-inline units also fail for some of those modules
+  (`mojo_getattr_any(f, "_waiters").remove(...)` on an `int64_t` receiver in
+  `asyncio`), which is the same class: stdlib code shapes the compiled path
+  does not model.
+
+So the remaining end-to-end wall is **"compile CPython's `Lib/`"** (or
+provide a compiled `argparse`), not any defect in the c-analyzer's own
+sources. There is no smaller lever: the entry point's first statement is
+`argparse.ArgumentParser(...)`, and `argparse` pulls `gettext` → `shutil` →
+the rest.
+
+### Issue 4 (Part 6, contextlib async) — measured, not on this path
+
+`grep -rn "asynccontextmanager|contextvars|f_locals|f_settrace|async def|await "`
+over the whole c-analyzer tree returns **0 matches**; its only `contextlib`
+use is the sync `contextmanager` (5 sites). That shape is verified working
+end to end: `@contextlib.contextmanager` with `with ctx(3) as v:` builds and
+prints `enter 3 / body 6 / exit 3`. The async cluster this Part named is a
+real defect (simplest `async def` still fails gcc with
+`unknown type name 'MojoGenerator'`) but unrelated to the c-analyzer.
+Details: `bugs/C_ANALYZER_PART6_contextlib_async.md`.
+
+### Status: this doc stays open for one reason only
+
+Its compile-failure subject is fixed (c-analyzer sources compile and link in
+both closures). It stays in the queue because the BINARY still cannot run,
+and the reason is the stdlib feature gap above — not something to delete as
+"fixed", and not a c-analyzer codegen round.
