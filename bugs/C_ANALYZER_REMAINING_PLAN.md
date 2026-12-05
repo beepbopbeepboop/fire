@@ -4,6 +4,13 @@
 (see commit log); Part 6 (contextlib async/coroutine codegen) **not
 started**.
 
+**End-to-end state (2026-12-05):** the linked c-analyzer binary now gets
+all the way to `parse_args` and stops there with the honest
+`NotImplementedError: argparse.ArgumentParser: module 'argparse' is not
+compiled into this binary`. No Python stdlib module is compiled into the
+binary at all, so the remaining end-to-end blocker is that feature gap,
+not one of the codegen parts below.
+
 **Landed so far (all committed, each with its own commit):**
 
 - **Part 1** — a `None` default on a WORD parameter now pads to a boxed None
@@ -28,6 +35,7 @@ started**.
 - **Part 5** — reused local first bound to a string then to a KNOWN STRUCT value is reconciled to the known-struct pointer type instead of `char *` (`mojo/middle/resolve_shared.py::_infer_local_var_types_core`, commit `68e064cfb`). = bug-doc **Issue 2**.
 - **Part 7** — `_gmp_pre_register_inline_module_names` now chooses the MOST-QUALIFIED spelling as the canonical name per abspath (not `.`-relative, not bare basename) and seeds all derived keys to it, then remaps the compile loop. Re-entry-safe (same-file + spelling-stability checks), so it avoids the earlier 160 s-timeout hazard (`mojo/backend_gimple/module_gen.py`, commit `569f3f6b9`). Dead-code cleanup: removed the two helpers `_gmp_module_dotted_package_name` / `_gmp_canon_remap_target` left behind by an abandoned stash (never called; the inline canonicalization is the landed implementation).
 - **Part 8** — verified close; no runtime issues. Anonymous names struct member generation works; `nm .tmp/out/cam1` shows defined `_parser_anonymous_names` T-symbols.
+- **Runtime marker wall (2026-12-05)** — `_gmp_compile_imports` marked every ATTEMPTED module name in `_compiled_modules` before `_compile_imported_module` could report "no source found", so `_uncompiled_module_marker` read a Python stdlib module (`argparse`) as compiled and silently stubbed `argparse.ArgumentParser(...)` to the receiver (0); the downstream `parser.add_argument(...)` then died with an unexplained `AttributeError`. The name is now discarded when nothing was emitted and no candidate source exists (only the no-source case: `.mojoc` artifacts and rolled-back failures resolved a real file). New `test_link_mode.py::test_uncompiled_module_marker_raises_from_a_sibling_module` pins it. cam1 now exits 1 with the named `NotImplementedError: argparse.ArgumentParser: module 'argparse' is not compiled into this binary` at `parse_args` — the true remaining wall is that no Python stdlib module is compiled into the binary (a feature gap, not a link/codegen bug).
 - runtime: `mojo_raise` now prints a backtrace on unhandled exceptions (`runtime/fire_runtime.c`, commit `ccb3bcd4c`) — debugging aid.
 
 ## Shared verification gate (every part)

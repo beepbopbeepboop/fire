@@ -2346,3 +2346,75 @@ linking succeeds; remaining are NOT link-symbol issues in this doc:
 ***Issue 3 (`anonymous_names`)** — verified-and-close on current
 builds: no undefined `anonymous_names` / `anonymous_names_*` symbol
 appears; the earlier report is resolved, not a fix target.**
+
+## 2026-12-05 — the runtime wall is the missing Python stdlib, and a false `_compiled_modules` claim was hiding it
+
+**Built binary: the c-analyzer now fails LOUDLY at its first stdlib call**
+instead of dieing on an unexplained `AttributeError` three frames later.
+
+### Root cause: `_compiled_modules` recorded ATTEMPTS, not emissions
+`_gmp_compile_imports` (`mojo/backend_gimple/module_gen.py`) adds every
+module NAME it is about to try to `self._compiled_modules` **before**
+calling `_compile_imported_module` (the add is the cycle guard: a module
+re-entered while its own compile is on the stack must not recurse). For a
+real Python stdlib module (`argparse`, `io`, `pprint`, ...) there is no
+`.py`/`.mojo` source anywhere on this checkout's search path, so
+`_compile_imported_module` returns `(None, [])` — but the name stayed in
+`_compiled_modules`.
+
+`_uncompiled_module_marker` (`emit_methods.py`) reads exactly that set to
+answer "is this a call into emitted code, or a call on a module MARKER?".
+Its own docstring states the intended meaning — *"did I write this
+module's code"* — but the set said yes for a module nothing wrote. The
+marker therefore took the **scalar stub** (which echoes the receiver)
+instead of the honest `mojo_module_not_compiled` raise:
+
+    parse_args → argparse.ArgumentParser(...)   → _t3 = _t2 (0)
+    _cli_check → add_files_cli → add_file_filtering_cli
+               → parser.add_argument('--start') → _mojo_dispatch_getattr
+               → AttributeError: add_argument            (the observed crash)
+
+`argparse.ArgumentParser` is reached through a **top-level** `import
+argparse` in a SIBLING module (`c_common/scriptutil.py`) — the shape the
+existing pinning test (`test_gimple_runner.py::gimple_argparse_parse_args_pin`)
+does not cover, because its import is in the program's own file, where the
+marker raise was already correct.
+
+### Fix
+`_gmp_compile_imports`, after the attempt: when the compile produced **no
+code and no statements** and **no candidate source exists** for the name,
+`discard` it from `_compiled_modules` (the name was never emitted, so it is
+not a compiled module). Only the NO-SOURCE case changes:
+
+- a `.mojoc` signature artifact and a ROLLED-BACK failed compile both
+  resolved a real file, and both keep today's behaviour — the failure path
+  still records `_failed_modules`, which is what stops a retry;
+- the cycle guard keeps its add-before-compile invariant for anything
+  that resolves.
+
+### Verified
+- New `test_link_mode.py::test_uncompiled_module_marker_raises_from_a_sibling_module`:
+  PASS — a sibling's top-level `import argparse` now raises
+  `NotImplementedError: argparse.ArgumentParser: module 'argparse' is not
+  compiled into this binary` and the try/except prints it.
+- `fire.py build -o .tmp/out/cam1 .tmp/ca/c_analyzer/__main__.py`: exit 0,
+  `Built:`. Running it now exits 1 with
+  `NotImplementedError: argparse.ArgumentParser: module 'argparse' is not
+  compiled into this binary` at `parse_args` — instead of
+  `AttributeError: add_argument` inside `add_file_filtering_cli`.
+- `py_compile` on both touched files.
+
+### Still open (restated)
+- **The c-analyzer cannot run past `parse_args`**: its entry point calls
+  `argparse.ArgumentParser`, and this binary compiles no Python stdlib
+  module. That is a FEATURE GAP (compile the real CPython stdlib from
+  `Lib/`, or provide a compiled-mode `argparse`), not a codegen or link
+  bug. The same class covers the previously observed `AttributeError:
+  pprint`: `pprint.PrettyPrinter`/`io.StringIO` now fail with a named
+  `NotImplementedError` naming the module, which is the honest signal.
+- `parse_table` / `filter_forward` RUNTIME halves are CLOSED
+  (2026-12-05, `test_parse_table_consumer_runtime.py` /
+  `test_filter_forward_consumer_runtime.py`; Part 1 routing + Part 3
+  `set()` support).
+- Issue 4 (contextlib async/coroutine, `bugs/C_ANALYZER_PART6_contextlib_async.md`)
+  remains not started.

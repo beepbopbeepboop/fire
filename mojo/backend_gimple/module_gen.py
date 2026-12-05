@@ -11217,6 +11217,38 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 self._compiled_modules.add(_mn)
                 _mn_loc = modules_to_compile.get(_mn)
                 code, module_stmts = self._compile_imported_module(_mn, _mn_loc)
+                if not code and not module_stmts:
+                    # NOTHING was emitted for this name. The `add` above is the
+                    # cycle guard (a module re-entered while its own compile is
+                    # on the stack must not recurse), and leaving the name
+                    # behind made it a false claim that the module's code is in
+                    # this unit. `_uncompiled_module_marker` reads exactly this
+                    # set to decide whether `mod.member(...)` is a call into
+                    # emitted code or a call on a module MARKER, so a natural
+                    # Python stdlib module (no `.py`/`.mojo` source anywhere on
+                    # this checkout's search path — `argparse`, `io`, ...)
+                    # stayed "compiled", its calls fell past the honest
+                    # `mojo_module_not_compiled` raise into the scalar stub
+                    # (receiver echoed back), and the program carried on with a
+                    # value that is not the object it named until the first
+                    # attribute read died. Measured on the linked c-analyzer
+                    # binary: `argparse.ArgumentParser(...)` silently bound 0,
+                    # then `parser.add_argument('--start')` raised
+                    # `AttributeError: add_argument` from the dynamic getattr
+                    # dispatch, with the raise site naming no module at all.
+                    #
+                    # Only the NO-SOURCE case is unmarked. A `.mojoc` signature
+                    # artifact and a ROLLED-BACK failed compile both resolved a
+                    # real file, and both keep today's behaviour: the failure
+                    # path already records `_failed_modules`, which is what
+                    # stops a retry.
+                    _mn_any_src = False
+                    for _mn_cand in self._module_candidate_paths(_mn):
+                        if gimple_ctypes.os.path.exists(_mn_cand):
+                            _mn_any_src = True
+                            break
+                    if not _mn_any_src:
+                        self._compiled_modules.discard(_mn)
                 if code:
                     imported_code.append(f"/* ─── Imported module: {_mn} ───────────────────── */")
                     imported_code.append(code)
