@@ -8316,6 +8316,21 @@ char *mojo_chr(int64_t code) {
 }
 
 
+/* 1 when the first `n` bytes of `s` are all ASCII (no byte >= 0x80), eight bytes at a time.
+ * The tokenizer calls `startswith`/`find` once per source character on a string of hundreds of
+ * kilobytes, so the byte-at-a-time scan this replaces was most of a 40-minute `--dump`. */
+static int mojo_bytes_all_ascii(const char *s, int64_t n) {
+    int64_t k = 0;
+    for (; k + 8 <= n; k += 8) {
+        uint64_t w;
+        memcpy(&w, s + k, 8);
+        if (w & 0x8080808080808080ULL) return 0;
+    }
+    for (; k < n; k++)
+        if ((unsigned char)s[k] >= 0x80) return 0;
+    return 1;
+}
+
 /* Clamp an optional `[start[, end]]` window the way Python's str methods do,
  * for a NUL-terminated `char *`. `MOJO_SLICE_STOP_OMITTED` means "end was not
  * given"; a negative bound is relative to the end and clamps to 0; an
@@ -8336,9 +8351,7 @@ static void mojo_str_clamp_range(char *s, int64_t *start, int64_t *stop) {
      * offsets in bytes found a delimiter the wrong number of characters early
      * after any non-ASCII character (the compiled tokenizer's
      * `src.startswith(delim, j)` ended string literals at the wrong place). */
-    int ascii = 1;
-    for (int64_t k = 0; k < blen; k++)
-        if ((unsigned char)s[k] >= 0x80) { ascii = 0; break; }
+    int ascii = mojo_bytes_all_ascii(s, blen);
     int64_t len = ascii ? blen : mojo_str_codepoint_len(s);
     int64_t lo = *start, hi = *stop;
     if (hi == MOJO_SLICE_STOP_OMITTED) hi = len;
@@ -8356,6 +8369,26 @@ static void mojo_str_clamp_range(char *s, int64_t *start, int64_t *stop) {
 
 int mojo_str_startswith_from(char *s, char *prefix, int64_t start, int64_t stop) {
     if (!s || !prefix) return 0;
+    /* Fast path, the tokenizer's `src.startswith(delim, j)`: an open-ended window starting at a
+     * non-negative index whose leading `start` bytes are ASCII and non-NUL IS a byte offset, so
+     * only those bytes are examined (not the whole string, twice, per call). */
+    if (stop == MOJO_SLICE_STOP_OMITTED && start >= 0) {
+        int64_t k = 0;
+        int ok = 1;
+        for (; k + 8 <= start; k += 8) {
+            uint64_t w;
+            memcpy(&w, s + k, 8);
+            if ((w & 0x8080808080808080ULL)
+                || (((w - 0x0101010101010101ULL) & ~w) & 0x8080808080808080ULL)) { ok = 0; break; }
+        }
+        for (; ok && k < start; k++)
+            if (s[k] == 0 || (unsigned char)s[k] >= 0x80) ok = 0;
+        if (ok) {
+            size_t plen = strlen(prefix);
+            if (plen == 0) return 1;
+            return strncmp(s + start, prefix, plen) == 0;
+        }
+    }
     mojo_str_clamp_range(s, &start, &stop);
     if (stop < start) return 0;
     int64_t plen = (int64_t)strlen(prefix);
@@ -8594,14 +8627,19 @@ int64_t mojo_strlen(char *s) {
  * raw byte buffer, so its match positions are byte offsets. Convert by
  * counting non-continuation bytes (those not matching 10xxxxxx) up to
  * byte_offset. */
+/* The number of UTF-8 lead bytes (code points that START) in the eight bytes of `w`: a continuation
+ * byte is 10xxxxxx (bit 7 set, bit 6 clear), so `w & ~(w << 1)` marks exactly those at bit 7. */
+static inline int mojo_utf8_leads_in_word(uint64_t w) {
+    return 8 - __builtin_popcountll(w & ~(w << 1) & 0x8080808080808080ULL);
+}
+
 int64_t mojo_utf8_codepoint_index(char *s, int64_t byte_offset) {
     int64_t count = 0;
     int64_t i = 0;
-    for (; i + 8 <= byte_offset; i += 8) {          /* 8 bytes at a time: all-ASCII blocks */
+    for (; i + 8 <= byte_offset; i += 8) {          /* 8 bytes at a time, ASCII or not */
         uint64_t w;
         memcpy(&w, s + i, 8);
-        if (w & 0x8080808080808080ULL) break;
-        count += 8;
+        count += mojo_utf8_leads_in_word(w);
     }
     for (; i < byte_offset; i++)
         if ((s[i] & 0xC0) != 0x80) count++;
@@ -8627,12 +8665,14 @@ int64_t mojo_utf8_codepoint_to_byte_offset(char *s, int64_t cp_idx) {
     /* The tokenizer indexes a source string one character at a time, so this
      * is O(n) per call and O(n^2) per file: skip ASCII 8 bytes at a time (each
      * such byte is exactly one code point) before the per-byte walk. */
-    while (byte_off + 8 <= len && cp_count + 8 <= cp_idx) {
+    while (byte_off + 8 <= len) {
         uint64_t w;
         memcpy(&w, s + byte_off, 8);
-        if (w & 0x8080808080808080ULL) break;
+        int leads = mojo_utf8_leads_in_word(w);
+        /* The target lead byte is inside this word iff cp_idx < cp_count + leads. */
+        if (cp_count + leads > cp_idx) break;
         byte_off += 8;
-        cp_count += 8;
+        cp_count += leads;
     }
     while (byte_off < len) {
         unsigned char c = (unsigned char)s[byte_off];

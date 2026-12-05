@@ -16556,7 +16556,10 @@ def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) 
     One pass of `gen_module_impl`, which calls this once."""
     while _ret_changed:
         _ret_changed = False
-        for _rf in _ret_defs:
+        for _rf0 in _ret_defs:
+            # Typed view: `_rf0.name` on an untyped list element is a dynamic getattr, which the compiled
+            # compiler answers with `AttributeError: name` (bootstrap-stage2-dumps:module_loader.py).
+            _rf = _as_funcdef_node(_rf0)
             if _rf.name in self._fn_returns_generator:
                 continue
             acc_rt = []

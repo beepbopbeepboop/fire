@@ -11,6 +11,7 @@ import os
 import re
 import sys
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, py_tokenize, Parser, _as_str, _as_dict, _sms_key, _pair_key, _as_funcdef_node, _ptr_slot_in_range, _as_int, _as_intlit_node, _as_boollit_node, _as_structdef_node, _signed_int64, _signed_int64_c_literal, method_receiver_kind
+from fire_compiler import ExceptHandler
 from module_loader import load_module, get_symbol_type
 import ast_rewriter
 import mlir
@@ -1890,23 +1891,44 @@ def _gmi_scan_func_body_for_self_attr(self, fname, body):
 
 def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_
-    comptime`'s docstring. Recursive; the accumulator list is threaded."""
+    comptime`'s docstring. Recursive; the accumulator list is threaded.
+
+    A typed `isinstance` ladder over the statement kinds that carry nested statement lists, NOT
+    `getattr(_st, 'body', None)`: the compiled compiler has no dynamic-attribute table for the AST
+    classes, so the generic probe segfaulted on the first statement it met
+    (bootstrap-stage2-dumps:module_loader.py)."""
     for _st in stmts2:
         if isinstance(_st, FunctionDef):
             continue
-        if isinstance(_st, ReturnStmt) and _st.value is not None:
-            acc_rt.append(_st.value)
-        else:
-            for attr in ('then_body', 'else_body', 'body', 'finally_body'):
-                sub = getattr(_st, attr, None)
-                if isinstance(sub, list):
-                    _gmi_collect_return_values(acc_rt, sub)
-            for _eb_cond, _eb_body in (getattr(_st, 'elifs', None) or []):
+        if isinstance(_st, ReturnStmt):
+            _rs: ReturnStmt = _st
+            if _rs.value is not None:
+                acc_rt.append(_rs.value)
+        elif isinstance(_st, IfStmt) or isinstance(_st, ComptimeIfStmt):
+            _is: IfStmt = _st
+            _gmi_collect_return_values(acc_rt, _is.then_body)
+            for _eb_cond, _eb_body in _is.elifs:
                 _gmi_collect_return_values(acc_rt, _eb_body)
-            for _h in (getattr(_st, 'handlers', None) or []):
-                hb = getattr(_h, 'body', None)
-                if isinstance(hb, list):
-                    _gmi_collect_return_values(acc_rt, hb)
+            if isinstance(_is.else_body, list):
+                _gmi_collect_return_values(acc_rt, _is.else_body)
+        elif isinstance(_st, WhileStmt) or isinstance(_st, ForStmt):
+            _ls: WhileStmt = _st
+            _gmi_collect_return_values(acc_rt, _ls.body)
+            if isinstance(_ls.else_body, list):
+                _gmi_collect_return_values(acc_rt, _ls.else_body)
+        elif isinstance(_st, TryStmt):
+            _ts: TryStmt = _st
+            _gmi_collect_return_values(acc_rt, _ts.body)
+            if isinstance(_ts.else_body, list):
+                _gmi_collect_return_values(acc_rt, _ts.else_body)
+            if isinstance(_ts.finally_body, list):
+                _gmi_collect_return_values(acc_rt, _ts.finally_body)
+            for _h in _ts.handlers:
+                _hd: ExceptHandler = _h
+                _gmi_collect_return_values(acc_rt, _hd.body)
+        elif isinstance(_st, WithStmt) or isinstance(_st, ComptimeForStmt):
+            _ws: WithStmt = _st
+            _gmi_collect_return_values(acc_rt, _ws.body)
 
 def _gmi_scan_try_imports(self, _phase17_mod, stmt_list: list):
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_
