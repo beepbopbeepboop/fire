@@ -6187,9 +6187,7 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # has no side effects, so the entry is the same one the read saw.
     _dict_src = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(_other))
     if _dict_src is not None and gimple_ctypes.TypeLattice.is_int_word(_other_t):
-        _dsd, _dsk, _dskt = _dict_src
-        _dtw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',
-                              [('MojoDict *', _dsd), (_dskt, _dsk)])
+        _dtw = ggc._tagged_dict_reread(gen, _dict_src)
         _dis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _dtw)])
         _dres = gen._new_temp('_Bool')
         build.assign(gen, f'{_dres}', f'{_dis_none} {"!= 0" if op in ("==", "is") else "== 0"}')
@@ -6318,8 +6316,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _dsrc_r = (gen._dict_read_src or {}).get(_as_str(rv))
         if (_dsrc_l is not None and gimple_ctypes.TypeLattice.is_int_word(lt)
                 and gimple_ctypes.TypeLattice.is_double(rt)):
-            _dd, _dk, _dkt = _dsrc_l
-            _tw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged', [('MojoDict *', _dd), (_dkt, _dk)])
+            _tw = ggc._tagged_dict_reread(gen, _dsrc_l)
             _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
             _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _tw), ('int64_t', _bx)])
             _eqr = gen._new_temp('_Bool')
@@ -6327,8 +6324,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             return '_Bool', _eqr
         if (_dsrc_r is not None and gimple_ctypes.TypeLattice.is_int_word(rt)
                 and gimple_ctypes.TypeLattice.is_double(lt)):
-            _dd, _dk, _dkt = _dsrc_r
-            _tw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged', [('MojoDict *', _dd), (_dkt, _dk)])
+            _tw = ggc._tagged_dict_reread(gen, _dsrc_r)
             _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
             _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _bx), ('int64_t', _tw)])
             _eqr = gen._new_temp('_Bool')

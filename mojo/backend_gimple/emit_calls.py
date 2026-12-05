@@ -4007,11 +4007,13 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # lambdas has five). This is the specific answer, so it wins.
             _kidxn = getattr(node.func, 'index', None)
             if isinstance(_kidxn, gimple_ctypes.StringLiteral):
-                _kvt = ((getattr(gen, '_dict_key_callable_ret', None) or {}).get(
-                    (_as_str(node.func.obj.name),
-                     _as_str(getattr(_kidxn, 'value', '')))))
-                if _kvt:
-                    _vt = _kvt
+                _kv_tbl: dict = gen._dict_key_callable_ret
+                _kv_key: str = (_as_str(node.func.obj.name) + '\x00'
+                                + _as_str(getattr(_kidxn, 'value', '')))
+                if _kv_key in _kv_tbl:
+                    _kvt = _kv_tbl[_kv_key]
+                    if _kvt:
+                        _vt = _kvt
             if not _vt:
                 _vt = 'int64_t'
             # Stage 5c: a container holding a callable whose lifted body
@@ -12692,6 +12694,13 @@ def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, s
     if _kk == 'str':
         v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
                            [('MojoDict *', _dv), ('char *', _kv)])
+    elif _kk == 'word':
+        # The recorded key is the raw word, not a char* (BUG-2026-032): the
+        # `_kw` twin dispatches on the word's kind and boxes the same slot the
+        # char* spelling produces. The char* spelling cast the int64 key to a
+        # C string pointer and dereferenced it — the segfault this bug is.
+        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_kw',
+                           [('MojoDict *', _dv), ('int64_t', _kv)])
     elif _kk == 'bytes':
         v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_bytes',
                            [('MojoDict *', _dv), ('MojoBytes *', _kv)])
@@ -16704,6 +16713,26 @@ def _record_dict_read_src(gen, t: str, dict_val: str, key_val: str, key_ctype: s
     gen._dict_read_src[_as_str(t)] = (_as_str(dict_val), _as_str(key_val), _as_str(key_ctype))
 
 
+def _tagged_dict_reread(gen, dsrc) -> str:
+    """Re-read a `_record_dict_read_src` entry with every kind boxed — the ONE
+    spelling of that re-read, shared by the None-identity, double-equality and
+    truthiness consumers (four call sites across two files had each grown their
+    own copy).
+
+    The recorded key is the entry's `char *` key, or — for a WORD key (the raw
+    source word of a `_char_to_cstr(word_ok=True)` placeholder, recorded with
+    ctype 'int64_t') — the word itself, in which case the `_kw` twin dispatches
+    on the word's kind. Spelling a word key through the char* reader cast the
+    word to a C string pointer and dereferenced it: the `is None` / `==` /
+    truthiness crash class of BUG-2026-032."""
+    _dd, _dk, _dkt = dsrc
+    if _dkt == 'int64_t':
+        return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged_kw',
+                              [('MojoDict *', _dd), ('int64_t', _dk)])
+    return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',
+                          [('MojoDict *', _dd), (_dkt, _dk)])
+
+
 def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, key_kind: str = None) -> None:
     """`d[k]` read through the int view of a dict whose VALUE type was
     never recorded is a word of unknown kind -- the measured case is the
@@ -16743,6 +16772,14 @@ def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, ke
         if _cks is not None:
             _cks.pop(key_val, None)
         _dsr[t] = (dict_val, key_val, 'str')
+    elif key_kind == 'word' and key_val is not None:
+        # The key is a raw machine WORD, not a char*: the source word of a
+        # `_char_to_cstr(word_ok=True)` placeholder (BUG-2026-032). Recording
+        # it under the 'str' kind made every consumer of this record spell the
+        # read through the char* runtime fn and cast the word to `char *` —
+        # the int64 key dereferenced as a C string. The kind tells them to
+        # emit the `_kw` twin, which dispatches on the word's own kind.
+        _dsr[t] = (dict_val, key_val, 'word')
     elif key_kind == 'bytes' and key_val is not None:
         _dsr[t] = (dict_val, key_val, 'bytes')
     elif key_kind == 'none':
@@ -16940,6 +16977,13 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
             gen._dict_val_types[dp] = gen._dict_val_types[ov]
         # Ensure index is char * for dict access (all dict keys are strings in runtime)
         idx_type_for_dict, idx_for_dict = gen._char_to_cstr(idx_type, iv, True, True)
+        # A word key's registration is CONSUMED by the call below (`_apply_kw_keys`
+        # renames it to the `_kw` twin and deletes the entry), so its word-ness is
+        # captured HERE: the record below carries the raw word under the 'word'
+        # kind, and every consumer of the record (the escape re-emission, str,
+        # repr) emits the `_kw` spelling instead of casting the word to `char *`
+        # and dereferencing it (BUG-2026-032).
+        _word_key = gen._kw_key_src.get(_as_str(idx_for_dict))
         val_ctype = gen._dict_val_of(dp)
         if gimple_ctypes.TypeLattice.is_double(val_ctype):
             t = gen._call_expr('double', 'mojo_dict_subscript_double', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
@@ -16952,7 +16996,10 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
             if _cks is not None:
                 _cks.pop(idx_for_dict, None)
         t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
-        _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
+        if _word_key is not None:
+            _mark_unknown_dict_value(gen, dp, t, _word_key, 'word')
+        else:
+            _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
         return 'int64_t', t
     # Otherwise treat as MojoList* stored as int; cast and subscript
     lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))
@@ -17093,10 +17140,20 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     # renamed to the `_kw` twin, which reads it by content. Recording the
     # slot read below under the key's CHARACTERS would make a later read of
     # the same name (`print(x)`) look the tuple up by its pointer, and miss.
-    _word_key = _as_str(iv) in gen._kw_key_src
+    # The WORD is captured before the call consumes the registration
+    # (`_apply_kw_keys` deletes the entry): the tagged re-read's record then
+    # carries the word with an 'int64_t' key type, and its consumers emit the
+    # `_kw` twin instead of casting the word to `char *` (the `is None` /
+    # `==` / truthiness crash class of BUG-2026-032). The `_dsr` record below
+    # stays skipped for word keys on purpose: the unrecorded fall-through
+    # reads the boxed word the subscript already returned, which carries the
+    # same kind.
+    _word_key = gen._kw_key_src.get(_as_str(iv))
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', ov), (idx_type, iv)])
-    _record_dict_read_src(gen, t, ov, iv, idx_type)
-    if not _word_key:
+    if _word_key is not None:
+        _record_dict_read_src(gen, t, ov, _word_key, 'int64_t')
+    else:
+        _record_dict_read_src(gen, t, ov, iv, idx_type)
         _mark_unknown_dict_value(gen, ov, t, iv, 'str' if gimple_ctypes.TypeLattice.is_cstr(idx_type) else None)
     return 'int64_t', t
 

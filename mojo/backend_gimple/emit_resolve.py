@@ -3565,6 +3565,12 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         if _kk == 'str':
             return gen._call_expr('char *', 'mojo_dict_repr_slot',
                                   [('MojoDict *', _dv), ('char *', _kv)])
+        if _kk == 'word':
+            # The recorded key is the raw word, not a char* (BUG-2026-032):
+            # the `_kw` twin renders the same slot, where the char* spelling
+            # cast the word to a C string pointer and dereferenced it.
+            return gen._call_expr('char *', 'mojo_dict_repr_slot_kw',
+                                  [('MojoDict *', _dv), ('int64_t', _kv)])
         if _kk == 'bytes':
             return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',
                                   [('MojoDict *', _dv), ('MojoBytes *', _kv)])
