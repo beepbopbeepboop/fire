@@ -5435,6 +5435,8 @@ class Parser:
     _pending_decs: list
     _comptime_rhs_failures: list
     _struct_param_names: list
+    # PEP 765 context stack (set in __init__); declared so the compiled Parser struct has the field.
+    _try_finally_stack: list
     _known_traits: set
     _lazy_import_blockers: list
     # Recovered parse diagnostics (see `self.errors = []` in __init__).

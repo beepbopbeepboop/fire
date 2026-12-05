@@ -4757,8 +4757,8 @@ def _local_bindings(gen, name) -> list:
     to be saved or restored per function."""
     # Return cached result if available (set per function in _reset_func).
     cache = getattr(gen, '_local_bindings_cache', None)
-    if cache is not None and (id(gen._cur_func_body), name) in cache:
-        return cache[(id(gen._cur_func_body), name)]
+    if cache is not None and (id(gen._cur_func_body) * 2 + 1, _as_str(name)) in cache:
+        return cache[(id(gen._cur_func_body) * 2 + 1, _as_str(name))]
     def idents_named(root):
         return [n for n in _iter_ast(root)
                 if isinstance(n, gimple_ctypes.IdentExpr) and n.name == name]
@@ -4800,7 +4800,7 @@ def _local_bindings(gen, name) -> list:
     # `_reset_func` (module_gen swaps `_cur_func_body` directly) cannot
     # serve a stale result for a different function.
     if cache is not None:
-        cache[(id(gen._cur_func_body), name)] = found
+        cache[(id(gen._cur_func_body) * 2 + 1, _as_str(name))] = found
     return found
 
 
@@ -6117,7 +6117,7 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
             if _ann is None:
                 _ann = set()
                 for _ap in (getattr(fn, 'params', None) or []):
-                    if isinstance(_ap, (tuple, list)) and len(_ap) > 1 and _ap[1] is not None:
+                    if isinstance(_ap, (tuple, list)) and len(_ap) > 1 and not _ann_absent(_ap[1]):
                         # `object` is no representation decision: it says "any value",
                         # so its call sites decide (the None box for a None argument).
                         if _as_str(_ap[1]).strip() == 'object':

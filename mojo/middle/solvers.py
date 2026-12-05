@@ -20,7 +20,7 @@ Names they use that are owned elsewhere are recorded as unresolved in
 refactor_manifest.json (e.g. _C_RESERVED_FUNCS).
 """
 from __future__ import annotations
-from fire_compiler import AssignStmt, BinaryOp, CallExpr, CompareChain, DictExpr, ExprStmt, ForStmt, FunctionDef, IdentExpr, IfStmt, ListExpr, MemberExpr, ReturnStmt, SetExpr, SliceExpr, StringLiteral, StructDef, SubscriptExpr, TernaryExpr, TryStmt, TupleExpr, UnaryOp, VarDecl, WhileStmt, WithStmt
+from fire_compiler import AssignStmt, BinaryOp, CallExpr, CompareChain, DictExpr, ExprStmt, ForStmt, FunctionDef, IdentExpr, IfStmt, ListExpr, MemberExpr, ReturnStmt, SetExpr, SliceExpr, StringLiteral, StructDef, SubscriptExpr, TernaryExpr, TryStmt, TupleExpr, UnaryOp, VarDecl, WhileStmt, WithStmt, _ann_absent
 from mojo.middle.types import TypeLattice, _C_RESERVED_FUNCS
 
 def _find_idents(node) -> set:
@@ -892,7 +892,7 @@ class FunctionCompilability:
                 if stmt.return_type is not None:
                     _allp = True
                     for _pp0 in stmt.params:
-                        if _pp0[1] is None:
+                        if _ann_absent(_pp0[1]):
                             _allp = False
                             break
                     has_all_params = _allp
@@ -907,7 +907,7 @@ class FunctionCompilability:
                                 non_self_params.append((_mp0[0], _mp0[1]))
                         _allp2 = True
                         for _pp1 in non_self_params:
-                            if _pp1[1] is None:
+                            if _ann_absent(_pp1[1]):
                                 _allp2 = False
                                 break
                         has_all_params = _allp2

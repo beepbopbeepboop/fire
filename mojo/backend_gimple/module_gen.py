@@ -10104,7 +10104,7 @@ def _gmp_ctor_init_param_fields(self, stmts: list, _ctor_init_methods: dict, _ct
                 continue
             _ann = {}
             for _ap in (_init.params or []):
-                if _ap[1] is not None:
+                if not _ann_absent(_ap[1]):
                     _ann[_as_str(_ap[0])] = True
             for _pname in _ctor_init_params[_cs_name2]:
                 _okey2 = _cs_name2 + '::' + _pname
@@ -10407,6 +10407,10 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             # omitted it and gcc rejected every access with
             # `'Parser' has no member named '_lazy_import_blockers'`.
             '_lazy_import_blockers': 'MojoList *',
+            # `Parser._try_finally_stack` (PEP 765): (try line, finally line) pairs pushed around a
+            # `finally` body so `return`/`break`/`continue` inside it can be refused. Same
+            # missing-row failure as the two above.
+            '_try_finally_stack': 'MojoList *',
             # `_last_bracket_variadics`: the `*Name: Type` variadic bracket
             # parameters of the last bracket list parsed. The dataclass
             # declaration was added alongside this row — the hardcoded layout
@@ -21567,7 +21571,7 @@ def gen_module_impl(self, stmts: list):
                 continue
             _ann = {}
             for _ap2 in (_init.params or []):
-                if _ap2[1] is not None:
+                if not _ann_absent(_ap2[1]):
                     _ann[_as_str(_ap2[0])] = True
             _init_defaults = getattr(_init, 'param_defaults', {}) or {}
             for pname in _ctor_init_params[_csn]:
