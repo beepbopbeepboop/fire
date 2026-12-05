@@ -370,7 +370,7 @@ def _scope_names(scope) -> frozenset:
     """Every name the enclosing function binds: its runtime and bracketed
     parameters, and its locals (`comptime` values included). Empty at module
     level, where nothing is a parameter."""
-    if scope is None:
+    if not scope:
         return frozenset()
     _name, func_node, locals_map = scope
     names = set(locals_map)
@@ -1534,7 +1534,7 @@ def _find_fn_def(name, scope, stmts: list):
     identifier a kind-None return (`_MapIterator[function]`) passes must
     resolve to one of these, so a bare TYPE arg can never bind the function
     slot (the kw arm predates this gate and cannot spell a type arg)."""
-    if scope is not None:
+    if scope:
         _fn_name, func_node, _locals = scope
         for s in (getattr(func_node, 'body', None) or []):
             if isinstance(s, FunctionDef) and getattr(s, 'name', None) == name:
@@ -1622,7 +1622,7 @@ def _fn_value_name(fn_name, scope):
       bound-method VALUE (env pointer + code pointer), not a callable by
       name, and the spliced body can only call a plain function.
     """
-    if scope is None:
+    if not scope:
         return fn_name, None
     _func_name, func_node, locals_map = scope
     body = getattr(func_node, 'body', None) or []
@@ -1683,7 +1683,7 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope is not None else None
+    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
     args = getattr(node, 'args', None) or []
     home = _factory_home(gen, import_map, base)
     if not home:
@@ -2126,7 +2126,7 @@ def _seed_multi_factory(gen, work, mm, base, node, scope, stmts: list, import_ma
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope is not None else None
+    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
     args = getattr(node, 'args', None) or []
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # Part 5 (2026-10-22): the struct-fn container kind (a local function
@@ -2340,7 +2340,7 @@ def _seed_out_res_factory(gen, work, mm, base, node, scope, stmts: list, import_
     args = getattr(node, 'args', None) or []
     if not args:
         return None   # zero-arg out-res: no measured lifting shape
-    locs = scope[2] if scope is not None else None
+    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # The module's OWN top-level structs: the user-iterator constructor
     # argument (`zip(TestIter(2, {2}), ...)` — part 4) resolves against
@@ -2744,7 +2744,7 @@ def _seed_direct_ctor(gen, work, mm, base, node, fsrc, home, scope, stmts: list,
         work.refuse(f'{base}(...): {len(args_nodes)} value args for '
                     f'{len(tparams)} type parameters')
         return None
-    locs = scope[2] if scope is not None else None
+    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
     struct_names = {st.name for st in (stmts or ())
                     if type(st).__name__ == 'StructDef'}
     targs = []

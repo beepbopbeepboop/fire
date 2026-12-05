@@ -4746,6 +4746,66 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
 
 
 
+def _lb_add(table: dict, name, value) -> None:
+    """Append `value` to `table[name]` (a presence test, not `.get`: an untyped miss is a truthy box)."""
+    _k: str = _as_str(name)
+    if _k not in table:
+        table[_k] = []
+    _lst: list = table[_k]
+    _lst.append(value)
+
+
+def _lb_idents(table: dict, root) -> None:
+    """Record a `None` binder for every identifier in `root`."""
+    for n in _iter_ast(root):
+        if isinstance(n, gimple_ctypes.IdentExpr):
+            _lb_add(table, n.name, None)
+
+
+def _local_bindings_table(gen) -> dict:
+    """`name -> bindings` for EVERY name the current function body binds, from ONE walk of the body.
+
+    `_local_bindings` used to walk the whole body once per queried name (the cache was keyed by name, so
+    it never hit across names): a function with N names and an AST of M nodes cost N*M reflective node
+    visits, and under the compiled compiler each visit builds a dict. `fire_compiler.py --dump` under
+    stage2/mojo ran for 26 minutes where the reference compiler takes 6 seconds. The entries per name,
+    and their order, are exactly what the per-name walk produced."""
+    table: dict = {}
+    for stmt in (gen._cur_func_body or []):
+        for n in _iter_ast(stmt):
+            if isinstance(n, gimple_ctypes.AssignStmt):
+                if isinstance(n.target, gimple_ctypes.IdentExpr):
+                    _lb_add(table, n.target.name, n.value)
+                else:
+                    _lb_idents(table, n.target)
+            elif isinstance(n, gimple_ctypes.AugAssignStmt):
+                _lb_idents(table, n.target)
+            elif isinstance(n, gimple_ctypes.MultiAssignStmt):
+                for t in (n.targets or []):
+                    _lb_idents(table, t)
+            elif isinstance(n, gimple_ctypes.ForStmt):
+                if isinstance(n.target, str):
+                    _seen: set = set()
+                    for _w in re.findall(r'\w+', n.target):
+                        _wk: str = _as_str(_w)
+                        if _wk not in _seen:
+                            _seen.add(_wk)
+                            _lb_add(table, _wk, None)
+                else:
+                    _lb_idents(table, n.target)
+            elif isinstance(n, gimple_ctypes.WithStmt):
+                for it in (n.items or []):
+                    _lb_idents(table, getattr(it, 'alias', None))
+            elif isinstance(n, gimple_ctypes.Comprehension):
+                for gn in (n.generators or []):
+                    _lb_idents(table, gn)
+            elif not isinstance(n, gimple_ctypes.IdentExpr):
+                _nm = getattr(n, 'name', None)
+                if _nm is not None:
+                    _lb_add(table, _nm, None)
+    return table
+
+
 def _local_bindings(gen, name) -> list:
     """Every binding of `name` in THIS function's body, as a list of the
     `value` expression for a plain `name = <value>` assignment, or `None` for
@@ -4755,53 +4815,22 @@ def _local_bindings(gen, name) -> list:
     over-count only refuses the caller's optimisation, which is the safe
     answer. Computed on demand from `gen._cur_func_body`, so nothing new has
     to be saved or restored per function."""
-    # Return cached result if available (set per function in _reset_func).
     cache = getattr(gen, '_local_bindings_cache', None)
-    if cache is not None and (id(gen._cur_func_body) * 2 + 1, _as_str(name)) in cache:
-        return cache[(id(gen._cur_func_body) * 2 + 1, _as_str(name))]
-    def idents_named(root):
-        return [n for n in _iter_ast(root)
-                if isinstance(n, gimple_ctypes.IdentExpr) and n.name == name]
-
-    found = []
-    for stmt in (gen._cur_func_body or []):
-        for n in _iter_ast(stmt):
-            if isinstance(n, gimple_ctypes.AssignStmt):
-                if isinstance(n.target, gimple_ctypes.IdentExpr) and n.target.name == name:
-                    found.append(n.value)
-                else:
-                    found.extend([None] * len(idents_named(n.target)))
-            elif isinstance(n, gimple_ctypes.AugAssignStmt):
-                found.extend([None] * len(idents_named(n.target)))
-            elif isinstance(n, gimple_ctypes.MultiAssignStmt):
-                for t in (n.targets or []):
-                    found.extend([None] * len(idents_named(t)))
-            elif isinstance(n, gimple_ctypes.ForStmt):
-                # The parser keeps a for target as its source TEXT (a str,
-                # `for_target_single_name`), not an IdentExpr, so
-                # `idents_named` cannot see it. Count the name as a word of the
-                # target text: an over-count only refuses an optimisation.
-                if isinstance(n.target, str):
-                    if re.search(r'\b%s\b' % re.escape(name), n.target):
-                        found.append(None)
-                else:
-                    found.extend([None] * len(idents_named(n.target)))
-            elif isinstance(n, gimple_ctypes.WithStmt):
-                for it in (n.items or []):
-                    found.extend([None] * len(idents_named(getattr(it, 'alias', None))))
-            elif isinstance(n, gimple_ctypes.Comprehension):
-                for gn in (n.generators or []):
-                    found.extend([None] * len(idents_named(gn)))
-            elif not isinstance(n, gimple_ctypes.IdentExpr):
-                if getattr(n, 'name', None) == name:
-                    found.append(None)
-    # Cache the result for this name+function-body combination.
-    # Keyed by (id(body), name) so that a body swap that bypasses
-    # `_reset_func` (module_gen swaps `_cur_func_body` directly) cannot
-    # serve a stale result for a different function.
-    if cache is not None:
-        cache[(id(gen._cur_func_body) * 2 + 1, _as_str(name))] = found
-    return found
+    # Keyed by id(body) so that a body swap that bypasses `_reset_func` (module_gen swaps
+    # `_cur_func_body` directly) cannot serve a stale table for a different function.
+    _tk = (id(gen._cur_func_body) * 2 + 1, '\x00table')
+    table: dict = {}
+    if cache is not None and _tk in cache:
+        table = cache[_tk]
+    else:
+        table = _local_bindings_table(gen)
+        if cache is not None:
+            cache[_tk] = table
+    _nk: str = _as_str(name)
+    if _nk in table:
+        _got: list = table[_nk]
+        return _got
+    return []
 
 
 def cur_func_param_set(gen) -> set:
@@ -7157,7 +7186,7 @@ def _plan_mut_captured_params(gen, node, func_name: str):
     function's ABI for no gain (its captured type is the container, and a
     `MojoList *`/`MojoDict *` box holds it correctly without one)."""
     for _ci in sorted(getattr(gen, '_all_closures', {}).get(func_name, {}).values(), key=lambda _x: (_as_str(getattr(_x, 'lifted_name', '')), _as_str(getattr(getattr(_x, 'inner_def', None), 'name', '')))):
-        _cap_types = dict(_ci.captures)
+        _cap_types = gimple_ctypes.captures_dict(_ci.captures)
         for _mn in _ci.mut_names:
             if _mn not in _cap_types or _mn in gen._mut_boxed_param_c:
                 continue
@@ -7222,7 +7251,7 @@ def _seed_mut_captured_local_types(gen, func_name: str):
     entry is what `_type_of`'s own boxed-local branch exists to
     correct. See `_plan_mut_captured_params`."""
     for ci in sorted(getattr(gen, '_all_closures', {}).get(func_name, {}).values(), key=lambda _x: (_as_str(getattr(_x, 'lifted_name', '')), _as_str(getattr(getattr(_x, 'inner_def', None), 'name', '')))):
-        cap_types = dict(ci.captures)
+        cap_types = gimple_ctypes.captures_dict(ci.captures)
         # SORTED, and load-bearing. `ci.mut_names` is a frozenset, so
         # iterating it directly emitted the boxed-pointer declarations in
         # Python string-hash order -- which changes with PYTHONHASHSEED,

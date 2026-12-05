@@ -555,7 +555,11 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         # with an empty message. An EXPLICIT `None` argument already lowers to
         # `mojo_box_none()`; this makes the OMITTED default agree.
         if not _is_pointer_ctype(param_ctype):
-            return (param_ctype, 'mojo_box_none()')
+            if cxx:
+                return (param_ctype, 'mojo_box_none()')
+            # GIMPLE call arguments must be names or constants: the call goes into a temp (the way an
+            # explicit `None` argument is lowered), else gcc reports "invalid argument to gimple call".
+            return (param_ctype, gen._call_expr('int64_t', 'mojo_box_none', []))
         return _null_default_pair(param_ctype)
     # A default that is a FOLDABLE module-level constant (`factor=BASE`,
     # `hi=LIMIT`). Before this the fallthrough below turned it into 0 —

@@ -1311,7 +1311,12 @@ def _generator_tuple_slots(fn: N.FunctionDef, env: dict | None = None):
             # name)`) -- the tag is what makes that safe.
             slots.append('MojoList *')
             continue
-        slots.append(_KIND_TO_SLOT_CTYPE[k])
+        # `not k`: the table's `None` key (an unknown slot kind) arrives as the word 0 in the compiled
+        # compiler, and `_KIND_TO_SLOT_CTYPE[0]` is a KeyError there (stage2 --dump of fire_compiler.py).
+        if not k:
+            slots.append('int64_t')
+        else:
+            slots.append(_cm_as_str(_KIND_TO_SLOT_CTYPE[k]))
     return slots
 
 

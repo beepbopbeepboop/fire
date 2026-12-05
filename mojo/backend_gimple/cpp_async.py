@@ -1833,7 +1833,7 @@ _BUILTIN_DEFAULT_WORDS = {
 }
 
 
-def _cpp_generator_sig_lines(gen, fn, base, param_ctypes, cpp_value_ctype,
+def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value_ctype,
                              extra_captures, struct_name) -> list:
     """The constructor that registers a free generator's runtime signature
     (parameter names, where the keyword-only ones start, defaults as words, how

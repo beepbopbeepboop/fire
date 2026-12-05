@@ -3744,7 +3744,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
                 _closure_scope[_of_nm] = _as_str(_outer_frame[_of_nm])
     gen._collect_body_import_bindings(ci.inner_def.body, _closure_scope)
     gen.current_func_name = ci.lifted_name
-    gen._captures  = dict(ci.captures)
+    gen._captures  = gimple_ctypes.captures_dict(ci.captures)
     gen._env_param = '_env' if ci.env_struct else ''
     gen._gimple_mut_ptr = {}  # mut-captured name -> preloaded local pointer temp (set below)
     gen._inner_func_name = ci.inner_def.name  # original name for recursive call detection
@@ -3793,7 +3793,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     # OWN declared params, which can legitimately share a name with an
     # outer captured variable via shadowing, are unaffected -- those
     # still resolve their param type the normal way below.
-    _lambda_capture_types = dict(ci.captures) if not ci.env_struct else {}
+    _lambda_capture_types = gimple_ctypes.captures_dict(ci.captures) if not ci.env_struct else {}
     # The call site's own answer for this function's parameters (a lambda
     # handed to `map`/`filter`/`sorted(key=)`, whose element type the call
     # site resolved and bound to the lambda's param names). A FALLBACK, not

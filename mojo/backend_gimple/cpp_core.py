@@ -3755,7 +3755,7 @@ def _cpx_member_expr(gen, e) -> Ex:
     return _field_ex(ex_text(obj_expr), gimple_ctypes._safe_field(e.member), False)
 
 
-def _cpx_lambda_expr(gen, e) -> Ex:
+def _cpx_lambda_expr(gen, e: LambdaExpr) -> Ex:
     """`LambdaExpr` in `_cpp_expr`: an anonymous function as a C++ lambda.
 
     One arm of `_cpp_expr`, which tests the condition and calls this."""
@@ -7787,7 +7787,7 @@ def _cpp_hoist_yield_operands(gen, s, declared: dict, indent: str):
     return lines
 
 
-def _cpp_lambda_word_expr(gen, lam):
+def _cpp_lambda_word_expr(gen, lam: LambdaExpr):
     """A plain function-pointer WORD for a zero-argument, NON-CAPTURING
     `lambda` with a literal body, or None for anything else (a captured
     environment, or a body that could emit code twice — see below).
