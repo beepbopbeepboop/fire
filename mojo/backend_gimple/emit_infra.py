@@ -9999,10 +9999,7 @@ def _restore_binding(gen, name, saved):
     one; it is still valid C, just no longer reachable under that name), and
     the free-name case restores nothing because nothing was saved.
     """
-    # `not saved` as well: a None passed as a call argument reaches the compiled body as
-    # the word 0 (GIR stage 5c), and unpacking it as the 6-tuple below raised
-    # "object is not iterable" for every comprehension over a free name.
-    if saved is None or not saved:
+    if saved is None:
         return
     _n = _as_str(name)
     prev_cname, prev_type, had_elem, prev_elem, had_actual, prev_actual = saved

@@ -20807,11 +20807,9 @@ def gen_module_impl(self, stmts: list):
             continue
         for _vu_n in _walk_ast(_vu_f):
             if isinstance(_vu_n, CallExpr) and isinstance(_vu_n.func, IdentExpr):
-                _vu_callees.add(str(id(_vu_n.func)))
+                _vu_callees.add(id(_vu_n.func))
             elif isinstance(_vu_n, IdentExpr) and _as_str(_vu_n.name) in _vu_fn_names:
-                _vu_refs[str(id(_vu_n))] = _as_str(_vu_n.name)
-    # str(id(...)) keys, not raw ints: iterating an int-keyed dict yields TEXT keys on the
-    # self-hosted path, so `_vu_refs[_i]` missed every entry (KeyError: <address>).
+                _vu_refs[id(_vu_n)] = _as_str(_vu_n.name)
     self._value_used_funcs = set(_vu_refs[_i] for _i in _vu_refs if _i not in _vu_callees)
     _em_before = sum(len(_v) for _v in self._param_elem_mixed.values())
     _gmh_resolve_param_dict_vals(self)

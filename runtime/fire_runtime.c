@@ -19009,6 +19009,208 @@ char *mojo_re_sub_fn(char *pattern, char *(*callback)(void *, char *), void *env
  * Mirrors CPython's re.escape (3.7+): ASCII letters, digits and '_' are
  * left alone; every character with special meaning to the pattern grammar
  * is backslash-escaped. */
+
+/* ── Template strings (PEP 750) ─────────────────────────────────────────────
+ * A Template object holds an array of literal strings and an array of
+ * Interpolation objects. The number of strings is always interpolations + 1.
+ * This mirrors Python 3.16's string.templatelib.Template/Interpolation.
+ * 
+ * Memory layout: the structs themselves are heap-allocated (malloc). The
+ * strings array and interpolations array are also heap-allocated. The caller
+ * (generated code) owns the Template and must free it via mojo_template_free.
+ * The Interpolation structs are owned by the Template and freed with it. */
+
+MojoInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec) {
+    MojoInterpolation *interp = (MojoInterpolation *)malloc(sizeof(MojoInterpolation));
+    if (!interp) return NULL;
+    interp->value = value;
+    interp->expression = expression ? strdup(expression) : strdup("");
+    interp->conversion = conversion ? conversion : 0;
+    interp->format_spec = format_spec ? strdup(format_spec) : strdup("");
+    return interp;
+}
+
+MojoTemplate *mojo_template_new(char **strings, MojoInterpolation **interpolations, int64_t count) {
+    MojoTemplate *t = (MojoTemplate *)malloc(sizeof(MojoTemplate));
+    if (!t) return NULL;
+    
+    t->count = count;
+    
+    // Allocate and copy strings array (count + 1 strings)
+    t->strings = (char **)malloc((count + 1) * sizeof(char *));
+    if (!t->strings) { free(t); return NULL; }
+    for (int64_t i = 0; i <= count; i++) {
+        t->strings[i] = strings[i] ? strdup(strings[i]) : strdup("");
+    }
+    
+    // Allocate and copy interpolations array
+    t->interpolations = (MojoInterpolation **)malloc(count * sizeof(MojoInterpolation *));
+    if (!t->interpolations) { 
+        for (int64_t i = 0; i <= count; i++) free(t->strings[i]);
+        free(t->strings);
+        free(t); 
+        return NULL; 
+    }
+    for (int64_t i = 0; i < count; i++) {
+        t->interpolations[i] = interpolations[i];
+    }
+    
+    return t;
+}
+
+void mojo_template_free(MojoTemplate *t) {
+    if (!t) return;
+    if (t->strings) {
+        for (int64_t i = 0; i <= t->count; i++) {
+            free(t->strings[i]);
+        }
+        free(t->strings);
+    }
+    if (t->interpolations) {
+        for (int64_t i = 0; i < t->count; i++) {
+            MojoInterpolation *interp = t->interpolations[i];
+            if (interp) {
+                free(interp->expression);
+                free(interp->format_spec);
+                free(interp);
+            }
+        }
+        free(t->interpolations);
+    }
+    free(t);
+}
+
+char **mojo_template_strings(MojoTemplate *t) {
+    return t ? t->strings : NULL;
+}
+
+MojoInterpolation **mojo_template_interpolations(MojoTemplate *t) {
+    return t ? t->interpolations : NULL;
+}
+
+int64_t mojo_template_count(MojoTemplate *t) {
+    return t ? t->count : 0;
+}
+
+/* ── Simplified Template construction from evaluated parts ──────────────────
+ * Builds a Template from a template text with numbered placeholders and
+ * evaluated interpolation values. This is easier to call from GIMPLE than
+ * the full mojo_template_new which requires pre-built arrays.
+ * 
+ * template_text: the full template with numbered placeholders like "hello {0} world"
+ * count: number of interpolations
+ * values: array of evaluated interpolation values (void* boxed words)
+ * expressions: array of expression texts (owned, will be strdup'd)
+ * conversions: array of conversion chars (or 0 for none)
+ * format_specs: array of format spec strings (owned, will be strdup'd)
+ * 
+ * The function parses template_text to find {0}, {1}, etc. placeholders and
+ * builds the strings array and interpolations array accordingly. */
+MojoTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
+                                          void **values, char **expressions,
+                                          char *conversions, char **format_specs) {
+    MojoTemplate *t = (MojoTemplate *)malloc(sizeof(MojoTemplate));
+    if (!t) return NULL;
+    
+    // Parse template_text to extract string parts and placeholder positions
+    // Format: "literal {0} literal {1} literal"
+    // We need to split on {N} patterns
+    
+    // Count placeholders first
+    int64_t placeholder_count = 0;
+    for (char *p = template_text; *p; p++) {
+        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
+            placeholder_count++;
+        }
+    }
+    
+    if (placeholder_count != count) {
+        // Mismatch - fall back to simple split
+        // For now, just treat the whole thing as one string
+        t->count = 0;
+        t->strings = (char **)malloc(sizeof(char *));
+        t->strings[0] = strdup(template_text);
+        t->interpolations = NULL;
+        return t;
+    }
+    
+    t->count = count;
+    
+    // Extract string parts between placeholders
+    t->strings = (char **)malloc((count + 1) * sizeof(char *));
+    if (!t->strings) { free(t); return NULL; }
+    
+    t->interpolations = (MojoInterpolation **)malloc(count * sizeof(MojoInterpolation *));
+    if (!t->interpolations) { free(t->strings); free(t); return NULL; }
+    
+    char *p = template_text;
+    char *start = p;
+    int64_t str_idx = 0;
+    int64_t interp_idx = 0;
+    
+    while (*p) {
+        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
+            // Found a placeholder
+            int placeholder_num = p[1] - '0';
+            // Check for multi-digit
+            char *p2 = p + 2;
+            while (*p2 >= '0' && *p2 <= '9') {
+                placeholder_num = placeholder_num * 10 + (*p2 - '0');
+                p2++;
+            }
+            if (*p2 == '}') {
+                // Found complete placeholder {N}
+                size_t len = p - start;
+                if (len > 0 || str_idx == 0) {
+                    t->strings[str_idx] = (char *)malloc(len + 1);
+                    memcpy(t->strings[str_idx], start, len);
+                    t->strings[str_idx][len] = '\0';
+                } else {
+                    t->strings[str_idx] = strdup("");
+                }
+                str_idx++;
+                
+                // Create interpolation
+                if (placeholder_num < count) {
+                    MojoInterpolation *interp = (MojoInterpolation *)malloc(sizeof(MojoInterpolation));
+                    if (!interp) { continue; }
+                    
+                    interp->value = values ? values[placeholder_num] : NULL;
+                    interp->expression = expressions ? strdup(expressions[placeholder_num]) : strdup("");
+                    interp->conversion = conversions ? conversions[placeholder_num] : 0;
+                    interp->format_spec = format_specs ? strdup(format_specs[placeholder_num]) : strdup("");
+                    
+                    t->interpolations[interp_idx] = interp;
+                    interp_idx++;
+                }
+                
+                p = p2 + 1;
+                start = p;
+                continue;
+            }
+        }
+        p++;
+    }
+    
+    // Last string part
+    size_t len = p - start;
+    if (len > 0 || str_idx == 0) {
+        t->strings[str_idx] = (char *)malloc(len + 1);
+        memcpy(t->strings[str_idx], start, len);
+        t->strings[str_idx][len] = '\0';
+    } else {
+        t->strings[str_idx] = strdup("");
+    }
+    
+    // Fill any missing strings
+    while (str_idx <= count) {
+        t->strings[str_idx] = strdup("");
+        str_idx++;
+    }
+    
+    return t;
+}
+
 char *mojo_re_escape(char *s) {
     static const char *specials = "()[]{}?*+-|^$\\.&~# \t\n\r\v\f";
     if (!s) return strdup("");
