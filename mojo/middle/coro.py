@@ -3346,10 +3346,17 @@ def _eligible(fn: N.FunctionDef, struct_name: str | None = None,
         # method outright.
         _rcv = method_receiver_kind(fn)
         _is_cm = (_rcv == 'cls')
-        _is_static = (_rcv == '' and bool(_decos)
-                      and 'staticmethod' in [d for d in _decos])
+        _has_sm = False
+        for _d in _decos:
+            if _cm_as_str(_d) == 'staticmethod':
+                _has_sm = True
+        _is_static = (_rcv == '' and bool(_decos) and _has_sm)
         if not _is_static:
-            if not params or params[0][0] != ('cls' if _is_cm else 'self'):
+            # `_cm_as_str`: the first parameter's name is an erased tuple slot in the compiled compiler,
+            # and `slot != 'self'` compares handles, so every generator METHOD was refused here
+            # (bootstrap-stage2-dumps:myinterpreter.py, `Template.__iter__`).
+            _p0 = params[0] if params else None
+            if not params or _cm_as_str(_p0[0]) != ('cls' if _is_cm else 'self'):
                 return False, (f'generator method without a plain '
                                f'{"cls" if _is_cm else "self"} first param (v0)')
             params = params[1:]   # self/cls is handled by the codegen
@@ -3459,7 +3466,7 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     if not bad:
         return set()
     params = fn.params
-    if struct_name is not None and params and params[0][0] in ('self', 'cls'):
+    if struct_name is not None and params and _cm_as_str(params[0][0]) in ('self', 'cls'):
         params = params[1:]
     names = {p[0] for p in params}
     # A `for` loop over a conflicted parameter yields that parameter's
@@ -4361,7 +4368,7 @@ def _eligible_async_common(fn: N.FunctionDef, nested: bool = False,
         return False, 'decorated'
     _params = fn.params
     if is_method:
-        if not _params or _params[0][0] != 'self':
+        if not _params or _cm_as_str(_params[0][0]) != 'self':
             return False, 'async method without a plain `self` first param (v0)'
         _params = _params[1:]   # self is typed by the codegen from the struct
     for pname, pann in _params:
@@ -6365,7 +6372,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             for m in s.methods:
                 if not isinstance(m, N.FunctionDef):
                     continue
-                _drop = bool(m.params) and m.params[0][0] in ('self', 'cls')
+                _drop = bool(m.params) and _cm_as_str(m.params[0][0]) in ('self', 'cls')
                 if getattr(m, 'is_generator', False) or getattr(m, 'is_async', False):
                     _record(m, drop_self=_drop)
                 else:
@@ -7785,37 +7792,47 @@ def lower(stmts: list, closure_stmts: list = (),
                 out.append(_lower_one_async(s, meta))
                 continue
         if isinstance(s, N.StructDef):
+            _sdv: N.StructDef = N._as_structdef_node(s)
             _kept = []
-            for m in s.methods:
-                if (isinstance(m, N.FunctionDef) and getattr(m, 'is_generator', False)
-                        and not getattr(m, 'is_async', False)
-                        and _eligible(m, struct_name=s.name, struct_def=s,
+            for _m0 in _sdv.methods:
+                # Typed view of the list element: `getattr(m, 'is_generator', False)` on the erased element
+                # answers the default in the compiled compiler, so no generator METHOD was ever lowered
+                # to the stack-switch path and fell to the C++ companion instead
+                # (bootstrap-stage2-dumps:myinterpreter.py, `Template.__iter__`).
+                if not isinstance(_m0, N.FunctionDef):
+                    _kept.append(_m0)
+                    continue
+                m: N.FunctionDef = N._as_funcdef_node(_m0)
+                if (m.is_generator and not m.is_async
+                        and _eligible(m, struct_name=_sdv.name, struct_def=_sdv,
                                       prop_names=_prop_names)[0]):
-                    method_bodies.append(_lower_one(m, meta, struct_name=s.name,
-                                                   struct_def=s))
+                    method_bodies.append(_lower_one(m, meta, struct_name=_sdv.name,
+                                                   struct_def=_sdv))
                     # drop the generator method from the struct: gen_module's
                     # Phase 2a skips _supported_generator_methods anyway, and
                     # the body now lives as a top-level function
                     continue
-                if isinstance(m, N.FunctionDef) and getattr(m, 'is_async', False):
+                if m.is_async:
                     _isg = any(isinstance(n, N.YieldExpr) for n in _walk(m))
                     if _isg and _eligible_async_gen(m, is_method=True)[0]:
                         method_bodies.append(_lower_one_async_gen(
-                            m, meta, struct_name=s.name, struct_def=s))
+                            m, meta, struct_name=_sdv.name, struct_def=_sdv))
                         continue
                     if not _isg and _eligible_async(m, is_method=True)[0]:
                         method_bodies.append(_lower_one_async(
-                            m, meta, struct_name=s.name, struct_def=s))
+                            m, meta, struct_name=_sdv.name, struct_def=_sdv))
                         continue
                 _kept.append(m)
-            s.methods = _kept
+            _sdv.methods = _kept
             # A method that stays a method may still define a nested sync
             # generator that captures something (its own locals, or `self`);
             # hoist those out to top-level generators, as for a plain def.
-            for m in _kept:
-                if (isinstance(m, N.FunctionDef) and not getattr(m, 'is_generator', False)
-                        and not getattr(m, 'is_async', False)):
-                    method_bodies.extend(_hoist_method_nested_generators(m, s.name, meta))
+            for _k0 in _kept:
+                if not isinstance(_k0, N.FunctionDef):
+                    continue
+                _kf: N.FunctionDef = N._as_funcdef_node(_k0)
+                if not _kf.is_generator and not _kf.is_async:
+                    method_bodies.extend(_hoist_method_nested_generators(_kf, _sdv.name, meta))
         out.append(s)
     out = out + method_bodies
     out, nested_bodies, local_maps = _hoist_nested_async(out, meta)

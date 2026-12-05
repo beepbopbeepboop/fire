@@ -9724,45 +9724,48 @@ def _cps_import_stmt(gen, s) -> list[Instr]:
     return []  # imports are resolved at module scope; no-op in generators
 
 
-def _cpp_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
-    if isinstance(s, gimple_ctypes.PassStmt):
+def _cpp_stmt(gen, s: object, declared: dict, indent: str) -> list[Instr]:
+    # Direct class names, not `gimple_ctypes.X`: a module-alias attribute in `isinstance` never matches in
+    # the compiled compiler, so every statement fell through to the refusal ("unsupported statement in
+    # generator body: list" for any generator method, bootstrap-stage2-dumps:myinterpreter.py).
+    if isinstance(s, PassStmt):
         return []
     _hoisted = _cpp_hoist_yield_operands(gen, s, declared, indent)
     if _hoisted is not None:
         return _hoisted
-    if isinstance(s, gimple_ctypes.ExprStmt):
+    if isinstance(s, ExprStmt):
         return _cps_expr_stmt(gen, s, declared, indent)
-    if isinstance(s, gimple_ctypes.AssignStmt):
+    if isinstance(s, AssignStmt):
         return _cps_assign_stmt(gen, s, declared, indent)
-    if isinstance(s, gimple_ctypes.VarDecl):
+    if isinstance(s, VarDecl):
         return _cps_var_decl(gen, s, declared, indent)
-    if isinstance(s, gimple_ctypes.AugAssignStmt):
+    if isinstance(s, AugAssignStmt):
         return _cps_aug_assign(gen, s, declared, indent)
-    if isinstance(s, gimple_ctypes.WhileStmt):
+    if isinstance(s, WhileStmt):
         return _cps_while_stmt(gen, s, declared, indent)
-    if isinstance(s, gimple_ctypes.IfStmt):
+    if isinstance(s, IfStmt):
         return _cps_if_stmt(gen, s, declared, indent)
-    if isinstance(s, gimple_ctypes.BreakStmt):
+    if isinstance(s, BreakStmt):
         return [_cpp_ir_line(indent, 'break')]
-    if isinstance(s, gimple_ctypes.ContinueStmt):
+    if isinstance(s, ContinueStmt):
         return [_cpp_ir_line(indent, 'continue')]
-    if isinstance(s, gimple_ctypes.ReturnStmt):
+    if isinstance(s, ReturnStmt):
         return _cps_return_stmt(gen, s, indent)
-    if isinstance(s, gimple_ctypes.TryStmt):
+    if isinstance(s, TryStmt):
         return gen._cpp_try_stmt(s, declared, indent)
-    if isinstance(s, gimple_ctypes.RaiseStmt):
+    if isinstance(s, RaiseStmt):
         return gen._cpp_raise_stmt(s, indent)
-    if isinstance(s, gimple_ctypes.ForStmt):
+    if isinstance(s, ForStmt):
         if not s.is_async:
             return gen._cpp_for_stmt(s, declared, indent)
         return gen._cpp_async_for_stmt(s, declared, indent)
-    if isinstance(s, gimple_ctypes.WithStmt):
+    if isinstance(s, WithStmt):
         return gen._cpp_with_stmt(s, declared, indent)
-    if isinstance(s, gimple_ctypes.AssertStmt):
+    if isinstance(s, AssertStmt):
         return []  # assert is a no-op in compiled generators
-    if isinstance(s, gimple_ctypes.MultiAssignStmt):
+    if isinstance(s, MultiAssignStmt):
         return _cps_multi_assign_stmt(gen, s, declared, indent)
-    if isinstance(s, gimple_ctypes.ComptimeVarStmt):
+    if isinstance(s, ComptimeVarStmt):
         # `comptime NAME = <value>` inside an async/generator coroutine
         # body -- test_tracing.mojo's own real shape (`comptime s1 =
         # "ENABLED: ..." if enabled else "DISABLED: ..."`, feeding a
@@ -9785,15 +9788,15 @@ def _cpp_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # "unsupported identifier" refusal there -- never a silent
         # wrong value.
         return []
-    if isinstance(s, (gimple_ctypes.GlobalStmt, NonlocalStmt)):
+    if isinstance(s, (GlobalStmt, NonlocalStmt)):
         return []  # global declarations are compile-time-only in generators
-    if isinstance(s, (gimple_ctypes.ImportStmt, gimple_ctypes.FromImportStmt)):
+    if isinstance(s, (ImportStmt, FromImportStmt)):
         return _cps_import_stmt(gen, s)
-    if isinstance(s, gimple_ctypes.FunctionDef):
+    if isinstance(s, FunctionDef):
         return []  # nested function definitions are compiled separately
-    if isinstance(s, gimple_ctypes.DelStmt):
+    if isinstance(s, DelStmt):
         return []  # del on a generator local is a no-op (compile-time)
-    if isinstance(s, gimple_ctypes.MatchStmt):
+    if isinstance(s, MatchStmt):
         return gen._cpp_match_stmt(s, declared, indent)
     raise gimple_exprtypes._UnsupportedGeneratorShape(
         f"unsupported statement in generator body: {type(s).__name__}")
@@ -10147,6 +10150,20 @@ def _cpp_drain_generator_args(gen, fn):
             out.append(st)
         return out
 
+    # Nothing to drain (the overwhelmingly common case): leave `fn.body` exactly as it is. `walk` rebuilds
+    # the statement list through `out.append(st)` on an untyped loop variable, and in the compiled compiler
+    # that appends BOXED handles, so every later `for s in fn.body` handed `_cpp_stmt` a box instead of a
+    # node ("unsupported statement in generator body: list" for every generator METHOD,
+    # bootstrap-stage2-dumps:myinterpreter.py). The scan is read-only.
+    _needs_drain = False
+    for _dn in gimple_exprtypes._walk_ast(fn):
+        if isinstance(_dn, G.ExprStmt) and isinstance(_dn.value, G.YieldFromExpr):
+            if is_wrapped_gen_call(_dn.value.value):
+                _needs_drain = True
+        elif isinstance(_dn, G.ForStmt) and is_wrapped_gen_call(_dn.iterable):
+            _needs_drain = True
+    if not _needs_drain:
+        return fn
     fn.body = walk(fn.body)
     _walk_ast_invalidate(fn)
     return fn
