@@ -424,6 +424,45 @@ bugs/CODEGEN_PEP750_tstring_gimple_lowering.md), so this work adds none; build_s
 test_type_string_ratchet and test_gimple_lint each have failures that this work did not add (0 added
 `gen._emit(`/`endswith('*')` lines since 0578c9397). Not run: bootstrap / gate (owner's call).
 
+## Status 2026-12-05 — pydiff:40 22 -> 12 differing programs; the next wall is `Type` objects in the compiled compiler
+
+Landed after the 2026-12-04b entry (commits 29a23fc63 and the four after it), each found by tracing one
+divergent probe with lldb:
+
+- constructor literal evidence reached the wrong parameter: the `__init__` parameter list compared an
+  unpacked name `!= 'self'` by pointer (so `self` led the list), the struct-method signature loop tested
+  `ptype is None` (absent annotation = word 0), and `getattr(x, 'param_defaults')` on an untyped receiver
+  made `pname in defaults` true for every parameter once any default existed (module_gen.py).
+- `_inferred_param_types.get(fn, {}).get(p)` misses were the truthy None box, so a parameter's FIRST
+  observation was never recorded: `_ipt_get` (presence tests, '' when absent) at the five gates;
+  `_param_ctype` (funcs_shared.py) used `ptype is None` so a forwarded `mk(v)` was `int64_t` at its
+  definition and `char *` at its prototype.
+- `_get_actual_type` / global reads / raw `_elem_types` reads handed a `Type` OBJECT to a `str` consumer.
+
+Measured: corpus 18/18 identical; `pydiff:40` every program rc=0; still different (12): classes_08 (516
+lines), 14 (73), 25 (212), 26 (589), 28 (13), 30 (8), 38 (86), containers_01/03/06/07/10/20.
+
+NEXT WALL (reproduced by `k6`: `r.xs = []; r.xs.append(E(..)); print(r.xs[1].amount)` -> `_t22.amount`
+where the reference emits `_t22->amount`): `gen._elem_types` / `_actual_types` hold interned `Type`
+objects (GIR stage 4). In the compiled compiler `isinstance(v, gir_types.Type)` on an untyped `v` is False
+(attribute read off the module alias `gir_types`), so `_elem_stored` / `_elem_name` / `_elem_of` fall to
+`_as_str(v)` and return the object pointer as a string (lldb: `_get_actual_type` returned an object whose
+header word is 0x28035a and whose first field points at the `Type` class descriptor; "Z\x03(" as text).
+Tried and reverted: a NAME import (`from mojo.ir.types import Type as _GirType`) makes the isinstance
+true, but then the `Type` branches run and `AttributeError: name` appears (m5, classes_01): a dynamic
+`.name` read on a `Type` — `Type`'s fields are not in the closure's struct tables. The fix is both halves:
+the name import AND typed `.name`/`.kind`/`.bits` reads (`_et: Type = v; _et.name`) at every `Type`
+consumer in mojo/middle/types.py, mojo/ir/types.py methods that compare `self is INT` (module-global
+identity), emit_infra `_elem_of`, emit_loops `_get_actual_type`; or stop storing `Type` in
+`_actual_types` (declared `dict[str, str]`). Probe with `k6`/`k7`-shaped files after each step.
+
+Verification (no gate/bootstrap run): compile_stdlib `FAILED: 30 (0 expected, 30 unexpected)` — identical to
+upstream commit 0578c9397 in a clean worktree (all `t"..."`, bugs/CODEGEN_PEP750_tstring_gimple_lowering.md);
+build_stdlib_dylib 16 modules skipped, built; test_ownership_check 40/40; test_tsolve OK;
+test_type_lattice_predicates 0 failures; test_link_mode 57/57; `c_oracle check` 288 programs + 35 coroutine
+programs identical; test_gimple_lint 2 failures not from this work (`2 binary operations are spelled as
+text`; `rt_sigs.py` was stale from upstream's t-string runtime and is regenerated here).
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
