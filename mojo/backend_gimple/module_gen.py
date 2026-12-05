@@ -10425,10 +10425,19 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             # omitted it and gcc rejected every access with
             # `'Parser' has no member named '_lazy_import_blockers'`.
             '_lazy_import_blockers': 'MojoList *',
-            # `Parser._try_finally_stack` (PEP 765): (try line, finally line) pairs pushed around a
+            # `Parser._try_finally_stack` (PEP 765): (try line, finally line,
+            # enclosing loop depth) triples pushed around a
             # `finally` body so `return`/`break`/`continue` inside it can be refused. Same
             # missing-row failure as the two above.
             '_try_finally_stack': 'MojoList *',
+            # `Parser._loop_depth`: number of lexical loops being parsed, so a
+            # `break`/`continue` in a loop opened INSIDE a `finally` is not
+            # mistaken for one that would exit that finally (real: CPython
+            # 3.14's `shutil.py`, `asyncio/locks.py`). Written by
+            # `_parse_funcdef`/`_parse_while`/`_parse_for`/`_parse_comptime_for`
+            # and read by the PEP 765 checks. Same missing-row failure as the
+            # two above.
+            '_loop_depth': 'int64_t',
             # `_last_bracket_variadics`: the `*Name: Type` variadic bracket
             # parameters of the last bracket list parsed. The dataclass
             # declaration was added alongside this row — the hardcoded layout

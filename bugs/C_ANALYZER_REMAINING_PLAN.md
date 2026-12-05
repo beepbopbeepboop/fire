@@ -37,12 +37,16 @@ not one of the codegen parts below.
 - **Part 8** — verified close; no runtime issues. Anonymous names struct member generation works; `nm .tmp/out/cam1` shows defined `_parser_anonymous_names` T-symbols.
 - **Runtime marker wall (2026-12-05)** — `_gmp_compile_imports` marked every ATTEMPTED module name in `_compiled_modules` before `_compile_imported_module` could report "no source found", so `_uncompiled_module_marker` read a Python stdlib module (`argparse`) as compiled and silently stubbed `argparse.ArgumentParser(...)` to the receiver (0); the downstream `parser.add_argument(...)` then died with an unexplained `AttributeError`. The name is now discarded when nothing was emitted and no candidate source exists (only the no-source case: `.mojoc` artifacts and rolled-back failures resolved a real file). New `test_link_mode.py::test_uncompiled_module_marker_raises_from_a_sibling_module` pins it. cam1 now exits 1 with the named `NotImplementedError: argparse.ArgumentParser: module 'argparse' is not compiled into this binary` at `parse_args` — the true remaining wall is that no Python stdlib module is compiled into the binary (a feature gap, not a link/codegen bug).
 - runtime: `mojo_raise` now prints a backtrace on unhandled exceptions (`runtime/fire_runtime.c`, commit `ccb3bcd4c`) — debugging aid.
+- **Parse wall (2026-12-05)** — the PEP 765 `finally` check refused legal source: a `break`/`continue` whose target loop is opened INSIDE the `finally` (real: CPython 3.14.6's `Lib/shutil.py:727`, `Lib/asyncio/locks.py:285`). `Parser._loop_depth` plus a third element on `_try_finally_stack` now refuses only jumps that leave the finally, and `_parse_funcdef` clears both around a nested body so a `return` in a nested `def` is legal. A parse sweep of all 595 `.py` files under CPython 3.14.6's `Lib/` went from 2 failures to 0; `test_new_syntax_parsing.py::test_pep765_finally_loop_nesting` pins it. Also: the reproduction that can see the stdlib is a build of the entry from the REAL CPython checkout (`.tmp/ca` is under this repo, whose `Lib/` has no `os.py`, so `cpython_lib_root` can never find one there).
 
 ## Shared verification gate (every part)
 
 1. `python3 -m py_compile <touched files>`.
-2. **stdlib-syntax** `python3 compile_stdlib.py` → `FAILED: 30 (0 expected, 30 unexpected)`, `Refusals: 0`, exit 0 (baseline).
-3. **stdlib-dylib** `python3 build_stdlib_dylib.py` → exit 0; **`skip <module>:` count not increased**; `0 misresolved` / `0 undefined`.
+2. **stdlib-syntax** `python3 compile_stdlib.py` → baseline **`PASSED: 580`,
+   FAILED: 30 (0 expected, 30 unexpected)**. The `U` count must not increase
+   (the 30 are pre-existing, which is why the script itself exits 1); a
+   `skip <module>:` line is not this step's verdict.
+3. **stdlib-dylib** `python3 build_stdlib_dylib.py` → exit 0; **`skip <module>:` count not increased** (baseline 16); `0 misresolved` / `0 undefined`.
 4. targeted quick test(s) named in the part + `test_gimple_generator_runner.py` A/B vs. base `cf871115a` (same 501/13-pre-existing) where generators are touched.
 5. `python3 tools/dangling_doc_refs.py --ratchet` clean.
 6. c-analyzer repro named in the part, **twice** (this closure is known run-to-run nondeterministic; see `_ambient`/module-compile-order notes in the bug doc).

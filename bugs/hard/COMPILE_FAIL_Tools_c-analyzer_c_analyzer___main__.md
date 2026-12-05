@@ -2418,3 +2418,62 @@ not a compiled module). Only the NO-SOURCE case changes:
   `set()` support).
 - Issue 4 (contextlib async/coroutine, `bugs/C_ANALYZER_PART6_contextlib_async.md`)
   remains not started.
+
+## 2026-12-05 (2) — the parse wall: PEP 765 was refusing legal `finally` loops
+
+**Building the entry from the real CPython checkout is the reproduction that
+matters, and it did not get past the PARSER.** `imports.cpython_lib_root`
+walks the entry file's ancestors for a `Lib/os.py`, so a build of
+`.tmp/ca/c_analyzer/__main__.py` can never see this host's Python stdlib
+(the corpus copy sits under this repo, whose `Lib/` has no `os.py`). Built
+from its home,
+
+    python3 fire.py build -o .tmp/out/cam_real \
+        /Users/mrs/net/Python-3.14.6/Tools/c-analyzer/c_analyzer/__main__.py
+
+the closure reaches `Lib/shutil.py` (pulled in by `argparse` → `gettext` →
+`shutil`) and died with
+
+    SyntaxError: Lib/shutil.py:727:17: 'continue' not allowed inside a 'finally' block
+
+### Root cause: the PEP 765 check ignored which loop the jump targets
+`Parser._parse_break` / `_parse_continue` / `_parse_return` refused the
+statement whenever ANY try-finally was on the stack. That is not PEP 765's
+rule. CPython forbids (an error since 3.15) a jump that would leave the
+`finally` block; a `break`/`continue` whose TARGET loop is opened INSIDE the
+finally stays inside it and is legal. `Lib/shutil.py:727` is exactly that
+shape (`finally: while stack: ... if func is not os.close: continue`), and
+`Lib/asyncio/locks.py:285` is its `break` twin.
+
+A `return` has no such target-loop exception — any return in a finally body
+leaves through that finally — but it is still scoped to the FUNCTION: a
+nested `def` inside a `finally` is a separate frame, so its `return` never
+touches the enclosing finally. The blanket check refused that too.
+
+### Fix
+- `Parser._loop_depth` counts lexical loops (`_parse_while`, `_parse_for`,
+  `_parse_comptime_for`, `else` suites included — they belong to the loop).
+- The `_try_finally_stack` entry gained the enclosing loop depth as its third
+  element, so `_parse_break`/`_parse_continue` refuse only when
+  `_loop_depth <= finally's depth`.
+- `_parse_funcdef` saves, clears, and restores both the finally stack and the
+  loop depth around the body (in a `try`/`finally`, so `recover=True` keeps
+  its state).
+- The Parser struct layout row (`module_gen.py`) gained `_loop_depth`.
+
+### Evidence
+A parse-only sweep of every `.py` under CPython **3.14.6**'s `Lib/`
+(595 files, excluding `test/`, `idlelib`, `site-packages`): **2 failures
+before, 0 after** — both were this false positive. New
+`test_new_syntax_parsing.py::test_pep765_finally_loop_nesting` pins the two
+illegal shapes AND the four legal ones (loop inside finally, loop's `else`,
+nested `def`'s return, nested `def`'s break in its own loop).
+
+Cursorily re-checked that the generated C for `fire_compiler.py` itself is
+type-clean under `gcc-mp-15 -fgimple -fsyntax-only` (only the expected
+`do_imports=False` implicit-declaration for a sibling), because the parser
+is inside the self-host closure and the new field/triple must lower there.
+
+### Still open
+Same feature gap as (1): no Python stdlib module is compiled into the
+binary, so `argparse` is the first honest wall once the closure parses.
