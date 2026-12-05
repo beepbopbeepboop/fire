@@ -1,7 +1,11 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** implementation in progress. Parts 1, 3, 5, 7 landed (see
-commit log); Part 8 is verify-and-close; Parts 2, 4, 6 remain.
+**Status:** implementation in progress. Parts 1, 2, 3, 5, 7 landed (see
+commit log); Part 8 is verify-and-close; Part 6 (contextlib async/coroutine
+codegen) **not started**; Part 4's IndexError fixture bug patched
+(`commands=COMMANDS` in `.tmp/ca/c_analyzer/__main__.py`) and rebuild, but
+the rebuilt binary now stops on the dict-vs-list container-parameter typing
+gap in `c_common.scriptutil.add_commands_cli`'s `commands` param.
 
 **Landed so far (this session, all committed, each with its own commit):**
 
@@ -9,6 +13,10 @@ commit log); Part 8 is verify-and-close; Parts 2, 4, 6 remain.
   (`mojo_box_none()`) instead of the integer 0 (`mojo/middle/calls_shared.py::_default_expr_to_pair`, commit
   `bf007001f`). `read_table`'s `_normalize_fix_read(fix)` then sees `fix is None`, so the c-analyzer
   consumer `test_gimple_tables_consumer_link` passes.
+- **Part 2** — C++ compilation fixes (`cf871115a`, `448524331`): convert `int64_t` to
+  `char*` in `_MojoCppExc` raise (`_cpp_raise_stmt`) and fix loop-variable scope in
+  `match_filter_forward` (`_cpf_list_iter_cursor`, `_cpf_named_target_iter_expr`,
+  `_iter_list_expr`); no link_inline_module.cpp errors; `py_compile` OK.
 - **Part 3** — `set()` no-arg inside a compiled generator/coroutine body
   now lowers to `mojo_set_new ()` (`mojo/backend_gimple/cpp_core.py`,
   commit `8a45c0870`). Previously fell through to the generic
@@ -77,17 +85,23 @@ re-run the shared gate at the end of every part.
   cpp-eligible (or `set()` supported in compiled generators).
 - **`bugs/C_ANALYZER_PART4_runtime_crash_pprint.md`** — built c-analyzer
   crashes at runtime (`IndexError` on `.tmp/ca`; `AttributeError: pprint`
-  seen); separate from linking.
+  seen); separate from linking. IndexError root cause = corpus fixture bug
+  (`commands={k: v[1] for k, v in COMMANDS.items()}` → `commands=COMMANDS`;
+  CPython raises `ValueError` on any argv); patched `.tmp/ca`, rebuild, but
+  now stops at dict-vs-list container-parameter typing for `add_commands_cli`'s
+  `commands` param (`TypeError: object is not iterable`).
 - **`bugs/C_ANALYZER_PART5_parent_typing.md`** — reused local `parent`
   typed `char *` vs struct (`_infer_local_var_types_core` /
   `TypeLattice.join_all`). (= bug-doc **Issue 2**.)
 - **`bugs/C_ANALYZER_PART6_contextlib_async.md`** — contextlib async /
   coroutine codegen in `mojo/backend_gimple/cpp_async.py`. (= **Issue 4**.)
+  **NOT started**; large feature-sized scope; explicit "not fixed."
 - **`bugs/C_ANALYZER_PART7_module_name_canonicalization.md`** — canonical
   name for a file reached under multiple spellings; most-qualified wins;
   known hang hazard. (bug-doc module-name section.)
 - **`bugs/C_ANALYZER_PART8_anonymous_names.md`** — `anonymous_names`
-  (= **Issue 3**); stale/not applicable; verify-and-close.
+  (= **Issue 3**); stale/not applicable; **verify-and-close** (nm confirmed
+  no undefined `anonymous_names` symbol; defined in current builds).
 
 ## Ordering
 
