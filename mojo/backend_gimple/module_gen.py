@@ -4115,6 +4115,22 @@ def _module_class_attr_global_stores(gen, cls):
     return stores
 
 
+def _ipt_get(gen, fn_name, pname) -> str:
+    """`gen._inferred_param_types[fn_name][pname]`, or `''` when either level is absent.
+
+    Presence tests, not `.get(fn, {}).get(pname)`: in the compiled compiler an untyped `.get()` miss is
+    the truthy shared None box, so `cur is None` was never true and a parameter's first observation
+    (`mk(v)` forwarding `v` to a constructor) was never recorded."""
+    _f: str = _as_str(fn_name)
+    _p: str = _as_str(pname)
+    if _f not in gen._inferred_param_types:
+        return ''
+    _tbl: dict = _as_dict(gen._inferred_param_types[_f])
+    if _p not in _tbl:
+        return ''
+    return _as_str(_tbl[_p])
+
+
 def _ctor_param_evidence(gen, struct_name, param, xf_own) -> str:
     """The literal-evidence ctype for `<struct>::<param>` of an UNANNOTATED
     `__init__` parameter, or `''` when there is none.
@@ -8301,8 +8317,8 @@ def _gmp_struct_params_from_observations(self, _STRUCT_FALLBACKS: list[str], _fn
                 continue
             if pname in ann:
                 continue                         # respect explicit annotation
-            cur = self._inferred_param_types.get(callee, {}).get(pname)
-            if cur is not None and cur not in _STRUCT_FALLBACKS:
+            cur = _ipt_get(self, callee, pname)
+            if cur and cur not in _STRUCT_FALLBACKS:
                 continue
             self._inferred_param_types.setdefault(callee, {})[pname] = _st
 
@@ -14193,13 +14209,13 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
                 continue                         # not unanimous double / char *
             if pname in ann:
                 continue                         # respect explicit annotation
-            cur = self._inferred_param_types.get(callee, {}).get(pname)
+            cur = _ipt_get(self, callee, pname)
             # A `MojoList *` guess (the parameter is sliced / indexed and nothing else
             # said what it is) yields to a UNANIMOUS string observation: a string
             # literal at every call site is proof, and a real list there would be a
             # TypeError in Python (the method contract in `_apply_method_scalar_obs`
             # makes the same call).
-            if gimple_ctypes.TypeLattice.is_int_word_or_none(cur) or (gimple_ctypes.TypeLattice.is_list(cur) and _has_cs):
+            if not cur or gimple_ctypes.TypeLattice.is_int_word_or_none(cur) or (gimple_ctypes.TypeLattice.is_list(cur) and _has_cs):
                 resolved_type = 'double' if _has_dbl else 'char *'
                 self._inferred_param_types.setdefault(callee, {})[pname] = resolved_type
 
@@ -19572,7 +19588,7 @@ def gen_module_impl(self, stmts: list):
                     continue                 # respect explicit annotation
                 if pname in defaults:
                     continue                 # respect default-value inference
-                cur = self._inferred_param_types.get(key, {}).get(pname)
+                cur = _ipt_get(self, key, pname)
                 # A usage-heuristic 'MojoList *' is a GUESS on the str/list
                 # ambiguity axis, not resolved knowledge: _infer_param_types
                 # (gimple_gen_infra.py) types any subscripted/sliced-but-
@@ -19593,7 +19609,7 @@ def gen_module_impl(self, stmts: list):
                 # pointer addition and gcc -fgimple died with "internal
                 # compiler error: in build2, at tree.cc" (bugs/
                 # COMPILE_FAIL_Tools_gdb_libpython).
-                if gimple_ctypes.TypeLattice.is_int_word_or_none(cur) \
+                if not cur or gimple_ctypes.TypeLattice.is_int_word_or_none(cur) \
                         or (gimple_ctypes.TypeLattice.is_list(cur) and not types_is_double):
                     self._inferred_param_types.setdefault(key, {})[pname] = (
                         'double' if types_is_double else 'char *')
@@ -21289,8 +21305,8 @@ def gen_module_impl(self, stmts: list):
         for _an_pn, _an_pt in (_cfn.params or []):
             if _as_str(_an_pn) == pname and _an_pt is not None:
                 return False
-        _cur = self._inferred_param_types.get(callee, {}).get(pname)
-        return gimple_ctypes.TypeLattice.is_int_word_or_none(_cur)
+        _cur = _ipt_get(self, callee, pname)
+        return not _cur or gimple_ctypes.TypeLattice.is_int_word_or_none(_cur)
 
     _fl_changed = True
     while _fl_changed:
@@ -21442,8 +21458,7 @@ def gen_module_impl(self, stmts: list):
                 continue
             if _pn in ('self', 'cls'):
                 continue
-            _cur = self._inferred_param_types.get(_cs_fn.name, {}).get(_pn)
-            if _cur is None:
+            if not _ipt_get(self, _cs_fn.name, _pn):
                 self._inferred_param_types.setdefault(_cs_fn.name, {})[_pn] = _ct
 
     for s in all_functions:
@@ -21712,8 +21727,8 @@ def gen_module_impl(self, stmts: list):
                     _cp_st = self._ctor_lit_param_types.get(_cp_slot, '')
                     if not (gimple_ctypes.TypeLattice.ends_in_star(_cp_st) and _cp_st[:-2] in self.struct_field_types):
                         continue
-                    _cp_cur = self._inferred_param_types.get(_as_str(_cpn), {}).get(_cp_argn)
-                    if _cp_cur is not None and _cp_cur not in _STRUCT_FALLBACKS:
+                    _cp_cur = _ipt_get(self, _cpn, _cp_argn)
+                    if _cp_cur and _cp_cur not in _STRUCT_FALLBACKS:
                         continue
                     if _cp_cur == _cp_st:
                         continue
@@ -22398,8 +22413,8 @@ def gen_module_impl(self, stmts: list):
                         break
                 if _annot is not None:
                     continue  # respect an explicit annotation
-                _cur = self._inferred_param_types.get(_callee, {}).get(_pname)
-                if not (gimple_ctypes.TypeLattice.is_int_word_or_none(_cur)
+                _cur = _ipt_get(self, _callee, _pname)
+                if not (not _cur or gimple_ctypes.TypeLattice.is_int_word_or_none(_cur)
                         or gimple_ctypes.TypeLattice.is_list(_cur)):
                     continue  # body evidence already picked a real type
                 self._inferred_param_types.setdefault(_callee, {})[_pname] = 'MojoGenerator *'
