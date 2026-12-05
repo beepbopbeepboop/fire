@@ -16931,9 +16931,9 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     if not elem or gimple_ctypes.TypeLattice.is_word(elem):
         # Check if ov came from a subscript that returned a list with tracked nested elements
         if ov in gen._elem_types:
-            elem = gen._elem_types[ov]
+            elem = _elem_name(gen._elem_types[ov])
         elif ov in gen._nested_elem_types:
-            elem = gen._nested_elem_types[ov]
+            elem = _elem_name(gen._nested_elem_types[ov])
     # A list that records its own per-slot kinds (a mixed literal, a slice of
     # one, a module global holding one) reads each slot through the boxed
     # accessor, as the direct list branch does: its tracked element type is

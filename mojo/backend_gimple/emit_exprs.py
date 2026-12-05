@@ -1019,11 +1019,15 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
             _read_types = gen._module_global_field_type(_owner_s, name)
             if _read_types is not None:
                 _read_mod = _owner_s
+    # `gtype: str` typed locals: a tuple element / table value is an erased word in the compiled compiler,
+    # and `_actual_types[t] = gtype` below then stored a `Type` object (not text) that read back as garbage
+    # ("Z\x03(") -- `x = r.xs[1]` at module level lost `x`'s struct type (`.` instead of `->`).
+    gtype: str = ''
     if _read_types is not None:
-        gtype = _read_types[1]
+        gtype = _elem_name(_read_types[1])
         c_decl_from_owner = _read_types[0]
     else:
-        gtype = gen._global_var_types[name]
+        gtype = _elem_name(gen._global_var_types[name])
         c_decl_from_owner = None
     # Globals are stored at C level as int64_t (boxed pointers) except
     # for char * and simple int globals whose C type matches the Mojo type.
@@ -4115,7 +4119,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         tag = gen._call_expr('int64_t', 'mojo_read_type_tag', [('int64_t', addr)])
         return 'int64_t', tag
 
-    op = '->' if '*' in ot else '.'
+    op = '->' if '*' in _as_str(ot) else '.'
     struct_name = gimple_exprtypes._struct_name_of(ot)
     # A local recorded as nullable (e.g. a padded `zip_longest` slot that
     # can hold the model's NULL `None`) must not be dereferenced raw when a
@@ -4619,7 +4623,7 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
             return dst, nm
         if isinstance(node.left, gimple_ctypes.MemberExpr):
             ot, ov = gen.lower_expr(node.left.obj)
-            op = '->' if '*' in ot else '.'
+            op = '->' if '*' in _as_str(ot) else '.'
             sn = gimple_exprtypes._struct_name_of(ot)
             field_type = gen.struct_field_types.get(sn, {}).get(node.left.member, vtype)
             gen._safe_coerce_emit(vtype, field_type, vv, f"{ov}{op}{node.left.member}")

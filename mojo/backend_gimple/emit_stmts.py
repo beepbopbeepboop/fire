@@ -2763,12 +2763,12 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # "Residual gap: caught exception objects" section.
             gen._emit_dynattr_setattr_dispatch(node.target.member, vtype, v, ot, ov)
         else:
-            op = '->' if '*' in ot else '.'
+            op = '->' if '*' in _as_str(ot) else '.'
             struct_name = gimple_exprtypes._struct_name_of(ot)
             known_fields = gen.struct_field_types.get(struct_name, {})
             _is_user_struct = struct_name in gen.struct_field_types
             if (( _is_user_struct and node.target.member not in known_fields)
-                    or (not _is_user_struct and '*' in ot)):
+                    or (not _is_user_struct and '*' in _as_str(ot))):
                 # A member write on a receiver whose DECLARED type has no
                 # such field — either a KNOWN user struct genuinely
                 # lacking the member, or a container/opaque pointer type
@@ -2822,7 +2822,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # unaffected") and so left this dereference behind.
             if (isinstance(node.target.obj, gimple_ctypes.IdentExpr)
                     and node.target.obj.name in getattr(gen, "_nullable_ptrs", ())
-                    and '*' in ot):
+                    and '*' in _as_str(ot)):
                 _nul = gen._new_temp('void *')
                 gen._cast_into(_nul, 'void *', ov)
                 _msg = "'NoneType' object has no attribute '" + node.target.member + "'"
@@ -3724,7 +3724,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             # narrowing cast, unlike ordinary C. Real repro: Tools/
             # i18n/pygettext.py's `Message.add_location`. See
             # COMPILE_FAIL_Tools_i18n_pygettext.
-            op = '->' if '*' in ot else '.'
+            op = '->' if '*' in _as_str(ot) else '.'
             struct_name = gimple_exprtypes._struct_name_of(ot)
             field_type = gen.struct_field_types.get(struct_name, {}).get(node.target.member, vtype)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
@@ -6074,7 +6074,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 # `_is_except_as_member_target`/`self._except_as_names`.
                 gen._emit_dynattr_setattr_dispatch(target.member, vtype, v, ot, ov)
                 continue
-            op = '->' if '*' in ot else '.'
+            op = '->' if '*' in _as_str(ot) else '.'
             # Coerce to the field's real declared C type (mirrors
             # _gen_stmt_AssignStmt's single-target MemberExpr branch just
             # above) instead of emitting a raw, uncoerced `->field = v`.
@@ -6096,7 +6096,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
             # MultiAssignStmt, which is why this branch needed its own copy).
             if (isinstance(target.obj, gimple_ctypes.IdentExpr)
                     and target.obj.name in getattr(gen, "_nullable_ptrs", ())
-                    and '*' in ot):
+                    and '*' in _as_str(ot)):
                 _nul = gen._new_temp('void *')
                 gen._cast_into(_nul, 'void *', ov)
                 _msg2 = "'NoneType' object has no attribute '" + target.member + "'"

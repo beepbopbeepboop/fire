@@ -204,10 +204,14 @@ def _get_actual_type(gen, ctype: str, val: str) -> str:
     """Get actual type, checking _actual_types for int64_t-stored pointers."""
     if _as_str(val) in getattr(gen, '_gen_handle_word_locals', ()):
         return ctype   # also bound to a generator handle: no single container kind
-    if gimple_ctypes.TypeLattice.is_word(ctype) and val in gen._actual_types:
-        return gen._actual_types[val]
-    if val in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, val)) and val in gen._actual_types:
-        return gen._actual_types[val]
+    # The table's values can be `Type` objects (stage 4 writers put the interned `Type`), and the table is
+    # declared `dict[str, str]`, so a plain read hands the compiled compiler an object pointer where text is
+    # meant ("Z\x03(" for `r.xs[1].amount`: `.` instead of `->`). Read through an untyped view and spell it.
+    _at: dict = _as_dict(gen._actual_types)
+    if gimple_ctypes.TypeLattice.is_word(ctype) and val in _at:
+        return _elem_name(_at[val])
+    if val in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, val)) and val in _at:
+        return _elem_name(_at[val])
     return ctype
 
 

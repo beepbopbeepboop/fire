@@ -190,7 +190,11 @@ def _elem_name(elem) -> str:
     is the exact inverse of `type_named` for the spellings the tables hold,
     so every text edge takes this rather than guessing."""
     if isinstance(elem, gir_types.Type):
-        return elem.name
+        # Typed view: `elem.name` on the untyped parameter is a dynamic getattr, which hands back the
+        # field's BOX in the compiled compiler -- the box pointer read as this `str` was garbage
+        # ("Z\x03(") and `_actual_types[t] = elem` then lost a list element's struct type.
+        _et: gir_types.Type = elem
+        return _as_str(_et.name)
     return _as_str(elem)
 
 

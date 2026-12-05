@@ -11089,7 +11089,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # `_actual_types` entries (if any) key on `ov`, and the caller's own
     # use of the receiver var is untouched.
     if (mangled == 'int64_t_as_unsafe_any_origin' and ot
-            and '*' in ot and not _is_cls_receiver):
+            and '*' in _as_str(ot) and not _is_cls_receiver):
         # fire_runtime DEFINES this as `int64_t
         # int64_t_as_unsafe_any_origin (int64_t v)` — a single int64_t
         # param. A pointer receiver (`Pointer(to=x)`) hands over its
