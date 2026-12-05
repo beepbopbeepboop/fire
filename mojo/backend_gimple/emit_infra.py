@@ -2800,9 +2800,14 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     # a name and the call site names the local, not the temp (funcs/08).
     _dkcr = getattr(gen, '_dict_key_callable_ret', None)
     if _dkcr:
-        for (_ck, _ckey) in list(_dkcr.keys()):
-            if _ck == src and (dst, _ckey) not in _dkcr:
-                _dkcr[(dst, _ckey)] = _dkcr[(src, _ckey)]
+        # Index the key tuple and read the value through the ORIGINAL key object: unpacking
+        # `(_ck, _ckey)` erases both slots in the compiled compiler, so the rebuilt `(src, _ckey)` was a
+        # different dict key than the stored one and `_dkcr[(src, _ckey)]` raised KeyError
+        # (bootstrap-stage2-dumps:myinterpreter.py).
+        _dk_keys: list = list(_dkcr.keys())
+        for _dk in _dk_keys:
+            if _as_str(_dk[0]) == src and (dst, _as_str(_dk[1])) not in _dkcr:
+                _dkcr[(dst, _as_str(_dk[1]))] = _dkcr[_dk]
     if src in gen._func_value_names and dst not in gen._func_value_names:
         gen._func_value_names[dst] = gen._func_value_names[src]
     if src in gen._builtin_method_values and dst not in gen._builtin_method_values:
