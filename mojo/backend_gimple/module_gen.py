@@ -22302,10 +22302,14 @@ def gen_module_impl(self, stmts: list):
     for _sd in stmts:
         if not isinstance(_sd, StructDef):
             continue
-        for m in _sd.methods:
-            if not (isinstance(m, FunctionDef) and id(m) in _generator_fns
-                    and id(m) not in _async_fns):
+        for _m0 in _sd.methods:
+            if not (isinstance(_m0, FunctionDef) and id(_m0) in _generator_fns
+                    and id(_m0) not in _async_fns):
                 continue
+            # Typed view of the list element: `m.body` on the erased element read the wrong field in the
+            # compiled compiler, so `_cpp_stmt` met a `list` as a statement (bootstrap-stage2-dumps:
+            # myinterpreter.py, `Template.__iter__`).
+            m: FunctionDef = _as_funcdef_node(_m0)
             key = (_sd.name, m.name)
             if key in _gen_method_keys_done:
                 continue
@@ -22313,7 +22317,7 @@ def gen_module_impl(self, stmts: list):
                 continue
             try:
                 cpp_text, value_ctype, base, param_ctypes = \
-                    self._gen_cpp_generator_unit(m, struct_name=_sd.name, struct_def=_sd)
+                    self._gen_cpp_generator_unit(m, _sd.name, None, _sd)
             except _UnsupportedGeneratorShape as e:
                 self._cpp_refusal_reasons.setdefault(m.name, str(e))
                 _debug_note(f'generator method {_sd.name}.{m.name!r} not '

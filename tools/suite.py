@@ -2991,7 +2991,9 @@ test('bootstrap-stage2-cc', ['stage2/mojo'], driver='make', mem='small',
 fanout('bootstrap-stage2-dumps',
        ['./mojo', '--dump', '../{file}'],
        items=BOOTSTRAP_INPUTS, cwd='stage2',
-       env={'MOJO_HOME': '..', 'PYTHONPATH': '..'}, mem='tiny',
+       env={'MOJO_HOME': '..', 'PYTHONPATH': '..'}, mem='small',
+       memwhy='doc/POLICY_memory_over_4gb.md: the compiled compiler dumping fire_compiler.py peaks 4.1 GB '
+              '(CODEGEN_bootstrap_resource_blowup); every other item is under 1.5 GB',
        deps=['bootstrap-stage2-cc'], reject=SELFHOST_DUMP_REJECT,
        items_are_files=True,
        desc='stage2: the compiled binary dumps every source')

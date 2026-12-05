@@ -13144,7 +13144,7 @@ def _mark_varargs_pack(gen, lst: str) -> None:
     gen._rt_void('mojo_mark_as_tuple', [lst])
 
 
-def _bind_vararg_spread_call(gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
+def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: list, kwarg_dict: dict,
                              kwarg_exprs=None):
     """`f(a, *xs, **kw)` for a callee that declares BOTH a real `*args` pack
     and `**kwargs`: bind the spread's elements where a positional list of them
@@ -13193,7 +13193,9 @@ def _bind_vararg_spread_call(gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
     # the node -> pair mapping is a span per argument node, not 1:1.
     _spans = []
     _pi = 0
-    for _ai, _an in enumerate(node.args):
+    _nargs: list = node.args
+    for _ai in range(len(_nargs)):
+        _an = _nargs[_ai]
         _n = 1
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
             _els = getattr(_an.operand, 'elements', None)
@@ -13209,8 +13211,10 @@ def _bind_vararg_spread_call(gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
     _star_start = -1
     _dstar_i = -1
     _dstar_start = -1
-    for _ai, _st0, _n0 in _spans:
-        _an = node.args[_ai]
+    for _sp in _spans:
+        _ai = _sp[0]
+        _st0 = _sp[1]
+        _an = _nargs[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
             if _star_i >= 0:
                 return None
@@ -13225,8 +13229,9 @@ def _bind_vararg_spread_call(gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
         return None
     if _dstar_i >= 0 and _dstar_i < _star_i:
         return None
-    if any(i > _star_i and i != _dstar_i for i in range(len(node.args))):
-        return None
+    for _ci in range(len(_nargs)):
+        if _ci > _star_i and _ci != _dstar_i:
+            return None
     if _dstar_i >= 0:
         _dt = _as_str(arg_pairs[_dstar_start][0])
         if not (gimple_ctypes.TypeLattice.is_dict(_dt)
@@ -13236,14 +13241,28 @@ def _bind_vararg_spread_call(gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
     # The callee's concrete parameter names (`*args`/`**kwargs` removed) sit
     # at C slots 0.._vslot-1 and then one slot LATER than their index, because
     # the pack owns a slot of its own.
-    _names = (gen._func_param_names.get(fname)
-              or gen._func_param_names.get(fname_raw) or [])
+    # Presence tests into typed locals, not `d.get(a) or d.get(b) or []`: an untyped `.get()` miss is the
+    # truthy None box in the compiled compiler, so the `or` chain stopped at it and the loop below iterated
+    # a None (SEGV in mojo_list_get_boxed, bootstrap-stage2-dumps:myinterpreter.py).
+    _pnames_tbl: dict = gen._func_param_names
+    _names: list = []
+    if _as_str(fname) in _pnames_tbl:
+        _names = _pnames_tbl[_as_str(fname)]
+    elif _as_str(fname_raw) in _pnames_tbl:
+        _names = _pnames_tbl[_as_str(fname_raw)]
     _ptypes = _callee_expected_params(gen, fname, fname_raw)
     _dflts = {}
-    for _td in (gen._func_param_defaults.get(fname)
-                or gen._func_param_defaults.get(fname_raw) or []):
-        if isinstance(_td, tuple) and len(_td) == 2:
-            _dflts[_as_str(_td[0])] = _td[1]
+    _pdefs_tbl: dict = gen._func_param_defaults
+    _pdefs_key: str = ''
+    if _as_str(fname) in _pdefs_tbl:
+        _pdefs_key = _as_str(fname)
+    elif _as_str(fname_raw) in _pdefs_tbl:
+        _pdefs_key = _as_str(fname_raw)
+    if _pdefs_key:
+        _pdl: list = _pdefs_tbl[_pdefs_key]
+        for _td in _pdl:
+            if isinstance(_td, tuple) and len(_td) == 2:
+                _dflts[_as_str(_td[0])] = _td[1]
     if not _dflts:
         _tfd = (getattr(gen, '_analysis_funcs', None) or {}).get(_as_str(fname_raw))
         for _tpn, _tpd in (getattr(_tfd, 'param_defaults', None) or {}).items():
