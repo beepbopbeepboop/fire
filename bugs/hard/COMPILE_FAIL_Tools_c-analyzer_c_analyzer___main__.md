@@ -2331,15 +2331,18 @@ fresh-cache `fire.py build` of `.tmp/ca/c_analyzer/__main__.py` **twice**:
 `test_gimple_generator_runner` 501/13-pre-existing (A/B same 13);
 `test_dump_full_reports_closure_stubs` 5/5; `test_gimple_class_method_
 import_inlined`; `py_compile`. `dangling_doc_refs --ratchet` clean.
-
 ### Still open
 linking succeeds; remaining are NOT link-symbol issues in this doc:
 - runtime failure on the built c-analyzer (`IndexError: list index
   out of range` on `.tmp/ca`; `AttributeError: pprint` seen on other
   runs); NOT a link-symbol issue;
-- `read_table`/`parse_table`/`filter_forward` are LINK-fixed via WEAK stub
+- `parse_table`/`filter_forward` are LINK-fixed via WEAK stub
   but still print `unavailable in compiled mode` and return 0 at RUNTIME
   (need real cpp-generator eligibility; `filter_forward`'s `set(...)`);
-- Issue 2 (`parent`), Issue 3 (stale `anonymous_names`), Issue 4
+- Issue 2 (`parent`), Issue 4
   (contextlib async/coroutine), relative/absolute module-name
   canonicalization, and `_UnsupportedGeneratorShape` on `filter_forward`.
+
+***Issue 3 (`anonymous_names`)** — verified-and-close on current
+builds: no undefined `anonymous_names` / `anonymous_names_*` symbol
+appears; the earlier report is resolved, not a fix target.**

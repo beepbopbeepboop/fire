@@ -1,10 +1,14 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** implementation in progress. Parts 3, 5, 7 landed (see commit
-log); Part 8 is verify-and-close; Parts 1, 2, 4, 6 remain.
+**Status:** implementation in progress. Parts 1, 3, 5, 7 landed (see
+commit log); Part 8 is verify-and-close; Parts 2, 4, 6 remain.
 
 **Landed so far (this session, all committed, each with its own commit):**
 
+- **Part 1** — a `None` default on a WORD parameter now pads to a boxed None
+  (`mojo_box_none()`) instead of the integer 0 (`mojo/middle/calls_shared.py::_default_expr_to_pair`, commit
+  `bf007001f`). `read_table`'s `_normalize_fix_read(fix)` then sees `fix is None`, so the c-analyzer
+  consumer `test_gimple_tables_consumer_link` passes.
 - **Part 3** — `set()` no-arg inside a compiled generator/coroutine body
   now lowers to `mojo_set_new ()` (`mojo/backend_gimple/cpp_core.py`,
   commit `8a45c0870`). Previously fell through to the generic
