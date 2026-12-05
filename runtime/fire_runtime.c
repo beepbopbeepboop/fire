@@ -826,6 +826,9 @@ void mojo_raise(void)
      * far from the real cause. Fail loudly and immediately instead. */
     if (_mojo_exc_top < 0) {
         fprintf(stderr, "Unhandled exception: %s\n", mojo_exc_msg_get());
+        void *_bt[64];
+        int _n = backtrace(_bt, 64);
+        backtrace_symbols_fd(_bt, _n, 2);
         exit(1);
     }
     if (_mojo_exc_top >= MOJO_EXC_STACK_MAX) {
