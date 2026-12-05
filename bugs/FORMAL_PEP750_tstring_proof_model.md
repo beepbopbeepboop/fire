@@ -63,6 +63,7 @@ No `Template`/`Interpolation` types exist in Lean, and the proof generator emits
 ### 2026-12-04: Progress
 - Runtime support: ✅ `mojo_template_build_simple()` implemented
 - Gimple lowering: ✅ implemented
+- Parser/Interpreter: ✅ complete with full self-documenting support
 - Stdlib rebuild: ⚠️ stdlib dylib build has errors
 
 ### Depends On
