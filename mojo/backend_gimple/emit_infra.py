@@ -11302,6 +11302,15 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     the pairs unchanged, and a pair with no aligned AST node (a synthesized
     default or a spread expansion) is left alone rather than boxed blind."""
     gen._tagged_call_arg_vals = set()
+    # The pointer-view identity helpers (`_as_str(e: object) -> str` & co.) exist to put a
+    # STATIC type on a value without changing it. Their `e` parameter reads as box-holding
+    # (the body returns it as `str` against an `object` annotation), so a call with an
+    # argument that is already a `char *` boxed it with `mojo_box_from_str`, and the helper
+    # handed back the BOX pointer where the text was meant: `_as_str(list_ptr) in d` then
+    # missed a key that was present (a `for w in words` read `mojo_list_get_boxed_tagged`
+    # instead of `mojo_list_get_str`).
+    if _is_pointer_view_helper(_as_str(callee)):
+        return arg_pairs
     _names = getattr(gen, '_param_box_names', {}).get(_as_str(callee))
     # A parameter with a `= None` default is tagged by its DEFAULT (param_default_none_names),
     # not always by a call's argument, so an omitted argument must pad its None box even

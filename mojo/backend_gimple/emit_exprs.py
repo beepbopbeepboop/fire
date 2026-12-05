@@ -609,7 +609,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     - conversions: array of conversion chars
     - format_specs: array of format spec strings
     
-    Returns 'MojoTemplate *' type.
+    Returns 'MojoTStrTemplate *' type.
     """
     parts = node.parts  # List of (kind, text, spec, conv) tuples
     
@@ -639,7 +639,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         temp = gen._new_val('char *', f'{sname}')
         # Still return a Template with empty interpolations
         template_val = gen._call_expr(
-            'MojoTemplate *', 'mojo_template_build_simple',
+            'MojoTStrTemplate *', 'mojo_template_build_simple',
             [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
              ('int64_t', '0'),
              ('void **', 'NULL'),
@@ -647,7 +647,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
              ('char *', 'NULL'),
              ('char **', 'NULL')]
         )
-        return 'MojoTemplate *', template_val
+        return 'MojoTStrTemplate *', template_val
     
     # Evaluate each interpolation expression
     values_array = []
@@ -726,7 +726,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     
     # Call mojo_template_build_simple
     template_val = gen._call_expr(
-        'MojoTemplate *', 'mojo_template_build_simple',
+        'MojoTStrTemplate *', 'mojo_template_build_simple',
         [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
          ('int64_t', str(count)),
          ('void **', values_ptr),
@@ -735,7 +735,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
          ('char **', specs_ptr)]
     )
     
-    return 'MojoTemplate *', template_val
+    return 'MojoTStrTemplate *', template_val
 
 
 def _closure_value(gen, name: str, _ci) -> tuple:

@@ -3032,27 +3032,27 @@ char *mojo_re_escape(char *s);
  * The Interpolation structs are owned by the Template and freed with it. */
 typedef struct {
     char **strings;           // Array of string literals (count = interpolations + 1)
-    struct MojoInterpolation **interpolations;  // Array of Interpolation pointers
+    struct MojoTStrInterpolation **interpolations;  // Array of Interpolation pointers
     int64_t count;            // Number of interpolations (strings = count + 1)
-} MojoTemplate;
+} MojoTStrTemplate;
 
-typedef struct MojoInterpolation {
+typedef struct MojoTStrInterpolation {
     void *value;              // Evaluated expression value (boxed word)
     char *expression;         // Source text of expression (owned)
     char conversion;          // 'r', 's', 'a', or 0 for none
     char *format_spec;        // Format specifier string (owned, may be empty)
-} MojoInterpolation;
+} MojoTStrInterpolation;
 
 /* Template/Interpolation constructors and accessors */
-MojoInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec);
-MojoTemplate *mojo_template_new(char **strings, MojoInterpolation **interpolations, int64_t count);
-void mojo_template_free(MojoTemplate *t);
-char **mojo_template_strings(MojoTemplate *t);
-MojoInterpolation **mojo_template_interpolations(MojoTemplate *t);
-int64_t mojo_template_count(MojoTemplate *t);
+MojoTStrInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec);
+MojoTStrTemplate *mojo_template_new(char **strings, MojoTStrInterpolation **interpolations, int64_t count);
+void mojo_template_free(MojoTStrTemplate *t);
+char **mojo_template_strings(MojoTStrTemplate *t);
+MojoTStrInterpolation **mojo_template_interpolations(MojoTStrTemplate *t);
+int64_t mojo_template_count(MojoTStrTemplate *t);
 
 /* Simplified Template construction from template text and evaluated parts */
-MojoTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
+MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
                                           void **values, char **expressions,
                                           char *conversions, char **format_specs);
 

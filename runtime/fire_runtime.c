@@ -19020,8 +19020,8 @@ char *mojo_re_sub_fn(char *pattern, char *(*callback)(void *, char *), void *env
  * (generated code) owns the Template and must free it via mojo_template_free.
  * The Interpolation structs are owned by the Template and freed with it. */
 
-MojoInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec) {
-    MojoInterpolation *interp = (MojoInterpolation *)malloc(sizeof(MojoInterpolation));
+MojoTStrInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec) {
+    MojoTStrInterpolation *interp = (MojoTStrInterpolation *)malloc(sizeof(MojoTStrInterpolation));
     if (!interp) return NULL;
     interp->value = value;
     interp->expression = expression ? strdup(expression) : strdup("");
@@ -19030,8 +19030,8 @@ MojoInterpolation *mojo_interpolation_new(void *value, char *expression, char co
     return interp;
 }
 
-MojoTemplate *mojo_template_new(char **strings, MojoInterpolation **interpolations, int64_t count) {
-    MojoTemplate *t = (MojoTemplate *)malloc(sizeof(MojoTemplate));
+MojoTStrTemplate *mojo_template_new(char **strings, MojoTStrInterpolation **interpolations, int64_t count) {
+    MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
     
     t->count = count;
@@ -19044,7 +19044,7 @@ MojoTemplate *mojo_template_new(char **strings, MojoInterpolation **interpolatio
     }
     
     // Allocate and copy interpolations array
-    t->interpolations = (MojoInterpolation **)malloc(count * sizeof(MojoInterpolation *));
+    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
     if (!t->interpolations) { 
         for (int64_t i = 0; i <= count; i++) free(t->strings[i]);
         free(t->strings);
@@ -19058,7 +19058,7 @@ MojoTemplate *mojo_template_new(char **strings, MojoInterpolation **interpolatio
     return t;
 }
 
-void mojo_template_free(MojoTemplate *t) {
+void mojo_template_free(MojoTStrTemplate *t) {
     if (!t) return;
     if (t->strings) {
         for (int64_t i = 0; i <= t->count; i++) {
@@ -19068,7 +19068,7 @@ void mojo_template_free(MojoTemplate *t) {
     }
     if (t->interpolations) {
         for (int64_t i = 0; i < t->count; i++) {
-            MojoInterpolation *interp = t->interpolations[i];
+            MojoTStrInterpolation *interp = t->interpolations[i];
             if (interp) {
                 free(interp->expression);
                 free(interp->format_spec);
@@ -19080,15 +19080,15 @@ void mojo_template_free(MojoTemplate *t) {
     free(t);
 }
 
-char **mojo_template_strings(MojoTemplate *t) {
+char **mojo_template_strings(MojoTStrTemplate *t) {
     return t ? t->strings : NULL;
 }
 
-MojoInterpolation **mojo_template_interpolations(MojoTemplate *t) {
+MojoTStrInterpolation **mojo_template_interpolations(MojoTStrTemplate *t) {
     return t ? t->interpolations : NULL;
 }
 
-int64_t mojo_template_count(MojoTemplate *t) {
+int64_t mojo_template_count(MojoTStrTemplate *t) {
     return t ? t->count : 0;
 }
 
@@ -19106,10 +19106,10 @@ int64_t mojo_template_count(MojoTemplate *t) {
  * 
  * The function parses template_text to find {0}, {1}, etc. placeholders and
  * builds the strings array and interpolations array accordingly. */
-MojoTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
+MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
                                           void **values, char **expressions,
                                           char *conversions, char **format_specs) {
-    MojoTemplate *t = (MojoTemplate *)malloc(sizeof(MojoTemplate));
+    MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
     
     // Parse template_text to extract string parts and placeholder positions
@@ -19140,7 +19140,7 @@ MojoTemplate *mojo_template_build_simple(char *template_text, int64_t count,
     t->strings = (char **)malloc((count + 1) * sizeof(char *));
     if (!t->strings) { free(t); return NULL; }
     
-    t->interpolations = (MojoInterpolation **)malloc(count * sizeof(MojoInterpolation *));
+    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
     if (!t->interpolations) { free(t->strings); free(t); return NULL; }
     
     char *p = template_text;
@@ -19172,7 +19172,7 @@ MojoTemplate *mojo_template_build_simple(char *template_text, int64_t count,
                 
                 // Create interpolation
                 if (placeholder_num < count) {
-                    MojoInterpolation *interp = (MojoInterpolation *)malloc(sizeof(MojoInterpolation));
+                    MojoTStrInterpolation *interp = (MojoTStrInterpolation *)malloc(sizeof(MojoTStrInterpolation));
                     if (!interp) { continue; }
                     
                     interp->value = values ? values[placeholder_num] : NULL;
