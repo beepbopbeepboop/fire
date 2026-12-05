@@ -15563,8 +15563,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if (gimple_ctypes.TypeLattice.is_c_int(fname_raw) and len(arg_pairs) == 2
             and gimple_ctypes.TypeLattice.is_word_or_cstr(arg_pairs[0][0])
             and not gen._locally_binds_name('int')):
-        _ist, _isv = arg_pairs[0]
-        _ibt, _ibv = arg_pairs[1]
+        _ap__ist: list = arg_pairs[0]  # index, not unpack: a pair read as one value is a str in the compiled compiler
+        _ist = _ap__ist[0]
+        _isv = _ap__ist[1]
+        _ap__ibt: list = arg_pairs[1]  # index, not unpack: a pair read as one value is a str in the compiled compiler
+        _ibt = _ap__ibt[0]
+        _ibv = _ap__ibt[1]
         if not gimple_ctypes.TypeLattice.is_cstr(_ist):
             _isv = gen._cast('char *', gen._ensure_local(_ist, _isv))
         if not gimple_ctypes.TypeLattice.is_word(_ibt):
@@ -15589,7 +15593,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # behavior. A bare int arg (the common case) is unaffected: this
     # only intercepts when the argument ISN'T already int-shaped.
     if fname_raw in ('exit', 'quit') and len(arg_pairs) == 1:
-        _ex_t, _ex_v = arg_pairs[0]
+        _ap__ex_t: list = arg_pairs[0]  # index, not unpack: a pair read as one value is a str in the compiled compiler
+        _ex_t = _ap__ex_t[0]
+        _ex_v = _ap__ex_t[1]
         if not gimple_ctypes.TypeLattice.is_int_word_or_bool(_ex_t):
             _msg = gen._stringify_value(_ex_t, _ex_v)
             gen._emit_call('void', '', 'mojo_print_stderr', [('char *', _msg)])
@@ -15850,7 +15856,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
 
     # float(x) — direct cast for numeric types
     if gimple_ctypes.TypeLattice.is_c_float(fname_raw) and arg_pairs:
-        at, av = arg_pairs[0]
+        _ap_at: list = arg_pairs[0]  # index, not unpack: a pair read as one value is a str in the compiled compiler
+        at = _ap_at[0]
+        av = _ap_at[1]
         # Same boxed-string trap as int() above: `(double)<char*>` casts
         # pointer BITS, silently producing garbage; parse instead.
         if gimple_ctypes.TypeLattice.is_int_word_or_bool(at) and gimple_ctypes.TypeLattice.is_cstr(gen._actual_types.get(av)):
@@ -15966,7 +15974,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _pt_idx = getattr(gen, '_passthrough_param_idx', {}).get(fname_raw)
         _pt_arg = None
         if _pt_idx is not None and _pt_idx < len(arg_pairs):
-            _pt_at, _pt_av = arg_pairs[_pt_idx]
+            _ap__pt_at: list = arg_pairs[_pt_idx]  # index, not unpack: a pair read as one value is a str in the compiled compiler
+            _pt_at = _ap__pt_at[0]
+            _pt_av = _ap__pt_at[1]
             if (gimple_ctypes.TypeLattice.is_set(_pt_at) or gimple_ctypes.TypeLattice.is_dict(_pt_at) or gimple_ctypes.TypeLattice.is_list(_pt_at)) \
                     and _pt_av in gen._elem_types:
                 _pt_arg = gen._elem_types[_pt_av]

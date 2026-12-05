@@ -181,6 +181,19 @@ def _base_ctype(t) -> str:
     return s.strip()
 
 
+def captures_dict(captures: list) -> dict:
+    """`dict(ci.captures)` for a list of `(name, type)` pairs, as an explicit typed loop.
+
+    `dict(x)` on an untyped `x` is lowered by the compiled compiler as a copy of a DICT, and `ci.captures`
+    is a LIST of pairs: `mojo_dict_copy` then walked list cells as key objects and segfaulted in
+    `_dict_key_object_copy` (bootstrap-stage2-dumps:fire_compiler.py). Index, not unpack: a tuple
+    unpack re-boxes the slots."""
+    out: dict = {}
+    for _cap in captures:
+        out[_as_str(_cap[0])] = _cap[1]
+    return out
+
+
 def _elem_name(elem) -> str:
     """The C spelling of a value that may be a `Type` or a string.
 

@@ -1907,8 +1907,9 @@ def _gmi_collect_return_values(acc_rt: list, stmts2) -> None:
         elif isinstance(_st, IfStmt) or isinstance(_st, ComptimeIfStmt):
             _is: IfStmt = _st
             _gmi_collect_return_values(acc_rt, _is.then_body)
-            for _eb_cond, _eb_body in _is.elifs:
-                _gmi_collect_return_values(acc_rt, _eb_body)
+            for _eb in _is.elifs:
+                # Index, not unpack: unpacking the `(cond, body)` pair re-boxes both slots.
+                _gmi_collect_return_values(acc_rt, _eb[1])
             if isinstance(_is.else_body, list):
                 _gmi_collect_return_values(acc_rt, _is.else_body)
         elif isinstance(_st, WhileStmt) or isinstance(_st, ForStmt):

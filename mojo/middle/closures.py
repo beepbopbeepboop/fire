@@ -31,6 +31,7 @@ from fire_compiler import (
 )
 from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _used_idents_node
 from mojo.middle.types import _elem_name
+from mojo.middle.types import captures_dict
 from mojo.middle.types import _var_put, _var_update
 from mojo.middle.exprtypes import _walk_ast, is_bound_method_value
 from mojo.middle.solvers import ClosureInfo
@@ -741,7 +742,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     if _class_self is not None:
                         for _sn0 in (_class_self.get(lifted) or []):
                             _self_now.add(_as_str(_sn0))
-                    _cap_names_now = dict(ci.captures)
+                    _cap_names_now = captures_dict(ci.captures)
                     _kept: list = []
                     for _cand_n in _cand:
                         _cand_s = _as_str(_cand_n)
@@ -1043,7 +1044,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 _ci_own_vars = (_ci_param_names
                                 | _declared_vars_body(_ci.inner_def.body)
                                 | _ci_local_assigns)
-                _ci_captures_dict = dict(_ci.captures)
+                _ci_captures_dict = captures_dict(_ci.captures)
                 for _sub_ci in _sub_closures.values():
                     for _sv, _st in _sub_ci.captures:
                         if _sv not in _ci_own_vars and _sv not in _ci_captures_dict:

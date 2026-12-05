@@ -16553,38 +16553,47 @@ def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
 def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) -> None:
     """Propagate generator provenance through return values to a fixpoint.
 
-    One pass of `gen_module_impl`, which calls this once."""
+    One pass of `gen_module_impl`, which calls this once.
+
+    Typed locals and `''` as the "no provenance" sentinel throughout: in the compiled compiler a `None`
+    local compared against a text value, and `_rv.func.name` read through an untyped value, were what the
+    stage2 binary segfaulted on (bootstrap-stage2-dumps:fire_compiler.py)."""
     while _ret_changed:
         _ret_changed = False
         for _rf0 in _ret_defs:
             # Typed view: `_rf0.name` on an untyped list element is a dynamic getattr, which the compiled
             # compiler answers with `AttributeError: name` (bootstrap-stage2-dumps:module_loader.py).
             _rf = _as_funcdef_node(_rf0)
-            if _rf.name in self._fn_returns_generator:
+            _rf_name: str = _as_str(_rf.name)
+            if _rf_name in self._fn_returns_generator:
                 continue
-            acc_rt = []
+            acc_rt: list = []
             _gmi_collect_return_values(acc_rt, _rf.body)
-            rt_prov = None
+            rt_prov: str = ''
+            _have_prov: bool = False
             for _rv in acc_rt:
-                _rv_callee = (_rv.func.name
-                              if isinstance(_rv, CallExpr) and isinstance(_rv.func, IdentExpr)
-                              else None)
-                if _rv_callee is not None and _rv_callee in self._generator_api:
+                _rv_callee: str = ''
+                if isinstance(_rv, CallExpr):
+                    _rcall: CallExpr = _rv
+                    if isinstance(_rcall.func, IdentExpr):
+                        _rident: IdentExpr = _rcall.func
+                        _rv_callee = _as_str(_rident.name)
+                _rv_prov: str = ''
+                if _rv_callee and _rv_callee in self._generator_api:
                     _rv_prov = _rv_callee
-                elif _rv_callee is not None and _rv_callee in self._fn_returns_generator:
-                    _rv_prov = self._fn_returns_generator[_rv_callee]
-                else:
-                    _rv_prov = None
-                if _rv_prov is None:
+                elif _rv_callee and _rv_callee in self._fn_returns_generator:
+                    _rv_prov = _as_str(self._fn_returns_generator[_rv_callee])
+                if not _rv_prov:
                     rt_prov = '<conflict>'
-                elif rt_prov is None:
+                    _have_prov = True
+                elif not _have_prov:
                     rt_prov = _rv_prov
+                    _have_prov = True
                 elif rt_prov != _rv_prov:
                     rt_prov = '<conflict>'
-            if rt_prov not in (None, '<conflict>'):
-                self._fn_returns_generator[_rf.name] = rt_prov
+            if _have_prov and rt_prov != '<conflict>':
+                self._fn_returns_generator[_rf_name] = rt_prov
                 _ret_changed = True
-
 
 def _gmp_collect_boxed_return_names(self, all_functions: list,
                                     all_structs_for_methods: list,
@@ -22523,8 +22532,16 @@ def gen_module_impl(self, stmts: list):
     # candidates are the module's top-level defs plus its nested ordinary defs
     # the call-site scan can resolve by name (`_nested_plain_defs_for_scan`).
     # Each round only ADDS names, so the fixpoint terminates.
-    _ret_defs = [_d for _d in all_functions if isinstance(_d, FunctionDef)]
-    _ret_defs += gimple_gen_coro._nested_plain_defs_for_scan(all_functions)
+    _ret_defs: list = []
+    for _d in all_functions:
+        if isinstance(_d, FunctionDef):
+            _ret_defs.append(_d)
+    # An explicit typed append loop, not `+=` over an untyped call result: the compiled compiler lowered
+    # that `+=` so that the next walk read a non-node word as a FunctionDef (SEGV at address 0x9 in
+    # `_gmp_propagate_generator_returns`, bootstrap-stage2-dumps:fire_compiler.py).
+    _nested_defs: list = gimple_gen_coro._nested_plain_defs_for_scan(all_functions)
+    for _nd in _nested_defs:
+        _ret_defs.append(_nd)
     _ret_changed = True
     _gmp_propagate_generator_returns(self, _ret_changed, _ret_defs)
 
