@@ -1175,6 +1175,8 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _ii_tgt = node.target
                             if isinstance(_ii_tgt, gimple_ctypes.IdentExpr):
                                 str_vars.add(_as_ident_node(_ii_tgt).name)
+                            elif isinstance(_ii_tgt, str):
+                                str_vars.add(_ii_tgt)
                             elif isinstance(_ii_tgt, gimple_ctypes.TupleExpr):
                                 for _it_el in _ii_tgt.elements:
                                     if isinstance(_it_el, gimple_ctypes.IdentExpr):
