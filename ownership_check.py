@@ -797,7 +797,7 @@ def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
             _walk_expr(val, state, diags, funcs, methods, types, struct_table)
 
 
-def _check_function(fn, diags, funcs, methods, struct_table):
+def _check_function(fn: N.FunctionDef, diags, funcs, methods, struct_table):
     state = {}
     types = {}
     for pname, _ptype in fn.params:

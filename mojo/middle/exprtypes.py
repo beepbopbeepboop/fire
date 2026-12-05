@@ -1689,7 +1689,7 @@ def _generator_tuple_yield_slot_ctypes(fn: FunctionDef, known: dict | None=None,
     return (found, slots)
 
 
-def _tuple_tested_names(fn) -> set:
+def _tuple_tested_names(fn: FunctionDef) -> set:
     """Names `fn`'s own body tests with `isinstance(<name>, tuple)`."""
     out: set = set()
     for n in _walk_own_body(fn.body):
@@ -1757,7 +1757,7 @@ def _list_method_names(fn) -> set:
     return out
 
 
-def _list_method_params(fn) -> set:
+def _list_method_params(fn: FunctionDef) -> set:
     """Unannotated parameters of `fn` the body uses as a LIST: `p.append(x)`,
     `p.extend(x)` or a zero-argument `p.pop()`. A parameter whose call sites
     could not be typed (a forward call, `_fwalk(stack, ...)` before `stack` is
@@ -1774,7 +1774,7 @@ def _list_method_params(fn) -> set:
     return out
 
 
-def _tagged_word_params(fn) -> set:
+def _tagged_word_params(fn: FunctionDef) -> set:
     """Parameters of `fn` that the body REBINDS from `<list>.pop(...)` and also
     tests with `isinstance(<name>, tuple)`: Lib/os.py's `walk(top, ...)` does
     `top = stack.pop()` where the stack holds path strings AND pushed
