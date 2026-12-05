@@ -11462,7 +11462,8 @@ def _cpf_list_iter_cursor(gen, s: 'ForStmt', declared: dict, indent: str, target
     lines = []
     if target not in declared:
         declared[target] = 'int64_t'
-        lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {target}"))
+        if gen._cpp_func_scope_decls is not None:
+            gen._cpp_func_scope_decls.append(f"int64_t {target};")
     # The advance goes at the TOP of the body, not in the for-increment.
     # Same Python invariant as the GIMPLE lowering's
     # `_gen_for_iter_cursor`: `cur` is the index of the next
@@ -11775,7 +11776,8 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
             _elem_struct_ctype = _eff_elem
         if gimple_ctypes.TypeLattice.is_cstr(_eff_elem):
             if not target_was_declared:
-                lines.append(_cpp_ir_line(indent, 'decl', f"char *{target}"))
+                if gen._cpp_func_scope_decls is not None:
+                    gen._cpp_func_scope_decls.append(f"char *{target};")
                 _eff_rhs = _cpp_call_ex('mojo_list_get_str', [_cpp_as('MojoList *', _itname), _ctr])
             elif gimple_ctypes.TypeLattice.is_cstr(declared.get(target)):
                 _eff_rhs = _cpp_call_ex('mojo_list_get_str', [_cpp_as('MojoList *', _itname), _ctr])
@@ -11786,19 +11788,22 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
             lines.append(_cpp_assign_line(target, _eff_rhs, indent + '    '))
         elif gimple_ctypes.TypeLattice.is_double(_eff_elem):
             if not target_was_declared:
-                lines.append(_cpp_ir_line(indent, 'decl', f"double {target}"))
+                if gen._cpp_func_scope_decls is not None:
+                    gen._cpp_func_scope_decls.append(f"double {target};")
             lines.append(_cpp_ir_line(indent, 'for',
                          _cpp_counted_loop_ex(_ctr, _cpp_as('MojoList *', _itname))))
             lines.append(_cpp_assign_line(target, _cpp_call_ex('mojo_list_get_double', [_cpp_as('MojoList *', _itname), _ctr]), indent + '    '))
         elif _elem_struct_ctype is not None:
             if not target_was_declared:
-                lines.append(_cpp_ir_line(indent, 'decl', f"{_elem_struct_ctype}{target}"))
+                if gen._cpp_func_scope_decls is not None:
+                    gen._cpp_func_scope_decls.append(f"{_elem_struct_ctype}{target};")
             lines.append(_cpp_ir_line(indent, 'for',
                          _cpp_counted_loop_ex(_ctr, _cpp_as('MojoList *', _itname))))
             lines.append(_cpp_assign_line(target, _cpp_cast_ex(_elem_struct_ctype, _cpp_call_ex('mojo_list_get_int', [_cpp_as('MojoList *', _itname), _ctr])), indent + '    '))
         else:
             if not target_was_declared:
-                lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {target}"))
+                if gen._cpp_func_scope_decls is not None:
+                    gen._cpp_func_scope_decls.append(f"int64_t {target};")
             lines.append(_cpp_ir_line(indent, 'for',
                          _cpp_counted_loop_ex(_ctr, _cpp_as('MojoList *', _itname))))
             # A list parameter whose call sites disagree on the element
@@ -11992,7 +11997,8 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
         if gimple_ctypes.TypeLattice.is_cstr(_iter_elem):
             if not target_was_declared:
                 declared[target] = 'char *'
-                lines.append(_cpp_ir_line(indent, 'decl', f"char *{target}"))
+                if gen._cpp_func_scope_decls is not None:
+                    gen._cpp_func_scope_decls.append(f"char *{target};")
                 _name_asn = f"{target} = mojo_list_get_str({_cached}, {_ctr});"
             elif gimple_ctypes.TypeLattice.is_cstr(declared.get(target)):
                 _name_asn = f"{target} = mojo_list_get_str({_cached}, {_ctr});"
@@ -12004,14 +12010,16 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
         elif gimple_ctypes.TypeLattice.is_double(_iter_elem):
             if not target_was_declared:
                 declared[target] = 'double'
-                lines.append(_cpp_ir_line(indent, 'decl', f"double {target}"))
+                if gen._cpp_func_scope_decls is not None:
+                    gen._cpp_func_scope_decls.append(f"double {target};")
             lines.append(_cpp_ir_line(indent, 'for',
                          f"int64_t {_ctr} = 0; {_ctr} < mojo_list_len({_cached}); {_ctr}++"))
             lines.append(_cpp_assign_line(target, f"mojo_list_get_double({_cached}, {_ctr})", indent + '    '))
         else:
             if not target_was_declared:
                 declared[target] = 'int64_t'
-                lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {target}"))
+                if gen._cpp_func_scope_decls is not None:
+                    gen._cpp_func_scope_decls.append(f"int64_t {target};")
             lines.append(_cpp_ir_line(indent, 'for',
                          f"int64_t {_ctr} = 0; {_ctr} < mojo_list_len({_cached}); {_ctr}++"))
             lines.append(_cpp_assign_line(target, f"mojo_list_get_int({_cached}, {_ctr})", indent + '    '))
@@ -13172,8 +13180,30 @@ def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:
             # `char *` message).
             msg_cpp = _cpp_raise_tuple_msg_expr(gen, msg_arg)
         else:
-            # Variable/expression message: evaluate as char* expression
+            # Variable/expression message: evaluate as char* expression.
+            # For a bare identifier message (e.g., 'item') where the variable
+            # holds an int64_t value, converting the raw word to its string
+            # representation ensures the char* field of _MojoCppExc receives a
+            # real string rather than a raw int64_t word. Use mojo_str_from_int
+            # for int64_t-typed identifiers.
             msg_cpp = gen._cpp_expr(msg_arg)
+            # Ensure the message is a proper char* string.
+            # For variable/expression messages that are not string literals,
+            # we convert to a string representation.
+            ctype = gimple_exprtypes._infer_simple_expr_ctype(
+                msg_arg, gen._cpp_declared,
+                getattr(gen, '_cpp_gen_self_fields', None),
+                gen._async_api)
+            if gimple_ctypes.TypeLattice.is_cstr(ctype):
+                pass  # already a char* typed expression
+            elif gimple_ctypes.TypeLattice.is_int(ctype):
+                msg_cpp = f"mojo_str_from_int((int64_t)({msg_cpp}))"
+            elif gimple_ctypes.TypeLattice.is_double(ctype):
+                msg_cpp = f"mojo_repr_float((double)({msg_cpp}))"
+            elif gimple_ctypes.TypeLattice.is_bool(ctype):
+                msg_cpp = f'((({msg_cpp})) ? strdup("True") : strdup("False"))'
+            else:
+                msg_cpp = f"mojo_str_from_int((int64_t)({msg_cpp}))"
     return [_cpp_ir_line(indent, 'throw', ex_cat(f"_MojoCppExc{{ (int64_t){tag}, ", msg_cpp, ', (void *)', msg_cpp, ' }'))]
 
 
