@@ -62,6 +62,19 @@ Formal ARM64/x86_64 codegen emits string address (same as gimple placeholder). P
 - Formal codegen: ⚠️ partial (models as string address)
 - Formal proof model: ⚠️ partial (models as string address)
 
+### 2026-12-04: Parser/Interpreter Complete ✅
+- Parser: correctly creates `TstringLiteral` with structured parts for all cases:
+  - Basic: `t"hello {x} world"`
+  - Format spec: `t"value={x:>10}"`
+  - Conversions: `t"value={x!r}"`
+  - Self-documenting: `t"x={x=}"`, `t"x={x=!r}"`, `t"x={x=:.2f}"`, `t"x={x=!r:.2f}"`
+  - Escaped braces: `t"{{escaped}} and {x}"`
+  - Nested t-strings
+  - Multiple interpolations
+- Interpreter: evaluates to `MojoTemplate` with correct `strings`, `interpolations`, `values`
+  - `MojoInterpolation` includes `self_documenting` flag
+  - All test cases pass
+
 ### Next Steps
 1. Fix stdlib dylib rebuild (stdlib build has errors)
 2. Test gimple backend with t-strings once stdlib is fixed

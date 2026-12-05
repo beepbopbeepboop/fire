@@ -5668,18 +5668,21 @@ class MojoInterpolation:
     - expression: the source text of the expression
     - conversion: 'r', 's', 'a', or None
     - format_spec: the format specifier string
+    - self_documenting: bool, whether this is a self-documenting interpolation ({x=})
     """
-    __match_args__ = ('value', 'expression', 'conversion', 'format_spec')
+    __match_args__ = ('value', 'expression', 'conversion', 'format_spec', 'self_documenting')
     
-    def __init__(self, value, expression, conversion, format_spec):
+    def __init__(self, value, expression, conversion, format_spec, self_documenting=False):
         self.value = value
         self.expression = expression
         self.conversion = conversion
         self.format_spec = format_spec
+        self.self_documenting = self_documenting
     
     def __repr__(self):
         return (f"Interpolation({self.value!r}, {self.expression!r}, "
-                f"{self.conversion!r}, {self.format_spec!r})")
+                f"{self.conversion!r}, {self.format_spec!r}, "
+                f"self_documenting={self.self_documenting!r})")
     
     def __eq__(self, other):
         if not isinstance(other, MojoInterpolation):
@@ -5687,7 +5690,8 @@ class MojoInterpolation:
         return (self.value == other.value and
                 self.expression == other.expression and
                 self.conversion == other.conversion and
-                self.format_spec == other.format_spec)
+                self.format_spec == other.format_spec and
+                self.self_documenting == other.self_documenting)
 
 
 class MojoTemplate:
@@ -9787,19 +9791,9 @@ class Interpreter:
                     value=value,
                     expression=text,
                     conversion=conv if conv else None,
-                    format_spec=spec if spec else ''
+                    format_spec=spec if spec else '',
+                    self_documenting=is_selfdoc
                 )
-                
-                if is_selfdoc:
-                    # Self-documenting: prepend expression text + "=" to previous literal
-                    # or create new literal if no previous literal
-                    selfdoc_text = text + '='
-                    if template_parts and isinstance(template_parts[-1], str):
-                        # Append to previous literal string
-                        template_parts[-1] = template_parts[-1] + selfdoc_text
-                    else:
-                        # No previous literal, insert new one
-                        template_parts.append(selfdoc_text)
                 
                 template_parts.append(interp)
         

@@ -8111,15 +8111,17 @@ class Parser:
                             _spec = _conv[_cc + 1:]
                             _conv = _conv[:_cc]
                         break
-                # `{x=}` is the self-documenting form: the expression text + "="
-                # should be included in the output before the value (with !r conversion)
-                _selfdoc = expr_src.rstrip()
-                if (_selfdoc.endswith('=') and _selfdoc[-2:] not in ('==', '!=', '<=', '>=')
-                        and len(_selfdoc) > 1):
-                    # Mark as self-documenting by using '=' as conversion
-                    expr_src = _selfdoc[:-1]
-                    if _conv == '' and _spec == '':
-                        _conv = '='  # special marker for self-documenting
+                # Check for self-documenting form BEFORE parsing conversion/spec
+                # Self-documenting: expression ends with '=' (but not '==', '!=', '<=', '>=')
+                _selfdoc_check = expr_src.rstrip()
+                _is_selfdoc = (_selfdoc_check.endswith('=') and 
+                              _selfdoc_check[-2:] not in ('==', '!=', '<=', '>=')
+                              and len(_selfdoc_check) > 1)
+                
+                if _is_selfdoc:
+                    expr_src = _selfdoc_check[:-1]  # Remove the '='
+                    _conv = '='  # special marker for self-documenting
+                
                 parts.append(('expr', expr_src.strip(), _spec, _conv))
             elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
                 buf.append('}'); i += 2
