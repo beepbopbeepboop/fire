@@ -944,6 +944,38 @@ def getByte (bytes : List UInt8) (i : Nat) : UInt8 :=
   | b :: bs => if i = 0 then b else getByte bs (i - 1)
 
 /-- AST types (source language) -/
+/-- Conversion specifier for template strings (PEP 750). -/
+inductive Conversion where
+  | none
+  | repr   -- !r
+  | str    -- !s
+  | ascii  -- !a
+  deriving DecidableEq, Repr
+
+/-- Interpolation in a template string (PEP 750 t-string).
+  
+  An interpolation represents a single `{expr}` placeholder in a template string,
+  carrying the evaluated value, the source text of the expression, the optional
+  conversion, and the optional format specifier. -/
+structure Interpolation where
+  value : UInt64
+  expression : String
+  conversion : Conversion
+  format_spec : String
+  deriving Repr
+
+/-- Template string object (PEP 750).
+  
+  A template string consists of an array of literal string parts and an array of
+  interpolations. The number of strings is always interpolations.length + 1.
+  
+  This mirrors Python 3.16's `string.templatelib.Template`/`Interpolation`. -/
+structure Template where
+  strings : List String
+  interpolations : List Interpolation
+  deriving Repr
+
+/-- AST types (source language) -/
 inductive MojoExpr where
   | int (v : UInt64)
   | bool (v : Bool)
