@@ -3021,6 +3021,41 @@ char *mojo_re_sub_str(char *pattern, char *repl, char *src);
 char *mojo_re_escape(char *s);
 
 
+/* ── Template strings (PEP 750) ─────────────────────────────────────────────
+ * A Template object holds an array of literal strings and an array of
+ * Interpolation objects. The number of strings is always interpolations + 1.
+ * This mirrors Python 3.16's string.templatelib.Template/Interpolation.
+ * 
+ * Memory layout: the structs themselves are heap-allocated (malloc). The
+ * strings array and interpolations array are also heap-allocated. The caller
+ * (generated code) owns the Template and must free it via mojo_template_free.
+ * The Interpolation structs are owned by the Template and freed with it. */
+typedef struct {
+    char **strings;           // Array of string literals (count = interpolations + 1)
+    struct MojoInterpolation **interpolations;  // Array of Interpolation pointers
+    int64_t count;            // Number of interpolations (strings = count + 1)
+} MojoTemplate;
+
+typedef struct MojoInterpolation {
+    void *value;              // Evaluated expression value (boxed word)
+    char *expression;         // Source text of expression (owned)
+    char conversion;          // 'r', 's', 'a', or 0 for none
+    char *format_spec;        // Format specifier string (owned, may be empty)
+} MojoInterpolation;
+
+/* Template/Interpolation constructors and accessors */
+MojoInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec);
+MojoTemplate *mojo_template_new(char **strings, MojoInterpolation **interpolations, int64_t count);
+void mojo_template_free(MojoTemplate *t);
+char **mojo_template_strings(MojoTemplate *t);
+MojoInterpolation **mojo_template_interpolations(MojoTemplate *t);
+int64_t mojo_template_count(MojoTemplate *t);
+
+/* Simplified Template construction from template text and evaluated parts */
+MojoTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
+                                          void **values, char **expressions,
+                                          char *conversions, char **format_specs);
+
 /* ── Small, bounded regex engine (see fire_runtime.c's own section comment
  * and regex_compile.py for the compile-time parser/emitter; BACKLOG-CODEGEN.md
  * §4f for why this exists) ─────────────────────────────────────────────── */

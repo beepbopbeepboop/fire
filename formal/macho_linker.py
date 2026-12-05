@@ -252,16 +252,15 @@ DYLINKER_CMDSIZE = len(_dylinker_cmd())
 # sizeofcmds of each executable layout (see the two builders below).
 NOEXTERN_SIZEOFCMDS = 72 + 152 + 72 + 48 + DYLINKER_CMDSIZE + 24 + 24 + 24
 # EXTERN_SIZEOFCMDS = base sizeofcmds for extern layout (no formal dylibs, no globals)
-# Actual sum of load command sizes (15 commands, no LC_CODE_SIGNATURE padding):
+# Actual sum of load command sizes (16 commands, no LC_CODE_SIGNATURE):
 # PAGEZERO(72) + TEXT(232) + DATA_CONST(152) + LINKEDIT(72)
 # + LOAD_DYLINKER(40) + UUID(24) + SYMTAB(24) + DYSYMTAB(80)
 # + LOAD_DYLIB(libSystem, 56) + BUILD_VERSION(24) + MAIN(24) + SOURCE_VERSION(16)
 # + FUNCTION_STARTS(16) + DATA_IN_CODE(16)
-# + LC_CODE_SIGNATURE(16)
-# = 864
+# + LC_DYLD_CHAINED_FIXUPS(16) + LC_DYLD_EXPORTS_TRIE(16)
+# = 880
 # RPATH is added per formal dylib, not in base.
-# DYLD_CHAINED_FIXUPS and DYLD_EXPORTS_TRIE are omitted (classic bind used instead).
-EXTERN_SIZEOFCMDS = 864
+EXTERN_SIZEOFCMDS = 880
 
 # The `__DATA` segment a module-global slot table needs: its segment command
 # (72) plus one section header (80). A PARAMETER of the two layouts above
@@ -519,24 +518,9 @@ def build_macho_executable(code: bytes, arch: str = "arm64",
     patch(o + 60, "<I", 1)   # initprot r-- (dyld maps it read-only)
     o += 72
 
-    patch(o + 0, "<I", DYLD_INFO_ONLY_CMD)
-    patch(o + 4, "<I", 48)
-    # No rebase stream. The address-valued module globals are filled by CODE in
-    # the startup stub rather than by the loader; see
-    # `arm64_codegen._emit_global_init` for the measurement behind that choice,
-    # which is that a classic LC_DYLD_INFO_ONLY rebase stream is parsed and then
-    # silently ignored on the macOS this backend runs on.
-    patch(o + 8, "<I", 0)       # rebase_off
-    patch(o + 12, "<I", 0)      # rebase_size
-    patch(o + 16, "<I", bind_file)  # bind_off
-    patch(o + 20, "<I", bind_len)   # bind_size
-    patch(o + 24, "<I", 0)      # weak_bind_off
-    patch(o + 28, "<I", 0)      # weak_bind_size
-    patch(o + 32, "<I", 0)      # lazy_bind_off
-    patch(o + 36, "<I", 0)      # lazy_bind_size
-    patch(o + 40, "<I", 0)      # export_off
-    patch(o + 44, "<I", 0)      # export_size
-    o += 48
+    # Note: LC_DYLD_INFO_ONLY is omitted; we use LC_DYLD_CHAINED_FIXUPS instead
+    # (required on macOS 15+). The classic bind opcodes are not emitted.
+    # This saves 48 bytes in sizeofcmds and one load command.
 
     file[o : o + DYLINKER_CMDSIZE] = _dylinker_cmd()
     o += DYLINKER_CMDSIZE
@@ -697,12 +681,111 @@ def _chained_fixups_info(external_syms: list[str], dylib_of: dict = None,
                           segment_vms: dict = None) -> bytes:
     """Generate chained fixups (LC_DYLD_CHAINED_FIXUPS) for modern dyld.
 
-    Minimal implementation - return empty to disable chained fixups.
-    We'll use classic bind format instead.
+    Generates fixups for each __got entry pointing to its dylib ordinal.
     """
-    import sys
-    print(f"DEBUG _chained_fixups: disabled, using classic bind", file=sys.stderr)
-    return bytes()
+    if dylib_of is None:
+        dylib_of = {}
+    
+    # Build imports list: each unique (dylib_ordinal, symbol) pair
+    imports = []  # list of (ordinal, symbol_name)
+    sym_to_import = {}  # (ordinal, symbol) -> import_index
+    
+    for sym in external_syms:
+        ordinal = dylib_of.get(sym, 1)  # default to libSystem (ordinal 1)
+        key = (ordinal, sym)
+        if key not in sym_to_import:
+            sym_to_import[key] = len(imports)
+            imports.append(key)
+    
+    n_imports = len(imports)
+    if n_imports == 0:
+        return bytes()
+    
+    # For fixups, we need one per external symbol (in order of external_syms)
+    # Each fixup points to the import index
+    fixups = []  # list of import_index for each external_sym
+    for sym in external_syms:
+        ordinal = dylib_of.get(sym, 1)
+        fixups.append(sym_to_import[(ordinal, sym)])
+    
+    n_fixups = len(fixups)
+    
+    # Build chained fixups data
+    # Header: 28 bytes
+    # Starts: 4 segments * 4 bytes = 16 bytes (one per segment)
+    # Imports: n_imports * 4 bytes (ordinal<<8 | addend, addend=0)
+    # Symbols: concatenated symbol names + null terminator
+    # Fixups: n_fixups * 8 bytes (chain format: each fixup is 8 bytes)
+    
+    header_size = 28
+    starts_size = 16  # 4 segments * 4 bytes
+    imports_size = n_imports * 4
+    symbols_data = b''
+    for ordinal, sym in imports:
+        symbols_data += sym.encode('utf-8') + b'\0'
+    symbols_size = len(symbols_data)
+    fixups_size = n_fixups * 8  # each fixup is 8 bytes (chain format)
+    
+    total_size = header_size + starts_size + imports_size + symbols_size + fixups_size
+    # Align to 8 bytes
+    total_size = (total_size + 7) & ~7
+    
+    out = bytearray(total_size)
+    struct.pack_into('<IIIIIII', out, 0,
+                     0,                    # fixup_format = 0 (legacy)
+                     header_size,          # starts_offset
+                     header_size + starts_size,  # imports_offset
+                     header_size + starts_size + imports_size,  # symbols_offset
+                     n_imports,            # imports_count
+                     1,                    # imports_format = 1 (DYLD_CHAINED_PTR_FORMAT)
+                     0)                    # symbols_format
+    
+    # Starts: all segments have no fixups except DATA_CONST (segment 2)
+    # Segment 0: PAGEZERO - no fixups
+    # Segment 1: TEXT - no fixups
+    # Segment 2: DATA_CONST - fixups for __got
+    # Segment 3: LINKEDIT - no fixups
+    # Each entry is the offset of the first fixup in that segment (or 0 if none)
+    fixup_start = header_size + starts_size + imports_size + symbols_size
+    # Align to 8 bytes
+    fixup_start = (fixup_start + 7) & ~7
+    struct.pack_into('<IIII', out, header_size, 0, 0, fixup_start, 0)
+    
+    # Imports: each is ordinal<<8 | addend (addend=0)
+    for i, (ordinal, sym) in enumerate(imports):
+        struct.pack_into('<I', out, header_size + starts_size + i * 4, (ordinal << 8) | 0)
+    
+    # Symbols
+    out[header_size + starts_size + imports_size : header_size + starts_size + imports_size + symbols_size] = symbols_data
+    
+    # Fixups: chain format for DATA_CONST segment
+    # Each fixup is 8 bytes (two uint32):
+    # word1: format(4) | offset(12) | import_index(8) | addend(8)
+    # word2: next fixup offset (0 for end of chain)
+    # 
+    # We need one fixup per GOT entry (one per external_syms)
+    # Each GOT entry is 8 bytes, so offset = index * 8
+    # import_index = index into imports array (not dylib ordinal)
+    # addend = 0
+    # next = offset of next fixup (8 bytes ahead), 0 for last
+    
+    for i, sym in enumerate(external_syms):
+        # import_index is the index into the imports array
+        # sym_to_import maps (dylib_ordinal, sym) -> import_index
+        ordinal = dylib_of.get(sym, 1)
+        import_index = sym_to_import[(ordinal, sym)]
+        got_offset = i * 8  # page-relative offset in DATA_CONST (each GOT entry is 8 bytes)
+        
+        # word1: format(4) | offset(12) | import_index(8) | addend(8)
+        fixup_word1 = (0 << 28) | (got_offset << 16) | (import_index << 8) | 0
+        
+        # word2: next fixup offset (8 bytes to next), 0 for last
+        next_offset = 8 if i < n_fixups - 1 else 0
+        fixup_word2 = next_offset
+        
+        struct.pack_into('<II', out, fixup_start + i * 8, fixup_word1, fixup_word2)
+    
+    return bytes(out)
 
 
 def _assert_no_unclaimed_bytes(image: bytes, segments: list) -> None:
@@ -999,7 +1082,8 @@ def build_macho_executable_extern(
     bind_file = g_file + g_size if has_globals else data_file + data_size
     # Reserve space for code signature at end of __LINKEDIT (ad-hoc signatures are ~400 bytes)
     SIGNATURE_SPACE = 400
-    linkedit_len = bind_len + 400 + 44  # +44 for chained fixups header
+    # chained_fixups_len + exports_trie_len + signature_space
+    linkedit_len = bind_len + 400 + 56 + 28
     got_base_vm = TEXT_BASE + data_file
     dylib_sizes = [dylib_command_size(d["install_name"]) for d in dylibs]
     dylib_total = sum(dylib_sizes)
@@ -1009,15 +1093,16 @@ def build_macho_executable_extern(
         + (DATA_SIZEOFCMDS if has_globals else 0))
     import sys
     print(f"DEBUG SIZE: EXTERN={EXTERN_SIZEOFCMDS}, dylib_sizes={dylib_sizes}, dylib_total={sum(dylib_sizes)}, rpath_size={rpath_size}, DATA={DATA_SIZEOFCMDS if has_globals else 0}, sizeofcmds={sizeofcmds}", file=sys.stderr)
-    # The extern layout emits 13 load commands (PAGEZERO, TEXT, DATA_CONST,
+    # The extern layout emits 14 load commands (PAGEZERO, TEXT, DATA_CONST,
     # LINKEDIT, LOAD_DYLINKER, UUID, SYMTAB, DYSYMTAB,
     # LOAD_DYLIB libSystem, BUILD_VERSION, MAIN, SOURCE_VERSION, FUNCTION_STARTS,
     # DATA_IN_CODE); each linked dylib adds one more,
     # and the __DATA segment one more still.
-    # Note: LC_CODE_SIGNATURE is added as placeholder; codesign fills it.
-    # Base: 13 + 2 new (DYLD_INFO_ONLY, LC_CODE_SIGNATURE) = 15
+    # Note: NO LC_CODE_SIGNATURE emitted - codesign adds it in reserved space.
+    # Base: 14 + 2 (DYLD_CHAINED_FIXUPS, DYLD_EXPORTS_TRIE) = 16
+    # (LC_DYLD_INFO_ONLY removed, LC_CODE_SIGNATURE not emitted)
     # Each formal dylib adds LC_LOAD_DYLIB + LC_RPATH = 2 commands
-    ncmds = 15 + len(dylibs) * 2 + (1 if has_globals else 0)
+    ncmds = 16 + len(dylibs) * 2 + (1 if has_globals else 0)
     # File must be large enough for __LINKEDIT segment (aligned to PAGE_SIZE)
     linkedit_fileoff = bind_file
     linkedit_filesize = _align_up(bind_len + 400, PAGE_SIZE)
@@ -1100,13 +1185,45 @@ def build_macho_executable_extern(
     patch(o + 60, "<I", 1)   # initprot r--; dyld only reads the bind opcodes
     o += 72
 
-    # LC_DYLD_CHAINED_FIXUPS and LC_DYLD_EXPORTS_TRIE are omitted for now.
-    # The classic LC_DYLD_INFO_ONLY bind opcodes are used instead.
-    # This works on macOS up to 14.x; on 15+ dyld prefers chained fixups
-    # but classic bind may still work for simple binaries.
-    # We skip emitting these commands to avoid codesign rejection due to
-    # malformed chained fixups data.
-    pass
+    # LC_DYLD_CHAINED_FIXUPS - required on macOS 15+ for code signing
+    # Note: we skip classic LC_DYLD_INFO_ONLY bind opcodes since we have chained fixups
+    # This is the modern format required on macOS 15+
+    chained_fixups = _chained_fixups_info(external_syms, dylib_of)
+    chained_fixups_off = bind_file + bind_len  # after bind data in __LINKEDIT
+    chained_fixups_len = len(chained_fixups)
+    patch(o + 0, "<I", DYLD_CHAINED_FIXUPS_CMD)
+    patch(o + 4, "<I", 16)
+    patch(o + 8, "<I", chained_fixups_off)
+    patch(o + 12, "<I", chained_fixups_len)
+    o += 16
+    file[chained_fixups_off : chained_fixups_off + chained_fixups_len] = chained_fixups
+
+    # LC_DYLD_EXPORTS_TRIE - required on macOS 15+ for chained fixups
+    # Minimal header with no exports (dyld will use chained fixups for binding)
+    exports_trie_off = chained_fixups_off + chained_fixups_len
+    exports_trie_len = 56  # header(28) + starts(16) + imports(8) + symbols(2) + padding(2) = 56 (aligned to 8)
+    patch(o + 0, "<I", DYLD_EXPORTS_TRIE_CMD)
+    patch(o + 4, "<I", 16)
+    patch(o + 8, "<I", exports_trie_off)
+    patch(o + 12, "<I", exports_trie_len)
+    o += 16
+    # Write minimal exports trie header
+    exports_header = bytearray(exports_trie_len)
+    struct.pack_into('<IIIIIII', exports_header, 0,
+                     0,                    # fixup_format = 0 (legacy)
+                     28,                   # starts_offset (after header)
+                     28 + 16,              # imports_offset (after starts: 4 segments * 4 bytes)
+                     28 + 16 + 8,          # symbols_offset (after imports: 2 imports * 4 bytes)
+                     2,                    # imports_count (libSystem + formal dylib)
+                     1,                    # imports_format = 1 (DYLD_CHAINED_PTR_FORMAT)
+                     0)                    # symbols_format
+    # Write starts (4 segments * 4 bytes = 16 bytes)
+    struct.pack_into('<IIII', exports_header, 28, 0, 0, 0, 0)
+    # Write imports (2 imports * 4 bytes = 8 bytes)
+    struct.pack_into('<II', exports_header, 28 + 16, (1 << 8) | 0, (2 << 8) | 0)
+    # Write symbols (minimal: empty strings)
+    struct.pack_into('<BB', exports_header, 28 + 16 + 8, 0, 0)
+    file[exports_trie_off : exports_trie_off + exports_trie_len] = exports_header
 
     # LC_LOAD_DYLINKER
     file[o : o + DYLINKER_CMDSIZE] = _dylinker_cmd()
@@ -1239,13 +1356,11 @@ def build_macho_executable_extern(
     patch(o + 12, "<I", 0)  # datasize
     o += 16
 
-    # LC_CODE_SIGNATURE - placeholder for ad-hoc signature
-    # codesign will fill in the actual signature data
-    patch(o + 0, "<I", CODE_SIGNATURE_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<I", entryoff)  # dataoff = entryoff (start of code/signature area)
-    patch(o + 12, "<I", 0)        # datasize = 0 (codesign fills it)
-    o += 16
+    # Note: We do NOT emit LC_CODE_SIGNATURE here.
+    # codesign will add its own LC_CODE_SIGNATURE load command in the reserved space.
+    # We reserve CODE_SIGNATURE_CMDSIZE bytes after the load commands for this.
+    # The LC_CODE_SIGNATURE that codesign adds will point to signature data in __LINKEDIT.
+    pass
 
     import sys
     print(f"DEBUG ASSERT: o={o}, entryoff={entryoff}, sizeofcmds={sizeofcmds}, EXTERN_SIZEOFCMDS={EXTERN_SIZEOFCMDS}, has_globals={has_globals}", file=sys.stderr, flush=True)
