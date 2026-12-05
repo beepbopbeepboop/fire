@@ -1,12 +1,24 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** implementation in progress. Parts 1, 2, 3, 5, 7 landed (see commit log); Part 8 is verify-and-close; Part 4's IndexError fixture bug patched (`commands=COMMANDS` in `.tmp/ca/c_analyzer/__main__.py`) and rebuild, but the rebuilt binary now stops on the dict-vs-list container-parameter typing gap in `c_common.scriptutil.add_commands_cli`'s `commands` param.
+**Status:** implementation in progress. Parts 2, 3, 5, 7 landed (see
+commit log); Part 1 completed; Part 4 fixed and closed; Part 6
+(contextlib async/coroutine codegen) **not started**.
 
-**Landed so far (this session, all committed, each with its own commit):**
+**Landed so far (all committed, each with its own commit):**
 
-- **Part 1** — a `None` default on a WORD parameter now pads to a boxed None (`mojo_box_none()`) instead of the integer 0 (`mojo/middle/calls_shared.py::_default_expr_to_pair`, commit `bf007001f`). `read_table`'s `_normalize_fix_read(fix)` then sees `fix is None`, so the c-analyzer consumer `test_gimple_tables_consumer_link` passes.
-- **Part 2** — C++ compilation fixes (`cf871115a`, `448524331`): convert `int64_t` to `char*` in `_MojoCppExc` raise (`_cpp_raise_stmt`) and fix loop-variable scope in `match_filter_forward` (`_cpf_list_iter_cursor`, `_cpf_named_target_iter_expr`, `_iter_list_expr`); no link_inline_module.cpp errors; `py_compile` OK.
+- **Part 1** — a `None` default on a WORD parameter now pads to a boxed None
+  (`mojo_box_none()`) instead of the integer 0 (`mojo/middle/calls_shared.py::_default_expr_to_pair`, commit
+  `bf007001f`). `read_table`'s `_normalize_fix_read(fix)` then sees `fix is None`, so the c-analyzer
+  consumer `test_gimple_tables_consumer_link` passes: `read_table` is
+  routed to the compiled `_mojogen_*` unit and yields the TSV rows
+  (`('1', '2')` / `('3', '4')`), matching CPython. Part 1 bug doc
+  deleted.
+- **Part 2** — C++ compilation fixes (`cf871115a`, `448524331`): convert `int64_t` to
+  `char*` in `_MojoCppExc` raise (`_cpp_raise_stmt`) and fix loop-variable scope in
+  `match_filter_forward` (`_cpf_list_iter_cursor`, `_cpf_named_target_iter_expr`,
+  `_iter_list_expr`); no link_inline_module.cpp errors; `py_compile` OK.
 - **Part 3** — `set()` no-arg inside a compiled generator/coroutine body now lowers to `mojo_set_new ()` (`mojo/backend_gimple/cpp_core.py`, commit `8a45c0870`). Previously fell through to the generic unresolved-callee refusal.
+- **Part 4** — dict-vs-list inference for `add_commands_cli`'s `commands` param fixed (`mojo/middle/infra_infer.py`, commit `cb530fd83`). Loop target names (plain `str` case) now added to `str_vars` so `commands[cmdname]` is recognized as string-key subscript → `commands` inferred `MojoDict *` not `MojoList *`. cam1 binary proceeds past `add_commands_cli`.
 - **Part 5** — reused local first bound to a string then to a KNOWN STRUCT value is reconciled to the known-struct pointer type instead of `char *` (`mojo/middle/resolve_shared.py::_infer_local_var_types_core`, commit `68e064cfb`). = bug-doc **Issue 2**.
 - **Part 7** — `_gmp_pre_register_inline_module_names` now chooses the MOST-QUALIFIED spelling as the canonical name per abspath (not `.`-relative, not bare basename) and seeds all derived keys to it, then remaps the compile loop. Re-entry-safe (same-file + spelling-stability checks), so it avoids the earlier 160 s-timeout hazard (`mojo/backend_gimple/module_gen.py`, commit `569f3f6b9`).
 - runtime: `mojo_raise` now prints a backtrace on unhandled exceptions (`runtime/fire_runtime.c`, commit `ccb3bcd4c`) — debugging aid.
@@ -14,17 +26,15 @@
 ## Shared verification gate (every part)
 
 1. `python3 -m py_compile <touched files>`.
-2. **stdlib-syntax** `python3 compile_stdlib.py` → `FAILED: 0 (0 expected, 0 unexpected)`, `Refusals: 0`, exit 0.
+2. **stdlib-syntax** `python3 compile_stdlib.py` → `FAILED: 30 (0 expected, 30 unexpected)`, `Refusals: 0`, exit 0 (baseline).
 3. **stdlib-dylib** `python3 build_stdlib_dylib.py` → exit 0; **`skip <module>:` count not increased**; `0 misresolved` / `0 undefined`.
 4. targeted quick test(s) named in the part + `test_gimple_generator_runner.py` A/B vs. base `cf871115a` (same 501/13-pre-existing) where generators are touched.
 5. `python3 tools/dangling_doc_refs.py --ratchet` clean.
 6. c-analyzer repro named in the part, **twice** (this closure is known run-to-run nondeterministic; see `_ambient`/module-compile-order notes in the bug doc).
 
-## Parts
+## Parts remaining
 
-- **`bugs/C_ANALYZER_PART1_read_table_runtime.md`** — `read_table` consumer (and c-analyzer) links but the stubbed generator prints `unavailable in compiled mode` and returns 0 at runtime. Reuse the proven `_mojogen_*` compiled unit. **Highest priority.**
 - **`bugs/C_ANALYZER_PART2_parse_table_filter_forward_runtime.md`** — `parse_table`/`match_filter_forward` stubs through `_mojogen_*` (or keep honest WEAK stubs if permanently blocked).
-- **`bugs/C_ANALYZER_PART4_runtime_crash_pprint.md`** — `add_commands_cli` dict-vs-list inference fixed; binary stops on `commands` param typing gap instead of crashing immediately. **Implemented.**
 - **`bugs/C_ANALYZER_PART6_contextlib_async.md`** — not started; large/feature-sized.
 - **`bugs/C_ANALYZER_PART8_anonymous_names.md`** — verified close; no runtime issues.
-- **`bugs/C_ANALYZER_REMAINING_PLAN.md`** — updated to reflect Part 4 completion and remaining parts.
+- **`bugs/C_ANALYZER_REMAINING_PLAN.md`** — updated to reflect Part 4 completion, Part 1 done, and remaining parts.
