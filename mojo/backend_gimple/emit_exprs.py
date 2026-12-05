@@ -599,63 +599,143 @@ def _fstring_str_spec(gen, text: str, spec: str) -> str:
 
 
 def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
-    """Lower a TstringLiteral to a Template construction call.
+    """Lower a TstringLiteral (PEP 750 t-string) using simplified runtime API.
     
-    Builds a MojoTemplate by calling mojo_template_new with the strings
-    and interpolations. Each interpolation is a MojoInterpolation struct.
+    Uses mojo_template_build_simple which takes:
+    - template_text: full template with numbered placeholders
+    - count: number of interpolations
+    - values: array of evaluated interpolation values
+    - expressions: array of expression texts
+    - conversions: array of conversion chars
+    - format_specs: array of format spec strings
+    
+    Returns 'MojoTemplate *' type.
     """
-    # node.parts is a list of (kind, text, spec, conv) tuples
-    parts = node.parts
+    parts = node.parts  # List of (kind, text, spec, conv) tuples
     
-    # Collect strings and interpolations
-    strings = []
-    interp_exprs = []  # (expr_text, spec, conv) for each interpolation
+    # Build template text with numbered placeholders and collect interpolation info
+    template_parts = []
+    interp_exprs = []  # (expr_text, spec, conv)
+    interp_values = []  # (et, ev) for each interpolation
+    
+    placeholder_idx = 0
     
     for kind, text, spec, conv in parts:
         if kind == 'lit':
-            strings.append(text)
+            template_parts.append(text)
         else:  # 'expr'
+            # Add numbered placeholder
+            template_parts.append('{' + str(placeholder_idx) + '}')
             interp_exprs.append((text, spec, conv))
+            placeholder_idx += 1
     
-    # Build the template
-    # We need to create the strings array and interpolations array
-    # and call mojo_template_new
+    template_text = ''.join(template_parts)
+    count = len(interp_exprs)
     
-    # For now, create a simple representation - just the plain text
-    # Full implementation would require runtime support for Template
-    plain = ''
-    for kind, text, spec, conv in parts:
-        if kind == 'lit':
-            plain += text
+    if count == 0:
+        # No interpolations - just a plain string
+        esc = gimple_ctypes._c_escape(template_text)
+        sname = gen._intern_string(esc)
+        temp = gen._new_val('char *', f'{sname}')
+        # Still return a Template with empty interpolations
+        template_val = gen._call_expr(
+            'MojoTemplate *', 'mojo_template_build_simple',
+            [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
+             ('int64_t', '0'),
+             ('void **', 'NULL'),
+             ('char **', 'NULL'),
+             ('char *', 'NULL'),
+             ('char **', 'NULL')]
+        )
+        return 'MojoTemplate *', template_val
+    
+    # Evaluate each interpolation expression
+    values_array = []
+    expressions_array = []
+    conversions_array = []
+    format_specs_array = []
+    
+    for expr_text, spec, conv in interp_exprs:
+        # Parse the expression text
+        from fire_compiler import Parser, py_tokenize
+        expr_node = Parser(py_tokenize(expr_text))._parse_expr(0)
+        expr_node = gimple_ctypes.ast_rewriter.rewrite_node(expr_node)
+        
+        # Lower the expression
+        et, ev = gen.lower_expr(expr_node)
+        
+        # Box the value for the template (values must be boxed words)
+        if gimple_ctypes.TypeLattice.is_c_int(et):
+            boxed_ev = gen._call_expr('int64_t', 'mojo_box_int', [('int64_t', ev)])
+        elif et == 'double':
+            boxed_ev = gen._call_expr('int64_t', 'mojo_box_double', [('double', ev)])
         else:
-            # For expressions, we'd need to evaluate them and format
-            # For now, just include a placeholder
-            plain += '{' + text + '}'
+            # For other types, box as word
+            boxed_ev = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', ev)])
+        
+        values_array.append(boxed_ev)
+        expressions_array.append(gen._intern_string(gimple_ctypes._c_escape(expr_text)))
+        
+        # Conversion character
+        if conv:
+            conversions_array.append(gen._new_val('char', str(ord(conv))))
+        else:
+            conversions_array.append(gen._new_val('char', '0'))
+        
+        # Format spec
+        if spec:
+            format_specs_array.append(gen._intern_string(gimple_ctypes._c_escape(spec)))
+        else:
+            format_specs_array.append(gen._intern_string(''))
     
-    escaped = gimple_ctypes._c_escape(plain)
-    temp = gen._new_val('char *', f'{gen._intern_string(escaped)}')
-    return 'char *', temp
-
-
-def _lower_TstringLiteral_full(gen, node) -> tuple[str, str]:
-    """Full Template lowering - builds actual Template object at runtime.
+    # Build the values array (void **) - allocate with malloc
+    values_ptr = gen._new_val('void **', 'NULL')
+    if count > 0:
+        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(void *)')
+        values_ptr = gen._rt_call('void *', 'malloc', [size_val])
+        values_ptr = gen._cast('void **', values_ptr)
+        for i, ev in enumerate(values_array):
+            build.assign(gen, f'{values_ptr}[{i}]', ev)
     
-    This requires:
-    1. Runtime functions: mojo_template_new, mojo_interpolation_new
-    2. Evaluating each interpolation expression
-    3. Applying conversions and format specs
-    """
-    parts = node.parts
+    # Create the expressions array (char **) - allocate with malloc
+    exprs_ptr = gen._new_val('char **', 'NULL')
+    if count > 0:
+        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(char *)')
+        exprs_ptr = gen._rt_call('void *', 'malloc', [size_val])
+        exprs_ptr = gen._cast('char **', exprs_ptr)
+        for i, expr in enumerate(expressions_array):
+            build.assign(gen, f'{exprs_ptr}[{i}]', expr)
     
-    # Generate code to build the template
-    # For each interpolation:
-    #   1. Evaluate the expression
-    #   2. Create MojoInterpolation struct
-    # Create array of strings and array of interpolations
-    # Call mojo_template_new
+    # Create the conversions array (char *) - allocate with malloc
+    convs_ptr = gen._new_val('char *', 'NULL')
+    if count > 0:
+        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(char)')
+        convs_ptr = gen._rt_call('void *', 'malloc', [size_val])
+        convs_ptr = gen._cast('char *', convs_ptr)
+        for i, conv in enumerate(conversions_array):
+            build.assign(gen, f'{convs_ptr}[{i}]', conv)
     
-    # This is complex - for now fall back to string representation
-    return _lower_TstringLiteral(gen, node)
+    # Create the format specs array (char **) - allocate with malloc
+    specs_ptr = gen._new_val('char **', 'NULL')
+    if count > 0:
+        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(char *)')
+        specs_ptr = gen._rt_call('void *', 'malloc', [size_val])
+        specs_ptr = gen._cast('char **', specs_ptr)
+        for i, spec in enumerate(format_specs_array):
+            build.assign(gen, f'{specs_ptr}[{i}]', spec)
+    
+    # Call mojo_template_build_simple
+    template_val = gen._call_expr(
+        'MojoTemplate *', 'mojo_template_build_simple',
+        [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
+         ('int64_t', str(count)),
+         ('void **', values_ptr),
+         ('char **', exprs_ptr),
+         ('char *', convs_ptr),
+         ('char **', specs_ptr)]
+    )
+    
+    return 'MojoTemplate *', template_val
 
 
 def _closure_value(gen, name: str, _ci) -> tuple:
