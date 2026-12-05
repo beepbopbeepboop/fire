@@ -1,7 +1,7 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** implementation in progress. Parts 1, 2, 3, 5, 7 landed (see
-commit log); Part 8 is verify-and-close; Part 4 fixed and closed; Part 6
+**Status:** implementation in progress. Parts 2, 3, 5, 7 landed (see
+commit log); Part 1 completed; Part 4 fixed and closed; Part 6
 (contextlib async/coroutine codegen) **not started**.
 
 **Landed so far (all committed, each with its own commit):**
@@ -9,7 +9,10 @@ commit log); Part 8 is verify-and-close; Part 4 fixed and closed; Part 6
 - **Part 1** — a `None` default on a WORD parameter now pads to a boxed None
   (`mojo_box_none()`) instead of the integer 0 (`mojo/middle/calls_shared.py::_default_expr_to_pair`, commit
   `bf007001f`). `read_table`'s `_normalize_fix_read(fix)` then sees `fix is None`, so the c-analyzer
-  consumer `test_gimple_tables_consumer_link` passes.
+  consumer `test_gimple_tables_consumer_link` passes: `read_table` is
+  routed to the compiled `_mojogen_*` unit and yields the TSV rows
+  (`('1', '2')` / `('3', '4')`), matching CPython. Part 1 bug doc
+  deleted.
 - **Part 2** — C++ compilation fixes (`cf871115a`, `448524331`): convert `int64_t` to
   `char*` in `_MojoCppExc` raise (`_cpp_raise_stmt`) and fix loop-variable scope in
   `match_filter_forward` (`_cpf_list_iter_cursor`, `_cpf_named_target_iter_expr`,
@@ -31,8 +34,7 @@ commit log); Part 8 is verify-and-close; Part 4 fixed and closed; Part 6
 
 ## Parts remaining
 
-- **`bugs/C_ANALYZER_PART1_read_table_runtime.md`** — `read_table` consumer (and c-analyzer) links but the stubbed generator prints `unavailable in compiled mode` and returns 0 at runtime. Reuse the proven `_mojogen_*` compiled unit. **Highest priority.**
 - **`bugs/C_ANALYZER_PART2_parse_table_filter_forward_runtime.md`** — `parse_table`/`match_filter_forward` stubs through `_mojogen_*` (or keep honest WEAK stubs if permanently blocked).
 - **`bugs/C_ANALYZER_PART6_contextlib_async.md`** — not started; large/feature-sized.
 - **`bugs/C_ANALYZER_PART8_anonymous_names.md`** — verified close; no runtime issues.
-- **`bugs/C_ANALYZER_REMAINING_PLAN.md`** — updated to reflect Part 4 completion and remaining parts.
+- **`bugs/C_ANALYZER_REMAINING_PLAN.md`** — updated to reflect Part 4 completion, Part 1 done, and remaining parts.
