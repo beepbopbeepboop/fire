@@ -609,7 +609,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     - conversions: array of conversion chars
     - format_specs: array of format spec strings
     
-    Returns 'MojoTemplate *' type.
+    Returns 'MojoTStrTemplate *' type.
     """
     parts = node.parts  # List of (kind, text, spec, conv) tuples
     
@@ -639,7 +639,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         temp = gen._new_val('char *', f'{sname}')
         # Still return a Template with empty interpolations
         template_val = gen._call_expr(
-            'MojoTemplate *', 'mojo_template_build_simple',
+            'MojoTStrTemplate *', 'mojo_template_build_simple',
             [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
              ('int64_t', '0'),
              ('void **', 'NULL'),
@@ -647,7 +647,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
              ('char *', 'NULL'),
              ('char **', 'NULL')]
         )
-        return 'MojoTemplate *', template_val
+        return 'MojoTStrTemplate *', template_val
     
     # Evaluate each interpolation expression
     values_array = []
@@ -726,7 +726,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     
     # Call mojo_template_build_simple
     template_val = gen._call_expr(
-        'MojoTemplate *', 'mojo_template_build_simple',
+        'MojoTStrTemplate *', 'mojo_template_build_simple',
         [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
          ('int64_t', str(count)),
          ('void **', values_ptr),
@@ -735,7 +735,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
          ('char **', specs_ptr)]
     )
     
-    return 'MojoTemplate *', template_val
+    return 'MojoTStrTemplate *', template_val
 
 
 def _closure_value(gen, name: str, _ci) -> tuple:
@@ -7619,7 +7619,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             rv = gen._call_expr('double', 'mojo_box_double',
                                 [('int64_t', gen._ensure_local('int64_t', rv))])
             rt = 'double'
-    if _as_str(lt) != _as_str(arith_type) and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
+    if lt != arith_type and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
         ct = gen._new_temp(arith_type)
         gen._safe_coerce_emit(lt, arith_type, lv, ct)
         # Carry the KNOWN-INTEGER record across the widening cast, for the
@@ -7636,7 +7636,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         if gimple_ctypes.TypeLattice.is_int_word(lt):
             _mark_known_int(gen, [lv], arith_type, ct)
         lv = ct
-    if _as_str(rt) != _as_str(arith_type) and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
+    if rt != arith_type and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
         ct = gen._new_temp(arith_type)
         gen._safe_coerce_emit(rt, arith_type, rv, ct)
         if gimple_ctypes.TypeLattice.is_int_word(rt):

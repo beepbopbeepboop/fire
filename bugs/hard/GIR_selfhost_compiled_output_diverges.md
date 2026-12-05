@@ -386,6 +386,44 @@ compile_stdlib FAILED 0 (0 unexpected); test_ownership_check 40/40, test_tsolve 
 test_type_lattice_predicates, test_type_string_ratchet pass; test_gimple_lint has 1 failure
 (`emit_nvidia.py:219`, not touched here). Not run: bootstrap/gate (owner's call).
 
+## Status 2026-12-04b — corpus 18/18 identical again, `f(None)` identical, `pydiff:40` crash-free (22 of 40 still differ)
+
+Landed after the 2026-12-04 entry above (commits fd30e414c..6159f08cc), all in the compiled
+compiler's own source, each found by a debugger trace of one divergent program:
+
+- an absent parameter annotation is the word 0 in a tuple element: the shared `_ann_absent()`
+  (fire_compiler.py) replaces `p[1] is None` at 18 sites (infer, emit_infra, module_gen, solvers,
+  exprtypes, emit_calls, emit_stmts); this one class closed m6/q2/t5/tc (untyped-parameter truthiness
+  and `1 + a`) and the class-constructor `char *` parameter evidence (classes_02/04/11/41 identical).
+- a None passed as a call argument is 0 in the callee: `_restore_binding(saved)` (every comprehension
+  over a free name), `_lie_global_window` (`__globals.` for every module global), `_param_struct_name`.
+- untyped `.get()` miss is the truthy None box; untyped `node.args or []` walked as a list: typed locals
+  and presence tests in `_direct_call_binding_message` (the flaky SIGSEGV).
+- function-local stdlib imports and `getattr(module, ...)` are null/dynamic in the compiled binary:
+  `unknown_decl_check` now holds a literal builtin-name set and imports `_BUILTIN_NAMES` directly
+  (this was the `f(None)` blocker: `None` read as undeclared, empty-message SyntaxError).
+- the pointer-view helpers `_as_str(e: object)` & co. read as box-holding, so a call on a `char *`
+  boxed it and returned the BOX: `_as_str(list_ptr) in d` missed a present key and every `for w in
+  words` read through `mojo_list_get_boxed_tagged`. `_box_param_call_args` now exempts the helpers.
+- `str(id(x))` keys instead of raw int keys where an int-keyed dict is iterated (`_vu_refs`), odd-id
+  tuple keys for two caches, `Parser._try_finally_stack` row in the hardcoded Parser layout (upstream
+  PEP 765 added the field without it), runtime `MojoInterpolation`/`MojoTemplate` C types renamed
+  `MojoTStr*` (they collided with the generated structs of the interpreter classes of the same name).
+
+Measured: `selfhost_probe.py probe <dir> corpus` 18/18 identical, `p1.mojo` (`f(None)`) identical,
+`pydiff:8` and `pydiff:40` every program runs rc=0 (no segfault, no unhandled exception). Still different
+in `pydiff:40`: 22 programs, all codegen-text divergences, smallest first: containers_07 (24 lines:
+`mojo_repr_list_intlists` vs `mojo_list_get_kinds`+`mojo_repr_list_kinds` — the list's per-slot kinds are
+not recorded), classes_12 (27: field `value` typed `int64_t` instead of `char *` — constructor literal
+evidence through a default-None parameter), containers_20 (38), classes_14 (73), classes_38 (86).
+
+Verification: compile_stdlib `FAILED: 30 (0 expected, 30 unexpected)` — the same 30 at upstream
+commit 0578c9397 in a clean worktree (all `t"..."` uses; upstream's open
+bugs/CODEGEN_PEP750_tstring_gimple_lowering.md), so this work adds none; build_stdlib_dylib builds
+(16 modules skipped); test_ownership_check 40/40, test_tsolve OK, test_type_lattice_predicates pass;
+test_type_string_ratchet and test_gimple_lint each have failures that this work did not add (0 added
+`gen._emit(`/`endswith('*')` lines since 0578c9397). Not run: bootstrap / gate (owner's call).
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
