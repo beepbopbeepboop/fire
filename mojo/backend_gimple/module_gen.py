@@ -9338,7 +9338,9 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                 # is about. Rebuilt per method, so one method's
                 # answer can never leak into the next one's fields.
                 self._gmi_bool_params = set()
-                _defaults = getattr(method, 'param_defaults', {}) or {}
+                # Typed field read (see `_ctor_init_param_fields`): a dynamic `getattr(...) or {}` made
+                # `pname in _defaults` true for every parameter once ANY default existed.
+                _defaults: dict = _as_funcdef_node(method).param_defaults
                 for _mpj in (method.params or []):
                     # Indexed loop + `_as_str`, NOT `for pname, ptype in
                     # method.params:` — a 2-tuple unpack over a boxed element
@@ -16080,8 +16082,12 @@ def _gmp_collect_ctor_init_params(self, _ctor_init_methods: dict, _ctor_init_par
                 # identifier-field-key identity.
                 _cip_list = []
                 for _cipn, _cipt in (_init.params or []):
-                    if _cipn != 'self' and not _cipn.startswith('*'):
-                        _cip_list.append(_cipn)
+                    # Tuple-unpack results are erased words in the compiled compiler: `_cipn != 'self'`
+                    # compared pointers (always true), so `self` led the list and every literal
+                    # argument was attributed to the parameter BEFORE its own.
+                    _cipn_s: str = _as_str(_cipn)
+                    if _cipn_s != 'self' and not _cipn_s.startswith('*'):
+                        _cip_list.append(_cipn_s)
                 _ctor_init_params[_cs_key] = _cip_list
                 _ctor_init_methods[_cs_key] = _init
 
@@ -19694,9 +19700,12 @@ def gen_module_impl(self, stmts: list):
                             # the .c definition and every extern/forward
                             # declaration derived from func_param_types).
                             _mipt = None
-                            if ptype is None:
-                                _mipt = self._inferred_param_types.get(
-                                    method_full_name, {}).get(pname)
+                            if _ann_absent(ptype):
+                                # Presence tests, not `.get(...)`: an untyped miss is the truthy None box.
+                                if method_full_name in self._inferred_param_types:
+                                    _mipt_tbl: dict = self._inferred_param_types[method_full_name]
+                                    if pname in _mipt_tbl:
+                                        _mipt = _mipt_tbl[pname]
                                 if _mipt is None and _as_str(m.name) == '__init__':
                                     # An unannotated `__init__` param with
                                     # literal call-site evidence gets that
@@ -21575,7 +21584,10 @@ def gen_module_impl(self, stmts: list):
             for _ap2 in (_init.params or []):
                 if not _ann_absent(_ap2[1]):
                     _ann[_as_str(_ap2[0])] = True
-            _init_defaults = getattr(_init, 'param_defaults', {}) or {}
+            # Typed field read: `getattr(_init, ...)` on this untyped receiver is a dynamic lookup in
+            # the compiled compiler, and `pname in <that dict>` was true for every parameter of a
+            # constructor that declared ANY default (so `Node(value, next=None)` lost `value`'s evidence).
+            _init_defaults: dict = _as_funcdef_node(_init).param_defaults
             for pname in _ctor_init_params[_csn]:
                 _skey2 = _csn + '::' + pname
                 # VETO: this observer only ever produces `char *` / `double`
