@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
-from fire_compiler import split_top_level_commas
+from fire_compiler import split_top_level_commas, _ann_absent
 import ast_rewriter
 import regex_compile
 import mlir
@@ -723,7 +723,9 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # self-hosted backend, so `pname in it` lowered to the `/* TODO: 'in'
     # for int64_t */` no-op and no usage-inferred type was ever found.
     ctype = None
-    if ptype is None and hasattr(gen, '_inferred_param_types'):
+    # `_ann_absent`: an absent annotation is the word 0 in the compiled compiler, so `ptype is None` never held
+    # and every unannotated free-function parameter was int64_t at its definition (prototype said char *).
+    if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
         func_key: str
         func_key = node.name
         _ipt_fn = gen._inferred_param_types.get(func_key)
@@ -741,7 +743,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # `os.path.join` yields were char *. Usage inference that DID type the
     # param wins (ctype is set above); a conflicted or untypable slot is
     # absent from the registry and keeps the box.
-    if ctype is None and ptype is None:
+    if ctype is None and _ann_absent(ptype):
         _ck = _coro._CALLSITE_PARAM_KINDS.get(node.name, {}).get(pname)
         if isinstance(_ck, str) and _ck in _coro._KIND_TO_SLOT_CTYPE:
             ctype = _coro._KIND_TO_SLOT_CTYPE[_ck]
