@@ -956,17 +956,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         esc = gimple_ctypes._c_escape(template_text)
         sname = gen._intern_string(esc)
         temp = gen._new_val('char *', f'{sname}')
-        # Still return a Template with empty interpolations
-        template_val = gen._call_expr(
-            'MojoTStrTemplate *', 'mojo_template_build_simple',
-            [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
-             ('int64_t', '0'),
-             ('void **', 'NULL'),
-             ('char **', 'NULL'),
-             ('char *', 'NULL'),
-             ('char **', 'NULL')]
-        )
-        return 'MojoTStrTemplate *', template_val
+        return 'char *', temp
     
     # Build the values array (void **) - allocate with malloc
     values_ptr = gen._new_val('void **', 'NULL')
