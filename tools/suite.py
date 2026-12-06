@@ -2550,6 +2550,18 @@ test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'
           'CPython prints (the opaque coroutine typedefs must precede the '
           'globals struct)')
 
+# The same family, one spelling over: a top-level `var g: List[Int] = ...`
+# used to declare an uninitialized `_toplevel` LOCAL shadow of the module
+# global, so the next top-level statement (`g.append(5)`) dereferenced
+# garbage and died during module init (BUG-2026-037 in the game tree). Four
+# whole programs (list/dict/no-init locals-plus-globals and a
+# function-local guard); measured 1.2 s and ~9 MB warm, same shape and class
+# as the asyncio row above.
+test('toplevel-var-global-shadow', [PY, 'test_regress_toplevel_var_global_shadow.py'],
+     mem='tiny', deps=['preflight'],
+     desc='top-level `var` of a module global binds the FIELD, not a local '
+          'shadow: container mutation at module scope survives build AND run')
+
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '
                    'assert fire_compiler.Parser; print("parser+codegen OK")'],
@@ -5692,6 +5704,7 @@ BUCKETS['check'].append('type-lattice-predicates')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')
+BUCKETS['check'].append('toplevel-var-global-shadow')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,

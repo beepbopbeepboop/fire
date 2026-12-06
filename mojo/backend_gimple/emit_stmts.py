@@ -572,6 +572,23 @@ def _gen_stmt_VarDecl(gen, node):
             gen._safe_coerce_emit(et, _elem_name(gen.var_types[n]), ev, gen._write_dest(n))
             gen._track_pointer_actual_type(n, _elem_name(gen.var_types[n]), ev, et)
         return
+    # BUG-2026-037: a top-level `var` binding of THIS module's own global
+    # declares the module binding, not a `_toplevel` local. The store side
+    # already routes to the globals-struct field (`_write_dest`'s
+    # `_in_toplevel_gen` arm, and the `actual_dst` global coercion below),
+    # but the local declaration this method used to make unconditionally
+    # shadowed it on the READ side: `bare_global_read_plan`'s gate is
+    # `name not in var_types`, so a later top-level read (the bug's
+    # `g.append(5)` after `var g: List[Int] = List[Int]()`) resolved to the
+    # never-assigned local and dereferenced garbage — SIGSEGV during module
+    # init on both the `fire build` and `fire dylib` paths. Declaring no
+    # local keeps reads and writes on the SAME storage (the field), exactly
+    # like the plain-AssignStmt top-level arm (`_gen_stmt_AssignStmt`'s
+    # `_in_toplevel_gen` branch), which never declares anything and whose
+    # reads already resolve through the globals window.
+    _gbanner = (isinstance(node.name, str) and ',' not in node.name
+                and gen._in_toplevel_gen
+                and node.name in gen._global_var_types)
     if node.type_ann in gen.struct_field_types and node.value is not None:
         layout = gen._struct_layout.get(node.name, gimple_solvers.LayoutSolver.HEAP)
         gen._layout_hint = layout
@@ -602,11 +619,12 @@ def _gen_stmt_VarDecl(gen, node):
             ctype = gen._resolve_type(node.type_ann)
             if isinstance(ctype, str) and ctype.startswith('MojoTuple_'):
                 gen._ensure_tuple_struct(node.type_ann)
-        ginf._bind_local_decl(gen, node.name, ctype)
+        if not _gbanner:
+            ginf._bind_local_decl(gen, node.name, ctype)
         # Use the actual declared type (may differ if variable was already declared
         # in an earlier branch with a different inferred type)
         actual_dst = _elem_name(gen.var_types.get(node.name, ctype))
-        if _mixed_box:
+        if _mixed_box and not _gbanner:
             # Register the box-holding local so every consumer reads it by
             # kind (print/str/repr, `==`, arithmetic, `len`); see
             # `ginf.mixed_scalar_locals`. The DECLARATION is `int64_t` because
@@ -760,12 +778,27 @@ def _gen_stmt_VarDecl(gen, node):
         # bugs/RUNTIME_int64_key_above_2gb_dereferenced_as_pointer.md.
         gen._track_pointer_actual_type(node.name, actual_dst, v, vtype,
                                        rhs_is_none=gen._is_none_literal(node.value))
+        if _gbanner:
+            # BUG-2026-037: the store below lands on the globals-struct
+            # FIELD (`_write_dest`'s `_in_toplevel_gen` arm), so carry the
+            # value's type knowledge onto the global's NAME with the same
+            # helper both `_gen_stmt_AssignStmt` global arms use — a later
+            # top-level read of the name (`_lie_global_window` copies these
+            # entries onto the read-back temp) must dispatch on the
+            # container the field really holds, not fall back to the
+            # annotation-derived gtype alone.
+            _note_global_store_types(gen, node.name, vtype, v, node.value)
         gen._safe_coerce_emit(vtype, actual_dst, v, gen._write_dest(node.name))
     else:
         ctype = gen._resolve_type(node.type_ann)
         if isinstance(ctype, str) and ctype.startswith('MojoTuple_'):
             gen._ensure_tuple_struct(node.type_ann)
-        gen._declare_var(node.name, ctype)
+        if not _gbanner:
+            # BUG-2026-037: the no-initializer twin of the guard above — a
+            # top-level `var g: List[Int]` (or `var w: W`, auto-allocated a
+            # few lines below through `_write_dest`) declares the module
+            # binding, never a local shadow of the globals-struct field.
+            gen._declare_var(node.name, ctype)
         # BUG-2026-030: a default-constructed struct local (`var w: W`, no
         # initializer) used to leave `w` a bare, never-allocated `W *` --
         # reading/writing through it is undefined behavior (usually a
