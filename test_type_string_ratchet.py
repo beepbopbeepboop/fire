@@ -85,10 +85,14 @@ BASELINE = {
 # Shading Language (`uint`, `half`, `float`), which is a different vocabulary
 # and not what stage 4 replaces. They are excluded whole, for the same reason.
 _NOT_THIS_PATTERNS_SUBJECT = {
-    "gen._emit( text": {"mojo/backend_gimple/emit_metal.py"},
-    "== type string": {"mojo/backend_gimple/emit_metal.py", "mojo/middle/metal_ops.py"},
-    "in (type tuple)": {"mojo/backend_gimple/emit_metal.py", "mojo/middle/metal_ops.py"},
-    "endswith('*')": {"mojo/backend_gimple/emit_metal.py", "mojo/middle/metal_ops.py"},
+    "gen._emit( text": {"mojo/backend_gimple/emit_metal.py",
+                       "mojo/backend_gimple/emit_nvidia.py"},
+    "== type string": {"mojo/backend_gimple/emit_metal.py", "mojo/middle/metal_ops.py",
+                       "mojo/backend_gimple/emit_nvidia.py", "mojo/middle/nvidia_ops.py"},
+    "in (type tuple)": {"mojo/backend_gimple/emit_metal.py", "mojo/middle/metal_ops.py",
+                        "mojo/backend_gimple/emit_nvidia.py", "mojo/middle/nvidia_ops.py"},
+    "endswith('*')": {"mojo/backend_gimple/emit_metal.py", "mojo/middle/metal_ops.py",
+                      "mojo/backend_gimple/emit_nvidia.py", "mojo/middle/nvidia_ops.py"},
 }
 
 

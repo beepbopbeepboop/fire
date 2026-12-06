@@ -64,6 +64,7 @@ BoolLiteral = _fc.BoolLiteral
 IntLiteral = _fc.IntLiteral
 FloatLiteral = _fc.FloatLiteral
 StringLiteral = _fc.StringLiteral
+TstringLiteral = _fc.TstringLiteral
 IdentExpr = _fc.IdentExpr
 MemberExpr = _fc.MemberExpr
 UnaryOp = _fc.UnaryOp
@@ -1121,6 +1122,43 @@ def _eval_interpolated_string(node, bindings: dict, platform=None, conforms_to_p
         return None
 
 
+def _eval_tstring_literal(node, bindings: dict, platform=None, conforms_to_pred=None):
+    """Evaluate a TstringLiteral (PEP 750 t-string) into a plain string, or
+    None if any interpolation expression cannot be comptime-folded. Used for
+    compile-time diagnostic messages (comptime assert / constrained), where the
+    message is a `t"..."` literal with comptime interpolations."""
+    try:
+        from fire_compiler import Parser, py_tokenize
+        out = []
+        for part in (getattr(node, 'parts', None) or []):
+            if not isinstance(part, (list, tuple)) or len(part) < 2:
+                continue
+            kind = part[0]
+            text = part[1]
+            if kind == 'lit':
+                out.append(text if isinstance(text, str) else str(text))
+            elif kind == 'expr':
+                expr_src = text if isinstance(text, str) else str(text)
+                if not expr_src.strip():
+                    return None
+                try:
+                    expr_node = Parser(py_tokenize(expr_src))._parse_expr(0)
+                except Exception:
+                    return None
+                v = eval_const(expr_node, bindings, platform, conforms_to_pred)
+                if v is None:
+                    return None
+                if isinstance(v, bool):
+                    out.append('True' if v else 'False')
+                else:
+                    out.append(str(v))
+            else:
+                out.append(str(text) if text is not None else '')
+        return ''.join(out)
+    except Exception:
+        return None
+
+
 
 _HOST_IS_MACOS = (sys.platform == 'darwin')
 _HOST_IS_LINUX = sys.platform.startswith('linux')
@@ -1328,6 +1366,10 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             v = _eval_interpolated_string(node, bindings, platform, conforms_to_pred)
             return v if v is not None else node.value
         return node.value
+    
+    if isinstance(node, TstringLiteral):
+        v = _eval_tstring_literal(node, bindings, platform, conforms_to_pred)
+        return v
     _ct = _fold_conforms_to_call(node, conforms_to_pred, bindings)
     if _ct is not None:
         return bool(_ct)

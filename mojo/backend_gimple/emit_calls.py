@@ -16896,9 +16896,23 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     """`x[i]` where `x` is an int, int64_t or bool word: a word of unknown kind dispatches on its runtime kind here, a tagged word there, and an untagged word is read as a list of boxed values.
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
+    # A STATICALLY-KNOWN CONTAINER type (recorded in `_actual_types` — e.g. the
+    # boxed word a preceding `grid[i]` returned, whose real type is the inner
+    # `MojoList *`) is NOT an unknown-kind word. `grid[0][0]` reached here with
+    # `actual_type == 'MojoList *'` AND `_word_is_dyn(ov) == True` (the boxed
+    # read marks the word dyn), so the dyn branch below intercepted it and read
+    # through `mojo_word_subscript` — which, for a nested float list, hands back
+    # the int slot / box instead of the double. Reading the known list type with
+    # its own element accessor (below, the same list arm the untagged path uses)
+    # is the correct answer. Once `actual_type` is a list/dict/set, fall through
+    # to that typed handling below instead of the runtime dispatch.
+    _known_actual = gen._get_actual_type(ot, ov)
+    _known_container = (gimple_ctypes.TypeLattice.is_list(_known_actual)
+                        or gimple_ctypes.TypeLattice.is_dict(_known_actual)
+                        or gimple_ctypes.TypeLattice.is_set(_known_actual))
     # A WORD OF UNKNOWN KIND — an unannotated parameter, a dyn local, a
     # dict-slot read — may hold a list, a str, a bytes or a dict, and the
-    # subscript lowering used to guess `MojoList *` for it. That guess was a
+    # subscript lowering used to guess `MojoList ` for it. That guess was a
     # SIGSEGV for every string receiver: `mojo_list_get_untyped` on a
     # `char *` reads the string's own bytes as a list header (measured:
     # `def by_last(s): return s[-1]` called with a word from `sorted(...,
@@ -16908,7 +16922,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     # raises TypeError for a scalar receiver instead of reading its heap
     # cell as a container. Checked FIRST because unlike the tagged arm below
     # there is no box to read a kind from: the name is the only evidence.
-    if obj_node is not None and _is_dyn_word_operand(gen, obj_node, ov):
+    if not _known_container and obj_node is not None and _is_dyn_word_operand(gen, obj_node, ov):
         _wi = gen._to_int64(idx_type, iv)
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])
@@ -16921,7 +16935,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     # container from the erased int64_t — a guess that read a str's bytes
     # as a list header. A list slot's float comes back BOXED, which is the
     # same tagged word the rest of this path already consumes.
-    if gen._word_is_tagged(ov):
+    if not _known_container and gen._word_is_tagged(ov):
         _wi = gen._to_int64(idx_type, iv)
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])

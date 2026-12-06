@@ -4706,6 +4706,23 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
                 and getattr(_dn, 'type_ann', None)):
             if gimple_ctypes.is_scalar_annotation(str(_dn.type_ann).strip()):
                 gen._scalar_annotated_locals.add(_dn.target.name)
+    # Register generator-body local variables for unannotated generator params
+    # as potentially may_be_box, so that `flag is None` (and similar) comparisons
+    # in the body correctly use mojo_word_is_none instead of comparing with 0.
+    # _lower_one moved every source parameter into a `var p = __mojo_gen_arg(...)` local,
+    # and the body therefore carries these locals without any of the source's
+    # param_defaults -- they must be recorded here so that lowering of `is None`
+    # comparisons can treat them as may-be-boxed values.
+    if _is_coro_body:
+        _gen_body_unannotated = set()
+        for _dn in gimple_exprtypes._walk_ast(node.body):
+            if (isinstance(_dn, gimple_ctypes.VarDecl)
+                    and _dn.type_ann is None
+                    and isinstance(_dn.value, gimple_ctypes.CallExpr)
+                    and isinstance(_dn.value.func, gimple_ctypes.IdentExpr)
+                    and _as_str(_dn.value.func.name) == '__mojo_gen_arg'):
+                _gen_body_unannotated.add(_as_str(_dn.name))
+        gen._cur_untyped_params.update(_gen_body_unannotated)
     # Per-lexical-scope import tracking: this function body is its own
     # scope — push a fresh frame and pre-record every `from X import ...`
     # directly in the body so a bare-name call site resolves to the module
