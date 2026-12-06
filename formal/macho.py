@@ -245,10 +245,12 @@ def build_macho_from_object(
             output_path = f.name
 
         # Convert dylibs to format expected by link_with_clang
+        # Pass the full dylib info including the actual path
         link_dylibs = []
         for d in dylibs:
             link_dylibs.append({
                 "install_name": d["install_name"],
+                "path": d.get("path"),
                 "symbols": d.get("symbols", set())
             })
 

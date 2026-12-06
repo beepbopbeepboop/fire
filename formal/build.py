@@ -1652,6 +1652,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         external_syms=all_external_syms,
         arch=arch,
         dylibs=[{"install_name": d["install_name"],
+                  "path": d.get("path"),
                   "symbols": set((d.get("map") or {}).keys())}
                  for d in dylibs] or None,
         entry=info.get("func_name") or "__module_body__")

@@ -24,7 +24,7 @@ def link_with_clang(
     Args:
         obj_files: List of .o file paths to link
         output: Output executable path
-        dylibs: List of dicts with 'install_name' and 'symbols' keys
+        dylibs: List of dicts with 'install_name', 'path', and 'symbols' keys
         entry: Entry point symbol name (default: __module_body__)
         arch: Target architecture (arm64 or x86_64)
         runtime_obj: Path to fire_runtime.o (compiled from runtime/fire_runtime.c)
@@ -39,21 +39,24 @@ def link_with_clang(
         cmd = ["clang", "-arch", "x86_64", "-o", output, *obj_files]
 
     # Add linked dylibs
+    rpath_dirs = set()
     for d in dylibs:
         install_name = d["install_name"]
-        if install_name.startswith("@rpath/"):
-            # For formal dylibs, add -L for the directory and -l for the name
-            # The install_name is like @rpath/libfoo.dylib
-            # We need to find where it actually is on disk
-            lib_name = os.path.basename(install_name)
-            if lib_name.startswith("lib") and lib_name.endswith(".dylib"):
-                lib_short = lib_name[3:-6]  # strip "lib" and ".dylib"
-                # The dylibs are in the same directory as the output
-                dylib_dir = os.path.dirname(output)
-                cmd.extend(["-L", dylib_dir, "-l", lib_short])
+        dylib_path = d.get("path")
+        # Formal dylibs have a 'path' field pointing to the actual dylib file
+        # System dylibs only have an install_name (like "libSystem" or "System")
+        if dylib_path and os.path.exists(dylib_path):
+            # Formal dylib: link directly against the dylib file
+            cmd.append(dylib_path)
+            # Add rpath so the executable can find the dylib at runtime
+            rpath_dirs.add(os.path.dirname(dylib_path))
         else:
             # System dylib like libSystem
             cmd.extend(["-l", install_name])
+
+    # Add rpath for formal dylibs so they can be found at runtime
+    for rpath_dir in rpath_dirs:
+        cmd.extend(["-Wl,-rpath", rpath_dir])
 
     # Linker flags matching gimple backend
     # -no_pie is deprecated for arm64 on macOS 15+, so we omit it
