@@ -463,6 +463,24 @@ test_type_lattice_predicates 0 failures; test_link_mode 57/57; `c_oracle check` 
 programs identical; test_gimple_lint 2 failures not from this work (`2 binary operations are spelled as
 text`; `rt_sigs.py` was stale from upstream's t-string runtime and is regenerated here).
 
+## Status 2026-12-05b — `make bootstrap`: stage-2 dumps all green; the compiled compiler now parses `fire.py`
+
+`bootstrap-stage2-dumps` (every file, incl. `fire_compiler.py` ~33 min and `myinterpreter.py` ~33 min) passes;
+`bootstrap-stage2-transitive` (`./mojo --dump-full ../fire.py`) was reached and failed twice, each fixed:
+`AttributeError: getmtime` (runtime `mojo_os_path_getmtime` + lowering) and `AttributeError: group` (the
+compiled `re.sub` callback receives only group 0, so `_merge_string_literals` now scans instead of
+`re.sub(..., lambda m: m.group(1) ...)`). Stage 3, `bootstrap-verify`, `bootstrap-validate` have not yet run.
+
+Hazards the compiled compiler has, each found and fixed on the way (rules for new compiler source):
+- an untyped `.get()` miss is a truthy None box: `d.get(a) or d.get(b) or []` breaks (`_pdefs_for`, `_ipt_get`);
+- untyped list elements / tuple-unpack slots are erased words: index the pair, use `_as_str` /
+  `_as_funcdef_node` / `_as_structdef_node`; `getattr(obj, 'x', dflt)` on them yields the default;
+- `isinstance(x, gimple_ctypes.X)` on a param inferred `list` is constant false: annotate `x: object`;
+- tuple dict keys are encoded objects (rebuilt keys mismatch): text keys (`_dict_key_callable_ret`);
+- `dict(list_of_pairs)`, list/generator comprehensions and `+=` over untyped results are unsafe;
+- a dynamic `os.path.X` with no lowering raises AttributeError; `re.sub` callbacks see group 0 only.
+Also: `_local_bindings` was one walk per name (26 min dump) and is now one cached walk per body.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min

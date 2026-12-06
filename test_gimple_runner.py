@@ -16188,6 +16188,8 @@ def main():
                   test_optional_int_param_none_check_keeps_its_none_arm,
                   test_dict_get_unknown_domain_into_a_list_local,
                   test_none_dict_slot_read_is_none,
+                  test_global_dict_word_key_read_escapes_by_kind,
+                  test_dict_word_key_identity_truth_and_double_eq_reads,
                   test_none_list_search_sees_kinds,
                   test_textwrap_indent_matches_cpython,
                   test_textwrap_dedent_matches_cpython,
@@ -17366,6 +17368,98 @@ def main():
     print(d["f"] is None)
     print(d["a"] == 0)
     print(d["e"])
+main()
+""")
+
+
+def test_global_dict_word_key_read_escapes_by_kind():
+    """A subscript read of a MODULE-GLOBAL dict whose key is a raw int WORD
+    (an untracked int64 — a parameter here) and whose result escapes the
+    frame was re-emitted through the str-key runtime fn with the word cast to
+    `char *`: the runtime dereferenced the key as a C string and segfaulted
+    inside `_dict_lookup` (BUG-2026-032 — the game's `World._slot_of` shape;
+    build, jit and dylib all crashed while the interpreter answered). The
+    record the re-emission reads now carries the word under a 'word' kind,
+    and every consumer of a record spells the read through the `_kw` twin:
+    the escape re-emission (`mojo_dict_slot_boxed_kw`), str
+    (`mojo_dict_str_slot_kw`), repr (`mojo_dict_repr_slot_kw`). The in-frame
+    read, the local dict and the literal key were always safe and stay here
+    as the contrast: the trigger is the VARIABLE word key on a global whose
+    read leaves the frame (returned, printed)."""
+    test_gimple_matches_cpython("gimple_global_dict_word_key_read_escapes_by_kind", """\
+g_map = {}
+
+def put(key):
+    g_map[key] = 42
+
+def lookup_a(key):
+    if key in g_map:
+        return g_map[key]
+    return -1
+
+def lookup_b(key):
+    return g_map[key]
+
+def show(key):
+    print(g_map[key])
+    print(str(g_map[key]))
+    print(repr(g_map[key]))
+
+def use_in_frame(key):
+    x = g_map[key]
+    return x + 0
+
+def main():
+    k = 2305878743352971935
+    put(k)
+    print(lookup_a(k))
+    print(lookup_b(k))
+    show(k)
+    print(use_in_frame(k))
+
+main()
+""")
+
+
+def test_dict_word_key_identity_truth_and_double_eq_reads():
+    """The word-key record feeds the three RE-READ consumers of
+    `_dict_read_src` too: the `is None` identity test, the `== <double>`
+    equality and the `if d[k]:` truthiness each re-read the entry through
+    `mojo_dict_subscript_tagged` — and a word key recorded under the char*
+    spelling crashed the re-read the same way (`d[k] is None` on a local
+    dict with a word key segfaulted inside `mojo_dict_subscript_tagged`,
+    measured). The record now carries the word with an 'int64_t' key type
+    and the re-read goes through the `_kw` twin, which dispatches on the
+    word's kind; the boxed answer keeps every value kind's own truth."""
+    test_gimple_matches_cpython("gimple_dict_word_key_identity_truth_and_double_eq_reads", """\
+def local_reads(key):
+    d = {}
+    d[key] = 42
+    if d[key] is None:
+        print("none")
+    else:
+        print("notnone")
+    d[key + 1] = 1.5
+    if d[key + 1] == 1.5:
+        print("dbl-ok")
+    else:
+        print("dbl-BAD")
+    d[key + 2] = ""
+    if d[key + 2]:
+        print("truthy")
+    else:
+        print("falsy")
+    d[key + 3] = "text"
+    if d[key + 3]:
+        print("str-truthy")
+    else:
+        print("str-falsy")
+    print(d[key])
+
+def main():
+    k = 7
+    local_reads(k)
+
 main()
 """)
 

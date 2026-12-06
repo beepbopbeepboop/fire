@@ -8042,6 +8042,32 @@ class Parser:
             i += 2
         return ''.join(out)
 
+    def _escape_literal_braces(self, text: str) -> str:
+        """Double every brace in `text` except those inside a named-character
+        escape (backslash, N, then braces around a name), which stays intact.
+        A scan rather than an re.sub with a lambda reading m.group(1) and
+        m.group(2): the compiled re.sub callback is handed only the matched
+        text (group 0), so a callback using other groups cannot be lowered."""
+        _out = ''
+        _n = len(text)
+        _i = 0
+        while _i < _n:
+            _c = text[_i]
+            if _c == '\\' and _i + 2 < _n and text[_i + 1] == 'N' and text[_i + 2] == '{':
+                _j = _i + 3
+                while _j < _n and text[_j] != '{' and text[_j] != '}':
+                    _j += 1
+                if _j < _n and text[_j] == '}':
+                    _out += text[_i:_j + 1]
+                    _i = _j + 1
+                    continue
+            if _c == '{' or _c == '}':
+                _out += _c + _c
+            else:
+                _out += _c
+            _i += 1
+        return _out
+
     def _merge_string_literals(self, raws: list, line: int, col: int):
         """Fold a run of adjacent implicitly-concatenated STRING tokens
         into one StringLiteral or TstringLiteral. If any is a t-string the
@@ -8090,10 +8116,7 @@ class Parser:
             if not self._raw_string_is_ftstring(_r):
                 if self._raw_string_is_raw(_r):
                     _inner = _inner.replace('\\', '\\\\')
-                _inner = re.sub(r'(\\N\{[^{}]*\})|([{}])',
-                                lambda _m: _m.group(1) if _m.group(1)
-                                else _m.group(2) * 2,
-                                _inner)
+                _inner = self._escape_literal_braces(_inner)
             _merged += _inner
         if _is_t:
             # Parse the merged t-string content into structured parts

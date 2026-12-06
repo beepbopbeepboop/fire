@@ -759,7 +759,26 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    for header, want in (('fire_runtime.h', 976),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 987),   # --fix writes the live figure
+    # 986 -> 987 (2026-12-05): ONE name, `mojo_os_path_getmtime` (a3f31789e,
+    # "compiled os.path.getmtime: runtime mojo_os_path_getmtime + lowering"),
+    # which landed without a rung — the drift this check exists to catch. It
+    # is box-shaped (a `double` return crosses the boundary), so the box figure
+    # moved 566 -> 567 and the total 1102 -> 1103; `--fix` wrote every quoted
+    # figure from this scan.
+    # 976 -> 986 (2026-12-05, landing BUG-2026-032): TEN names, read off the
+    # call. THREE are this landing's — the `_kw` twins of the readers of a
+    # RECORDED dict slot read, all receiver-`MojoDict *` (box-shaped by the
+    # live rule): `mojo_dict_repr_slot_kw` / `mojo_dict_str_slot_kw` (`char *`
+    # out) and `mojo_dict_subscript_tagged_kw` (`int64_t` out). The codegen's
+    # (dict, key, kind) record now carries a word key under a 'word' kind, and
+    # each twin runs `_kw_kind`'s three-arm dispatch where the char* spelling
+    # cast the word to a C string pointer and dereferenced it — the escaping
+    # read's SIGSEGV. The other SEVEN are pre-existing unledgered drift this
+    # landing's `--fix` repaired: the six `mojo_template_*` t-string entries
+    # (0578c9397, PEP 750) and `mojo_interpolation_new` (6159f08cc) merged
+    # without a rung, so the ladder said 976 while the live header read 983 —
+    # rthdrscan was red on the count alone before this landing.
     # 920 -> 923 (2026-12-02, the funcs class): `mojo_list_append_list_key` (a tuple sort key
     # ordered elementwise) and `mojo_min_kinded` / `mojo_max_kinded` (min/max by element kind).
     # 918 -> 920 (2026-12-02, stage 5c E2): the word-key twins `mojo_dict_get_int_or_kw`

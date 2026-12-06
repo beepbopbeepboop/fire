@@ -4007,11 +4007,13 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # lambdas has five). This is the specific answer, so it wins.
             _kidxn = getattr(node.func, 'index', None)
             if isinstance(_kidxn, gimple_ctypes.StringLiteral):
-                _kvt = ((getattr(gen, '_dict_key_callable_ret', None) or {}).get(
-                    (_as_str(node.func.obj.name),
-                     _as_str(getattr(_kidxn, 'value', '')))))
-                if _kvt:
-                    _vt = _kvt
+                _kv_tbl: dict = gen._dict_key_callable_ret
+                _kv_key: str = (_as_str(node.func.obj.name) + '\x00'
+                                + _as_str(getattr(_kidxn, 'value', '')))
+                if _kv_key in _kv_tbl:
+                    _kvt = _kv_tbl[_kv_key]
+                    if _kvt:
+                        _vt = _kvt
             if not _vt:
                 _vt = 'int64_t'
             # Stage 5c: a container holding a callable whose lifted body
@@ -10784,7 +10786,7 @@ def _bind_closure_kwargs(gen, ci, node, arg_pairs):
     # side-effectful keyword expression a second time.
     node._kw_lowered = kwarg_dict
     _dflt_by_name = {}
-    for _dpn, _ddv in (gen._func_param_defaults.get(lifted) or []):
+    for _dpn, _ddv in _pdefs_for(gen, lifted, ''):
         _dflt_by_name[_dpn] = _ddv
     while len(arg_pairs) < user_param_count:
         _pname = param_names[len(arg_pairs)]
@@ -12692,6 +12694,13 @@ def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, s
     if _kk == 'str':
         v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
                            [('MojoDict *', _dv), ('char *', _kv)])
+    elif _kk == 'word':
+        # The recorded key is the raw word, not a char* (BUG-2026-032): the
+        # `_kw` twin dispatches on the word's kind and boxes the same slot the
+        # char* spelling produces. The char* spelling cast the int64 key to a
+        # C string pointer and dereferenced it — the segfault this bug is.
+        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_kw',
+                           [('MojoDict *', _dv), ('int64_t', _kv)])
     elif _kk == 'bytes':
         v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_bytes',
                            [('MojoDict *', _dv), ('MojoBytes *', _kv)])
@@ -12968,8 +12977,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             gen._rt_void('mojo_args_extend_word', [_lst_v, f"{_w}"])
         else:
             _append_vararg_element(gen, _lst_v, _at, _av, _an)
-    _dflts = gen._func_param_defaults.get(fname) or \
-        gen._func_param_defaults.get(fname_raw) or []
+    _dflts = _pdefs_for(gen, fname, fname_raw)
     _first_dflt = len(expected_params) - len(_dflts)
     _expanded: list = []
     for _pos in range(len(expected_params)):
@@ -13142,6 +13150,23 @@ def _mark_varargs_pack(gen, lst: str) -> None:
     is enforced), so a mark placed before the fills would make the pack's
     own construction raise."""
     gen._rt_void('mojo_mark_as_tuple', [lst])
+
+
+def _pdefs_for(gen, k1, k2) -> list:
+    """`gen._func_param_defaults[k1]`, else `[k2]`, else `[]`: the recorded `(name, default)` pairs of a callee.
+
+    Presence tests into a typed local instead of `d.get(a) or d.get(b) or []` at every call site: an untyped
+    `.get()` miss is the truthy None box in the compiled compiler, so that chain stopped at the miss and the
+    loop that followed iterated a None (SEGV in mojo_list_get_boxed, bootstrap-stage2-dumps:myinterpreter.py)."""
+    _tbl: dict = gen._func_param_defaults
+    _a: str = _as_str(k1)
+    _b: str = _as_str(k2)
+    out: list = []
+    if _a in _tbl:
+        out = _tbl[_a]
+    elif _b and _b in _tbl:
+        out = _tbl[_b]
+    return out
 
 
 def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: list, kwarg_dict: dict,
@@ -13428,8 +13453,7 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     _sentinel_idx = _vararg_ptypes.index('...')
     _n_fixed2 = _sentinel_idx
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
-    _trailing_dflts = (gen._func_param_defaults.get(fname)
-                       or gen._func_param_defaults.get(fname_raw) or [])
+    _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
     _trailing_names_defaults = (_trailing_dflts[-len(_trailing_ptypes):]
                                 if _trailing_ptypes else [])
     _fixed2 = arg_pairs[:_n_fixed2]
@@ -13707,8 +13731,7 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
     if len(_names) < n_fixed:
         return None
     _dflt_by_name = {}
-    for _d in (gen._func_param_defaults.get(fname)
-               or gen._func_param_defaults.get(fname_raw) or []):
+    for _d in _pdefs_for(gen, fname, fname_raw):
         if isinstance(_d, tuple) and len(_d) == 2:
             _dflt_by_name[_as_str(_d[0])] = _d[1]
     _taken = set()
@@ -13738,7 +13761,7 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
     return _NamedSlotFill(_pairs, _rest)
 
 
-def _bind_spread_vararg_call(gen, fname, fname_raw, node, arg_pairs,
+def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: list,
                              kwslot: int, slot_names: list, star_slot: int,
                              kwarg_exprs=None):
     """`f(..., *xs, **kw)` against a callee that declares `*args` and/or
@@ -13763,17 +13786,21 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node, arg_pairs,
     Every branch assigns the SAME slot temp and converges, because this
     target has no phi nodes.
     """
-    _ptypes = _callee_expected_params(gen, fname, fname_raw)
-    if not _ptypes or len(_ptypes) != len(slot_names):
+    _ptypes_raw = _callee_expected_params(gen, fname, fname_raw)
+    if not _ptypes_raw:
         return None
+    _ptypes: list = _ptypes_raw
+    if len(_ptypes) != len(slot_names):
+        return None
+    _nargs: list = node.args
     # Locate the `**` spread among the lowered pairs (the parser keeps it in
     # `node.args` as a `**` UnaryOp, and arg_pairs is 1:1 with node.args
     # here). Its pair is the keyword source; every other pair contributes to
     # the positional pack.
     _kw_pair = None
     _dstar_idx = -1
-    for _ai in range(len(node.args or [])):
-        _an = node.args[_ai]
+    for _ai in range(len(_nargs)):
+        _an = _nargs[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
             if _dstar_idx >= 0 or _ai >= len(arg_pairs):
                 return None
@@ -13787,9 +13814,10 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node, arg_pairs,
     for _ai in range(len(arg_pairs)):
         if _ai == _dstar_idx:
             continue
-        _at = _as_str(arg_pairs[_ai][0])
-        _av = _as_str(arg_pairs[_ai][1])
-        _an = node.args[_ai]
+        _apr: list = arg_pairs[_ai]
+        _at = _as_str(_apr[0])
+        _av = _as_str(_apr[1])
+        _an = _nargs[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
             _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
             if gimple_ctypes.TypeLattice.is_word(_at):
@@ -13801,8 +13829,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node, arg_pairs,
     if _kind_bytes:
         _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
     _dflt_by_name = {}
-    for _dp in (gen._func_param_defaults.get(fname)
-                or gen._func_param_defaults.get(fname_raw) or []):
+    for _dp in _pdefs_for(gen, fname, fname_raw):
         if isinstance(_dp, tuple) and len(_dp) == 2:
             _dflt_by_name[_as_str(_dp[0])] = _dp[1]
     _n_fixed = star_slot if star_slot >= 0 else kwslot
@@ -13988,8 +14015,7 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         if _star_slot >= 0 and _slot_names is not None:
             _tptypes = _callee_expected_params(gen, fname, fname_raw)
             _tdflt = {}
-            for _td in (gen._func_param_defaults.get(fname)
-                        or gen._func_param_defaults.get(fname_raw) or []):
+            for _td in _pdefs_for(gen, fname, fname_raw):
                 if isinstance(_td, tuple) and len(_td) == 2:
                     _tdflt[_as_str(_td[0])] = _td[1]
             for _si in range(_star_slot + 1, _kwslot_for_pack):
@@ -14453,7 +14479,7 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
     kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
     # Free-function param defaults: `def greet(name: String = "world")`
     # called as `greet()` must pad with "world", not NULL/0.
-    _dflts = gen._func_param_defaults.get(fname) or gen._func_param_defaults.get(fname_raw) or []
+    _dflts = _pdefs_for(gen, fname, fname_raw)
     if not _dflts:
         _dflts = _as_dict(gen._csym_defaults).get(fname) or _imported_function_param_defaults(gen, fname_raw)
     _dflt_by_pos = {pn: _dv for pn, _dv in _dflts}
@@ -15039,7 +15065,7 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
         _has_dflt = getattr(_fd, 'param_has_default', None) if _fd is not None else None
         if _has_dflt is None:
             _has_dflt = {}
-            for _pn, _dv in (gen._func_param_defaults.get(fname_raw) or []):
+            for _pn, _dv in _pdefs_for(gen, fname_raw, ''):
                 _has_dflt[_as_str(_pn)] = True
         _missing = []
         for _kn in _kwonly:
@@ -15328,8 +15354,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _spread_bound = _try_lower_call_with_dict_spreads(
             gen, node, fname, fname_raw,
             _callee_expected_params(gen, fname, fname_raw),
-            (gen._func_param_defaults.get(fname)
-             or gen._func_param_defaults.get(fname_raw) or []),
+            _pdefs_for(gen, fname, fname_raw),
             (gen._func_param_names.get(fname_raw)
              or gen._func_param_names.get(fname) or []),
             kwslot=_sb_kwslot, for_generator_start=False)
@@ -16688,6 +16713,26 @@ def _record_dict_read_src(gen, t: str, dict_val: str, key_val: str, key_ctype: s
     gen._dict_read_src[_as_str(t)] = (_as_str(dict_val), _as_str(key_val), _as_str(key_ctype))
 
 
+def _tagged_dict_reread(gen, dsrc) -> str:
+    """Re-read a `_record_dict_read_src` entry with every kind boxed — the ONE
+    spelling of that re-read, shared by the None-identity, double-equality and
+    truthiness consumers (four call sites across two files had each grown their
+    own copy).
+
+    The recorded key is the entry's `char *` key, or — for a WORD key (the raw
+    source word of a `_char_to_cstr(word_ok=True)` placeholder, recorded with
+    ctype 'int64_t') — the word itself, in which case the `_kw` twin dispatches
+    on the word's kind. Spelling a word key through the char* reader cast the
+    word to a C string pointer and dereferenced it: the `is None` / `==` /
+    truthiness crash class of BUG-2026-032."""
+    _dd, _dk, _dkt = dsrc
+    if _dkt == 'int64_t':
+        return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged_kw',
+                              [('MojoDict *', _dd), ('int64_t', _dk)])
+    return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',
+                          [('MojoDict *', _dd), (_dkt, _dk)])
+
+
 def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, key_kind: str = None) -> None:
     """`d[k]` read through the int view of a dict whose VALUE type was
     never recorded is a word of unknown kind -- the measured case is the
@@ -16727,6 +16772,14 @@ def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, ke
         if _cks is not None:
             _cks.pop(key_val, None)
         _dsr[t] = (dict_val, key_val, 'str')
+    elif key_kind == 'word' and key_val is not None:
+        # The key is a raw machine WORD, not a char*: the source word of a
+        # `_char_to_cstr(word_ok=True)` placeholder (BUG-2026-032). Recording
+        # it under the 'str' kind made every consumer of this record spell the
+        # read through the char* runtime fn and cast the word to `char *` —
+        # the int64 key dereferenced as a C string. The kind tells them to
+        # emit the `_kw` twin, which dispatches on the word's own kind.
+        _dsr[t] = (dict_val, key_val, 'word')
     elif key_kind == 'bytes' and key_val is not None:
         _dsr[t] = (dict_val, key_val, 'bytes')
     elif key_kind == 'none':
@@ -16924,6 +16977,13 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
             gen._dict_val_types[dp] = gen._dict_val_types[ov]
         # Ensure index is char * for dict access (all dict keys are strings in runtime)
         idx_type_for_dict, idx_for_dict = gen._char_to_cstr(idx_type, iv, True, True)
+        # A word key's registration is CONSUMED by the call below (`_apply_kw_keys`
+        # renames it to the `_kw` twin and deletes the entry), so its word-ness is
+        # captured HERE: the record below carries the raw word under the 'word'
+        # kind, and every consumer of the record (the escape re-emission, str,
+        # repr) emits the `_kw` spelling instead of casting the word to `char *`
+        # and dereferencing it (BUG-2026-032).
+        _word_key = gen._kw_key_src.get(_as_str(idx_for_dict))
         val_ctype = gen._dict_val_of(dp)
         if gimple_ctypes.TypeLattice.is_double(val_ctype):
             t = gen._call_expr('double', 'mojo_dict_subscript_double', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
@@ -16936,7 +16996,10 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
             if _cks is not None:
                 _cks.pop(idx_for_dict, None)
         t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
-        _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
+        if _word_key is not None:
+            _mark_unknown_dict_value(gen, dp, t, _word_key, 'word')
+        else:
+            _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
         return 'int64_t', t
     # Otherwise treat as MojoList* stored as int; cast and subscript
     lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))
@@ -17077,10 +17140,20 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     # renamed to the `_kw` twin, which reads it by content. Recording the
     # slot read below under the key's CHARACTERS would make a later read of
     # the same name (`print(x)`) look the tuple up by its pointer, and miss.
-    _word_key = _as_str(iv) in gen._kw_key_src
+    # The WORD is captured before the call consumes the registration
+    # (`_apply_kw_keys` deletes the entry): the tagged re-read's record then
+    # carries the word with an 'int64_t' key type, and its consumers emit the
+    # `_kw` twin instead of casting the word to `char *` (the `is None` /
+    # `==` / truthiness crash class of BUG-2026-032). The `_dsr` record below
+    # stays skipped for word keys on purpose: the unrecorded fall-through
+    # reads the boxed word the subscript already returned, which carries the
+    # same kind.
+    _word_key = gen._kw_key_src.get(_as_str(iv))
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', ov), (idx_type, iv)])
-    _record_dict_read_src(gen, t, ov, iv, idx_type)
-    if not _word_key:
+    if _word_key is not None:
+        _record_dict_read_src(gen, t, ov, _word_key, 'int64_t')
+    else:
+        _record_dict_read_src(gen, t, ov, iv, idx_type)
         _mark_unknown_dict_value(gen, ov, t, iv, 'str' if gimple_ctypes.TypeLattice.is_cstr(idx_type) else None)
     return 'int64_t', t
 

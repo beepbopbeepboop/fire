@@ -4951,6 +4951,13 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             else:
                 t = gen._call_expr('int', 'int_isfile', [('int64_t', '0'), (arg_type, arg_val)])
             return 'int', t
+        elif outer_member == 'getmtime' and len(node.args) == 1:
+            # os.path.getmtime(p): the real stat mtime (`mojo_os_path_getmtime`). It had no case and fell to a
+            # dynamic attribute lookup (`AttributeError: getmtime`) in the compiled compiler.
+            _gm_t, _gm_v = gen.lower_expr(node.args[0])
+            if not gimple_ctypes.TypeLattice.is_cstr(_gm_t):
+                _gm_v = gen._cast('char *', gen._ensure_local(_gm_t, _gm_v))
+            return 'double', gen._call_expr('double', 'mojo_os_path_getmtime', [('char *', _gm_v)])
         elif outer_member == 'relpath' and 1 <= len(node.args) <= 2:
             # os.path.relpath(p[, start]) -- the real posixpath answer
             # (`int_relpath`). It was the identity, so the self-hosted

@@ -2800,9 +2800,18 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     # a name and the call site names the local, not the temp (funcs/08).
     _dkcr = getattr(gen, '_dict_key_callable_ret', None)
     if _dkcr:
-        for (_ck, _ckey) in list(_dkcr.keys()):
-            if _ck == src and (dst, _ckey) not in _dkcr:
-                _dkcr[(dst, _ckey)] = _dkcr[(src, _ckey)]
+        # Keys are `container + '\x00' + key` TEXT, not `(container, key)` tuples: a tuple dict key is an
+        # encoded object in the compiled compiler, and a key rebuilt from its slots (or re-read from
+        # `keys()`) was not the stored one, so the lookup raised KeyError
+        # (bootstrap-stage2-dumps:myinterpreter.py, `('_t2', 'assert_equal')`).
+        _dk_keys: list = list(_dkcr.keys())
+        _dk_pre: str = src + '\x00'
+        for _dk0 in _dk_keys:
+            _dk: str = _as_str(_dk0)
+            if _dk.startswith(_dk_pre):
+                _dk_new: str = dst + '\x00' + _dk[len(_dk_pre):]
+                if _dk_new not in _dkcr:
+                    _dkcr[_dk_new] = _dkcr[_dk]
     if src in gen._func_value_names and dst not in gen._func_value_names:
         gen._func_value_names[dst] = gen._func_value_names[src]
     if src in gen._builtin_method_values and dst not in gen._builtin_method_values:
@@ -8364,6 +8373,13 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
             # printed `'text'` with the quotes).
             return gen._call_expr('char *', 'mojo_dict_str_slot',
                                   [('MojoDict *', _dv), ('char *', _kv)])
+        if _kk == 'word':
+            # The recorded key is the raw word, not a char* (BUG-2026-032):
+            # the `_kw` twin answers the same slot's text, where the char*
+            # spelling cast the word to a C string pointer and dereferenced
+            # it (`print(g_map[k])` of a module-global int-keyed dict).
+            return gen._call_expr('char *', 'mojo_dict_str_slot_kw',
+                                  [('MojoDict *', _dv), ('int64_t', _kv)])
         if _kk == 'bytes':
             return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',
                                   [('MojoDict *', _dv), ('MojoBytes *', _kv)])
@@ -10186,7 +10202,7 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
         # A dict LITERAL entry with a literal key: remember THIS key's
         # callable return type, which the container-wide unanimity rule above
         # deliberately forgets once a second kind appears (funcs/08).
-        gen._dict_key_callable_ret[(container_val, _as_str(key_text))] = _rt
+        gen._dict_key_callable_ret[_as_str(container_val) + '\x00' + _as_str(key_text)] = _rt
     if _cur is None:
         gen._container_callable_ret[container_val] = _rt
     elif _cur and _cur != _rt:
