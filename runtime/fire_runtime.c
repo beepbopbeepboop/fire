@@ -20303,6 +20303,62 @@ char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
     return (char *)(uintptr_t)sl->val;
 }
 
+/* The `_kw` twins of the three readers of a RECORDED slot read (the escape
+ * re-emission, str()/repr, and the identity/truth re-read): the codegen
+ * records (dict, key, kind) for a `d[k]` read whose value kind lives on the
+ * slot, and when the key was a `_char_to_cstr(word_ok=True)` placeholder the
+ * recorded key is the raw machine WORD, not a char*. The char* spellings of
+ * these readers cast that word to a C string pointer and dereferenced it —
+ * a module-global `Dict[Int64, Int]` read that escaped its frame segfaulted
+ * inside `_dict_lookup` (BUG-2026-032). Each twin runs `_kw_kind`'s
+ * three-arm dispatch and answers through the char* reader it twins, so a
+ * word key reads the same slot the char* spelling produces, and the miss
+ * arms keep each reader's own contract (the two slot readers answer the
+ * zero text; the tagged subscript raises the same KeyError the str-key
+ * subscript does, with the key's decimal spelling). */
+char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw)
+{
+    char *ck; int k = _kw_kind(kw, &ck);
+    if (k == _KW_STR) return mojo_dict_repr_slot(d, (char *)(intptr_t)kw);
+    if (k == _KW_CONT) {
+        char *r = mojo_dict_repr_slot(d, ck);
+        mojo_dict_key_free(ck);
+        return r;
+    }
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) return mojo_str_from_int(0);
+    return mojo_dict_slot_repr(sl->val, sl->kind);
+}
+
+char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
+{
+    char *ck; int k = _kw_kind(kw, &ck);
+    if (k == _KW_STR) return mojo_dict_str_slot(d, (char *)(intptr_t)kw);
+    if (k == _KW_CONT) {
+        char *r = mojo_dict_str_slot(d, ck);
+        mojo_dict_key_free(ck);
+        return r;
+    }
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) return mojo_str_from_int(0);
+    if (sl->kind == 2) return strdup((char *)(intptr_t)sl->val);
+    return mojo_dict_slot_repr(sl->val, sl->kind);
+}
+
+int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw)
+{
+    char *ck; int k = _kw_kind(kw, &ck);
+    if (k == _KW_STR) return mojo_dict_subscript_tagged(d, (char *)(intptr_t)kw);
+    if (k == _KW_CONT) {
+        int64_t v = mojo_dict_subscript_tagged(d, ck);
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
+    return _dict_slot_tagged(sl);
+}
+
 void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
 {
     char *ck; int k = _kw_kind(kw, &ck);

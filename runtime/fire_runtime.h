@@ -1869,6 +1869,14 @@ int64_t     mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt);  
 int64_t mojo_dict_slot_kind(MojoDict *d, char *key);
 char *mojo_dict_repr_slot(MojoDict *d, char *key);
 char *mojo_dict_str_slot(MojoDict *d, char *key);
+/* The `_kw` twins of the two slot readers and of `mojo_dict_subscript_tagged`
+ * above: the key arrives as a raw machine word — the recorded key of a `d[k]`
+ * slot read whose key was a word placeholder — and each runs `_kw_kind`'s
+ * three-arm dispatch through the char* reader it twins (BUG-2026-032: the
+ * char* spellings cast the word to a C string pointer and dereferenced it). */
+char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw);
+char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw);
+int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw);
 int64_t mojo_dict_slot_boxed(MojoDict *d, char *key);
 int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int(MojoDict *d, char *key, int64_t dflt);
