@@ -2047,6 +2047,18 @@ class GimpleGen:
         # here with a literal container gives _collect_self_assigns the real
         # C type AND guarantees the field is valid from construction.
         self._comptime_vals: dict = {}
+        # BUG-2026-035: names the AssignStmt constant-propagation path
+        # (`_gen_stmt_AssignStmt`'s comptime-binding twin) has recorded a
+        # POST-STORE runtime-local value into. `_comptime_vals` mixes those
+        # with true comptime bindings; `_eval_const_int_fold` declines any
+        # fold whose expression references one of these names (a propagated
+        # value is a runtime local's current value, not a compile-time
+        # binding — consuming it constant-folded loop bodies, see that
+        # helper's docstring). Declared here, not lazily: the self-hosted
+        # path's `hasattr` answers True for every synthetic-struct field, so
+        # a lazy create-then-use guard would leave the table NULL (pinned by
+        # test_gimple's every_lazily_initialised_generator_table_exists).
+        self._comptime_propagated: set = set()
         # Module-level `alias NAME = <type>` declarations (annotation spelling
         # of the target). Populated by the module pre-pass and expanded by
         # `_resolve_type` and call lowering so an alias behaves like the type

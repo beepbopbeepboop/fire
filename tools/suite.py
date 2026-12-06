@@ -2581,6 +2581,20 @@ test('toplevel-var-global-shadow', [PY, 'test_regress_toplevel_var_global_shadow
      desc='top-level `var` of a module global binds the FIELD, not a local '
           'shadow: container mutation at module scope survives build AND run')
 
+# BUG-2026-035 (game tree): plain integer arithmetic lowered through the
+# dynamic boxed-word ops. Two changes, one soundness rule each: constant
+# folding (comptime/literal arithmetic folds to one literal, DECLINED when the
+# value leaves int64 so the bignum producers keep it), and fixed-width-
+# evidenced native `+ - *` (compile-time constants and fixed-width-dtype-
+# annotated parameters; everything unproven keeps the overflow-checked
+# helper — flow/20's `x = x * 3` loop still boxes). The test pins both the
+# emitted shape AND the value, including the unbounded-survival rows.
+test('int64-native-arith', [PY, 'test_regress_int64_native_arith.py'],
+     mem='tiny', cache=True, deps=['preflight'],
+     extra=GIMPLE_SOURCES + ['test_regress_int64_native_arith.py'],
+     desc='constant folding + fixed-width-evidenced native integer arithmetic; '
+          'unbounded-int sites keep the overflow-checked helpers')
+
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '
                    'assert fire_compiler.Parser; print("parser+codegen OK")'],
@@ -5725,6 +5739,7 @@ BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')
 BUCKETS['check'].append('toplevel-var-global-shadow')
+BUCKETS['check'].append('int64-native-arith')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,
