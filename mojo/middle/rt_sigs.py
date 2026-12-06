@@ -785,6 +785,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_os_path_basename_w': ['int64_t', 'int64_t'],
     'mojo_os_path_dirname_w': ['int64_t', 'int64_t'],
     'mojo_os_path_exists_w': ['int64_t', 'int64_t'],
+    'mojo_os_path_getmtime': ['double', 'char *'],
     'mojo_os_path_isdir_w': ['int64_t', 'int64_t'],
     'mojo_os_path_isfile_w': ['int64_t', 'int64_t'],
     'mojo_os_path_islink_w': ['int64_t', 'int64_t'],

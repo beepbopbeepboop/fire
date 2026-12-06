@@ -2923,6 +2923,7 @@ char *gimple_codegen_compile_to_gimple(char *source, int do_imports, char *filen
 /* os.path bridge functions (called from compiled module_loader code) */
 int int_isdir(int64_t marker, int64_t path);           /* os.path.isdir */
 int int_isfile(int64_t marker, int64_t path);          /* os.path.isfile */
+double mojo_os_path_getmtime(char *path);             /* os.path.getmtime: seconds (FileNotFoundError when absent) */
 int64_t int_abspath(int64_t marker, int64_t path);     /* os.path.abspath */
 int64_t int_normpath(int64_t marker, int64_t path);    /* os.path.normpath */
 char *int_relpath(char *path, char *start);            /* os.path.relpath (start NULL = cwd) */

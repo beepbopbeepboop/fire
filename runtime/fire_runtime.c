@@ -18669,6 +18669,23 @@ int int_isfile(int64_t marker, int64_t path) {
     return (stat(p, &st) == 0 && S_ISREG(st.st_mode));
 }
 
+double mojo_os_path_getmtime(char *path) {
+    /* os.path.getmtime(path): the modification time in seconds, with the sub-second part. A missing or
+     * unreadable path raises FileNotFoundError, which is an OSError, as CPython does. Compiled code used to
+     * reach `os.path.getmtime` through a dynamic attribute lookup that has no entry for it
+     * (`AttributeError: getmtime`, bootstrap-stage2-transitive). */
+    struct stat st;
+    if (!path || stat(path, &st) != 0) {
+        mojo_raise_file_not_found(path ? path : (char *)"");
+        return 0.0;
+    }
+#if defined(__APPLE__)
+    return (double)st.st_mtimespec.tv_sec + (double)st.st_mtimespec.tv_nsec / 1e9;
+#else
+    return (double)st.st_mtim.tv_sec + (double)st.st_mtim.tv_nsec / 1e9;
+#endif
+}
+
 MojoList *int64_t_path_split(char *path) {
     /* os.path.split(path) -> [head, tail] as a 2-element string list.
      * Python returns a tuple; the codegen models materialized pairs as a
