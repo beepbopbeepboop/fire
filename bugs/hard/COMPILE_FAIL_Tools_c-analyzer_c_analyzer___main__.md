@@ -1,3 +1,53 @@
+## 2026-12-05 (round 23): the `typedef struct MojoGenerator` family is FIXED — 9 generator-runner reds go green
+
+Recorded here because this doc's Status entries keep naming it as a
+pre-existing red in another lane. It was a real declaration-order defect in
+the C path, and it is fixed.
+
+**The shape.** A module-level coroutine handle — `asyncio.run(main())` at
+module scope, or any `g = gen()` global — is promoted by the module-global
+pre-scan to a FIELD of `_<mod>_toplevel`, typed `MojoGenerator *`. The globals
+struct is emitted before the generator section that introduced the opaque
+typedef, so gcc rejected the whole unit:
+
+    prog.c:1077:3: error: unknown type name 'MojoGenerator'; did you mean 'Generator'?
+
+**Fix** (`mojo/backend_gimple/module_gen.py`, `gen_module_impl`'s root
+preamble). The two opaque handles now ride the preamble, immediately after
+`<fire_runtime.h>`, guarded by the same flags their owning sections use
+(`_supported_generators or _generator_method_api or _generator_api or
+_nested_generator_api`; the async triple for `MojoAsync`). C11 permits the
+later identical redeclaration, so those sections keep their copy. This is the
+same cascade the method-prototype section already guards against, one section
+earlier.
+
+**Measured, `test_gimple_generator_runner.py`: 501 passed / 13 failed before
+-> 510 passed / 4 failed after.** All nine `unknown type name 'MojoGenerator'`
+rows are green: `generator_close_on_a_module_global_runs_finally_cleanup`,
+`coroutine_close_on_a_module_global_rebinding_its_own_name`,
+`module_global_generator_store_only`, `generator_for_loop_over_a_module_global`,
+`next_on_a_module_global_generator_read_from_a_function`,
+`next_on_a_module_global_generator_from_a_function_and_toplevel`,
+`nested_async_gen_driven_by_async_for_in_async_def`,
+`nested_async_def_awaited_in_async_def`,
+`doubly_nested_async_gen_driven_by_async_for_in_async_def`. The four left are
+pre-existing and unrelated: `cls_class_attr_dict_get_yield` (a runtime SIGSEGV
+in `_gimple_main`), `scan_opcodes_nested_tuple_slot` (nested-tuple slots),
+`cpp_coroutine_body_reads_marker_module_constant` (cpp path), and
+`generator_self_recursive_through_a_path_join` (path-join semantics).
+
+**Same hoist, second effect:** `test_asyncio_run_module_scope_regress.py`
+already had the minimal repro (`variadic_aexit_awaited_in_main` did not BUILD)
+but the file was excused by `_DECLARED_BY_RULE`'s `*_regress*` family, so
+nothing ran it. It is now REGISTERED (`asyncio-run-module-scope`, in
+`coroutine`, 1.3 s / 9 MB) with a third case, `awaited_coroutine_in_main`,
+that is the exact `async def`/`await` minimal repro. The `coroutine` bucket is
+now marker-free and green (14/14).
+
+Verification: `test_gimple_generator_runner.py` 510/4 (above);
+`tools/suite.py coroutine` 14/14; the new job through the runner PASS;
+`py_compile` OK.
+
 ## 2026-12-03 (round 21): the `**dict` spread stops refusing a real kw-only parameter — the module fallback is gone, LINK is the wall
 
 **Corpus: 0 gcc diagnostics, 0 module fallbacks, and the link now gets all

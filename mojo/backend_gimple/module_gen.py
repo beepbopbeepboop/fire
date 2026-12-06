@@ -23873,6 +23873,26 @@ def gen_module_impl(self, stmts: list):
         '#include <Python.h>',
         '#endif',
         '#include <fire_runtime.h>',
+        # Opaque coroutine handles, before EVERYTHING the sections emit.
+        # A module-level `asyncio.run(...)` temp is a `_<mod>_toplevel`
+        # GLOBAL of type `MojoGenerator *` (coro.py's rewrite emits an
+        # AssignStmt so the store and the read agree), and the globals
+        # struct is emitted before the generator section that used to
+        # introduce this typedef — so the struct carried
+        # `MojoGenerator * __arun1;` ahead of its own typedef and gcc
+        # rejected the unit with `unknown type name 'MojoGenerator'`
+        # (measured on the simplest `async def`/`await` program; the same
+        # declaration-before-typedef cascade the method-prototype section
+        # already guards against, one section earlier). C11 permits the
+        # later identical redeclaration, so those sites keep their copy.
+        *( ['typedef struct MojoGenerator MojoGenerator;']
+           if (self._supported_generators or self._generator_method_api
+               or self._generator_api or self._nested_generator_api)
+           else [] ),
+        *( ['typedef struct MojoAsync MojoAsync;']
+           if (self._supported_async or self._supported_async_closures
+               or self._nested_async_api)
+           else [] ),
         # The float8 dtypes' private C types (mojo.middle.float8_dtype): the
         # representation a value of one is held in between the conversions
         # and operations that are refused at compile time. Collected above,
