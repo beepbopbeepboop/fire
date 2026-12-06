@@ -1832,6 +1832,19 @@ test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
      mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='a large integer dict key is not dereferenced as a pointer')
+# BUG-2026-036 (game tree): the boxed-string check's image test was a per-call
+# dyld walk (~5.2 µs per dynamic word op on address-shaped operands — the
+# autotest crawl's hot frame), now a memoized table of each image's
+# non-executable __TEXT ranges. The harness asserts every verdict the walk
+# used to give is unchanged (harness-image literal yes, __text no, heap yes,
+# pointer-window integer no, registered list no) AND that the table stays
+# fresh across a dlopen — plus a 4M-classification speed guard (fixed path
+# measures ~65 ms; the walk's 10-20 s fails the 4 s budget by 2.5-5x).
+test('static-image-memo', [PY, 'test_runtime_static_image_memo.py'],
+     mem='tiny', cache=True,
+     extra=['test_runtime_static_image_memo.py', RUNTIME_SRC, RUNTIME_HDR],
+     desc='the memoized static-image range table keeps every boxed-string '
+          'verdict, stays fresh across dlopen, and stays fast')
 # The two instruments from the previous round, which existed and ran by nothing
 # for the same reason until agent [5]'s estate check reported them. The taxonomy
 # is what makes the coverage number honest, and `comptime` parity pins the one
@@ -5174,6 +5187,7 @@ BUCKETS = {
               # resolution that had to pick one would have quietly dropped a
               # test from the everyday loop.
               'rthdrscan', 'ptrreg', 'ptrreg-boxed-str', 'runtimedylib',
+              'static-image-memo',
               'sqliteruntime', 'formal-sweep-truth', 'formal-link-accounting',
               'formal-proof-gaps', 'lean-hne-chain', 'formal-ast', 'silentnoop',
               'refusal-taxonomy', 'returned-frame-layout',
