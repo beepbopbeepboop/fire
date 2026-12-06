@@ -5582,7 +5582,7 @@ class GimpleGen:
         # pointer of the same bare name that another module declared (`mojo/ir/types.py`'s
         # `BOOL: Type`): the homonym's cdecl must not re-type this module's own global. The
         # field is declared from this same rule, so the field and every store agree
-        # (bugs/GIR_type_solver_precision.md, 4.6 step 4b).
+        # (the GIR type solver precision fix, 4.6 step 4b).
         #
         # The final `return own` is rule 3's 2026-11-30 narrowing (bugs/CODEGEN_global_c_type_
         # depends_on_shared_state.md's remaining item). It used to be
@@ -7218,7 +7218,7 @@ def _solve_import_closure(gen, filename: str, stmts: list):
 
 def _write_tsolve_ledger(gen) -> None:
     """With FIRE_TSOLVE_LEDGER=<file> set, write the decisions of this compile to it,
-    then one `summary` line counting each kind (bugs/GIR_type_solver_precision.md, 4.5)."""
+    then one `summary` line counting each kind (the GIR type solver precision fix, 4.5)."""
     path = os.environ.get('FIRE_TSOLVE_LEDGER', '')
     if not path:
         return

@@ -1,7 +1,7 @@
 # GIR: a whole-closure type solver (`mojo/tsolve/`)
 
 Design and staged plan, written 2026-11-24. The first consumer is
-the import-cycle back-edge fix (S1; now landed, see `bugs/GIR_type_solver_precision.md`). The later stages
+the import-cycle back-edge fix (S1; now landed, its record deleted with the fix). The later stages
 are the road to one type solver that answers every signature, field and local type in
 the program. Unboxed code depends on that: a value can only be emitted unboxed when
 something has proved its type.
@@ -308,4 +308,4 @@ Pure unit tests, with no compile:
 ## Status
 
 - 2026-11-24: designed. Nothing implemented. S1 is specified together with its
-  consumer: the import-cycle back-edge fix (landed; its record is `bugs/GIR_type_solver_precision.md`).
+  consumer: the import-cycle back-edge fix (landed; its record deleted with the fix).

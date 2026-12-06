@@ -225,7 +225,7 @@ def _plain_target_name(target):
 
 def _target_names(target) -> list:
     """Every name a for/comprehension target binds, or None when it is not names or tuples
-    of names (bugs/GIR_type_solver_precision.md, 4.2i: nested and starred targets included)."""
+    of names (the GIR type solver precision fix, 4.2i: nested and starred targets included)."""
     plain = _plain_target_name(target)
     if plain is not None:
         return [plain]
@@ -243,7 +243,7 @@ def _is_cast_helper(node) -> bool:
     """A function with one parameter, an annotated return, and a body that (after its
     docstring) is exactly `return <that parameter>`: `def _as_dict(e: object) -> dict:
     return e`. Such helpers exist to tell the backend a type; the solver reads the type
-    (bugs/GIR_type_solver_precision.md, 4.2h)."""
+    (the GIR type solver precision fix, 4.2h)."""
     if len(node.params) != 1 or not node.return_type:
         return False
     body = node.body
@@ -478,7 +478,7 @@ class _Summarizer:
     def __init__(self, root_path: str, root_stmts: list, loader):
         self.prog: Program = Program()
         # The loader is an OBJECT with a `resolve(ref, importer)` method, never a stored
-        # callable (the self-hostable-code rule; bugs/GIR_type_solver_precision.md, 4.6).
+        # callable (the self-hostable-code rule; the GIR type solver precision fix, 4.6).
         self.loader: object = loader
         self.root_path: str = root_path
         self.root_stmts: list = root_stmts
@@ -1097,7 +1097,7 @@ class _Summarizer:
             key = self._term(scope, target.index)
             # A store into a container that no modelled variable holds (`a[i][j] = v`,
             # `f()[k] = v`) flows nowhere: no read of a modelled name can see it. This is the
-            # alias limitation, R2 in bugs/GIR_type_solver_precision.md.
+            # alias limitation, R2 in the GIR type solver precision fix.
             for v in conts:
                 self._flow(op_term('grow', 'setitem', [var_term(v), key, value]), v)
         elif isinstance(target, N.TupleExpr):

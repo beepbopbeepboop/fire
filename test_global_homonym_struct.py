@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Two modules declare a module global of the SAME name with DIFFERENT types, and one
-imports the other: each module's own global must keep its own type (bugs/GIR_type_solver_precision.md,
+imports the other: each module's own global must keep its own type (the GIR type solver precision fix,
 step 4b; the same shape as `sty.BOOL` vs `mojo/ir/types.py`'s `BOOL`).
 
 Before the fix, the importing module's owner conclusion for `BOX` deferred to the shared cdecl the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The disagreement classes of an early return decision (bugs/GIR_type_solver_precision.md, 4.5).
+"""The disagreement classes of an early return decision (the GIR type solver precision fix, 4.5).
 
 `emit_funcs._return_disagreement(frozen, measured)` must return exactly the table in its docstring:
 same | refined | weak | conflict. A `weak` or `conflict` is an acceptance failure, a `refined` is
