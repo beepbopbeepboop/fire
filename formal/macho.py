@@ -254,7 +254,7 @@ def build_macho_from_object(
 
         # Import and call the system linker
         from formal.link import link_with_clang, get_runtime_object_path
-        runtime_obj = get_runtime_object_path()
+        runtime_obj = get_runtime_object_path(arch)
         link_with_clang([obj_path], output_path, link_dylibs, entry, arch, runtime_obj)
 
         # Read the linked binary

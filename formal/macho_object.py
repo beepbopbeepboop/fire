@@ -18,6 +18,8 @@ MH_MAGIC_64 = 0xFEEDFACF
 MH_OBJECT = 1
 CPU_TYPE_ARM64 = 0x0100000C
 CPU_SUBTYPE_ARM64_ALL = 0x00000000
+CPU_TYPE_X86_64 = 0x01000007
+CPU_SUBTYPE_X86_64_ALL = 0x00000003
 
 # Load commands
 LC_SEGMENT_64 = 0x19
@@ -66,6 +68,19 @@ class Arm64Reloc(IntEnum):
     GOT_LOAD_PAGEOFF12 = 6 # GOT page offset (LDR)
     POINTER_TO_GOT = 7  # pointer into GOT
     EXTENDED = 8        # extended relocation (more bits)
+
+# x86_64 relocation types (Mach-O)
+class X86_64Reloc(IntEnum):
+    UNSIGNED = 0        # 32-bit absolute
+    SIGNED = 1          # 32-bit signed (RIP-relative)
+    BRANCH = 2          # 32-bit branch
+    GOT_LOAD = 3        # GOT load
+    GOT = 4             # GOT
+    SUBTRACTOR = 5      # subtractor
+    SIGNED_14 = 6       # 14-bit signed
+    SIGNED_22 = 7       # 22-bit signed
+    SIGNED_32 = 8       # 32-bit signed
+    BRANCH26 = 9        # 26-bit branch
 
 @dataclass
 class Section:
@@ -496,10 +511,16 @@ class MachOObjectBuilder:
         """Write Mach-O header."""
         cmds = self._load_commands_cache
         # MH_SUBSECTIONS_VIA_SYMBOLS = 0x2000 (match clang)
+        if self.arch == "x86_64":
+            cpu_type = CPU_TYPE_X86_64
+            cpu_subtype = CPU_SUBTYPE_X86_64_ALL
+        else:
+            cpu_type = CPU_TYPE_ARM64
+            cpu_subtype = CPU_SUBTYPE_ARM64_ALL
         struct.pack_into("<IIIIIII", file, 0,
             MH_MAGIC_64,
-            CPU_TYPE_ARM64,
-            CPU_SUBTYPE_ARM64_ALL,
+            cpu_type,
+            cpu_subtype,
             MH_OBJECT,
             len(cmds),
             sum(len(cmd) for cmd in cmds),
