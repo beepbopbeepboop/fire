@@ -624,7 +624,9 @@ def add_external_call_reloc(builder: MachOObjectBuilder,
                             symbol_name: str):
     """Add relocation for a call to an external function.
     
-    Uses BRANCH26 relocation directly to the undefined symbol.
+    Uses architecture-appropriate relocation:
+    - arm64: BRANCH26 (26-bit branch to stub) - patches entire 4-byte instruction
+    - x86_64: BRANCH (32-bit relative branch to stub) - patches 4-byte displacement field at offset +1
     The linker will create the stub and GOT.
     """
     macho_name = macho_symbol_name(symbol_name)
@@ -633,14 +635,27 @@ def add_external_call_reloc(builder: MachOObjectBuilder,
     
     sym_idx = builder.get_symbol_index(macho_name)
     
-    # Relocation on the B/BL instruction in __text
+    # Architecture-specific relocation type and address for call instructions
+    if builder.arch == "x86_64":
+        reloc_type = X86_64Reloc.BRANCH
+        reloc_length = 2  # 32-bit displacement
+        # For x86_64 CALL rel32 (5 bytes: E8 + 4-byte displacement),
+        # the relocation applies to the 4-byte displacement field at offset +1
+        reloc_address = call_site_offset + 1
+    else:
+        reloc_type = Arm64Reloc.BRANCH26
+        reloc_length = 2  # 32-bit instruction (entire instruction patched)
+        # For arm64 BL (4 bytes), relocation applies to entire instruction
+        reloc_address = call_site_offset
+    
+    # Relocation on the call instruction in __text
     builder.add_relocation("__text", Relocation(
-        r_address=call_site_offset,
+        r_address=reloc_address,
         r_symbolnum=sym_idx,
         r_pcrel=True,
-        r_length=2,  # 32-bit instruction
+        r_length=reloc_length,
         r_extern=True,
-        r_type=Arm64Reloc.BRANCH26
+        r_type=reloc_type
     ))
 
 def add_global_data_reloc(builder: MachOObjectBuilder,
