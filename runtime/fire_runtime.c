@@ -8388,6 +8388,15 @@ int mojo_str_startswith_from(char *s, char *prefix, int64_t start, int64_t stop)
             if (plen == 0) return 1;
             return strncmp(s + start, prefix, plen) == 0;
         }
+        /* Non-ASCII before `start`: the window start is a code-point index, mapped to its byte
+         * offset by the resumable lookup (no full-string length per call). Past the end it is the
+         * string's end, where the NUL stops the compare. */
+        int64_t boff = mojo_utf8_codepoint_to_byte_offset(s, start);
+        size_t plen = strlen(prefix);
+        /* An empty prefix matches iff the window start is inside the string (Python: False past
+         * the end); only this rare case pays for the full length. */
+        if (plen == 0) return start <= mojo_str_codepoint_len(s);
+        return strncmp(s + boff, prefix, plen) == 0;
     }
     mojo_str_clamp_range(s, &start, &stop);
     if (stop < start) return 0;
