@@ -309,8 +309,3 @@ Pure unit tests, with no compile:
 
 - 2026-11-24: designed. Nothing implemented. S1 is specified together with its
   consumer: the import-cycle back-edge fix (landed; its record deleted with the fix).
-- 2026-12-06: S1 complete (solver + import-cycle back-edge fix). S2 shadow report
-  tool `tools/tsolve_report.py` created and registered in `check` bucket. First
-  run shows 1 MATCH, 1 MISMATCH (cas.py:lookup char* vs int64_t), 2748 SOLVER ONLY,
-  5266 BACKEND ONLY over self-host closure. Next: work down disagreements by
-  adjusting join/builtin tables/summarizer per section 4.

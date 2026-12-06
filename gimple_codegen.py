@@ -3659,6 +3659,11 @@ class GimpleGen:
         self._dyn_word_locals: set = set()
         self._dict_get_boxed_temps: set = set()
         self._cur_default_none_params: set = set()
+        # ANNOTATED parameters declared `= None` whose slot is the plain word
+        # (`Optional[Int] = None`): the caller pads `mojo_box_none()`, so the
+        # body's `x is None` asks the box's kind while every other use keeps
+        # the plain word (see `infra_infer.param_none_default_word_names`).
+        self._cur_none_default_params: set = set()
         # `_nid(body)` of every function body whose return type was widened to the tagged word
         # (infra_infer records, emit_stmts and module_gen read).
         self._mixed_return_bodies: set = set()
@@ -6186,9 +6191,11 @@ class GimpleGen:
     def _reset_func(self, body: list=None, params: list=None,
                     allow_lambda_reduction: bool=True,
                     default_none_params: set=None,
+                    none_default_params: set=None,
                     mixed_field_params: set=None):
         return ginf._reset_func(self, body, params, allow_lambda_reduction,
-                                default_none_params, mixed_field_params)
+                                default_none_params, none_default_params,
+                                mixed_field_params)
     def _record_sys_path_inserts(self, source: str, base_dir: str=None) -> None:
         return ginf._record_sys_path_inserts(self, source, base_dir)
     def _compile_link_inline_cpp_unit(self, cpp_code: str):

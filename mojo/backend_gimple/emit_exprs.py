@@ -6386,6 +6386,14 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
     One arm of `_lower_binary_tail`, which tests the condition and calls this."""
     _on = right_node if _is_none_literal(left_node) else left_node
     _ot = rt if _is_none_literal(left_node) else lt
+    # An annotated parameter declared `= None` gets a BOXED None from its
+    # caller (`Optional[Int] = None`), so it is not provably an integer for
+    # this question even when its resolved C type is the plain word — the
+    # boxed default and the integer 0 are different values.
+    if (isinstance(_on, gimple_ctypes.IdentExpr)
+            and _as_str(_on.name)
+            in getattr(gen, '_cur_none_default_params', ())):
+        return None
     _proven_int = False
     if gimple_exprtypes.scalar_shape_arm_kind(_on) is not None:
         _proven_int = True
@@ -6539,6 +6547,13 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # (params/29). This is NOT the dyn-word case the note below excludes: an
     # untyped parameter has an ARGUMENT (a boxed None or a converted value),
     # while an erased pointer word has a same-shaped NULL.
+    # An ANNOTATED parameter declared `= None` (`Optional[Int] = None`) is a
+    # plain word whose caller padded `mojo_box_none()`: the None question asks
+    # the box's kind, while every OTHER use keeps the plain word its
+    # annotation declares (see `infra_infer.param_none_default_word_names`).
+    _none_default = (isinstance(_other_node, gimple_ctypes.IdentExpr)
+                     and _as_str(_other_node.name)
+                     in getattr(gen, '_cur_none_default_params', ()))
     if (isinstance(_other_node, gimple_ctypes.IdentExpr)
             and _as_str(_other_node.name) in gen._cur_untyped_params):
         _maybe_none = True
@@ -6556,9 +6571,11 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # Only an int word: a `char *` name keeps its NULL-pointer test below.
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
-            and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none)
+            and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none
+                 or _none_default)
             and (not _ident or gen._word_is_tagged(_other)
-                 or _for_tagged or _mixed_none or _maybe_none)):
+                 or _for_tagged or _mixed_none or _maybe_none
+                 or _none_default)):
         _is_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
         _cmp = '!= 0' if op in ('==', 'is') else '== 0'
         _t = gen._new_temp('_Bool')

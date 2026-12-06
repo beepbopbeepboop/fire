@@ -130,6 +130,7 @@ def _is_exc_class_name(gen, name: str) -> bool:
 def _reset_func(gen, body: list = None, params: list = None,
                 allow_lambda_reduction: bool = True,
                 default_none_params: set = None,
+                none_default_params: set = None,
                 mixed_field_params: set = None):
     # The enclosing AST body, kept so a later pass can answer "how is this
     # local USED?" — specifically the lambda beta-reduction, which may only
@@ -288,6 +289,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     # argument (`_box_param_call_args`); this is the body-side half. Recorded
     # under the bare name and its C spelling because reads arrive as either.
     gen._cur_default_none_params = set(default_none_params or ())
+    # The ANNOTATED half of the same default (see
+    # `infra_infer.param_none_default_word_names`). Nothing is marked on the
+    # value: these slots stay plain words for every reader except the
+    # identity test against None, which must ask the box its caller padded.
+    gen._cur_none_default_params = set(none_default_params or ())
     for _dnp in gen._cur_default_none_params:
         _dnps = _as_str(_dnp)
         gen._word_mark_boxed(_dnps)
@@ -1093,6 +1099,7 @@ class FuncState:
         self.fs_cur_func_params: set = set()
         self.fs_cur_untyped_params: set = set()
         self.fs_cur_default_none_params: set = set()
+        self.fs_cur_none_default_params: set = set()
         self.fs_cur_mixed_field_params: set = set()
         self.fs_cur_param_ann: dict = {}
         self.fs_cur_param_decl_ann: dict = {}
@@ -1176,6 +1183,9 @@ class FuncState:
         self.fs_tuple_none_targets: set = set()
         self.fs_callable_ret_types: dict = {}
         self.fs_container_callable_ret: dict = {}
+        # The per-(container, key) half of the same record, reset beside
+        # `_container_callable_ret` in `_reset_func`.
+        self.fs_dict_key_callable_ret: dict = {}
         self.fs_builtin_method_values: dict = {}
         self.fs_bm_tainted_locals: set = set()
         self.fs_mixed_container_locals: object = None
@@ -1228,6 +1238,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_func_params = gen._cur_func_params
     st.fs_cur_untyped_params = gen._cur_untyped_params
     st.fs_cur_default_none_params = gen._cur_default_none_params
+    st.fs_cur_none_default_params = gen._cur_none_default_params
     st.fs_cur_mixed_field_params = gen._cur_mixed_field_params
     st.fs_cur_param_ann = gen._cur_param_ann
     st.fs_cur_param_decl_ann = gen._cur_param_decl_ann
@@ -1302,6 +1313,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_tuple_none_targets = gen._tuple_none_targets
     st.fs_callable_ret_types = gen._callable_ret_types
     st.fs_container_callable_ret = gen._container_callable_ret
+    st.fs_dict_key_callable_ret = gen._dict_key_callable_ret
     st.fs_builtin_method_values = gen._builtin_method_values
     st.fs_bm_tainted_locals = gen._bm_tainted_locals
     st.fs_mixed_container_locals = gen._mixed_container_locals
@@ -1362,6 +1374,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_func_params = st.fs_cur_func_params
     gen._cur_untyped_params = st.fs_cur_untyped_params
     gen._cur_default_none_params = st.fs_cur_default_none_params
+    gen._cur_none_default_params = st.fs_cur_none_default_params
     gen._cur_mixed_field_params = st.fs_cur_mixed_field_params
     gen._cur_param_ann = st.fs_cur_param_ann
     gen._cur_param_decl_ann = st.fs_cur_param_decl_ann
@@ -1438,6 +1451,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._tuple_none_targets = st.fs_tuple_none_targets
     gen._callable_ret_types = st.fs_callable_ret_types
     gen._container_callable_ret = st.fs_container_callable_ret
+    gen._dict_key_callable_ret = st.fs_dict_key_callable_ret
     gen._builtin_method_values = st.fs_builtin_method_values
     gen._bm_tainted_locals = st.fs_bm_tainted_locals
     gen._mixed_container_locals = st.fs_mixed_container_locals

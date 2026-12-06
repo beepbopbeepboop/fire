@@ -3714,6 +3714,9 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     gen._reset_func(ci.inner_def.body, ci.inner_def.params,
                     default_none_params=ginf.param_default_none_names(
                         gen, ci.inner_def,
+                        _as_str(getattr(ci.inner_def, 'name', ''))),
+                    none_default_params=ginf.param_none_default_word_names(
+                        gen, ci.inner_def,
                         _as_str(getattr(ci.inner_def, 'name', ''))))
     # Set module context for global field access -- same fix, same reason
     # as _gen_struct_method's identical line just above: a lifted closure

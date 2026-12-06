@@ -112,6 +112,7 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/elab_intu.py::run": "ditto",
     "mojo/backend_gimple/emit_exprs.py::_lower_comprehension": "`Comprehension.target` is a str and `for_target_single_name` returns a str — a scalar write",
     "mojo/backend_gimple/emit_metal.py::MetalEmitter.__init__": "the MSL emitter's own dataclass",
+    "mojo/backend_gimple/emit_nvidia.py::NvidiaEmitter.__init__": "the PTX emitter's own value object (`name`/`params` are its attributes), not an AST node",
     "mojo/backend_gimple/emit_stmts.py::_gen_stmt_ForStmt": "`ForStmt.target` is rewritten only when it is a str, and to a str",
     "mojo/backend_gimple/emit_stmts.py::_maybe_narrow_genexp_local": "`Comprehension.kind` is a str, restored in a `finally`",
     "mojo/backend_gimple/module_gen.py::_gmp_solve_dispatch": "`_dt.methods` is a row list of the dispatch solver's own table (`self._dispatch_tables`), not an AST node",
@@ -1585,6 +1586,29 @@ def test_c_shape(name: str, mojo_src: str, must_have: list, must_not_have: list)
         _FAIL += 1
 
 
+def _bool_repr_operands(c_src: str) -> set:
+    """The locals whose boolean value is rendered through `mojo_repr_bool`
+    in the generated C.
+
+    The repr's operand is either the local itself (`mojo_repr_bool (b)`) or a
+    `_Bool`-coerced temp of it (`_t7 = (_Bool)b; mojo_repr_bool (_t7)`), so a
+    caller that wants to assert "b is printed as a bool" must follow the
+    coercion. Both spellings are the same lowering; pinning only the direct
+    one made the assertion about temp allocation rather than about which kind
+    the value is printed as."""
+    coerced: dict[str, set] = {}
+    for m in re.finditer(r'(\w+) = \(_Bool\)(\w+);', c_src):
+        coerced.setdefault(m.group(2), set()).add(m.group(1))
+    out: set = set()
+    for m in re.finditer(r'mojo_repr_bool \(\s*(\w+)\s*\)', c_src):
+        arg = m.group(1)
+        out.add(arg)
+        for src, dsts in coerced.items():
+            if arg in dsts:
+                out.add(src)
+    return out
+
+
 def test_tag_leads_every_definition(name: str, mojo_src: str, must_have: list):
     """Every `__GIMPLE` tag in the generated C leads its declaration.
 
@@ -1633,6 +1657,15 @@ def test_kinds_marker_scope():
     boxed read is what the mixed literal earns, two means the bystander loop
     read through the runtime for kinds its list does not carry.
 
+    The bystander iterates a homogeneous LITERAL, not a call result, and that
+    is load-bearing: a list that came back from a call has no `_elem_types`
+    entry, and `_gen_for_list`'s `_unknown_elem` rule legitimately reads it
+    through `mojo_list_get_boxed` (a returned list may hold doubles). That
+    read is correct, so a leaked marker would be indistinguishable from it by
+    count — the test would pass while the bug was live. A literal's element
+    type is known, so the plain accessor is the only right answer for it and
+    a boxed read there can only be the stale marker.
+
     On a plain int list the two accessors return the same word, so the program's
     OUTPUT is right either way and only the emitted C shows the difference —
     which is why this asserts the C. (In the compiler's own source the same
@@ -1642,10 +1675,6 @@ def test_kinds_marker_scope():
     `mojo/backend_gimple/emit_infra.py`.)"""
     global _PASS, _FAIL
     ok, c_src, stderr = gimple_compiles("""\
-def packer(i: Int) -> list:
-    return [i]
-
-
 def kinds_owner():
     var m = [1, 2.5]
     for x in m:
@@ -1654,7 +1683,7 @@ def kinds_owner():
 
 def kinds_bystander():
     s = 'ab'
-    for e in packer(1):
+    for e in [1]:
         print(e)
 """)
     boxed = c_src.count('mojo_list_get_boxed')
@@ -4839,7 +4868,12 @@ def foo() -> Int:
 
     # 140c. The int path of the same declaration must stay untouched: an int
     # literal list still declares `int64_t` (not `char *`) and still unrolls
-    # the body with the per-element assignments.
+    # the body with the per-element assignments. The `s = s + i` spelling is
+    # NOT asserted any more: Python's `+` on two ints is unbounded, so the
+    # lowering routes it through the overflow-checked `mojo_add_words` (which
+    # answers a bare int when it fits and a big-int box otherwise). What this
+    # case is about is the DECLARATION and the unrolling, so it asserts those
+    # and that the addition still goes through the int helper.
     _run_isolated(lambda: test_c_shape(
         "comptime_for_int_list_keeps_int64_t", """\
 def foo() -> Int:
@@ -4847,7 +4881,7 @@ def foo() -> Int:
     comptime for i in [1, 2, 3]:
         s = s + i
     return s
-""", ['int64_t i', 'i = 1LL', 'i = 3LL', 's + i'], ['char * i']),
+""", ['int64_t i', 'i = 1LL', 'i = 3LL', 'mojo_add_words'], ['char * i']),
         'comptime_for_int_list_keeps_int64_t')
 
     # 140d. comptime for over a string list (alias/resolved iterable) —
@@ -10064,7 +10098,7 @@ def main():
                   f"`_Bool` local (no `_Bool b;` declaration)")
             _FAIL += 1
             return
-        if 'mojo_repr_bool (b)' not in c:
+        if 'b' not in _bool_repr_operands(c):
             print(f"FAIL  {name}: print(b) is not routed through "
                   f"mojo_repr_bool, so the value still renders as 1/0")
             _FAIL += 1
@@ -10086,7 +10120,13 @@ def main():
     for a, b, d in tup():
         print(a, b, d)
 """)
-        if 'mojo_repr_bool (b)' not in c or 'mojo_repr_bool (d)' not in c:
+        # Both bool slots are `_Bool` and printed through `mojo_repr_bool`
+        # (the operand may be the local or a `_Bool`-coerced temp of it); what
+        # the test is about is that the two bool slots do NOT render through
+        # the integer path.
+        _reprd = _bool_repr_operands(c)
+        if (not {'b', 'd'} <= _reprd
+                or '_Bool b;' not in c or '_Bool d;' not in c):
             print(f"FAIL  {name}: tuple slots are not `_Bool` (print does not "
                   f"route the bool slots through mojo_repr_bool)")
             _FAIL += 1

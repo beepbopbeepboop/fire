@@ -1316,16 +1316,28 @@ dylib_exports: list = None, globals_base: int = None,
         }
         return code, info
 
-    def _build_object_file(self, code: bytes, info: dict, base_addr: int,
-                           exports: list = None) -> bytes:
-        """Build a Mach-O object file from pre-compiled code and info.
+    def emit_object(self, stmts: list, base_addr: int = 0x100000014,
+                    emit_startup: bool = True, structs: list = None) -> tuple[bytes, dict]:
+        """Compile and emit a Mach-O object file (MH_OBJECT) for the given module.
 
-        This uses the assembler state (extern_refs, relocs, labels) from a
-        previous compilation that was done with skip_adrp_resolution=True.
+        This uses the system linker path: emit a .o file with proper relocations
+        that can be linked by clang/ld64.
+
+        Returns (object_file_bytes, info_dict).
         """
         from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation
         from formal.macho_object import add_external_call_reloc, macho_symbol_name
         from formal.macho_object import Arm64Reloc
+
+        # Enable object file mode: skip ADRP resolution for string literals
+        self.asm.skip_adrp_resolution = True
+
+        # First, compile to get the code and external symbol info
+        # We need to capture extern_refs before they're resolved
+        code, info = self.compile(stmts, base_addr, emit_startup, structs)
+
+        # Disable object file mode for subsequent compilations
+        self.asm.skip_adrp_resolution = False
 
         # Create object builder
         builder = MachOObjectBuilder()
@@ -1390,24 +1402,6 @@ dylib_exports: list = None, globals_base: int = None,
                 extern=True
             ))
 
-        # Add symbols for exported functions (with mangled names)
-        labels = info.get("labels", {})
-        if exports:
-            for exp in exports:
-                symbol = exp.get("symbol")
-                name = exp.get("name")
-                if symbol and name and name in labels:
-                    # Symbol value is section-relative offset
-                    addr = labels[name]
-                    text_offset = addr - base_addr
-                    builder.add_symbol(Symbol(
-                        name=macho_symbol_name(symbol),
-                        type=N_SECT,
-                        sect=1,  # __text section
-                        value=text_offset,
-                        extern=True
-                    ))
-
         # Add entry point symbol
         func_name = info.get("func_name") or "__module_body__"
         # For MH_OBJECT, symbol value is section-relative offset, not absolute address
@@ -1423,33 +1417,6 @@ dylib_exports: list = None, globals_base: int = None,
 
         # Build and return object file
         obj = builder.build()
-        return obj
-
-    def emit_object(self, stmts: list, base_addr: int = 0x100000014,
-                    emit_startup: bool = True, structs: list = None,
-                    exports: list = None) -> tuple[bytes, dict, bytes]:
-        """Compile and emit a Mach-O object file (MH_OBJECT) for the given module.
-
-        This uses the system linker path: emit a .o file with proper relocations
-        that can be linked by clang/ld64.
-
-        `exports` is a list of export dicts (from _formal_exports) containing
-        the mangled symbol names that should be exported from this object file.
-
-        Returns (object_file_bytes, info_dict, code_bytes).
-        """
-        # Enable object file mode: skip ADRP resolution for string literals
-        self.asm.skip_adrp_resolution = True
-
-        # First, compile to get the code and external symbol info
-        # We need to capture extern_refs before they're resolved
-        code, info = self.compile(stmts, base_addr, emit_startup, structs)
-
-        # Disable object file mode for subsequent compilations
-        self.asm.skip_adrp_resolution = False
-
-        # Build object file from the compiled state
-        obj = self._build_object_file(code, info, base_addr, exports)
         return obj, info, code
 
     @property
@@ -12447,7 +12414,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # ambiguous shape — a bracketed callee, which is a specialization or an
         # index and only the parameter's declared type can say.
         through_value = (not is_extern_call and name not in self._functions
-                         and name not in self._import_aliases
                          and (M.callee_is_a_bound_value(self._cur_fn, name)
                               or M.callee_is_a_module_slot_function(
                                   name, self._functions)))

@@ -729,7 +729,12 @@ def test_stdlib_dylib_default_output_carries_the_arch():
     dylib had, one level up and one caller away."""
     import inspect
     src = inspect.getsource(bsd.build_stdlib)
-    check('f\'libmojostdlib.{arch}.dylib\'' in src,
+    # The default name gained an EXTENSION variable (`_dylib_ext()`, so a
+    # non-Darwin host spells `.so`/`.dll`), so the arch is followed by
+    # `{ext}` rather than the literal `.dylib`. The property under test is
+    # unchanged: the architecture is part of the name the caller gets when it
+    # did not choose one.
+    check("f'libmojostdlib.{arch}" in src,
           'build_stdlib() puts the architecture in its default output name')
     check('DEFAULT_OUT' in src and 'out == DEFAULT_OUT' in src,
           "build_stdlib() only rewrites the path when the caller did not choose one")

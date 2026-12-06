@@ -4680,6 +4680,8 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
                     allow_lambda_reduction=not _is_coro_body,
                     default_none_params=ginf.param_default_none_names(
                         gen, node, _as_str(node.name)),
+                    none_default_params=ginf.param_none_default_word_names(
+                        gen, node, _as_str(node.name)),
                     mixed_field_params=ginf.param_mixed_field_names(
                         gen, _as_str(node.name)))
     # Per-FUNCTION record of which locals hold a beta-reducible
@@ -6441,6 +6443,9 @@ def _struct_method_csym_static(qualifier: str, struct_name: str, method_name: st
 def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, overload_id: str = '') -> str:
     gen._reset_func(node.body, node.params,
                     default_none_params=ginf.param_default_none_names(
+                        gen, node,
+                        f"{struct_name}_{_as_str(node.name)}{overload_id}"),
+                    none_default_params=ginf.param_none_default_word_names(
                         gen, node,
                         f"{struct_name}_{_as_str(node.name)}{overload_id}"),
                     mixed_field_params=ginf.param_mixed_field_names(

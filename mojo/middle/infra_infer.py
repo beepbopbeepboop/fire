@@ -2380,6 +2380,41 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
     return out
 
 
+def param_none_default_word_names(gen, func, func_key: str = None) -> set:
+    """ANNOTATED parameters declared `= None` whose slot resolved to the plain
+    word (`Optional[Int] = None`, `Optional[String] = None` is a pointer and
+    is excluded).
+
+    `param_default_none_names` deliberately keeps annotated parameters out of
+    the TAGGED-word set: making the slot a box turns every arithmetic use of
+    it into a dynamic-word operation, and boxing the annotated
+    `Optional[Int]` parameters of `std/collections/{list,deque,interval}.mojo`
+    and `std/os/{os,process}.mojo` re-broke all five (measured 2026-11-21 and
+    again on this change). But the None QUESTION is still theirs: an omitted
+    argument pads `mojo_box_none()` (`calls_shared._default_expr_to_pair`'s
+    `IdentExpr('None')` arm), so the body's `if x is None` must read the
+    box's kind — while every other use keeps the plain word the annotation
+    declares. This set is exactly that test's evidence; it marks nothing on
+    the value (`WordFacts` stays untouched), so no arithmetic changes."""
+    out: set = set()
+    _fname = _as_str(getattr(func, 'name', ''))
+    _key = _as_str(func_key) if func_key is not None else _fname
+    for _p in _as_list(getattr(func, 'params', None) or []):
+        _p = _as_list(_p)
+        _pn = _as_str(_p[0])
+        if not _pn or _pn.startswith('*'):
+            continue
+        _ann = _p[1] if len(_p) > 1 else None
+        if _ann is None or _ann_absent(_ann) or _as_str(_ann).strip() == 'object':
+            continue
+        if not param_default_is_none(func, _pn):
+            continue
+        if not _plain_word_slot(gen, func, _key, _pn):
+            continue
+        out.add(_pn)
+    return out
+
+
 def _plain_word_slot(gen, func, key, pname) -> bool:
     """True when an unannotated parameter's resolved C type is the plain
     `int64_t` word (or still unresolved), i.e. the slot a tagged word may take.

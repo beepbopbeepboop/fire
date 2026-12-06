@@ -15239,7 +15239,13 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'is_tstring': '_Bool',
         }
         self.struct_field_types['TstringLiteral'] = {
-            'value': 'char *',
+            # `parts`, not the `value` PROPERTY the dataclass exposes for
+            # pre-PEP-750 callers: the table must list the dataclass's real
+            # fields in their own order, or the self-host repr prints one
+            # field where the reference prints another (measured by
+            # `test_preseeded_ast_struct_tables_match_the_dataclasses`).
+            # Each element is a `(kind, text, spec, conv)` tuple.
+            'parts': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
         }

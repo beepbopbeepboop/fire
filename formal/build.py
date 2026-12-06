@@ -24176,28 +24176,37 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             _prove_dylib_result(result, code, info, exports, ordered, output,
                                 check)
         return result
-    # Emit object file first (handles relocations for system linker), then link
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                             dylib_exports=dylib_exports,
                             import_aliases=library_aliases)
     try:
-        code_file = dylib_code_offset(install_name, True, dep_install,
-                                      has_globals, has_mod_init)
-        # First compile with object file mode to get info for exports
-        # This compiles with skip_adrp_resolution=True to capture proper relocs
-        obj_bytes, info, code = codegen.emit_object(
-            ordered, base_addr=TEXT_BASE + code_file,
+        code, info = codegen.compile(
+            ordered,
+            base_addr=TEXT_BASE + dylib_code_offset(
+                install_name, False, dep_install, has_globals, has_mod_init),
             emit_startup=False, structs=library_structs)
-        # Compute exports from the compilation info
-        exports = _formal_exports(source_paths, ordered, info, module_prefixes,
-                                  _method_exports(source_paths, structs_by_file,
-                                                  module_prefixes))
-        if not exports:
-            raise FormalBuildError("formal dylib has no public functions")
         external_syms = info.get("external_syms") or []
+        if external_syms:
+            # The dependency load commands are known BEFORE compiling, so the
+            # no-extern offset already accounts for them; only the extern
+            # segment and libSystem are discovered by the first pass.
+            codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
+                                    dylib_exports=dylib_exports,
+                                    import_aliases=library_aliases)
+            code_file = dylib_code_offset(install_name, True, dep_install,
+                                          has_globals, has_mod_init)
+            code, info = codegen.compile(ordered,
+                                         base_addr=TEXT_BASE + code_file,
+                                         emit_startup=False,
+                                         structs=library_structs)
+            external_syms = info.get("external_syms") or []
+            stub_addrs = externer_layout(len(code), external_syms, arch=arch,
+                                        entryoff=code_file)["stub_addrs"]
+            codegen.asm.resolve_extern(stub_addrs)
+            code = bytes(codegen.asm.sections["text"])
+        else:
+            external_syms = []
         mod_init_addrs = _mod_init_addrs(info, has_mod_init, source_paths)
-        # Rebuild object file with export symbols added
-        obj_bytes = codegen._build_object_file(code, info, TEXT_BASE + code_file, exports)
     except CodegenError as e:
         raise FormalBuildError(str(e))
 
@@ -24216,20 +24225,19 @@ def compile_formal_dylib(source_paths: list, output: str = None,
             _unaccounted_report(source_paths[0], unaccounted, "library",
                                 _image_bare_callee_symbols(ordered)))
 
-    all_external_syms = external_syms
+    exports = _formal_exports(source_paths, ordered, info, module_prefixes,
+                              _method_exports(source_paths, structs_by_file,
+                                              module_prefixes))
+    if not exports:
+        raise FormalBuildError("formal dylib has no public functions")
 
-    # Use system linker for dylib as well
-    from formal.macho import build_macho_dylib_from_object
-    binary = build_macho_dylib_from_object(
-        obj_bytes,
-        external_syms=all_external_syms,
-        arch=arch,
-        dylibs=[{"install_name": d["install_name"], "path": d.get("path"),
-                  "symbols": d.get("symbols", set())} for d in linked] or None,
-        install_name=install_name,
-        exports=exports,
-        deps=dep_install,
-        dep_syms=dep_syms,
+    binary = build_macho_dylib(
+        code,
+        TEXT_BASE + dylib_code_offset(install_name, bool(external_syms),
+                                      dep_install, has_globals,
+                                      has_mod_init),
+        exports, install_name, arch=arch, external_syms=external_syms,
+        deps=dep_install, dep_syms=dep_syms,
         globals_image=globals_image("macho"),
         mod_init_addrs=mod_init_addrs)
     # ONE publish, not write + chmod + sign -- see `_publish_signed_image`'s

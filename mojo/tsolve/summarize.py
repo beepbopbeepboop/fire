@@ -1228,10 +1228,7 @@ class _Summarizer:
 
     def _member_target_var(self, scope: _Scope, node):
         """The field variables a store to `node.member` writes, or None."""
-        if isinstance(node.obj, N.IdentExpr) and node.obj.name == 'self' and scope.cls != '':
-            # `scope.cls` is the class of a method and '' elsewhere; the `cs` of a plain
-            # function is a None passed through an untyped tuple slot, which the compiled
-            # compiler carries as a non-null word that `is not None` cannot see through.
+        if isinstance(node.obj, N.IdentExpr) and node.obj.name == 'self' and scope.cs is not None:
             v = self.prog.find_field_var_in(scope.cs, node.member)
             if v is None:
                 return None
