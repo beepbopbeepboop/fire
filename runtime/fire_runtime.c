@@ -8654,17 +8654,42 @@ int64_t mojo_str_codepoint_len(char *s) {
     return mojo_utf8_codepoint_index(s, (int64_t)strlen(s));
 }
 
-/* Convert a codepoint index to a byte offset in a UTF-8 string.
- * For ASCII strings, codepoint index == byte index (fast path). */
+/* One-entry resume point for sequential code-point indexing. A tokenizer reads
+ * `src[i]` with i rising one at a time over a whole source file, and finding the
+ * byte offset of code point i from the start is O(n) per read, O(n^2) per file
+ * (the compiled compiler spent over an hour in it dumping fire.py). The entry
+ * remembers where the last lookup on the same buffer ended, so the next read of
+ * an index at or after it resumes there. The runtime is single-threaded.
+ *
+ * A buffer is identified by its address, its length, and the bytes at its
+ * head and tail, so a freed buffer whose address is reused for different text
+ * of the same length almost certainly misses; the entry is also only trusted
+ * for the prefix it measured (`cp`/`byte` index a lead byte inside the string). */
+static struct { const char *s; int64_t len, cp, byte; uint64_t head, tail; } _cpidx_cache;
+
+static inline uint64_t _cpidx_word(const char *s, int64_t len, int tail) {
+    uint64_t w = 0;
+    int64_t n = len < 8 ? len : 8;
+    memcpy(&w, tail ? s + len - n : s, (size_t)n);
+    return w;
+}
+
+/* Convert a codepoint index to a byte offset in a UTF-8 string. */
 int64_t mojo_utf8_codepoint_to_byte_offset(char *s, int64_t cp_idx) {
     if (!s) return 0;
     if (cp_idx <= 0) return 0;
     int64_t len = (int64_t)strlen(s);
     int64_t byte_off = 0;
     int64_t cp_count = 0;
-    /* The tokenizer indexes a source string one character at a time, so this
-     * is O(n) per call and O(n^2) per file: skip ASCII 8 bytes at a time (each
-     * such byte is exactly one code point) before the per-byte walk. */
+    if (len >= 4096 && _cpidx_cache.s == s && _cpidx_cache.len == len
+        && _cpidx_cache.cp <= cp_idx
+        && _cpidx_cache.head == _cpidx_word(s, len, 0)
+        && _cpidx_cache.tail == _cpidx_word(s, len, 1)) {
+        byte_off = _cpidx_cache.byte;
+        cp_count = _cpidx_cache.cp;
+    }
+    /* Skip 8 bytes at a time (each ASCII byte is exactly one code point) before
+     * the per-byte walk. */
     while (byte_off + 8 <= len) {
         uint64_t w;
         memcpy(&w, s + byte_off, 8);
@@ -8677,7 +8702,15 @@ int64_t mojo_utf8_codepoint_to_byte_offset(char *s, int64_t cp_idx) {
     while (byte_off < len) {
         unsigned char c = (unsigned char)s[byte_off];
         if ((c & 0xC0) != 0x80) {
-            if (cp_count == cp_idx) return byte_off;
+            if (cp_count == cp_idx) {
+                if (len >= 4096) {
+                    _cpidx_cache.s = s; _cpidx_cache.len = len;
+                    _cpidx_cache.cp = cp_idx; _cpidx_cache.byte = byte_off;
+                    _cpidx_cache.head = _cpidx_word(s, len, 0);
+                    _cpidx_cache.tail = _cpidx_word(s, len, 1);
+                }
+                return byte_off;
+            }
             cp_count++;
         }
         byte_off++;
