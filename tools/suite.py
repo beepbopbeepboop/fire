@@ -2139,6 +2139,12 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
      desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/GIR_type_solver.md, S1)')
+test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
+      extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
+             'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
+             'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
+             'mojo/middle/funcs_shared.py'],
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/GIR_type_solver.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2574,6 +2580,20 @@ test('toplevel-var-global-shadow', [PY, 'test_regress_toplevel_var_global_shadow
      mem='tiny', deps=['preflight'],
      desc='top-level `var` of a module global binds the FIELD, not a local '
           'shadow: container mutation at module scope survives build AND run')
+
+# BUG-2026-035 (game tree): plain integer arithmetic lowered through the
+# dynamic boxed-word ops. Two changes, one soundness rule each: constant
+# folding (comptime/literal arithmetic folds to one literal, DECLINED when the
+# value leaves int64 so the bignum producers keep it), and fixed-width-
+# evidenced native `+ - *` (compile-time constants and fixed-width-dtype-
+# annotated parameters; everything unproven keeps the overflow-checked
+# helper — flow/20's `x = x * 3` loop still boxes). The test pins both the
+# emitted shape AND the value, including the unbounded-survival rows.
+test('int64-native-arith', [PY, 'test_regress_int64_native_arith.py'],
+     mem='tiny', cache=True, deps=['preflight'],
+     extra=GIMPLE_SOURCES + ['test_regress_int64_native_arith.py'],
+     desc='constant folding + fixed-width-evidenced native integer arithmetic; '
+          'unbounded-int sites keep the overflow-checked helpers')
 
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '
@@ -5178,7 +5198,7 @@ BUCKETS = {
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
-              'linkmode', 'no-new-casts', 'gimple-lint', 'tsolve', 'import-cycle-sigs', 'global-homonym-struct', 'import-class-name-collision', 'return-disagreement', 'module-global-attr-read', 'pydiff-ratchet', 'type-string-ratchet', 'nonlocal', 'gimplerunner',
+              'linkmode', 'no-new-casts', 'gimple-lint', 'tsolve', 'import-cycle-sigs', 'tsolve-report', 'global-homonym-struct', 'import-class-name-collision', 'return-disagreement', 'module-global-attr-read', 'pydiff-ratchet', 'type-string-ratchet', 'nonlocal', 'gimplerunner',
               'gimplegenerators', 'runtimere', 'globcompiled', 'interporacle', 'examples-parse',
 # `ptrreg-boxed-str` is master's split-out dedicated group of the
               # pointer-registry harness and `formal-ast` is the batch's
@@ -5719,6 +5739,7 @@ BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')
 BUCKETS['check'].append('toplevel-var-global-shadow')
+BUCKETS['check'].append('int64-native-arith')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,

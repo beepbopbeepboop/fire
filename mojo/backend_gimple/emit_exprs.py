@@ -38,7 +38,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict
+from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
@@ -4992,6 +4992,34 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                 return '_Bool', gen._bool_not('_Bool', eq)
             return '_Bool', eq
 
+    # BUG-2026-035: constant folding. `N - 1` over a comptime binding,
+    # `5 + 3 * 2`, `2 ** 62` — every arithmetic expression whose operands
+    # are ALL compile-time ints becomes one literal, and the runtime
+    # dispatches it would otherwise reach never happen. `eval_const_int`
+    # is the shared folder (the same one comptime-`if` uses): Python's own
+    # arithmetic (unbounded, floor `//`/`%`), and it DECLINES the shapes
+    # that must not fold — a negative-exponent `**` (the answer is a
+    # float and this contract is an int), a zero divisor (None -> the
+    # helper raises ZeroDivisionError as it always has), non-constant
+    # operands, and string operands (`"a" + "b"` never answers an int).
+    #
+    # The int64 fit check is the soundness gate on the emitted literal: a
+    # folded value that leaves int64 (`3 ** 40`, `2 ** 63`) is DECLINED
+    # and the ordinary lowering takes it — the `**` producer boxes it
+    # there (`mojo_ipow`), and `+ - *` on its words goes through the
+    # overflow-checked helper (bugs/CODEGEN_arbitrary_precision.md stages
+    # 1-2). Folding an too-large value into an `LL` literal would
+    # truncate it — a silent wrong answer, exactly the failure those
+    # stages closed (flow/19's `3 ** 40 % 1000` printed 185).
+    if node.op in ('+', '-', '*', '//', '%', '**'):
+        _folded = _eval_const_int_fold(gen, node)
+        if (_folded is not None and isinstance(_folded, int)
+                and not isinstance(_folded, bool)
+                and -0x8000000000000000 <= _folded <= 0x7FFFFFFFFFFFFFFF):
+            _ft = gen._new_val('int64_t', f"{_folded}LL")
+            gen._word_mark_int_word(_ft)
+            return 'int64_t', _ft
+
     if node.op == '//':
         return gen._lower_floordiv(node)
     if node.op == '**':
@@ -5919,6 +5947,112 @@ def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
         return False
     return not gimple_ctypes.TypeLattice.ends_in_star(
         _as_str(gen._get_actual_type(ctype, val)))
+
+
+# BUG-2026-035: the fixed-width Mojo integer dtype spellings. A parameter
+# annotated with one of these has CONTRACTUALLY fixed-width semantics: `+ - *`
+# on its words may be native C, where overflow wraps as the dtype says (real
+# Mojo refuses a value outside the dtype at the call site, so a bignum 'I' box
+# never reaches such a parameter in a well-typed program). UNANNOTATED sites
+# keep the overflow-checked helper (bugs/CODEGEN_arbitrary_precision.md stage
+# 2): flow/20's `x = 1; for _ in range(40): x = x * 3` must box on overflow,
+# and its `x` is a literal-initialized local — statically indistinguishable
+# from a fast loop counter. The annotation (or a compile-time constant) is
+# the only sound evidence that separates "this word is a plain int64 by
+# contract" from "this word may become a bignum at run time".
+_FW_INT_DTYPE_ANN = frozenset({
+    'Int8', 'Int16', 'Int32', 'Int64',
+    'UInt8', 'UInt16', 'UInt32', 'UInt64',
+})
+
+
+def _eval_const_int_fold(gen, node):
+    """`ginf._eval_const_int`, but DECLINING any expression that references a
+    name the AssignStmt constant-propagation path recorded
+    (`_comptime_propagated`, emit_stmts' `_gen_stmt_AssignStmt` twin of the
+    comptime-binding write).
+
+    Why the decline exists (BUG-2026-035): `_comptime_vals` mixes TWO kinds of
+    entry — true comptime bindings (`comptime N = 8192`, comptime-for loop
+    variables, imported comptime values) and the POST-STORE value of a runtime
+    local after a constant assignment (`x = 1` records x=1; `x = x * 3` then
+    records x=3 BEFORE the statement's own RHS is lowered). A fold that reads
+    the table unfiltered consumes the propagated value as an operand value:
+    `for _ in range(40): x = x * 3` lowered with x=1 folded the body to 3,
+    the store recorded x=3, and the emitted body computed 3*3=9 every
+    iteration — a loop-carried accumulator silently constant-folded. A
+    propagated name is a RUNTIME local's current value, not a compile-time
+    binding, so any expression containing one declines the fold and keeps the
+    ordinary (runtime) lowering. The decline is conservative by design: a name
+    the propagation path ever touched is never fold evidence anywhere, even
+    where a true comptime binding of the same name exists."""
+    _prop = getattr(gen, '_comptime_propagated', None)
+    if _prop is not None:
+        for _nm in gimple_exprtypes._used_idents_deep(node):
+            if _as_str(_nm) in _prop:
+                return None
+    return ginf._eval_const_int(gen, node)
+
+
+def _fw_evidenced_operand(gen, node, ctype: str, val: str) -> bool:
+    """Is this lowered operand PROVEN to be a plain int64 word, so `+ - *` on
+    it may be native C (BUG-2026-035)?
+
+    Two independent halves, and the negative one runs first:
+
+    NEGATIVE — any box/dyn fact on the word disqualifies it, annotation or
+    not: a parameter the function itself rebound to a bignum, a may-hold-str
+    value, a mixed-field read. The actual-type check also refuses a pointer-
+    or char-spelled slot (an `Int64`-annotated name whose recorded actual
+    type is a container/string is a contradiction the dynamic path must keep
+    answering).
+
+    POSITIVE — one of exactly two evidence sources:
+      1. a compile-time constant that fits int64 (literal, comptime binding,
+         folded comptime arithmetic): `_eval_const_int` is the shared folder,
+         so `a * STRIDE` and `a + (N - 1)` qualify, and a too-large fold
+         (`3 ** 40`) declines here exactly as it declines at the fold arm;
+      2. a parameter annotated with a fixed-width dtype
+         (`_FW_INT_DTYPE_ANN`), uncontradicted by the call-site-evidence
+         tables: a string/float observation at any call site demotes the
+         parameter back to the dynamic path (`_int64_may_hold_str` /
+         `_int64_may_hold_float` are the same tables the `+` concatenation
+         arm and the float select consult).
+
+    Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
+    literal-initialized locals, which is flow/20's shape), locals in general,
+    and call results (the callee's return annotation is not tracked here — a
+    follow-up)."""
+    # Negative evidence first.
+    if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
+            or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
+        return False
+    _at = _as_str(gen._get_actual_type(ctype, val))
+    if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
+                or gimple_ctypes.TypeLattice.is_char(_at)):
+        return False
+    # Positive evidence 1: a compile-time constant that fits int64.
+    _cv = _eval_const_int_fold(gen, node)
+    if (_cv is not None and isinstance(_cv, int)
+            and not isinstance(_cv, bool)
+            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+        return True
+    # Positive evidence 2: a fixed-width-dtype-annotated parameter,
+    # uncontradicted by the call-site tables. Key test first (the self-hosted
+    # path's `.get` miss is a truthy boxed None — see `_is_may_hold_float_param`).
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        _n = _as_str(node.name)
+        _ann = _as_str((getattr(gen, '_cur_param_decl_ann', None) or {}).get(_n, ''))
+        if _ann in _FW_INT_DTYPE_ANN:
+            _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
+            _names = _as_dict(getattr(gen, '_int64_may_hold_str', None) or {})
+            if _cf in _names and _n in _as_set(_names[_cf]):
+                return False
+            _fnames = _as_dict(getattr(gen, '_int64_may_hold_float', None) or {})
+            if _cf in _fnames and _n in _as_set(_fnames[_cf]):
+                return False
+            return True
+    return False
 
 
 def _untyped_word_of_unknown_kind(gen, node, ctype: str) -> bool:
@@ -8047,6 +8181,32 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # 2`), so the words go through the runtime's overflow-checked helpers,
     # which answer a bare int when it fits and an 'I' box otherwise. The
     # result is marked a dynamic word so print/compare/repeat ask its kind.
+    #
+    # BUG-2026-035: ...unless BOTH operands are proven fixed-width plain
+    # int64 words (`_fw_evidenced_operand`: a compile-time constant that fits,
+    # or a fixed-width-dtype-annotated parameter uncontradicted by the
+    # call-site tables). Those sites emit native C — clang -O2 keeps them in
+    # registers, parameters melt away, and no box/unbox round-trip or
+    # per-operand classification is paid. The unbounded rule above is
+    # untouched for every unproven site: flow/20's literal-initialized
+    # `x = x * 3` loop still boxes on overflow (its `x` carries no evidence
+    # native C could be sound on), and a bignum operand keeps the dynamic
+    # dispatch. Wrapping on overflow IS the fixed-width dtypes' semantics,
+    # and real Mojo refuses an out-of-dtype value at the call site, so the
+    # annotation is the contract this arm trusts.
+    if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
+            and gimple_ctypes.TypeLattice.is_int_word(lt)
+            and gimple_ctypes.TypeLattice.is_int_word(rt)
+            and lt not in gimple_ctypes._NARROW_INT_CTYPES
+            and rt not in gimple_ctypes._NARROW_INT_CTYPES
+            and _fw_evidenced_operand(gen, left_node, lt, lv)
+            and _fw_evidenced_operand(gen, right_node, rt, rv)):
+        _nt = gen._binop('int64_t', lv, c_op, rv)
+        # The result is a plain int64 by construction (both operands were
+        # proven plain) — record it as a proven integer so a dict-key site
+        # downstream (`d[a + b]`) never hands it to the range discriminator.
+        gen._word_mark_int_word(_nt)
+        return 'int64_t', _nt
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
             and gimple_ctypes.TypeLattice.is_int_word(rt)

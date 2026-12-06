@@ -1498,6 +1498,16 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         if hasattr(gen, '_comptime_str_names'):
                             gen._comptime_str_names.add(_ct_target)
                     gen._comptime_vals[_ct_target] = _ctv
+                    # BUG-2026-035: this record is the POST-STORE value of a
+                    # RUNTIME local (a constant-propagation cache for comptime
+                    # asserts/diagnostics), not a comptime binding — record
+                    # the name so `_eval_const_int_fold` declines any fold
+                    # that reads it as an operand value. Without the record,
+                    # `for _ in range(40): x = x * 3` constant-folded its own
+                    # loop body (the store recorded x=3 before the RHS was
+                    # lowered, and the fold consumed 3 as x's value). The
+                    # table is declared in GimpleGen.__init__, never lazily.
+                    gen._comptime_propagated.add(_ct_target)
             else:
                 # Follow alias chain
                 _rhs = node.value
@@ -1507,6 +1517,9 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         _aliased = gen._comptime_vals[_rhs_name]
                         if _aliased is not None:
                             gen._comptime_vals[_ct_target] = _aliased
+                            # Same record for the alias copy: `_ct_target` is
+                            # a runtime local too, whatever value it copied.
+                            gen._comptime_propagated.add(_ct_target)
         except Exception:
             pass
         _bx, _dbl = _py_box_expr(gen, node.value)
