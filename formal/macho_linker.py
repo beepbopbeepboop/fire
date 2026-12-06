@@ -1845,11 +1845,20 @@ def dylib_load_commands(install_name: str, has_externs: bool,
     text_sections = (2 if has_externs else 1) + (1 if has_mod_init else 0)
     text_cmdsize = 72 + 80 * text_sections
     dep_cmds = sum(dylib_command_size(d) for d in deps)
-    sizeofcmds = (text_cmdsize + 72 + id_cmdsize + 24 + 24 + 48 + 16 + dep_cmds
+    # LC_DYLD_CHAINED_FIXUPS (16 bytes) only when has_externs
+    # LC_DYLD_EXPORTS_TRIE (16 bytes) always
+    chained_fixups_cmdsize = 16 if has_externs else 0
+    exports_trie_cmdsize = 16
+    sizeofcmds = (text_cmdsize + 72 + id_cmdsize + 24 + 24  # __TEXT, __LINKEDIT, LC_ID_DYLIB, LC_BUILD_VERSION, LC_UUID
+                  + chained_fixups_cmdsize + exports_trie_cmdsize  # LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE
+                  + dep_cmds
                   + (dylib_command_size(LIBSYSTEM_PATH.decode()) + 152
                      if has_externs else 0)
                   + (DATA_SIZEOFCMDS if has_globals else 0))
-    return sizeofcmds, (7 + (2 if has_externs else 0) + len(deps)
+    # Base commands: __TEXT, __LINKEDIT, LC_ID_DYLIB, LC_BUILD_VERSION, LC_UUID,
+    # LC_DYLD_CHAINED_FIXUPS (if has_externs), LC_DYLD_EXPORTS_TRIE
+    base_ncmds = 5 + (1 if has_externs else 0) + 1
+    return sizeofcmds, (base_ncmds + (2 if has_externs else 0) + len(deps)
                         + (1 if has_globals else 0))
 
 
@@ -2154,16 +2163,23 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
 
     # Use modern chained fixups (LC_DYLD_CHAINED_FIXUPS) instead of classic bind opcodes (LC_DYLD_INFO_ONLY).
     # Required for macOS 15+ compatibility.
-    chained_fixups = _chained_fixups_info(external_syms, dylib_of,
-                                          segment_vms={"__DATA_CONST": got_base_vm} if n else {})
-    chained_fixups_len = len(chained_fixups)
-    # Chained fixups go after the export trie in __LINKEDIT
-    chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
-    patch(o, "<I", DYLD_CHAINED_FIXUPS_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<I", chained_fixups_file)
-    patch(o + 12, "<I", chained_fixups_len)
-    o += 16
+    # Only emit LC_DYLD_CHAINED_FIXUPS when there are external symbols to fix up.
+    if n:
+        chained_fixups = _chained_fixups_info(external_syms, dylib_of,
+                                              segment_vms={"__DATA_CONST": got_base_vm})
+        chained_fixups_len = len(chained_fixups)
+        chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
+        patch(o, "<I", DYLD_CHAINED_FIXUPS_CMD)
+        patch(o + 4, "<I", 16)
+        patch(o + 8, "<I", chained_fixups_file)
+        patch(o + 12, "<I", chained_fixups_len)
+        o += 16
+        linkedit_len = chained_fixups_file + chained_fixups_len - linkedit_file
+    else:
+        chained_fixups = b""
+        chained_fixups_len = 0
+        chained_fixups_file = 0
+        linkedit_len = len(trie)
 
     patch(o, "<I", DYLD_EXPORTS_TRIE_CMD)
     patch(o + 4, "<I", 16)
