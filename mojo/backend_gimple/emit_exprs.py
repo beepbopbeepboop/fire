@@ -71,6 +71,83 @@ from mojo.middle.calls_shared import _py_box_expr
 from mojo.middle.calls_shared import _struct_operator_receiver, _STRUCT_OP_DUNDER
 from mojo.middle.calls_shared import FRAME_SETTABLE_IDS
 
+
+def _extract_type_from_kgen_attr(attr_text: str) -> str:
+    """Extract the type name from a #kgen.get_type_name<...> or similar attribute.
+    
+    The attribute text looks like: #kgen.get_type_name<Int, 0 : i1> : !kgen.string
+    We extract the first type parameter before the comma.
+    """
+    # Find the content between < and >
+    start = attr_text.find('<')
+    end = attr_text.find('>')
+    if start == -1 or end == -1:
+        return 'Unknown'
+    params = attr_text[start+1:end]
+    # The first parameter is the type (before the first comma)
+    first_param = params.split(',')[0].strip()
+    return first_param
+
+
+def _extract_type_name_from_expr(node) -> str | None:
+    """Extract a type name from an AST expression.
+    
+    Handles simple type references like `Int`, `Float64`, `DevT`, etc.
+    Also handles qualified names like `std.collections.List`.
+    """
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        return node.name
+    elif isinstance(node, gimple_ctypes.MemberExpr):
+        # Qualified name like std.collections.List
+        parts = []
+        current = node
+        while isinstance(current, gimple_ctypes.MemberExpr):
+            parts.append(current.member)
+            current = current.obj
+        if isinstance(current, gimple_ctypes.IdentExpr):
+            parts.append(current.name)
+            return '.'.join(reversed(parts))
+    return None
+
+
+def _extract_type_args_from_mangled_name(mangled_name: str) -> list[str]:
+    """Extract type argument values from a mangled struct name.
+    
+    Mangled format: BaseName_<len_key>_<key>_<len_val>_<val>...
+    Example: OptionalReg_1_T_4_DevT -> ['DevT']
+    
+    Returns a list of type argument values.
+    """
+    type_args = []
+    # Split by underscore and parse from the end
+    # The encoding is: BaseName_len_key_key_len_val_val_len_key_key_len_val_val...
+    # BaseName can contain underscores, so we need to find where the numeric encoding starts.
+    # The encoding always has: len_key, key, len_val, val (4 parts per type arg)
+    # where len_key and len_val are integers.
+    parts = mangled_name.split('_')
+    
+    # Find the start of the encoded part (first numeric component from the left that's part of encoding)
+    # The encoding starts at the first position where we have: int, str, int, str
+    # We'll scan from the end since the encoding is always at the end
+    i = len(parts) - 1
+    while i >= 3:
+        # Check if parts[i-3] and parts[i-1] are integers
+        try:
+            len_val = int(parts[i - 1])
+            len_key = int(parts[i - 3])
+            val = parts[i]
+            key = parts[i - 2]
+            if len(key) == len_key and len(val) == len_val:
+                type_args.append(val)
+                i -= 4
+                continue
+        except ValueError:
+            pass
+        i -= 1
+    
+    return list(reversed(type_args))
+
+
 def _lower_strided(gen, node: gimple_ctypes.CallExpr, store: bool):
     """Scalar (SIMD-width-1) lowering of the strided_load/strided_store
     intrinsics: a plain load/store of the pointer's scalar element. Consistent
@@ -655,38 +732,241 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     conversions_array = []
     format_specs_array = []
     
-    for expr_text, spec, conv in interp_exprs:
+    # Track which interpolations were folded at comptime so we can embed them in the template
+    folded_interpolations = []  # (index, folded_string)
+    runtime_interp_indices = []  # indices of interpolations that need runtime evaluation
+    
+    for interp_idx, (expr_text, spec, conv) in enumerate(interp_exprs):
         # Parse the expression text
         from fire_compiler import Parser, py_tokenize
         expr_node = Parser(py_tokenize(expr_text))._parse_expr(0)
         expr_node = gimple_ctypes.ast_rewriter.rewrite_node(expr_node)
         
-        # Lower the expression
-        et, ev = gen.lower_expr(expr_node)
+        # Try to evaluate at comptime first
+        folded_val = None
+        # Check for SIMD get_type_name() pattern first: repr(Self.dtype) or repr(Int(Self.length))
+        if (isinstance(expr_node, gimple_ctypes.CallExpr) 
+                and isinstance(expr_node.func, gimple_ctypes.IdentExpr)
+                and expr_node.func.name == 'repr'
+                and len(expr_node.args) == 1
+                and not expr_node.kwargs):
+            # This could be repr(Self.dtype) or repr(Int(Self.length))
+            arg = expr_node.args[0]
+            struct_name = getattr(gen, '_current_struct_name', None)
+            if struct_name and struct_name.startswith('SIMD_'):
+                # Extract dtype and length from the mangled struct name
+                # Format: SIMD_<hash>_dtype_<len_dtype>_<dtype>_length_<len_length>_<length>
+                parts = struct_name.split('_')
+                if len(parts) >= 5 and parts[0] == 'SIMD':
+                    dtype_val = None
+                    length_val = None
+                    i = 1
+                    while i < len(parts):
+                        if i + 3 < len(parts):
+                            try:
+                                len_key = int(parts[i])
+                                key = parts[i + 1]
+                                len_val = int(parts[i + 2])
+                                val = parts[i + 3]
+                                if len(key) == len_key and len(val) == len_val:
+                                    if key == 'dtype':
+                                        dtype_val = val
+                                    elif key == 'length':
+                                        length_val = val
+                                    i += 4
+                                    continue
+                            except ValueError:
+                                pass
+                        i += 1
+                    
+                    if dtype_val is not None and length_val is not None:
+                        # Check for Self.dtype
+                        if (isinstance(arg, gimple_ctypes.MemberExpr)
+                                and isinstance(arg.obj, gimple_ctypes.IdentExpr)
+                                and arg.obj.name == 'Self'
+                                and arg.member == 'dtype'):
+                            folded_val = dtype_val
+                        # Check for Self.length
+                        elif (isinstance(arg, gimple_ctypes.MemberExpr)
+                                and isinstance(arg.obj, gimple_ctypes.IdentExpr)
+                                and arg.obj.name == 'Self'
+                                and arg.member == 'length'):
+                            folded_val = length_val
+                        # Check for Int(Self.length)
+                        elif (isinstance(arg, gimple_ctypes.CallExpr)
+                                and isinstance(arg.func, gimple_ctypes.IdentExpr)
+                                and arg.func.name == 'Int'
+                                and len(arg.args) == 1
+                                and not arg.kwargs
+                                and isinstance(arg.args[0], gimple_ctypes.MemberExpr)
+                                and isinstance(arg.args[0].obj, gimple_ctypes.IdentExpr)
+                                and arg.args[0].obj.name == 'Self'
+                                and arg.args[0].member == 'length'):
+                            folded_val = length_val
         
-        # Box the value for the template (values must be boxed words)
-        if gimple_ctypes.TypeLattice.is_c_int(et):
-            boxed_ev = gen._call_expr('int64_t', 'mojo_box_int', [('int64_t', ev)])
-        elif et == 'double':
-            boxed_ev = gen._call_expr('int64_t', 'mojo_box_double', [('double', ev)])
+        # Check for reflect[Type].name() or reflect[Type].base_name() pattern
+        if (isinstance(expr_node, gimple_ctypes.CallExpr) 
+                and isinstance(expr_node.func, gimple_ctypes.MemberExpr)
+                and isinstance(expr_node.func.obj, gimple_ctypes.SubscriptExpr)
+                and isinstance(expr_node.func.obj.obj, gimple_ctypes.IdentExpr)
+                and expr_node.func.obj.obj.name == 'reflect'
+                and not expr_node.args and not expr_node.kwargs):
+            # This is reflect[Type].name() or reflect[Type].base_name()
+            type_expr = expr_node.func.obj.index
+            method_name = expr_node.func.member
+            if method_name in ('name', 'base_name'):
+                # Try to evaluate the type expression to get a concrete type name
+                type_name = None
+                try:
+                    evaluated = gen._eval_const(type_expr)
+                    if isinstance(evaluated, str):
+                        type_name = evaluated
+                    elif evaluated is not None:
+                        # If it's some other value, convert to string
+                        type_name = str(evaluated)
+                except Exception:
+                    type_name = None
+                
+                # If eval_const didn't work, try extracting from AST
+                if type_name is None:
+                    type_name = _extract_type_name_from_expr(type_expr)
+                
+                if type_name:
+                    # Check if this is a generic type parameter - if so, don't fold
+                    # because it needs to be evaluated at monomorphization time
+                    current_type_params = getattr(gen, '_current_struct_type_params', None)
+                    struct_name = getattr(gen, '_current_struct_name', None)
+                    
+                    # If we're in a generic struct with type params, check if this is one of them
+                    in_current_type_params = current_type_params and type_name in current_type_params
+                    
+                    # Check if we're in a monomorphized struct by looking at the struct name
+                    # Monomorphized structs have mangled names like OptionalReg_1_T_4_DevT
+                    is_monomorphized = struct_name and '_' in struct_name and any(c.isdigit() for c in struct_name)
+                    
+                    # Extract type args from mangled name if available
+                    type_arg_values = []
+                    if struct_name:
+                        type_arg_values = _extract_type_args_from_mangled_name(struct_name)
+                    
+                    # Decision logic:
+                    # 1. If type_name is in the current struct's type params (generic struct being compiled),
+                    #    don't fold - it will be resolved at monomorphization time
+                    # 2. If type_name is in the mangled name's type args (monomorphized struct),
+                    #    it's a concrete type argument - fold it
+                    # 3. If type_name appears in the struct name, fold it (fallback)
+                    # 4. If it looks like a concrete type (not a type param), fold it
+                    # 5. Otherwise, don't fold
+                    
+                    if in_current_type_params and not is_monomorphized:
+                        # Generic struct being compiled, type param not yet concretized
+                        folded_val = None
+                    elif type_name in type_arg_values:
+                        # Type name is a concrete type argument in this monomorphized struct
+                        if method_name == 'name':
+                            folded_val = type_name
+                        else:  # base_name
+                            folded_val = type_name.split('[')[0] if '[' in type_name else type_name
+                    elif struct_name and type_name in struct_name:
+                        # Fallback: type name appears in struct name
+                        if method_name == 'name':
+                            folded_val = type_name
+                        else:  # base_name
+                            folded_val = type_name.split('[')[0] if '[' in type_name else type_name
+                    else:
+                        # Check if it looks like a concrete type (not a type parameter)
+                        known_builtins = {
+                            'Int', 'Float64', 'Float32', 'Bool', 'Int8', 'Int16', 'Int32', 'Int64',
+                            'UInt8', 'UInt16', 'UInt32', 'UInt64', 'NoneType', 'String', 'StaticString',
+                            'DType', 'dtype', 'CompilationTarget'
+                        }
+                        looks_like_type_param = (
+                            type_name not in known_builtins
+                            and type_name[0].isupper()
+                            and not any(c in type_name for c in '.[')
+                        )
+                        if looks_like_type_param:
+                            # Looks like a type parameter but not in our type args - don't fold
+                            folded_val = None
+                        else:
+                            # Concrete type - safe to fold
+                            if method_name == 'name':
+                                folded_val = type_name
+                            else:  # base_name
+                                folded_val = type_name.split('[')[0] if '[' in type_name else type_name
+        
+        # If not folded via pattern matching, try gen._eval_const
+        if folded_val is None:
+            try:
+                folded_val = gen._eval_const(expr_node)
+            except Exception:
+                folded_val = None
+        
+        if folded_val is not None:
+            # Successfully folded at comptime - embed directly in template
+            folded_str = str(folded_val)
+            folded_interpolations.append((interp_idx, folded_str))
+            # We'll replace the placeholder in template_text later
         else:
-            # For other types, box as word
-            boxed_ev = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', ev)])
-        
-        values_array.append(boxed_ev)
-        expressions_array.append(gen._intern_string(gimple_ctypes._c_escape(expr_text)))
-        
-        # Conversion character
-        if conv:
-            conversions_array.append(gen._new_val('char', str(ord(conv))))
-        else:
-            conversions_array.append(gen._new_val('char', '0'))
-        
-        # Format spec
-        if spec:
-            format_specs_array.append(gen._intern_string(gimple_ctypes._c_escape(spec)))
-        else:
-            format_specs_array.append(gen._intern_string(''))
+            # Need runtime evaluation
+            runtime_interp_indices.append(interp_idx)
+            # Lower the expression at runtime
+            et, ev = gen.lower_expr(expr_node)
+            
+            # Box the value for the template (values must be boxed words)
+            if gimple_ctypes.TypeLattice.is_c_int(et):
+                boxed_ev = gen._call_expr('int64_t', 'mojo_box_int', [('int64_t', ev)])
+            elif et == 'double':
+                boxed_ev = gen._call_expr('int64_t', 'mojo_box_double', [('double', ev)])
+            else:
+                # For other types, box as word
+                boxed_ev = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', ev)])
+            
+            values_array.append(boxed_ev)
+            expressions_array.append(gen._intern_string(gimple_ctypes._c_escape(expr_text)))
+            
+            # Conversion character
+            if conv:
+                conversions_array.append(gen._new_val('char', str(ord(conv))))
+            else:
+                conversions_array.append(gen._new_val('char', '0'))
+            
+            # Format spec
+            if spec:
+                format_specs_array.append(gen._intern_string(gimple_ctypes._c_escape(spec)))
+            else:
+                format_specs_array.append(gen._intern_string(''))
+    
+    # Replace folded interpolations in template_text
+    if folded_interpolations:
+        # We need to rebuild template_text with folded values embedded
+        # The template_text has numbered placeholders {0}, {1}, etc.
+        # Replace them with the folded values
+        for interp_idx, folded_str in folded_interpolations:
+            placeholder = '{' + str(interp_idx) + '}'
+            # Escape the folded string for embedding in the template
+            escaped = gimple_ctypes._c_escape(folded_str)
+            template_text = template_text.replace(placeholder, escaped)
+    
+    # Update count to only include runtime interpolations
+    count = len(runtime_interp_indices)
+    
+    if count == 0:
+        # All interpolations were folded - just a plain string
+        esc = gimple_ctypes._c_escape(template_text)
+        sname = gen._intern_string(esc)
+        temp = gen._new_val('char *', f'{sname}')
+        # Still return a Template with empty interpolations
+        template_val = gen._call_expr(
+            'MojoTStrTemplate *', 'mojo_template_build_simple',
+            [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
+             ('int64_t', '0'),
+             ('void **', 'NULL'),
+             ('char **', 'NULL'),
+             ('char *', 'NULL'),
+             ('char **', 'NULL')]
+        )
+        return 'MojoTStrTemplate *', template_val
     
     # Build the values array (void **) - allocate with malloc
     values_ptr = gen._new_val('void **', 'NULL')
@@ -3370,10 +3650,36 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             if gimple_ctypes.mlir.is_int_or_simd_attr(kind):   # typed int / scalar-simd constant
                 t = gen._cast('int64_t', f"{val}")
                 return 'int64_t', t
+            # Handle kgen reflection attributes that should evaluate to compile-time constants.
+            attr_text = gimple_ctypes.mlir.unwrap(node.member)
+            # #kgen.get_type_name<T, qualified> -> type name as string
+            if attr_text.startswith('#kgen.get_type_name<'):
+                type_name = _extract_type_from_kgen_attr(attr_text)
+                # Intern the string and return as char *
+                t = gen._new_val('char *', gen._intern_string(type_name))
+                return 'char *', t
+            # #kgen.get_base_type_name<T> -> base type name as string
+            if attr_text.startswith('#kgen.get_base_type_name<'):
+                type_name = _extract_type_from_kgen_attr(attr_text)
+                # For base_name, strip type parameters
+                base_name = type_name.split('[')[0] if '[' in type_name else type_name
+                t = gen._new_val('char *', gen._intern_string(base_name))
+                return 'char *', t
+            # #kgen.is_struct_type<T> -> bool (1 for struct, 0 for non-struct)
+            if attr_text.startswith('#kgen.is_struct_type<'):
+                type_name = _extract_type_from_kgen_attr(attr_text)
+                # Heuristic: if it contains '[' or is a known struct, it's a struct
+                # For now, assume non-primitive types are structs
+                is_struct = '[' in type_name or type_name not in (
+                    'Int', 'Float64', 'Float32', 'Bool', 'Int8', 'Int16', 'Int32', 'Int64',
+                    'UInt8', 'UInt16', 'UInt32', 'UInt64', 'NoneType', 'String', 'StaticString'
+                )
+                t = gen._cast('int64_t', '1' if is_struct else '0')
+                return 'int64_t', t
             # Predicate / unmodeled attrs only matter as op subscript params,
             # which are read directly at the op call site; yield a placeholder.
             t = gen._new_temp('int')
-            build.assign(gen, f'{t}', f'0', f'  /* __mlir_attr {gimple_ctypes.mlir.unwrap(node.member)} */')
+            build.assign(gen, f'{t}', f'0', f'  /* __mlir_attr {attr_text} */')
             return 'int', t
 
         # Module attribute access: sys.argv, tokenizer.X, etc.
