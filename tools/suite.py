@@ -2139,6 +2139,12 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
      desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/GIR_type_solver.md, S1)')
+test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
+      extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
+             'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
+             'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
+             'mojo/middle/funcs_shared.py'],
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/GIR_type_solver.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -5178,7 +5184,7 @@ BUCKETS = {
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
-              'linkmode', 'no-new-casts', 'gimple-lint', 'tsolve', 'import-cycle-sigs', 'global-homonym-struct', 'import-class-name-collision', 'return-disagreement', 'module-global-attr-read', 'pydiff-ratchet', 'type-string-ratchet', 'nonlocal', 'gimplerunner',
+              'linkmode', 'no-new-casts', 'gimple-lint', 'tsolve', 'import-cycle-sigs', 'tsolve-report', 'global-homonym-struct', 'import-class-name-collision', 'return-disagreement', 'module-global-attr-read', 'pydiff-ratchet', 'type-string-ratchet', 'nonlocal', 'gimplerunner',
               'gimplegenerators', 'runtimere', 'globcompiled', 'interporacle', 'examples-parse',
 # `ptrreg-boxed-str` is master's split-out dedicated group of the
               # pointer-registry harness and `formal-ast` is the batch's
