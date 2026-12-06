@@ -4430,7 +4430,13 @@ def _namedtuple_spec(call, target: str):
     if call.kwargs or len(call.args) != 2:
         return None
     typename, spec = call.args
-    if not isinstance(typename, StringLiteral) or not typename.value.isidentifier():
+    if not isinstance(typename, StringLiteral):
+        return None
+    # A typed `str` view: an erased element has no static kind, so a method
+    # call on it would resolve at run time (the compiled compiler has no such
+    # lookup for `isidentifier`).
+    _tn_text: str = _as_str(typename.value)
+    if not _tn_text.isidentifier():
         return None
     if isinstance(spec, StringLiteral):
         names = spec.value.replace(',', ' ').split()
@@ -4439,9 +4445,10 @@ def _namedtuple_spec(call, target: str):
         names = [e.value for e in spec.elements]
     else:
         return None
-    for n in names:
+    for _n in names:
         # Python's namedtuple refuses a leading underscore (rename=False) and
         # a non-identifier at run time; here both are a refusal, not a guess.
+        n: str = _as_str(_n)
         if not n.isidentifier() or n.startswith('_') or n == 'self':
             return None
     if len(set(names)) != len(names):
@@ -4844,9 +4851,13 @@ def desugar_namedtuples(stmts: list) -> list:
             continue
         _ok0 = True
         for _n0 in _names0:
-            if (not isinstance(_n0, str) or not _n0.isidentifier()
-                    or _n0.startswith('_') or _n0 == 'self'):
+            if not isinstance(_n0, str):
                 _ok0 = False
+            else:
+                _n0s: str = _as_str(_n0)
+                if (not _n0s.isidentifier() or _n0s.startswith('_')
+                        or _n0s == 'self'):
+                    _ok0 = False
         if not _ok0:
             continue
         _c0.args[1] = _nt_spec_literal(_names0)

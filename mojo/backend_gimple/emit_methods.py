@@ -9423,6 +9423,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         'isupper': 'mojo_str_isupper', 'islower': 'mojo_str_islower',
         'istitle': 'mojo_str_istitle', 'isascii': 'mojo_str_isascii',
         'isprintable': 'mojo_str_isprintable', 'isnumeric': 'mojo_str_isnumeric',
+        'isidentifier': 'mojo_str_isidentifier',
     }
     if method in _STR_PREDICATES and not arg_vals:
         t = gen._new_temp('int')

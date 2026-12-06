@@ -7439,6 +7439,7 @@ char *mojo_bytes_cstr_key(MojoBytes *b)
 #define MOJO_IS_PRINT   7
 #define MOJO_IS_ASCII   8
 #define MOJO_IS_NUMERIC 9
+#define MOJO_IS_IDENT   10
 
 static int mojo_is_alpha(uint8_t c)
 { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
@@ -7461,6 +7462,8 @@ static int mojo_is_kind(const uint8_t *d, int64_t len, int kind)
         uint8_t c = d[i];
         int a = mojo_is_alpha(c), dg = mojo_is_digit(c);
         switch (kind) {
+        /* isidentifier: `[A-Za-z_][A-Za-z0-9_]*` (the ASCII window, like isalpha) */
+        case MOJO_IS_IDENT:   if (!a && c != '_' && !(dg && i > 0)) return 0; break;
         case MOJO_IS_ALPHA:   if (!a) return 0; break;
         case MOJO_IS_ALNUM:   if (!a && !dg) return 0; break;
         case MOJO_IS_DIGIT:
@@ -8438,6 +8441,7 @@ int mojo_str_isprintable(char *s) { return mojo_cstr_is(s, MOJO_IS_PRINT); }
  * isalpha/isdigit have, and strictly better than the unconditional 0
  * this answered before. */
 int mojo_str_isnumeric(char *s) { return mojo_cstr_is(s, MOJO_IS_NUMERIC); }
+int mojo_str_isidentifier(char *s) { return mojo_cstr_is(s, MOJO_IS_IDENT); }
 
 int mojo_str_endswith_from(char *s, char *suffix, int64_t start, int64_t stop) {
     if (!s || !suffix) return 0;
