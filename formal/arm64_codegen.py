@@ -693,13 +693,15 @@ class ARM64Codegen:
                  comptime_hook=None, module_source: str = "",
 dylib_exports: list = None, globals_base: int = None,
                  import_aliases: dict = None, extern_decls: dict = None,
-                 entry_args: list = None, opt: bool = False):
+                 entry_args: list = None, opt: bool = False,
+                 disable_stack_limit: bool = False):
         # The verified peephole pass (`formal/peephole.py`), off by default.
         # `compile()` runs it AFTER `resolve()` — it reads the patched branch
         # displacements — and refuses to run any rule whose Lean theorem
         # `lib/Peephole.lean` does not declare.
         self.opt = bool(opt)
         self.test_input = test_input
+        self.disable_stack_limit = bool(disable_stack_limit)
         # The startup stub's argument values, already NORMALISED by
         # `formal/build.py::_make_codegen` (the one place both backends are
         # constructed), so this backend and its proof generator read the same
@@ -1090,9 +1092,12 @@ dylib_exports: list = None, globals_base: int = None,
         # contract (`model.stack_floor_guarded_names` carries the measurement).
         # A module dylib has no entry function and every function may be an
         # export, so it keeps the cycle-or-branch rule.
-        self._guarded_names = M.stack_floor_guarded_names(
-            self._functions.values(), self._structs,
-            every_function=emit_startup)
+        if self.disable_stack_limit:
+            self._guarded_names = set()
+        else:
+            self._guarded_names = M.stack_floor_guarded_names(
+                self._functions.values(), self._structs,
+                every_function=emit_startup)
 
         # A NAME is not an ADDRESS, and this is where that stops being true by
         # accident. `self._functions[f.name] = f` above means a name with two
@@ -1310,6 +1315,109 @@ dylib_exports: list = None, globals_base: int = None,
             "cond_branches": sorted(self._cond_branch_pcs),
         }
         return code, info
+
+    def emit_object(self, stmts: list, base_addr: int = 0x100000014,
+                    emit_startup: bool = True, structs: list = None) -> tuple[bytes, dict]:
+        """Compile and emit a Mach-O object file (MH_OBJECT) for the given module.
+
+        This uses the system linker path: emit a .o file with proper relocations
+        that can be linked by clang/ld64.
+
+        Returns (object_file_bytes, info_dict).
+        """
+        from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation
+        from formal.macho_object import add_external_call_reloc, macho_symbol_name
+        from formal.macho_object import Arm64Reloc
+
+        # Enable object file mode: skip ADRP resolution for string literals
+        self.asm.skip_adrp_resolution = True
+
+        # First, compile to get the code and external symbol info
+        # We need to capture extern_refs before they're resolved
+        code, info = self.compile(stmts, base_addr, emit_startup, structs)
+
+        # Disable object file mode for subsequent compilations
+        self.asm.skip_adrp_resolution = False
+
+        # Create object builder
+        builder = MachOObjectBuilder()
+
+        # Emit the code into __text section
+        builder.emit_code("__text", code)
+
+        # Add relocations for external calls
+        for sym, addr, size, kind in self.asm.extern_refs:
+            if kind == "bl":
+                # The address is absolute (base_addr + offset in text section)
+                # Convert to offset within __text section
+                text_offset = addr - base_addr
+                add_external_call_reloc(builder, text_offset, sym)
+
+        # Add relocations for local labels that use ADRP/ADD (string literals, lambda names, etc.)
+        # After compilation with skip_adrp_resolution=True, self.asm.relocs
+        # contains only the adrp relocs for local labels (preserved by resolve())
+        # Only add relocations for labels defined in this object file (in self.asm.labels)
+        for kind, label, pos in self.asm.relocs:
+            if kind == "adrp" and label in self.asm.labels:
+                # The ADRP instruction is at pos, ADD is at pos+4
+                # Convert absolute address to section offset
+                text_offset = pos - base_addr
+                label_offset = self.asm.labels[label] - base_addr
+                
+                # First add the symbol, then get its index for the relocation
+                builder.add_symbol(Symbol(
+                    name=label,
+                    type=N_SECT,
+                    sect=1,  # __text section
+                    value=label_offset,
+                    extern=False
+                ))
+                sym_idx = builder.get_symbol_index(label)
+                
+                # Add PAGE21 relocation for ADRP
+                builder.add_relocation("__text", Relocation(
+                    r_address=text_offset,
+                    r_symbolnum=sym_idx,
+                    r_pcrel=True,
+                    r_length=2,
+                    r_extern=True,
+                    r_type=Arm64Reloc.PAGE21
+                ))
+                # Add PAGEOFF12 relocation for ADD (at pos+4)
+                builder.add_relocation("__text", Relocation(
+                    r_address=text_offset + 4,
+                    r_symbolnum=sym_idx,
+                    r_pcrel=False,
+                    r_length=2,
+                    r_extern=True,
+                    r_type=Arm64Reloc.PAGEOFF12
+                ))
+
+        # Add symbols for all external symbols (undefined, to be resolved at link)
+        external_syms = info.get("external_syms", [])
+        for sym in external_syms:
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(sym),
+                type=N_UNDF,
+                extern=True
+            ))
+
+        # Add entry point symbol
+        func_name = info.get("func_name") or "__module_body__"
+        # For MH_OBJECT, symbol value is section-relative offset, not absolute address
+        func_offset = info.get("func_offset", 0)
+        text_offset = func_offset - base_addr
+        builder.add_symbol(Symbol(
+            name=macho_symbol_name(func_name),
+            type=N_SECT,
+            sect=1,  # __text section
+            value=text_offset,
+            extern=True
+        ))
+
+        # Build and return object file
+        obj = builder.build()
+        return obj, info, code
 
     @property
     def func_name(self):

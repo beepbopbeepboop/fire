@@ -912,6 +912,7 @@ class Assembler:
         self.relocs: list[tuple[str, str, int]] = []
         self.extern_refs: list[tuple[str, int, int, str]] = []
         self._org = 0
+        self.skip_adrp_resolution: bool = False  # For object file emission
 
     def org(self, addr: int):
         """Set the base virtual address."""
@@ -997,6 +998,9 @@ class Assembler:
             idx = pos - self._org
 
             if kind == "adrp":
+                if self.skip_adrp_resolution:
+                    # Leave ADRP/ADD as placeholders for linker to resolve via Mach-O relocations
+                    continue
                 # ADRP Xd, #page (21-bit signed page delta) + ADD Xd, Xd, #off12
                 adrp = struct.unpack_from('<I', self.sections["text"], idx)[0]
                 xd = adrp & 0x1f
@@ -1067,7 +1071,11 @@ class Assembler:
                 insn = (insn & 0xfff8001f) | ((offset & 0x3fff) << 5)
 
             struct.pack_into('<I', self.sections["text"], idx, insn)
-        self.relocs.clear()
+        if self.skip_adrp_resolution:
+            # Keep adrp relocs for Mach-O object file emission
+            self.relocs = [(k, l, p) for k, l, p in self.relocs if k == "adrp"]
+        else:
+            self.relocs.clear()
 
     def resolve_extern(self, target_addrs: dict[str, int]):
         """Patch extern BL instructions to branch to a target address.
