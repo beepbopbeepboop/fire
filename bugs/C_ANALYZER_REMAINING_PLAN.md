@@ -1,13 +1,17 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** implementation in progress. Parts 1, 2, 3, 4, 5, 7, 8 landed
-(see commit log). Part 6 measured and **closed as not-applicable** to this
-bug (2026-12-05): the c-analyzer contains zero `async def`/`await`/
-`asynccontextmanager`/`contextvars`/`f_locals`/`f_settrace`, its only
-contextlib use is the sync `@contextlib.contextmanager`, which is verified
-working end to end, and the `MojoGenerator` async cluster it named is a
-real but unrelated defect. See
-`bugs/C_ANALYZER_PART6_contextlib_async.md`.
+**Status:** the c-analyzer's own codegen work is **complete**. Parts 1, 2,
+3, 4, 5, 7, 8 landed (see commit log). Part 6 was measured and **closed as
+not-applicable** to this bug (2026-12-05): the c-analyzer contains zero
+`async def`/`await`/`asynccontextmanager`/`contextvars`/`f_locals`/
+`f_settrace`, and its only contextlib use is the sync
+`@contextlib.contextmanager`, which is verified working end to end. The
+`MojoGenerator` async cluster that Part named was a real but unrelated
+defect, and it is **fixed** (commit `61cb7b6a6`: the opaque coroutine
+typedefs now precede the module globals struct; the generator runner went
+from 501/13 to 510/4). The only remaining end-to-end blocker is the
+stdlib-closure feature project, now recorded in
+`bugs/hard/CODEGEN_python_stdlib_closure_compilation.md`.
 
 **End-to-end state (2026-12-05):** the linked c-analyzer binary now gets
 all the way to `parse_args` and stops there with the honest
@@ -65,9 +69,10 @@ feature project, not a c-analyzer codegen bug.
 
 ## Parts remaining
 
-- **None of the c-analyzer's own codegen parts.** Part 6 closed as
-  not-applicable (measurement in
-  `bugs/C_ANALYZER_PART6_contextlib_async.md`).
+- **None of the c-analyzer's own codegen parts**, and no c-analyzer codegen
+  doc in the queue. Part 6 was measured and closed as not-applicable (its
+  async-cluster observation is obsolete: that cluster is fixed).
 - The remaining end-to-end blocker is a feature project outside this doc's
   scope: compile CPython's `Lib/` (or provide a compiled `argparse`), with
-  158 module refusals to work through, measured on the real-checkout build.
+  158 module refusals measured on the real-checkout build. Its own doc is
+  `bugs/hard/CODEGEN_python_stdlib_closure_compilation.md`.

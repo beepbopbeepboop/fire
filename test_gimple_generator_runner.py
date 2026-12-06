@@ -4436,7 +4436,8 @@ main()
     # An escaping (returned) generator whose first yield is the empty string
     # must keep a string value slot: a char*-typed cpp coroutine generator's
     # values were classified as ints when draining through mojo_iter_word, so
-    # the strings printed as addresses (COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__-part3).
+    # the strings printed as addresses (the c-analyzer cpp-coroutine coverage
+    # wall; that bug doc was deleted with its fix).
     # The render shape also captures a name and yields an f-string between
     # leading and trailing empty strings.
     test_generator_matches_cpython("escaping_generator_empty_string_first_yield_render_shape", """\
