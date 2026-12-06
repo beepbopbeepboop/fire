@@ -928,7 +928,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
             # Box the value for the template (values must be boxed words)
             if gimple_ctypes.TypeLattice.is_c_int(et):
                 boxed_ev = gen._call_expr('int64_t', 'mojo_box_int', [('int64_t', ev)])
-            elif et == 'double':
+            elif gimple_ctypes.TypeLattice.is_double(et):
                 boxed_ev = gen._call_expr('int64_t', 'mojo_box_double', [('double', ev)])
             else:
                 # For other types, box as word
@@ -985,7 +985,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         values_ptr = gen._rt_call('void *', 'malloc', [size_val])
         values_ptr = gen._cast('void **', values_ptr)
         for i, ev in enumerate(values_array):
-            build.assign(gen, f'{values_ptr}[{i}]', ev)
+            build.assign(gen, f'{values_ptr}[{i}]', gen._cast('void *', ev))
     
     # Create the expressions array (char **) - allocate with malloc
     exprs_ptr = gen._new_val('char **', 'NULL')
