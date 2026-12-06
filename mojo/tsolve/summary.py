@@ -146,32 +146,45 @@ class Program:
         self.flows.append(Flow(src, dst, origin))
 
     def class_is_unique(self, name: str) -> bool:
-        cs = self.classes.get(name)
-        return cs is not None and cs.unique
+        if name not in self.classes:
+            return False
+        cs: ClassSummary = self.classes[name]
+        return cs.unique
 
-    def find_field_var_in(self, cs, name: str, depth: int = 0):
-        """The TVar of field `name` on class `cs` or a base, else None."""
-        if name in cs.fields:
-            return cs.fields[name]
+    def find_field_var_in(self, cs0, name: str, depth: int = 0):
+        """The TVar of field `name` on class `cs0` or a base, else None."""
+        # Typed views: `cs0` arrives as an erased word in the compiled compiler, where
+        # `cs0.fields` is a dynamic getattr that misses, and an untyped `.get()` miss on
+        # `self.classes` is a truthy None box, so bases are looked up by membership.
+        cs: ClassSummary = cs0
+        fields: dict = cs.fields
+        if name in fields:
+            return fields[name]
         if depth > 16:
             return None
-        for b in cs.bases:
-            bc = self.classes.get(b)
-            if bc is not None:
+        bases: list = cs.bases
+        for b0 in bases:
+            b: str = b0
+            if b in self.classes:
+                bc: ClassSummary = self.classes[b]
                 v = self.find_field_var_in(bc, name, depth + 1)
                 if v is not None:
                     return v
         return None
 
-    def find_method_in(self, cs, name: str, depth: int = 0):
-        """The FnSummary of method `name` on class `cs` or a base, else None."""
-        if name in cs.methods:
-            return cs.methods[name]
+    def find_method_in(self, cs0, name: str, depth: int = 0):
+        """The FnSummary of method `name` on class `cs0` or a base, else None."""
+        cs: ClassSummary = cs0
+        methods: dict = cs.methods
+        if name in methods:
+            return methods[name]
         if depth > 16:
             return None
-        for b in cs.bases:
-            bc = self.classes.get(b)
-            if bc is not None:
+        bases: list = cs.bases
+        for b0 in bases:
+            b: str = b0
+            if b in self.classes:
+                bc: ClassSummary = self.classes[b]
                 m = self.find_method_in(bc, name, depth + 1)
                 if m is not None:
                     return m
