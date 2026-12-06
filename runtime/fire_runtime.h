@@ -137,6 +137,10 @@ int mojo_is_bound_method(void *p);
  * COMPILE_FAIL_Tools_cases_generator_analyzer-part3-part2, doc deleted with the fix, root
  * cause #6: analyzer.py's `find_stores_in_tokens(stmt.contents, res.append)`). */
 int64_t mojo_builtin_list_append(void *self, int64_t item);
+/* The `extend` twin of mojo_builtin_list_append, for `x = l.extend;
+ * x(other)` on a container whose static type is unknown (see
+ * `_mojo_builtin_method_attr` in fire_runtime.c). */
+int64_t mojo_builtin_list_extend(void *self, int64_t src);
 /* Append one `{mut}` box the environment holds to `bm`, so `mojo_closure_free`
  * frees it with the environment. The list is grown with `realloc` (a `NULL`
  * start is a `malloc`), and `bm` owns it: `mojo_closure_free` frees every box

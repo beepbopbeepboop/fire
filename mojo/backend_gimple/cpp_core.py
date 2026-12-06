@@ -4172,6 +4172,14 @@ def _cpx_binary_op(gen, e) -> Ex:
         a = gen._cpp_expr_ex(e.left)
         b = gen._cpp_expr_ex(e.right)
         return gen._cpp_in_link(a, e.left, b, e.right, negate=(e.op == 'not in'))
+    # A single `x is None` / `is not None` parses as a BinaryOp, not a
+    # CompareChain, so this is the shape the overwhelmingly common test
+    # takes — and `_GD_BIN_OPS`' `is` -> `==` mapping below would compare
+    # the operand's raw word against the literal's `0`, which is the wrong
+    # test for a tagged box (see `_cpp_none_compare`).
+    _ncmp = _cpp_none_compare(gen, e.op, e.left, e.right)
+    if _ncmp is not None:
+        return ex_text(_ncmp)
     op = gimple_ctypes._GD_BIN_OPS.get(e.op, e.op)
     _bl = gen._cpp_expr(e.left)
     _br = gen._cpp_expr(e.right)
@@ -4226,6 +4234,60 @@ def _cpx_binary_op(gen, e) -> Ex:
     return _paren_ex(ex_bin(ex_text(_bl), op, ex_text(_br)))
 
 
+def _cpp_none_compare(gen, op, a_node, b_node) -> str | None:
+    """`<x> is None` / `<x> is not None` (and the `==`/`!=` spellings of the
+    same test) in a coroutine body, or None when neither operand is the None
+    literal.
+
+    The `is` → `==` mapping in `_GD_BIN_OPS` emitted a raw comparison against
+    the literal's `0`, which is the WRONG test for a tagged word: an untyped
+    parameter/local carries None as `mojo_box_none()` (a heap box), whose
+    ADDRESS is nonzero, so `x is None` answered False and `x is not None`
+    answered True for an actual None. Real: glob's `_iterdir` (`if dir_fd is
+    None:`, reached through `_listdir`/`_glob1`) took the fd branch, then
+    `os.scandir` got the integer 0 as a pathname and the OSError was swallowed
+    by the enclosing `except OSError` — a recursive `glob('**')` silently
+    yielded nothing (globcompiled's `AttributeError: st_mode` before the
+    scandir fix, `[]` after it).
+
+    A word therefore asks BOTH conventions: `mojo_word_is_none` for the box
+    (the same runtime call the ordinary GIMPLE path's `_lower_compare_chain`
+    makes for a word that may be boxed) OR the bare `0` this emitter has
+    always used for a None-valued word (an assignment `x = None` emits `0`,
+    and so does an erased NULL pointer). That union is strictly wider than the
+    old answer, so nothing that used to compare equal to None stops doing so.
+
+    Evaluated ONCE through an immediately-invoked lambda: the operand text can
+    be an arbitrary expression (`mojo_getattr_any(...)`), and emitting it
+    twice would call it twice."""
+    def _is_none_node(n):
+        return (isinstance(n, gimple_ctypes.NoneLiteral)
+                or (isinstance(n, gimple_ctypes.IdentExpr)
+                    and gimple_ctypes.TypeLattice.is_none_type(n.name)))
+    if _is_none_node(a_node) == _is_none_node(b_node):
+        # Neither side (the ordinary comparison below already answers) or both
+        # (`None is None` — `0 == 0`, also already true).
+        return None
+    if op not in ('is', 'is not', '==', '!='):
+        return None
+    other = b_node if _is_none_node(a_node) else a_node
+    ct = _cpp_expr_static_ctype(gen, other)
+    _neg = op in ('is not', '!=')
+    if isinstance(ct, str) and gimple_ctypes.TypeLattice.ends_in_star(ct):
+        # A pointer-shaped operand: None is the NULL pointer, and no box is
+        # involved (`mojo_word_is_none` would only ever answer False here).
+        val = gen._cpp_expr(other)
+        return f"(({val}) {'!=' if _neg else '=='} 0)"
+    if ct is None or gimple_ctypes.TypeLattice.is_int_word(ct):
+        val = gen._cpp_expr(other)
+        _nw = gen._cpp_fresh_name('_mg_nw')
+        _test = (f"(({_nw} != 0) && !mojo_word_is_none({_nw}))" if _neg
+                 else f"(({_nw} == 0) || mojo_word_is_none({_nw}))")
+        return ("[&]() -> bool { int64_t " + _nw + " = (int64_t)(" + val
+                + "); return " + _test + "; }()")
+    return None
+
+
 def _cpx_compare_chain(gen, e) -> Ex:
     """`CompareChain` in `_cpp_expr`: a chained comparison.
 
@@ -4240,6 +4302,10 @@ def _cpx_compare_chain(gen, e) -> Ex:
             links.append(gen._cpp_in_link(a, a_node, b, b_node,
                                           negate=(op == 'not in')))
         else:
+            _ncmp = _cpp_none_compare(gen, op, a_node, b_node)
+            if _ncmp is not None:
+                links.append(ex_text(_ncmp))
+                continue
             a = gen._cpp_expr(a_node)
             b = gen._cpp_expr(b_node)
             _scmp = _cpp_str_compare(gen, op, a_node, b_node, a, b)

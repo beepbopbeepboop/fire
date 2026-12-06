@@ -950,6 +950,60 @@ def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
     return [_bound[_i] for _i in range(_n)]
 
 
+def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
+                              fname_raw: str, arg_pairs: list,
+                              pnames: list) -> list:
+    """Box a generator construction's arguments exactly as an ordinary call's
+    are, before `<base>_start(args...)` is emitted.
+
+    A generator's parameters are ordinary `int64_t` slots under the same
+    per-body inference an ordinary function's are, and the callee body tests
+    them with the SAME codegen. But this path built its pairs with
+    `gen.lower_expr(a)` and handed them straight to `_call_expr`, skipping the
+    `_box_float_call_args`/`_box_param_call_args` pair every ordinary call
+    makes. A literal `None` bound for a parameter the body tests with
+    `is None` therefore reached the body as the bare word 0, while the body
+    lowers that test to `mojo_word_is_none(x)` — and `mojo_word_is_none(0)` is
+    FALSE. Real: CPython's `glob.py`, `_iterdir(dirname, dir_fd, dironly)`,
+    always called with `dir_fd=None`; the body's `if dir_fd is not None:`
+    answered True, took the fd branch, and `os.scandir` got the integer 0 as a
+    pathname. The enclosing `except OSError: return` swallowed it, so a
+    recursive `glob('**')` silently yielded nothing (globcompiled).
+
+    The boxed-parameter sets come from the ORIGINAL `FunctionDef` the api
+    carries (`api['func_node']`, recorded by `coro.register`): the lowered
+    body's `_param_box_names` row describes `__mgco_<g>_body` and its single
+    frame handle, not the source parameters.
+
+    Positional, after the caller's padding, so slot `i` is the callee
+    parameter `pnames[i]`; `_box_param_call_args` owns the keyword/spread
+    alignment and the omitted-default arm. `arg_nodes` is the call site's own
+    `node.args`, which the boxing needs to tell a literal `None`/`False` from
+    a value that merely lowered to the same word."""
+    arg_pairs = ginf._box_float_call_args(gen, fname_raw, arg_pairs)
+    _fn = api.get('func_node')
+    if _fn is None:
+        return ginf._box_param_call_args(gen, fname_raw, arg_pairs,
+                                         getattr(node, 'args', None),
+                                         getattr(node, 'kwargs', None),
+                                         pnames=pnames)
+    try:
+        _bnames = ginf.param_boxed_names(gen, _fn, fname_raw)
+    except Exception:
+        _bnames = set()
+    try:
+        _bdefs = ginf.param_tagged_defaults(
+            _fn, ginf.param_default_none_names(gen, _fn, fname_raw))
+    except Exception:
+        _bdefs = {}
+    return ginf._box_param_call_args(gen, fname_raw, arg_pairs,
+                                     getattr(node, 'args', None),
+                                     getattr(node, 'kwargs', None),
+                                     pnames=pnames,
+                                     boxed_names=_bnames,
+                                     boxed_defaults=_bdefs)
+
+
 def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
                                fname_raw: str) -> str:
     """Shared lowering for every bare-call CONSTRUCTION of a compiled
@@ -991,6 +1045,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         arg_pairs = _spread_pairs
         if _gen_star is not None:
             arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
+        arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
+                                              arg_pairs, _gen_pnames)
         ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
         return _finish_generator_start(gen, api, arg_pairs)
 
@@ -1067,6 +1123,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
             gen.lower_expr(_ke)
     if _gen_star is not None:
         arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
+    arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
+                                          arg_pairs, _gen_pnames)
     ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
     return _finish_generator_start(gen, api, arg_pairs)
 

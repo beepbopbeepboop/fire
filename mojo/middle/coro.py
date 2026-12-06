@@ -5327,6 +5327,14 @@ def _lower_one_async_gen(fn: N.FunctionDef, meta: list, base: str | None = None,
         # identical entry for why the call site's keyword padding needs them.
         'param_names': [_cm_as_str(pn)
                         for pn, _pn_ann in (getattr(fn, 'params', None) or [])],
+        # The ORIGINAL `FunctionDef`. The lowered body carries only its
+        # `__c` frame handle, so the source parameters' own evidence (a body
+        # that tests `x is None`, an annotation its body contradicts) is
+        # unreachable from `all_functions` once `lower` has replaced this
+        # def. `register` keeps the node on the api so the CALL SITE can
+        # compute `infra_infer.param_boxed_names` for it (see
+        # `emit_calls._box_generator_start_args`).
+        'func_node': fn,
     })
     return body_fd
 
@@ -5377,6 +5385,14 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
         # identical entry for why the call site's keyword padding needs them.
         'param_names': [_cm_as_str(pn)
                         for pn, _pn_ann in (getattr(fn, 'params', None) or [])],
+        # The ORIGINAL `FunctionDef`. The lowered body carries only its
+        # `__c` frame handle, so the source parameters' own evidence (a body
+        # that tests `x is None`, an annotation its body contradicts) is
+        # unreachable from `all_functions` once `lower` has replaced this
+        # def. `register` keeps the node on the api so the CALL SITE can
+        # compute `infra_infer.param_boxed_names` for it (see
+        # `emit_calls._box_generator_start_args`).
+        'func_node': fn,
     })
     return body_fd
 
@@ -9316,6 +9332,9 @@ def _lower_one(fn: N.FunctionDef, meta: list,
         # whatever static data sat next to that string).
         'param_names': [_cm_as_str(pn)
                         for pn, _pn_ann in (getattr(fn, 'params', None) or [])],
+        # The ORIGINAL `FunctionDef`; see the identical entry in
+        # `_lower_one_async_gen` for why the call site needs it.
+        'func_node': fn,
         'value_ctype': _KIND_CTYPE[kind],
         'value_kind': kind,
         'tuple_slot_ctypes': _generator_tuple_slots(fn, env) if kind == 'tuple' else None,
@@ -9778,6 +9797,13 @@ def register(gen, meta: list) -> None:
             # loop variable, which is a silent garbage value.
             'no_wd_forward': m.get('no_wd_forward', False),
         }
+        # The ORIGINAL `FunctionDef` of this generator (see the meta entries
+        # in `_lower_one`): the body was replaced by `__mgco_<g>_body`, so
+        # this is the only record of the source parameters' own evidence.
+        # Read by `emit_calls._box_generator_start_args`, which boxes the
+        # construction's arguments exactly as an ordinary call's are.
+        if m.get('func_node') is not None:
+            api['func_node'] = m['func_node']
         if m.get('defaults'):
             api['defaults'] = m['defaults']
             # `_emit_generator_start_call` (gimple_gen_calls.py) pads a

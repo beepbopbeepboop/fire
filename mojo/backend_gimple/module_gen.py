@@ -11459,16 +11459,45 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # `{parameter: default expression}`, the node `box_word_value` boxes. See
     # `infra_infer.param_default_none_names` and `param_tagged_defaults`.
     self._param_box_defaults: dict[str, dict] = {}
-    for s in all_functions:
-        if isinstance(s, FunctionDef):
-            _fs_pb = _as_funcdef_node(s)
+    # The tagged-word flag is TRANSITIVE through forwarding
+    # (`infra_infer.forwarded_param_names`): a parameter merely passed on to a
+    # callee parameter that needs the box must keep its own box, or the None
+    # arrives at the callee as the bare word 0, where `mojo_word_is_none` says
+    # False. Two phases, because the FORWARDING relation is what iterates:
+    #   1. each callee's own evidence (body tests, defaults, call-site
+    #      literals) — static, computed once;
+    #   2. the forwarding closure — a worklist that only ever ADDS names.
+    # Adding, never recomputing, is what makes this terminate: a name-keyed
+    # table holds one row per BARE function name, and two modules can define
+    # the same bare name (`glob.translate(pat, *, recursive, include_hidden,
+    # seps)` beside `fnmatch.translate(pat)`), so a recompute would let one
+    # definition's row overwrite the other's and oscillate forever. The union
+    # is also the safe direction the rest of this table takes: a flagged slot
+    # is declared the tagged word, and the declaration reads the same
+    # name-keyed row.
+    _pb_free = [(s, _as_funcdef_node(s)) for s in all_functions
+                if isinstance(s, FunctionDef)]
+    for s, _fs_pb in _pb_free:
+        _fk_pb = _as_str(s.name)
+        self._param_box_names.setdefault(_fk_pb, set()).update(
+            ginf.param_boxed_names(self, _fs_pb, _fk_pb,
+                                   include_forwarded=False))
+    _pb_changed = True
+    while _pb_changed:
+        _pb_changed = False
+        for s, _fs_pb in _pb_free:
             _fk_pb = _as_str(s.name)
-            self._param_box_names[_fk_pb] = ginf.param_boxed_names(
-                self, _fs_pb, _fk_pb)
-            self._param_kind_names[_fk_pb] = ginf.param_kind_test_names(
-                self, _fs_pb)
-            self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
-                _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
+            _add = (ginf.forwarded_param_names(self, _fs_pb)
+                    - self._param_box_names.get(_fk_pb, set()))
+            if _add:
+                self._param_box_names[_fk_pb].update(_add)
+                _pb_changed = True
+    for s, _fs_pb in _pb_free:
+        _fk_pb = _as_str(s.name)
+        self._param_kind_names[_fk_pb] = ginf.param_kind_test_names(
+            self, _fs_pb)
+        self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
+            _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
     for s in all_structs_for_methods:
         if isinstance(s, StructDef):
             _sd_pb = _as_structdef_node(s)

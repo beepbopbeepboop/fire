@@ -6849,6 +6849,19 @@ def box_word_value(gen, value_node, vtype: str, v: str,
     if gimple_ctypes.TypeLattice.is_int_word_or_bool(vtype):
         if gen._word_may_be_box(v) or gen._word_is_tagged(v):
             return v, 'int64_t'
+        # An UNANNOTATED local or parameter holds a word of unknown kind
+        # (`_cur_untyped_params`: "a container, a string, None or an int"), and
+        # may ALREADY be a box a caller made (a forwarded `= None` default, a
+        # kind-mixed argument). `mojo_box_int` is a DE-boxer, so on the shared
+        # None box it answers the integer 0 — a generator forwarding its own
+        # unannotated `dir_fd` into `_isdir(path, dir_fd)`, whose body tests
+        # `dir_fd is None`, took the fd branch and read `.st_mode` off a stat
+        # HANDLE (globcompiled's recursive `**` walk: `AttributeError:
+        # st_mode`). Pass the word through instead: a box keeps its kind, and
+        # a plain integer is already the value the callee reads.
+        if isinstance(value_node, gimple_ctypes.IdentExpr) \
+                and _as_str(value_node.name) in gen._cur_untyped_params:
+            return v, 'int64_t'
         _w = gen._to_int64(vtype, v)
         if gimple_exprtypes.is_python_bool_expr(gen, value_node):
             return gen._call_expr('int64_t', 'mojo_box_from_bool', [('int64_t', _w)]), 'int64_t'
@@ -11334,7 +11347,9 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
 def _box_param_call_args(gen, callee: str, arg_pairs: list,
                          arg_nodes: list = None,
                          kwargs: list = None,
-                         pnames: list = None) -> list:
+                         pnames: list = None,
+                         boxed_names: set = None,
+                         boxed_defaults: dict = None) -> list:
     """Box each argument bound for a PARAMETER whose annotation its body
     contradicts (`infra_infer.param_boxed_names`), so the `int64_t` slot
     receives a tagged word that still says what kind the value is.
@@ -11345,7 +11360,14 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     box-holding local uses, so the callee cannot see one spelling from a
     local and another from a call. A callee with no boxed parameter returns
     the pairs unchanged, and a pair with no aligned AST node (a synthesized
-    default or a spread expansion) is left alone rather than boxed blind."""
+    default or a spread expansion) is left alone rather than boxed blind.
+
+    `boxed_names`/`boxed_defaults` are the same two facts for a callee whose
+    entries the module-level tables cannot hold under `callee`: a lowered
+    generator's `_param_box_names` row is keyed by its `__mgco_<g>_body`
+    (whose only parameter is the frame handle), so the construction site
+    computes them from the ORIGINAL `FunctionDef` and passes them here
+    (`emit_calls._box_generator_start_args`)."""
     gen._tagged_call_arg_vals = set()
     # The pointer-view identity helpers (`_as_str(e: object) -> str` & co.) exist to put a
     # STATIC type on a value without changing it. Their `e` parameter reads as box-holding
@@ -11356,11 +11378,15 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     # instead of `mojo_list_get_str`).
     if _is_pointer_view_helper(_as_str(callee)):
         return arg_pairs
-    _names = getattr(gen, '_param_box_names', {}).get(_as_str(callee))
+    _names = (boxed_names if boxed_names is not None
+              else getattr(gen, '_param_box_names', {}).get(_as_str(callee)))
     # A parameter with a `= None` default is tagged by its DEFAULT (param_default_none_names),
     # not always by a call's argument, so an omitted argument must pad its None box even
     # when no call passes a value the callee boxes (`pick(1)` with `second=None`).
-    _dflt_boxed = set((getattr(gen, '_param_box_defaults', None) or {}).get(_as_str(callee)) or ())
+    _dflt_map = (boxed_defaults if boxed_defaults is not None else
+                 (getattr(gen, '_param_box_defaults', None) or {}).get(
+                     _as_str(callee)))
+    _dflt_boxed = set(_dflt_map or ())
     if _dflt_boxed:
         _names = set(_names or ()) | _dflt_boxed
     if not _names:
@@ -11455,8 +11481,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # `= None` pads the None box and a `= False` the bool box. This is
             # the only arm that can know the default (the caller only has the
             # padded pair, not the AST node).
-            _pdef = ((getattr(gen, '_param_box_defaults', None) or {}).get(
-                _as_str(callee)) or {}).get(_pn)
+            _pdef = (_dflt_map or {}).get(_pn)
             if _pdef is not None:
                 _bv, _bt = box_word_value(gen, _pdef, _at, _av)
                 out.append((_bt, _bv))

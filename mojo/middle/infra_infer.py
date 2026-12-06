@@ -2757,7 +2757,110 @@ def param_kind_test_names(gen, func) -> set:
     return out
 
 
-def param_boxed_names(gen, func, func_key: str = None) -> set:
+def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
+    """The parameters of `func` that are merely FORWARDED to a callee
+    parameter carrying the tagged word (`param_boxed_names`).
+
+    A callee whose body tests `p is None` lowers that test to
+    `mojo_word_is_none(p)`, which answers true only for a box — the bare word
+    0 is the integer 0. A value that only PASSES THROUGH this function is at
+    that function's own parameter slot, so its box has to survive the
+    forwarding hop: the parameter must be flagged here, and every call site of
+    THIS function then boxes it (or forwards an existing box through the
+    `_cur_untyped_params` pass-through in `box_word_value`).
+
+    Real: CPython's `glob.py`, `_glob2(dirname, pattern, dir_fd, dironly)`
+    only forwards `dir_fd` to `_isdir(pathname, dir_fd)`, whose body tests
+    `if dir_fd is None:`. Called as `_glob2(root, '**', None, False)` the
+    literal None reached `_isdir` as the bare 0, `dir_fd is None` answered
+    False, and `os.stat(pathname, dir_fd=0)` failed with
+    `AttributeError: st_mode` (globcompiled's recursive `**` walk).
+
+    One hop per call: the caller iterates to a fixpoint (`module_gen`'s
+    population pass), which is what resolves a chain of forwards from the end
+    of the chain backwards. Callees are the module's FREE functions
+    (`gen._func_param_names`, which is also what aligns a positional argument
+    with a parameter name); a method call's receiver-relative resolution is a
+    different table and is left alone.
+
+    A parameter is flagged only when EVERY reference to it in the body is a
+    position a tagged word is still a word in — a call argument (positional or
+    keyword), a `return` value, or a `yield` value. A parameter the body also
+    does typed arithmetic on (`x + 1`) must keep the raw word its own codegen
+    assumes, so it is disqualified; the box is lost across that hop rather
+    than corrupting an arithmetic operation, which is the pre-existing
+    behaviour and the safe direction."""
+    body = getattr(func, 'body', None) or []
+    if not body:
+        return set()
+    _pnames = [_as_str(p[0] if isinstance(p, (tuple, list)) else p)
+               for p in (getattr(func, 'params', None) or [])]
+    params = {n for n in _pnames
+              if n and not n.startswith('*') and n not in ('self', 'cls')}
+    if not params:
+        return set()
+    fpn = getattr(gen, '_func_param_names', None) or {}
+    bmap = (boxed_map if boxed_map is not None
+            else (getattr(gen, '_param_box_names', None) or {}))
+    out: set = set()
+
+    def _forwarded(node):
+        return (isinstance(node, gimple_ctypes.IdentExpr)
+                and _as_str(node.name) in params)
+
+    # Every node that is a whole argument / return / yield value: a reference
+    # to the parameter AS THAT NODE is kind-agnostic, any other reference is
+    # not. Keyed by id() because these are the very objects the flat walk
+    # yields (a compound expression such as `x + 1` is its own node, so the
+    # `x` inside it is not in this set and disqualifies the parameter).
+    _ok = set()
+    for _n in gimple_exprtypes._walk_ast(body):
+        if isinstance(_n, gimple_ctypes.CallExpr):
+            for _a in (getattr(_n, 'args', None) or []):
+                _ok.add(id(_a))
+            for _kw in (getattr(_n, 'kwargs', None) or []):
+                if len(_kw) > 1:
+                    _ok.add(id(_kw[1]))
+        elif isinstance(_n, gimple_ctypes.ReturnStmt):
+            if getattr(_n, 'value', None) is not None:
+                _ok.add(id(_n.value))
+        elif isinstance(_n, (gimple_ctypes.YieldExpr,
+                             gimple_ctypes.YieldFromExpr)):
+            if getattr(_n, 'value', None) is not None:
+                _ok.add(id(_n.value))
+
+    for _n in gimple_exprtypes._walk_ast(body):
+        if not isinstance(_n, gimple_ctypes.CallExpr):
+            continue
+        _callee = getattr(_n, 'func', None)
+        if not isinstance(_callee, gimple_ctypes.IdentExpr):
+            continue
+        _cn = _as_str(_callee.name)
+        _cnames = fpn.get(_cn)
+        _boxed = bmap.get(_cn)
+        if not _cnames or not _boxed:
+            continue
+        for _i, _a in enumerate(getattr(_n, 'args', None) or []):
+            if (_i < len(_cnames) and _as_str(_cnames[_i]) in _boxed
+                    and _forwarded(_a)):
+                out.add(_as_str(_a.name))
+        for _kw in (getattr(_n, 'kwargs', None) or []):
+            if len(_kw) < 2:
+                continue
+            if _as_str(_kw[0]) in _boxed and _forwarded(_kw[1]):
+                out.add(_as_str(_kw[1].name))
+    if not out:
+        return out
+    _bad = set()
+    for _n in gimple_exprtypes._walk_ast(body):
+        if (isinstance(_n, gimple_ctypes.IdentExpr)
+                and _as_str(_n.name) in out and id(_n) not in _ok):
+            _bad.add(_as_str(_n.name))
+    return out - _bad
+
+
+def param_boxed_names(gen, func, func_key: str = None,
+                     include_forwarded: bool = True) -> set:
     """The parameter names of `func` that need the tagged word: an
     ANNOTATION the body contradicts (a scalar beside a container, or two
     different scalar kinds), NO annotation whose own body use proves the
@@ -2793,6 +2896,13 @@ def param_boxed_names(gen, func, func_key: str = None) -> set:
     out |= param_default_none_names(gen, func, func_key)
     out |= param_none_test_names(gen, func)
     out |= param_kind_test_names(gen, func)
+    # A parameter this function only FORWARDS to a tagged callee parameter
+    # (see `forwarded_param_names`) must keep its box across the hop. The
+    # caller iterates the forwarding closure to a fixpoint, so chains settle
+    # (`module_gen._gmh_record_param_box_names`); `include_forwarded=False` is
+    # that caller's per-callee static half.
+    if include_forwarded:
+        out |= forwarded_param_names(gen, func)
     return out
 
 def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:

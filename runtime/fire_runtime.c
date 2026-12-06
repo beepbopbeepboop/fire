@@ -4182,6 +4182,28 @@ int64_t mojo_builtin_list_append(void *self, int64_t item) {
     return 0;
 }
 
+/* The `extend` twin of mojo_builtin_list_append: `x = l.extend; x(other)`.
+ * The argument arrives as a bare word (the caller's slot word), so it takes
+ * the same dispatch a direct `l.extend(other)` takes — a list/other-container
+ * pointer, or a string's characters (`list.extend("ab")`) — and raises the
+ * TypeError a non-iterable argument raises instead of reading a list header
+ * out of an integer. Returns 0; `extend` is a None-returning mutation. */
+int64_t mojo_builtin_list_extend(void *self, int64_t src) {
+    int64_t sw = mojo_box_word(src);
+    if (mojo_is_registered_list(sw)) {
+        mojo_list_extend((MojoList *)(intptr_t)self, (MojoList *)(intptr_t)sw);
+        return 0;
+    }
+    if (mojo_boxed_is_str(sw)) {
+        MojoList *chars = mojo_str_chars((char *)(intptr_t)sw);
+        mojo_list_extend((MojoList *)(intptr_t)self, chars);
+        mojo_list_free(chars);
+        return 0;
+    }
+    mojo_raise_type_error((char *)"object is not iterable");
+    return 0;
+}
+
 /* ── Variadic callables ──────────────────────────────────────────────────
  * A sibling of the bound-method registry above, for the same reason and
  * with the same shape: a variadic callable's VALUE is not a bare function
@@ -16239,7 +16261,43 @@ static void _mojo_getattr_debug_miss(void *obj, char *attr) {
             attr ? attr : "?", obj, (long long)tag);
 }
 
+/* `x = l.append` on a container whose STATIC type is unknown — an untyped
+ * parameter, or a word-valued local (`buffer = parts[:j]` where `parts` is a
+ * word: `mojo_word_slice` answers a plain container pointer, so the generic
+ * attribute dispatch below is the only lowering left). CPython's
+ * `getattr([], 'append')` is a bound method, so answer one here, as a
+ * REGISTERED MojoBoundMethod that `mojo_fnptr_call_N` calls with the
+ * receiver as `self` — the same pair table the codegen side names
+ * (`_BUILTIN_METHOD_VALUE_SHIMS`), needed here because there the receiver's
+ * ctype is known and its lowering is static. Without this the dispatch
+ * raised `AttributeError: append`, which is how CPython's
+ * `fnmatch._join_translated_parts` (`append, extend = buffer.append,
+ * buffer.extend`) failed to compile-and-run at all.
+ *
+ * A TUPLE is excluded (same struct, `mojo_mark_as_tuple`): CPython answers
+ * AttributeError for it, and `extend` here would otherwise mutate it. */
+static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
+    int64_t w = (int64_t)(intptr_t)obj;
+    if (!attr || w == 0) return 0;
+    w = mojo_box_word(w);
+    if (mojo_is_registered_list(w) && !mojo_is_tuple((MojoList *)(intptr_t)w)) {
+        void *recv = (void *)(intptr_t)w;
+        if (strcmp(attr, "append") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_builtin_list_append, recv);
+            return 1;
+        }
+        if (strcmp(attr, "extend") == 0) {
+            *out = (int64_t)(intptr_t)mojo_bound_method_new(
+                (void *)mojo_builtin_list_extend, recv);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int64_t mojo_obj_getattr(void *obj, char *attr) {
+    { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
     { int64_t _rw = mojo_re_getattr((int64_t)(intptr_t)obj, attr); if (_rw) return _rw; }
     if (_mojo_dynattr_objects) {
