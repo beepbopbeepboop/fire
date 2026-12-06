@@ -5702,7 +5702,7 @@ class MojoTemplate:
     - interpolations: tuple of MojoInterpolation objects
     - values: tuple of evaluated expression values
     """
-    def __init__(self, *parts):
+    def __init__(self, *parts, interpreter=None):
         # parts alternate between strings and interpolations
         self.strings = []
         self.interpolations = []
@@ -5713,6 +5713,11 @@ class MojoTemplate:
                 self.interpolations.append(part)
         self.strings = tuple(self.strings)
         self.interpolations = tuple(self.interpolations)
+        self._interpreter = None
+    
+    def set_interpreter(self, interpreter):
+        """Set the interpreter for evaluating nested templates."""
+        self._interpreter = interpreter
     
     @property
     def values(self):
@@ -5729,6 +5734,39 @@ class MojoTemplate:
         # For display purposes, show as Template(strings=..., interpolations=...)
         return (f"Template(strings={self.strings}, "
                 f"interpolations={self.interpolations})")
+
+    def to_string(self, interpreter) -> str:
+        """Evaluate the template to a string using the given interpreter."""
+        # Evaluate each interpolation and build the final string
+        # self.strings and self.interpolations are tuples that alternate
+        # self.strings[0] is the first literal, then interpolation[0], then strings[1], etc.
+        parts = []
+        for i in range(len(self.strings)):
+            # Add the literal string part
+            parts.append(self.strings[i])
+            # Add the interpolation if there is one
+            if i < len(self.interpolations):
+                interp = self.interpolations[i]
+                # Evaluate the interpolation value
+                value = interp.value
+                # If the value is another MojoTemplate, evaluate it recursively
+                if isinstance(value, MojoTemplate):
+                    value = value.to_string(interpreter)
+                # Apply conversion
+                conv = getattr(interp, 'conversion', None)
+                spec = getattr(interp, 'format_spec', '')
+                if conv == 'r':
+                    display = repr(value)
+                elif conv == 'a':
+                    from myinterpreter import _ascii_repr
+                    display = _ascii_repr(value)
+                else:
+                    display = str(value)
+                # Apply format spec
+                if interp.format_spec:
+                    display = self._apply_fstring_format_spec(display, interp.format_spec)
+                parts.append(display)
+        return ''.join(parts)
     
     def __repr__(self):
         return str(self)
@@ -9775,6 +9813,11 @@ class Interpreter:
                 if is_selfdoc:
                     conv = 'r'  # self-doc uses !r conversion
                 
+                # If the value is a MojoTemplate, keep it as is (will be evaluated later)
+                # The outer template's to_string method will handle nested templates
+                # if isinstance(value, MojoTemplate):
+                #     value = value.to_string(self)
+                
                 # Apply conversion if specified
                 if conv == 'r':
                     display_value = repr(value)
@@ -9801,7 +9844,7 @@ class Interpreter:
         if template_parts and not isinstance(template_parts[-1], str):
             template_parts.append('')
         
-        return MojoTemplate(*template_parts)
+        return MojoTemplate(*template_parts, interpreter=self)
 
     def _eval_tstring_expr(self, expr_text: str):
         """Evaluate an expression from a t-string interpolation.
@@ -9925,6 +9968,10 @@ class Interpreter:
         # and silently fail once compiled.
         expr_text, conv, spec = self._split_fstring_field(field)
         value = self._eval_fstring_expr(expr_text)
+        # Handle MojoTemplate objects by converting to string
+        from myinterpreter import MojoTemplate
+        if isinstance(value, MojoTemplate):
+            value = value.to_string(self)
         if conv == 'r':
             text = repr(value)
         elif conv == 'a':

@@ -701,8 +701,20 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         if kind == 'lit':
             template_parts.append(text)
         else:  # 'expr'
-            # Add numbered placeholder
-            template_parts.append('{' + str(placeholder_idx) + '}')
+            # Handle self-documenting case (conv == '=')
+            is_selfdoc = (conv == '=')
+            if is_selfdoc:
+                # For self-documenting, prepend expr + '=' to the previous literal
+                # and use 'r' conversion (repr)
+                if template_parts and template_parts[-1] is not None:
+                    template_parts[-1] += text + '='
+                else:
+                    template_parts.append(text + '=')
+                # Use 'r' conversion for self-documenting
+                conv = 'r'
+            else:
+                # Add numbered placeholder
+                template_parts.append('{' + str(placeholder_idx) + '}')
             interp_exprs.append((text, spec, conv))
             placeholder_idx += 1
     
@@ -952,11 +964,19 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     count = len(runtime_interp_indices)
     
     if count == 0:
-        # All interpolations were folded - just a plain string
+        # All interpolations were folded - still return a Template with empty interpolations
         esc = gimple_ctypes._c_escape(template_text)
         sname = gen._intern_string(esc)
-        temp = gen._new_val('char *', f'{sname}')
-        return 'char *', temp
+        template_val = gen._call_expr(
+            'MojoTStrTemplate *', 'mojo_template_build_simple',
+            [('char *', sname),
+             ('int64_t', '0'),
+             ('void **', 'NULL'),
+             ('char **', 'NULL'),
+             ('char *', 'NULL'),
+             ('char **', 'NULL')]
+        )
+        return 'MojoTStrTemplate *', template_val
     
     # Build the values array (void **) - allocate with malloc
     values_ptr = gen._new_val('void **', 'NULL')
