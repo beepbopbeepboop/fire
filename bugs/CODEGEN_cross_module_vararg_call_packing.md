@@ -80,7 +80,8 @@ plan's "one type vocabulary" problem (`bugs/hard/GIR_stage4_one_type_vocabulary.
 - `emit_calls.py:287` (`_raw_gimple_operand`) emitted under the symbol
   `mojo_backend_gimple_emit_calls__adopt_emitted_sig_ba2192`, which is the name of
   `_adopt_emitted_sig` (`emit_calls.py:257`). Two definitions in one TU share one mangled name.
-  See also `bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__.md` (`_adopt_emitted_sig`).
+  This is the `_adopt_emitted_sig` mangled-name collision; the c-analyzer link rounds fixed it
+  (`emit_calls._adopt_emitted_sig`).
 - `driver.py:181` and `myinterpreter.py:8410`: `raise _OptionalUnitFailed(...)` and
   `raise ReturnValue(value, node)` emitted as `mojo_exc_obj_set (<<< error >>>)`. The single-
   module raise of an imported class DID lower correctly in a 2-module repro, so the trigger is
