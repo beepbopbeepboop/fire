@@ -1895,7 +1895,16 @@ void mojo_list_set_kinds_uniform(MojoList *l, char kind)
 char mojo_list_slot_kind(MojoList *l, int64_t i)
 {
     const char *k = mojo_list_get_kinds(l);
-    if (!k || i < 0 || !k[i]) return 'i';
+    if (!k || i < 0) return 'i';
+    /* The kinds string is NUL-terminated and may be SHORTER than the list (a
+     * shared pool constant, or a row from before the list grew): a slot past
+     * the terminator is an int, per the alphabet note above. A bare `k[i]`
+     * read past the NUL returned whatever heap byte followed, so a plain
+     * struct-pointer slot came back BOXED under a garbage kind (0x10, 'O',
+     * 0xbb) and `getattr` on the box missed: the compiled compiler's
+     * `AttributeError: line` at `Summarizer._stmt` over a module's statement
+     * list. */
+    if (strnlen(k, (size_t)i + 1) <= (size_t)i) return 'i';
     return k[i];
 }
 
