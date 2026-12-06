@@ -1,73 +1,115 @@
 # c-analyzer: remaining work, split into independently-implementable parts
 
-**Status:** implementation in progress. Parts 1, 2, 3, 4, 5, 7, 8 landed
-(see commit log). Part 6 measured and **closed as not-applicable** to this
-bug (2026-12-05): the c-analyzer contains zero `async def`/`await`/
-`asynccontextmanager`/`contextvars`/`f_locals`/`f_settrace`, its only
-contextlib use is the sync `@contextlib.contextmanager`, which is verified
-working end to end, and the `MojoGenerator` async cluster it named is a
-real but unrelated defect. See
-`bugs/C_ANALYZER_PART6_contextlib_async.md`.
+**Status:** implementation in progress. Parts 1, 3, 5, 7 landed (see
+commit log); Part 8 is verify-and-close; Parts 2, 4, 6 remain.
 
-**End-to-end state (2026-12-05):** the linked c-analyzer binary now gets
-all the way to `parse_args` and stops there with the honest
-`NotImplementedError: argparse.ArgumentParser: module 'argparse' is not
-compiled into this binary`. No Python stdlib module is compiled into the
-binary at all, so the remaining end-to-end blocker is that feature gap,
-not one of the codegen parts below. The same binary built from the REAL
-CPython checkout (`.tmp/out/cam_real`, whose entry is under
-`/Users/mrs/net/Python-3.14.6/Tools/`, the one location where
-`cpython_lib_root` can see `Lib/`) reaches the stdlib closure with **zero
-errors in any c-analyzer module** and 158 refusals in stdlib modules
-(`random`, `runpy`, `http.client`, `email.*`, `tarfile`, `multiprocessing.*`,
-`asyncio.*`, ...), and did not finish inside 50 minutes. That is the
-feature project, not a c-analyzer codegen bug.
-
-**Landed so far (all committed, each with its own commit):**
+**Landed so far (this session, all committed, each with its own commit):**
 
 - **Part 1** — a `None` default on a WORD parameter now pads to a boxed None
   (`mojo_box_none()`) instead of the integer 0 (`mojo/middle/calls_shared.py::_default_expr_to_pair`, commit
   `bf007001f`). `read_table`'s `_normalize_fix_read(fix)` then sees `fix is None`, so the c-analyzer
-  consumer `test_gimple_tables_consumer_link` passes: `read_table` is
-  routed to the compiled `_mojogen_*` unit and yields the TSV rows
-  (`('1', '2')` / `('3', '4')`), matching CPython. Part 1 bug doc
-  deleted.
-- **Part 2** — C++ compilation fixes (`cf871115a`, `448524331`): convert `int64_t` to
-  `char*` in `_MojoCppExc` raise (`_cpp_raise_stmt`) and fix loop-variable scope in
-  `match_filter_forward` (`_cpf_list_iter_cursor`, `_cpf_named_target_iter_expr`,
-  `_iter_list_expr`); no link_inline_module.cpp errors; `py_compile` OK.
-  Runtime confirmed via Part 1's cross-module generator routing + Part 3's
-  `set()` support: `parse_table(['a\tb','1\t2'], '\t')` yields
-  `('a','b')`/`('1','2')` matching CPython, and `filter_forward([])` (both
-  `markpublic=True` and default) runs through the compiled `_mojogen_*`
-  unit. Tests added: `test_parse_table_consumer_runtime.py`,
-  `test_filter_forward_consumer_runtime.py`. Part 2 bug doc deleted.
-- **Part 3** — `set()` no-arg inside a compiled generator/coroutine body now lowers to `mojo_set_new ()` (`mojo/backend_gimple/cpp_core.py`, commit `8a45c0870`). Previously fell through to the generic unresolved-callee refusal.
-- **Part 4** — dict-vs-list inference for `add_commands_cli`'s `commands` param fixed (`mojo/middle/infra_infer.py`, commit `cb530fd83`). Loop target names (plain `str` case) now added to `str_vars` so `commands[cmdname]` is recognized as string-key subscript → `commands` inferred `MojoDict *` not `MojoList *`. cam1 binary proceeds past `add_commands_cli`.
-- **Part 5** — reused local first bound to a string then to a KNOWN STRUCT value is reconciled to the known-struct pointer type instead of `char *` (`mojo/middle/resolve_shared.py::_infer_local_var_types_core`, commit `68e064cfb`). = bug-doc **Issue 2**.
-- **Part 7** — `_gmp_pre_register_inline_module_names` now chooses the MOST-QUALIFIED spelling as the canonical name per abspath (not `.`-relative, not bare basename) and seeds all derived keys to it, then remaps the compile loop. Re-entry-safe (same-file + spelling-stability checks), so it avoids the earlier 160 s-timeout hazard (`mojo/backend_gimple/module_gen.py`, commit `569f3f6b9`). Dead-code cleanup: removed the two helpers `_gmp_module_dotted_package_name` / `_gmp_canon_remap_target` left behind by an abandoned stash (never called; the inline canonicalization is the landed implementation).
-- **Part 8** — verified close; no runtime issues. Anonymous names struct member generation works; `nm .tmp/out/cam1` shows defined `_parser_anonymous_names` T-symbols.
-- **Runtime marker wall (2026-12-05)** — `_gmp_compile_imports` marked every ATTEMPTED module name in `_compiled_modules` before `_compile_imported_module` could report "no source found", so `_uncompiled_module_marker` read a Python stdlib module (`argparse`) as compiled and silently stubbed `argparse.ArgumentParser(...)` to the receiver (0); the downstream `parser.add_argument(...)` then died with an unexplained `AttributeError`. The name is now discarded when nothing was emitted and no candidate source exists (only the no-source case: `.mojoc` artifacts and rolled-back failures resolved a real file). New `test_link_mode.py::test_uncompiled_module_marker_raises_from_a_sibling_module` pins it. cam1 now exits 1 with the named `NotImplementedError: argparse.ArgumentParser: module 'argparse' is not compiled into this binary` at `parse_args` — the true remaining wall is that no Python stdlib module is compiled into the binary (a feature gap, not a link/codegen bug).
-- runtime: `mojo_raise` now prints a backtrace on unhandled exceptions (`runtime/fire_runtime.c`, commit `ccb3bcd4c`) — debugging aid.
-- **Parse wall (2026-12-05)** — the PEP 765 `finally` check refused legal source: a `break`/`continue` whose target loop is opened INSIDE the `finally` (real: CPython 3.14.6's `Lib/shutil.py:727`, `Lib/asyncio/locks.py:285`). `Parser._loop_depth` plus a third element on `_try_finally_stack` now refuses only jumps that leave the finally, and `_parse_funcdef` clears both around a nested body so a `return` in a nested `def` is legal. A parse sweep of all 595 `.py` files under CPython 3.14.6's `Lib/` went from 2 failures to 0; `test_new_syntax_parsing.py::test_pep765_finally_loop_nesting` pins it. Also: the reproduction that can see the stdlib is a build of the entry from the REAL CPython checkout (`.tmp/ca` is under this repo, whose `Lib/` has no `os.py`, so `cpython_lib_root` can never find one there).
+  consumer `test_gimple_tables_consumer_link` passes.
+- **Part 3** — `set()` no-arg inside a compiled generator/coroutine body
+  now lowers to `mojo_set_new ()` (`mojo/backend_gimple/cpp_core.py`,
+  commit `8a45c0870`). Previously fell through to the generic
+  unresolved-callee refusal.
+- **Part 5** — reused local first bound to a string then to a KNOWN STRUCT
+  value is reconciled to the known-struct pointer type instead of
+  `char *` (`mojo/middle/resolve_shared.py::_infer_local_var_types_core`,
+  commit `68e064cfb`). = bug-doc **Issue 2**.
+- **Part 7** — `_gmp_pre_register_inline_module_names` now chooses the
+  MOST-QUALIFIED spelling as the canonical name per abspath (not
+  `.`-relative, not bare basename) and seeds all derived keys to it, then
+  remaps the compile loop. Re-entry-safe (same-file + spelling-stability
+  checks), so it avoids the earlier 160 s-timeout hazard
+  (`mojo/backend_gimple/module_gen.py`, commit `569f3f6b9`).
+- runtime: `mojo_raise` now prints a backtrace on unhandled exceptions
+  (`runtime/fire_runtime.c`, commit `ccb3bcd4c`) — debugging aid.
+
+**Base:** the c-analyzer **LINKING is solved**. Committed and verified:
+- `_logging_Printer___init__` / `_logging_Printer_info` → cleared
+  (`_materialize_imported_struct`, `f3f614a68`);
+- `_c_common_tables_read_table_55d2ea` → cleared
+  (`_gmp_refuse_or_stub_generators`, `b9b72d68c`);
+- `_c_common_tables_parse_table_57bf70` / `_match_filter_forward_2dbb98` →
+  cleared (caller-side WEAK stub + shared `_unsupported_generator_names`,
+  `fc35a24`);
+- `--dump-full` `gpu_target` `TypeError`, `cf871115a`.
+
+`fire.py build` of `.tmp/ca/c_analyzer/__main__.py` (and a clean official
+`Tools/c-analyzer` copy, fresh cache) now exits 0 and produces a binary;
+no `ld` undefined symbol, no `-Wint-conversion`. See
+`bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__.md`.
+
+**Everything below is what remains, i.e. linking now succeeds but runtime
+still fails, plus separable type/async/module issues.** Each `##`-named
+**part** is a self-contained unit: it says what to do, exact files/functions,
+ordering, interfaces, and the tests that prove it, so a round can execute it
+without re-investigating. Land parts independently; **one commit per part**;
+re-run the shared gate at the end of every part.
 
 ## Shared verification gate (every part)
 
 1. `python3 -m py_compile <touched files>`.
-2. **stdlib-syntax** `python3 compile_stdlib.py` → baseline **`PASSED: 580`,
-   FAILED: 30 (0 expected, 30 unexpected)**. The `U` count must not increase
-   (the 30 are pre-existing, which is why the script itself exits 1); a
-   `skip <module>:` line is not this step's verdict.
-3. **stdlib-dylib** `python3 build_stdlib_dylib.py` → exit 0; **`skip <module>:` count not increased** (baseline 16); `0 misresolved` / `0 undefined`.
-4. targeted quick test(s) named in the part + `test_gimple_generator_runner.py` A/B vs. base `cf871115a` (same 501/13-pre-existing) where generators are touched.
+2. **stdlib-syntax** `python3 compile_stdlib.py` → `FAILED: 0 (0 expected, 0
+   unexpected)`, `Refusals: 0`, exit 0.
+3. **stdlib-dylib** `python3 build_stdlib_dylib.py` → exit 0; **`skip <module>:`
+   count not increased**; `0 misresolved` / `0 undefined`.
+4. targeted quick test(s) named in the part + `test_gimple_generator_runner.py`
+   A/B vs. base `cf871115a` (same 501/13-pre-existing) where generators are
+   touched.
 5. `python3 tools/dangling_doc_refs.py --ratchet` clean.
-6. c-analyzer repro named in the part, **twice** (this closure is known run-to-run nondeterministic; see `_ambient`/module-compile-order notes in the bug doc).
+6. c-analyzer repro named in the part, **twice** (this closure is known
+   run-to-run nondeterministic; see `_ambient`/module-compile-order notes in
+   the bug doc).
 
-## Parts remaining
+## Parts
 
-- **None of the c-analyzer's own codegen parts.** Part 6 closed as
-  not-applicable (measurement in
-  `bugs/C_ANALYZER_PART6_contextlib_async.md`).
-- The remaining end-to-end blocker is a feature project outside this doc's
-  scope: compile CPython's `Lib/` (or provide a compiled `argparse`), with
-  158 module refusals to work through, measured on the real-checkout build.
+- **`bugs/C_ANALYZER_PART1_read_table_runtime.md`** — `read_table` consumer
+  (and c-analyzer) links but the stubbed generator prints `unavailable in
+  compiled mode` and returns 0 at runtime. Reuse the proven `_mojogen_*`
+  compiled unit. **Highest priority.**
+- **`bugs/C_ANALYZER_PART2_parse_table_filter_forward_runtime.md`** —
+  `parse_table` + `match_filter_forward` are LINK-fixed but still runtime
+  stubs. Reuse same machinery once Part 1 lands.
+- **`bugs/C_ANALYZER_PART3_filter_forward_set_eligibility.md`** —
+  `filter_forward` `_UnsupportedGeneratorShape: set(...)`; make it
+  cpp-eligible (or `set()` supported in compiled generators).
+- **`bugs/C_ANALYZER_PART4_runtime_crash_pprint.md`** — built c-analyzer
+  crashes at runtime (`IndexError` on `.tmp/ca`; `AttributeError: pprint`
+  seen); separate from linking.
+- **`bugs/C_ANALYZER_PART5_parent_typing.md`** — reused local `parent`
+  typed `char *` vs struct (`_infer_local_var_types_core` /
+  `TypeLattice.join_all`). (= bug-doc **Issue 2**.)
+- **`bugs/C_ANALYZER_PART6_contextlib_async.md`** — contextlib async /
+  coroutine codegen in `mojo/backend_gimple/cpp_async.py`. (= **Issue 4**.)
+- **`bugs/C_ANALYZER_PART7_module_name_canonicalization.md`** — canonical
+  name for a file reached under multiple spellings; most-qualified wins;
+  known hang hazard. (bug-doc module-name section.)
+- **`bugs/C_ANALYZER_PART8_anonymous_names.md`** — `anonymous_names`
+  (= **Issue 3**); stale/not applicable; verify-and-close.
+
+## Ordering
+
+Parts are independent; recommended order 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8.
+Part 1 first because 2 and 4's read_table half depend on it. Part 3
+strengthens Part 2 but isn't strictly required for the link fixes (already
+landed) — it's required for **runtime**. Parts 5–8 don't depend on the
+runtime parts. One part per round/commit; do not batch (matches repo
+"Bug rounds" rules).
+
+## Not in scope here (already fixed; don't re-litigate)
+
+Link-symbol matching for `read_table`/`parse_table`/`match_filter_forward`
+is done. `read_table` being *linked* is not the same as `read_table`
+*running*; that is Part 1, not a re-open of the link fix.
+
+## Honest unknowns (to resolve inside the relevant part, not assumed)
+
+- exact `_cpp_refusal_reasons['read_table']` / `['filter_forward']` string
+  in the **consumer** closure (Part 1 step 1 / Part 3).
+- which unit `sym_info['module']` resolves to for `match_filter_forward`
+  (`.match` vs `c_analyzer.match`) at runtime (Part 2).
+- `TypeLattice.join_all` short-circuit exact behavior for `parent` (Part 5).
+- full extent of Issue 4 in `cpp_async.py` (Part 6; `frame.f_locals` /
+  `f_settrace` refusal is known; rest unmeasured).

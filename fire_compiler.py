@@ -5437,8 +5437,6 @@ class Parser:
     _struct_param_names: list
     # PEP 765 context stack (set in __init__); declared so the compiled Parser struct has the field.
     _try_finally_stack: list
-    # Lexical loop nesting depth; see `self._loop_depth` in __init__.
-    _loop_depth: int
     _known_traits: set
     _lazy_import_blockers: list
     # Recovered parse diagnostics (see `self.errors = []` in __init__).
@@ -5491,37 +5489,8 @@ class Parser:
         self._comptime_rhs_failures: list = []
         self._struct_param_names = []
         # Stack of try-finally contexts for PEP 765: disallow return/break/continue
-        # that would exit a finally block. Each entry is
-        # (try line, finally line, enclosing loop depth).
-        #
-        # The loop depth is what distinguishes the two shapes CPython treats
-        # differently, and conflating them refused real, legal stdlib source:
-        #
-        #   finally:
-        #       while stack:            # loop OPENED INSIDE the finally
-        #           if done: continue   # legal: targets that inner loop
-        #
-        #   finally:
-        #       for x in xs: break      # legal, same reason
-        #
-        # versus a `break`/`continue` in the finally body itself, which targets
-        # a loop ENCLOSING the try and so would jump out of the finally — the
-        # only shape PEP 765 (an error since Python 3.15) forbids. Measured on
-        # CPython 3.14.6's `Lib/shutil.py:727` (`continue` in a `while` inside
-        # a `finally`) and `Lib/asyncio/locks.py:285` (`break` in a `while`
-        # inside a `finally`); both are legal Python and both were refused by
-        # the blanket check, which is why the c-analyzer closure could not even
-        # PARSE its way past `shutil`.
-        #
-        # `return` is unaffected by loop depth — any return in a finally body
-        # leaves the function through that finally — but it is still scoped to
-        # the FUNCTION: a nested `def` inside a finally is a separate frame,
-        # so `_parse_funcdef` saves and clears this stack around the body.
+        # that would exit a finally block. Each entry is (has_finally, line, col).
         self._try_finally_stack: list = []
-        # Number of lexical loops currently being parsed; incremented around a
-        # while/for body and its `else` suite (which belongs to the loop, so a
-        # `break` there targets the same loop).
-        self._loop_depth = 0
         # `struct Box[T: Movable]:` — a generic TYPE parameter bound by a
         # trait, syntactically identical to `struct SIMD[width: Int]:`'s
         # genuine comptime VALUE parameter (`name: Ident` either way). This
@@ -5911,26 +5880,7 @@ class Parser:
             ret = self._parse_type_ann()
         self._expect("COLON")
         self._lazy_import_blockers.append("functions")
-        # A nested function is its own frame: `return` inside it returns from
-        # IT, not from the function whose `finally` lexically encloses the
-        # `def`, and a `break`/`continue` in it targets one of ITS loops. Both
-        # CPython answers ("legal") fall out of clearing the try-finally stack
-        # and the loop depth here — without this, `def g(): return 2` written
-        # inside a `finally` was refused as "return not allowed inside a
-        # 'finally' block" although the return never leaves that finally.
-        _saved_try_finally = self._try_finally_stack
-        _saved_loop_depth = self._loop_depth
-        self._try_finally_stack = []
-        self._loop_depth = 0
-        # try/finally, not straight-line restore: `parse_module(recover=True)`
-        # (the LSP's diagnostic path) catches a body's SyntaxError and keeps
-        # parsing the NEXT statement, so leftover state from the refused body
-        # would make every later statement look like it is inside that finally.
-        try:
-            body = self._parse_block()
-        finally:
-            self._try_finally_stack = _saved_try_finally
-            self._loop_depth = _saved_loop_depth
+        body = self._parse_block()
         self._lazy_import_blockers.pop()
         is_generator, yield_bearing_node_ids = _detect_generator(body)
         return FunctionDef(name=name, params=params, return_type=ret,
@@ -6687,7 +6637,7 @@ class Parser:
         if self._is_kw("finally"):
             _has_finally = True
             # Push try-finally context for PEP 765 check BEFORE parsing finally body
-            self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
+            self._try_finally_stack.append((line, self._peek().line if self._peek() else line))
             self._advance(); self._expect("COLON"); finally_body = self._parse_block()
             self._try_finally_stack.pop()
         self._lazy_import_blockers.pop()
@@ -7192,12 +7142,7 @@ class Parser:
             target = "(" + ", ".join(names) + ")"
         self._expect("KW","in"); iterable=self._parse_expr(0)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
-        return ComptimeForStmt(target=target,iterable=iterable,body=body)
+        return ComptimeForStmt(target=target,iterable=iterable,body=self._parse_block())
 
     def _parse_pass(self):
         t = self._peek()
@@ -7207,11 +7152,9 @@ class Parser:
     def _parse_return(self):
         t = self._peek()
         self._expect("KW", 'return')
-        # PEP 765: Disallow return that would exit a finally block. Loop depth
-        # does not matter here (any return in a finally body leaves through it)
-        # and the stack is cleared inside a nested `def`, so mere presence is
-        # the whole test.
+        # PEP 765: Disallow return that would exit a finally block
         if self._try_finally_stack:
+            _try_line, _finally_line = self._try_finally_stack[-1]
             raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'return' not allowed inside a 'finally' block")
         if self._peek().kind in ("NEWLINE","EOF","DEDENT"):
             return ReturnStmt(value=None, line=t.line, col=t.col)
@@ -7257,25 +7200,19 @@ class Parser:
     def _parse_break(self):
         t = self._peek()
         self._expect("KW", 'break')
-        # PEP 765: Disallow break that would exit a finally block. A `break`
-        # for a loop OPENED inside the finally body (`for x in xs: break` in a
-        # `finally:`) stays inside it and is legal — see `_loop_depth`'s
-        # comment in `__init__`.
+        # PEP 765: Disallow break that would exit a finally block
         if self._try_finally_stack:
-            _try_line, _finally_line, _finally_loop_depth = self._try_finally_stack[-1]
-            if self._loop_depth <= _finally_loop_depth:
-                raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'break' not allowed inside a 'finally' block")
+            _try_line, _finally_line = self._try_finally_stack[-1]
+            raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'break' not allowed inside a 'finally' block")
         return BreakStmt()
 
     def _parse_continue(self):
         t = self._peek()
         self._expect("KW", 'continue')
-        # PEP 765: Disallow continue that would exit a finally block (same
-        # loop-depth rule as `_parse_break` above).
+        # PEP 765: Disallow continue that would exit a finally block
         if self._try_finally_stack:
-            _try_line, _finally_line, _finally_loop_depth = self._try_finally_stack[-1]
-            if self._loop_depth <= _finally_loop_depth:
-                raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'continue' not allowed inside a 'finally' block")
+            _try_line, _finally_line = self._try_finally_stack[-1]
+            raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'continue' not allowed inside a 'finally' block")
         return ContinueStmt()
 
     def _parse_assert(self, is_comptime=False):
@@ -8042,32 +7979,6 @@ class Parser:
             i += 2
         return ''.join(out)
 
-    def _escape_literal_braces(self, text: str) -> str:
-        """Double every brace in `text` except those inside a named-character
-        escape (backslash, N, then braces around a name), which stays intact.
-        A scan rather than an re.sub with a lambda reading m.group(1) and
-        m.group(2): the compiled re.sub callback is handed only the matched
-        text (group 0), so a callback using other groups cannot be lowered."""
-        _out = ''
-        _n = len(text)
-        _i = 0
-        while _i < _n:
-            _c = text[_i]
-            if _c == '\\' and _i + 2 < _n and text[_i + 1] == 'N' and text[_i + 2] == '{':
-                _j = _i + 3
-                while _j < _n and text[_j] != '{' and text[_j] != '}':
-                    _j += 1
-                if _j < _n and text[_j] == '}':
-                    _out += text[_i:_j + 1]
-                    _i = _j + 1
-                    continue
-            if _c == '{' or _c == '}':
-                _out += _c + _c
-            else:
-                _out += _c
-            _i += 1
-        return _out
-
     def _merge_string_literals(self, raws: list, line: int, col: int):
         """Fold a run of adjacent implicitly-concatenated STRING tokens
         into one StringLiteral or TstringLiteral. If any is a t-string the
@@ -8116,7 +8027,10 @@ class Parser:
             if not self._raw_string_is_ftstring(_r):
                 if self._raw_string_is_raw(_r):
                     _inner = _inner.replace('\\', '\\\\')
-                _inner = self._escape_literal_braces(_inner)
+                _inner = re.sub(r'(\\N\{[^{}]*\})|([{}])',
+                                lambda _m: _m.group(1) if _m.group(1)
+                                else _m.group(2) * 2,
+                                _inner)
             _merged += _inner
         if _is_t:
             # Parse the merged t-string content into structured parts
@@ -11120,16 +11034,12 @@ class Parser:
         self._expect("KW", "while")
         cond = self._parse_if_cond()
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-            else_body = None
-            self._skip_newlines()
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON")
-                else_body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
+        body = self._parse_block()
+        else_body = None
+        self._skip_newlines()
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON")
+            else_body = self._parse_block()
         return WhileStmt(condition=cond, body=body, else_body=else_body)
 
     def _is_match_stmt(self):
@@ -11336,15 +11246,11 @@ class Parser:
                 elems.append(self._parse_expr(0))
             iterable = TupleExpr(elements=elems)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-            else_body = None
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON")
-                else_body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
+        body = self._parse_block()
+        else_body = None
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON")
+            else_body = self._parse_block()
         return ForStmt(target=target, iterable=iterable, body=body, else_body=else_body,
                        line=_for_tok.line, col=_for_tok.col)
 

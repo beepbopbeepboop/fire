@@ -4254,12 +4254,30 @@ def _gen_stmt_ReturnStmt(gen, node):
         vtype, v = gen.lower_expr(node.value)
         _check_float_arm_into_annotated_pointer(gen, vtype, node.value)
         # A dict slot read whose runtime kind is on the slot: box it so the
-        # kind survives a return (callers cannot see this frame's dict/key
-        # temps). The SAME helper the call-argument and print-argument paths
-        # use — one implementation of the re-emission, so a key-kind fix (the
-        # word-key `_kw` twin of BUG-2026-032) lands here too instead of only
-        # at a mirrored copy of its arms.
-        vtype, v = ggc._box_escaping_dict_slot_read(gen, node.value, vtype, v)
+        # kind survives a return (callers cannot see this frame's dict/key temps).
+        _dsr = getattr(gen, '_dict_slot_reads', None)
+        _dsr_hit = None
+        if _dsr is not None:
+            _dsr_hit = _dsr.get(v)
+            if _dsr_hit is None and isinstance(node.value, gimple_ctypes.IdentExpr):
+                _dsr_hit = _dsr.get(_as_str(node.value.name))
+        if _dsr_hit is not None and gimple_ctypes.TypeLattice.is_int_word(vtype):
+            _dv, _kv, _kk = _dsr_hit
+            if _kk == 'str':
+                v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
+                                   [('MojoDict *', _dv), ('char *', _kv)])
+            elif _kk == 'bytes':
+                v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_bytes',
+                                   [('MojoDict *', _dv), ('MojoBytes *', _kv)])
+            elif _kk == 'none':
+                v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_none',
+                                   [('MojoDict *', _dv)])
+            vtype = 'int64_t'
+            # Record as boxed so kind-aware consumers can see it via _dict_slot_reads
+            # (the dict kind is stored per-key, not in _tagged_word_vals). Do NOT add
+            # to _tagged_word_vals: that set is for tagged generator words only and
+            # falsely triggers MIXED_NAME_NON_INT64_REFUSAL when a dict read name is
+            # later rebound to a non-int64 C type.
         # A generator handle leaving a function, in EITHER shape of return slot.
         # The run time has to be told which generator it is before the handle
         # escapes, because a consumer that sees only the word has no other way
@@ -4643,7 +4661,8 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
     # boxed) with mojo_truthy_word. The twin is re-read at once, so the dict is unchanged.
     _dsrc = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(val))
     if _dsrc is not None and gimple_ctypes.TypeLattice.is_word(ctype):
-        _dtw = ggc._tagged_dict_reread(gen, _dsrc)
+        _dd, _dk, _dkt = _dsrc
+        _dtw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged', [('MojoDict *', _dd), (_dkt, _dk)])
         _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', _dtw)])
         _dtb = gen._new_temp('_Bool')
         gen._binop_into(_dtb, _dtn, '!=', '0')

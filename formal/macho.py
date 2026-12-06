@@ -15,9 +15,7 @@ formal/macho_linker.py's `arch` parameter); on Apple Silicon it runs under
 Rosetta 2, transparently, the same way a clang `-arch x86_64` binary does.
 """
 
-import os
 import struct
-import tempfile
 
 
 # Mach-O constants
@@ -214,62 +212,4 @@ def compute_macho_got_addrs(code_size: int, external_syms: list[str],
     from formal.macho_linker import externer_layout
     return externer_layout(code_size, external_syms, arch,
                            entryoff)["stub_addrs"]
-
-
-def build_macho_from_object(
-    obj_bytes: bytes,
-    external_syms: list[str] | None = None,
-    arch: str = "arm64",
-    dylibs: list | None = None,
-    entry: str = "__module_body__",
-) -> bytes:
-    """Build a Mach-O executable by linking an object file with the system linker.
-
-    This replaces the manual Mach-O linker (build_macho_executable_extern) by
-    using clang/ld64 for final linking, exactly like the gimple backend does.
-    """
-    if external_syms is None:
-        external_syms = []
-    if dylibs is None:
-        dylibs = []
-
-    # Write object file to temp location
-    import tempfile
-    with tempfile.NamedTemporaryFile(suffix=".o", delete=False) as f:
-        obj_path = f.name
-        f.write(obj_bytes)
-
-    try:
-        # Output executable path
-        with tempfile.NamedTemporaryFile(suffix=".aout", delete=False) as f:
-            output_path = f.name
-
-        # Convert dylibs to format expected by link_with_clang
-        link_dylibs = []
-        for d in dylibs:
-            link_dylibs.append({
-                "install_name": d["install_name"],
-                "symbols": d.get("symbols", set())
-            })
-
-        # Import and call the system linker
-        from formal.link import link_with_clang, get_runtime_object_path
-        runtime_obj = get_runtime_object_path(arch)
-        link_with_clang([obj_path], output_path, link_dylibs, entry, arch, runtime_obj)
-
-        # Read the linked binary
-        with open(output_path, "rb") as f:
-            binary = f.read()
-
-        return binary
-    finally:
-        # Clean up temp files
-        try:
-            os.unlink(obj_path)
-        except OSError:
-            pass
-        try:
-            os.unlink(output_path)
-        except OSError:
-            pass
 

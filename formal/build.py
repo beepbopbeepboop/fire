@@ -1084,8 +1084,7 @@ def _extract_functions(stmts: list, synthetic: bool = True,
 def _make_codegen(arch: str, fmt: str, test_input,
                   dylib_syms: dict = None, comptime_hook=None,
                   dylib_exports: list = None, import_aliases: dict = None,
-                  extern_decls: dict = None, opt: bool = False,
-                  disable_stack_limit: bool = False):
+                  extern_decls: dict = None, opt: bool = False):
     """The codegen for `arch`, configured for the `fmt` binary it feeds.
 
     The only format-dependent choice made here is how an unbound symbol is
@@ -1148,8 +1147,7 @@ def _make_codegen(arch: str, fmt: str, test_input,
                             import_aliases=import_aliases,
                             extern_decls=extern_decls,
                             entry_args=entry_args,
-                            opt=opt,
-                            disable_stack_limit=disable_stack_limit)
+                            opt=opt)
     if arch == "x86_64":
         from formal.x86_64_codegen import X86_64Codegen
         return X86_64Codegen(test_input=test_input,
@@ -1159,7 +1157,10 @@ def _make_codegen(arch: str, fmt: str, test_input,
                              dylib_exports=dylib_exports,
                              globals_base=gbase,
                              target_fmt=fmt,
-                             disable_stack_limit=disable_stack_limit)
+                             import_aliases=import_aliases,
+                             extern_decls=extern_decls,
+                             entry_args=entry_args,
+                             opt=opt)
     raise FormalBuildError(
         f"unknown arch {arch!r} (expected one of {', '.join(ARCHES)})")
 
@@ -1618,21 +1619,51 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     for fn in ordered:
         print(f"DEBUG _codegen_and_link:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms, comptime_hook,
-                            dylib_exports, import_aliases, extern_decls, opt,
-                            disable_stack_limit=True)
+                            dylib_exports, import_aliases, extern_decls, opt)
     codegen._pass_num = 1
     try:
-        # Use the new system linker path: emit object file, then link with clang
-        # This replaces the manual Mach-O linker (build_macho_executable_extern)
-        obj_bytes, info, code = codegen.emit_object(
-            ordered, base_addr=base_extern,
-            emit_startup=True, structs=structs)
-        all_external_syms = info.get("external_syms") or []
-        print(f"DEBUG compile_formal: emit_object returned {len(obj_bytes)} bytes, external_syms={all_external_syms}", file=sys.stderr)
+        import sys
+        code, info = codegen.compile(ordered, base_addr=base_noextern,
+                                     structs=structs)
+        external_syms = info.get("external_syms") or []
+        print(f"DEBUG build: first compilation external_syms={external_syms}", file=sys.stderr)
+        # runtime_calls already computed earlier, add known runtime functions
+        # Only add heap_malloc if runtime_libs is not empty (i.e., runtime library is linked)
+        if runtime_libs:
+            known_runtime_calls = {"heap_malloc"}
+            runtime_calls = set(runtime_calls) | known_runtime_calls
+        print(f"DEBUG: runtime_calls = {runtime_calls}", file=sys.stderr)
+        if external_syms:
+            # Re-emit at the extern entry base (the layout differs, and so do
+            # every address the code computed off its own base).
+            codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
+                                    comptime_hook, dylib_exports,
+                                    import_aliases, extern_decls, opt)
+            codegen._pass_num = 2
+            import sys
+            code, info = codegen.compile(ordered, base_addr=base_extern,
+                                         structs=structs)
+            external_syms = info.get("external_syms") or []
+            print(f"DEBUG build: second compilation external_syms={external_syms}", file=sys.stderr)
+            # The stub addresses must be computed for the SAME entry offset
+            # the code was emitted at, which a linked dylib moves.
+            # Include runtime_calls in external_syms for stub address computation.
+            all_external_syms = sorted(set(external_syms) | set(runtime_calls))
+            stub_addrs = compute_macho_got_addrs(
+                len(code), all_external_syms, vaddr=info["base_addr"], arch=arch,
+                entryoff=extern_entry_offset(
+                    [d["install_name"] for d in dylibs],
+                    has_globals=has_globals))
+            codegen.asm.resolve_extern(stub_addrs)
+            code = bytes(codegen.asm.sections["text"])
+            print(f"DEBUG build: using second compilation code, len={len(code)}", file=sys.stderr)
+        else:
+            print(f"DEBUG build: using first compilation code, len={len(code)}", file=sys.stderr)
+            # No external symbols in first compilation, so no stub addresses needed.
+            all_external_syms = []
     except CodegenError as e:
         raise FormalBuildError(str(e))
-
-    # Use all_external_syms for audit
+    # Use all_external_syms for audit and build_macho to include runtime calls
     unaccounted = _audit_bound_symbols(all_external_syms, dylib_syms,
                                         "image", dylib_exports)
     if unaccounted:
@@ -1640,21 +1671,14 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
             _unaccounted_report(source_path or "<program>", unaccounted,
                                 "image",
                                 _image_bare_callee_symbols(ordered)))
-
     info["peephole"] = dict(getattr(codegen, "peephole_stats", None) or {})
-
-    # Link using system linker (clang/ld64)
     import sys
-    print(f"DEBUG compile_formal: linking with system linker, external_syms={all_external_syms}", file=sys.stderr)
-    from formal.macho import build_macho_from_object
-    binary = build_macho_from_object(
-        obj_bytes,
-        external_syms=all_external_syms,
-        arch=arch,
-        dylibs=[{"install_name": d["install_name"],
-                  "symbols": set((d.get("map") or {}).keys())}
-                 for d in dylibs] or None,
-        entry=info.get("func_name") or "__module_body__")
+    print(f"DEBUG compile_formal: calling build_macho with external_syms={all_external_syms}", file=sys.stderr)
+    binary = build_macho(code, external_syms=all_external_syms, arch=arch,
+                         dylibs=[{"install_name": d["install_name"],
+                                  "symbols": set((d.get("map") or {}).keys())}
+                                 for d in dylibs] or None,
+                         globals_image=globals_image(fmt))
     return code, info, all_external_syms, binary, runtime_calls
 
 
@@ -22131,7 +22155,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1103 entry points, 536 of them word-shaped,
+    §3.1 for the word-shaped surface (1086 entry points, 531 of them word-shaped,
     measured over every header in `runtime/`).
     """
     import sys

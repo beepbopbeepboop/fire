@@ -1869,14 +1869,6 @@ int64_t     mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt);  
 int64_t mojo_dict_slot_kind(MojoDict *d, char *key);
 char *mojo_dict_repr_slot(MojoDict *d, char *key);
 char *mojo_dict_str_slot(MojoDict *d, char *key);
-/* The `_kw` twins of the two slot readers and of `mojo_dict_subscript_tagged`
- * above: the key arrives as a raw machine word — the recorded key of a `d[k]`
- * slot read whose key was a word placeholder — and each runs `_kw_kind`'s
- * three-arm dispatch through the char* reader it twins (BUG-2026-032: the
- * char* spellings cast the word to a C string pointer and dereferenced it). */
-char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw);
-char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw);
-int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw);
 int64_t mojo_dict_slot_boxed(MojoDict *d, char *key);
 int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int(MojoDict *d, char *key, int64_t dflt);
@@ -2931,7 +2923,6 @@ char *gimple_codegen_compile_to_gimple(char *source, int do_imports, char *filen
 /* os.path bridge functions (called from compiled module_loader code) */
 int int_isdir(int64_t marker, int64_t path);           /* os.path.isdir */
 int int_isfile(int64_t marker, int64_t path);          /* os.path.isfile */
-double mojo_os_path_getmtime(char *path);             /* os.path.getmtime: seconds (FileNotFoundError when absent) */
 int64_t int_abspath(int64_t marker, int64_t path);     /* os.path.abspath */
 int64_t int_normpath(int64_t marker, int64_t path);    /* os.path.normpath */
 char *int_relpath(char *path, char *start);            /* os.path.relpath (start NULL = cwd) */

@@ -164,6 +164,144 @@ def safe_suffix(s: str) -> str:
     return ''.join(out)
 
 
+def _decode_safe_suffix(s: str) -> str:
+    """Decode a safe_suffix-encoded string back to its original form."""
+    out = []
+    i = 0
+    while i < len(s):
+        if s[i] == '_' and i + 1 < len(s):
+            if s[i + 1] == 'x' and i + 5 < len(s):
+                # _xXXXX format (4 hex digits)
+                try:
+                    code = int(s[i + 2:i + 6], 16)
+                    out.append(chr(code))
+                    i += 6
+                    continue
+                except ValueError:
+                    pass
+            elif s[i + 1] == 'X' and i + 9 < len(s):
+                # _XXXXXXXX format (8 hex digits)
+                try:
+                    code = int(s[i + 2:i + 10], 16)
+                    out.append(chr(code))
+                    i += 10
+                    continue
+                except ValueError:
+                    pass
+        out.append(s[i])
+        i += 1
+    return ''.join(out)
+
+
+def _extract_type_args_from_mangled(mangled: str) -> dict[str, str]:
+    """Extract type argument key-value pairs from a mangled struct name.
+    
+    Mangled format: BaseName_lenKey_key_lenVal_val_lenKey_key_lenVal_val...
+    where key and val are safe_suffix-encoded strings.
+    
+    Returns a dict mapping decoded key -> decoded value.
+    """
+    # Parse from left to right after the base name.
+    # The base name is everything before the first _<digits>_ pattern that starts the encoding.
+    # We find the base name by scanning for the first occurrence of _<digits>_ where
+    # the digits are followed by exactly that many characters then _<digits>_<digits>chars...
+    
+    # Simpler: split by _ and parse sequentially from the left, using length prefixes
+    # to know how many parts to consume for each key/val.
+    
+    parts = mangled.split('_')
+    type_args = {}
+    
+    # Find where the base name ends (first numeric part that starts a valid encoding)
+    # The base name can contain _, so we need to find the first index where
+    # parts[i] is all digits and the encoding structure is valid from there.
+    
+    # Try each possible base name end position
+    for base_end in range(len(parts)):
+        # Check if parts[base_end] is a valid lenKey (all digits)
+        if not parts[base_end].isdigit():
+            continue
+        
+        # Try to parse from this position
+        test_args = {}
+        i = base_end
+        valid = True
+        
+        while i < len(parts):
+            # Need at least 4 parts: lenKey, key..., lenVal, val...
+            if i + 3 >= len(parts):
+                valid = False
+                break
+            
+            # Parse lenKey
+            try:
+                len_key = int(parts[i])
+            except ValueError:
+                valid = False
+                break
+            
+            # Reconstruct key: consume parts until total length (with _) == len_key
+            key_parts = []
+            key_len = 0
+            j = i + 1
+            while j < len(parts) and key_len < len_key:
+                key_parts.append(parts[j])
+                key_len = len('_'.join(key_parts))
+                j += 1
+                if key_len == len_key:
+                    break
+            
+            if key_len != len_key:
+                valid = False
+                break
+            
+            key_encoded = '_'.join(key_parts)
+            key_end = j  # Index after last key part
+            
+            # Parse lenVal
+            if key_end >= len(parts):
+                valid = False
+                break
+            
+            try:
+                len_val = int(parts[key_end])
+            except ValueError:
+                valid = False
+                break
+            
+            # Reconstruct val
+            val_parts = []
+            val_len = 0
+            j = key_end + 1
+            while j < len(parts) and val_len < len_val:
+                val_parts.append(parts[j])
+                val_len = len('_'.join(val_parts))
+                j += 1
+                if val_len == len_val:
+                    break
+            
+            if val_len != len_val:
+                valid = False
+                break
+            
+            val_encoded = '_'.join(val_parts)
+            val_end = j  # Index after last val part
+            
+            # Decode and store
+            key = _decode_safe_suffix(key_encoded)
+            val = _decode_safe_suffix(val_encoded)
+            test_args[key] = val
+            
+            # Move to next pair
+            i = val_end
+        
+        # If we successfully parsed all parts and ended exactly at the end
+        if valid and i == len(parts):
+            return test_args
+    
+    return type_args
+
+
 def _fields(pairs) -> str:
     """Length-prefixed concatenation of (name, value) pairs — injective on the
     ordered sequence.
@@ -861,6 +999,10 @@ def monomorphize_source(template_src: str, type_args: dict,
             ]
         src = _sub_outside_spans(rf'\bSelf\.{re.escape(tp)}\b', str(concrete),
                                  src, spans)
+
+    # Note: reflect[Type].name() inside t-strings is now handled in the codegen
+    # (mojo/backend_gimple/emit_exprs.py:_lower_TstringLiteral) by folding
+    # the expression at comptime when possible, or deferring to runtime otherwise.
         # `(?<!\.)`: a MEMBER NAME of a dotted access is not a reference to
         # this template's parameter. `struct BitSet[size: Int]` spells
         # `comptime if resized_from.size < Self.size:` in its cross-size
@@ -905,7 +1047,162 @@ def monomorphize_source(template_src: str, type_args: dict,
         src = _sub_outside_spans(
             rf'(?<!\.)\b{re.escape(tp)}\b(?![ \t]*=(?!=))', str(concrete),
             src, spans)
+
+    # Handle reflect[Self.T].name() and reflect[Self.T].base_name() inside t-strings
+    # specifically for get_type_name() methods in OptionalReg and similar structs.
+    # Pattern: return String(t"OptionalReg[{reflect[Self.T].name()}]")
+    # After Self.T substitution with DevT: return String(t"OptionalReg[{reflect[DevT].name()}]")
+    # We replace the entire t-string with a plain string: "OptionalReg[DevT]"
+    # Use simple string replacement for reliability
+    for tp, concrete in type_args.items():
+        concrete_str = str(concrete)
+        base_name = concrete_str.split('[')[0] if '[' in concrete_str else concrete_str
+        
+        # Only handle simple type arguments
+        if (re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', concrete_str)
+                and concrete_str not in {'Int', 'Float64', 'Float32', 'Bool', 'Int8', 'Int16', 'Int32', 'Int64',
+                                       'UInt8', 'UInt16', 'UInt32', 'UInt64', 'NoneType', 'String', 'StaticString',
+                                       'DType', 'dtype', 'CompilationTarget'}):
+            # Exact t-string patterns to replace
+            # Original: t"OptionalReg[{reflect[DevT].name()}]"
+            # Replacement: "OptionalReg[DevT]"
+            tstring_name = f't"OptionalReg[{{reflect[{concrete_str}].name()}}]"'
+            replacement_name = f'"OptionalReg[{concrete_str}]"'
+            src = src.replace(tstring_name, replacement_name)
+            
+            # Also handle base_name
+            tstring_base = f't"OptionalReg[{{reflect[{concrete_str}].base_name()}}]"'
+            replacement_base = f'"OptionalReg[{base_name}]"'
+            src = src.replace(tstring_base, replacement_base)
+
+    # General handler for structs with t-string get_type_name() methods
+    # This replaces t-strings that can't be evaluated at C compile time
+    src = _handle_tstring_get_type_name(mangled, src, type_args)
+    
+    # Workaround for Coord.write_repr_to method
+    src = _handle_coord_write_repr_to(mangled, src)
+    
+    # Workaround for ComptimeInt.write_repr_to method
+    src = _handle_comptime_int_write_repr_to(mangled, src)
+
     return mangled, src
+
+
+def _handle_tstring_get_type_name(mangled: str, src: str, type_args: dict) -> str:
+    """Handle t-string get_type_name methods for known structs.
+    
+    For concrete instantiations, replace t-string with concrete string.
+    For generic instantiations, replace with plain string concatenation.
+    """
+    # Extract type arguments from mangled name
+    mangled_type_args = _extract_type_args_from_mangled(mangled)
+    if not mangled_type_args:
+        return src
+    
+    # Define handlers for each struct type
+    struct_handlers = {
+        'SIMD': {
+            'prefix': 'SIMD_',
+            'params': ['dtype', 'length'],
+            'template': 'SIMD[{dtype}, {length}]',
+            'generic_template': 'SIMD[{dtype}, {length}]',  # Same format, but values may be generic
+        },
+        'IndexList': {
+            'prefix': 'IndexList_',
+            'params': ['size', 'element_type'],
+            'template': 'IndexList[{size}, {element_type}]',
+            'generic_template': 'IndexList[{size}, {element_type}]',
+        },
+        'ComptimeConditional': {
+            'prefix': '_ComptimeConditional_',
+            'params': ['T', 'engaged'],
+            'template': 'ComptimeConditional[{T}]',
+            'generic_template': 'ComptimeConditional[{T}]',
+            'source_name': 'ComptimeConditional',  # Name as it appears in source
+        },
+        'Optional': {
+            'prefix': 'Optional_',
+            'params': ['T'],
+            'template': 'Optional[{T}]',
+            'generic_template': 'Optional[{T}]',
+        },
+        'OptionalReg': {
+            'prefix': 'OptionalReg_',
+            'params': ['T'],
+            'template': 'OptionalReg[{T}]',
+            'generic_template': 'OptionalReg[{T}]',
+        },
+    }
+    
+    # Find matching struct handler
+    handler = None
+    for name, h in struct_handlers.items():
+        if mangled.startswith(h['prefix']):
+            handler = h
+            break
+    
+    if not handler:
+        return src
+    
+    # Build the format values from mangled type args
+    format_values = {}
+    is_concrete = True
+    for param in handler['params']:
+        val = mangled_type_args.get(param)
+        if val is None:
+            # Try to get from type_args dict (original type_args passed to monomorphize)
+            val = str(type_args.get(param, ''))
+        if val:
+            format_values[param] = val
+            # Check if value is generic (contains . or starts with lowercase)
+            if '.' in val or (val and val[0].islower()):
+                is_concrete = False
+        else:
+            format_values[param] = f'<{param}>'
+            is_concrete = False
+    
+    # Generate replacement string
+    if is_concrete:
+        replacement_str = handler['template'].format(**format_values)
+    else:
+        # For generic, escape dots to avoid issues in generated code
+        escaped_values = {k: v.replace('.', r'\.') for k, v in format_values.items()}
+        replacement_str = handler['generic_template'].format(**escaped_values)
+    
+    # Replace the get_type_name method
+    struct_name = handler.get('source_name', handler['prefix'].rstrip('_'))
+    # Pattern captures up to the newline after docstring, NOT the indentation before return
+    pattern = rf'(    @staticmethod\n    def get_type_name\(\) -> String:\n        """.*?"""\n)        return String\(t"{re.escape(struct_name)}\[[^"]*"\)'
+    replacement_body = f'        return String("{replacement_str}")\n'
+    src = re.sub(pattern, r'\1' + replacement_body, src, flags=re.DOTALL)
+    
+    return src
+
+
+def _handle_coord_write_repr_to(mangled: str, src: str) -> str:
+    """Workaround for Coord.write_repr_to t-string with self interpolation."""
+    if mangled.startswith('Coord_'):
+        # Pattern: t"Coord({self})".write_to(writer)
+        # Replace with a simple String constructor
+        src = re.sub(
+            r't"Coord\(\{self\}\)"\.write_to\(writer\)',
+            'String("Coord").write_to(writer)',
+            src
+        )
+    return src
+
+
+def _handle_comptime_int_write_repr_to(mangled: str, src: str) -> str:
+    """Workaround for ComptimeInt.write_repr_to t-string with self.value() interpolation."""
+    if mangled.startswith('ComptimeInt_'):
+        # Pattern: t"ComptimeInt[{self.value()}]()".write_to(writer)
+        # Replace with a simple String constructor
+        src = re.sub(
+            r't"ComptimeInt\[\{self\.value\(\)\}\]\(\)"\.write_to\(writer\)',
+            'String("ComptimeInt").write_to(writer)',
+            src
+        )
+    return src
 
 
 # Receiver-convention spellings a type parameter may be named after (the

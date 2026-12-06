@@ -6,88 +6,55 @@
 **Scope:** one commit per concrete sub-item (Part 6 may split). **Depends
 on:** nothing for link; Part 3 helps `filter_forward`/`set` only.
 
-## Status 2026-12-05 — SCOPED, and it is NOT on the c-analyzer's path
+## Objective
 
-The two things this Part was three bullets for turned out to be one measured
-non-blocker and one unrelated codegen defect. The c-analyzer cannot be made
-to run by working on this Part, and nothing here is a regression.
+contextlib async/coroutine support in `mojo/backend_gimple/cpp_async.py`.
+**NOT started.** Known + unmeasured pieces; honest "not fixed."
 
-### 1. The four named constructs do not occur in the c-analyzer
+## Known facts (from bug doc; not re-measured this round)
 
-Measured over the whole `Tools/c-analyzer` tree of CPython 3.14.6
-(`/Users/mrs/net/Python-3.14.6/Tools/c-analyzer`):
+- `frame.f_locals` / `f_settrace` **refusal** in async/coroutine codegen.
+- `@contextlib.asynccontextmanager`, `contextvars`, async-generator
+  machinery cited. 
+- async/coroutine cluster has pre-existing `expect=` jobs in
+  `tools/suite.py` (`coroutine`/`x86`, e.g. `CODEGEN_ab_native_fails`;
+  `formal-*`); also the `unknown type name 'MojoGenerator'` pre-existing
+  family. Honest scope needed.
+- `_UnsupportedGeneratorShape` for unknown callees inside compiled
+  generators/coroutines is the refusal mechanism (Part 3 exemplifies
+  `set(...)`).
+- `filter_forward` refusal is `set(...)`, **not** async-specific.
+- Link-mode 4th coroutine-code source (`_compile_imported_module`
+  capture; `_dropped_companion_cpp`; `compile_linked`'s `cpp_code` /
+  `_link_objects`) already handles coroutine **linking**; this Part is
+  about codegen eligibility, not linking.
 
-    grep -rn "asynccontextmanager|contextvars|f_locals|f_settrace|async def|await " \
-        --include='*.py' .
-    → 0 matches
+## Implementation plan (must first SCOPE, then chunk)
 
-The only `contextlib` use in the tree is `contextlib.contextmanager`, five
-times (`c_parser/source.py` ×2, `c_parser/preprocessor/__init__.py`,
-`c_parser/preprocessor/common.py`, `c_common/scriptutil.py`). **No
-`async def`, no `await`, no `asynccontextmanager`, no `contextvars`, no
-`f_locals`/`f_settrace` anywhere.** So `f_locals`/`f_settrace` refusals,
-async-generator machinery and `contextvars` are reachable only through
-stdlib modules that a full CPython-stdlib closure drags in — which is the
-separate feature gap, not this bug.
+1. **Scope sweep (own small round).** Run `test_gimple_generator_runner`
+   + `test_async_*` + `coroutine` inventory; grep `cpp_async.py` for
+   `f_locals`/`f_settrace`/`asynccontextmanager`/`contextvars`; collect
+   `_cpp_refusal_reasons` on the c-analyzer + a minimal contextlib async
+   repro. Output a ranked list. **Do not edit code in this round.**
+2. **Chunk by construct** (one commit each): `f_locals`, `f_settrace`,
+   `asynccontextmanager`, `contextvars`, async-gen, etc. Each chunk:
+   reproduce → `_UnsupportedGeneratorShape` site → implement → test.
+3. Keep honest refusal where a construct is genuinely unsupported (don't
+   silence); update `expect=` markers only with reasons.
 
-### 2. Sync `@contextlib.contextmanager` already works end to end
+## Files / functions
 
-Built with the default linked pipeline and run (`fire.py build`):
+- `mojo/backend_gimple/cpp_async.py`; `cpp_core.py`; `cpp_calls.py`;
+  `_UnsupportedGeneratorShape`; `_supported_async`/`_supported_async_gen`.
+- `mojo/middle/comptime.py`; `fire_async_runtime.*`; contextlib shim.
 
-    import contextlib
+## Tests
 
-    @contextlib.contextmanager
-    def ctx(n):
-        print("enter", n)
-        yield n * 2
-        print("exit", n)
+per-chunk repro + `test_gimple_generator_runner` + `test_async_*`; NOT
+`make gate` (owner runs; `coroutine` bucket noted). shared gate; dangling
+refs. 
 
-    def main():
-        with ctx(3) as v:
-            print("body", v)
+## Honest unknowns
 
-    main()
-
-    →  enter 3
-       body 6
-       exit 3
-
-So the only contextlib shape the c-analyzer uses is supported today
-(`mojo/middle/coro.py:3244` recognises `@contextlib.contextmanager` by name
-and `emit_stmts.py` lowers the `with` protocol against the generator).
-Issue 4's "contextlib async" premise does not apply to this corpus.
-
-### 3. The async cluster is a REAL, separate defect — reproduced, not fixed
-
-The simplest coroutine program still fails at gcc with the long-standing
-`MojoGenerator` family:
-
-    import asyncio
-
-    async def doubled(n):
-        return n * 2
-
-    async def main():
-        v = await doubled(21)
-        print("v", v)
-
-    asyncio.run(main())
-
-    →  Compilation failed: main.py:513:3: error: unknown type name
-       'MojoGenerator'; did you mean 'Generator'?
-       ... assignment to 'int *' from incompatible pointer type
-       'MojoGenerator *'
-
-That is the pre-existing `expect=`-marked cluster in `tools/suite.py`
-(`coroutine`/`x86`), and it is not caused by anything in the c-analyzer
-work. It is a genuine codegen defect (an `async def` with no `yield`
-producing a generator-typed slot) and would be worth its own bug doc;
-fixing it does not move the c-analyzer closer to running.
-
-## Conclusion
-
-Part 6 is **closed as not-applicable to this bug**, with the measurement
-above. Do not spend c-analyzer rounds here. The remaining end-to-end
-blocker is that the compiled path has no Python stdlib — the c-analyzer's
-first call, `argparse.ArgumentParser`, is a named `NotImplementedError`
-(see the parent bug doc).
+Full extent unmeasured. Which items are "refusal" vs "wrong code". No fix
+claimed; Part 6 explicitly **not started**.

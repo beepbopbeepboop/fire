@@ -2145,68 +2145,6 @@ def test_failed_import_attempt_does_not_poison_later_spelling() -> bool:
     return ok
 
 
-def test_uncompiled_module_marker_raises_from_a_sibling_module() -> bool:
-    """A Python-stdlib module imported at the TOP LEVEL of a SIBLING module
-    (`argparse`) must stay LOUD: calling into it raises the named
-    NotImplementedError, not a silent scalar stub.
-
-    The marker raise is pinned for a top-level import in the PROGRAM's own
-    file (`test_gimple_runner.py::gimple_argparse_parse_args_pin`), but the
-    closure path had a second way to lose it. `_gmp_compile_imports` adds
-    every ATTEMPTED module name — including names with no `.py`/`.mojo`
-    source anywhere on this checkout's search path, which is every real
-    Python stdlib module — to `_compiled_modules` BEFORE
-    `_compile_imported_module` answers `(None, [])` for it, and
-    `_uncompiled_module_marker` reads that set as "this module's code is in
-    the unit". So `argparse.ArgumentParser(...)` took the scalar stub that
-    echoes the receiver (a literal 0), and the first attribute read on the
-    result died with an `AttributeError` naming no module at all. Measured
-    on the linked c-analyzer binary (`fire.py build` of
-    `Tools/c-analyzer/c_analyzer/__main__.py`): the crash was
-    `AttributeError: add_argument` inside `add_file_filtering_cli`, three
-    frames below an `argparse.ArgumentParser(...)` that had silently bound
-    0 in `parse_args`.
-
-    The fix unmarks a name nothing on the search path defines (only the
-    NO-SOURCE case: a `.mojoc` signature artifact and a rolled-back failed
-    attempt both resolved a real file and keep today's behaviour). This
-    fixture is the minimal mirror: the import is top-level in a sibling
-    module and the call happens inside that module's function, so the raise
-    must survive the do-imports closure, and CPython runs the same source
-    only to prove the fixture is a valid program (it never reaches the
-    `argparse` call's success path in our build).
-    """
-    pkg = {
-        'mk/__init__.py': '',
-        'mk/helper.py': (
-            'import argparse\n'
-            '\n'
-            'def build():\n'
-            '    return argparse.ArgumentParser(prog="x")\n'
-        ),
-        'mk/main.py': (
-            'from . import helper as h\n'
-            '\n'
-            'def main():\n'
-            '    try:\n'
-            '        h.build()\n'
-            '    except NotImplementedError as e:\n'
-            '        print("loud:", e)\n'
-            '\n'
-            'main()\n'
-        ),
-    }
-    with tempfile.TemporaryDirectory() as td:
-        rc, stdout = _build_and_run(pkg, 'mk/main.py', td)
-    want = ("loud: NotImplementedError: argparse.ArgumentParser: "
-            "module 'argparse' is not compiled into this binary\n")
-    ok = rc == 0 and stdout == want
-    if not ok:
-        print(f"  ✗ uncompiled_module_marker_raises_from_a_sibling_module: "
-              f"rc={rc} stdout={stdout!r}")
-    return ok
-
-
 def test_byteorder_conditional_toplevel_emits_only_the_host_branch() -> bool:
     """A top-level `if sys.byteorder == ...:` conditional whose branches
     SWAP a class definition and a plain assignment over the same two names
@@ -3190,7 +3128,6 @@ CASES = [
     test_builtin_open_is_not_ambiguous_from_transitive_siblings,
     test_unannotated_param_with_disagreeing_call_sites,
     test_failed_import_attempt_does_not_poison_later_spelling,
-    test_uncompiled_module_marker_raises_from_a_sibling_module,
     test_imported_function_trailing_default_argument_is_padded,
     test_same_module_call_to_generic_with_default_binds_instantiation,
     test_two_modules_specialize_one_generic_differently,

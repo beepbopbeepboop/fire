@@ -28,11 +28,8 @@ type inference reconciliation.
   `/tmp/ca_full.log` no longer contains `not a structure or union` →
   possibly already mitigated; **NOT re-verified**. Treat as "needs
   confirmation + fix", not "known still broken".
-- The separate `unknown type name 'MojoGenerator'` family is **FIXED**
-  (2026-12-05): the opaque handles now ride the root preamble, ahead of the
-  `_<mod>_toplevel` struct that carried the field. It was preamble ordering,
-  not parent typing. `test_gimple_generator_runner.py` 501/13 -> 510/4; see
-  the entry in `bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__.md`.
+- Separate `unknown type name 'MojoGenerator'` family exists but is
+  unrelated (preamble ordering; pre-existing).
 
 ## Root cause
 

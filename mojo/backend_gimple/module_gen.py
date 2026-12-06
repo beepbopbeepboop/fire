@@ -10425,19 +10425,10 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             # omitted it and gcc rejected every access with
             # `'Parser' has no member named '_lazy_import_blockers'`.
             '_lazy_import_blockers': 'MojoList *',
-            # `Parser._try_finally_stack` (PEP 765): (try line, finally line,
-            # enclosing loop depth) triples pushed around a
+            # `Parser._try_finally_stack` (PEP 765): (try line, finally line) pairs pushed around a
             # `finally` body so `return`/`break`/`continue` inside it can be refused. Same
             # missing-row failure as the two above.
             '_try_finally_stack': 'MojoList *',
-            # `Parser._loop_depth`: number of lexical loops being parsed, so a
-            # `break`/`continue` in a loop opened INSIDE a `finally` is not
-            # mistaken for one that would exit that finally (real: CPython
-            # 3.14's `shutil.py`, `asyncio/locks.py`). Written by
-            # `_parse_funcdef`/`_parse_while`/`_parse_for`/`_parse_comptime_for`
-            # and read by the PEP 765 checks. Same missing-row failure as the
-            # two above.
-            '_loop_depth': 'int64_t',
             # `_last_bracket_variadics`: the `*Name: Type` variadic bracket
             # parameters of the last bracket list parsed. The dataclass
             # declaration was added alongside this row — the hardcoded layout
@@ -10588,6 +10579,126 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
         self.struct_boxed_fields['UnaryOp'] = {'operand'}
         self.struct_boxed_fields['TernaryExpr'] = {'condition', 'then_val', 'else_val'}
         self.struct_boxed_fields['MemberExpr'] = {'obj'}
+
+
+def _gmp_module_dotted_package_name(_lak):
+    """Dotted package name `pkg.helper` for a source file `_lak`, or ''
+    when no package root can be established.
+
+    `module_loader.module_name_for_path` returns a dotted name only under
+    STDLIB_PATH; outside it the answer is a bare BASENAME (`helper`), so
+    `pkg/helper.py` and `other/helper.py` collide, and a RELATIVE spelling
+    (`.helper`) carries no package prefix at all. This computes the real
+    dotted identity from the filesystem: the leaf stem (`__init__` becomes
+    the package directory itself) prefixed with every ancestor directory
+    that is itself a package (carries `__init__.py` / `__init__.mojo`),
+    stopping at the first non-package directory. The result is NOT
+    `.`-relative and NOT a bare basename; a caller must still verify it
+    resolves back to `_lak` (`_submodule_source_path`) before trusting it
+    as canonical. Pure string + `os.path.exists`; no `os.path.relpath`
+    (a self-host stub) and no `os.sep` (opaque on the compiled path)."""
+    _osp = gimple_ctypes.os.path
+    try:
+        _base = _osp.basename(_lak)
+        _stem = _osp.splitext(_base)[0]
+        _d = _osp.dirname(_lak)
+        _parts = []
+        _guard = 0
+        if _stem == '__init__':
+            # The file IS a package __init__: the dotted name is the package
+            # directory, walked up from `_d` itself.
+            _pkg_dir = _d
+        else:
+            _parts = [_stem]
+            _pkg_dir = _d
+        # Climb ancestor packages (those carrying an __init__ source).
+        _d = _pkg_dir
+        while _guard < 64:
+            _guard = _guard + 1
+            if not _d or not _osp.basename(_d):
+                break
+            if (not _osp.exists(_osp.join(_d, '__init__.py'))
+                    and not _osp.exists(_osp.join(_d, '__init__.mojo'))):
+                break
+            _parts.insert(0, _osp.basename(_d))
+            _d = _osp.dirname(_d)
+        # For `__init__`, the package's own directory name is always a part,
+        # independent of whether it nests inside a parent package.
+        if _stem == '__init__' and not _parts:
+            _parts = [_osp.basename(_pkg_dir)]
+        elif _stem == '__init__':
+            _parts.insert(0, _osp.basename(_pkg_dir))
+        _out = []
+        for _p in _parts:
+            if _p:
+                _out.append(_as_str(_p).replace('-', '_'))
+        if not _out:
+            return ''
+        return '.'.join(_out)
+    except Exception:
+        return ''
+
+
+def _gmp_canon_remap_target(gen, _mn, _canon):
+    """Re-entry-safe canonical remap `_mn -> _canon` (PART7).
+
+    Return `_canon` only when compiling `_mn` under `_canon` provably
+    resolves back to the SAME real file `_mn` resolves to (never a
+    different file, never nothing), `_canon` is a stable most-qualified
+    spelling (NOT `.`-relative, NOT empty after `module_qualifier`
+    sanitization), `_canon` is not already the spelling in flight, and
+    `_mn != _canon`. Otherwise return `_mn` unchanged — a blunt remap
+    that re-resolves a `.`-relative canonical back through the
+    import-cycle guard to the same file (or to a different one) is the
+    measured 160 s-timeout hazard; refusing it keeps `_compiling_file_
+    paths` / `_compiled_modules` keyed consistently. Re-entry through the
+    cycle guard itself is still handled inside `_compile_imported_module`
+    (`_ap_key in _compiling_file_paths -> continue`); this adds the
+    same-file + spelling-stability checks the naive remap lacked."""
+    if not _canon:
+        return _mn
+    _canon = _as_str(_canon)
+    if not _canon or _canon == _mn:
+        return _mn
+    # canonical must not be `.`-relative (re-resolves against whichever
+    # `_current_filename` is in flight when compiling under it).
+    if _canon.startswith('.'):
+        return _mn
+    # canonical must sanitize to a non-empty C qualifier.
+    try:
+        _cq = gimple_exprtypes.module_qualifier(_canon)
+    except Exception:
+        _cq = ''
+    if not _cq:
+        return _mn
+    _osp = gimple_ctypes.os.path
+    _mn_src = None
+    _c_src = None
+    try:
+        _mn_src = gen._submodule_source_path(_mn)
+    except Exception:
+        _mn_src = None
+    try:
+        _c_src = gen._submodule_source_path(_canon)
+    except Exception:
+        _c_src = None
+    if not _mn_src or not _c_src:
+        return _mn
+    try:
+        if _osp.abspath(_mn_src) != _osp.abspath(_c_src):
+            return _mn
+    except Exception:
+        return _mn
+    # re-entry: a file already mid-compile must not be re-entered under a
+    # new spelling; leave `_mn` for the existing cycle guard to handle.
+    try:
+        _c_ap = _osp.abspath(_c_src)
+        for _p in list(getattr(gen, '_compiling_file_paths', None) or ()):
+            if _osp.abspath(_as_str(_p)) == _c_ap:
+                return _mn
+    except Exception:
+        pass
+    return _canon
 
 
 def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
@@ -11226,38 +11337,6 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 self._compiled_modules.add(_mn)
                 _mn_loc = modules_to_compile.get(_mn)
                 code, module_stmts = self._compile_imported_module(_mn, _mn_loc)
-                if not code and not module_stmts:
-                    # NOTHING was emitted for this name. The `add` above is the
-                    # cycle guard (a module re-entered while its own compile is
-                    # on the stack must not recurse), and leaving the name
-                    # behind made it a false claim that the module's code is in
-                    # this unit. `_uncompiled_module_marker` reads exactly this
-                    # set to decide whether `mod.member(...)` is a call into
-                    # emitted code or a call on a module MARKER, so a natural
-                    # Python stdlib module (no `.py`/`.mojo` source anywhere on
-                    # this checkout's search path — `argparse`, `io`, ...)
-                    # stayed "compiled", its calls fell past the honest
-                    # `mojo_module_not_compiled` raise into the scalar stub
-                    # (receiver echoed back), and the program carried on with a
-                    # value that is not the object it named until the first
-                    # attribute read died. Measured on the linked c-analyzer
-                    # binary: `argparse.ArgumentParser(...)` silently bound 0,
-                    # then `parser.add_argument('--start')` raised
-                    # `AttributeError: add_argument` from the dynamic getattr
-                    # dispatch, with the raise site naming no module at all.
-                    #
-                    # Only the NO-SOURCE case is unmarked. A `.mojoc` signature
-                    # artifact and a ROLLED-BACK failed compile both resolved a
-                    # real file, and both keep today's behaviour: the failure
-                    # path already records `_failed_modules`, which is what
-                    # stops a retry.
-                    _mn_any_src = False
-                    for _mn_cand in self._module_candidate_paths(_mn):
-                        if gimple_ctypes.os.path.exists(_mn_cand):
-                            _mn_any_src = True
-                            break
-                    if not _mn_any_src:
-                        self._compiled_modules.discard(_mn)
                 if code:
                     imported_code.append(f"/* ─── Imported module: {_mn} ───────────────────── */")
                     imported_code.append(code)
@@ -23873,26 +23952,6 @@ def gen_module_impl(self, stmts: list):
         '#include <Python.h>',
         '#endif',
         '#include <fire_runtime.h>',
-        # Opaque coroutine handles, before EVERYTHING the sections emit.
-        # A module-level `asyncio.run(...)` temp is a `_<mod>_toplevel`
-        # GLOBAL of type `MojoGenerator *` (coro.py's rewrite emits an
-        # AssignStmt so the store and the read agree), and the globals
-        # struct is emitted before the generator section that used to
-        # introduce this typedef — so the struct carried
-        # `MojoGenerator * __arun1;` ahead of its own typedef and gcc
-        # rejected the unit with `unknown type name 'MojoGenerator'`
-        # (measured on the simplest `async def`/`await` program; the same
-        # declaration-before-typedef cascade the method-prototype section
-        # already guards against, one section earlier). C11 permits the
-        # later identical redeclaration, so those sites keep their copy.
-        *( ['typedef struct MojoGenerator MojoGenerator;']
-           if (self._supported_generators or self._generator_method_api
-               or self._generator_api or self._nested_generator_api)
-           else [] ),
-        *( ['typedef struct MojoAsync MojoAsync;']
-           if (self._supported_async or self._supported_async_closures
-               or self._nested_async_api)
-           else [] ),
         # The float8 dtypes' private C types (mojo.middle.float8_dtype): the
         # representation a value of one is held in between the conversions
         # and operations that are refused at compile time. Collected above,

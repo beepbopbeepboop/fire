@@ -685,8 +685,7 @@ class X86_64Codegen:
                  module_source: str = "", dylib_exports: list = None,
                  globals_base: int = None, target_fmt: str = "macho",
                  import_aliases: dict = None, extern_decls: dict = None,
-                 entry_args: list = None, opt: bool = False,
-                 disable_stack_limit: bool = False):
+                 entry_args: list = None, opt: bool = False):
         """test_input: the value the startup stub passes to the entry.
 
         opt: run the verified peephole pass (`formal/peephole.py`) over the
@@ -738,7 +737,6 @@ class X86_64Codegen:
                 f"unknown extern_style {extern_style!r} (expected stub|got)")
         self.opt = bool(opt)
         self.test_input = test_input
-        self.disable_stack_limit = bool(disable_stack_limit)
         # The startup stub's argument values, already NORMALISED by
         # `formal/build.py::_make_codegen` (the one place both backends are
         # constructed), so this backend and its proof generator read the same
@@ -1120,12 +1118,9 @@ class X86_64Codegen:
         # contract (`model.stack_floor_guarded_names` carries the measurement).
         # A module dylib has no entry function and every function may be an
         # export, so it keeps the cycle-or-branch rule.
-        if self.disable_stack_limit:
-            self._guarded_names = set()
-        else:
-            self._guarded_names = M.stack_floor_guarded_names(
-                self._functions.values(), self._structs,
-                every_function=emit_startup)
+        self._guarded_names = M.stack_floor_guarded_names(
+            self._functions.values(), self._structs,
+            every_function=emit_startup)
 
         # A NAME is not an ADDRESS, and this is arm64's rule read from the same
         # shape: every DEFINITION gets an entry label of its own and the NAME is
@@ -1391,101 +1386,6 @@ class X86_64Codegen:
                 if label in self.asm.labels},
         }
         return code, info
-
-    def emit_object(self, stmts: list, base_addr: int = 0x100001000,
-                    emit_startup: bool = True, structs: list = None) -> tuple[bytes, dict]:
-        """Compile and emit a Mach-O object file (MH_OBJECT) for the given module.
-
-        This uses the system linker path: emit a .o file with proper relocations
-        that can be linked by clang/ld64.
-
-        Returns (object_file_bytes, info_dict).
-        """
-        from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation
-        from formal.macho_object import add_external_call_reloc, macho_symbol_name
-        from formal.macho_object import Arm64Reloc, X86_64Reloc
-
-        # Enable object file mode: skip RIP-relative resolution for external calls
-        # The x86_64 assembler uses resolve() to backpatch RIP-relative calls
-        # We need to preserve the extern_refs for the object file
-        self.asm.skip_adrp_resolution = True
-
-        # First, compile to get the code and external symbol info
-        code, info = self.compile(stmts, base_addr, emit_startup, structs)
-
-        # Disable object file mode for subsequent compilations
-        self.asm.skip_adrp_resolution = False
-
-        # Create object builder
-        builder = MachOObjectBuilder(arch="x86_64")
-
-        # Emit the code into __text section
-        builder.emit_code("__text", code)
-
-        # Add relocations for external calls
-        for sym, addr, size, kind in self.asm.extern_refs:
-            if kind == "call":
-                # The address is absolute (base_addr + offset in text section)
-                # Convert to offset within __text section
-                text_offset = addr - base_addr
-                add_external_call_reloc(builder, text_offset, sym)
-
-        # Add relocations for local labels that use RIP-relative addressing
-        # The x86_64 assembler uses relocs with kind "call" for external calls
-        # and "rip" for local labels
-        for kind, label, pos in self.asm.relocs:
-            if kind == "rip" and label in self.asm.labels:
-                # The instruction is at pos, RIP-relative offset is at pos+1 (for call) or pos+4 (for mov)
-                # For Mach-O object files, we need to add a relocation for the RIP-relative reference
-                text_offset = pos - base_addr
-                label_offset = self.asm.labels[label] - base_addr
-                
-                # Add the local label as a symbol in __text section
-                builder.add_symbol(Symbol(
-                    name=label,
-                    type=N_SECT,
-                    sect=1,  # __text section
-                    value=label_offset,
-                    extern=False
-                ))
-                sym_idx = builder.get_symbol_index(label)
-                
-                # Add relocation for RIP-relative reference
-                # X86_64_RELOC_SIGNED (1) for RIP-relative
-                builder.add_relocation("__text", Relocation(
-                    r_address=text_offset,
-                    r_symbolnum=sym_idx,
-                    r_pcrel=True,
-                    r_length=2,  # 32-bit displacement
-                    r_extern=True,
-                    r_type=X86_64Reloc.SIGNED
-                ))
-
-        # Add symbols for all external symbols (undefined, to be resolved at link)
-        external_syms = info.get("external_syms", [])
-        for sym in external_syms:
-            builder.add_symbol(Symbol(
-                name=macho_symbol_name(sym),
-                type=N_UNDF,
-                extern=True
-            ))
-
-        # Add entry point symbol
-        func_name = info.get("func_name") or "__module_body__"
-        # For MH_OBJECT, symbol value is section-relative offset, not absolute address
-        func_offset = info.get("func_offset", 0)
-        text_offset = func_offset - base_addr
-        builder.add_symbol(Symbol(
-            name=macho_symbol_name(func_name),
-            type=N_SECT,
-            sect=1,  # __text section
-            value=text_offset,
-            extern=True
-        ))
-
-        # Build and return object file
-        obj = builder.build()
-        return obj, info, code
 
     @property
     def func_name(self):

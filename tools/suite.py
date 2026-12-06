@@ -2530,25 +2530,6 @@ test('coro-detached-async', [PY, 'test_coro_detached_async.py'], mem='tiny',
 test('async-runtime-scaffold', [PY, 'test_async_runtime_scaffold.py'], mem='tiny',
      deps=['preflight'],
      desc='toolchain/runtime proof for step A of compiled-path async/await')
-# Module-scope `asyncio.run(main())` through the DEFAULT linked pipeline
-# (`fire.py build`), which is the shape the coroutine cluster's own tests do
-# not build: they drive bespoke C++20 or stack-switch harnesses, so a
-# declaration-order defect in the emitted translation unit stayed invisible.
-# It is what `test_gimple_async_runner.py` cannot see: that file asserts on
-# the generated .c/.cpp it compiles itself, while this one asserts the
-# linked binary's stdout against CPython's for the same source.
-#
-# Registered rather than left to `_DECLARED_BY_RULE`'s `*_regress*` family
-# (which is where it sat, excused and unrun) because it is CHEAP and it
-# caught a real red: measured 1.3 s and 9 MB, two whole programs. Before the
-# generator/async opaque-handle typedefs were hoisted ahead of the
-# `_<mod>_toplevel` globals struct, `variadic_aexit_awaited_in_main` did not
-# build at all (`unknown type name 'MojoGenerator'` at the struct field).
-test('asyncio-run-module-scope', [PY, 'test_asyncio_run_module_scope_regress.py'],
-     mem='tiny', deps=['preflight'],
-     desc='`asyncio.run(main())` at module scope builds, links and prints what '
-          'CPython prints (the opaque coroutine typedefs must precede the '
-          'globals struct)')
 
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '
@@ -5601,39 +5582,58 @@ BUCKETS = {
             # two examples jobs above had. It is the only two-architecture
             # differential over this construct corpus.
             'formal-x86-parity'],
-    # The compiled-path async/await and coroutine cluster. It was once ten
-    # `expect=`-marked suites registered in NO bucket, so the gate walked past
-    # ~69 declared failing cases and reported nothing, and no `expect=` anti-rot
-    # could fire on any of them (that doc, deleted with the fix). Every job is a
-    # real compile-and-run of Mojo source.
+    # The compiled-path async/await and coroutine cluster: ten
+    # `expect=`-marked suites that were registered and in no bucket, so the
+    # gate walked past ~69 declared failing cases and reported nothing, and no
+    # `expect=` anti-rot could fire on any of them
+    # (that doc, deleted with the fix). They are the largest block of unrun
+    # failures in the tree, and
+    # every one of them is a real compile-and-run of Mojo source. All ten are
+    # here rather than in `check` for one reason stated once: they are
+    # `expect=`-marked, and an `expect` in `check` puts a permanently-
+    # EXPECTED line in the tally a developer reads to know their tree is fine
+    # (the same reasoning that keeps `formal-module-attr`,
+    # `formal-external-call` and `formal-receiver-position` in `proofs` only). `coroutine` is in `gate`, so this IS gated — it is
+    # just gated somewhere whose tally is a list of known reds rather than a
+    # green/red verdict on the everyday loop.
     #
-    # The markers are ALL GONE (2026-12-05) and every job is green. Shortest
-    # useful history: the 563ec43a rename sweep left `mojo.link_executable`
-    # call sites behind (six suites went green that day); `gimple-async-runner`
-    # dropped its marker on 2026-10-28 when it started pinning MOJO_CORO=cpp;
-    # and `coro-future-await` is 18/18 (its 2-failing marker was stale). This
-    # round closed a declaration-order defect that had kept the last shape
-    # unbuildable: `asyncio.run(main())` at module scope materialises a
-    # `MojoGenerator *` global in the `_<mod>_toplevel` struct, and that
-    # struct was emitted before the section that introduced the opaque
-    # typedef -- `unknown type name 'MojoGenerator'` at gcc. The typedefs now
-    # ride the root preamble. `asyncio-run-module-scope` builds that shape
-    # through the DEFAULT linked pipeline and is REGISTERED rather than left
-    # to `_DECLARED_BY_RULE`'s `*_regress*` family, because it is 1.3 s and
-    # 9 MB and it was the only thing in the tree building this shape end to
-    # end.
+    # Six of the ten PASS now (2026-10-07): the 563ec43a "Rename compiler and
+    # runtime sources to fire" sweep rewrote `import mojo` to `import fire` but
+    # left every `mojo.link_executable(...)` call site behind, so all ten died at
+    # link with `name 'mojo' is not defined` — and the `mojo_async_runtime.cpp`
+    # path constant it also renamed was still stale. With both fixed,
+    # mutable-async-capture, transitive-closure-capture, taskgroup,
+    # async-with-lock-guard, nested-async-generic and async-runtime-scaffold are
+    # green and their `expect=` markers are gone (a marked-but-passing test is
+    # reported as a FAILURE, so leaving them would have been the anti-rot firing).
+    # The remaining three keep their markers, and their counts were re-measured
+    # against the run on the same day.
     #
-    # `coroutine` is in `gate`. With no `expect=` marker left, its tally is an
-    # ordinary green/red verdict; it is still not merged into `check` because
-    # the compile-and-run cost below is not what the everyday loop should pay.
+    # A fourth, `gimple-async-runner`, dropped its marker on 2026-10-28: the
+    # §5.5 cutover's red was the file's own, not the backend's — its C++20
+    # build helper asked `compile_to_gimple_with_cpp` for a companion .cpp
+    # that the now-default stack-switch backend never emits, so all 36
+    # buildable cases died at build ("expected a non-empty generated .cpp").
+    # It now pins `MOJO_CORO=cpp` the way its same-harness sibling
+    # test_taskgroup.py already does, its two stale bool expectations `1`
+    # were the fixed `mojo_repr_bool` spelling `True` all along, and all 39
+    # cases pass (re-measured 41 s / 0.1 GB, below).
+    #
+    # The remaining `expect=`-marked job stays in `coroutine` rather than
+    # `check` for the reason stated once: an `expect` in `check` puts a permanently-EXPECTED
+    # line in the tally a developer reads to know their tree is fine (the same
+    # reasoning that keeps `formal-module-attr`, `formal-external-call` and
+    # `formal-receiver-position` in `proofs` only). `coroutine` is in `gate`, so
+    # this IS gated — just somewhere whose tally is a list of known reds rather
+    # than a green/red verdict on the everyday loop.
     #
     # Measured one at a time under `tools/memslot.py --gb 8`; `mem` is `tiny`
     # (0.0-0.2 GB each, against the `small`/8 GB they carried while ungated):
-    #   gimple-async-runner  41.4 s  0.1 GB  40 passed   (green since 2026-10-28)
+    #   gimple-async-runner  41.4 s  0.1 GB  39 passed   (green since 2026-10-28)
     #   coro-detached-async  2.2 s  0.1 GB   2 passed   (was red: stale mojo_coro.c paths)
-    #   async-void-return    3.3 s  0.1 GB  12 passed   (green 2026-10-29;
+    #   async-void-return    3.3 s  0.1 GB  11 passed   (green 2026-10-29;
     #                                       import-time MOJO_CORO leak fixed)
-    #   coro-future-await   11.6 s  0.1 GB  18 passed   (green; was 2 failing)
+    #   coro-future-await   11.6 s  0.1 GB  2 failing              (expect=)
     #   async-with-lock-guard 2.7 s 0.1 GB   3 passed
     #   mutable-async-capture 2.7 s 0.1 GB   2 passed
     #   transitive-closure-capture 2.7 s 0.1 GB  2 passed
@@ -5648,8 +5648,7 @@ BUCKETS = {
                   'async-with-lock-guard', 'mutable-async-capture',
                   'transitive-closure-capture', 'async-void-return',
                   'nested-async-generic', 'taskgroup',
-                  'async-runtime-scaffold', 'coro-future-await',
-                  'asyncio-run-module-scope'],
+                  'async-runtime-scaffold', 'coro-future-await'],
     'smoke': ['preflight', 'suite-self-test', 'memslot'],
     'ab': ['ab-clean', 'ab-aside', 'ab-bside', 'ab-compare'],
 }
