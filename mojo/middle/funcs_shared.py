@@ -1331,7 +1331,7 @@ def register_module_member_function(gen, module_name: str, member_name: str,
 
 def annotated_return_ctype(gen, fn_node) -> str:
     """The C return type of an ANNOTATED function, as its definer publishes it
-    (bugs/GIR_type_solver_precision.md, 4.4): the annotation resolved by the backend, except a
+    (the GIR type solver precision fix, 4.4): the annotation resolved by the backend, except a
     `MojoTuple_*` whose body builds a RUNTIME (list-backed) tuple literal is `MojoList *` (the
     by-value struct is only for a body that builds the struct). An importer's early decision and
     the definer's own record both call this, so the two cannot disagree by construction."""

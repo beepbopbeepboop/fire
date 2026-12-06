@@ -13,7 +13,7 @@ The last two build the solved program of ROOT.py the way the compile does (the s
 ClosureLoader), so they take about a minute on the closure. They read the summarizer through
 its public entry points only; nothing in the closure is changed for them.
 
-The ledger is written by the compile (bugs/GIR_type_solver_precision.md, 4.5): one
+The ledger is written by the compile (the GIR type solver precision fix, 4.5): one
 `early`, `conflict`, `undecided reason=...` or `shadow solver=... measured=...` line per
 name, then a `summary` line. This tool is not in the closure and may use any library.
 """

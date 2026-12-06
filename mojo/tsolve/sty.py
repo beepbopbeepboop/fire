@@ -224,7 +224,7 @@ def from_annotation(text, class_names: dict[str, str]) -> STy:
 
     `class_names` maps each spelling a closure class can be written as (its bare name,
     `alias.Class` through a module binding) to the class's name, and a name in it is
-    `struct_of(that class)`; any other unknown name is `dyn` (bugs/GIR_type_solver_precision.md, 4.2b).
+    `struct_of(that class)`; any other unknown name is `dyn` (the GIR type solver precision fix, 4.2b).
     The text is split with a small scanner, not a regex.
     """
     if text is None:
@@ -266,7 +266,7 @@ def from_annotation(text, class_names: dict[str, str]) -> STy:
     return DYN
 
 
-# ── kind pins (bugs/GIR_type_solver_precision.md, 4.2g) ─────────────────────
+# ── kind pins (the GIR type solver precision fix, 4.2g) ─────────────────────
 
 _BARE_KIND = {'list': 'list', 'List': 'list', 'dict': 'dict', 'Dict': 'dict',
               'set': 'set', 'Set': 'set'}

@@ -1895,16 +1895,7 @@ void mojo_list_set_kinds_uniform(MojoList *l, char kind)
 char mojo_list_slot_kind(MojoList *l, int64_t i)
 {
     const char *k = mojo_list_get_kinds(l);
-    if (!k || i < 0) return 'i';
-    /* The kinds string is NUL-terminated and may be SHORTER than the list (a
-     * shared pool constant, or a row from before the list grew): a slot past
-     * the terminator is an int, per the alphabet note above. A bare `k[i]`
-     * read past the NUL returned whatever heap byte followed, so a plain
-     * struct-pointer slot came back BOXED under a garbage kind (0x10, 'O',
-     * 0xbb) and `getattr` on the box missed: the compiled compiler's
-     * `AttributeError: line` at `Summarizer._stmt` over a module's statement
-     * list. */
-    if (strnlen(k, (size_t)i + 1) <= (size_t)i) return 'i';
+    if (!k || i < 0 || !k[i]) return 'i';
     return k[i];
 }
 
@@ -7448,7 +7439,6 @@ char *mojo_bytes_cstr_key(MojoBytes *b)
 #define MOJO_IS_PRINT   7
 #define MOJO_IS_ASCII   8
 #define MOJO_IS_NUMERIC 9
-#define MOJO_IS_IDENT   10
 
 static int mojo_is_alpha(uint8_t c)
 { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
@@ -7471,8 +7461,6 @@ static int mojo_is_kind(const uint8_t *d, int64_t len, int kind)
         uint8_t c = d[i];
         int a = mojo_is_alpha(c), dg = mojo_is_digit(c);
         switch (kind) {
-        /* isidentifier: `[A-Za-z_][A-Za-z0-9_]*` (the ASCII window, like isalpha) */
-        case MOJO_IS_IDENT:   if (!a && c != '_' && !(dg && i > 0)) return 0; break;
         case MOJO_IS_ALPHA:   if (!a) return 0; break;
         case MOJO_IS_ALNUM:   if (!a && !dg) return 0; break;
         case MOJO_IS_DIGIT:
@@ -8450,7 +8438,6 @@ int mojo_str_isprintable(char *s) { return mojo_cstr_is(s, MOJO_IS_PRINT); }
  * isalpha/isdigit have, and strictly better than the unconditional 0
  * this answered before. */
 int mojo_str_isnumeric(char *s) { return mojo_cstr_is(s, MOJO_IS_NUMERIC); }
-int mojo_str_isidentifier(char *s) { return mojo_cstr_is(s, MOJO_IS_IDENT); }
 
 int mojo_str_endswith_from(char *s, char *suffix, int64_t start, int64_t stop) {
     if (!s || !suffix) return 0;

@@ -1018,7 +1018,6 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_str_isalpha': ['int', 'char *'],
     'mojo_str_isascii': ['int', 'char *'],
     'mojo_str_isdigit': ['int', 'char *'],
-    'mojo_str_isidentifier': ['int', 'char *'],
     'mojo_str_islower': ['int', 'char *'],
     'mojo_str_isnumeric': ['int', 'char *'],
     'mojo_str_isprintable': ['int', 'char *'],

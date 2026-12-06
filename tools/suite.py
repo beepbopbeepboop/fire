@@ -2108,11 +2108,11 @@ test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=T
      desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically')
 test('return-disagreement', [PY, 'test_return_disagreement.py'], cache=True, mem='tiny',
      extra=['test_return_disagreement.py', 'mojo/backend_gimple/emit_funcs.py', 'gimple_codegen.py'],
-     desc='the early-decision disagreement classes (same | refined | weak | conflict), bugs/GIR_type_solver_precision.md 4.5')
+     desc='the early-decision disagreement classes (same | refined | weak | conflict), the GIR type solver precision fix 4.5')
 test('global-homonym-struct', [PY, 'test_global_homonym_struct.py'], cache=True, mem='tiny',
      extra=['test_global_homonym_struct.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/middle/funcs_shared.py'],
-     desc='two modules declare one global name with two struct types: each keeps its own (bugs/GIR_type_solver_precision.md, 4b)')
+     desc='two modules declare one global name with two struct types: each keeps its own (the GIR type solver precision fix, 4b)')
 test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'], cache=True, mem='tiny',
      extra=['test_import_class_name_collision.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_funcs.py',

@@ -2849,6 +2849,10 @@ def _early_return_decision(gen, qualifier: str, bare_name: str):
     if sol.is_annotated(path, bare_name):
         # An annotated return is a fact: the definer's own routine answers it (4.4).
         definition = sol.definition(path, bare_name)
+        # If the annotated return type is a class defined in the definer's module,
+        # materialize it in this gen so _resolve_type can find it (R1 fix).
+        if definition is not None:
+            _materialize_annotated_return_struct(gen, qualifier, definition)
         ctype = annotated_return_ctype(gen, definition) if definition is not None else None
         suffix = ' annotated'
     else:
@@ -2866,9 +2870,36 @@ def _early_return_decision(gen, qualifier: str, bare_name: str):
     return ctype
 
 
+def _materialize_annotated_return_struct(gen, qualifier: str, definition) -> None:
+    """If the annotated return type is a class (IdentExpr, MemberExpr, or string), materialize
+    it in this gen so _resolve_type can resolve it to a struct pointer.
+    This fixes weak early decisions where the solver gives int64_t but the backend
+    knows the precise struct pointer type (the GIR type solver precision fix, R1)."""
+    ret_ann = getattr(definition, 'return_type', None)
+    if ret_ann is None:
+        return
+    # Extract the class name from the annotation.
+    # Handles: IdentExpr('ModuleEntry'), MemberExpr(IdentExpr('imports'), 'ModuleEntry'), or string 'ModuleEntry'
+    class_name = None
+    ann_qualifier = qualifier  # default to function's defining module
+    if isinstance(ret_ann, IdentExpr):
+        class_name = ret_ann.name
+    elif isinstance(ret_ann, MemberExpr):
+        # Dotted annotation: qualifier.ClassName
+        if isinstance(ret_ann.obj, IdentExpr):
+            ann_qualifier = ret_ann.obj.name
+            class_name = ret_ann.member
+    elif isinstance(ret_ann, str):
+        # Plain string annotation like 'ModuleEntry'
+        class_name = ret_ann
+    if class_name is not None:
+        # Materialize the struct from the module where the class is defined (ann_qualifier)
+        gen._materialize_imported_struct(ann_qualifier, class_name, class_name)
+
+
 def _return_disagreement(frozen: str, measured: str) -> str:
     """How a frozen early return ctype and the definer's measured one differ
-    (bugs/GIR_type_solver_precision.md, 4.5):
+    (the GIR type solver precision fix, 4.5):
       same     -- identical;
       refined  -- the frozen answer is a pointer or `_Bool` and the measured one the boxed
                   word `int64_t`: the solver knew more than the backend (allowed, listed);
@@ -2893,7 +2924,7 @@ def _is_boxable_ctype(ctype: str) -> bool:
 
 def _tsolve_log(gen, dedupe_key: str, line: str) -> None:
     """Append one ledger line per key: a decision is made once, a read of it is not
-    a new decision (bugs/GIR_type_solver_precision.md, 4.5)."""
+    a new decision (the GIR type solver precision fix, 4.5)."""
     if dedupe_key in gen._tsolve_logged:
         return
     gen._tsolve_logged[dedupe_key] = True
@@ -2904,7 +2935,7 @@ def _shadow_check(gen, bare_name: str, measured: str) -> None:
     """Ledger only (no C change): for an unannotated definer the solver answers and that
     was not frozen, record when the solver's lowered return differs from the backend's
     measured one. This is the S2 shadow report, measured over the whole closure by the
-    same acceptance run (bugs/GIR_type_solver_precision.md, 4.5)."""
+    same acceptance run (the GIR type solver precision fix, 4.5)."""
     sol = getattr(gen, '_tsolve', None)
     if sol is None or not measured or not gen._current_filename:
         return
@@ -4706,23 +4737,6 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
                 and getattr(_dn, 'type_ann', None)):
             if gimple_ctypes.is_scalar_annotation(str(_dn.type_ann).strip()):
                 gen._scalar_annotated_locals.add(_dn.target.name)
-    # Register generator-body local variables for unannotated generator params
-    # as potentially may_be_box, so that `flag is None` (and similar) comparisons
-    # in the body correctly use mojo_word_is_none instead of comparing with 0.
-    # _lower_one moved every source parameter into a `var p = __mojo_gen_arg(...)` local,
-    # and the body therefore carries these locals without any of the source's
-    # param_defaults -- they must be recorded here so that lowering of `is None`
-    # comparisons can treat them as may-be-boxed values.
-    if _is_coro_body:
-        _gen_body_unannotated = set()
-        for _dn in gimple_exprtypes._walk_ast(node.body):
-            if (isinstance(_dn, gimple_ctypes.VarDecl)
-                    and _dn.type_ann is None
-                    and isinstance(_dn.value, gimple_ctypes.CallExpr)
-                    and isinstance(_dn.value.func, gimple_ctypes.IdentExpr)
-                    and _as_str(_dn.value.func.name) == '__mojo_gen_arg'):
-                _gen_body_unannotated.add(_as_str(_dn.name))
-        gen._cur_untyped_params.update(_gen_body_unannotated)
     # Per-lexical-scope import tracking: this function body is its own
     # scope — push a fresh frame and pre-record every `from X import ...`
     # directly in the body so a bare-name call site resolves to the module
@@ -4884,7 +4898,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     if node.return_type is not None:
         # The SAME body-sensitive decision the struct-method definition
         # pass makes below (`_gen_struct_method`); one routine for both
-        # (annotated_return_ctype, bugs/GIR_type_solver_precision.md, 4.4).
+        # (annotated_return_ctype, the GIR type solver precision fix, 4.4).
         ret_type = annotated_return_ctype(gen, node)
     else:
         # Seed any local holding a closure VALUE (`var f = inner`) so

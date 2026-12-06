@@ -181,7 +181,7 @@ class LowerRows(unittest.TestCase):
 
 
 class Origins(unittest.TestCase):
-    """bugs/GIR_type_solver_precision.md, step 1: every flow records its statement's line,
+    """the GIR type solver precision fix, step 1: every flow records its statement's line,
     and why `ret_sty` has no answer."""
 
     def test_a_return_flow_carries_its_line(self):
@@ -206,7 +206,7 @@ class Origins(unittest.TestCase):
 
     def test_a_none_receiver_waits_for_the_real_value(self):
         # `x` is `None` and then the dict argument; a transient `None` receiver must give
-        # `bot`, not `dyn`, so the answer is the dict's `.get` (bugs/GIR_type_solver_precision.md, 4.2d).
+        # `bot`, not `dyn`, so the answer is the dict's `.get` (the GIR type solver precision fix, 4.2d).
         src = ('def f(d):\n    x = None\n    x = d\n    return x.get("k")\n'
                'def g():\n    return f({"k": "v"})\n')
         self.assertEqual(_ret({'main': src}, 'g'), 'str')
@@ -277,7 +277,7 @@ class Origins(unittest.TestCase):
 
     def test_a_loose_field_is_shared_by_its_writes_and_reads(self):
         # `cache` is declared by no class: the store in `put` and the read in `get` meet in
-        # one loose variable (bugs/GIR_type_solver_precision.md, 4.2f).
+        # one loose variable (the GIR type solver precision fix, 4.2f).
         src = ('struct G:\n    var n: Int\n'
                'def put(g):\n    g.cache = {"a": 1}\n'
                'def get(g):\n    return g.cache\n'
@@ -358,7 +358,7 @@ class Origins(unittest.TestCase):
 
 
 class KindPins(unittest.TestCase):
-    """bugs/GIR_type_solver_precision.md, 4.2g: a bare container annotation fixes the kind."""
+    """the GIR type solver precision fix, 4.2g: a bare container annotation fixes the kind."""
 
     def test_bare_annotations_are_kind_pins(self):
         for text, kind in [('list', 'list'), ('List', 'list'), ('dict', 'dict'), ('Dict', 'dict'),
@@ -393,7 +393,7 @@ class KindPins(unittest.TestCase):
 
 
 class Externs(unittest.TestCase):
-    """bugs/GIR_type_solver_precision.md, 4.2a: external modules have CPython's types."""
+    """the GIR type solver precision fix, 4.2a: external modules have CPython's types."""
 
     def test_os_path_functions_have_their_types(self):
         src = 'import os\ndef f(p):\n    return os.path.basename(p)\n'

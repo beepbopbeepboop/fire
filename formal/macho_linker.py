@@ -355,13 +355,8 @@ def _text_filesize(body_end: int) -> int:
     `codesign` rejects outright). Growing __TEXT keeps vmaddr == TEXT_BASE +
     fileoff for every segment, so nothing the codegen computed off the entry
     base or a stub address moves.
-
-    However, on macOS 15+, dyld requires the __TEXT segment to be at least
-    96KB for ASLR to work properly. A smaller __TEXT segment causes dyld to fail
-    with mmap EINVAL when trying to slide the dylib.
     """
-    MIN_TEXT_SIZE = 0x18000  # 96KB minimum for ASLR compatibility
-    return max(_align_up(body_end, PAGE_SIZE), MIN_TEXT_SIZE)
+    return _align_up(body_end, PAGE_SIZE)
 
 
 def _write_text_segment(file: bytearray, o: int, filesize: int,
@@ -1385,8 +1380,8 @@ def build_macho_executable_extern(
     patch(o + 0, "<I", BUILD_VERSION_CMD)
     patch(o + 4, "<I", 24)
     patch(o + 8, "<I", 1)             # platform: macOS
-    patch(o + 12, "<I", 0x001B0200)   # minos 27.2
-    patch(o + 16, "<I", 0x001B0200)   # sdk 27.2
+    patch(o + 12, "<I", 0x000B0000)   # minos 11.0
+    patch(o + 16, "<I", 0x000B0000)   # sdk 11.0
     patch(o + 20, "<I", 0)            # ntools
     o += 24
 
@@ -1564,8 +1559,8 @@ def build_macho_executable_extern(
     patch(o + 0, "<I", BUILD_VERSION_CMD)
     patch(o + 4, "<I", 24)
     patch(o + 8, "<I", 1)             # platform: macOS
-    patch(o + 12, "<I", 0x001B0200)   # minos 27.2
-    patch(o + 16, "<I", 0x001B0200)   # sdk 27.2
+    patch(o + 12, "<I", 0x000B0000)   # minos 11.0
+    patch(o + 16, "<I", 0x000B0000)   # sdk 11.0
     patch(o + 20, "<I", 0)            # ntools
     o += 24
 
@@ -2032,22 +2027,17 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     # `_assert_no_unclaimed_bytes` still sees every byte claimed, and the code
     # signature `codesign` appends after this lands where it always did.
     #
-    # With no externs there IS no chained fixups stream, so the trie is the whole of
-    # __LINKEDIT's content and `chained_fixups_file` is 0 as it was: a `linkedit_len`
-    # computed from the (empty) chained fixups stream would be negative and every byte of
+    # With no externs there IS no bind stream, so the trie is the whole of
+    # __LINKEDIT's content and `bind_off` is 0 as it was: a `linkedit_len`
+    # computed from the (empty) bind stream would be negative and every byte of
     # the trie past `linkedit_file` would be unclaimed, which is the invariant
     # `_assert_no_unclaimed_bytes` exists to catch — as it did, here, in the four
     # x86-64 dylib cases that build a library with no externs.
     if n:
-        chained_fixups = _chained_fixups_info(external_syms, dylib_of,
-                                              segment_vms={"__DATA_CONST": got_base_vm})
-        chained_fixups_len = len(chained_fixups)
-        chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
-        linkedit_len = chained_fixups_file + chained_fixups_len - linkedit_file
+        bind_file = _align_up(linkedit_file + len(trie), 8)
+        linkedit_len = bind_file + len(bind) - linkedit_file
     else:
-        chained_fixups = b""
-        chained_fixups_len = 0
-        chained_fixups_file = 0
+        bind_file = 0
         linkedit_len = len(trie)
     file = bytearray(linkedit_file + linkedit_len)
 
@@ -2152,18 +2142,15 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     patch(o + 4, "<I", 24)
     o += 24
 
-    # Use modern chained fixups (LC_DYLD_CHAINED_FIXUPS) instead of classic bind opcodes (LC_DYLD_INFO_ONLY).
-    # Required for macOS 15+ compatibility.
-    chained_fixups = _chained_fixups_info(external_syms, dylib_of,
-                                          segment_vms={"__DATA_CONST": got_base_vm} if n else {})
-    chained_fixups_len = len(chained_fixups)
-    # Chained fixups go after the export trie in __LINKEDIT
-    chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
-    patch(o, "<I", DYLD_CHAINED_FIXUPS_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<I", chained_fixups_file)
-    patch(o + 12, "<I", chained_fixups_len)
-    o += 16
+    patch(o, "<I", DYLD_INFO_ONLY_CMD)
+    patch(o + 4, "<I", 48)
+    # bind_off/bind_size in that field order, so dyld has GOT slots to fill;
+    # rebase_off/rebase_size stay zero (see the noextern builder).
+    patch(o + 8, "<I", 0)
+    patch(o + 12, "<I", 0)
+    patch(o + 16, "<I", bind_file)
+    patch(o + 20, "<I", len(bind))
+    o += 48
 
     patch(o, "<I", DYLD_EXPORTS_TRIE_CMD)
     patch(o + 4, "<I", 16)
@@ -2185,8 +2172,7 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     if init_blob:
         file[init_file : init_file + len(init_blob)] = init_blob
     file[linkedit_file : linkedit_file + len(trie)] = trie
-    if n:
-        file[chained_fixups_file : chained_fixups_file + chained_fixups_len] = chained_fixups
+    file[bind_file : bind_file + len(bind)] = bind
     _stamp_content_uuid(file, uuid_at)
     _assert_no_unclaimed_bytes(
         file,

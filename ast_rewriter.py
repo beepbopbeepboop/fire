@@ -1452,15 +1452,9 @@ def desugar_enums(stmts: list) -> list:
         if members is None:
             out.append(st)
             continue
-        # Index the pair: a tuple-unpack of an untyped call result gives erased
-        # slots in the compiled compiler, and `extend` of an erased word appends
-        # it as ONE element, leaving a non-node in the module's statement list.
-        _one = _desugar_one_enum(st, members)
-        new_stmts: list = _one[0]
-        names: list = _one[1]
+        new_stmts, names = _desugar_one_enum(st, members)
         enums[_as_str(st.name)] = set(names)
-        for _ns in new_stmts:
-            out.append(_ns)
+        out.extend(new_stmts)
     if not enums:
         return stmts
     for i in range(len(out)):

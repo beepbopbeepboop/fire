@@ -26,7 +26,7 @@ class SolveError(RuntimeError):
     pass
 
 
-# Monotonicity (bugs/GIR_type_solver_precision.md, 4.2d): every term evaluation is
+# Monotonicity (the GIR type solver precision fix, 4.2d): every term evaluation is
 # monotone in the values it reads. A variable only grows (`join` never shrinks it), so a
 # term that answers `dyn` for an input that is only TRANSIENTLY `none` or `bot` can never
 # take that answer back. Reading a `none` or `bot` receiver therefore gives `bot`: the
@@ -276,7 +276,7 @@ def elem_of(c):
     """The element type of a container value (a dict's element is its value).
 
     A `none` container gives `bot`: an item of `None` raises, so no value comes out of it
-    (bugs/GIR_type_solver_precision.md, 4.2d). `dyn` is for a value we cannot see into."""
+    (the GIR type solver precision fix, 4.2d). `dyn` is for a value we cannot see into."""
     if c.kind == 'bot' or c.kind == 'none':
         return sty.BOT
     if c.kind == 'list' or c.kind == 'set':

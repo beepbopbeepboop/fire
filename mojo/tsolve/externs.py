@@ -1,6 +1,6 @@
 """Facts about EXTERNAL modules: what the functions and attributes the closure calls return.
 
-bugs/GIR_type_solver_precision.md, 4.2a. An external module (one the loader does not resolve,
+the GIR type solver precision fix, 4.2a. An external module (one the loader does not resolve,
 `os`, `json`, ...) is not an unknown object: its names have the types CPython gives them.
 Each row states a fact about CPython, and `test_tsolve.py` checks every callable row against
 CPython on sample arguments, so a wrong row cannot pass silently (risk R4).

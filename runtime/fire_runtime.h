@@ -1196,7 +1196,6 @@ int64_t mojo_str_rfind(char *s, char *needle);
 int64_t mojo_str_rfind_from(char *s, char *needle, int64_t start, int64_t stop);
 int64_t mojo_str_count(char *s, char *sub);
 int64_t mojo_str_count_from(char *s, char *sub, int64_t start, int64_t stop);
-int mojo_str_isidentifier(char *s);
 int mojo_str_isalnum(char *s);
 int mojo_str_isdigit(char *s);
 int mojo_str_isalpha(char *s);

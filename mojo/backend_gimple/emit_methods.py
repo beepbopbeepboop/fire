@@ -4034,44 +4034,6 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
 
-    # os.scandir(path) -> iterator of DirEntry objects (runtime helper
-    # mojo_os_scandir). This call shape previously fell through every module-method
-    # case to the generic opaque-receiver stub, which returned the `os` module marker
-    # ITSELF (int64_t) as the "list" — a for-loop over it then hit the runtime's
-    # not-a-registered-container fallback and silently ran zero times (mojo_unsupported_iter).
-    if module_name == 'os' and method_name == 'scandir' and len(node.args) == 1:
-        arg_type, arg_val = gen.lower_expr(node.args[0])
-        if not (gimple_ctypes.TypeLattice.is_voidp(arg_type) or gimple_ctypes.TypeLattice.is_cstr(arg_type)):
-            arg_cast = gen._new_temp('char *')
-            gen._cast_into(arg_cast, 'char *', f"{arg_val}")
-            arg_val = arg_cast
-        t = gen._call_expr('MojoList *', 'mojo_os_scandir', [('char *', arg_val)])
-        # The iterator returns a MojoList of DirEntry handles; we treat it as an
-        # iterable that yields the handles. The `with` statement expects a context
-        # manager, but we'll treat the returned list as the iterable for simplicity.
-        _elem_put(gen, t, 'int64_t')  # DirEntry handle is a boxed word
-        return 'MojoList *', t
-
-    # os.stat(path, follow_symlinks=, dir_fd=) -> int64_t (boxed MojoStat).
-    # Handles both `os.stat(path)` and `os.stat(path, dir_fd=fd)` /
-    # `os.stat(path, follow_symlinks=True, dir_fd=fd)`.
-    if module_name == 'os' and method_name == 'stat':
-        # `node.kwargs` is a list of (name, value) tuples -- convert to a dict
-        # once, then fall back to CPython defaults (follow_symlinks=True,
-        # dir_fd=-1/none).
-        _kw = {kn: gen.lower_expr(kv) for kn, kv in (node.kwargs or [])}
-        t_type, t_val = gen.lower_expr(node.args[0])
-        # Extract the varname from the lowered kwarg, or fall back to IntLiteral
-        # AST node (which will later be lowered-to-string by _as_str in _call_expr).
-        f_entry = _kw.get('follow_symlinks')
-        d_entry = _kw.get('dir_fd')
-        f_val = f_entry[1] if f_entry else '1'
-        d_val = d_entry[1] if d_entry else '-1'
-        t = gen._call_expr('int64_t', 'mojo_os_stat', [('char *', t_val),
-                                                       ('int64_t', f_val),
-                                                       ('int64_t', d_val)])
-        return 'int64_t', t
-
     # os.walk(top) / glob.glob(pat) / glob.iglob(pat): eager runtime
     # helpers (mojo_os_walk / mojo_glob) returning a list. A walk is a
     # list of (dirpath, dirnames, filenames) tuples; a glob a list[str].
@@ -8259,13 +8221,6 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                         ginf.note_field_slot_kinds(gen, ov)
                     else:
                         gen._emit_call('void', '', 'mojo_list_append_int', [('MojoList *', ov), (at, av)])
-            # If the appended value was a list literal, record its element type
-            # as the container's nested element type so that later `container[i][j]`
-            # reads with the right accessor (mojo_list_get_double_checked instead
-            # of mojo_word_subscript).  Without this, grid.append([1.0, 2.0]) leaves
-            # grid[0][0] reading through the int accessor and returning raw int bits.
-            if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
-                gen._nested_elem_types[ov] = gen._elem_types[av]
             # A CALLABLE appended to a list, so a later `lst[0](...)` can
             # dispatch. The list literal records through the same helper (see
             # `_lower_list_literal`), and this is the `append` half: without
@@ -9468,7 +9423,6 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         'isupper': 'mojo_str_isupper', 'islower': 'mojo_str_islower',
         'istitle': 'mojo_str_istitle', 'isascii': 'mojo_str_isascii',
         'isprintable': 'mojo_str_isprintable', 'isnumeric': 'mojo_str_isnumeric',
-        'isidentifier': 'mojo_str_isidentifier',
     }
     if method in _STR_PREDICATES and not arg_vals:
         t = gen._new_temp('int')

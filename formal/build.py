@@ -1652,7 +1652,6 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         external_syms=all_external_syms,
         arch=arch,
         dylibs=[{"install_name": d["install_name"],
-                  "path": d.get("path"),
                   "symbols": set((d.get("map") or {}).keys())}
                  for d in dylibs] or None,
         entry=info.get("func_name") or "__module_body__")
@@ -22132,7 +22131,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1104 entry points, 537 of them word-shaped,
+    §3.1 for the word-shaped surface (1103 entry points, 536 of them word-shaped,
     measured over every header in `runtime/`).
     """
     import sys
