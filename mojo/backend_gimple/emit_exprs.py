@@ -956,17 +956,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         esc = gimple_ctypes._c_escape(template_text)
         sname = gen._intern_string(esc)
         temp = gen._new_val('char *', f'{sname}')
-        # Still return a Template with empty interpolations
-        template_val = gen._call_expr(
-            'MojoTStrTemplate *', 'mojo_template_build_simple',
-            [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
-             ('int64_t', '0'),
-             ('void **', 'NULL'),
-             ('char **', 'NULL'),
-             ('char *', 'NULL'),
-             ('char **', 'NULL')]
-        )
-        return 'MojoTStrTemplate *', template_val
+        return 'char *', temp
     
     # Build the values array (void **) - allocate with malloc
     values_ptr = gen._new_val('void **', 'NULL')
@@ -975,7 +965,13 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         values_ptr = gen._rt_call('void *', 'malloc', [size_val])
         values_ptr = gen._cast('void **', values_ptr)
         for i, ev in enumerate(values_array):
-            build.assign(gen, f'{values_ptr}[{i}]', ev)
+            # `ev` is a boxed word (int64_t). `values_ptr[i]` is a `void *`
+            # slot in the array mojo_template_build_simple expects. Cast the
+            # integer through an intptr_t so GCC does not complain about an
+            # implicit int64_t→void* conversion (this was producing
+            # "assignment to 'void *' from 'int64_t' [-Wint-conversion]"
+            # for every t-string with an interpolated integer value).
+            build.assign(gen, f'{values_ptr}[{i}]', gen._cast('void *', ev))
     
     # Create the expressions array (char **) - allocate with malloc
     exprs_ptr = gen._new_val('char **', 'NULL')
