@@ -162,6 +162,66 @@ class MachOObjectBuilder:
         self.sections.append(section)
         return self.section_map[section.name]
     
+    def add_mod_init_func(self, init_symbols: List[str]):
+        """Add a __mod_init_func section with pointers to initializer functions.
+        
+        Args:
+            init_symbols: List of symbol names (Mach-O names with leading underscore)
+                         that should be called as initializers.
+        """
+        if not init_symbols:
+            return
+        import sys
+        print(f"DEBUG add_mod_init_func: adding {len(init_symbols)} symbols: {init_symbols}", file=sys.stderr)
+        
+        # Create the __mod_init_func section
+        # Type: S_MOD_INIT_FUNC_POINTERS (0x9)
+        # Flags: S_ATTR_LOC_RELOC | S_ATTR_EXT_RELOC (needs relocation)
+        # Each entry is a pointer (8 bytes on x86_64, 8 bytes on arm64)
+        ptr_size = 8  # 64-bit pointers for both arch
+        section = Section(
+            name="__mod_init_func",
+            type=S_MOD_INIT_FUNC_POINTERS,
+            flags=S_ATTR_LOC_RELOC | S_ATTR_EXT_RELOC,
+            align=3,  # 8-byte alignment
+        )
+        sect_idx = self.add_section(section)
+        
+        # Add relocations for each initializer function pointer
+        for i, sym_name in enumerate(init_symbols):
+            # The data will be filled with zeros initially, relocations will fix it
+            section.data += b'\x00' * ptr_size
+            section.size = len(section.data)
+            
+            # Add a relocation for this pointer
+            # The relocation points to the symbol at offset i * ptr_size
+            if self.arch == "x86_64":
+                from formal.macho_object import X86_64Reloc
+                reloc_type = X86_64Reloc.UNSIGNED
+            else:
+                from formal.macho_object import Arm64Reloc
+                reloc_type = Arm64Reloc.UNSIGNED
+            
+            self.add_relocation("__mod_init_func", Relocation(
+                r_address=i * ptr_size,
+                r_symbolnum=0,  # Will be resolved by symbol name
+                r_pcrel=False,
+                r_length=3,  # 64-bit (2^3 = 8 bytes)
+                r_extern=True,
+                r_type=reloc_type
+            ))
+            # Store the symbol name for later resolution
+            # We'll add the symbol if it doesn't exist
+            if sym_name not in self.symbol_map:
+                from formal.macho_object import Symbol, N_UNDF
+                self.add_symbol(Symbol(
+                    name=sym_name,
+                    type=N_UNDF,
+                    extern=True
+                ))
+            # Update the relocation's symbol index
+            section.relocations[-1].r_symbolnum = self.get_symbol_index(sym_name)
+    
     def get_section(self, name: str) -> Section:
         """Get section by name."""
         return self.sections[self.section_map[name] - 1]

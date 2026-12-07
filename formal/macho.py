@@ -340,11 +340,14 @@ def build_macho_dylib_from_object(
     mod_init_addrs: list | None = None,
     mod_init_syms: list | None = None,
     data_base: int = None,
+    code: bytes = None,  # Raw code bytes for manual linker
+    base_addr: int = 0x100001000,  # Base address for manual linker
 ) -> bytes:
-    """Build a Mach-O dylib by linking an object file with the system linker.
-
-    This replaces the manual Mach-O linker (build_macho_dylib) by
-    using clang/ld64 for final linking, exactly like the gimple backend does.
+    """Build a Mach-O dylib.
+    
+    If `code` and `base_addr` are provided, uses the manual Mach-O linker
+    (build_macho_dylib) which properly handles __init_offsets for module
+    initializers. Otherwise falls back to system linker.
     """
     if external_syms is None:
         external_syms = []
@@ -361,6 +364,29 @@ def build_macho_dylib_from_object(
     if mod_init_syms is None:
         mod_init_syms = []
 
+    # Use manual Mach-O linker if code bytes are provided
+    if code is not None:
+        from formal.macho_linker import build_macho_dylib
+        # Convert dylibs to deps format expected by manual linker
+        dep_install = []
+        for d in (dylibs or []):
+            dep_install.append(d["install_name"])
+        binary = build_macho_dylib(
+            code=code,
+            base_addr=base_addr,
+            exports=exports,
+            install_name=install_name,
+            arch=arch,
+            external_syms=external_syms,
+            entryoff=None,  # dylibs don't have an entry point
+            deps=dep_install,
+            dep_syms=dep_syms,
+            globals_image=globals_image,
+            mod_init_addrs=mod_init_addrs,
+        )
+        return binary
+
+    # Fall back to system linker
     # Write object file to temp location
     import tempfile
     with tempfile.NamedTemporaryFile(suffix=".o", delete=False) as f:
@@ -383,7 +409,7 @@ def build_macho_dylib_from_object(
 
         # Import and call the system linker
         from formal.link import link_with_clang, get_runtime_object_path, link_dylib_with_clang
-        runtime_obj = get_runtime_object_path(arch)
+        runtime_obj = get_runtime_object_path(arch, for_dylib=True)
         link_dylib_with_clang([obj_path], output_path, link_dylibs, install_name, arch, runtime_obj, exports, mod_init_addrs, mod_init_syms, data_base)
 
         # Read the linked binary

@@ -134,10 +134,13 @@ def compile_runtime_object(runtime_dir: str = None) -> str:
     return obj_path
 
 
-def get_runtime_object_path(arch: str = "arm64") -> str:
+def get_runtime_object_path(arch: str = "arm64", for_dylib: bool = False) -> str:
     """Get the path to the pre-compiled fire_runtime.o, compiling if needed.
 
     Uses a cached object file in the build directory.
+    
+    If `for_dylib` is True, compiles without constructor functions (which would
+    otherwise be collected into the dylib's __init_offsets section by the linker).
     """
     import hashlib
 
@@ -146,24 +149,28 @@ def get_runtime_object_path(arch: str = "arm64") -> str:
     runtime_dir = os.path.join(base, "runtime")
     runtime_c = os.path.join(runtime_dir, "fire_runtime.c")
 
-    # Hash the source to detect changes (include arch in hash)
+    # Hash the source to detect changes (include arch and for_dylib in hash)
     with open(runtime_c, "rb") as f:
-        source_hash = hashlib.sha256(f.read() + arch.encode()).hexdigest()[:16]
+        source_hash = hashlib.sha256(f.read() + arch.encode() + str(for_dylib).encode()).hexdigest()[:16]
 
     # Cache in ~/.gmojo/runtime_objs/
     cache_dir = os.path.expanduser("~/.gmojo/runtime_objs")
     os.makedirs(cache_dir, exist_ok=True)
-    obj_path = os.path.join(cache_dir, f"fire_runtime_{arch}_{source_hash}.o")
+    suffix = "_dylib" if for_dylib else ""
+    obj_path = os.path.join(cache_dir, f"fire_runtime_{arch}{suffix}_{source_hash}.o")
 
     if not os.path.exists(obj_path):
         # On macOS arm64, the default architecture is arm64, so we don't need -arch
         # On macOS x86_64 (Rosetta), we need -arch x86_64
         # On Linux, we don't need -arch
         if sys.platform == "darwin" and arch == "x86_64":
-            arch_flag = "-arch x86_64"
             cmd = ["clang", "-arch", "x86_64", "-c", runtime_c, "-o", obj_path, "-O2"]
         else:
             cmd = ["clang", "-c", runtime_c, "-o", obj_path, "-O2"]
+        # For dylibs, disable constructor functions to prevent them from being
+        # collected into the dylib's __init_offsets section
+        if for_dylib:
+            cmd.insert(-1, "-DNO_CONSTRUCTORS=1")
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"Failed to compile fire_runtime.c for {arch}: {result.stderr}")
@@ -234,7 +241,7 @@ def link_dylib_with_clang(
     if runtime_obj and os.path.exists(runtime_obj):
         cmd.append(runtime_obj)
     else:
-        cmd.append(get_runtime_object_path(arch))
+        cmd.append(get_runtime_object_path(arch, for_dylib=True))
 
     # Set the install name
     if install_name:

@@ -1429,6 +1429,8 @@ dylib_exports: list = None, globals_base: int = None,
         # same label). Tracked here rather than in the builder because the same
         # guard has to cover the export table and the undefined list too.
         _sym_added = set()
+        # Collect module initializer symbols for __mod_init_func section
+        _mod_init_symbols = []
         for _mis in (info.get("mod_init_syms") or []):
             # `self.asm.labels`, not `info["labels"]`: the floor initializer is
             # an INTERNAL label and `info["labels"]` deliberately omits those.
@@ -1439,6 +1441,7 @@ dylib_exports: list = None, globals_base: int = None,
             if _msym in _sym_added:
                 continue
             _sym_added.add(_msym)
+            _mod_init_symbols.append(_msym)
             builder.add_symbol(Symbol(
                 name=_msym,
                 type=N_SECT,
@@ -1446,6 +1449,10 @@ dylib_exports: list = None, globals_base: int = None,
                 value=_mia - base_addr,
                 extern=True
             ))
+
+        # Add __mod_init_func section for module initializers
+        if _mod_init_symbols:
+            builder.add_mod_init_func(_mod_init_symbols)
 
         # Add symbols for all external symbols (undefined, to be resolved at link)
         external_syms = info.get("external_syms", [])

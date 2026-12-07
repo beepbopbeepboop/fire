@@ -24339,7 +24339,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
 
     all_external_syms = external_syms
 
-    # Use system linker for dylib as well
+    # Use manual Mach-O linker for dylibs (handles __init_offsets correctly)
     from formal.macho import build_macho_dylib_from_object
     binary = build_macho_dylib_from_object(
         obj_bytes,
@@ -24354,7 +24354,9 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         globals_image=globals_image("macho"),
         mod_init_addrs=mod_init_addrs,
         mod_init_syms=info.get("mod_init_syms") or [],
-        data_base=None)
+        data_base=None,
+        code=code,
+        base_addr=TEXT_BASE + code_file)
     # The same two-pass the executable path makes, for the same reason: the
     # library's code and slot words were emitted for `TEXT_BASE + code_file`
     # and `GLOBALS_VM`, but ld64 chooses the header size and places the

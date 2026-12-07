@@ -32,9 +32,11 @@ static void _bm_segv(int sig) {
     backtrace_symbols_fd(_bt, _n, 2);
     _exit(128 + sig);
 }
+#ifndef NO_CONSTRUCTORS
 __attribute__((constructor)) static void _bm_install(void) {
     signal(SIGSEGV, _bm_segv); signal(SIGBUS, _bm_segv); signal(SIGABRT, _bm_segv);
 }
+#endif
 #include <fnmatch.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -226,10 +228,12 @@ static const void *heap_malloc_results_ref = &heap_malloc_results[0];
 static const int *heap_malloc_index_ref = &heap_malloc_index;
 
 // Force emission by using them in a constructor
+#ifndef NO_CONSTRUCTORS
 __attribute__((constructor)) static void init_heap_globals(void) {
     (void)heap_malloc_results;
     (void)heap_malloc_index;
 }
+#endif
 
 /* Heap allocator for the formal backend — wrapper around libc malloc.
  * Exported so the formal backend can allocate closure environments. */
@@ -331,6 +335,7 @@ HEAP_MALLOC_USED void *heap_malloc_results[256];
 HEAP_MALLOC_USED int heap_malloc_index;
 
 // Force definitions by providing explicit initialization
+#ifndef NO_CONSTRUCTORS
 __attribute__((constructor)) static void init_heap_globals(void) {
     int i;
     for (int i = 0; i < 256; i++) {
@@ -338,6 +343,7 @@ __attribute__((constructor)) static void init_heap_globals(void) {
     }
     heap_malloc_index = 0;
 }
+#endif
 
 HEAP_MALLOC_USED void *heap_malloc(int64_t size)
 {
@@ -354,9 +360,11 @@ HEAP_MALLOC_USED void *heap_malloc(int64_t size)
 static void * (*heap_malloc_weak)(int64_t size) = (void *)heap_malloc;
 
 // Force the symbol to be emitted by actually calling it in a constructor
+#ifndef NO_CONSTRUCTORS
 __attribute__((constructor)) static void init_heap_malloc(void) {
     heap_malloc(0);
 }
+#endif
 
 
 
@@ -8400,9 +8408,11 @@ char *mojo_char_to_str(char c) {
     return s;
 }
 
+#ifndef NO_CONSTRUCTORS
 static void __attribute__((constructor)) _mojo_register_char_table(void) {
     for (int i = 0; i < 256; i++) mojo_str_register(_mojo_char_tbl[i]);
 }
+#endif
 
 /* `s[i]` on a str: the character at i, as a 1-character STRING — which is what
  * a Python subscript means, and the same value `mojo_char_to_str` builds. It
@@ -24202,6 +24212,7 @@ int64_t mojo_csv_reader_vf(int64_t lines_word, MojoList *packed, MojoDict *kw)
 
 static MojoVarargFn *_csv_reader_vfn = 0;
 void *mojo_csv_reader_w = 0;
+#ifndef NO_CONSTRUCTORS
 __attribute__((constructor)) static void _mojo_csv_reader_init(void)
 {
     if (!_csv_reader_vfn) {
@@ -24209,3 +24220,4 @@ __attribute__((constructor)) static void _mojo_csv_reader_init(void)
     }
     mojo_csv_reader_w = (void *)_csv_reader_vfn;
 }
+#endif
