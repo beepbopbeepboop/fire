@@ -226,7 +226,7 @@ def fresh_cas():
 
 def build(root, name, expect_ok=True, arch=None):
     out = os.path.join(root, name)
-    argv = ["build", "--formal", "--no-prove", "-o", out]
+    argv = ["build", "--formal", "--no-prove", "-n", "10", "-o", out]
     if arch:
         argv.append(f"--backend={arch}")
     argv.append(os.path.join(root, name.replace(".aout", ".mojo")))
@@ -521,11 +521,14 @@ def test_dependencies_linked_first(tmpdir, _shared):
     fresh_cas()
     _result, out = build(root, "prog.aout")
     r = subprocess.run(["otool", "-L", out], capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if "formal-imports" in l]
+    # Look for the actual dylib names in the @rpath entries
+    lines = [l for l in r.stdout.splitlines() if "@rpath/" in l and ".dylib" in l]
     check(len(lines) == 2, f"expected both module dylibs on the link line, "
                            f"got {lines}")
-    check(os.path.basename(module_dylib("leaf")) in lines[0]
-          and os.path.basename(module_dylib("pkg")) in lines[1],
+    # Extract just the dylib name from @rpath/name.dylib
+    leaf_name = os.path.basename(module_dylib("leaf"))
+    pkg_name = os.path.basename(module_dylib("pkg"))
+    check(leaf_name in lines[0] and pkg_name in lines[1],
           f"dependencies must be linked before their dependents; got {lines}")
 
 
