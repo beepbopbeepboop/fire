@@ -1135,6 +1135,16 @@ dylib_exports: list = None, globals_base: int = None,
         first_func_name = functions[0].name
         self._entry_name = first_func_name if emit_startup else None
         if emit_startup:
+            # The PROCESS entry is the STARTUP STUB, which sits here at
+            # `base_addr` and calls the entry function with the materialised
+            # argument before exiting with its result. The system linker's
+            # `-e,<sym>` names a SYMBOL, so the stub needs one: without it the
+            # image was linked `-e,_<entry function>`, macOS called that
+            # function directly with `(argc, argv, envp)` and every example
+            # computed its answer from the argument count (`sum(10)` returned
+            # `sum(argc)` = 1). `info["entry_sym"]` is that symbol;
+            # `_build_object_file` defines it at the image's first byte.
+            self.asm.label(M.PROGRAM_ENTRY_SYMBOL)
             # **The stack floor is read ONCE, here in the startup stub — and
             # AFTER the `stp` that saves X29/X30.** The read is a `getrlimit`
             # CALL, and a `bl` clobbers X30 (the link register); emitting it
@@ -1242,6 +1252,10 @@ dylib_exports: list = None, globals_base: int = None,
             "labels": {n: a for n, a in self.asm.labels.items()
                        if n not in self._internal_labels},
             "func_name": first_func_name,
+            # The startup stub's own symbol (`emit_startup` only): the system
+            # linker enters an executable by SYMBOL, and the entry FUNCTION is
+            # not it -- the stub is what passes the example's argument.
+            "entry_sym": (M.PROGRAM_ENTRY_SYMBOL if emit_startup else None),
             "external_syms": external_syms,
             "extern_calls": extern_calls,
             # The `BL fflush` inside each of this backend's own bounded stops.
@@ -1435,6 +1449,19 @@ dylib_exports: list = None, globals_base: int = None,
                         value=text_offset,
                         extern=True
                     ))
+
+        # The STARTUP STUB's symbol: the process entry of an executable (the
+        # stub is the image's first byte, so its section offset is 0). Absent
+        # for a compiled dylib, which has no stub.
+        _esym = info.get("entry_sym")
+        if _esym:
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(_esym),
+                type=N_SECT,
+                sect=1,  # __text section
+                value=0,
+                extern=True
+            ))
 
         # Add entry point symbol
         func_name = info.get("func_name") or "__module_body__"

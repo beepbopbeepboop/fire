@@ -96,6 +96,13 @@ MODULE_BODY_NAME = "__module_body__"
 # from N files with one, and the load-time initializer array would then run one
 # file's top level and silently drop the rest -- which is the silent no-op this
 # mechanism exists to end, reintroduced one level down.
+# The STARTUP STUB's symbol: the process entry of an executable image. The
+# stub is emitted at the image's first byte (before every function), calls the
+# entry function with the materialised argument, and exits with its result. A
+# system linker enters by SYMBOL, so this one is defined in the object file;
+# the compiled dylib path has no stub and no such entry.
+PROGRAM_ENTRY_SYMBOL = "__mojo_program_start"
+
 MODULE_BODY_TAG = "_module_body"
 
 

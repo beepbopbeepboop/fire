@@ -1160,6 +1160,16 @@ class X86_64Codegen:
         first_func_name = functions[0].name
         self._entry_name = first_func_name if emit_startup else None
         if emit_startup:
+            # The PROCESS entry is the STARTUP STUB, which sits here at
+            # `base_addr` and calls the entry function with the materialised
+            # argument before exiting with its result. The system linker's
+            # `-e,<sym>` names a SYMBOL, so the stub needs one: without it the
+            # image was linked `-e,_<entry function>`, macOS called that
+            # function directly with `(argc, argv, envp)` and every example
+            # computed its answer from the argument count (`sum(10)` returned
+            # `sum(argc)` = 1). `info["entry_sym"]` is that symbol;
+            # `_build_object_file` defines it at the image's first byte.
+            self.asm.label(M.PROGRAM_ENTRY_SYMBOL)
             # **The stack floor is read FIRST, before anything else in the
             # startup stub.** Both halves of that placement are load-bearing and
             # neither is visible in the emitted text:
@@ -1336,6 +1346,10 @@ class X86_64Codegen:
             # float-repr helper after its bodies (`x86_64_decode.body_end`).
             "image_end": base_addr + len(code),
             "func_name": first_func_name,
+            # The startup stub's own symbol (`emit_startup` only): the system
+            # linker enters an executable by SYMBOL, and the entry FUNCTION is
+            # not it -- the stub is what passes the example's argument.
+            "entry_sym": (M.PROGRAM_ENTRY_SYMBOL if emit_startup else None),
             "external_syms": external_syms,
             "extern_calls": extern_calls,
             # The subset of `extern_calls` this EMITTER made as its own — today
@@ -1535,6 +1549,19 @@ class X86_64Codegen:
                         value=addr - base_addr,
                         extern=True
                     ))
+
+        # The STARTUP STUB's symbol: the process entry of an executable (the
+        # stub is the image's first byte, so its section offset is 0). Absent
+        # for a compiled dylib, which has no stub.
+        _esym = info.get("entry_sym")
+        if _esym:
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(_esym),
+                type=N_SECT,
+                sect=1,  # __text section
+                value=0,
+                extern=True
+            ))
 
         # Add entry point symbol
         func_name = info.get("func_name") or "__module_body__"

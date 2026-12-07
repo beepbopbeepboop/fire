@@ -59,13 +59,19 @@ def link_with_clang(
         cmd.extend(["-Wl,-rpath", rpath_dir])
 
     # Linker flags matching gimple backend
-    # -no_pie is deprecated for arm64 on macOS 15+, so we omit it
-    # The default is PIE which is fine for our use case
     cmd.extend([
         "-Wl,-dead_strip",       # Remove unused code
         "-Wl,-export_dynamic",   # Export all symbols
         f"-Wl,-e,_{entry}",      # Entry point (Mach-O adds leading _)
     ])
+    if arch == "x86_64":
+        # The x86-64 codegen emits addresses as ABSOLUTE values biased for
+        # `TEXT_BASE` (`0x100000000`), which a position-independent image
+        # defeats: under ASLR every such address points outside the mapped
+        # image and the program dies with SIGBUS (138) on its first data
+        # reference. arm64 does not need this (its loads are ADRP-relative) and
+        # macOS 15+ deprecates `-no_pie` there, so the flag is x86-64 only.
+        cmd.append("-Wl,-no_pie")
 
     # Note: libSystem is automatically linked by macOS linker for undefined symbols
     # like getrlimit, printf, etc. Explicit -lSystem causes duplicate library warning.

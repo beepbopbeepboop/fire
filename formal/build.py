@@ -1655,7 +1655,11 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                   "path": d.get("path"),
                   "symbols": set((d.get("map") or {}).keys())}
                  for d in dylibs] or None,
-        entry=info.get("func_name") or "__module_body__")
+        # The STARTUP STUB, not the entry function: the stub materialises the
+        # example's argument and exits with the result. `entry_sym` is present
+        # for an executable (emit_startup=True) and absent for a library.
+        entry=(info.get("entry_sym") or info.get("func_name")
+               or "__module_body__"))
     return code, info, all_external_syms, binary, runtime_calls
 
 
