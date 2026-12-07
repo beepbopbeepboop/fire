@@ -1432,12 +1432,17 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # generator slots; the module's own statements are appended
                 # for ITS imports, so a generator reached through a chain of
                 # imports sees every call site compiled before it.
-                gimple_codegen.gimple_gen_coro._PY_SRC[0] = str(_abspath).endswith('.py')
-                stmts, _ss_meta = gimple_codegen.gimple_gen_coro.lower(
-                    stmts, gen._closure_call_stmts, module_name)
+                # One-hop calls into gimple_codegen: the two-hop
+                # `gimple_codegen.gimple_gen_coro.lower(...)` spelling is a module-attribute
+                # read the compiled compiler resolved at RUN time and missed
+                # (`AttributeError: gimple_gen_coro` compiling an imported module).
+                _ss_pair: list = gimple_codegen.coro_lower_imported(
+                    stmts, gen._closure_call_stmts, module_name, str(_abspath))
+                stmts = _ss_pair[0]
+                _ss_meta = _ss_pair[1]
                 temp_gen._closure_call_stmts = gen._closure_call_stmts + [stmts]
                 if _ss_meta:
-                    gimple_codegen.gimple_gen_coro.register(temp_gen, _ss_meta)
+                    gimple_codegen.coro_register_imported(temp_gen, _ss_meta)
                     publish_a3_generators(temp_gen, _ss_meta)
 
                 code = temp_gen.gen_module(stmts)
@@ -1643,11 +1648,20 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # spelling; rolling them back exposed a measured
                 # `conflicting types` on c_analyzer/__main__.py).
                 for _k in list(gen._imported_func_home.keys() - imported_func_home_before):
-                    del gen._imported_func_home[_k]
+                    # Guarded: the compiled compiler's set difference can hand back a key
+                    # the dict no longer holds (`KeyError: 0` masked the real error).
+                    if _k in gen._imported_func_home:
+                        del gen._imported_func_home[_k]
                 for _k in list(gen._imported_struct_home.keys() - imported_struct_home_before):
-                    del gen._imported_struct_home[_k]
+                    # Guarded: the compiled compiler's set difference can hand back a key
+                    # the dict no longer holds (`KeyError: 0` masked the real error).
+                    if _k in gen._imported_struct_home:
+                        del gen._imported_struct_home[_k]
                 for _k in list(gen._inline_module_qualifiers.keys() - inline_mod_qual_before):
-                    del gen._inline_module_qualifiers[_k]
+                    # Guarded: the compiled compiler's set difference can hand back a key
+                    # the dict no longer holds (`KeyError: 0` masked the real error).
+                    if _k in gen._inline_module_qualifiers:
+                        del gen._inline_module_qualifiers[_k]
                 # doc/OWNERSHIP_MODEL.md Phase 3's per-function state
                 # (gimple_gen_infra.py's begin_function/_owned_free_
                 # candidates) is NOT tied to modules_before/etc like the

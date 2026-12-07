@@ -7270,6 +7270,21 @@ def _write_tsolve_ledger(gen) -> None:
                 % (counts['early'], counts['conflict'], counts['undecided'], counts['shadow']))
 
 
+def coro_lower_imported(stmts: list, call_stmts: list, module_name: str, abspath: str) -> list:
+    """The A3 stack-switch lowering of an IMPORTED module's statements, as `[stmts, meta]`.
+
+    A one-hop entry for `emit_resolve._compile_imported_module`: it used to spell
+    `gimple_codegen.gimple_gen_coro.lower(...)`, a module-attribute read of a
+    module attribute that the compiled compiler resolved at run time and missed."""
+    gimple_gen_coro._PY_SRC[0] = abspath.endswith('.py')
+    res = gimple_gen_coro.lower(stmts, call_stmts, module_name)
+    return [res[0], res[1]]
+
+
+def coro_register_imported(temp_gen, meta) -> None:
+    gimple_gen_coro.register(temp_gen, meta)
+
+
 def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = "",
                   link_mode: bool = False, auto_gpu: bool = True, gpu_target: str = 'metal'):
     """Shared driver behind every public compile_* entry point.
