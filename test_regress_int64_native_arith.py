@@ -337,6 +337,25 @@ def main():
     print(toggle(97))
 ''',
      '97\n65\n', ['mojo_box_int'], ['mojo_box_double']),
+    # --- bignum ordering comparisons (cmp-order fix, 2026-12-06) -------------
+    # `2 ** 100 > 2 ** 99` compared the two 'I' box POINTERS as integers
+    # (heap-address order, exit 0). The comparison tail routes may-be-box
+    # orderings through `mojo_cmp_ord` — exact limb ordering, NaN False for
+    # all four operators, exact bigint-vs-double — and min/max's INT fold,
+    # the same gap at a second site, rides the same helper. The list-form
+    # min/max and sorted() are a filed residual (the runtime's
+    # sort/extreme comparisons), not pinned here.
+    ("bignum_order_cmp", '''\
+def main():
+    print(2 ** 100 > 2 ** 99)
+    print(2 ** 100 < 2 ** 99)
+    x = (-2) ** 101
+    print(x < 0)
+    print(min(2 ** 100, 2 ** 99))
+    print(max(-2 ** 100, -5))
+''',
+     'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
+     ['mojo_cmp_ord'], []),
 ]
 
 
