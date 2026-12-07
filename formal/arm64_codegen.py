@@ -1144,7 +1144,9 @@ dylib_exports: list = None, globals_base: int = None,
             # computed its answer from the argument count (`sum(10)` returned
             # `sum(argc)` = 1). `info["entry_sym"]` is that symbol;
             # `_build_object_file` defines it at the image's first byte.
-            self.asm.label(M.PROGRAM_ENTRY_SYMBOL)
+            startup_label = M.PROGRAM_ENTRY_SYMBOL
+            self.asm.label(startup_label)
+            startup_offset = self.asm.labels[startup_label]
             # **The stack floor is read ONCE, here in the startup stub — and
             # AFTER the `stp` that saves X29/X30.** The read is a `getrlimit`
             # CALL, and a `bl` clobbers X30 (the link register); emitting it
@@ -1249,6 +1251,7 @@ dylib_exports: list = None, globals_base: int = None,
             "base_addr": base_addr,
             "entry_offset": self.asm.labels.get(first_func_name, 0),
             "func_offset": self.asm.labels.get(first_func_name, 0),
+            "startup_offset": startup_offset if emit_startup else 0,
             "labels": {n: a for n, a in self.asm.labels.items()
                        if n not in self._internal_labels},
             "func_name": first_func_name,
