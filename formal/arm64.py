@@ -1072,8 +1072,16 @@ class Assembler:
 
             struct.pack_into('<I', self.sections["text"], idx, insn)
         if self.skip_adrp_resolution:
-            # Keep adrp relocs for Mach-O object file emission
-            self.relocs = [(k, l, p) for k, l, p in self.relocs if k == "adrp"]
+            # Keep adrp relocs for Mach-O object file emission, and the `rel`
+            # ones too: a branch to a label in THIS object needs a real
+            # BRANCH26 relocation, or `-dead_strip` deletes the callee it
+            # cannot see a reference to and the baked delta points into
+            # whatever moved into its place (`arm64_codegen._build_object_file`
+            # zeroes the addend and emits the relocation).
+            # (`rel` sites are kept, but only `bl` ones are turned into
+            # object relocations -- see `arm64_codegen._build_object_file`.)
+            self.relocs = [(k, l, p) for k, l, p in self.relocs
+                           if k in ("adrp", "rel")]
         else:
             self.relocs.clear()
 

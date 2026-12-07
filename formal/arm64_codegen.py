@@ -1349,12 +1349,55 @@ dylib_exports: list = None, globals_base: int = None,
         from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation, Section
         from formal.macho_object import add_external_call_reloc, macho_symbol_name
         from formal.macho_object import Arm64Reloc
+        import struct
+
+        # LOCAL BRANCHES CARRY A RELOCATION TOO, and this is the whole reason
+        # a module library used to die on the first call into its own code.
+        #
+        # `resolve()` patches a `bl`/`b` to a local label with the delta the
+        # CODEGEN's layout implies, and the object then has no record that the
+        # branch targets that atom at all. A dylib is linked with
+        # `-dead_strip`, whose roots are the exported symbols only: an internal
+        # helper reached through such a branch (ast.mojo's `_lex`, shlex's
+        # scanners, re's parser) has NO incoming relocation, so ld64 considers
+        # it dead, deletes it, and compacts the section. The branch keeps its
+        # old delta and lands in the middle of whatever moved into that place --
+        # measured: `tokenize_from`'s `bl _lex` landed 0x45d0 BEFORE the dylib's
+        # __TEXT, in unmapped memory, because everything between the two atoms
+        # had been stripped (object __text 0x1bb98, linked __text 0x7a74).
+        #
+        # So a CALL becomes a real ARM64_RELOC_BRANCH26 against a local
+        # symbol. Its addend is the instruction's own imm26, so that field is
+        # ZEROED here: ld64 writes target - pc itself, which is also what keeps
+        # the call right after dead_strip moves either end.
+        #
+        # ONLY `bl`, never `b`. A relocation target becomes an ATOM boundary,
+        # and atoms are laid out (and dead-stripped) independently: a `b` to a
+        # loop head is a label in the MIDDLE of a function, so relocating it
+        # splits the function at the loop head and the fall-through remainder
+        # -- which no relocation refers to -- is dropped. Measured: doing this
+        # for `b` too made `show`'s body end after 176 bytes and fall through
+        # into the next function. A `bl` target is a function entry, which is
+        # already a boundary, so nothing falls through it.
+        code = bytearray(code)
+        _local_branch_relocs: list[tuple[str, int]] = []
+        for kind, label, pos in self.asm.relocs:
+            if kind != "rel" or label not in self.asm.labels:
+                continue
+            text_offset = pos - base_addr
+            if not 0 <= text_offset <= len(code) - 4:
+                continue
+            insn = struct.unpack_from("<I", code, text_offset)[0]
+            if (insn >> 26) != 0x25:                 # BL
+                continue
+            struct.pack_into("<I", code, text_offset, insn & 0xFC000000)
+            _local_branch_relocs.append((label, text_offset))
 
         # Create object builder
         builder = MachOObjectBuilder()
 
         # Emit the code into __text section
-        builder.emit_code("__text", code)
+        builder.emit_code("__text", bytes(code))
 
         # Emit the module-global DATA image (module slots, the reserved stack
         # words, container blobs). `build.globals_base` maps the segment at a
@@ -1413,6 +1456,27 @@ dylib_exports: list = None, globals_base: int = None,
                     r_extern=True,
                     r_type=Arm64Reloc.PAGEOFF12
                 ))
+
+        # The local-branch relocations the block above prepared: one symbol per
+        # target label (shared with the adrp block, which may already have
+        # defined it -- a duplicate symbol name is a link failure), then a
+        # BRANCH26 whose addend is the zeroed imm26.
+        for label, text_offset in _local_branch_relocs:
+            if label not in builder.symbol_map:
+                builder.add_symbol(Symbol(
+                    name=label,
+                    type=N_SECT,
+                    sect=1,          # __text
+                    value=self.asm.labels[label] - base_addr,
+                    extern=False))
+            sym_idx = builder.get_symbol_index(label)
+            builder.add_relocation("__text", Relocation(
+                r_address=text_offset,
+                r_symbolnum=sym_idx,
+                r_pcrel=True,
+                r_length=2,
+                r_extern=True,
+                r_type=Arm64Reloc.BRANCH26))
 
         # The load-time initializer array's own symbols. `link.py` exports
         # these (an exported symbol is a `-dead_strip` root; the array holds

@@ -1459,12 +1459,46 @@ class X86_64Codegen:
         from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation, Section
         from formal.macho_object import add_external_call_reloc, macho_symbol_name
         from formal.macho_object import Arm64Reloc, X86_64Reloc
+        import struct
+
+        # LOCAL BRANCHES CARRY A RELOCATION TOO — the x86-64 half of the note
+        # in `arm64_codegen._build_object_file`. A `call`/`jmp` to a label in
+        # THIS object is patched by `resolve()` and then forgotten, so a module
+        # dylib's `-dead_strip` (whose only roots are the exports) deletes the
+        # internal helper it cannot see a reference to and compacts the
+        # section; the baked rel32 then lands 30 KB from where it was aimed.
+        # The rel32 addend is the field's own value, so it is ZEROED and the
+        # relocation recomputes target - (pc + 4).
+        #
+        # ONLY `call` (opcode E8), never a `jmp`/`jcc`. A relocation target
+        # becomes an ATOM boundary, and atoms are laid out and dead-stripped
+        # independently: a `jmp` to a loop head is a label in the MIDDLE of a
+        # function, so relocating it splits the function there and the
+        # fall-through remainder -- which nothing refers to -- is dropped (the
+        # arm64 half of this note has the measurement). A call target is a
+        # function entry, which is already a boundary. `j8` needs no case at
+        # all: its whole range is shorter than the smallest gap between atoms,
+        # so it can only be intra-function.
+        code = bytearray(code)
+        _local_branch_relocs: list[tuple[str, int]] = []
+        for kind, label, pos in self.asm.relocs:
+            if kind != "j32" or label not in self.asm.labels:
+                continue
+            text_offset = pos - base_addr
+            if not 0 <= text_offset <= len(code) - 4:
+                continue
+            if not 0 <= text_offset - 1 < len(code):
+                continue
+            if code[text_offset - 1] != 0xE8:        # CALL rel32
+                continue
+            struct.pack_into("<i", code, text_offset, 0)
+            _local_branch_relocs.append((label, text_offset))
 
         # Create object builder
         builder = MachOObjectBuilder(arch="x86_64")
 
         # Emit the code into __text section
-        builder.emit_code("__text", code)
+        builder.emit_code("__text", bytes(code))
 
         # Emit the module-global DATA image (module slots, the reserved stack
         # words, container blobs). `build.globals_base` maps the segment at a
@@ -1514,6 +1548,26 @@ class X86_64Codegen:
                     r_extern=True,
                     r_type=X86_64Reloc.SIGNED
                 ))
+
+        # The local-branch relocations prepared above: the target's symbol
+        # (shared with the RIP-relative block, which may already have defined
+        # it), then a 32-bit BRANCH.
+        for label, text_offset in _local_branch_relocs:
+            if label not in builder.symbol_map:
+                builder.add_symbol(Symbol(
+                    name=label,
+                    type=N_SECT,
+                    sect=1,          # __text
+                    value=self.asm.labels[label] - base_addr,
+                    extern=False))
+            sym_idx = builder.get_symbol_index(label)
+            builder.add_relocation("__text", Relocation(
+                r_address=text_offset,
+                r_symbolnum=sym_idx,
+                r_pcrel=True,
+                r_length=2,
+                r_extern=True,
+                r_type=X86_64Reloc.BRANCH))
 
         # The load-time initializer array's own symbols. `link.py` exports
         # these (an exported symbol is a `-dead_strip` root; the array holds
