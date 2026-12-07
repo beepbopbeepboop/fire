@@ -35,7 +35,7 @@ import dataclasses
 import os
 
 import fire_compiler as N
-from fire_compiler import for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list
+from fire_compiler import _ast_field_names, for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list
 
 
 def _cm_as_str(x) -> str:
@@ -202,11 +202,12 @@ def _walk(node, stop_at_defs=False):
         result.append(cur)
         if stop_at_defs and cur is not node and isinstance(cur, N.FunctionDef):
             continue
-        d = getattr(cur, '__dict__', None)
-        if not d:
+        fnames = _ast_field_names(cur)
+        if not fnames:
             continue
         children = []
-        for v in d.values():
+        for fname in fnames:
+            v = getattr(cur, fname, None)
             if isinstance(v, list):
                 for x in v:
                     if hasattr(x, '__dict__'):
@@ -3043,9 +3044,10 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
                                              _async_result_kind(m))
                         _walk_async_funcs(getattr(m, 'body', []) or [], inside_ordinary_func=False, inside_async_func=is_async)
                 continue
-            for k, v in list(getattr(n, '__dict__', {}).items()):
-                if k in ('line', 'col'):
+            for k in _ast_field_names(n):
+                if k == 'line' or k == 'col':
                     continue
+                v = getattr(n, k, None)
                 if isinstance(v, list):
                     _walk_async_funcs(v, inside_ordinary_func, inside_async_func)
                 elif hasattr(v, '__dict__') and v is not n:
@@ -6269,33 +6271,45 @@ def _dead_branch_calls(stmts, out: set) -> None:
     """
     for st in (stmts or []):
         # A dead ternary can sit inside any expression statement, not just a
-        # branch: `print(f(...) if False else "x")` is the funcs/21 shape.
+        # branch: `print(f(...) if False else "x")` is the funcs/21 shape. One walk of each
+        # top-level statement's whole subtree finds every such ternary under it, so the recursion in
+        # `_dead_branch_walk` does not repeat it per nested statement (that re-walked a statement's
+        # subtree once per nesting level, building a full node list each time).
         _dead_ternary_calls(st, out)
+    _dead_branch_walk(stmts, out)
+
+
+def _dead_branch_walk(stmts, out: set) -> None:
+    """The branch-structure half of `_dead_branch_calls`: calls under a statically-false `if`/`while`."""
+    for st in (stmts or []):
         if isinstance(st, N.IfStmt):
             if _statically_false(st.condition):
                 _collect_call_ids(st.then_body, out)
             else:
-                _dead_branch_calls(st.then_body, out)
+                _dead_branch_walk(st.then_body, out)
             for _cond, _body in (getattr(st, 'elifs', None) or []):
                 if _statically_false(_cond):
                     _collect_call_ids(_body, out)
                 else:
+                    # An `elif` body is a (cond, body) TUPLE in `elifs`, which `_walk` does not
+                    # descend into, so the ternary scan of the enclosing statement never saw it:
+                    # take the full entry point, which scans each of its statements.
                     _dead_branch_calls(_body, out)
-            _dead_branch_calls(getattr(st, 'else_body', None), out)
+            _dead_branch_walk(getattr(st, 'else_body', None), out)
         elif isinstance(st, N.WhileStmt):
             if _statically_false(st.condition):
                 _collect_call_ids(getattr(st, 'body', None), out)
             else:
-                _dead_branch_calls(getattr(st, 'body', None), out)
+                _dead_branch_walk(getattr(st, 'body', None), out)
         elif isinstance(st, N.ForStmt):
-            _dead_branch_calls(getattr(st, 'body', None), out)
+            _dead_branch_walk(getattr(st, 'body', None), out)
         elif isinstance(st, N.FunctionDef):
             continue
         else:
             for _attr in ('body', 'then_body', 'else_body', 'finalbody'):
                 _sub = getattr(st, _attr, None)
                 if isinstance(_sub, list):
-                    _dead_branch_calls(_sub, out)
+                    _dead_branch_walk(_sub, out)
 
 
 def _dead_ternary_calls(node, out: set) -> None:

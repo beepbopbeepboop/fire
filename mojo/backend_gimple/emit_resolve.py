@@ -721,6 +721,35 @@ def _load_mojoc_signatures(gen, path: str, module_name: str = None) -> None:
             _pkg_recs.setdefault(_pkg, _pkg_recs.get(_canon_name, _entry))
 
 
+def _release_import_snapshots(a: set, b: set, c: set, d: set, e: set, f: set, g: set, h: set,
+                              i: set, j: set, k: set, l: set, m: set, n: set, o: set, q: set,
+                              r: set, t: set) -> None:
+    """Give back the rollback snapshots `_compile_imported_module` copies before each import.
+
+    They are read only by the `except` rollback, so once an attempt has returned or been rolled
+    back they are dead; `.clear()` is the one way a compiled set returns its table (a function
+    with a `try` gets no automatic frees, so each of the ~2,900 imports of a `--dump-full` used
+    to leave about eighteen copies of the whole registries behind for good)."""
+    a.clear()
+    b.clear()
+    c.clear()
+    d.clear()
+    e.clear()
+    f.clear()
+    g.clear()
+    h.clear()
+    i.clear()
+    j.clear()
+    k.clear()
+    l.clear()
+    m.clear()
+    n.clear()
+    o.clear()
+    q.clear()
+    r.clear()
+    t.clear()
+
+
 def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     """Find and compile an imported .mojo/.py module, extracting type
     information.
@@ -1582,6 +1611,14 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                         gen._all_transitive_stmts_ids.add(_tsid)
                         gen._all_transitive_stmts_ordered.append(_ts)
                 # Return both code and parsed statements
+                _release_import_snapshots(modules_before, ptr_helpers_before, emitted_structs_before,
+                                          inline_defs_before, emitted_allocs_before, funcptr_needed_before,
+                                          funcptr_emitted_before, str_pool_declared_before,
+                                          emitted_c_helpers_before, regex_progs_defined_before,
+                                          emitted_list_marshalling_before, emitted_singletons_before,
+                                          stub_syms_before, auto_stubbed_before, compiling_paths_before,
+                                          imported_func_home_before, imported_struct_home_before,
+                                          inline_mod_qual_before)
                 return (code, stmts)
             except Exception as e:
                 # `print`, NOT `sys.stderr.write`: the self-hosted backend
@@ -1711,6 +1748,14 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # rolled back. Partial data from a failed compilation (e.g. build_stdlib_dylib
                 # failing but having populated its globals) is still needed so that the
                 # module's globals struct typedef can be emitted for callers that reference it.
+                _release_import_snapshots(modules_before, ptr_helpers_before, emitted_structs_before,
+                                          inline_defs_before, emitted_allocs_before, funcptr_needed_before,
+                                          funcptr_emitted_before, str_pool_declared_before,
+                                          emitted_c_helpers_before, regex_progs_defined_before,
+                                          emitted_list_marshalling_before, emitted_singletons_before,
+                                          stub_syms_before, auto_stubbed_before, compiling_paths_before,
+                                          imported_func_home_before, imported_struct_home_before,
+                                          inline_mod_qual_before)
                 continue
 
     # Module not found (e.g. stdlib module like sys, os)

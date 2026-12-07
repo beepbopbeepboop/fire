@@ -192,14 +192,19 @@ def _walk_ast_into(node, out, _depth=0, _from=0):
         return
     if _from:
         _nk = _nid(node)
-        _par: list = _as_list(_WALK_AST_PARENTS.get(_nk, []))
-        if len(_par) == 0:
+        # Membership, not `.get(_nk, [])`: the default list was allocated on EVERY visit,
+        # hit or miss, and a compiled list is never freed.
+        if _nk in _WALK_AST_PARENTS:
+            _par: list = _as_list(_WALK_AST_PARENTS[_nk])
+            if len(_par) == 0:
+                _WALK_AST_PARENTS[_nk] = [_from]
+            elif _par[-1] != _from:
+                # One dict write per descended node, which the memo is what makes
+                # affordable: a descent only happens on a cache MISS, so this is
+                # once per node per compile and not once per visit.
+                _par.append(_from)
+        else:
             _WALK_AST_PARENTS[_nk] = [_from]
-        elif _par[-1] != _from:
-            # One dict write per descended node, which the memo is what makes
-            # affordable: a descent only happens on a cache MISS, so this is
-            # once per node per compile and not once per visit.
-            _par.append(_from)
     if _depth > _WALK_AST_MAX_DEPTH:
         return
     if isinstance(node, list) or isinstance(node, tuple):
@@ -279,9 +284,10 @@ def _walk_ast(node):
     A one-node result is not memoized: it is a leaf, so there is nothing to
     reuse, and caching it would pin every distinct scalar ever walked."""
     key = _nid(node)
-    hit: list = _as_list(_WALK_AST_MEMO.get(key, []))
-    if len(hit) == 2:
-        return _as_list(hit[1])
+    if key in _WALK_AST_MEMO:
+        hit: list = _as_list(_WALK_AST_MEMO[key])
+        if len(hit) == 2:
+            return _as_list(hit[1])
     out = []
     _walk_ast_into(node, out)
     if len(out) > 1:

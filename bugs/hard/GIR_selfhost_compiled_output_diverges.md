@@ -481,6 +481,91 @@ Hazards the compiled compiler has, each found and fixed on the way (rules for ne
 - a dynamic `os.path.X` with no lowering raises AttributeError; `re.sub` callbacks see group 0 only.
 Also: `_local_bindings` was one walk per name (26 min dump) and is now one cached walk per body.
 
+## Status 2026-12-07 — `--dump-full ../fire.py` no longer crashes; it is correct but over the 60-minute step limit
+
+`bootstrap-stage2-transitive` (`cd stage2 && ./mojo --dump-full ../fire.py`) now runs to the 150-minute
+test ceiling with ZERO errors (`s2t15`, `s2t19`: rc=124, peak 31-39 GB, no `# ERROR` line), so the
+remaining failure is TIME and MEMORY, not output. What got it there, each a committed fix (branch
+`gir-perf`; master was mid-merge in `formal/macho.py` when these landed):
+- `mojo_list_slot_kind` read past the NUL-terminated kinds string and boxed struct pointers (`AttributeError: line`).
+- `Summarizer._push/_pop`, `find_*_in`, `scope.cls`: None through a tuple slot / `object` field, mixed-kind
+  list rows and `.get()`-miss truthy Nones (homogeneous lists, membership tests, `scope.cls != ''`).
+- the tokenizer's per-line `reversed(out)` copy and the per-character `strlen`/code-point scans were
+  quadratic (runtime resume cache + length cache), and a look-behind `src[i - 1]` rescanned from byte 0
+  (the resume cache now walks back).
+- `coro_lower_imported` / `coro_register_imported`: two-hop module attribute reads
+  (`gimple_codegen.gimple_gen_coro.lower`) are missed at run time; one-hop helpers instead.
+- `imports.is_stdlib_module` (a frozen name table): the compiled binary cannot run
+  `importlib.util.find_spec`, so `import os/ctypes/hashlib` reported "unable to locate module".
+- `_wrap_signed64`: a literal of 19+ digits reached the bignum branch, `int('1844...')` is `-1` compiled, and
+  the bignum subtract faulted. Now wrapped on the decimal text with two 32-bit limbs (equal to CPython on 40k values).
+- `module_gen.xg_record_scalar_args`: `_xenc is not None` on a value from a `(call, enc)` tuple slot (None
+  compiled is not what `is not None` tests) passed a null def to `scope_index`; `isinstance(.., FunctionDef)`.
+- runtime: `_key_is_int_text` (every str-keyed dict probe) and `_class_find` were linear scans; now hash indexes.
+
+2026-12-07 later, measured on the rebuilt stage 2 (branch `gir-perf2`): (a) `_drop_unreferenced_unimpl_stubs` ran a
+lookaround regex over every part of every module; one 25-minute sample of `--dump-full ../fire.py` was 95%
+`fre_run` under that call. Replaced by `_names_identifier` (`str.find` + boundary test, equal to the regex on 60k
+random strings). (b) With that gone the run is no longer time-bound, it is MEMORY-bound: `s2t21` hit a 55 GB
+ceiling in ~10 min and `s2t22` hit 96 GB (the `stage` class) in ~15 min, with the profile then dominated by
+registry probes (`_pr_has`/`_pr_home` via `mojo_is_boxed`, `mojo_is_registered_list`...) because the `_reg_*`
+tables hold tens of millions of entries and every probe is a cache miss. (c) Reference point: CPython's
+`python3 fire.py --dump-full fire.py` peaks at 9.8 GB in 7.5 min (2889 `_compile_imported_module` calls, ~30M set
+elements snapshotted across 14 rollback sets). (d) Heap of a 100 s `--dump-full ../imports.py`: 7.4 GB, 91.7M live
+blocks (avg 76 B), ~2 GB of it the big registry/kinds tables (1.3 GB + 0.5 GB single blocks). So the compiled
+compiler needs ~10-20x CPython's memory and cannot be rescued by a bigger ceiling (the machine has 128 GB).
+THE NEXT STEP IS MEMORY RECLAMATION, not another hot spot: nothing the compiler allocates is ever freed
+(`_reg_dict`/`_reg_box`/`_reg_tuple`/kinds rows keep every dict, list and box reachable, ~1 KB and ~13,500
+allocations per trivial function). Ordered options: (1) extend `ownership_destruct.py`/`_emit_owned_local_frees` past
+its "no try/except, no nested def" exclusion (the big compiler functions all have one; `_compile_imported_module`
+alone snapshots ~15 sets per call and frees none); (2) stop registering short-lived boxes/lists (a per-call arena
+reset around `_walk`-style passes); (3) a precise sweep over the registries, since they already enumerate every
+list/dict/box; measure each with `heap <pid> -s` and `malloc_history -callTree -invert` on `--dump-full ../imports.py`
+(100 s, 7 GB) rather than on `fire.py`.
+
+MEMORY/TIME PROFILE (measured earlier; superseded in part by the paragraph above). The compiler allocates and never frees: about 2 MB and 13,500
+allocations per trivial function (1600 one-line functions: 3.3 GB, 100 s; hello world 44 MB). Only ~2% is
+unreachable because `_reg_dict`/`_reg_box`/`_reg_tuple` keep every dict, list and box reachable.
+`malloc_history` puts `mojo_dict_new` first: `_mojo_dispatch_asdict` per AST node per walk in
+`middle/coro.py::_walk` (passes `scan_callsite_param_kinds`, `dead_ternary_calls`,
+`compute_pointer_evidence`), then function-local dicts in `quick_type_raw`, `closure_info_for_ident`,
+`param_ctype`, `infer_local_var_types_core`, `infer_param_types`. NEXT STEP, in order: (1) iterate a node's
+fields without building a dict per visit in the coroutine pre-pass walker; (2) free function-local dicts
+(`doc/OWNERSHIP_MODEL.md` Phase 3); (3) re-sample the real run (`sample <pid> 30`) at 25/50/80 minutes to
+find what dominates after (1)-(2). Stage 3, `bootstrap-verify` and `bootstrap-validate` have not run.
+
+## Status 2026-12-07b — the memory wall moved: the full `fire.py` run now passes 16 minutes at about 50 GB
+
+Measured with `stage2/mojo --dump-full ../fire.py` under `tools/memslot.py --gb 96`, one binary per row:
+
+| run | binary adds | RSS at 5 / 12 min | result |
+|---|---|---|---|
+| s2t25 | snapshot release, trie probe by path, keyword lists | 25.7 / 68.9 GB | killed at 96 GB, ~15 min |
+| s2t26 | + `coro._walk`/`_walk_ast_into` without per-node dicts and lists | 23.9 / 60.7 GB | killed at 96 GB, ~16 min |
+| s2t27 | + `candidate_rules` type-code fast path, lazy `_all_nodes`, erased-None fixes | ~14 (at 4 min) / 62.9 GB | still running at 17+ min, 45-51 GB (memory FELL after 12 min) |
+
+What landed (all on `gir-perf2`, each rebuilt with `bootstrap-stage1-transitive bootstrap-stage2-cc` 4/4, and each
+output compared with the previous stage 2 on `cas.py --dump-full`, identical after path normalisation; `c_oracle`
+289 programs + 35 coroutine programs byte-identical for the walker commits):
+- `ast_rewriter.candidate_rules` returns one shared empty list for a term whose type code no rule starts with (101 of
+  455,757 real terms have any candidate), instead of a discriminator list, two strings and a joined key per node.
+- `coro._walk`, `register_async_result_kinds._walk_async_funcs` and `fire_compiler._scan_yield_bearing` read a node's
+  children through one cached per-class field-name list (`fire_compiler._ast_field_names`), not `__dict__` /
+  `dataclasses.fields` per node. `exprtypes._walk_ast_into` no longer allocates a default list per lookup.
+- `_dead_branch_calls` walks each top-level statement once for dead ternaries (it re-walked a statement's subtree
+  once per nesting level); `_all_nodes` is built at the first namedtuple instead of for every module.
+- Two erased-None sites that dropped imported modules with `AttributeError: name` (found by an lldb breakpoint on
+  `mojo_raise_attribute_error`): `ownership_destruct`'s `callee` (`isinstance(callee, N.FunctionDef)`), and
+  `presence_set_emit`'s unannotated `sdef`.
+
+Still open, in order:
+1. One `# ERROR: compiling imported module 'mojo.middle.module_shared' ... ValueError: not enough values to unpack
+   (expected 2, got 0)` in the full run: a module is silently dropped. Break on `mojo_raise_unpack_error` the same
+   way (the unpack is in compiled-compiler code, not in `module_shared.py`'s own try/except at line 753).
+2. The run has not yet been seen to finish; the stage-2 transitive step still needs a time and memory ceiling it fits.
+3. Live data is about 10 GB (CPython's peak for the same job); everything above that is garbage the compiled runtime
+   never frees. Registry tables alone were 17 GB at 12 min (`_kinds` rows 40 B at load <= 0.5, `_PtrReg`).
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min

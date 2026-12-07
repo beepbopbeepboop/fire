@@ -508,7 +508,10 @@ def _call_arg_is_safe(idx: int, in_closure: bool, is_whitelisted_builtin: bool, 
         return False
     if is_whitelisted_builtin:
         return True
-    if callee is None:
+    # `isinstance`, not `is None`: `callee` is an untyped `funcs[...]`/`methods[...]` read or a
+    # miss, and compiled a miss is a boxed None that is not `None` -- `callee.name` then raised
+    # `AttributeError: name` and the whole imported module was dropped from the closure.
+    if not isinstance(callee, N.FunctionDef):
         return False
     real_idx = idx + offset
     if not (0 <= real_idx < len(param_names)):
@@ -578,7 +581,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         _call = _as_callexpr_node(node)
         _cfn = _call.func
         callee = None if in_closure else _resolve_callee(_cfn, funcs, methods)
-        if (callee is not None and isinstance(_cfn, N.IdentExpr)
+        if (isinstance(callee, N.FunctionDef) and isinstance(_cfn, N.IdentExpr)
                 and (_as_ident_node(_cfn).name in facts.assign_count
                      or _as_ident_node(_cfn).name in facts.disqualified)):
             # The caller assigns or receives a local of this name (a function
@@ -599,7 +602,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         if _is_member:
             if isinstance(_cm.obj, N.IdentExpr):
                 _has_recv = True
-        if (callee is None and not in_closure and _has_recv):
+        if (not isinstance(callee, N.FunctionDef) and not in_closure and _has_recv):
             _rn = _as_str(_as_ident_node(_cm.obj).name)
             _sb = ''
             if _rn in facts.struct_bound:
@@ -633,8 +636,9 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
             if isinstance(_cfn, N.IdentExpr):
                 if _as_ident_node(_cfn).name in _NONRETAINING_BUILTINS:
                     is_whitelisted_builtin = True
-        param_names = [p[0] for p in callee.params] if callee else []
-        offset = 1 if (callee and _is_member) else 0
+        _have_callee = isinstance(callee, N.FunctionDef)
+        param_names = [p[0] for p in callee.params] if _have_callee else []
+        offset = 1 if (_have_callee and _is_member) else 0
 
         for i, a in enumerate(_call.args):
             if isinstance(a, N.IdentExpr):
@@ -649,7 +653,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         for kw_name, v in (_call.kwargs or []):
             if isinstance(v, N.IdentExpr):
                 safe = (not in_closure) and (is_whitelisted_builtin or (
-                    callee is not None
+                    _have_callee
                     and _param_is_nonescaping(callee, kw_name, funcs, methods, facts)))
                 if not safe:
                     facts.disqualify(v.name)

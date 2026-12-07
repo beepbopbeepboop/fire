@@ -123,12 +123,29 @@ def _wrap_signed64(v: int) -> int:
             return v
         if _neg and _l <= '9223372036854775808':
             return v
-    # CPython-only bignum: wrap modulo 2**64, then to signed.
-    _two64 = int('18446744073709551616')
-    v = v % _two64
-    if v >> 63:
-        v = v - _two64
-    return v
+    # Wider than int64: wrap modulo 2**64 on the DECIMAL TEXT with two 32-bit limbs, so no
+    # operand ever exceeds ~2**36 and nothing here needs a bignum. (The compiled path used to
+    # take `int('1844...')` to -1 and then crash in the bignum subtract, so the former
+    # `v % 2**64` branch was only ever right under CPython.) Limbs are built from 65536 * 65536
+    # because a literal wider than `int` is itself unsafe self-hosted.
+    _m16 = 65536
+    _m32 = _m16 * _m16
+    _hi = 0
+    _lo = 0
+    for _ch in _l:
+        _lo = _lo * 10 + (ord(_ch) - 48)
+        _hi = (_hi * 10 + _lo // _m32) % _m32
+        _lo = _lo % _m32
+    if _neg:
+        # two's-complement negate the 64-bit pair
+        _nb = 0
+        if _lo != 0:
+            _nb = 1
+        _lo = (_m32 - _lo) % _m32
+        _hi = (_m32 - _hi - _nb) % _m32
+    if _hi >= _m32 // 2:
+        _hi = _hi - _m32
+    return _hi * _m32 + _lo
 
 def _signed_int64(value: int) -> int:
     return _wrap_signed64(value)
@@ -213,6 +230,21 @@ def _parse_int_literal(text: str) -> int:
             d = 0
         v = v * base + d
         i = i + 1
+    # A literal short enough that it cannot overflow int64 IS its value; asking `_wrap_signed64`
+    # would run `str(v)` on it, and compiled, `str()` of an integer WORD whose value equals a
+    # registered list's address renders that LIST (`_container_key_str`, a quadratic string
+    # build): one such literal held the whole-closure run at 100% CPU for over an hour (6413 of
+    # 6413 samples under parse_int_literal -> _wrap_signed64 -> str). Digits per base that always
+    # fit: 18 decimal, 15 hex (60 bits), 20 octal (60 bits), 62 binary.
+    _fits = 18
+    if base == 16:
+        _fits = 15
+    elif base == 8:
+        _fits = 20
+    elif base == 2:
+        _fits = 62
+    if n <= _fits:
+        return v
     return _wrap_signed64(v)
 
 @dataclass
@@ -3733,6 +3765,29 @@ _BUILTIN_TRAITS = {
     'Comparable', 'Indexer', 'Absable', 'Powable', 'Roundable',
 }
 
+_AST_FIELD_NAMES: dict[type, list] = {}
+
+
+def _ast_field_names(node) -> list:
+    """The dataclass field NAMES of an AST node, cached per class; `[]` for anything that is not a
+    dataclass instance (a string, an int, None).
+
+    Whole-AST passes read a node's children through this, not through `dataclasses.fields(node)` (a
+    fresh list per node) or `node.__dict__` (a fresh dict of every field per node, plus a list and a
+    tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
+    per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
+    classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
+    _nc = type(node)
+    if _nc in _AST_FIELD_NAMES:
+        return _as_list(_AST_FIELD_NAMES[_nc])
+    _names: list = []
+    if dataclasses.is_dataclass(node):
+        for _f in dataclasses.fields(node):
+            _names.append(_f.name if hasattr(_f, 'type') else _f)
+    _AST_FIELD_NAMES[_nc] = _names
+    return _names
+
+
 def _scan_yield_bearing(node, out_ids):
     """Walk `node`'s subtree collecting id() of every statement/expression
     node that has a YieldExpr/YieldFromExpr reachable within it, WITHOUT
@@ -3763,9 +3818,9 @@ def _scan_yield_bearing(node, out_ids):
         for item in node:
             if _scan_yield_bearing(item, out_ids):
                 found = True
-    elif dataclasses.is_dataclass(node):
-        for f in dataclasses.fields(node):
-            if _scan_yield_bearing(getattr(node, f.name), out_ids):
+    else:
+        for _fname in _ast_field_names(node):
+            if _scan_yield_bearing(getattr(node, _fname), out_ids):
                 found = True
     if found:
         out_ids.add(id(node))
@@ -4868,7 +4923,10 @@ def desugar_namedtuples(stmts: list) -> list:
             continue
         _c0.args[1] = _nt_spec_literal(_names0)
         _nt_known[_as_str(_st0.target.name)] = list(_names0)
-    nodes = _all_nodes(stmts)
+    # Built at the first namedtuple, not up front: it walks every node of the module, and most
+    # modules have none. Compiled, that walk allocated a field-name list per node, never freed.
+    nodes: list = []
+    _nodes_built = False
     for i, st in enumerate(stmts):
         if not (isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr)
                 and isinstance(st.value, CallExpr)):
@@ -4879,6 +4937,9 @@ def desugar_namedtuples(stmts: list) -> list:
         name = spec[0]
         fields = spec[1]
         shown = spec[2]
+        if not _nodes_built:
+            nodes = _all_nodes(stmts)
+            _nodes_built = True
         types = _namedtuple_field_types(nodes, name, fields)
         use = _namedtuple_tuple_use(nodes, name)
         if use is not None:
@@ -9945,7 +10006,12 @@ class Parser:
         silently inert."""
         self._advance()          # skip LPAREN
         args = []
-        keywords = {}
+        # Two parallel lists, not a dict: nearly every call has no keyword at all, and an empty
+        # dict is the heaviest empty container in the compiled compiler (this ran once per call
+        # expression parsed, and nothing frees it). A repeated name keeps its FIRST position and
+        # takes the LAST value, exactly as the dict did.
+        kw_names = []
+        kw_vals = []
         while self._peek().kind != "RPAREN":
             # Handle unpacking (*expr / **expr). Don't consume the
             # star(s) here — let _parse_expr (via _parse_unary) wrap
@@ -9962,7 +10028,12 @@ class Parser:
             elif self._peek().kind in ("NAME", "KW") and self._peek(1).kind == "ASSIGN":
                 keyword_name = self._advance().value  # get keyword name
                 self._advance()  # skip =
-                keywords[keyword_name] = self._parse_expr(0)  # parse and store value
+                _kw_expr = self._parse_expr(0)  # parse and store value
+                if keyword_name in kw_names:
+                    kw_vals[kw_names.index(keyword_name)] = _kw_expr
+                else:
+                    kw_names.append(keyword_name)
+                    kw_vals.append(_kw_expr)
             else:
                 first_tok = self._peek()
                 first = self._parse_expr(0)
@@ -9985,8 +10056,8 @@ class Parser:
         # self-hosted trap (same family as `''.join(<genexpr>)`):
         # the compiled result erased to the garbage non-list 1.
         kwargs_list = []
-        for _kw_name, _kw_val in keywords.items():
-            kwargs_list.append((_kw_name, _kw_val))
+        for _ki in range(len(kw_names)):
+            kwargs_list.append((kw_names[_ki], kw_vals[_ki]))
         return args, kwargs_list
 
     def _parse_decorator_args(self, dec_name: str):

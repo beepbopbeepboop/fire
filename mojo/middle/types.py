@@ -2664,11 +2664,16 @@ def presence_set_stmt(sdef: StructDef, member: str, obj_c: str, op: str) -> str:
     return f"{obj_c}{op}{PRESENCE_WORD}[{bit[0]}] |= (uint64_t)1 << {bit[1]};"
 
 
-def presence_set_emit(gen, sdef, member, obj_c, op) -> None:
+def presence_set_emit(gen, sdef: StructDef, member, obj_c, op) -> None:
     """Emit the GIMPLE for marking `member` present on `obj_c` (no-op when the
     member is not presence-tracked). GIMPLE strict mode rejects a compound
     `|=` on a component reference, so the read-modify-write goes through
-    typed temps, the same way the codegen's other component stores do."""
+    typed temps, the same way the codegen's other component stores do.
+
+    `sdef` is ANNOTATED, like `presence_bit`'s: its callers pass an untyped
+    `gen._struct_name_owner.get(...)`, and compiled a miss there is a boxed None
+    that `sdef is not None` accepts, so `sdef.name` below raised
+    `AttributeError: name` and dropped the whole module being compiled."""
     bit = presence_bit(sdef, member)
     if bit is None:
         # A store emitted with no bit. If the field is minted LATER (a module
@@ -2687,7 +2692,7 @@ def presence_set_emit(gen, sdef, member, obj_c, op) -> None:
     _ir_build.assign(gen, f"{obj_c}{op}{PRESENCE_WORD}[{bit[0]}]", nxt)
 
 
-def presence_check_emit(gen, sdef, member, obj_c, op, class_name) -> None:
+def presence_check_emit(gen, sdef: StructDef, member, obj_c, op, class_name) -> None:
     """Emit the GIMPLE guard for a DIRECT read of `member` on `obj_c`: raise
     AttributeError when this instance's presence bit is clear, as CPython does
     for a minted attribute the instance never received. No-op when `member`
