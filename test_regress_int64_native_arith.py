@@ -145,11 +145,13 @@ def main():
     print(idx_slot(1695))
 ''',
      '1711\n', ['h + '], []),
-    # An annotation-seeded local (the comptime-for test's shape): `var s:
-    # Int = 0` seeds provenance, so `s + i` is native.
+    # An annotation-seeded local (Int64 — the fixed-width dtype; bare `Int`
+    # is the interpreter's UNBOUNDED Python-style int and deliberately stays
+    # on the helper, pinned by test_gimple's comptime_for_int_list case):
+    # `var s: Int64 = 0` seeds provenance, so `s + i` is native.
     ("annotated_local_seed", '''\
 def foo() -> Int64:
-    var s: Int = 0
+    var s: Int64 = 0
     comptime for i in [1, 2, 3]:
         s = s + i
     return Int64(s)

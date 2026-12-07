@@ -3575,8 +3575,14 @@ def py_tokenize_named(src: str, filename: str) -> list[Token]:
         # string concatenation that continues on a following, more-indented line
         # (`"a"\n "b"`). Record it so the next physical line suppresses INDENT.
         _last_tok = None
-        for _t in reversed(out):
+        # Walk back by index: `reversed(out)` builds a reversed COPY of the whole token
+        # list per physical line (quadratic over a file; the compiled compiler spent most
+        # of its tokenizer time in that copy).
+        _bk = len(out) - 1
+        while _bk >= 0:
+            _t = out[_bk]
             if _t.kind in ("NEWLINE", "INDENT", "DEDENT"):
+                _bk -= 1
                 continue
             _last_tok = _t
             break

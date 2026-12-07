@@ -844,22 +844,34 @@ class _Summarizer:
         name would narrow the new value too (the soundness guard, 4.2c)."""
         rebound = {}
         _assigned_names(region, rebound)
-        saved = []
+        # Three homogeneous lists, not one list of mixed rows: a bool or an STy read back
+        # out of a mixed row comes through a kind box in the compiled compiler, and an
+        # untyped `.get()` miss is not a None its `is None` recognises (a name with no
+        # fact was restored AS a fact, a null STy the solver then read `.kind` off).
+        added: list = []       # names that had no fact: popped on exit
+        kept_names: list = []  # names that had one: restored on exit
+        kept_vals: list = []
         for f in facts:
             name = f[0]
             if name in rebound:
                 continue
-            saved.append([name, scope.narrow.get(name)])
+            if name in scope.narrow:
+                kept_names.append(name)
+                kept_vals.append(scope.narrow[name])
+            else:
+                added.append(name)
             scope.narrow[name] = f[1]
-        return saved
+        return [added, kept_names, kept_vals]
 
     def _pop(self, scope: _Scope, saved: list) -> None:
-        for i in range(len(saved)):
-            entry = saved[len(saved) - 1 - i]
-            if entry[1] is None:
-                scope.narrow.pop(entry[0], None)
-            else:
-                scope.narrow[entry[0]] = entry[1]
+        added: list = saved[0]
+        kept_names: list = saved[1]
+        kept_vals: list = saved[2]
+        for i in range(len(kept_names)):
+            j = len(kept_names) - 1 - i
+            scope.narrow[kept_names[j]] = kept_vals[j]
+        for i in range(len(added)):
+            scope.narrow.pop(added[len(added) - 1 - i], None)
 
     def _facts(self, scope: _Scope, cond, positive: bool) -> list:
         """The [name, STy] facts that hold when `cond` is `positive` (4.2c).
