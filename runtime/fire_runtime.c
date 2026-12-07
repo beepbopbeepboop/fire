@@ -16403,6 +16403,200 @@ int64_t mojo_neg_word(int64_t v)
     return -v;
 }
 
+/* ── Bitwise operators on unbounded ints (`& | ^ ~`) ──────────────────────
+ *
+ * Python defines `& | ^` on ints as INFINITE two's complement: a negative
+ * operand is sign-extended forever (`-2 & 255 == 254`, `-1 | 0 == -1`), and
+ * `~x == -x - 1` exactly. The value model is one 64-bit word, so an 'I' box
+ * (base-1e9 limbs) cannot be operated on natively — its `bits` is a limb
+ * vector, and native C `&`/`|`/`^`/`~` on the box WORD reads that pointer:
+ * `(2 ** 100) & 255` printed 192 (the low byte of the heap address) and
+ * exited 0. These helpers are the bitwise form of the kind dispatch the
+ * shift helpers are: a plain word keeps native C, a 'v'/'b' box unboxes, an
+ * 'I' operand goes through a base conversion (limbs -> base-2^64 words ->
+ * the op -> back), and a non-int box (`1.5 & 1`, `None & 1`) is the
+ * TypeError CPython raises instead of a pointer arithmetic.
+ *
+ * The two's complement work: each magnitude goes to base-2^64 words,
+ * negatives are two's-complemented at a width of 64 * (natural words + 1)
+ * — the extra word is the result slack, so a positive result's top word
+ * can never read as a sign bit and a negative operand's pattern is wide
+ * enough — the op runs wordwise, and the W-bit pattern is read back as a
+ * signed value (top word's sign bit) with its magnitude converted to
+ * base 1e9. The limbs are decimal (base 1e9), so a digit-wise op is not
+ * available; this round trip is the same shape as the shift helpers'
+ * bigint fallback. `~` is the cheap identity `~x == -x - 1`: negate the
+ * vector (mojo_neg_word's path) and subtract one, no new limb math.
+ */
+static int _bi_bit_operand(int64_t v, int64_t *plain)
+{
+    /* 0 = an int word (the value is in *plain), 1 = an 'I' bigint box
+     * (the word IS the box), -1 = not an int (TypeError). 'v'/'b' are the
+     * tagged-int/bool boxes (a bool is an int to Python); 'i' is mojo_id's
+     * token, whose integer value IS the box word (see mojo_box_int). */
+    if (!mojo_is_boxed(v)) { *plain = v; return 0; }
+    MojoBox *bx = (MojoBox *)(intptr_t)v;
+    if (bx->kind == 'I') return 1;
+    if (bx->kind == 'v' || bx->kind == 'b') { *plain = bx->bits; return 0; }
+    if (bx->kind == 'i') { *plain = v; return 0; }
+    return -1;
+}
+
+/* The base-2^64 word count an operand needs at the width the two's
+ * complement work runs at: its magnitude's words, plus one for a negative
+ * (the pattern 2^W - X needs W > bit length(X)) and one result slack so a
+ * positive result's top word is always 0. */
+static int _bi_bit_width(const MojoBigInt *a)
+{
+    if (a->n == 0) return 2;
+    int64_t top = a->d[a->n - 1];
+    int bits = 0;
+    while (top) { bits++; top >>= 1; }
+    int bl = (int)((a->n - 1) * 30 + bits);
+    int nat = (bl + 63) / 64;
+    if (a->sign < 0) nat = bl / 64 + 1;
+    return nat + 1;
+}
+
+/* |a| (or a's two's complement at width n when negative) into w[0..n-1],
+ * little-endian. The limbs are base 1e9, so the conversion is the
+ * multiply-by-1e9/add-limb walk with a 128-bit carry. */
+static void _bi_bit_words(const MojoBigInt *a, uint64_t *w, int n)
+{
+    int nw = 0;
+    uint64_t carry = 0;
+    for (int i = 0; i < a->n; i++) {
+        uint64_t c2 = (uint64_t)a->d[i];
+        for (int j = 0; j < nw; j++) {
+            unsigned __int128 cur = (unsigned __int128)w[j] * 1000000000ULL + c2;
+            w[j] = (uint64_t)cur;
+            c2 = (uint64_t)(cur >> 64);
+        }
+        while (c2) { w[nw++] = c2; c2 = 0; }   /* c2 < 2^30: at most one word */
+    }
+    if (a->sign < 0) {
+        uint64_t c2 = 1;
+        for (int i = 0; i < n; i++) {
+            uint64_t v = ~w[i];
+            uint64_t s = v + c2;
+            w[i] = s;
+            c2 = s < v;
+        }
+    }
+}
+
+/* The W-bit two's complement pattern w (negative => 2^W - |value|) as a
+ * signed BigInt: negate to a magnitude when the top word's sign bit is
+ * set, then divide out base 1e9 (the same long division the decimal
+ * spelling uses, collecting limbs least-significant first). */
+static MojoBigInt *_bi_words_to_bi(const uint64_t *w, int n, int negative)
+{
+    uint64_t *cur = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
+    if (!cur) return NULL;
+    memcpy(cur, w, (size_t)n * sizeof(uint64_t));
+    if (negative) {
+        uint64_t c2 = 1;
+        for (int i = 0; i < n; i++) {
+            uint64_t v = ~cur[i];
+            uint64_t s = v + c2;
+            cur[i] = s;
+            c2 = s < v;
+        }
+    }
+    MojoBigInt *a = _bi_new(n + 2);
+    if (!a) { free(cur); return NULL; }
+    int rn = 0;
+    while (n > 0) {
+        uint64_t rem = 0;
+        for (int i = n - 1; i >= 0; i--) {
+            unsigned __int128 cur2 = ((unsigned __int128)rem << 64) | cur[i];
+            cur[i] = (uint64_t)(cur2 / 1000000000ULL);
+            rem = (uint64_t)(cur2 % 1000000000ULL);
+        }
+        a->d[rn++] = (int64_t)rem;
+        while (n > 0 && cur[n - 1] == 0) n--;
+    }
+    a->n = rn;
+    a->sign = 1;
+    _bi_norm(a);
+    if (negative && a->n != 0) a->sign = -1;
+    free(cur);
+    return a;
+}
+
+/* `&`/`|`/`^` on two BigInts, at a width wide enough for the result. */
+static MojoBigInt *_bi_bit_op_bi(const MojoBigInt *a, const MojoBigInt *b, int op)
+{
+    int na = _bi_bit_width(a), nb = _bi_bit_width(b);
+    int n = na > nb ? na : nb;
+    uint64_t *wa = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
+    uint64_t *wb = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
+    uint64_t *wr = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
+    if (!wa || !wb || !wr) { free(wa); free(wb); free(wr); return NULL; }
+    _bi_bit_words(a, wa, n);
+    _bi_bit_words(b, wb, n);
+    for (int i = 0; i < n; i++) {
+        uint64_t x = wa[i], y = wb[i];
+        wr[i] = op == 0 ? (x & y) : op == 1 ? (x | y) : (x ^ y);
+    }
+    MojoBigInt *r = _bi_words_to_bi(wr, n, wr[n - 1] >> 63);
+    free(wa); free(wb); free(wr);
+    return r;
+}
+
+static int64_t _bi_bit_word(int64_t a, int64_t b, int op, char opname)
+{
+    int64_t ua = 0, ub = 0;
+    int ka = _bi_bit_operand(a, &ua);
+    int kb = _bi_bit_operand(b, &ub);
+    if (ka < 0 || kb < 0) {
+        char msg[160];
+        snprintf(msg, sizeof msg,
+                 "unsupported operand type(s) for %c: 'int' and 'int' "
+                 "(an unbounded int or a plain word is required)", opname);
+        mojo_raise_type_error(msg);
+        return 0;
+    }
+    if (ka == 0 && kb == 0) return op == 0 ? (ua & ub) : op == 1 ? (ua | ub) : (ua ^ ub);
+    MojoBigInt *ba = ka == 1 ? (MojoBigInt *)(intptr_t)a : _bi_from_i64(ua);
+    MojoBigInt *bb = kb == 1 ? (MojoBigInt *)(intptr_t)b : _bi_from_i64(ub);
+    if (!ba || !bb) { _bi_free(ba); _bi_free(bb); return 0; }
+    MojoBigInt *r = _bi_bit_op_bi(ba, bb, op);
+    if (!r) { _bi_free(ba); _bi_free(bb); return 0; }
+    int64_t w = _bi_result(r);
+    _bi_free(ba); _bi_free(bb);
+    return w;
+}
+
+int64_t mojo_and_word(int64_t a, int64_t b) { return _bi_bit_word(a, b, 0, '&'); }
+int64_t mojo_or_word(int64_t a, int64_t b)  { return _bi_bit_word(a, b, 1, '|'); }
+int64_t mojo_xor_word(int64_t a, int64_t b) { return _bi_bit_word(a, b, 2, '^'); }
+
+/* `~x` for a word of unknown kind: `~x == -x - 1` exactly, so an 'I' box
+ * negates its vector and subtracts one (mojo_neg_word's limb path) rather
+ * than complementing the box's WORD — the pointer, for an 'I'. */
+int64_t mojo_bnot_word(int64_t v)
+{
+    int64_t u = 0;
+    int k = _bi_bit_operand(v, &u);
+    if (k < 0) {
+        mojo_raise_type_error(
+            (char *)"unsupported operand type(s) for ~: an unbounded int "
+                    "or a plain word is required");
+        return 0;
+    }
+    if (k == 0) return ~u;
+    MojoBigInt *a = (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)v)->bits;
+    MojoBigInt *r = _bi_copy(a);
+    if (!r) return 0;
+    if (r->sign) r->sign = -r->sign;
+    MojoBigInt *one = _bi_from_i64(1);
+    MojoBigInt *r2 = _bi_sub(r, one);
+    _bi_free(one);
+    _bi_free(r);
+    return _bi_result(r2);
+}
+
 /* `a // b` / `a % b` where an operand may be an unbounded int: the limb
  * divmod for an 'I' operand, the native operator otherwise. Python's sign rule
  * is `_bi_divmod`'s (floor division, the remainder has the divisor's sign). */

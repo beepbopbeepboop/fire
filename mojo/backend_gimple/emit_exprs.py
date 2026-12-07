@@ -2211,6 +2211,22 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
         wide = gen._cast('int64_t', actual_ov)
         wide_res = gen._new_val('int64_t', f"{c_op}{wide}")
         return actual_ot, gen._cast(actual_ot, wide_res)
+    # `~x` where x may be a box: native C `~` read the box's WORD, and for
+    # an 'I' box the word is the limb vector POINTER (`~(2 ** 64)` printed
+    # the negated address, exit 0). mojo_bnot_word is the kind-dispatched
+    # form — native C on a plain word, the limb vector for an 'I' via
+    # `~x == -x - 1`, the TypeError CPython raises for a non-int box. The
+    # fw-evidenced / plain-word cases keep the native `~` below (a contract
+    # word is never an 'I' box).
+    if (node.op == '~' and gimple_ctypes.TypeLattice.is_word(actual_ot)
+            and not gimple_ctypes.TypeLattice.ends_in_star(actual_ot)
+            and (gen._word_may_be_box(_as_str(ov))
+                 or gen._word_is_dyn(_as_str(ov))
+                 or gen._word_is_tagged(_as_str(ov)))):
+        t = gen._call_expr('int64_t', 'mojo_bnot_word', [('int64_t', ov)])
+        gen._word_mark_boxed(t)
+        gen._word_mark_dyn(t)
+        return 'int64_t', t
     t = gen._new_val(actual_ot, f"{c_op}{actual_ov}")
     # `-n` / `~n` on a value already known to be an integer is another
     # integer, which is what makes `d[-1]` and `d[~n]` dict writes instead of
@@ -7254,6 +7270,28 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     _lv_ptr_kind = gimple_ctypes.TypeLattice.ends_in_star(
         _as_str(gen._get_actual_type(lt, lv))) \
         if gen._word_may_be_box(lv) else False
+    # `& | ^` on a may-be-box / dyn word would run native C on the box's
+    # WORD — and for an 'I' box the word is the limb vector POINTER, so
+    # `(2 ** 100) & 255` computed the address (printed 192, exit 0). The
+    # kind-dispatched helpers do native C for a plain word, unbox a
+    # 'v'/'b' box and take the limb-vector path for an 'I' (Python's
+    # infinite two's complement: a negative operand is sign-extended
+    # forever, and the helpers are the only place the width is chosen
+    # correctly). The may-box coercion below still serves `<<`/`>>` (they
+    # route to mojo_shl_word/mojo_sar_word) and the arithmetic arms, so
+    # this arm is ahead of it and returns directly. `<<`/`>>` are excluded
+    # from the arm name list: they have their own kind-dispatched helpers
+    # further down, and the coercion they need happens above.
+    if op in ('&', '|', '^') and (gen._word_may_be_box(lv) or gen._word_is_dyn(lv)
+                                 or gen._word_is_tagged(lv)
+                                 or gen._word_may_be_box(rv) or gen._word_is_dyn(rv)
+                                 or gen._word_is_tagged(rv)):
+        _wfn = {'&': 'mojo_and_word', '|': 'mojo_or_word',
+                '^': 'mojo_xor_word'}[op]
+        _t = gen._call_expr('int64_t', _wfn, [('int64_t', lv), ('int64_t', rv)])
+        gen._word_mark_dyn(_t)
+        gen._word_mark_boxed(_t)
+        return 'int64_t', _t
     # A word beside a str or list operand of `+` is that container at run time
     # (Python's `x + list` is only defined for a list), so keep the word rather
     # than boxing it as a double.
