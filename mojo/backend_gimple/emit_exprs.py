@@ -8284,6 +8284,42 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and op not in ('&', '|', '^')):
         res_type = 'int64_t'
 
+    # Exact int-vs-float comparison: when comparing a plain int (int64_t/word)
+    # with a double, CPython compares exactly without rounding the int to
+    # double first.
+    # - For ordering ops (< <= > >=): route through mojo_cmp_ord which now
+    #   implements the CPython algorithm: fast path (double promotion, correct
+    #   if unequal); slow path (exact via _bi_cmp_double) when equal but int > 2**53.
+    # - For equality ops (== !=): route through mojo_box_eq which has the same
+    #   promotion issue in its int-vs-double arm.
+    if (op in gimple_ctypes._CMP_OPS
+            and ((gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_double(rt))
+                 or (gimple_ctypes.TypeLattice.is_double(lt) and gimple_ctypes.TypeLattice.is_int_word(rt)))):
+        # Ensure both operands are word/int64_t for the int side, double for the double side
+        _lv, _lt = lv, lt
+        _rv, _rt = rv, rt
+        if gimple_ctypes.TypeLattice.is_double(_lt):
+            # left is double, right is int: swap
+            _lv, _rv = _rv, _lv
+            _lt, _rt = _rt, _lt
+        # Now _lv is int (word/int64_t), _rv is double
+        if not gimple_ctypes.TypeLattice.is_word(_lt):
+            _lv = gen._cast('int64_t', _lv)
+        _rv_box = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _rv)])
+        if op in ('<', '<=', '>', '>='):
+            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                                   [('int64_t', _lv), ('int64_t', _rv_box),
+                                    ('int64_t', str(_ORD_CMP_OPS[op]))])
+            _t = gen._new_temp('_Bool')
+            build.assign(gen, f'{_t}', f'{_ordv} != 0')
+        else:  # ==, !=
+            _eqv = gen._call_expr('int', 'mojo_box_eq',
+                                  [('int64_t', _lv), ('int64_t', _rv_box)])
+            _t = gen._new_temp('_Bool')
+            _cmp = '!= 0' if op == '==' else '== 0'
+            build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
+        return '_Bool', _t
+
     # Type system: Check BIT_WIDTH_PRESERVATION for arithmetic ops
     # `a | b` where either operand is a real MojoDict* is Dict.__or__ (key
     # merge, b's values win on collision) — NOT set union. Must be checked
