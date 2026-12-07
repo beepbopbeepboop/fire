@@ -9962,7 +9962,12 @@ class Parser:
         silently inert."""
         self._advance()          # skip LPAREN
         args = []
-        keywords = {}
+        # Two parallel lists, not a dict: nearly every call has no keyword at all, and an empty
+        # dict is the heaviest empty container in the compiled compiler (this ran once per call
+        # expression parsed, and nothing frees it). A repeated name keeps its FIRST position and
+        # takes the LAST value, exactly as the dict did.
+        kw_names = []
+        kw_vals = []
         while self._peek().kind != "RPAREN":
             # Handle unpacking (*expr / **expr). Don't consume the
             # star(s) here — let _parse_expr (via _parse_unary) wrap
@@ -9979,7 +9984,12 @@ class Parser:
             elif self._peek().kind in ("NAME", "KW") and self._peek(1).kind == "ASSIGN":
                 keyword_name = self._advance().value  # get keyword name
                 self._advance()  # skip =
-                keywords[keyword_name] = self._parse_expr(0)  # parse and store value
+                _kw_expr = self._parse_expr(0)  # parse and store value
+                if keyword_name in kw_names:
+                    kw_vals[kw_names.index(keyword_name)] = _kw_expr
+                else:
+                    kw_names.append(keyword_name)
+                    kw_vals.append(_kw_expr)
             else:
                 first_tok = self._peek()
                 first = self._parse_expr(0)
@@ -10002,8 +10012,8 @@ class Parser:
         # self-hosted trap (same family as `''.join(<genexpr>)`):
         # the compiled result erased to the garbage non-list 1.
         kwargs_list = []
-        for _kw_name, _kw_val in keywords.items():
-            kwargs_list.append((_kw_name, _kw_val))
+        for _ki in range(len(kw_names)):
+            kwargs_list.append((kw_names[_ki], kw_vals[_ki]))
         return args, kwargs_list
 
     def _parse_decorator_args(self, dec_name: str):
