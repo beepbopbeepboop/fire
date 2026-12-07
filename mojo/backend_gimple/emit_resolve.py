@@ -449,11 +449,27 @@ def _module_missing(gen, module_name: str) -> bool:
     if not _dots:
         # Host-importability is a question about an ABSOLUTE name only.
         import importlib.util as _ilu
+        _probed = False
         try:
             if _ilu.find_spec(_mn) is not None:
                 return False
+            _probed = True
         except Exception:
             pass
+        if not _probed or '.' not in _mn:
+            # (A bare stdlib name is answered from the table even when the probe ran: the
+            # table is the host's own `sys.stdlib_module_names`, so both agree, and the
+            # compiled binary's probe is not trusted to raise rather than answer None.)
+            # The self-hosted compiler has no host Python to ask (the probe above
+            # raised), so the standard library is answered from the embedded name
+            # table: without it `import os` was `unable to locate module` in the
+            # compiled binary and its dump diverged from the reference run.
+            try:
+                import imports as _imp_std
+                if _imp_std.is_stdlib_module(_mn):
+                    return False
+            except Exception:
+                pass
     # A sibling/source module on the compiler's search path (the same
     # resolution `_compile_imported_module` uses). The ORIGINAL spelling:
     # a relative name resolves against the importing file's package.
