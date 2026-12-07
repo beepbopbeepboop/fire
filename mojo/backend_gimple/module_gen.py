@@ -10849,7 +10849,10 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     if _xi >= len(_xpnames):
                         break
                     _xenc_idx: dict = {}
-                    if _xenc is not None:
+                    # isinstance, not `is not None`: the enclosing def arrives through a
+                    # `(call, enc)` tuple slot, where a compiled None is not the None
+                    # `is not None` recognises, and scope_index(None-as-0) crashes.
+                    if isinstance(_xenc, FunctionDef):
                         _xek = id(_xenc)
                         if _xek not in _xg_enc_index:
                             _xg_enc_index[_xek] = _gmi_scope_index(_xenc)
@@ -11003,7 +11006,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     if not _xg_fn.is_generator:
                         continue  # element contracts are generator-only
                     _xg_enc_map = (_xg_local_param_elems.get(_xg_enclosing.name, {})
-                                   if _xg_enclosing is not None else {})
+                                   if isinstance(_xg_enclosing, FunctionDef) else {})
                     for _xi, _xa in enumerate(_xg_call.args):
                         if _xi >= len(_xg_pnames):
                             break
@@ -11033,7 +11036,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 # literal-list call sites recorded above), for identifier
                 # arguments forwarded straight through to the generator.
                 _xg_enc_map = (_xg_local_param_elems.get(_xg_enclosing.name, {})
-                               if _xg_enclosing is not None else {})
+                               if isinstance(_xg_enclosing, FunctionDef) else {})
                 for _xi, _xa in enumerate(_xg_call.args):
                     if _xi >= len(_xg_pnames):
                         break
