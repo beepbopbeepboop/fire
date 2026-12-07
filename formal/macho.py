@@ -338,12 +338,14 @@ def build_macho_from_object(
         # Import and call the system linker
         from formal.link import link_with_clang, get_runtime_object_path
         runtime_obj = get_runtime_object_path(arch)
-        # The entry is spelled as the OBJECT-SYMBOL name here: `link_with_clang`
-        # passes it to ld64 verbatim (`-e,<name>`, no extra underscore), and a
-        # Mach-O symbol carries one (`__module_body__` -> `___module_body__`).
-        from formal.macho_object import macho_symbol_name
+        # `entry` arrives as the MACH-O symbol name (`___mojo_program_start`):
+        # `link_with_clang` passes it to ld64 verbatim (`-e,<name>`, no extra
+        # underscore) and `formal/build.py` is where the ABI name is turned into
+        # the Mach-O one (`macho_symbol_name`). Mangling here too spelled it
+        # with four underscores and every program link failed with
+        # "Undefined symbols ... ____mojo_program_start".
         link_with_clang([obj_path], output_path, link_dylibs,
-                        macho_symbol_name(entry), arch, runtime_obj,
+                        entry, arch, runtime_obj,
                         data_base=data_base)
 
         # Read the linked binary
