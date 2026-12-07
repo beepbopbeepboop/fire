@@ -1700,21 +1700,30 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # deliberately NOT in this list (re-published per winning
                 # spelling; rolling them back exposed a measured
                 # `conflicting types` on c_analyzer/__main__.py).
-                for _k in list(gen._imported_func_home.keys() - imported_func_home_before):
-                    # Guarded: the compiled compiler's set difference can hand back a key
-                    # the dict no longer holds (`KeyError: 0` masked the real error).
-                    if _k in gen._imported_func_home:
-                        del gen._imported_func_home[_k]
-                for _k in list(gen._imported_struct_home.keys() - imported_struct_home_before):
-                    # Guarded: the compiled compiler's set difference can hand back a key
-                    # the dict no longer holds (`KeyError: 0` masked the real error).
-                    if _k in gen._imported_struct_home:
-                        del gen._imported_struct_home[_k]
-                for _k in list(gen._inline_module_qualifiers.keys() - inline_mod_qual_before):
-                    # Guarded: the compiled compiler's set difference can hand back a key
-                    # the dict no longer holds (`KeyError: 0` masked the real error).
-                    if _k in gen._inline_module_qualifiers:
-                        del gen._inline_module_qualifiers[_k]
+                # An explicit scan, not `list(d.keys() - snapshot)`: compiled, `d.keys()` is a LIST and
+                # `mojo_set_difference` reads its first operand as a set's slot array, so this walked a
+                # list's memory as set slots (a `KeyError: 0` before, a crash in `_str_hash` once a module
+                # actually failed and rolled back). Same keys: those added since the snapshot.
+                for _k in list(gen._imported_func_home.keys()):
+                    if _k not in imported_func_home_before:
+                        if _k in gen._imported_func_home:
+                            del gen._imported_func_home[_k]
+                # An explicit scan, not `list(d.keys() - snapshot)`: compiled, `d.keys()` is a LIST and
+                # `mojo_set_difference` reads its first operand as a set's slot array, so this walked a
+                # list's memory as set slots (a `KeyError: 0` before, a crash in `_str_hash` once a module
+                # actually failed and rolled back). Same keys: those added since the snapshot.
+                for _k in list(gen._imported_struct_home.keys()):
+                    if _k not in imported_struct_home_before:
+                        if _k in gen._imported_struct_home:
+                            del gen._imported_struct_home[_k]
+                # An explicit scan, not `list(d.keys() - snapshot)`: compiled, `d.keys()` is a LIST and
+                # `mojo_set_difference` reads its first operand as a set's slot array, so this walked a
+                # list's memory as set slots (a `KeyError: 0` before, a crash in `_str_hash` once a module
+                # actually failed and rolled back). Same keys: those added since the snapshot.
+                for _k in list(gen._inline_module_qualifiers.keys()):
+                    if _k not in inline_mod_qual_before:
+                        if _k in gen._inline_module_qualifiers:
+                            del gen._inline_module_qualifiers[_k]
                 # doc/OWNERSHIP_MODEL.md Phase 3's per-function state
                 # (gimple_gen_infra.py's begin_function/_owned_free_
                 # candidates) is NOT tied to modules_before/etc like the

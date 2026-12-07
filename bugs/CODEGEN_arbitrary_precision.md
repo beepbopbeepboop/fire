@@ -232,61 +232,13 @@ guessed:
 
 - Ordering comparisons on 'I' boxes compare the box POINTERS as integers
   (`2 ** 100 > 2 ** 99` printed False; `(-2) ** 101 < 0` printed False;
-  the rows that look right are heap-order coincidences) — FIXED the same
-  day, see the next entry (the comparison tail routes may-be-box orderings
-  through `mojo_cmp_ord`; min/max's INT fold rides it too). The runtime
-  half (`mojo_cmp_word`) existed and is now called. Equality (`==`/`!=`),
+  the rows that look right are heap-order coincidences) —
+  `bugs/CODEGEN_cmp_order_bignum.md`. The runtime half
+  (`mojo_cmp_word`) exists and is never called. Equality (`==`/`!=`),
   `max`/`min` and unary minus are correct.
 - `& | ^` on 'I' boxes compute on the pointer word (`(2 ** 100) & 255`
   printed 128, the pointer's low byte) and `~` answers `-(pointer)-1` —
   `bugs/CODEGEN_bitwise_bignum.md`. `~x == -x - 1` exactly, so `~` rides
   the existing `mojo_neg_word`; `& | ^` need a limb base conversion and
   Python's infinite two's complement for negative operands.
-
-## 2026-12-06 (second landing): the ordering-comparison fix — `mojo_cmp_ord`
-
-The residual above (ordering comparisons on 'I' boxes compare the box
-POINTERS) is FIXED, its doc deleted per the queue rule. Landed:
-
-- `mojo_cmp_ord(a, b, op)` (runtime/fire_runtime.{c,h}): answers the
-  `< <= > >=` _Bool directly (op = the `_ORD_CMP_OPS` code) — so NaN is
-  False for all four (a -1/0/1 encoding cannot express that, and the
-  native C comparison it replaces was NaN-correct). 'I' operands compare
-  exactly against each other (through `mojo_cmp_word`'s limb arm) and
-  against a double through `_bi_cmp_double` — the double decomposed into
-  its exact integer mantissa * 2**e, magnitudes compared through the
-  limb vectors, which is CPython's exact int-vs-float rule (`2**53 + 1`
-  vs float(2**53) answers True); ±inf decides by its sign; 'd' operands
-  with no 'I' keep native double semantics; 'v'/'b' unbox; plain words
-  are int words.
-- The comparison TAIL arm (`_lower_binary_tail`, emit_exprs.py): an
-  ordering comparison with a may-be-box/dyn operand on either side routes
-  through the helper; a statically-double operand is first made a 'd' box
-  (`mojo_box_from_double` — raw IEEE bits in an int64_t call parameter
-  truncate at the call boundary). Placed BEFORE `_tagged_cmp_select`:
-  tagged ⇒ may-be-box, so this subsumes its select — including its int
-  arm's pointer gap for an 'I' inside a tagged word — while the
-  none-possible words stay with `_tagged_cmp_select`'s TypeError guard.
-  String/char sides, container kinds and none literals stay with the arms
-  below that own them. Compare CHAINS ride along (`_lower_compare_chain`
-  reuses the tail).
-- min/max's INT fold (`_lnc_min_max_strings_arm`, emit_calls.py): the
-  same pointer-comparison gap at a second site — the fold's comparison
-  routes through the same helper when an operand is may-be-box/dyn
-  (`min(2**100, 2**99)`, `max(-2**100, -5)` answer exactly now; the
-  literal fold and the pure-float fold are untouched).
-
-Three residuals the fix's verification measured and deliberately did not
-fix — each with its own doc: the runtime list-ordering family (sorted(),
-list-form min()/max(): `_mojo_sort_cmp`'s raw-word compares, and the
-list-form max answer FLIPS BETWEEN BUILDS — heap-address order) is
-`bugs/CODEGEN_sorted_bignum.md`; the min/max float fold (compares the box
-word as a double, returns a double rather than the winner as itself) is
-fixed; and the int-vs-float exactness above 2**53 (the native C promotion
-in the tail's generic arm and the helpers' 'd' arms — `2**53 + 1 ==
-9007199254740992.0` prints True) is `bugs/CODEGEN_int_float_compare_exactness.md`.
-
-Pinned: pydiff flow/42_bignum_order_cmp.py; test_regress's
-bignum_order_cmp; test_runtime_diff's int_overflow_unbounded ordering
-rows (three engines).
 

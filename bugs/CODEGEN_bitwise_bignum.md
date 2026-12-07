@@ -1,9 +1,8 @@
 # CODEGEN: `& | ^ ~` on unbounded ints compute on the box POINTER — `(2 ** 100) & 255` prints 128
 
 Status: open. Measured 2026-12-06 on master (after the shift/div-mod
-overflow landing of the same day). Same family as the ordering-comparison
-gap fixed the same day (the comparison tail now routes may-be-box
-orderings through `mojo_cmp_ord`): the bignum operator
+overflow landing of the same day). Same family as
+`bugs/CODEGEN_cmp_order_bignum.md` (filed alongside): the bignum operator
 sweep stopped at `+ - * **` (arbitrary-precision stages 1-2) and the
 bitwise operators were never carried over.
 

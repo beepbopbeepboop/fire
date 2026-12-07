@@ -351,8 +351,7 @@ make that decision. `g(x=None)` (a default) and a local copy both work, so this 
 argument binding. Next round: find the box-holding-parameter decision (`boxed_param_names` /
 `param_default_none_names` / `_infer_param_types`' `None` evidence) that the compiled compiler does not
 reach, and the SIGSEGV in the four class programs should go with it. The `None` representation itself
-is the stage-5c vocabulary — landed 2026-12-02, its doc deleted with the fix, the decision rules
-living on in test_gimple_runner's stage5c cases — so the fix belonged to that vocabulary.
+is `bugs/mid/GIR_stage5c_none_representation.md`, so the fix belongs to that vocabulary.
 
 ## Status 2026-12-04 — the compiled compiler builds and runs again: corpus 2 -> 14 of 18 identical
 

@@ -1673,15 +1673,11 @@ BUILTIN_PROGRAMS = {
     # multiply past 2**63, and the producers whose boxes the helpers must
     # consume. The shift/-1 shapes at the end joined 2026-12-06 with the
     # compiled-path shift fix (the last uncovered bignum operators were
-    # `<<`/`>>` and the INT64_MIN / -1 and % -1 UB divisions), and the
-    # ordering shapes with the same day's cmp-order fix (the comparison
-    # tail and min/max's INT fold used to compare the 'I' box POINTERS —
-    # `2 ** 100 > 2 ** 99` answered False by heap address; the list-form
-    # min/max and sorted() are a filed residual, CODEGEN_sorted_bignum,
-    # and stay out of this row). All three engines now agree row for row
-    # on every shape here (verified 2026-12-06), so this is in
-    # CPYTHON_COMPARABLE — the third opinion is the only witness that both
-    # engines got it RIGHT and not merely that they agree.
+    # `<<`/`>>` and the INT64_MIN / -1 and % -1 UB divisions): all three
+    # engines now agree row for row on every shape here (verified
+    # 2026-12-06), so this is in CPYTHON_COMPARABLE — the third opinion is
+    # the only witness that both engines got it RIGHT and not merely that
+    # they agree.
     # NOTE: `-9223372036854775808 - 1` is deliberately NOT here — its
     # literal is out-of-int64 and WRAPS AT PARSE in both engines
     # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md); the engines agree
@@ -1705,13 +1701,6 @@ BUILTIN_PROGRAMS = {
             print((-9223372036854775807 - 1) % -1)
             print((-9223372036854775807 - 1) >> 64)
             print(9223372036854775807 >> 64)
-            print(2 ** 100 > 2 ** 99)
-            print(2 ** 100 < 2 ** 99)
-            z = (-2) ** 101
-            print(z < 0)
-            print(5 < z)
-            print(min(2 ** 100, 2 ** 99))
-            print(max(-2 ** 100, -5))
     """),
 }
 
