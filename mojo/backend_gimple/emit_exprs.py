@@ -6137,6 +6137,29 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     return False
 
 
+def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
+    """Is this operand fw-evidenced by FIXED-WIDTH means (annotation or
+    store-proven local), not just by being a constant or fw_temp?
+    This is the CONTRACT gate: only explicitly fixed-width values should
+    use the native C fast path. Regular Python ints (even if they start
+    as literals) must use the runtime helpers for unbounded arithmetic."""
+    # Negative evidence first (same as _fw_evidenced_operand)
+    if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
+            or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
+        return False
+    _at = _as_str(gen._get_actual_type(ctype, val))
+    if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
+                or gimple_ctypes.TypeLattice.is_char(_at)):
+        return False
+    # Positive evidence 2: a fixed-width-dtype-annotated parameter.
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        _n = _as_str(node.name)
+        if _n in gen._fw_locals and _n in gen.var_types:
+            return True
+        return _fw_param_evidenced(gen, _n)
+    return False
+
+
 def _fw_store_evidence(gen, node, v) -> bool:
     """Should a store of this value re-assert the target's fw provenance?
     (BUG-2026-035 residual D -- the re-add half of the store hook; the
@@ -8510,15 +8533,12 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and rt not in gimple_ctypes._NARROW_INT_CTYPES
             and _fw_evidenced_operand(gen, left_node, lt, lv)
             and _fw_evidenced_operand(gen, right_node, rt, rv)
-            # CONTRACT gate (defense in depth): at least one operand must be
-            # fw-evidenced by annotation/provenance, not by being a constant.
-            # A constant-only `+ - *` never reaches here (the fold arm
-            # intercepts it first), so this is belt-and-braces — but it makes
-            # the invariant explicit: native arithmetic on a site whose
-            # operands are all constants would be a fold, and the fold's
-            # result must NOT propagate fw provenance into a mutable local.
-            and (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
-                 or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
+            # CONTRACT gate: at least one operand must be fw-evidenced by
+            # FIXED-WIDTH means (explicit annotation or store-proven local),
+            # not just by being a constant or fw_temp. Regular Python ints
+            # (even if they start as literals) must use runtime helpers.
+            and (_fw_fixed_width_evidence(gen, left_node, lt, lv)
+                 or _fw_fixed_width_evidence(gen, right_node, rt, rv))):
         return _lbt_word_arith_arm(gen, lv, rv, c_op)
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
