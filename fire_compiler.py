@@ -123,12 +123,29 @@ def _wrap_signed64(v: int) -> int:
             return v
         if _neg and _l <= '9223372036854775808':
             return v
-    # CPython-only bignum: wrap modulo 2**64, then to signed.
-    _two64 = int('18446744073709551616')
-    v = v % _two64
-    if v >> 63:
-        v = v - _two64
-    return v
+    # Wider than int64: wrap modulo 2**64 on the DECIMAL TEXT with two 32-bit limbs, so no
+    # operand ever exceeds ~2**36 and nothing here needs a bignum. (The compiled path used to
+    # take `int('1844...')` to -1 and then crash in the bignum subtract, so the former
+    # `v % 2**64` branch was only ever right under CPython.) Limbs are built from 65536 * 65536
+    # because a literal wider than `int` is itself unsafe self-hosted.
+    _m16 = 65536
+    _m32 = _m16 * _m16
+    _hi = 0
+    _lo = 0
+    for _ch in _l:
+        _lo = _lo * 10 + (ord(_ch) - 48)
+        _hi = (_hi * 10 + _lo // _m32) % _m32
+        _lo = _lo % _m32
+    if _neg:
+        # two's-complement negate the 64-bit pair
+        _nb = 0
+        if _lo != 0:
+            _nb = 1
+        _lo = (_m32 - _lo) % _m32
+        _hi = (_m32 - _hi - _nb) % _m32
+    if _hi >= _m32 // 2:
+        _hi = _hi - _m32
+    return _hi * _m32 + _lo
 
 def _signed_int64(value: int) -> int:
     return _wrap_signed64(value)
