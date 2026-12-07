@@ -7187,7 +7187,12 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # A bitwise or shift operator beside an INTEGER operand reads a may-box word
     # as its integer, never as a double: Python defines `& | ^ << >>` on ints
     # (and on sets, which the int-operand guard excludes), so a float box cannot
-    # reach them in a valid program. Promoting the word to double here made
+    # reach them in a valid program. The int-side test is the WHOLE int family
+    # (`_SCALAR_INT_TYPES`: every fixed-width dtype spelling, `char`, `_Bool`),
+    # not just the `int`/`int64_t` pair — narrow and unsigned beside a bitwise
+    # op are ints to Python (`char ^ (1 << 5)` in std/collections/string's
+    # _toggle_ascii_case), and the double branch below made that a
+    # `double ^ double` gcc "invalid operand". Promoting the word to double here made
     # `(bits >> mbits) & ((1 << ebits) - 1)` in mojo/middle/float8_dtype.py
     # a `double >> double` gcc error whenever `mbits` came from a kind-mixed
     # tuple (`ebits, mbits, bias, kind = FLOAT8_FORMATS[...]`): the slot is a
@@ -7214,7 +7219,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             lt = 'int64_t'
             gen._word_mark_dyn(lv)
         elif (gen._word_is_tagged(lv) and not (gimple_ctypes.TypeLattice.is_double(rt) or gimple_ctypes.TypeLattice.is_c_float(rt))) \
-                or (_bitwise and gimple_ctypes.TypeLattice.is_int_word(rt)):
+                or (_bitwise and rt in gimple_ctypes._SCALAR_INT_TYPES):
             lv = gen._rt_call('int64_t', 'mojo_box_int', [f"{lv}"])
             lt = 'int64_t'
         elif not _lv_ptr_kind:
@@ -7233,7 +7238,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             rt = 'int64_t'
             gen._word_mark_dyn(rv)
         elif (gen._word_is_tagged(rv) and not (gimple_ctypes.TypeLattice.is_double(lt) or gimple_ctypes.TypeLattice.is_c_float(lt))) \
-                or (_bitwise and gimple_ctypes.TypeLattice.is_int_word(lt)):
+                or (_bitwise and lt in gimple_ctypes._SCALAR_INT_TYPES):
             rv = gen._rt_call('int64_t', 'mojo_box_int', [f"{rv}"])
             rt = 'int64_t'
         elif not _rv_ptr_kind:
@@ -8410,6 +8415,35 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _ldm = _fw_lit_divmod(gen, '%', left_node, lt, lv, right_node, rt, rv)
         if _ldm is not None:
             return _ldm
+    # Shifts on plain int words — the compiled shift/div-mod overflow gap
+    # (fixed 2026-12-06; pinned by pydiff flow/41 and
+    # test_regress_int64_native_arith's unbounded_shifts_and_div_m1).
+    # The native C shift is UB for signed overflow and
+    # hardware-masked for a count >= 64 (x86 masks by 63 — `1 << 64`
+    # printed 1); CPython answers a bignum (or 0/-1 for a big right
+    # shift). So: a CONTRACT-side operand (fw-evidenced by annotation or
+    # provenance, allow_const=False — a constant is a value, not a
+    # contract, so `1 << 63` does NOT qualify) keeps native C, where
+    # wrapping IS the dtype's semantics (the same rule the `+ - *` arm
+    # follows). Everything else routes through the kind-dispatched helper:
+    # unbounded result (bignum box on overflow), negative count raises
+    # ValueError like Python, count >= 64 is the 0/-1/bignum special case.
+    if (c_op in ('<<', '>>') and gimple_ctypes.TypeLattice.is_word(res_type)
+            and gimple_ctypes.TypeLattice.is_int_word(lt)
+            and gimple_ctypes.TypeLattice.is_int_word(rt)
+            and lt not in gimple_ctypes._NARROW_INT_CTYPES
+            and rt not in gimple_ctypes._NARROW_INT_CTYPES
+            and not (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
+                     or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
+        _fn = 'mojo_shl_word' if c_op == '<<' else 'mojo_sar_word'
+        _st = gen._call_expr('int64_t', _fn,
+                             [('int64_t', lv), ('int64_t', rv)])
+        # The result may be an 'I' box (overflow, or a bignum operand) —
+        # marked the way the `+ - *` helper arm marks its results, so
+        # print/repr/compare dispatch on its kind.
+        gen._word_mark_dyn(_st)
+        gen._word_mark_boxed(_st)
+        return 'int64_t', _st
     if (c_op == '%' and res_type in gimple_ctypes._SCALAR_INT_TYPES
             and lt in gimple_ctypes._SCALAR_INT_TYPES and rt in gimple_ctypes._SCALAR_INT_TYPES
             and not gimple_ctypes.TypeLattice.is_bool(res_type) and not res_type.startswith('uint')):

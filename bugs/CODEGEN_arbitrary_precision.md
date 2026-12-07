@@ -172,3 +172,73 @@ are now in place for it.
   (`std/benchmark/_progress.mojo`, `test/collections/string/
   test_string_span.mojo`). The str/list exception in that block now covers `*`
   as well as `+`, and `compile_stdlib` is clean again.
+
+## 2026-12-06: the shift/div-mod gap landed; two runtime defects fixed; the residual operator sweep measured and filed
+
+The compiled-path `<<`/`>>` + `INT64_MIN // -1` / `% -1` overflow gap
+(its doc was deleted with the fix, per the queue rule) landed:
+`_bi_shl`/`_bi_sar` on the limb vectors and the exported
+`mojo_bigint_shl`/`mojo_shl_word`/`mojo_sar_word`
+(runtime/fire_runtime.c — plain fast path with round-trip overflow
+detection, bignum fallback, 'I'-box dispatch, negative count raises
+ValueError exactly as CPython's message reads), the `INT64_MIN`/`-1` and
+`-1`-divisor guards in `__mojo_floordiv`/`__mojo_floormod`
+(runtime/fire_runtime.h), and the codegen shift arm in
+`_lower_binary_tail` (fw-evidenced-by-contract sites keep native C — the
+`+ - *` rule; a constant is a value, not a contract). Pinned by
+`tools/pydiff_corpus/flow/41_int_overflow_shifts_div_m1.py`,
+`test_regress_int64_native_arith.py`'s `unbounded_shifts_and_div_m1` +
+`fw_shift_contract`, and `test_runtime_diff`'s `int_overflow_unbounded`
+(now three-engine on the shift shapes).
+
+Two runtime defects found en route, both fixed in the same landing:
+
+- `_bi_to_i64`'s overflow guard was the uint64 boundary, not the int64
+  one: `u > UINT64_MAX/1e9` let the accumulation `u*1e9 + d[i]` wrap
+  uint64, and 2**64's limb pattern `[709551616, 446744073, 18]` wrapped
+  to 0 and then PASSED the final fit check — `print(2 ** 64)` printed 0,
+  silently, from stage 1 onward (the pow producer was wrong for every
+  value whose limbs hit the gap). The guard is now `u > INT64_MAX/1e9`,
+  which keeps `u*1e9 + d < UINT64_MAX` by construction and rejects early
+  only magnitudes past INT64_MAX that the fit check would reject anyway.
+- `mojo_box_int` unwrapped an 'I' box to `bx->bits` — the LIMB VECTOR
+  POINTER — so every site that reads a may-be-box word as its integer
+  computed on a heap address. Stage 2 routed `_tagged_arith_select`
+  around it; the helper itself now keeps the box, the answer
+  `mojo_int_of_word` and `mojo_box_word` already give ("an unbounded int
+  is already an int"). Found through the shift shapes: the bitwise/shift
+  operand coercion made `2 ** 200 >> 100` shift the ADDRESS (printed 0)
+  and `2 ** 200 << 1` print 2x the address.
+
+One codegen fix the marking exposed, landed with it: the may-be-box
+operand coercion in `_lower_binary` reads a boxed word beside a bitwise
+op as its integer via `mojo_box_int` — but its int-side test was
+`TypeLattice.is_int_word`, exactly `int`/`int64_t`, so a NARROW or
+unsigned int beside a bitwise op fell to the double branch and emitted
+`double ^ double` — a gcc "invalid operand". Real: std/collections/
+string's `_toggle_ascii_case` (`return char ^ (1 << 5)`, a marked shift
+result beside a `UInt8`) failed stdlib-syntax AND stdlib-dylib on it.
+The gap predates the shift arm (a `UInt8` beside a `+ - *` helper
+result — also marked may-be-box — was the same shape); the test is now
+the whole int family
+(`_SCALAR_INT_TYPES`), matching what the tagged-word disjunct already
+allowed. Python defines `& | ^ << >>` on ints of every width, so a
+float box cannot legitimately reach them — the comment at the site says
+exactly that, and the predicate now agrees with it.
+
+The residual consumer sweep stage 2 named ("box-aware `<`, `>`, `max`/`min`
+and every other consumer of an int word") is now MEASURED and filed, not
+guessed:
+
+- Ordering comparisons on 'I' boxes compare the box POINTERS as integers
+  (`2 ** 100 > 2 ** 99` printed False; `(-2) ** 101 < 0` printed False;
+  the rows that look right are heap-order coincidences) —
+  `bugs/CODEGEN_cmp_order_bignum.md`. The runtime half
+  (`mojo_cmp_word`) exists and is never called. Equality (`==`/`!=`),
+  `max`/`min` and unary minus are correct.
+- `& | ^` on 'I' boxes compute on the pointer word (`(2 ** 100) & 255`
+  printed 128, the pointer's low byte) and `~` answers `-(pointer)-1` —
+  `bugs/CODEGEN_bitwise_bignum.md`. `~x == -x - 1` exactly, so `~` rides
+  the existing `mojo_neg_word`; `& | ^` need a limb base conversion and
+  Python's infinite two's complement for negative operands.
+

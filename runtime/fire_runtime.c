@@ -2876,13 +2876,26 @@ int mojo_float_cmp_select(int64_t a, int64_t b, int ires, int dres)
 /* The box read as an integer: Python's own conversion (truncation toward
  * zero) of a DOUBLE box, a kind-'i' id token read as its own integer value
  * (the token word, not the object pointer it was minted from — see
- * `mojo_id`), and the raw word for anything else. */
+ * `mojo_id`), an unbounded int read as ITSELF (the box IS the integer's
+ * word — the same answer `mojo_int_of_word` and `mojo_box_word` give), and
+ * the raw word for anything else. */
 int64_t mojo_box_int(int64_t v)
 {
     MojoBox *bx = (MojoBox *)(intptr_t)v;
     if (!bx || !mojo_is_boxed(v)) return v;
     if (bx->kind == 'd') return (int64_t)mojo_box_double(v);
     if (bx->kind == 'i') return v;
+    /* An unbounded int is already an int: the integer value of an 'I' box
+     * is the box itself. `bx->bits` is the LIMB VECTOR POINTER — an
+     * internal heap address, not the value — and reading it as the integer
+     * is the flow/20 `big * 2 - 1`-printed-the-box-address bug one helper
+     * over: the bitwise/shift operand coercion (`mojo_box_int` of a
+     * may-be-box word beside an int) turned `2 ** 200` into its heap
+     * address, so `2 ** 200 >> 100` shifted the ADDRESS (x86/arm64 mask
+     * the count, the address is positive, the answer was 0) and
+     * `2 ** 200 << 1` printed 2x the address (found via
+     * the compiled shift/div-mod overflow gap, fixed 2026-12-06). */
+    if (bx->kind == 'I') return v;
     return bx->bits;
 }
 
@@ -2993,7 +3006,21 @@ static int64_t _bi_to_i64(const MojoBigInt *a, int *ok)
     *ok = 1;
     if (a->n > 4) { *ok = 0; return 0; }
     for (int64_t i = a->n - 1; i >= 0; i--) {
-        if (u > (uint64_t)0xFFFFFFFFFFFFFFFFULL / 1000000000ULL) { *ok = 0; return 0; }
+        /* The guard is the INT64 boundary, not the uint64 one: this
+         * function's contract is "fits int64", and the accumulation
+         * `u * 1e9 + d[i]` must not be allowed to wrap uint64 on the way
+         * there. With the old `u > UINT64_MAX/1e9` guard, u == 18446744073
+         * passed and `u*1e9 + d` wrapped for every d > 709551615 — 2**64
+         * (limbs [709551616, 446744073, 18]) wrapped to 0, PASSED the
+         * final `u > INT64_MAX` check as 0, and `print(2 ** 64)` printed
+         * 0 (found via the shift fix's `1 << 64`, pre-existing for the
+         * pow producer — see bugs/CODEGEN_arbitrary_precision.md's
+         * 2026-12-06 entry). With this guard, u <= INT64_MAX/1e9 keeps
+         * u*1e9 + d < UINT64_MAX by construction, and any u above it
+         * implies a value past INT64_MAX that the function must reject
+         * anyway (the negative path's bound INT64_MAX+1 is above
+         * 9223372036*1e9, so no legitimate magnitude is rejected early). */
+        if (u > (uint64_t)INT64_MAX / 1000000000ULL) { *ok = 0; return 0; }
         u = u * 1000000000ULL + (uint64_t)a->d[i];
     }
     if (a->sign >= 0) {
@@ -3238,6 +3265,33 @@ static MojoBigInt *_bi_pow(int64_t base, int64_t exp)
     }
     _bi_free(b);
     return r;
+}
+
+/* a << b (b >= 0) = a * 2**b — the bignum half of the shift helpers
+ * (the compiled shift/div-mod overflow gap, fixed 2026-12-06). _bi_pow is
+ * exponentiation-by-squaring, so even a huge count is O(log b) bigint
+ * multiplies; an absurd count (2**40 bits = 128 GB) fails on allocation
+ * the way CPython's does — there is no cap here, because any cap would
+ * diverge from CPython on the legitimate large shifts below it. */
+static MojoBigInt *_bi_shl(const MojoBigInt *a, int64_t b)
+{
+    MojoBigInt *p = _bi_pow(2, b);
+    MojoBigInt *r = _bi_mul(a, p);
+    _bi_free(p);
+    return r;
+}
+
+/* a >> b (b >= 0) = floor(a / 2**b) — _bi_divmod applies Python's floor
+ * rule, so a negative `a` rounds toward -inf exactly as CPython's `>>`
+ * does. */
+static MojoBigInt *_bi_sar(const MojoBigInt *a, int64_t b)
+{
+    MojoBigInt *p = _bi_pow(2, b);
+    MojoBigInt *q = NULL, *r = NULL;
+    _bi_divmod(a, p, &q, &r);
+    _bi_free(p);
+    _bi_free(r);
+    return q;
 }
 
 /* The decimal spelling, owned by the caller. */
@@ -16246,6 +16300,12 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
     {
         int64_t x = mojo_box_int(a), y = mojo_box_int(b);
         if (y == 0) return 0;
+        /* INT64_MIN // -1 is 2**63 in Python; C's INT64_MIN / -1 is UB
+         * (x86 traps, arm64 answers INT64_MIN) — the compiled shift/div-mod overflow gap, fixed 2026-12-06.
+         * Every other b == -1 is plain: x / -1 == -x is defined and the
+         * correction below is a no-op (x % -1 == 0). */
+        if (y == -1 && x == (-0x7FFFFFFFFFFFFFFFLL - 1))
+            return _bi_result(_bi_pow(2, 63));
         if (x >= 0 || y < 0 || x % y == 0) return x / y;
         return x / y - 1;
     }
@@ -16276,9 +16336,121 @@ int64_t mojo_mod_word(int64_t a, int64_t b)
     {
         int64_t x = mojo_box_int(a), y = mojo_box_int(b);
         if (y == 0) return 0;
+        /* x % -1 is 0 for EVERY x in Python — and C's INT64_MIN % -1 is
+         * UB — so the -1 divisor short-circuits before the division
+         * (the compiled shift/div-mod overflow gap, fixed 2026-12-06). */
+        if (y == -1) return 0;
         if (x >= 0 || y < 0 || x % y == 0) return x % y;
         return x % y + y;
     }
+}
+
+/* ── Unbounded shifts (the compiled shift/div-mod overflow gap, fixed 2026-12-06) ──────
+ *
+ * `1 << 63` used to reach raw native C `<<` in generated code: signed
+ * shift overflow is C UB, and a count >= 64 is hardware-masked (x86
+ * masks by 63 — `1 << 64` printed 1); CPython answers a bignum. These
+ * are the shift-side counterparts of the overflow-checked `+ - *`
+ * helpers: plain fast path with round-trip overflow detection, bignum
+ * fallback, 'I'-box LHS dispatched to the limb vector, negative count
+ * raises ValueError like Python.
+ *
+ * The overflow detection is unsigned-shift + arithmetic round-trip:
+ * `(uint64_t)a << b` is defined (wraps), and `(int64_t)r >> b == a`
+ * holds exactly when no bits were shifted out — gcc's signed `>>` is
+ * arithmetic, the same fact __mojo_floordiv's `(a ^ b) < 0` relies on.
+ *
+ * A bignum shift COUNT that does not fit int64 raises ValueError ("bad
+ * shift count"): CPython would attempt an unallocatable result, and
+ * raising is this runtime's honest-failure convention. A plain count
+ * that fits but is absurd (2**40 bits = 128 GB) fails on allocation the
+ * way CPython's does — there is deliberately no cap, because any cap
+ * would diverge from CPython on the legitimate large shifts below it. */
+int64_t mojo_bigint_shl(int64_t a, int64_t b)
+{
+    if (b < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
+    return _bi_result(_bi_shl(_bi_from_i64(a), b));
+}
+
+int64_t mojo_shl_word(int64_t a, int64_t b)
+{
+    /* Any boxed operand that is not an unbounded int is a TypeError in
+     * Python (`float << int`, `None << 1`, `str << 1`, ...) — say so
+     * honestly rather than shift a box's word. */
+    if (mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind != 'I') {
+        mojo_raise_type_error((char *)"unsupported operand type(s) for <<");
+        return 0;
+    }
+    if (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind != 'I') {
+        mojo_raise_type_error((char *)"unsupported operand type(s) for <<");
+        return 0;
+    }
+    /* An unbounded int operand: the limb vector. */
+    if (mojo_is_boxed(a) || mojo_is_boxed(b)) {
+        int64_t bv;
+        if (mojo_is_boxed(b)) {
+            MojoBigInt *bb = _bi_of_word(b);
+            int ok = 0;
+            bv = _bi_to_i64(bb, &ok);
+            _bi_free(bb);
+            if (!ok) { mojo_raise_value_error((char *)"bad shift count"); return 0; }
+        } else {
+            bv = b;
+        }
+        if (bv < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
+        MojoBigInt *ba = _bi_of_word(a);
+        MojoBigInt *q = _bi_shl(ba, bv);
+        _bi_free(ba);
+        return _bi_result(q);
+    }
+    /* Plain words: the fast path, then the bignum fallback. */
+    if (b < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
+    if (b >= 64) {
+        if (a == 0) return 0;
+        return mojo_bigint_shl(a, b);
+    }
+    {
+        uint64_t r = (uint64_t)a << b;
+        if ((int64_t)r >> b == a) return (int64_t)r;
+        return mojo_bigint_shl(a, b);
+    }
+}
+
+int64_t mojo_sar_word(int64_t a, int64_t b)
+{
+    /* Same operand discipline as mojo_shl_word; `>>` in the messages. */
+    if (mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind != 'I') {
+        mojo_raise_type_error((char *)"unsupported operand type(s) for >>");
+        return 0;
+    }
+    if (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind != 'I') {
+        mojo_raise_type_error((char *)"unsupported operand type(s) for >>");
+        return 0;
+    }
+    if (mojo_is_boxed(a) || mojo_is_boxed(b)) {
+        int64_t bv;
+        if (mojo_is_boxed(b)) {
+            MojoBigInt *bb = _bi_of_word(b);
+            int ok = 0;
+            bv = _bi_to_i64(bb, &ok);
+            _bi_free(bb);
+            if (!ok) { mojo_raise_value_error((char *)"bad shift count"); return 0; }
+        } else {
+            bv = b;
+        }
+        if (bv < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
+        MojoBigInt *ba = _bi_of_word(a);
+        MojoBigInt *q = _bi_sar(ba, bv);
+        _bi_free(ba);
+        return _bi_result(q);
+    }
+    /* Plain words: a right shift never overflows — only the count needs
+     * care. b >= 64 is UB in C and 0 (a >= 0) / -1 (a < 0) in Python's
+     * floor semantics; gcc's signed `>>` is arithmetic for 0..63, which
+     * IS Python's floor. */
+    if (b < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
+    if (b >= 64) return a >= 0 ? 0 : -1;
+    return a >> b;
 }
 
 MojoList *mojo_iter_boxed_list(int64_t v)
