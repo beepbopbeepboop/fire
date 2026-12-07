@@ -434,13 +434,10 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('a full `gate`, 2026-11-15, master 5339685b5, per-job peaks from '
-                'the run log (--apply-peaks); linkmode re-measured 2026-11-20 on '
-                '632a573a5 by a single-job --no-cache run; sqliteruntime '
-                're-measured 2026-11-21 on 6f7ff40ef after its whole-closure '
-                'case was replaced by a single-module one; gimple re-measured '
-                '2026-11-21 on 5adfcb546 by a single-job --no-cache run while '
-                'its `import cas` closure blowup was fixed')
+MEASURED_RUN = ('a 10-job targeted run (the stdlib/codegen/test set, not a '
+                'full gate), 2026-12-06, master af7bab711, per-job peaks from '
+                'that run\'s log (--apply-peaks); rows outside that run keep '
+                'their earlier provenance')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -477,7 +474,7 @@ MEASURED_PEAK_GB = {
     # (24 GB), under which the job completes: measured peak 9.5 GB across the
     # process tree (550.7 s; an earlier partial run read 9.2 GB).
     'mojoc':                       (9.5, 'measured'),
-    'stdlib-syntax':               (1.5,  'measured'),
+    'stdlib-syntax':               (2.6, 'measured'),
     # 2026-11-28: a pure-Python `symtable` read of the compiler's own sources,
     # no build and no subprocess; 0.1 GB, 2.5 s.
     'compiler-source-names-bound': (0.1,  'measured'),
@@ -498,7 +495,7 @@ MEASURED_PEAK_GB = {
     'runtimediff':                 (0.3,  'measured'),
     'interp-tokenizer-oracle':     (0.1,  'measured'),   # 67 texts, ~1 s
     'modcache':                    (0.3,  'measured'),
-    'stdlib-dylib':                (0.2,  'measured'),
+    'stdlib-dylib':                (1, 'measured'),
     'bootstrap-stage1-dumps':      (0.1, 'measured'),    # per item, 3 ok items of 2-4 s
     'bootstrap-stage2-transitive': (30, 'measured'),    # the binary's whole-closure dump
     'bootstrap-stage3-dumps':      (0.7, 'measured'),    # from stage2-dumps
@@ -777,7 +774,7 @@ MEASURED_PEAK_GB = {
     # That dependency is a leaf module now (`stdlib_path.py`); the job measures
     # 0.4-0.9 GB again depending on how many gcc children overlap, and `tiny`
     # covers it either way.
-    'gimple':                                 (0.9, 'measured'),
+    'gimple':                                 (0.5, 'measured'),
     'gimplegenerators':                       (0.2, 'measured'),
     'runtimere':                              (0.2, 'estimated'),
     'globcompiled':                           (0.2, 'estimated'),
@@ -912,6 +909,8 @@ MEASURED_PEAK_GB = {
     'out-param-return-type-diagnostic':       (0.1, 'measured'),
     'runtimere':                              (0.5, 'measured'),
     'sys-utf8-default-encoding':              (0.1, 'measured'),
+    # Added by --apply-peaks (see MEASURED_RUN for the run).
+    'int64-native-arith':                     (0.3, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason

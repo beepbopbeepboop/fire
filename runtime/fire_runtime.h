@@ -827,6 +827,18 @@ void    mojo_chain_extend(MojoList *dst, int64_t src);   /* itertools.chain, one
 int64_t mojo_add_words(int64_t a, int64_t b);   /* str+str concatenates, else integer add */
 int64_t mojo_floordiv_word(int64_t a, int64_t b); /* a // b, unbounded ints included */
 int64_t mojo_mod_word(int64_t a, int64_t b);      /* a % b, Python's sign rule */
+/* Unbounded shifts (the compiled shift/div-mod overflow gap, fixed 2026-12-06):
+ * `1 << 63` used to reach raw native C `<<` — signed shift overflow is C
+ * UB and a count >= 64 is hardware-masked (x86 masks by 63, so `1 << 64`
+ * printed 1); CPython answers a bignum. These are the shift-side
+ * counterparts of the overflow-checked `+ - *` helpers: plain fast path
+ * with round-trip overflow detection, bignum fallback, 'I'-box LHS
+ * dispatched to the limb vector, negative count raises ValueError like
+ * Python. `mojo_bigint_shl` is also what the __mojo_floordiv INT64_MIN//-1
+ * guard returns (2**63). */
+int64_t mojo_bigint_shl(int64_t a, int64_t b);    /* a << b as a word/box */
+int64_t mojo_shl_word(int64_t a, int64_t b);      /* a << b, kind-dispatched */
+int64_t mojo_sar_word(int64_t a, int64_t b);      /* a >> b, kind-dispatched */
 int64_t mojo_neg_word(int64_t v);                 /* -x for a word of unknown kind */
 int64_t mojo_sub_words(int64_t a, int64_t b);     /* a - b, unbounded ints included */
 int mojo_cmp_word(int64_t a, int64_t b);          /* -1/0/1, unbounded ints included */
@@ -2842,6 +2854,13 @@ static inline int64_t __mojo_floordiv(int64_t a, int64_t b) {
     /* An unbounded int operand: the limb divmod (flow/20's
      * `x // (3 ** 39)`), which also applies Python's floor rule. */
     if (mojo_is_boxed(a) || mojo_is_boxed(b)) return mojo_floordiv_word(a, b);
+    /* INT64_MIN // -1 is 2**63 in Python — and C's INT64_MIN / -1 is UB
+     * (x86 traps, arm64 answers INT64_MIN): both were silent wrong
+     * answers, so the case is routed to the bignum producer first
+     * (the compiled shift/div-mod overflow gap, fixed 2026-12-06). Every OTHER
+     * b == -1 is plain: a / -1 == -a is defined and the correction below
+     * is a no-op (a % -1 == 0), matching Python's a // -1 == -a. */
+    if (b == -1 && a == (-0x7FFFFFFFFFFFFFFFLL - 1)) return mojo_bigint_shl(1, 63);
     b = mojo_int_divisor(b);
     int64_t q = a / b;
     return q - (a % b != 0 && (a ^ b) < 0);
@@ -2852,6 +2871,10 @@ static inline int64_t __mojo_floordiv(int64_t a, int64_t b) {
  * an unsigned `%` is already floored. */
 static inline int64_t __mojo_floormod(int64_t a, int64_t b) {
     if (mojo_is_boxed(a) || mojo_is_boxed(b)) return mojo_mod_word(a, b);
+    /* x % -1 is 0 for EVERY x in Python — and C's INT64_MIN % -1 is UB —
+     * so the -1 divisor short-circuits before the division
+     * (the compiled shift/div-mod overflow gap, fixed 2026-12-06). */
+    if (b == -1) return 0;
     b = mojo_int_divisor(b);
     int64_t r = a % b;
     return r + (r != 0 && (r ^ b) < 0) * b;

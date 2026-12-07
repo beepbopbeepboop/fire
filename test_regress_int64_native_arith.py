@@ -269,6 +269,74 @@ def main():
 ''',
      '1267650600228229401496703205377\n1267650600228229401496703205377\n',
      [], []),
+    # --- shift/div-mod overflow gap, fixed 2026-12-06 ----------------------
+    # The shapes that answered WRONG with exit 0: native C `<<` (signed
+    # shift overflow is UB; a count >= 64 is hardware-masked — x86 printed
+    # 1 for `1 << 64`) and the INT64_MIN / -1 and % -1 UB divisions. They
+    # now route through the kind-dispatched shift helpers and the guarded
+    # __mojo_floordiv/__mojo_floormod, and two runtime defects found en
+    # route are pinned here too: `_bi_to_i64`'s uint64-wraparound guard
+    # (print(2 ** 64) printed 0) and `mojo_box_int` unwrapping an 'I' box
+    # to its limb-vector pointer (2 ** 200 >> 100 shifted the ADDRESS and
+    # printed 0). INT64_MIN is spelled (-9223372036854775807 - 1): the bare
+    # literal wraps at parse time in both engines
+    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md).
+    ("unbounded_shifts_and_div_m1", '''\
+def main():
+    print(1 << 63)
+    print(1 << 64)
+    print((-9223372036854775807 - 1) // -1)
+    print((-9223372036854775807 - 1) % -1)
+    print((-9223372036854775807 - 1) >> 64)
+    print(9223372036854775807 >> 64)
+    n = 63
+    print(1 << n)
+    m = 64
+    print(1 << m)
+    print(2 ** 200 >> 100)
+    print(2 ** 64)
+''',
+     '9223372036854775808\n18446744073709551616\n9223372036854775808\n0\n'
+     '-1\n0\n9223372036854775808\n18446744073709551616\n'
+     '1267650600228229401496703205376\n18446744073709551616\n',
+     ['mojo_shl_word', 'mojo_sar_word'], []),
+    # The fw CONTRACT: an Int64-annotated parameter keeps NATIVE C on a
+    # shift — wrapping is the dtype's semantics there (the same rule `+ - *`
+    # follows; real Mojo refuses an out-of-dtype value at the call site),
+    # so `1 << 63` answers INT64_MIN on an annotated param and 2**63
+    # unannotated. A constant is a value, not a contract: the count `63`
+    # alone never qualifies a site (allow_const=False).
+    ("fw_shift_contract", '''\
+def shl(a: Int64) -> Int64:
+    return a << 63
+
+def shr(a: Int64) -> Int64:
+    return a >> 2
+
+def main():
+    print(shl(1))
+    print(shl(-9223372036854775807))
+    print(shr(8))
+''',
+     '-9223372036854775808\n-9223372036854775808\n2\n',
+     ['a << ', 'a >> '], ['mojo_shl_word', 'mojo_sar_word']),
+    # The coercion the marking exposed: a may-be-box word beside a bitwise op
+    # is read as its integer via `mojo_box_int` — and the int-side test must
+    # be the WHOLE int family (`_SCALAR_INT_TYPES`). std/collections/string's
+    # `_toggle_ascii_case` (`return char ^ (1 << 5)`) is the real shape: the
+    # shift result is marked may-be-box, `UInt8` is an int to Python, and the
+    # old `is_int_word` (exactly int/int64_t) test fell through to
+    # `mojo_box_double` and emitted `double ^ double` — a gcc invalid operand
+    # that failed stdlib-syntax AND stdlib-dylib on the real file.
+    ("narrow_bitwise_shift_coercion", '''\
+def toggle(char: UInt8) -> UInt8:
+    return char ^ (1 << 5)
+
+def main():
+    print(toggle(65))
+    print(toggle(97))
+''',
+     '97\n65\n', ['mojo_box_int'], ['mojo_box_double']),
 ]
 
 

@@ -481,11 +481,15 @@ def main():
     # `>>` beside them stayed bare Python. Integer arithmetic is unbounded
     # here (CPython semantics); these rows pin the interpreter against the
     # oracle. They live HERE rather than in test_runtime_diff because the
-    # COMPILED path is still wrong on the shift and INT64_MIN//-1 rows
-    # (bugs/CODEGEN_int_overflow_gaps_shifts_div_m1.md) — per this file's
+    # COMPILED path used to be wrong on the shift and INT64_MIN//-1 rows —
+    # that gap landed 2026-12-06 (kind-dispatched shift helpers + the
+    # -1-divisor guards), and the same shapes now also run three-engine in
+    # test_runtime_diff's int_overflow_unbounded. The `~(2 ** 40)` row
+    # stays interpreter-only for now: the compiled path is still wrong on
+    # `~` of a bignum (bugs/CODEGEN_bitwise_bignum.md). Per this file's
     # own guidance, a shape the compiled path does not (yet) handle belongs
-    # here; promote them to runtime_diff when that bug lands. The `+ - * **`
-    # rows, where both engines are already right, are pinned there instead
+    # here; promote rows to runtime_diff as those bugs land. The `+ - * **`
+    # rows, where both engines were already right, are pinned there instead
     # (int_overflow_unbounded).
     "int_overflow_unbounded_shifts_and_div_m1": '''\
 def main():

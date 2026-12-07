@@ -188,8 +188,15 @@ class MachOObjectBuilder:
         # Flags: S_ATTR_LOC_RELOC | S_ATTR_EXT_RELOC (needs relocation)
         # Each entry is a pointer (8 bytes on x86_64, 8 bytes on arm64)
         ptr_size = 8  # 64-bit pointers for both arch
+        # `__DATA,__mod_init_func`, which is where ld64 and dyld look for a
+        # module's initializer array. The segment was left to the default
+        # (`__TEXT`) because a section's segment did not exist as a field
+        # before this writer learned to describe one, and an array of ABSOLUTE
+        # function pointers in the text segment is exactly the relocations
+        # ld64 rejects with "Found illegal text-relocations".
         section = Section(
             name="__mod_init_func",
+            segname="__DATA",
             type=S_MOD_INIT_FUNC_POINTERS,
             flags=S_ATTR_LOC_RELOC | S_ATTR_EXT_RELOC,
             align=3,  # 8-byte alignment
@@ -344,26 +351,32 @@ class MachOObjectBuilder:
         # Align first section to 16 bytes
         first_data_offset = (header_and_cmds_size + 15) & ~15
         
-        # One sequential address space for the whole object. Two segments that
-        # each start at 0 is the other layout that looks reasonable and is not:
-        # ld64 rejects it outright ("vm range of segment '__TEXT' overlaps
-        # segment '__DATA'").
+        # At most ONE address space for the whole object, laid out one SEGMENT
+        # at a time. Both of the obvious alternatives are wrong: two segments
+        # starting at 0 is rejected outright ("vm range of segment '__TEXT'
+        # overlaps segment '__DATA'"), and a single running address over
+        # `self.sections` interleaves the segments whenever a section was added
+        # after another segment's was (a `__mod_init_func` in `__TEXT` added
+        # after the data image starts OVERLAPPING it: measured, vmsize 0xd40
+        # with `__DATA` at 0xce8). Laying each group out from the end of the
+        # previous one keeps every segment's sections contiguous.
         current_offset = first_data_offset
         current_addr = 0
         seg_end: dict = {}
 
-        for sect in self.sections:
-            # Align section
-            alignment = (1 << sect.align) - 1
-            current_offset = (current_offset + alignment) & ~alignment
-            current_addr = (current_addr + alignment) & ~alignment
+        for _segname, _sects in self._segment_groups():
+            for sect in _sects:
+                # Align section
+                alignment = (1 << sect.align) - 1
+                current_offset = (current_offset + alignment) & ~alignment
+                current_addr = (current_addr + alignment) & ~alignment
 
-            sect.offset = current_offset
-            sect.addr = current_addr
+                sect.offset = current_offset
+                sect.addr = current_addr
 
-            current_offset += sect.size
-            current_addr += sect.size
-            seg_end[sect.segname] = max(seg_end.get(sect.segname, 0), current_addr)
+                current_offset += sect.size
+                current_addr += sect.size
+            seg_end[_segname] = current_addr
         
         # Calculate relocation offsets (after all section data)
         reloc_offset = current_offset

@@ -4868,11 +4868,20 @@ def foo() -> Int:
 
     # 140c. The int path of the same declaration must stay untouched: an int
     # literal list still declares `int64_t` (not `char *`) and still unrolls
-    # the body with the per-element assignments. The `+` stays the NATIVE C
-    # spelling here: both operands are fixed-width-evidenced ints, which is
-    # the BUG-2026-035 native-arithmetic arm (a site whose evidence is not
-    # fixed-width goes through `mojo_add_words` instead, so the assertion is
-    # about this case's evidence, not about a universal shape).
+    # the body with the per-element assignments. The `+` goes through
+    # `mojo_add_words`: `var s: Int = 0` carries the BARE `Int` annotation,
+    # which is the interpreter's unbounded Python-style int and deliberately
+    # NOT fixed-width evidence — the semantic call f36675051 made on this
+    # exact shape ("Python's + on two ints is unbounded"), which 74a87cd62
+    # deferred to when it dropped bare `Int` from _FW_INT_DTYPE_ANN. A
+    # contemporaneous flip of this pin to the native `s + i` spelling
+    # (1146911f6, reading "both operands are fixed-width-evidenced ints")
+    # was written against the pre-drop evidence semantics; against the
+    # deferred call it is the stale side, so the pin returns to the helper.
+    # The fw native arm is pinned by test_regress's annotated_local_seed
+    # (`var s: Int64 = 0`, the fixed-width dtype), and the unbounded rule is
+    # what keeps a literal-initialized `Int` local boxing on overflow
+    # (flow/20's shape).
     _run_isolated(lambda: test_c_shape(
         "comptime_for_int_list_keeps_int64_t", """\
 def foo() -> Int:
@@ -4880,7 +4889,7 @@ def foo() -> Int:
     comptime for i in [1, 2, 3]:
         s = s + i
     return s
-""", ['int64_t i', 'i = 1LL', 'i = 3LL', 's + i'], ['char * i']),
+""", ['int64_t i', 'i = 1LL', 'i = 3LL', 'mojo_add_words'], ['char * i']),
         'comptime_for_int_list_keeps_int64_t')
 
     # 140d. comptime for over a string list (alias/resolved iterable) —
