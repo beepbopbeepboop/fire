@@ -284,7 +284,7 @@ list-form max answer FLIPS BETWEEN BUILDS — heap-address order) is
 word as a double, returns a double rather than the winner as itself) is
 fixed; and the int-vs-float exactness above 2**53 (the native C promotion
 in the tail's generic arm and the helpers' 'd' arms — `2**53 + 1 ==
-9007199254740992.0` prints True) is `bugs/CODEGEN_int_float_compare_exactness.md`.
+9007199254740992.0` prints True) is fixed.
 
 Pinned: pydiff flow/42_bignum_order_cmp.py; test_regress's
 bignum_order_cmp; test_runtime_diff's int_overflow_unbounded ordering
