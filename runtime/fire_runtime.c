@@ -16465,6 +16465,9 @@ static void _bi_bit_words(const MojoBigInt *a, uint64_t *w, int n)
 {
     int nw = 0;
     uint64_t carry = 0;
+    /* The upper words are the sign extension; they must start at zero
+     * (a negative operand's negation below turns them into ones). */
+    memset(w, 0, (size_t)n * sizeof(uint64_t));
     for (int i = 0; i < a->n; i++) {
         uint64_t c2 = (uint64_t)a->d[i];
         for (int j = 0; j < nw; j++) {
