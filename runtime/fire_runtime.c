@@ -8965,6 +8965,23 @@ int64_t mojo_utf8_codepoint_to_byte_offset(char *s, int64_t cp_idx) {
         byte_off = _cpidx_cache.byte;
         cp_count = _cpidx_cache.cp;
     }
+    /* A look-behind (`src[i - 1]` after `src[i]`: the tokenizer's string-prefix scan) asks for
+     * an index BEFORE the resume point. Walk back from it when that is shorter than starting
+     * over, and leave the entry on the index just found, so the next forward read resumes there. */
+    if (len >= 4096 && _cpidx_cache.s == s && _cpidx_cache.len == len
+        && _cpidx_cache.cp > cp_idx && _cpidx_cache.cp - cp_idx <= cp_idx
+        && _cpidx_cache.head == _cpidx_word(s, len, 0)
+        && _cpidx_cache.tail == _cpidx_word(s, len, 1)) {
+        int64_t b = _cpidx_cache.byte, c = _cpidx_cache.cp;
+        while (c > cp_idx) {
+            b--;
+            while (b > 0 && ((unsigned char)s[b] & 0xC0) == 0x80) b--;
+            c--;
+        }
+        _cpidx_cache.cp = cp_idx;
+        _cpidx_cache.byte = b;
+        return b;
+    }
     /* Skip 8 bytes at a time (each ASCII byte is exactly one code point) before
      * the per-byte walk. */
     while (byte_off + 8 <= len) {
