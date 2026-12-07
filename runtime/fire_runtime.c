@@ -16558,13 +16558,14 @@ static int64_t _bi_bit_word(int64_t a, int64_t b, int op, char opname)
         return 0;
     }
     if (ka == 0 && kb == 0) return op == 0 ? (ua & ub) : op == 1 ? (ua | ub) : (ua ^ ub);
-    MojoBigInt *ba = ka == 1 ? (MojoBigInt *)(intptr_t)a : _bi_from_i64(ua);
-    MojoBigInt *bb = kb == 1 ? (MojoBigInt *)(intptr_t)b : _bi_from_i64(ub);
-    if (!ba || !bb) { _bi_free(ba); _bi_free(bb); return 0; }
+    MojoBigInt *ba = ka == 1 ? (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)a)->bits : _bi_from_i64(ua);
+    MojoBigInt *bb = kb == 1 ? (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)b)->bits : _bi_from_i64(ub);
+    if (!ba || !bb) { if (ka != 1) _bi_free(ba); if (kb != 1) _bi_free(bb); return 0; }
     MojoBigInt *r = _bi_bit_op_bi(ba, bb, op);
     if (!r) { _bi_free(ba); _bi_free(bb); return 0; }
     int64_t w = _bi_result(r);
-    _bi_free(ba); _bi_free(bb);
+    if (ka != 1) _bi_free(ba);
+    if (kb != 1) _bi_free(bb);
     return w;
 }
 
