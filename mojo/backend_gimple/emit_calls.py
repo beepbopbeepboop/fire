@@ -15242,8 +15242,25 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
     acc = _as_i64(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
     for _ap in arg_pairs[1:]:
         bv = _as_i64(_as_str(_ap[0]), _ap[1])
-        cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
-        acc = gen._new_val('int64_t', f'{cond} ? {_as_str(acc)} : {bv}')
+        # A may-be-box / dyn operand makes the native `<`/`>` below compare
+        # the box's WORD — an 'I' box compares as its limb-vector POINTER
+        # (`min(2 ** 100, 2 ** 99)` answered by heap address, `max(-2 ** 100,
+        # -5)` kept the more negative bignum). `mojo_cmp_ord` answers the
+        # ordering _Bool directly and exactly (the same helper the `<`/`>`
+        # operator tail routes through — the 2026-12-06 cmp-order fix). The
+        # ternary itself only SELECTS words, so it stays as it was. Plain
+        # int operands keep the native comparison — exact for plain words,
+        # and the hot loop pays nothing.
+        _ca, _cb = _as_str(acc), _as_str(bv)
+        if (gen._word_may_be_box(_ca) or gen._word_may_be_box(_cb)
+                or gen._word_is_dyn(_ca) or gen._word_is_dyn(_cb)):
+            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                                   [('int64_t', _ca), ('int64_t', _cb),
+                                    ('int64_t', str(gex._ORD_CMP_OPS[op]))])
+            cond = gen._binop('_Bool', f'{_ordv}', '!=', '0')
+        else:
+            cond = gen._binop('_Bool', _ca, f"{op}", _cb)
+        acc = gen._new_val('int64_t', f'{cond} ? {_ca} : {_cb}')
     return 'int64_t', acc
 
 

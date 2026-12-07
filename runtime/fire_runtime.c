@@ -16253,6 +16253,108 @@ int mojo_cmp_word(int64_t a, int64_t b)
     }
 }
 
+/* sign(A - D): A is an 'I'-box bigint word, D a 'd' box holding a double.
+ * -1/0/1, EXACT in CPython's sense: the double is decomposed into its exact
+ * integer mantissa M and exponent e (D = ±M * 2**e, M < 2**53), and the
+ * magnitudes compare through the limb vectors — |A| vs M<<e, or |A|<<(-e)
+ * vs M — which is how `2**53 + 1 > float(2**53)` answers True (CPython
+ * compares an int and a float exactly; it never rounds the int to a double
+ * first). ±inf is decided by its sign alone (a bigint is finite); the
+ * caller excludes NaN first (every ordering of a NaN is False, which a sign
+ * answer cannot express). The bigint side is the 'I' box's BORROWED vector
+ * (never freed, the mojo_cmp_word ownership rule); owned temporaries are
+ * freed here. */
+static int _bi_cmp_double(int64_t a, int64_t d)
+{
+    MojoBigInt *ba = _bi_of_word(a);
+    uint64_t bits = ((MojoBox *)(intptr_t)d)->bits;
+    int dsign = (bits >> 63) ? -1 : 1;
+    int exp = (int)((bits >> 52) & 0x7FF);
+    uint64_t mant = bits & 0xFFFFFFFFFFFFFULL;
+    if (exp == 0x7FF) {
+        return dsign < 0 ? 1 : -1;   /* A vs ±inf: A is finite */
+    }
+    if (exp != 0) mant |= (uint64_t)1 << 52;   /* the normal's implicit bit */
+    if (mant == 0) {
+        /* D is ±0, and -0 == 0 in Python: A's own sign decides. */
+        if (ba->sign == 0) return 0;
+        return ba->sign > 0 ? 1 : -1;
+    }
+    if (ba->sign != dsign) {
+        return ba->sign > dsign ? 1 : -1;
+    }
+    /* Same sign, both nonzero: compare magnitudes exactly. */
+    {
+        int e = (exp == 0) ? -1074 : exp - 1075;  /* subnormal: no implicit bit */
+        MojoBigInt *m = _bi_from_i64((int64_t)mant);
+        MojoBigInt *scaled;
+        int cmp;
+        if (e >= 0) {
+            scaled = _bi_shl(m, e);              /* |D| = M << e */
+            cmp = _bi_cmp_abs(ba, scaled);
+        } else {
+            scaled = _bi_shl(ba, (int64_t)-e);   /* |A| << -e  vs  M */
+            cmp = _bi_cmp_abs(scaled, m);
+        }
+        _bi_free(scaled);
+        _bi_free(m);
+        if (cmp == 0) return 0;
+        return ba->sign > 0 ? (cmp > 0 ? 1 : -1) : (cmp > 0 ? -1 : 1);
+    }
+}
+
+/* Python's ordering comparison (`< <= > >=`) for words whose kind is a
+ * run-time fact, answering _Bool DIRECTLY — so NaN is False for all four
+ * (the -1/0/1 encoding mojo_cmp_word answers cannot express "False for
+ * all", and the native C comparison this reroute replaces was NaN-correct;
+ * a reroute must not regress that). op: the _ORD_CMP_OPS code — 0='<',
+ * 1='<=', 2='>', 3='>=' (the MOJO_CMP_OP_* encoding).
+ *
+ * 'I' operands compare exactly: against each other through mojo_cmp_word's
+ * limb arm, and against a double through the double's EXACT value
+ * (_bi_cmp_double). 'd' operands with no 'I' keep native double semantics
+ * (the int side promotes to double exactly as the native comparison they
+ * replace did). 'v'/'b' boxes unbox through mojo_box_int; plain words are
+ * int words. */
+int mojo_cmp_ord(int64_t a, int64_t b, int64_t op)
+{
+    int aI = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I';
+    int bI = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I';
+    int ad = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
+    int bd = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
+    int c;
+    if (aI || bI) {
+        if (ad || bd) {
+            /* bigint vs double — exact; NaN: every ordering False. */
+            double nd = ad ? mojo_box_double(a) : mojo_box_double(b);
+            if (nd != nd) return 0;
+            c = aI ? _bi_cmp_double(a, b) : -_bi_cmp_double(b, a);
+        } else {
+            c = mojo_cmp_word(a, b);   /* int vs int: the limb ordering */
+        }
+    } else if (ad || bd) {
+        double av = ad ? mojo_box_double(a) : (double)mojo_box_int(a);
+        double bv = bd ? mojo_box_double(b) : (double)mojo_box_int(b);
+        switch ((int)op) {
+        case 0:  return av <  bv;
+        case 1:  return av <= bv;
+        case 2:  return av >  bv;
+        default: return av >= bv;      /* NaN: False for all four ✓ */
+        }
+    } else {
+        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
+        switch ((int)op) {
+        case 0:  return x <  y;
+        case 1:  return x <= y;
+        case 2:  return x >  y;
+        default: return x >= y;
+        }
+    }
+    return c < 0 ? (op == 0 || op == 1)
+           : c == 0 ? (op == 1 || op == 3)
+           : (op == 2 || op == 3);
+}
+
 /* `-x` for a word of unknown kind: a big int negates its vector, a double its
  * bits, a small int the word, and a str/container is the TypeError CPython
  * raises. Used by the unary minus when the operand may be a box. */
@@ -19839,15 +19941,34 @@ static char *_int_str_pool;   /* free list; the next pointer lives in a block's 
  * collapsed them (strings/19). A str key is a literal/heap string, never a
  * pool block, so membership answers exactly. Bounded by the number of
  * CONCURRENT transient keys, which is a handful. */
+/* Open-addressing pointer set (power-of-two capacity, load <= 1/2): a lookup runs on EVERY
+ * str-keyed dict probe, and a linear scan of every block ever registered made a long
+ * compile quadratic. Blocks are pooled and never freed, so the set only grows. */
 static char **_int_blocks;
-static int _int_blocks_n = 0;
-static int _int_blocks_cap = 0;
+static size_t _int_blocks_n = 0;
+static size_t _int_blocks_cap = 0;
+
+static size_t _int_blk_hash(const char *p)
+{
+    uint64_t x = (uint64_t)(uintptr_t)p;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+    return (size_t)x;
+}
 
 static int _key_is_int_text(const char *p)
 {
-    for (int i = 0; i < _int_blocks_n; i++)
+    if (!_int_blocks_cap) return 0;
+    size_t m = _int_blocks_cap - 1;
+    for (size_t i = _int_blk_hash(p) & m; _int_blocks[i]; i = (i + 1) & m)
         if (_int_blocks[i] == p) return 1;
     return 0;
+}
+
+static void _int_blk_put(char **tab, size_t cap, char *b)
+{
+    size_t m = cap - 1, i = _int_blk_hash(b) & m;
+    while (tab[i]) { if (tab[i] == b) return; i = (i + 1) & m; }
+    tab[i] = b;
 }
 
 /* Growable: a long-running program can allocate more distinct transient blocks
@@ -19856,14 +19977,18 @@ static int _key_is_int_text(const char *p)
  * could then disagree about the domain. */
 static void _int_block_register(char *b)
 {
-    if (_int_blocks_n >= _int_blocks_cap) {
-        int ncap = _int_blocks_cap ? _int_blocks_cap * 2 : 64;
-        char **nb = (char **)realloc(_int_blocks, (size_t)ncap * sizeof(char *));
+    if ((_int_blocks_n + 1) * 2 > _int_blocks_cap) {
+        size_t ncap = _int_blocks_cap ? _int_blocks_cap * 2 : 128;
+        char **nb = (char **)calloc(ncap, sizeof(char *));
         if (!nb) return;
+        for (size_t i = 0; i < _int_blocks_cap; i++)
+            if (_int_blocks[i]) _int_blk_put(nb, ncap, _int_blocks[i]);
+        free(_int_blocks);
         _int_blocks = nb;
         _int_blocks_cap = ncap;
     }
-    _int_blocks[_int_blocks_n++] = b;
+    _int_blk_put(_int_blocks, _int_blocks_cap, b);
+    _int_blocks_n++;
 }
 
 static char *_int_str_block(void) {
@@ -23502,9 +23627,43 @@ void mojo_register_classattr_reader(int (*fn)(int64_t, char *, int64_t *))
     _classattr_readers[_n_classattr_readers++] = fn;
 }
 
+/* Tag -> record index (open addressing). `_class_find` runs on every attribute access that
+ * reaches a run-time class, so the list walk it replaces grew with the number of classes. */
+static MojoClassRec **_class_idx = 0;
+static size_t _class_idx_cap = 0, _class_idx_n = 0;
+static size_t _class_tag_hash(int64_t tag)
+{
+    uint64_t x = (uint64_t)tag;
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+    return (size_t)x;
+}
+static void _class_idx_put(MojoClassRec **tab, size_t cap, MojoClassRec *c)
+{
+    size_t m = cap - 1, i = _class_tag_hash(c->tag) & m;
+    while (tab[i]) i = (i + 1) & m;
+    tab[i] = c;
+}
+static void _class_index_add(MojoClassRec *c)
+{
+    if ((_class_idx_n + 1) * 2 > _class_idx_cap) {
+        size_t ncap = _class_idx_cap ? _class_idx_cap * 2 : 64;
+        MojoClassRec **nb = (MojoClassRec **)calloc(ncap, sizeof *nb);
+        if (nb) {
+            for (size_t i = 0; i < _class_idx_cap; i++)
+                if (_class_idx[i]) _class_idx_put(nb, ncap, _class_idx[i]);
+            free(_class_idx);
+            _class_idx = nb;
+            _class_idx_cap = ncap;
+        }
+    }
+    if (_class_idx_cap) { _class_idx_put(_class_idx, _class_idx_cap, c); _class_idx_n++; }
+}
 static MojoClassRec *_class_find(int64_t tag)
 {
-    for (MojoClassRec *c = _class_head; c; c = c->next) if (c->tag == tag) return c;
+    if (!_class_idx_cap) return 0;
+    size_t m = _class_idx_cap - 1;
+    for (size_t i = _class_tag_hash(tag) & m; _class_idx[i]; i = (i + 1) & m)
+        if (_class_idx[i]->tag == tag) return _class_idx[i];
     return 0;
 }
 static MojoClassRec *_class_get(int64_t tag)
@@ -23512,7 +23671,7 @@ static MojoClassRec *_class_get(int64_t tag)
     MojoClassRec *c = _class_find(tag);
     if (c) return c;
     c = (MojoClassRec *)calloc(1, sizeof *c);
-    c->tag = tag; c->attrs = mojo_dict_new(); c->next = _class_head; _class_head = c;
+    c->tag = tag; c->attrs = mojo_dict_new(); c->next = _class_head; _class_head = c; _class_index_add(c);
     return c;
 }
 void mojo_class_register(int64_t tag, int64_t base_tag, char *name)
