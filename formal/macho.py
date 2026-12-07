@@ -216,12 +216,62 @@ def compute_macho_got_addrs(code_size: int, external_syms: list[str],
                            entryoff)["stub_addrs"]
 
 
+def macho_section_vmaddr(binary: bytes, sectname: bytes) -> int | None:
+    """The vmaddr of a linked Mach-O image's `__TEXT,__text` section.
+
+    The codegen emits for an ASSUMED code address (`extern_entry_offset` in the
+    old custom writer's layout), but ld64 chooses the size of the header and
+    load commands, so `__text` lands a few hundred bytes from where the emit
+    expected it — and the x86-64 backend's absolute references and both
+    backends' page deltas to `GLOBALS_VM` are computed from that address. The
+    build therefore links once, asks this for the real address, and re-emits
+    at it when the two differ (a plain executable has no relocations for its
+    own absolute immediates: the code is emitted non-PIE for exactly that
+    reason).
+
+    `None` when the bytes are not a thin 64-bit Mach-O or carry no `__text`
+    section — the caller then keeps the assumed address.
+    """
+    import struct
+    if len(binary) < 32:
+        return None
+    magic, _cpu, _sub, _ftype, ncmds, _sizeofcmds, _flags, _res = \
+        struct.unpack_from('<IiiIIIII', binary, 0)
+    if magic != 0xFEEDFACF:
+        return None
+    off = 32
+    for _ in range(ncmds):
+        if off + 8 > len(binary):
+            return None
+        cmd, cmdsize = struct.unpack_from('<II', binary, off)
+        if cmdsize < 8:
+            return None
+        if cmd == 0x19:                     # LC_SEGMENT_64
+            nsects = struct.unpack_from('<I', binary, off + 64)[0]
+            soff = off + 72
+            for _s in range(nsects):
+                if soff + 80 > len(binary):
+                    return None
+                name = binary[soff:soff + 16].split(b'\0', 1)[0]
+                if name == sectname:
+                    return struct.unpack_from('<Q', binary, soff + 32)[0]
+                soff += 80
+        off += cmdsize
+    return None
+
+
+def macho_text_vmaddr(binary: bytes) -> int | None:
+    """The vmaddr of a linked Mach-O image's `__TEXT,__text` section."""
+    return macho_section_vmaddr(binary, b'__text')
+
+
 def build_macho_from_object(
     obj_bytes: bytes,
     external_syms: list[str] | None = None,
     arch: str = "arm64",
     dylibs: list | None = None,
     entry: str = "__module_body__",
+    data_base: int = None,
 ) -> bytes:
     """Build a Mach-O executable by linking an object file with the system linker.
 
@@ -257,7 +307,8 @@ def build_macho_from_object(
         # Import and call the system linker
         from formal.link import link_with_clang, get_runtime_object_path
         runtime_obj = get_runtime_object_path(arch)
-        link_with_clang([obj_path], output_path, link_dylibs, entry, arch, runtime_obj)
+        link_with_clang([obj_path], output_path, link_dylibs, entry, arch, runtime_obj,
+                        data_base=data_base)
 
         # Read the linked binary
         with open(output_path, "rb") as f:
@@ -288,6 +339,7 @@ def build_macho_dylib_from_object(
     globals_image=None,
     mod_init_addrs: list | None = None,
     mod_init_syms: list | None = None,
+    data_base: int = None,
 ) -> bytes:
     """Build a Mach-O dylib by linking an object file with the system linker.
 
@@ -332,7 +384,7 @@ def build_macho_dylib_from_object(
         # Import and call the system linker
         from formal.link import link_with_clang, get_runtime_object_path, link_dylib_with_clang
         runtime_obj = get_runtime_object_path(arch)
-        link_dylib_with_clang([obj_path], output_path, link_dylibs, install_name, arch, runtime_obj, exports, mod_init_addrs, mod_init_syms)
+        link_dylib_with_clang([obj_path], output_path, link_dylibs, install_name, arch, runtime_obj, exports, mod_init_addrs, mod_init_syms, data_base)
 
         # Read the linked binary
         with open(output_path, "rb") as f:
