@@ -2,7 +2,8 @@
 
 Status: open. Measured 2026-12-06, on master after 45db00cf5. Severity:
 minor (performance / corpus residual; BUG-2026-035 follow-up family,
-tracked in box3d/game `bugs/fixed/BUG-2026-035.md`'s residual table).
+tracked in the box3d/game corpus checkout's own bug list for BUG-2026-035,
+residual table).
 
 ## Measured state
 
