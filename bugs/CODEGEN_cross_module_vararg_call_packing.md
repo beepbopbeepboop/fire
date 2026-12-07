@@ -65,7 +65,10 @@ The fact "this callee takes `*args`" is re-derived from several tables at differ
 sites (`_vararg_trailing_param_types`, `_mangled_signature_ctypes`, `func_param_types`,
 `_variadic_func_shape`, `_func_kwargs_slot`), each with its own partial knowledge. Nothing
 records one authoritative signature per callable. This is the same shape as the GIR
-plan's "one type vocabulary" problem (`bugs/hard/GIR_stage4_one_type_vocabulary.md`).
+plan's "one type vocabulary" problem — resolved for types by consolidating the
+classification in one authority (`mojo/ir/types.py`; `var_types` holds interned
+`Type` objects through the `_var_put` chokepoint, the design record lives in that
+writer's docstring, and the migration doc was retired with its fix).
 
 ## Other symptoms in the same log (not yet reproduced)
 
