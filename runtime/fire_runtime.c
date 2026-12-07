@@ -8836,11 +8836,6 @@ int64_t mojo_utf8_codepoint_index(char *s, int64_t byte_offset) {
 /* len(s) on a UTF-8 char * — Python's len counts CODE POINTS, and a char *
  * here is a UTF-8 buffer. Same non-continuation test
  * (10xxxxxx) mojo_utf8_codepoint_index uses. */
-int64_t mojo_str_codepoint_len(char *s) {
-    if (!s) return 0;
-    return mojo_utf8_codepoint_index(s, (int64_t)strlen(s));
-}
-
 /* One-entry resume point for sequential code-point indexing. A tokenizer reads
  * `src[i]` with i rising one at a time over a whole source file, and finding the
  * byte offset of code point i from the start is O(n) per read, O(n^2) per file
@@ -8861,11 +8856,42 @@ static inline uint64_t _cpidx_word(const char *s, int64_t len, int tail) {
     return w;
 }
 
+/* strlen(s) without the scan when `s` is the big buffer the resume entry
+ * already measured: a per-character reader (`src[i]` over a whole file) paid one
+ * O(n) strlen per read on top of the indexing, which is quadratic by itself.
+ * The entry is trusted only when the NUL is where it measured it and the head
+ * and tail words still match (see the entry's comment for the reuse risk). */
+static inline int64_t _cpidx_strlen(const char *s) {
+    if (_cpidx_cache.s == s && _cpidx_cache.len >= 4096 && s[_cpidx_cache.len] == '\0'
+        && _cpidx_cache.head == _cpidx_word(s, _cpidx_cache.len, 0)
+        && _cpidx_cache.tail == _cpidx_word(s, _cpidx_cache.len, 1))
+        return _cpidx_cache.len;
+    return (int64_t)strlen(s);
+}
+
+static struct { const char *s; int64_t len, ncp; uint64_t head, tail; } _cplen_cache;
+int64_t mojo_str_codepoint_len(char *s) {
+    if (!s) return 0;
+    int64_t len = _cpidx_strlen(s);
+    if (len < 4096) return mojo_utf8_codepoint_index(s, len);
+    /* The code-point count of a big buffer, remembered: a scanner asks
+     * `len(src)` once per loop iteration, and each ask re-counted the file. */
+    if (_cplen_cache.s == s && _cplen_cache.len == len
+        && _cplen_cache.head == _cpidx_word(s, len, 0)
+        && _cplen_cache.tail == _cpidx_word(s, len, 1))
+        return _cplen_cache.ncp;
+    int64_t n = mojo_utf8_codepoint_index(s, len);
+    _cplen_cache.s = s; _cplen_cache.len = len; _cplen_cache.ncp = n;
+    _cplen_cache.head = _cpidx_word(s, len, 0);
+    _cplen_cache.tail = _cpidx_word(s, len, 1);
+    return n;
+}
+
 /* Convert a codepoint index to a byte offset in a UTF-8 string. */
 int64_t mojo_utf8_codepoint_to_byte_offset(char *s, int64_t cp_idx) {
     if (!s) return 0;
     if (cp_idx <= 0) return 0;
-    int64_t len = (int64_t)strlen(s);
+    int64_t len = _cpidx_strlen(s);
     int64_t byte_off = 0;
     int64_t cp_count = 0;
     if (len >= 4096 && _cpidx_cache.s == s && _cpidx_cache.len == len
@@ -8916,7 +8942,7 @@ char *mojo_char_at_str_cp(char *s, int64_t i) {
         if (i < 0) return mojo_char_to_str(0);
     }
     int64_t byte_off = mojo_utf8_codepoint_to_byte_offset(s, i);
-    int64_t len = (int64_t)strlen(s);
+    int64_t len = _cpidx_strlen(s);
     if (byte_off >= len) return mojo_char_to_str(0);
     /* Check if at or past end */
     /* Extract the UTF-8 codepoint starting at byte_off */
