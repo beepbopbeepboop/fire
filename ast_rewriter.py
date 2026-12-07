@@ -445,6 +445,12 @@ class TrieNode:
         self.gpath: dict[str, object] = {}      # '.'-joined path -> path, one entry per DISTINCT path of this node's edges
         self.wild = None     # TrieNode, if any rule has a wildcard at this position
         self.rules = []
+        # Root only, set by build_trie: True when every edge is a node-TYPE test on the term itself
+        # (`|TYPE:<code>`) and there is no wildcard and no rule at the root, so a term whose type
+        # code is not in `type_codes` can match nothing and candidate_rules may answer without
+        # building a discriminator for it.
+        self.type_only = False
+        self.type_codes: list[int] = []
 
 
 def _path_str(path):
@@ -616,6 +622,15 @@ def build_trie(rules: list):
                     node.edge_paths[key] = path
                 node = node.edges[key]
         node.rules.append(rule)
+    _only = root.wild is None and len(root.rules) == 0 and len(root.edges) > 0
+    _codes: list[int] = []
+    for _ek in root.edges:
+        if _ek.startswith('|TYPE:'):
+            _codes.append(int(_ek[6:]))
+        else:
+            _only = False
+    root.type_only = _only
+    root.type_codes = _codes
     return root
 
 
@@ -624,8 +639,16 @@ def candidate_rules(term, trie):
     every literal edge whose path/token the term actually satisfies, plus the
     wildcard edge unconditionally. Cost is bounded by the trie's shape, not
     by how many rules were registered."""
-    frontier = [trie]
     found = list(trie.rules)
+    if trie.type_only:
+        # Nearly every AST node is of a type no rule begins with. The general walk below builds a
+        # discriminator list, two strings and a joined key for each one, none of which a compiled
+        # run ever frees; the root's answer for such a term is known from its type code alone
+        # (`_term_discriminator(term, [])` is `['TYPE', str(code)]` for a node, `['LIT', ...]` for
+        # anything else, and every root edge is a `TYPE` edge).
+        if _node_type_code(term) not in trie.type_codes:
+            return found
+    frontier = [trie]
     while len(frontier) > 0:
         nxt = []
         for node in frontier:
