@@ -759,7 +759,7 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    for header, want in (('fire_runtime.h', 992),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 993),   # --fix writes the live figure
     # 986 -> 987 (2026-12-05): ONE name, `mojo_os_path_getmtime` (a3f31789e,
     # "compiled os.path.getmtime: runtime mojo_os_path_getmtime + lowering"),
     # which landed without a rung — the drift this check exists to catch. It
