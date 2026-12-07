@@ -442,6 +442,7 @@ class TrieNode:
         # once self-hosted (os.environ.get(...), sys.stdin.read(), ...).
         self.edges: dict[str, object] = {}      # str key -> TrieNode (see _edge_key)
         self.edge_paths: dict[str, object] = {} # str key -> path (list of field names), to re-check against a term
+        self.gpath: dict[str, object] = {}      # '.'-joined path -> path, one entry per DISTINCT path of this node's edges
         self.wild = None     # TrieNode, if any rule has a wildcard at this position
         self.rules = []
 
@@ -607,6 +608,9 @@ def build_trie(rules: list):
                 # needed here at all, just the same `_as_str` re-assert
                 # on the extracted element `kind` gets above.
                 key = _as_str(_path_str(path) + '|' + kind + ':' + value)
+                _gp = _as_str(_path_str(path))
+                if _gp not in node.gpath:
+                    node.gpath[_gp] = path
                 if key not in node.edges:
                     node.edges[key] = TrieNode()
                     node.edge_paths[key] = path
@@ -625,30 +629,43 @@ def candidate_rules(term, trie):
     while len(frontier) > 0:
         nxt = []
         for node in frontier:
-            for key in node.edges:
-                path = node.edge_paths[key]
-                child = node.edges[key]
-                # Index, don't unpack: `kind, value = _term_discriminator(...)`
-                # boxes both elements to int64_t on the self-hosted path even
-                # though `_term_discriminator` itself is a plain 2-tuple
-                # return (the same class of erasure this codebase works
-                # around everywhere else for list/dict element unpacking,
-                # apparently also hitting a direct function-return tuple
-                # unpack here) — a mistyped `kind`/`value` made `_edge_key`
-                # build garbage keys, so `candidate_rules` matched zero
-                # rules for every real term once self-hosted.
+            # An edge's key is "<path>|<kind>:<value>", kind/value read off the TERM at that path,
+            # and a node's edges share few distinct paths (the root's hundred-odd edges share ONE).
+            # So probe once per distinct path (a dict lookup of the key that path gives this term)
+            # instead of building a key for every edge: that was ~8 short-lived allocations per
+            # edge per AST node visited, none ever freed in the compiled compiler.
+            _nhit = 0
+            _hit_key = ''
+            for _gp in node.gpath:
+                path = node.gpath[_gp]
+                # Index, don't unpack: `kind, value = _term_discriminator(...)` boxes both
+                # elements to int64_t on the self-hosted path (see build_trie) -- a mistyped
+                # `kind`/`value` made `candidate_rules` match zero rules once self-hosted.
                 _td = _term_discriminator(term, path)
                 kind = _as_str(_td[0])
                 value = _as_str(_td[1])
-                # Inlined, not a call to `_edge_key` — see the identical
-                # inlining + comment in build_trie above. `value` is
-                # always a real string here too (_term_discriminator's
-                # own docstring) — no str(value)/isinstance recovery
-                # needed.
-                _computed = _as_str(_path_str(path) + '|' + kind + ':' + value)
-                if _computed == key:
-                    nxt.append(child)
-                    found = found + child.rules
+                _computed = _as_str(_as_str(_gp) + '|' + kind + ':' + value)
+                if _computed in node.edges:
+                    _nhit = _nhit + 1
+                    _hit_key = _computed
+            if _nhit == 1:
+                child = node.edges[_hit_key]
+                nxt.append(child)
+                found = found + child.rules
+            elif _nhit > 1:
+                # Several edges match this term: the rules must come out in EDGE order (the first
+                # fully matching rule wins), which the per-path probe above does not preserve, so
+                # take the original per-edge walk for this node.
+                for key in node.edges:
+                    path = node.edge_paths[key]
+                    child = node.edges[key]
+                    _td = _term_discriminator(term, path)
+                    kind = _as_str(_td[0])
+                    value = _as_str(_td[1])
+                    _computed = _as_str(_path_str(path) + '|' + kind + ':' + value)
+                    if _computed == key:
+                        nxt.append(child)
+                        found = found + child.rules
             if node.wild is not None:
                 nxt.append(node.wild)
                 found = found + node.wild.rules
