@@ -1445,7 +1445,12 @@ class X86_64Codegen:
         # Disable object file mode for subsequent compilations
         self.asm.skip_adrp_resolution = False
 
-        return self._build_object_file(code, info, base_addr, exports), info, code
+        # `data` is the unit's `__DATA` image and it reaches the object the
+        # same way arm64's does. It used to be DROPPED here, so an x86-64 image
+        # had no data section at all and every module-global store went to
+        # whatever address the runtime object happened to have mapped there.
+        return (self._build_object_file(code, info, base_addr, exports,
+                                        data=data), info, code)
 
     def _build_object_file(self, code: bytes, info: dict, base_addr: int,
                            exports: list = None, data: bytes = b"") -> bytes:
@@ -1507,8 +1512,14 @@ class X86_64Codegen:
         # there (`-segaddr __DATA`). Without this an image that reads a module
         # global or the stack floor faults on a page no segment covers.
         if data:
-            builder.add_section(Section(name="__data", align=3))
-            builder.emit_code("__data", data)
+            _dsect = builder.add_section(Section(name="__mojodata",
+                                                 segname="__DATA", align=3))
+            builder.emit_code("__mojodata", data)
+            # A root for `-dead_strip` and the address the second pass
+            # measures (`model.DATA_START_SYMBOL`'s comment).
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(M.DATA_START_SYMBOL), type=N_SECT,
+                sect=_dsect, value=0, extern=True))
 
         # Add relocations for external calls
         for sym, addr, size, kind in self.asm.extern_refs:

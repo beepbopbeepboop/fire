@@ -98,6 +98,7 @@ def link_with_clang(
         # `-segaddr __DATA <addr>` is three argv words; clang's `-Wl,a,b,c`
         # passes them as flags, so each goes through its own `-Wl,`.
         cmd.extend(["-Wl,-segaddr", "-Wl,__DATA", "-Wl," + hex(data_base)])
+        _keep_data_section_root(cmd)
 
     # Note: libSystem is automatically linked by macOS linker for undefined symbols
     # like getrlimit, printf, etc. Explicit -lSystem causes duplicate library warning.
@@ -114,6 +115,22 @@ def link_with_clang(
         raise RuntimeError(f"clang link failed: {result.stderr}")
     # Note: code signing is done by _publish_signed_image in build.py
 
+
+def _keep_data_section_root(cmd: list) -> None:
+    """Append the `-u` that keeps this image's `__mojodata` section.
+
+    The formal codegen addresses its `__DATA` slot words with absolute
+    immediates and page deltas (a non-PIE contract), so the object carries NO
+    relocation into the data section and `-dead_strip` has no reason to keep
+    it. Measured on `def deep(n)`, whose whole data is the reserved stack-floor
+    words: the linked image had no `__mojodata` section at all, the guard's
+    load read whatever the runtime object had left at that address, and a
+    runaway recursion went back to being a bare SIGSEGV. `-u` names the
+    section's start symbol as an undefined reference, which roots its atom.
+    """
+    from formal import model as M
+    from formal.macho_object import macho_symbol_name
+    cmd.append("-Wl,-u," + macho_symbol_name(M.DATA_START_SYMBOL))
 
 def compile_runtime_object(runtime_dir: str = None) -> str:
     """Compile fire_runtime.c to an object file.
@@ -325,6 +342,7 @@ def link_dylib_with_clang(
             # `-segaddr __DATA <addr>` is three argv words; clang's `-Wl,a,b,c`
             # passes them as flags, so each goes through its own `-Wl,`.
             cmd.extend(["-Wl,-segaddr", "-Wl,__DATA", "-Wl," + hex(data_base)])
+        _keep_data_section_root(cmd)
 
 
         # Note: For dylibs, we don't set an entry point (-e flag)

@@ -84,8 +84,17 @@ class X86_64Reloc(IntEnum):
 
 @dataclass
 class Section:
-    """Mach-O section."""
+    """Mach-O section.
+
+    `segname` is the SEGMENT the section belongs to, and it is what makes a
+    data section possible at all: the object writer used to emit every
+    section under `__TEXT`, so an added `__data` was written into the file but
+    never described by any load command and the linker never saw it (measured:
+    `ld: n_sect=2 for symbol '__mojo_data_start' out of bounds`, and before
+    that symbol existed the section simply vanished). The formal data image
+    lives in `__DATA`, so it needs its own segment command."""
     name: str
+    segname: str = "__TEXT"
     addr: int = 0
     size: int = 0
     offset: int = 0
@@ -275,25 +284,26 @@ class MachOObjectBuilder:
         # Align first section to 16 bytes
         first_data_offset = (header_and_cmds_size + 15) & ~15
         
-        # Single segment: all sections laid out sequentially
+        # One sequential address space for the whole object. Two segments that
+        # each start at 0 is the other layout that looks reasonable and is not:
+        # ld64 rejects it outright ("vm range of segment '__TEXT' overlaps
+        # segment '__DATA'").
         current_offset = first_data_offset
         current_addr = 0
-        
+        seg_end: dict = {}
+
         for sect in self.sections:
             # Align section
             alignment = (1 << sect.align) - 1
             current_offset = (current_offset + alignment) & ~alignment
             current_addr = (current_addr + alignment) & ~alignment
-            
+
             sect.offset = current_offset
             sect.addr = current_addr
-            
+
             current_offset += sect.size
             current_addr += sect.size
-            
-            # Align next section
-            current_offset = (current_offset + alignment) & ~alignment
-            current_addr = (current_addr + alignment) & ~alignment
+            seg_end[sect.segname] = max(seg_end.get(sect.segname, 0), current_addr)
         
         # Calculate relocation offsets (after all section data)
         reloc_offset = current_offset
@@ -315,8 +325,19 @@ class MachOObjectBuilder:
         self._strtab_offset = strtab_offset
         self._strtab_size = strtab_size
         
-        # Segment vmsize = total size of all sections (match clang, not page-aligned)
-        self._segment_vmsize = current_addr
+        # A symbol's `n_value` is the ADDRESS it names, and callers pass the
+        # offset within the symbol's own section (`label_offset`,
+        # `text_offset`). Section addresses used to be the same numbers because
+        # `__text` was section 1 at address 0; with a data section after it
+        # they are not, and ld64 drops a symbol whose value is outside its
+        # designated section ("symbol is ignored ..."). So the section's base
+        # is added here, once, for every N_SECT symbol.
+        for sym in self.symbols:
+            if sym.type == N_SECT and 1 <= sym.sect <= len(self.sections):
+                sym.value += self.sections[sym.sect - 1].addr
+
+        # `__TEXT`'s vmsize is its own sections' extent (not every segment's).
+        self._segment_vmsize = seg_end.get("__TEXT", 0)
         self._segment_fileoff = first_data_offset
         self._segment_filesize = current_offset - first_data_offset
     
@@ -339,8 +360,13 @@ class MachOObjectBuilder:
         
         cmds = []
         
-        # LC_SEGMENT_64 (single __TEXT segment)
-        cmds.append(self._build_text_segment_cmd())
+        # LC_SEGMENT_64, one per SEGMENT (see `_segment_groups`). Section
+        # numbers are 1-based and continuous across the whole object, which is
+        # what an nlist's `n_sect` indexes.
+        _next = 1
+        for _segname, _sects in self._segment_groups():
+            cmds.append(self._build_segment_cmd(_segname, _sects, _next))
+            _next += len(_sects)
         
         # LC_SYMTAB
         cmds.append(self._build_symtab_cmd())
@@ -356,34 +382,62 @@ class MachOObjectBuilder:
         
         return cmds
     
-    def _build_text_segment_cmd(self) -> bytes:
-        """Build LC_SEGMENT_64 command for the single segment."""
-        text_sect = self.get_section("__text")
-        seg_sections = [text_sect]
-        
-        vmsize = self._segment_vmsize
-        fileoff = self._segment_fileoff
-        filesize = self._segment_filesize
-        
-        maxprot = initprot = 5  # r-x
+    def _segment_groups(self) -> List[tuple]:
+        """`[(segname, [Section, ...])]`, in first-appearance order.
+
+        One LC_SEGMENT_64 per group, because a section's segment is part of its
+        identity in a Mach-O object: the linker merges `__DATA,__mojodata`
+        with nothing else, while `__TEXT,__text` merges with every other
+        object's text. Listing a `__DATA` section under `__TEXT` instead put
+        the bytes in the file with no load command describing them."""
+        groups: List[tuple] = []
+        index: dict = {}
+        for sect in self.sections:
+            if sect.segname not in index:
+                index[sect.segname] = len(groups)
+                groups.append((sect.segname, []))
+            groups[index[sect.segname]][1].append(sect)
+        return groups
+
+    def _build_segment_cmd(self, segname: str, seg_sections: List['Section'],
+                           first_sect_idx: int) -> bytes:
+        """Build one LC_SEGMENT_64 for `seg_sections`, all in `segname`."""
+        vmaddr = min(sect.addr for sect in seg_sections)
+        vend = max(sect.addr + sect.size for sect in seg_sections)
+        fileoff = min(sect.offset for sect in seg_sections)
+        fend = max(sect.offset + sect.size for sect in seg_sections)
+        vmsize = vend - vmaddr
+        filesize = fend - fileoff
+
+        # r-x for text, rw- for data: the linker carries these through to the
+        # output segment, and a writable `__DATA` that said r-x would fault on
+        # the first module-global store.
+        if segname == "__TEXT":
+            maxprot = initprot = 5
+        else:
+            maxprot = initprot = 3
         flags = 0
-        
+
         cmdsize = 72 + len(seg_sections) * 80
         buf = bytearray(cmdsize)
-        
+
         struct.pack_into("<II", buf, 0, LC_SEGMENT_64, cmdsize)
-        buf[8:24] = b"__TEXT\0\0\0\0\0\0\0\0\0\0"  # segment name __TEXT (16 bytes exactly)
+        buf[8:24] = segname.encode().ljust(16, b'\0')
         struct.pack_into("<QQQQIIII", buf, 24,
-            0, vmsize, fileoff, filesize,  # vmaddr, vmsize, fileoff, filesize
+            vmaddr, vmsize, fileoff, filesize,
             maxprot, initprot, len(seg_sections), 0)
-        
-        # Section headers
+
         off = 72
         for i, sect in enumerate(seg_sections):
-            self._write_section_header(buf, off, sect, i + 1)
+            self._write_section_header(buf, off, sect, first_sect_idx + i)
             off += 80
-        
+
         return bytes(buf)
+
+    def _build_text_segment_cmd(self) -> bytes:
+        """The `__TEXT` segment command alone (kept for its one caller)."""
+        return self._build_segment_cmd("__TEXT",
+                                       [self.get_section("__text")], 1)
     
     def _build_ld_segment_cmd(self) -> bytes:
         """Build LC_SEGMENT_64 command for __LD segment."""
@@ -415,9 +469,9 @@ class MachOObjectBuilder:
         return bytes(buf)
     
     def _write_section_header(self, buf: bytearray, off: int, sect: Section, sect_idx: int):
-        """Write a section_64 header for __TEXT segment."""
+        """Write a section_64 header for the section's own segment."""
         buf[off:off+16] = sect.name.encode().ljust(16, b'\0')
-        buf[off+16:off+32] = b"__TEXT\0\0\0\0\0\0\0\0\0\0"  # segment name __TEXT (16 bytes)
+        buf[off+16:off+32] = sect.segname.encode().ljust(16, b'\0')
         struct.pack_into("<QQIIIIIIII", buf, off+32,
             sect.addr, sect.size, sect.offset, sect.align,
             sect.reloff, sect.nreloc, sect.flags, sect.type,

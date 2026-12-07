@@ -103,6 +103,23 @@ MODULE_BODY_NAME = "__module_body__"
 # the compiled dylib path has no stub and no such entry.
 PROGRAM_ENTRY_SYMBOL = "__mojo_program_start"
 
+#: The symbol at the first byte of this image's `__DATA` section.
+#
+# The section is named `__mojodata` rather than `__data` because ld64
+# COALESCES same-named sections from every input object into one output
+# section: the C runtime object carries a `__data` of its own, so the merged
+# section starts with the runtime's words and this image's slot table follows
+# it -- measuring `__data` answered the runtime's address, and a stack-floor
+# guard emitted for it compared SP against an unrelated runtime word. A
+# distinct name is a distinct output section, and this symbol says where it
+# begins.
+#
+# The symbol exists to KEEP the section: `-dead_strip` drops a section nothing
+# refers to, and the code addresses its data with absolute immediates (a
+# non-PIE contract), which the linker cannot see as references. `link.py`
+# passes `-u <symbol>` so this atom is a root.
+DATA_START_SYMBOL = "__mojo_data_start"
+
 MODULE_BODY_TAG = "_module_body"
 
 

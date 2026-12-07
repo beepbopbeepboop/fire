@@ -2174,6 +2174,31 @@ def _segments(data):
     return out
 
 
+def _sections(data):
+    """`[(segname, sectname, addr, size, offset)]` from a Mach-O image.
+
+    Written here rather than imported for the same reason `_segments` is: the
+    question is whether the WRITER emitted the section, so the reader must not
+    be the writer. An `LC_SEGMENT_64`'s section headers start 72 bytes in and
+    are 80 bytes each.
+    """
+    import struct
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    out, pos = [], 32
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, pos)
+        if cmd == 0x19:
+            _segname = data[pos + 8:pos + 24].split(b"\0")[0].decode("ascii")
+            nsects = struct.unpack_from("<I", data, pos + 64)[0]
+            for i in range(nsects):
+                o = pos + 72 + i * 80
+                sectname = data[o:o + 16].split(b"\0")[0].decode("ascii")
+                addr, size, offset = struct.unpack_from("<QQI", data, o + 32)
+                out.append((_segname, sectname, addr, size, offset))
+        pos += cmdsize
+    return out
+
+
 def _reserved_words_are_there_and_unwritten(tmpdir, name, verbose):
     """An image with NO module global still has a `__DATA`, and its two
     reserved words are the ones the model says they are.
@@ -2248,17 +2273,38 @@ def _reserved_words_are_there_and_unwritten(tmpdir, name, verbose):
             return False, (f"{backend}: __DATA is {filesize} bytes and the two "
                            f"reserved words end at {need}, so the segment is "
                            f"smaller than the bookkeeping in it")
+        # The words are in the image's OWN section, `__DATA,__mojodata`, and
+        # not at the segment's first byte: ld64 coalesces same-named sections
+        # from every input, and the C runtime object on the link line carries a
+        # `__data` of its own, so `__DATA+0` is the runtime's data. A distinct
+        # section name is what makes this image's words addressable at all
+        # (`model.DATA_START_SYMBOL`).
+        sects = {nm: (addr, size, off) for _seg, nm, addr, size, off
+                 in _sections(data)}
+        if "__mojodata" not in sects:
+            return False, (f"{backend}: the image has no __DATA,__mojodata "
+                           f"section, so the words the guard reads are not in "
+                           f"the file. Sections: {sorted(sects)}")
+        sect_addr, sect_size, sect_off = sects["__mojodata"]
+        need = max(image.init_flag_offset,
+                   image.stack_floor_offset) + M.GLOBAL_SLOT_BYTES
+        if sect_size < need:
+            return False, (f"{backend}: __mojodata is {sect_size} bytes and the "
+                           f"two reserved words end at {need}")
         for what, at in (("initializer flag", image.init_flag_offset),
                          ("stack floor", image.stack_floor_offset)):
-            word = int.from_bytes(data[fileoff + at:fileoff + at + 8], "little")
+            word = int.from_bytes(data[sect_off + at:sect_off + at + 8],
+                                  "little")
             if word != 0:
-                return False, (f"{backend}: the {what} word at __DATA+{at} "
-                               f"reads {word:#x}, not 0 — nothing writes it "
-                               f"yet, and a non-zero word here would be a "
-                               f"claim about state that does not exist")
+                return False, (f"{backend}: the {what} word at "
+                               f"__mojodata+{at} reads {word:#x}, not 0 — the "
+                               f"stub FILLS the floor at run time and the file "
+                               f"image is the state before that, so a non-zero "
+                               f"word here is a claim about state that does "
+                               f"not exist")
         if verbose:
-            print(f"      {backend}: __DATA at {vmaddr:#x}, flag at "
-                  f"+{image.init_flag_offset}, floor at "
+            print(f"      {backend}: __DATA at {vmaddr:#x}, __mojodata at "
+                  f"{sect_addr:#x}, flag at +{image.init_flag_offset}, floor at "
                   f"+{image.stack_floor_offset}, both zero")
     return True, ""
 

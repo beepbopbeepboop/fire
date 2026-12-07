@@ -1406,8 +1406,14 @@ dylib_exports: list = None, globals_base: int = None,
         # there (`-segaddr __DATA`). Without this an image that reads a module
         # global or the stack floor faults on a page no segment covers.
         if data:
-            builder.add_section(Section(name="__data", align=3))
-            builder.emit_code("__data", data)
+            _dsect = builder.add_section(Section(name="__mojodata",
+                                                 segname="__DATA", align=3))
+            builder.emit_code("__mojodata", data)
+            # A root for `-dead_strip` and the address the second pass
+            # measures (`model.DATA_START_SYMBOL`'s comment).
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(M.DATA_START_SYMBOL), type=N_SECT,
+                sect=_dsect, value=0, extern=True))
 
         # Add relocations for external calls
         for sym, addr, size, kind in self.asm.extern_refs:
@@ -2380,9 +2386,18 @@ dylib_exports: list = None, globals_base: int = None,
         `STACK_FLOOR_BUDGET_BYTES` on every process, which is the guard that
         never fires under a reduced `ulimit -s`.
         """
-        # DISABLED: classic dyld bind format not working on macOS 15+, causing
-        # getrlimit GOT entry to remain 0 and crash at startup.
-        return
+        # ON again, and the disarm this replaces was about the OLD container:
+        # "classic dyld bind format not working on macOS 15+, causing getrlimit
+        # GOT entry to remain 0 and crash at startup". That is a fact about the
+        # hand-written `LC_DYLD_INFO_ONLY` bind stream, which the system linker
+        # path no longer emits -- `getrlimit` now arrives through ld64's
+        # `__TEXT,__stubs`, the same mechanism every other C call in every
+        # library and program uses, so there is no GOT slot left to stay zero.
+        # With the init disarmed the floor word was never written, every
+        # prologue's `CMP/B.HS` compared against 0 and never fired, and
+        # `deep(5000)` was a bare SIGSEGV again (measured: exit 139 on both
+        # backends; with the init and the guard on: exit 2 with the trap
+        # message).
         if self._globals_base is None:
             # No `__DATA`, so no word to keep the floor in. `formal/build.py`
             # always hands a base over — the data segment is unconditional since
