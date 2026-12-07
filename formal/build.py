@@ -25,6 +25,7 @@ architecture: formal.arm64_proof_gen and formal.x86_64_proof_gen.
 import copy
 import functools
 import os
+import struct
 import re
 import subprocess
 import sys
@@ -1658,9 +1659,17 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     print(f"DEBUG _codegen_and_link: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
     for fn in ordered:
         print(f"DEBUG _codegen_and_link:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
+    # The per-prologue STACK-FLOOR guard is ON for a program image. The
+    # system-linker integration turned it off here ("uses C runtime startup"),
+    # but the C runtime does no such check: nothing else compares the frame
+    # pointer against `STACK_FLOOR_ADDRESS`, so every deep recursion went back
+    # to being a bare SIGSEGV (`deep(5000)` exit 139, and the reduced-`ulimit`
+    # rows too). The guard contains no CALL on either backend -- its trap is a
+    # raw `svc`/`write`+`exit` sequence -- so the system linker is not a reason
+    # to omit it either.
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms, comptime_hook,
                             dylib_exports, import_aliases, extern_decls, opt,
-                            disable_stack_limit=True, entry_arity=_entry_arity)
+                            entry_arity=_entry_arity)
     codegen._pass_num = 1
     import sys as _sys
     _data = linked_data_image("macho") if fmt == "macho" else b""
@@ -1727,12 +1736,21 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         from formal.macho import (macho_text_vmaddr as _text_vm,
                                   macho_section_vmaddr as _sect_vm)
         _actual = _text_vm(binary)
-        # The `__data` section is placed after the runtime object's own
-        # `__DATA,__const` (0xb0 bytes of it, measured), so the segment base
-        # `-segaddr` sets is not the base the image's slot words were built
-        # for. Its real address is measured the same way and both are handed
-        # to ONE re-emission.
-        _data_actual = _sect_vm(binary, b'__data')
+        # The data section's real address is measured the same way as
+        # `__text` and both are handed to ONE re-emission.
+        #
+        # It is named `__mojodata` (not the conventional `__data`) because
+        # ld64 COALESCES every input's same-named section into one output
+        # section: the C runtime object the link line carries has a `__data`
+        # of its own (four words of `-1, 1, 30, -1`, measured), so `__data` in
+        # the OUTPUT starts at the runtime's bytes and this image's reserved
+        # words follow it. Measuring that name returned the runtime's address,
+        # the second pass emitted the stack-floor guard for it, and every
+        # guard compared SP against whatever unrelated word sat at
+        # runtime+8 — so the floor was 1, `SP >= 1` always held, and no
+        # recursion was ever caught. A name of its own is its own section, and
+        # its vmaddr is this image's data and nothing else's.
+        _data_actual = _sect_vm(binary, b'__mojodata')
         if ((_actual is not None and _actual != info.get("base_addr"))
                 or (_data_actual is not None and _data and
                     _data_actual != _data_base)):
@@ -1749,7 +1767,6 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                 _codegen2 = _make_codegen(
                     arch, fmt, test_input, dylib_syms, comptime_hook,
                     dylib_exports, import_aliases, extern_decls, opt,
-                    disable_stack_limit=True,
                     globals_base_override=_data_base,
                     entry_arity=_entry_arity)
                 _codegen2._pass_num = 1
@@ -24365,7 +24382,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     if fmt == "macho":
         from formal.macho import (macho_section_vmaddr as _sect_vm)
         _text_actual = _sect_vm(binary, b'__text')
-        _data_actual = _sect_vm(binary, b'__data')
+        _data_actual = _sect_vm(binary, b'__mojodata')
         if ((_text_actual is not None
              and _text_actual != info.get("base_addr"))
                 or (_data_actual is not None and _data

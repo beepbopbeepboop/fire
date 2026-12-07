@@ -216,6 +216,37 @@ def compute_macho_got_addrs(code_size: int, external_syms: list[str],
                            entryoff)["stub_addrs"]
 
 
+def macho_uuid_offset(binary: bytes) -> int | None:
+    """The offset of the 16-byte payload of a linked image's `LC_UUID`.
+
+    `ld64` stamps a RANDOM uuid on every link, which makes two builds of one
+    input differ (and makes the ad-hoc identifier differ too). This backend's
+    contract is that the uuid is a function of the image's own bytes
+    (`macho_linker._stamp_content_uuid`), so the system-link path zeroes the
+    field and re-derives it after linking, before signing.
+
+    `None` when the bytes are not a thin 64-bit Mach-O or carry no LC_UUID.
+    """
+    import struct
+    if len(binary) < 32:
+        return None
+    magic, _cpu, _sub, _ftype, ncmds, _sizeofcmds, _flags, _res = \
+        struct.unpack_from('<IiiIIIII', binary, 0)
+    if magic != 0xFEEDFACF:
+        return None
+    off = 32
+    for _ in range(ncmds):
+        if off + 8 > len(binary):
+            return None
+        cmd, cmdsize = struct.unpack_from('<II', binary, off)
+        if cmdsize < 8:
+            return None
+        if cmd == 0x1B:                     # LC_UUID
+            return off + 8
+        off += cmdsize
+    return None
+
+
 def macho_section_vmaddr(binary: bytes, sectname: bytes) -> int | None:
     """The vmaddr of a linked Mach-O image's `__TEXT,__text` section.
 
@@ -307,14 +338,26 @@ def build_macho_from_object(
         # Import and call the system linker
         from formal.link import link_with_clang, get_runtime_object_path
         runtime_obj = get_runtime_object_path(arch)
-        link_with_clang([obj_path], output_path, link_dylibs, entry, arch, runtime_obj,
+        # The entry is spelled as the OBJECT-SYMBOL name here: `link_with_clang`
+        # passes it to ld64 verbatim (`-e,<name>`, no extra underscore), and a
+        # Mach-O symbol carries one (`__module_body__` -> `___module_body__`).
+        from formal.macho_object import macho_symbol_name
+        link_with_clang([obj_path], output_path, link_dylibs,
+                        macho_symbol_name(entry), arch, runtime_obj,
                         data_base=data_base)
 
         # Read the linked binary
         with open(output_path, "rb") as f:
-            binary = f.read()
-
-        return binary
+            binary = bytearray(f.read())
+        # The uuid is the image's CONTENT identity (`ld64` hashes the output;
+        # this backend's contract, see `_stamp_content_uuid`). The system
+        # linker stamps a random one per link, so a rebuild of one input
+        # differed from the first and so did the ad-hoc identifier.
+        from formal.macho_linker import _stamp_content_uuid
+        _uuid_at = macho_uuid_offset(bytes(binary))
+        if _uuid_at is not None:
+            _stamp_content_uuid(binary, _uuid_at)
+        return bytes(binary)
     finally:
         # Clean up temp files
         try:
@@ -414,9 +457,13 @@ def build_macho_dylib_from_object(
 
         # Read the linked binary
         with open(output_path, "rb") as f:
-            binary = f.read()
-
-        return binary
+            binary = bytearray(f.read())
+        # Content-derived uuid, exactly as the executable path (see there).
+        from formal.macho_linker import _stamp_content_uuid
+        _uuid_at = macho_uuid_offset(bytes(binary))
+        if _uuid_at is not None:
+            _stamp_content_uuid(binary, _uuid_at)
+        return bytes(binary)
     finally:
         # Clean up temp files
         try:

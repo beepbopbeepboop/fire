@@ -1352,12 +1352,55 @@ dylib_exports: list = None, globals_base: int = None,
         from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation, Section
         from formal.macho_object import add_external_call_reloc, macho_symbol_name
         from formal.macho_object import Arm64Reloc
+        import struct
+
+        # LOCAL BRANCHES CARRY A RELOCATION TOO, and this is the whole reason
+        # a module library used to die on the first call into its own code.
+        #
+        # `resolve()` patches a `bl`/`b` to a local label with the delta the
+        # CODEGEN's layout implies, and the object then has no record that the
+        # branch targets that atom at all. A dylib is linked with
+        # `-dead_strip`, whose roots are the exported symbols only: an internal
+        # helper reached through such a branch (ast.mojo's `_lex`, shlex's
+        # scanners, re's parser) has NO incoming relocation, so ld64 considers
+        # it dead, deletes it, and compacts the section. The branch keeps its
+        # old delta and lands in the middle of whatever moved into that place --
+        # measured: `tokenize_from`'s `bl _lex` landed 0x45d0 BEFORE the dylib's
+        # __TEXT, in unmapped memory, because everything between the two atoms
+        # had been stripped (object __text 0x1bb98, linked __text 0x7a74).
+        #
+        # So a CALL becomes a real ARM64_RELOC_BRANCH26 against a local
+        # symbol. Its addend is the instruction's own imm26, so that field is
+        # ZEROED here: ld64 writes target - pc itself, which is also what keeps
+        # the call right after dead_strip moves either end.
+        #
+        # ONLY `bl`, never `b`. A relocation target becomes an ATOM boundary,
+        # and atoms are laid out (and dead-stripped) independently: a `b` to a
+        # loop head is a label in the MIDDLE of a function, so relocating it
+        # splits the function at the loop head and the fall-through remainder
+        # -- which no relocation refers to -- is dropped. Measured: doing this
+        # for `b` too made `show`'s body end after 176 bytes and fall through
+        # into the next function. A `bl` target is a function entry, which is
+        # already a boundary, so nothing falls through it.
+        code = bytearray(code)
+        _local_branch_relocs: list[tuple[str, int]] = []
+        for kind, label, pos in self.asm.relocs:
+            if kind != "rel" or label not in self.asm.labels:
+                continue
+            text_offset = pos - base_addr
+            if not 0 <= text_offset <= len(code) - 4:
+                continue
+            insn = struct.unpack_from("<I", code, text_offset)[0]
+            if (insn >> 26) != 0x25:                 # BL
+                continue
+            struct.pack_into("<I", code, text_offset, insn & 0xFC000000)
+            _local_branch_relocs.append((label, text_offset))
 
         # Create object builder
         builder = MachOObjectBuilder()
 
         # Emit the code into __text section
-        builder.emit_code("__text", code)
+        builder.emit_code("__text", bytes(code))
 
         # Emit the module-global DATA image (module slots, the reserved stack
         # words, container blobs). `build.globals_base` maps the segment at a
@@ -1366,8 +1409,14 @@ dylib_exports: list = None, globals_base: int = None,
         # there (`-segaddr __DATA`). Without this an image that reads a module
         # global or the stack floor faults on a page no segment covers.
         if data:
-            builder.add_section(Section(name="__data", align=3))
-            builder.emit_code("__data", data)
+            _dsect = builder.add_section(Section(name="__mojodata",
+                                                 segname="__DATA", align=3))
+            builder.emit_code("__mojodata", data)
+            # A root for `-dead_strip` and the address the second pass
+            # measures (`model.DATA_START_SYMBOL`'s comment).
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(M.DATA_START_SYMBOL), type=N_SECT,
+                sect=_dsect, value=0, extern=True))
 
         # Add relocations for external calls
         for sym, addr, size, kind in self.asm.extern_refs:
@@ -1416,6 +1465,27 @@ dylib_exports: list = None, globals_base: int = None,
                     r_extern=True,
                     r_type=Arm64Reloc.PAGEOFF12
                 ))
+
+        # The local-branch relocations the block above prepared: one symbol per
+        # target label (shared with the adrp block, which may already have
+        # defined it -- a duplicate symbol name is a link failure), then a
+        # BRANCH26 whose addend is the zeroed imm26.
+        for label, text_offset in _local_branch_relocs:
+            if label not in builder.symbol_map:
+                builder.add_symbol(Symbol(
+                    name=label,
+                    type=N_SECT,
+                    sect=1,          # __text
+                    value=self.asm.labels[label] - base_addr,
+                    extern=False))
+            sym_idx = builder.get_symbol_index(label)
+            builder.add_relocation("__text", Relocation(
+                r_address=text_offset,
+                r_symbolnum=sym_idx,
+                r_pcrel=True,
+                r_length=2,
+                r_extern=True,
+                r_type=Arm64Reloc.BRANCH26))
 
         # The load-time initializer array's own symbols. `link.py` exports
         # these (an exported symbol is a `-dead_strip` root; the array holds
@@ -2326,9 +2396,18 @@ dylib_exports: list = None, globals_base: int = None,
         `STACK_FLOOR_BUDGET_BYTES` on every process, which is the guard that
         never fires under a reduced `ulimit -s`.
         """
-        # DISABLED: classic dyld bind format not working on macOS 15+, causing
-        # getrlimit GOT entry to remain 0 and crash at startup.
-        return
+        # ON again, and the disarm this replaces was about the OLD container:
+        # "classic dyld bind format not working on macOS 15+, causing getrlimit
+        # GOT entry to remain 0 and crash at startup". That is a fact about the
+        # hand-written `LC_DYLD_INFO_ONLY` bind stream, which the system linker
+        # path no longer emits -- `getrlimit` now arrives through ld64's
+        # `__TEXT,__stubs`, the same mechanism every other C call in every
+        # library and program uses, so there is no GOT slot left to stay zero.
+        # With the init disarmed the floor word was never written, every
+        # prologue's `CMP/B.HS` compared against 0 and never fired, and
+        # `deep(5000)` was a bare SIGSEGV again (measured: exit 139 on both
+        # backends; with the init and the guard on: exit 2 with the trap
+        # message).
         if self._globals_base is None:
             # No `__DATA`, so no word to keep the floor in. `formal/build.py`
             # always hands a base over — the data segment is unconditional since

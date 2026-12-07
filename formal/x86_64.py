@@ -1248,8 +1248,13 @@ class Assembler:
                 self.sections["text"][idx:idx + 4] = struct.pack(
                     "<i", offset)
         if self.skip_adrp_resolution:
-            # Keep rip relocs for Mach-O object file emission
-            self.relocs = [(k, l, p) for k, l, p in self.relocs if k == "rip"]
+            # Keep rip relocs for Mach-O object file emission -- and `j32`,
+            # which is how a local `call`/`jmp` reaches a label in this object.
+            # Without it the object has no relocation recording that reference,
+            # and `-dead_strip` removes the function it aims at (see
+            # `x86_64_codegen._build_object_file`).
+            self.relocs = [(k, l, p) for k, l, p in self.relocs
+                           if k in ("rip", "j32")]
         else:
             self.relocs.clear()
 

@@ -831,7 +831,7 @@ REFUSALS = [
      "    return vals[i].get()\n\n"
      "def main(n: Int) -> Int:\n"
      "    return 0\n",
-     "`vals[i].get(…)` cannot be lowered"),
+     "`vals[i].get(...)` cannot be lowered"),
 
     # **GUARD** — a method the element's struct does NOT declare, while another
     # struct in the SAME MODULE does.  This is the guard the lift needs: the
@@ -852,7 +852,7 @@ REFUSALS = [
      "def main(n: Int) -> Int:\n"
      "    var bs = [Box(), Box()]\n"
      "    return bs[0].peek()\n",
-     "`bs[0].peek(…)` cannot be lowered"),
+     "`bs[0].peek(...)` cannot be lowered"),
 
     # ── a CALL RESULT as the receiver, and the TWO SPELLINGS of that one call ──
     #
@@ -903,7 +903,7 @@ REFUSALS = [
      "    r.a = 3\n"
      "    r.b = 4\n"
      "    return m.make().take(r)\n",
-     "`m.make().take(…)` cannot be lowered"),
+     "`m.make().take(...)` cannot be lowered"),
 
     # The same call, SPECIALIZED. The needle is the one above on purpose: a
     # specialization that reported a different construct would be the defect
@@ -930,7 +930,7 @@ REFUSALS = [
      "    r.a = 3\n"
      "    r.b = 4\n"
      "    return m.make().take[7](r)\n",
-     "`m.make().take(…)` cannot be lowered"),
+     "`m.make().take(...)` cannot be lowered"),
 
     # A ONE-FIELD holder's method reading the nested frame NOTHING built, and
     # the WRITE half through it, used to be two rows HERE and are now two
@@ -1399,7 +1399,7 @@ SPELLINGS = [
      "    D = {}\n"
      "    return A\n",
      [("StringLiteral", "'hi'"),
-      ("DictExpr", "{…}")]),
+      ("DictExpr", "{...}")]),
 
     # `not x` rather than `notx`: the model's unary arm spells the word with a
     # space, and the deleted copy produced `f"{op}{operand}"` — `notx`, an

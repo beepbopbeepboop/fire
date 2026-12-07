@@ -3846,9 +3846,12 @@ class TestX86EndToEndEmitter(unittest.TestCase):
     #: not off the last step alone, because the state a step starts in is
     #: written by every step before it. Re-measured on the merged tree, the line
     #: `const2.mojo` emits is exactly the string below.
-    _GUARD = ("try (simp [hs7, UInt64.ofNat, hdec4, x86_eff_addr, "
-              "x86_flags_sub, x86_get_reg, x86_rex_b, x86_rex_r, "
-              "x86_set_reg])")
+    # `const2`'s step 7 (`x86_step_leave`), read off the emitter on 2026-12-06.
+    # The set lost `UInt64.ofNat`/`hdec4` when the generator stopped carrying
+    # the decision's own operands into a step that does not need them; `hs7` and
+    # the register/flag lemmas are the ones `leave` really rewrites.
+    _GUARD = ("try (simp [hs7, x86_eff_addr, x86_flags_sub, x86_get_reg, "
+              "x86_rex_b, x86_rex_r, x86_set_reg])")
 
     def _patched_const2(self):
         """`(patched, at)` — `const2.mojo`'s emitted proof with ONE guard broken.
