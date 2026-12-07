@@ -71,7 +71,7 @@ def link_with_clang(
     cmd.extend([
         "-Wl,-dead_strip",       # Remove unused code
         "-Wl,-export_dynamic",   # Export all symbols
-        f"-Wl,-e,{entry}",       # Entry point (symbol name as-is, no extra underscore)
+        f"-Wl,-e,_{entry}",      # Entry point (Mach-O adds leading _)
     ])
     # The formal codegen emits addresses as ABSOLUTE values biased for
     # `TEXT_BASE`/`GLOBALS_VM` (x86-64 `_lea_abs`, the `string_cells` stores,
@@ -82,6 +82,14 @@ def link_with_clang(
     # the address `__text` actually lands at (`macho_text_vmaddr`), because
     # ld64's header size is not the codegen's `extern_entry_offset`.
     cmd.append("-Wl,-no_pie")
+    if arch == "arm64":
+        # ld64 automatically ad-hoc signs every arm64 image it produces, and
+        # that signature covers the (random) LC_UUID -- so re-deriving the uuid
+        # from the image bytes (`macho._stamp_content_uuid`) would hash the
+        # linker's own random signature, and two builds of one input would
+        # still differ. The publish step signs the finished file
+        # (`build._publish_signed_image`), so the linker's copy is not needed.
+        cmd.append("-Wl,-no_adhoc_codesign")
     if data_base is not None:
         # The module-global data image is emitted into the object's __data;
         # place the segment at the address every slot access was computed
@@ -305,6 +313,14 @@ def link_dylib_with_clang(
         # Same absolute-address contract as the executable path: the code is
         # emitted for `TEXT_BASE`/`GLOBALS_VM` with no slide.
         cmd.append("-Wl,-no_pie")
+        if arch == "arm64":
+            # ld64 automatically ad-hoc signs every arm64 image it produces,
+            # and that signature covers the (random) LC_UUID -- so re-deriving
+            # the uuid from the image bytes (`macho._stamp_content_uuid`) would
+            # hash the linker's own random signature, and two builds of one
+            # input would still differ. The publish step signs the finished
+            # file (`build._publish_signed_image`), so this copy is not needed.
+            cmd.append("-Wl,-no_adhoc_codesign")
         if data_base is not None:
             # `-segaddr __DATA <addr>` is three argv words; clang's `-Wl,a,b,c`
             # passes them as flags, so each goes through its own `-Wl,`.
