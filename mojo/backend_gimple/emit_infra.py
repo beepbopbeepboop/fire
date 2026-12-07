@@ -166,6 +166,15 @@ def _reset_func(gen, body: list = None, params: list = None,
     # -> `int64_t`), so a reader deciding whether the VALUE can be None must
     # ask this map, not the ctype (see emit_exprs._declared_scalar_int_param).
     gen._cur_param_decl_ann = {}
+    # BUG-2026-035 (residual D): the fixed-width provenance tables are
+    # per-function — a name's fw status is a fact about THIS body's stores,
+    # and a lifted closure's body gets its own fresh pair. `_fw_block_frames`
+    # is NOT reset here: block frames never cross a function boundary (a
+    # lifted closure opens and closes its own blocks in balance), and the
+    # lambda-lift snapshot restores the parent's tables around the nested
+    # generation anyway.
+    gen._fw_locals = set()
+    gen._fw_temps = set()
     # Caches keyed on the annotation/body pair, cleared here because both are
     # per-function (`boxed_param_names`, the per-parameter conflict answer).
     gen._cur_boxed_params = None
@@ -1103,6 +1112,12 @@ class FuncState:
         self.fs_cur_mixed_field_params: set = set()
         self.fs_cur_param_ann: dict = {}
         self.fs_cur_param_decl_ann: dict = {}
+        # BUG-2026-035 (residual D): the fixed-width provenance tables are
+        # per-function state that crosses the lifted-closure boundary (a
+        # lambda is lowered mid-parent through `_reset_func`), so the
+        # snapshot carries them like every other per-function table.
+        self.fs_fw_locals: set = set()
+        self.fs_fw_temps: set = set()
         self.fs_cur_boxed_params: object = None
         self.fs_param_conflict_cache: dict = {}
         self.fs_opaque_container_locals: set = set()
@@ -1242,6 +1257,8 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_mixed_field_params = gen._cur_mixed_field_params
     st.fs_cur_param_ann = gen._cur_param_ann
     st.fs_cur_param_decl_ann = gen._cur_param_decl_ann
+    st.fs_fw_locals = gen._fw_locals
+    st.fs_fw_temps = gen._fw_temps
     st.fs_cur_boxed_params = gen._cur_boxed_params
     st.fs_param_conflict_cache = gen._param_conflict_cache
     st.fs_opaque_container_locals = gen._opaque_container_locals
@@ -1378,6 +1395,8 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_mixed_field_params = st.fs_cur_mixed_field_params
     gen._cur_param_ann = st.fs_cur_param_ann
     gen._cur_param_decl_ann = st.fs_cur_param_decl_ann
+    gen._fw_locals = st.fs_fw_locals
+    gen._fw_temps = st.fs_fw_temps
     gen._cur_boxed_params = st.fs_cur_boxed_params
     gen._param_conflict_cache = st.fs_param_conflict_cache
     gen._opaque_container_locals = st.fs_opaque_container_locals
@@ -7045,6 +7064,20 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
 def _write_dest(gen, name: str) -> str:
     """Return the C lvalue for a write to variable `name`.
     Inside a closure, captured variables must be written through the env pointer."""
+    # BUG-2026-035 (residual D): THE central fw-discard. Every store that
+    # resolves its lvalue here — AssignStmt/VarDecl/AugAssign locals, tuple
+    # unpacking, for/with targets, out-params, closure-capture stores —
+    # invalidates the name's fixed-width provenance, because the store may
+    # write ANY value (a bignum box included) into it. The discard is
+    # permanent and conservative: the proven re-add sites (the AssignStmt
+    # local path, VarDecl, AugAssign) re-assert fw status afterwards ONLY
+    # when the stored value is itself fw-evidenced, and a `var` shadow
+    # inside a block records its pre-store state in `_fw_block_frames` so
+    # `_close_block_scope` can undo it. Missing a store site here would
+    # leave a stale fw mark and a native op on a bignum — the silent
+    # corruption this table exists to prevent — which is why the hook is at
+    # the lvalue chokepoint rather than at each store statement.
+    gen._fw_locals.discard(_as_str(name))
     if name in gen._captures and gen._env_param:
         mut_ptr = getattr(gen, '_gimple_mut_ptr', None)
         if mut_ptr and name in mut_ptr:
@@ -9994,6 +10027,13 @@ def _compr_bind_target(gen, name, ctype):
     did not shadow.
     """
     _n = _as_str(name)
+    # BUG-2026-035 (residual D): a comprehension target is a binding of its
+    # OWN fed by element slot reads — never fw-evidenced. Discard any stale
+    # fw status the name carried: the element store does not go through
+    # `_write_dest`, so the central discard cannot see it, and a later read
+    # under the RESTORED outer binding must not inherit fw evidence from a
+    # shadow this comprehension made.
+    gen._fw_locals.discard(_n)
     if not _compr_target_is_shadowed(gen, _n):
         gen._declare_var(_n, ctype)
         return None
@@ -10045,7 +10085,57 @@ def _open_block_scope(gen) -> list:
     match-case body). Returns the frame `_close_block_scope` needs."""
     frame = []
     gen._block_scope_frames.append(frame)
+    # BUG-2026-035 (residual D): the parallel fw frame — a `var`
+    # redeclaration inside this block records the name's pre-store fw state
+    # here (`_fw_note_vardecl`), and `_close_block_scope` undoes it. Plain
+    # assign stores need no record: their value lands in the SAME slot, so
+    # their add/discard is permanent and correct. The `__owner__` key names
+    # the function that opened the frame: a lambda lifted mid-block lowers
+    # through the SAME frame stack, and its own `var` redeclarations must
+    # not record into the parent's frame (the record would be restored
+    # into the PARENT's `_fw_locals` at the parent's close, carrying the
+    # lambda's state — a wrong-function fw mark). `_fw_note_vardecl` skips
+    # frames owned by another function; the nested function's own set is
+    # discarded by the lambda-lift snapshot restore anyway.
+    fwf: dict = {'__owner__': _as_str(getattr(gen, 'current_func_name', '') or '')}
+    gen._fw_block_frames.append(fwf)
     return frame
+
+
+def _fw_note_vardecl(gen, name) -> None:
+    """Record a `var` redeclaration's PRE-store fw state in the innermost
+    open block frame, so `_close_block_scope` can undo it (BUG-2026-035
+    residual D). Only meaningful inside a block: at function level there is
+    no shadow to undo, and the re-add that follows is permanent (correct —
+    the declaration's value IS the binding's value from here on).
+
+    The record is `setdefault`ed: the first change to a name within one
+    frame captures the state the block was entered with, which is exactly
+    what the post-block read must see once `_restore_binding` puts the
+    outer binding back. Frames owned by ANOTHER function (a lambda lifted
+    inside this block) are skipped — see `_open_block_scope`'s `__owner__`."""
+    name = _as_str(name)
+    if gen._fw_block_frames:
+        fwf = gen._fw_block_frames[-1]
+        if fwf.get('__owner__') != _as_str(
+                getattr(gen, 'current_func_name', '') or ''):
+            return
+        fwf.setdefault(name, name in gen._fw_locals)
+
+
+def _fw_set_local(gen, name, fw: bool) -> None:
+    """Set or clear a local's fixed-width provenance (BUG-2026-035 residual
+    D). Called by the proven store sites AFTER `_write_dest` has discarded
+    the name: `fw=True` re-asserts provenance for a value the store proved
+    plain (an fw temp, an fw local/param read); `fw=False` is the no-op the
+    central discard already performed. Plain assigns inside a block do NOT
+    record here — their add/discard is permanent because the value lands in
+    the same slot; `var` shadows record via `_fw_note_vardecl` instead."""
+    name = _as_str(name)
+    if fw:
+        gen._fw_locals.add(name)
+    else:
+        gen._fw_locals.discard(name)
 
 
 def _close_block_scope(gen, frame: list) -> None:
@@ -10056,6 +10146,18 @@ def _close_block_scope(gen, frame: list) -> None:
     assert popped is frame, 'block scopes closed out of order'
     for name, saved in reversed(frame):
         _restore_binding(gen, name, saved)
+    # BUG-2026-035 (residual D): undo the fw states the block's `var`
+    # redeclarations recorded — the outer binding they shadowed comes back,
+    # and with it the fw status it had at block entry. `__owner__` is the
+    # frame's opening function, not a name record.
+    fw_frame = gen._fw_block_frames.pop()
+    for _n, _had in reversed(list(fw_frame.items())):
+        if _n == '__owner__':
+            continue
+        if _had:
+            gen._fw_locals.add(_n)
+        else:
+            gen._fw_locals.discard(_n)
 
 
 def _restore_binding(gen, name, saved):

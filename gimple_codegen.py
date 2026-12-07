@@ -1895,6 +1895,24 @@ class GimpleGen:
         # shadows made inside it (emit_infra._bind_local_decl), undone when the
         # block closes (emit_infra._close_block_scope).
         self._block_scope_frames: list[list] = []
+        # BUG-2026-035 (residual D): fixed-width provenance. `_fw_locals` —
+        # per-function names PROVEN to hold a plain int64 word (a fixed-width-
+        # annotated `var` declaration, or a store whose RHS is itself
+        # fw-evidenced); `_fw_temps` — per-function C temp names produced by
+        # fw-evidenced operations (the native `+ - *` arm, the constant fold,
+        # a bitwise op on fw operands, an integer scalar cast of an fw
+        # argument). `_fw_evidenced_operand` accepts either as arithmetic
+        # evidence for native C lowering. Both are reset per function
+        # (`_reset_func`) and carried by the lambda-lift snapshot.
+        # `_fw_block_frames` parallels `_block_scope_frames`: a `var`
+        # redeclaration inside a block records the name's pre-store fw state
+        # there, and `_close_block_scope` undoes it — the fw status of a
+        # SHADOWED name must not leak past the block that created the shadow
+        # (the plain-assign stores need no such record: their value lands in
+        # the same slot, so their add/discard is permanent and correct).
+        self._fw_locals: set = set()
+        self._fw_temps: set = set()
+        self._fw_block_frames: list[dict] = []
         self._device_kernels: dict[str, bool] = {}
         self._device_parts: list[str] = []
         self._device_launch_args: dict = {}

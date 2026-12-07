@@ -5018,6 +5018,12 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                 and -0x8000000000000000 <= _folded <= 0x7FFFFFFFFFFFFFFF):
             _ft = gen._new_val('int64_t', f"{_folded}LL")
             gen._word_mark_int_word(_ft)
+            # NOTE: deliberately NOT recorded in `_fw_temps` — a folded
+            # constant is a value, not a contract (see `_fw_evidenced_operand`'s
+            # docstring): recording it would let `var x = 5 + 3 * 2` seed an
+            # fw mutable local whose later `x * 3` loop must still box on
+            # overflow. As an arithmetic OPERAND the fold needs no temp
+            # record: source 1 evaluates the constant expression directly.
             return 'int64_t', _ft
 
     if node.op == '//':
@@ -5961,6 +5967,7 @@ def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
 # the only sound evidence that separates "this word is a plain int64 by
 # contract" from "this word may become a bignum at run time".
 _FW_INT_DTYPE_ANN = frozenset({
+    'Int',
     'Int8', 'Int16', 'Int32', 'Int64',
     'UInt8', 'UInt16', 'UInt32', 'UInt64',
 })
@@ -5994,35 +6001,79 @@ def _eval_const_int_fold(gen, node):
     return ginf._eval_const_int(gen, node)
 
 
-def _fw_evidenced_operand(gen, node, ctype: str, val: str) -> bool:
+def _fw_param_evidenced(gen, name) -> bool:
+    """Is `name` a parameter annotated with a fixed-width dtype
+    (`_FW_INT_DTYPE_ANN`), uncontradicted by the call-site-evidence tables?
+
+    A string/float observation at any call site demotes the parameter back to
+    the dynamic path (`_int64_may_hold_str` / `_int64_may_hold_float` are the
+    same tables the `+` concatenation arm and the float select consult). Key
+    test first: the self-hosted path's `.get` miss is a truthy boxed None --
+    see `_is_may_hold_float_param`."""
+    _n = _as_str(name)
+    _ann = _as_str((getattr(gen, '_cur_param_decl_ann', None) or {}).get(_n, ''))
+    if _ann not in _FW_INT_DTYPE_ANN:
+        return False
+    _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
+    _names = _as_dict(getattr(gen, '_int64_may_hold_str', None) or {})
+    if _cf in _names and _n in _as_set(_names[_cf]):
+        return False
+    _fnames = _as_dict(getattr(gen, '_int64_may_hold_float', None) or {})
+    if _cf in _fnames and _n in _as_set(_fnames[_cf]):
+        return False
+    return True
+
+
+def _fw_evidenced_operand(gen, node, ctype: str, val: str,
+                          allow_const: bool = True) -> bool:
     """Is this lowered operand PROVEN to be a plain int64 word, so `+ - *` on
     it may be native C (BUG-2026-035)?
 
+    `allow_const=False` drops evidence source 1 (the compile-time constant)
+    and answers the CONTRACT question instead: is this operand fw-evidenced
+    by an ANNOTATION or by provenance (source 2/3/4) rather than by being a
+    value? The distinction matters at the recording sites: a constant is a
+    value, not a contract — `var x = 5 + 3 * 2` binds a mutable local to 11,
+    and a later `x = x * 3` loop must still box on overflow (the unbounded
+    rule), so constant-origin provenance never seeds an fw LOCAL and never
+    records an fw TEMP. Annotated parameters, fw locals, and temps of earlier
+    contract computations do.
+
     Two independent halves, and the negative one runs first:
 
-    NEGATIVE — any box/dyn fact on the word disqualifies it, annotation or
+    NEGATIVE -- any box/dyn fact on the word disqualifies it, annotation or
     not: a parameter the function itself rebound to a bignum, a may-hold-str
     value, a mixed-field read. The actual-type check also refuses a pointer-
     or char-spelled slot (an `Int64`-annotated name whose recorded actual
     type is a container/string is a contradiction the dynamic path must keep
     answering).
 
-    POSITIVE — one of exactly two evidence sources:
+    POSITIVE -- one of four evidence sources:
       1. a compile-time constant that fits int64 (literal, comptime binding,
          folded comptime arithmetic): `_eval_const_int` is the shared folder,
          so `a * STRIDE` and `a + (N - 1)` qualify, and a too-large fold
          (`3 ** 40`) declines here exactly as it declines at the fold arm;
       2. a parameter annotated with a fixed-width dtype
-         (`_FW_INT_DTYPE_ANN`), uncontradicted by the call-site-evidence
-         tables: a string/float observation at any call site demotes the
-         parameter back to the dynamic path (`_int64_may_hold_str` /
-         `_int64_may_hold_float` are the same tables the `+` concatenation
-         arm and the float select consult).
+         (`_fw_param_evidenced`);
+      3. a temp an fw-evidenced operation produced (`_fw_temps`: the native
+         `+ - *` arm, a bitwise op with a contract-side operand, an integer
+         scalar cast of a contract-evidenced argument) -- provenance
+         propagates through computation, not just through declarations.
+         CONSTANT-only computations do NOT record here (and the fold arm
+         records nothing): a constant is a value, not a contract, and an
+         fw temp feeding a local store would let `var x = <constant expr>`
+         seed an fw mutable local whose later `x * 3` loop must still box
+         (the unbounded rule). Constant OPERANDS are covered by source 1
+         directly, so nothing is lost at the arithmetic gates;
+      4. a local the store provenance proved (`_fw_locals`, residual D):
+         `var h = Int(chunk_key & MASK)` makes `h` fw by its initializer's
+         chain, so the loop-carried `h + 1` is native. Gated on
+         `var_types` membership so a stale mark under a RESTORED (block
+         shadow) or unbound name can never fire.
 
     Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
-    literal-initialized locals, which is flow/20's shape), locals in general,
-    and call results (the callee's return annotation is not tracked here — a
-    follow-up)."""
+    literal-initialized locals, which is flow/20's shape), and call results
+    (the callee's return annotation is not tracked here -- a follow-up)."""
     # Negative evidence first.
     if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
             or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
@@ -6032,27 +6083,118 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str) -> bool:
                 or gimple_ctypes.TypeLattice.is_char(_at)):
         return False
     # Positive evidence 1: a compile-time constant that fits int64.
-    _cv = _eval_const_int_fold(gen, node)
-    if (_cv is not None and isinstance(_cv, int)
-            and not isinstance(_cv, bool)
-            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+    if allow_const:
+        _cv = _eval_const_int_fold(gen, node)
+        if (_cv is not None and isinstance(_cv, int)
+                and not isinstance(_cv, bool)
+                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+            return True
+    # Positive evidence 3: an fw-evidenced operation's temp.
+    if val in gen._fw_temps:
         return True
-    # Positive evidence 2: a fixed-width-dtype-annotated parameter,
-    # uncontradicted by the call-site tables. Key test first (the self-hosted
-    # path's `.get` miss is a truthy boxed None — see `_is_may_hold_float_param`).
     if isinstance(node, gimple_ctypes.IdentExpr):
         _n = _as_str(node.name)
-        _ann = _as_str((getattr(gen, '_cur_param_decl_ann', None) or {}).get(_n, ''))
-        if _ann in _FW_INT_DTYPE_ANN:
-            _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
-            _names = _as_dict(getattr(gen, '_int64_may_hold_str', None) or {})
-            if _cf in _names and _n in _as_set(_names[_cf]):
-                return False
-            _fnames = _as_dict(getattr(gen, '_int64_may_hold_float', None) or {})
-            if _cf in _fnames and _n in _as_set(_fnames[_cf]):
-                return False
+        # Positive evidence 4: a store-proven fw local.
+        if _n in gen._fw_locals and _n in gen.var_types:
             return True
+        # Positive evidence 2: a fixed-width-dtype-annotated parameter.
+        return _fw_param_evidenced(gen, _n)
     return False
+
+
+def _fw_store_evidence(gen, node, v) -> bool:
+    """Should a store of this value re-assert the target's fw provenance?
+    (BUG-2026-035 residual D -- the re-add half of the store hook; the
+    discard half is central, in `_write_dest`.)
+
+    Deliberately NARROWER than `_fw_evidenced_operand`: a constant RHS is
+    NOT store evidence even though it is arithmetic evidence. flow/20's
+    `x = 1; for _ in range(40): x = x * 3` -- if the literal store made `x`
+    fw, the loop's multiply would go native and wrap where the unbounded
+    rule boxes. (An fw name that takes a constant store -- `s = 5` on an fw
+    `s` -- LOSES its mark until its next fw-evidenced store: conservative,
+    and the only spelling flow/20 cannot reach.)
+
+    Evidence: an fw temp (the stored value was itself produced by fw
+    arithmetic/cast/fold), or an fw local / fw-annotated param READ (the
+    stored word IS that proven plain int64)."""
+    if v in gen._fw_temps:
+        return True
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        _n = _as_str(node.name)
+        if _n in gen._fw_locals and _n in gen.var_types:
+            return True
+        return _fw_param_evidenced(gen, _n)
+    return False
+
+
+def _fw_lit_divmod(gen, op, left_node, lt, lv, right_node, rt, rv):
+    """BUG-2026-035 residual B: `lv op rv` (`op` is `'//'` or `'%'`) with a
+    LITERAL divisor and fw-evidenced operands — native C with the floor
+    correction inlined, instead of the `__mojo_floordiv`/`__mojo_floormod`
+    helper (which carries the box probes and the runtime zero-divisor check
+    this shape does not need).
+
+    Returns `(ctype, value)` or None when the shape does not apply.
+
+    Why a literal divisor makes this sound and simple:
+      * the zero-divisor RAISE is a compile-time fact — `d != 0` is checked
+        here, and `d == 0` keeps the helper (which raises);
+      * `d == -1` keeps the helper: `INT64_MIN / -1` is undefined C (a
+        hardware trap on x86), and the helper's checked divisor handles it;
+      * the correction's sign test needs the divisor's SIGN, which is a
+        compile-time constant: for `d > 0` the C remainder takes the
+        dividend's sign, so the floor correction fires exactly when
+        `r < 0`; for `d < 0`, exactly when `r > 0`. One comparison, and
+        GIMPLE has no `&&` and no `_Bool` arithmetic (measured against
+        gcc-mp-15 -fgimple), so the correction is BRANCHLESS: the
+        comparison's 0/1 cast to int64 into a materialized temp,
+        subtracted from the quotient — no merge block, no branch.
+      * `%` rides the corrected quotient: `a % d == a - (a // d) * d`, pure
+        arithmetic, no second correction (verified for all four sign
+        combinations against CPython).
+
+    Unsigned operands keep the helper path (their floor IS C's truncation,
+    and the correction's sign test is meaningless there). Narrow types
+    materialize to int64 first — the value is unchanged, and every operand
+    the binops see is a same-type temp (GIMPLE's type strictness)."""
+    _dv = _eval_const_int_fold(gen, right_node)
+    if (_dv is None or not isinstance(_dv, int) or isinstance(_dv, bool)
+            or _dv == 0 or _dv == -1
+            or not (-0x8000000000000000 <= _dv <= 0x7FFFFFFFFFFFFFFF)):
+        return None
+    if (lt.startswith('uint') or rt.startswith('uint')
+            or not gimple_ctypes.TypeLattice.is_int_word(lt)
+            or not gimple_ctypes.TypeLattice.is_int_word(rt)):
+        return None
+    if not _fw_evidenced_operand(gen, left_node, lt, lv):
+        return None
+    if not _fw_evidenced_operand(gen, right_node, rt, rv):
+        return None
+    lv64 = gen._new_val('int64_t', gen._to_int64(lt, lv))
+    dv64 = gen._new_val('int64_t', gen._to_int64(rt, rv))
+    zero = gen._new_val('int64_t', '0LL')
+    q = gen._binop('int64_t', lv64, '/', dv64)      # C truncates toward zero
+    r = gen._binop('int64_t', lv64, '%', dv64)      # C remainder: sign of a
+    neg = gen._cmp(r, '<' if _dv > 0 else '>', zero)
+    # The correction is BRANCHLESS: the comparison's 0/1, cast to int64
+    # (GIMPLE rejects `_Bool` arithmetic and implicit _Bool conversion --
+    # measured against gcc-mp-15 -fgimple -- but an explicit cast into a
+    # materialized temp is legal), subtracted from the quotient. A goto
+    # block would need both branches to assign the merge temp; the first
+    # version of this arm did and the uncorrected path returned an
+    # UNINITIALIZED temp -- branchless has no merge to get wrong.
+    n64 = gen._new_val('int64_t', gen._cast('int64_t', f"{neg}"))
+    res = gen._binop('int64_t', q, '-', n64)        # Python floors
+    if op != '//':
+        m = gen._binop('int64_t', res, '*', dv64)
+        res = gen._binop('int64_t', lv64, '-', m)   # a - (a//d)*d
+    # The result is a plain int64 by construction — record it as a proven
+    # integer (the dict-key sites consume this) and as an fw temp (residual
+    # D: `d[a // 7 + 1]` chains natively).
+    _mark_known_int(gen, [lv64, dv64], 'int64_t', res)
+    gen._fw_temps.add(res)
+    return 'int64_t', res
 
 
 def _untyped_word_of_unknown_kind(gen, node, ctype: str) -> bool:
@@ -8200,12 +8342,26 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and lt not in gimple_ctypes._NARROW_INT_CTYPES
             and rt not in gimple_ctypes._NARROW_INT_CTYPES
             and _fw_evidenced_operand(gen, left_node, lt, lv)
-            and _fw_evidenced_operand(gen, right_node, rt, rv)):
+            and _fw_evidenced_operand(gen, right_node, rt, rv)
+            # CONTRACT gate (defense in depth): at least one operand must be
+            # fw-evidenced by annotation/provenance, not by being a constant.
+            # A constant-only `+ - *` never reaches here (the fold arm
+            # intercepts it first), so this is belt-and-braces — but it makes
+            # the invariant explicit: native arithmetic on a site whose
+            # operands are all constants would be a fold, and the fold's
+            # result must NOT propagate fw provenance into a mutable local.
+            and (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
+                 or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
         _nt = gen._binop('int64_t', lv, c_op, rv)
         # The result is a plain int64 by construction (both operands were
         # proven plain) — record it as a proven integer so a dict-key site
         # downstream (`d[a + b]`) never hands it to the range discriminator.
         gen._word_mark_int_word(_nt)
+        # BUG-2026-035 residual D: fw provenance propagates through the
+        # computation — a later `var x = <this temp>` store re-asserts x as
+        # fw (`_fw_store_evidence`), which is how the game's loop-carried
+        # `h = (h + 1) & MASK` stays native across iterations.
+        gen._fw_temps.add(_nt)
         return 'int64_t', _nt
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
@@ -8219,6 +8375,15 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         gen._word_mark_dyn(_wt)
         gen._word_mark_boxed(_wt)
         return 'int64_t', _wt
+    # BUG-2026-035 residual B: literal-divisor `%` with fw-evidenced
+    # operands — native C, the remainder riding the corrected quotient
+    # (`a - (a // d) * d`). None = shape does not apply; the
+    # `__mojo_floormod` arm below keeps answering (runtime zero-check,
+    # non-literal divisors, unsigned, boxes).
+    if c_op == '%':
+        _ldm = _fw_lit_divmod(gen, '%', left_node, lt, lv, right_node, rt, rv)
+        if _ldm is not None:
+            return _ldm
     if (c_op == '%' and res_type in gimple_ctypes._SCALAR_INT_TYPES
             and lt in gimple_ctypes._SCALAR_INT_TYPES and rt in gimple_ctypes._SCALAR_INT_TYPES
             and not gimple_ctypes.TypeLattice.is_bool(res_type) and not res_type.startswith('uint')):
@@ -8261,6 +8426,23 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # turns it into an `int64_t` temp is what would otherwise lose it.
     if c_op in _INT_ARITH_OPS:
         _mark_known_int(gen, [lv, rv], res_type, t)
+    # BUG-2026-035 residual D: a bitwise op on two fw-evidenced operands is
+    # itself an fw temp — native C on plain int64 words, plain by
+    # construction. This is what keeps the game's loop-carried
+    # `h = (h + 1) & (MASK - 1)` fully native: the `&` result re-asserts `h`
+    # at the store hook. Gated on the plain 64-bit word (the narrow-dtype
+    # arm above has its own width semantics, and container-kind ops already
+    # returned above).
+    if (op in _BITWISE_INT_OPS and res_type == 'int64_t'
+            and _fw_evidenced_operand(gen, left_node, lt, lv)
+            and _fw_evidenced_operand(gen, right_node, rt, rv)
+            # CONTRACT gate: constant-only bitwise (`8191 & 15`) DOES reach
+            # here (bitwise ops are not folded), and its result must not
+            # record fw provenance — `var x = 8191 & 15` would otherwise seed
+            # an fw mutable local whose later `x * 3` loop must still box.
+            and (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
+                 or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
+        gen._fw_temps.add(t)
     return res_type, t
 
 
@@ -8706,6 +8888,13 @@ def _lower_floordiv(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     _tsel = _tagged_arith_select(gen, '//', node.left, lt, lv, node.right, rt, rv)
     if _tsel != '':
         return 'int64_t', _tsel
+    # BUG-2026-035 residual B: a LITERAL divisor with fw-evidenced operands
+    # is native C with the floor correction inlined (the helper's box probes
+    # and runtime zero-check are compile-time facts here). None = the shape
+    # does not apply; the `__mojo_floordiv` fallback below keeps answering.
+    _ldm = _fw_lit_divmod(gen, '//', node.left, lt, lv, node.right, rt, rv)
+    if _ldm is not None:
+        return _ldm
     # Boxed-PythonObject floor division (2026-10-21 part 4, further,
     # test_python_object): `a // b` on box locals answers through the
     # runtime's word-class checks (int result, zero-division RAISE, double

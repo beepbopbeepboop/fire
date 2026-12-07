@@ -788,7 +788,33 @@ def _gen_stmt_VarDecl(gen, node):
             # container the field really holds, not fall back to the
             # annotation-derived gtype alone.
             _note_global_store_types(gen, node.name, vtype, v, node.value)
+        if not _gbanner:
+            # BUG-2026-035 residual D: record the pre-store fw state for the
+            # block-shadow undo (a `var` redeclaration inside a block shadows
+            # the outer binding; `_close_block_scope` restores what it had).
+            ginf._fw_note_vardecl(gen, node.name)
         gen._safe_coerce_emit(vtype, actual_dst, v, gen._write_dest(node.name))
+        if not _gbanner:
+            # BUG-2026-035 residual D: the store hook's re-add half. `_write_dest`
+            # (inside the call above) discarded the name's fw provenance; a
+            # fixed-width-ANNOTATED declaration seeds it when the initializer
+            # is not a bignum producer (`var s: Int = 0` — the comptime-for
+            # test's shape), and any fw-evidenced RHS re-asserts it
+            # (`var x = a + 1`, `var x = a`). Constants never re-assert on
+            # their own (flow/20), and a global store is not a local store.
+            from mojo.backend_gimple import emit_exprs as _gex_fw
+            _fw_seed = False
+            if (isinstance(node.type_ann, str)
+                    and _as_str(node.type_ann) in _gex_fw._FW_INT_DTYPE_ANN):
+                _cv = _gex_fw._eval_const_int_fold(gen, node.value)
+                _fw_seed = (v in gen._fw_temps
+                            or _gex_fw._fw_store_evidence(gen, node.value, v)
+                            or (_cv is not None and isinstance(_cv, int)
+                                and not isinstance(_cv, bool)
+                                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF))
+            else:
+                _fw_seed = _gex_fw._fw_store_evidence(gen, node.value, v)
+            ginf._fw_set_local(gen, node.name, _fw_seed)
     else:
         ctype = gen._resolve_type(node.type_ann)
         if isinstance(ctype, str) and ctype.startswith('MojoTuple_'):
@@ -799,6 +825,14 @@ def _gen_stmt_VarDecl(gen, node):
             # few lines below through `_write_dest`) declares the module
             # binding, never a local shadow of the globals-struct field.
             gen._declare_var(node.name, ctype)
+            # BUG-2026-035 residual D: a valueless declaration binds NO
+            # value — record the pre-store fw state for the block-shadow undo
+            # and clear the name (the binding this declaration creates has no
+            # provenance; the auto-alloc branches below store through
+            # `_write_dest`, whose central discard covers them, but a plain
+            # scalar declaration stores nothing at all).
+            ginf._fw_note_vardecl(gen, node.name)
+            ginf._fw_set_local(gen, node.name, False)
         # BUG-2026-030: a default-constructed struct local (`var w: W`, no
         # initializer) used to leave `w` a bare, never-allocated `W *` --
         # reading/writing through it is undefined behavior (usually a
@@ -2649,6 +2683,17 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         gen._track_pointer_actual_type(tname, dst, v, vtype,
                                        rhs_is_none=gen._is_none_literal(node.value))
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
+        # BUG-2026-035 residual D: the store hook. `_write_dest` (inside the
+        # call above) just discarded this name's fw provenance — the store
+        # may have written ANY value. Re-assert it ONLY when the stored value
+        # is itself fw-evidenced (an fw temp, an fw local/param read); a
+        # constant RHS never re-asserts (flow/20: `x = 1` must not make the
+        # loop-carried `x` native — `_fw_store_evidence`'s own docstring).
+        # This is how `var x = a + 1` (case16) and `var x = a` (case22) keep
+        # the chain native: the fw temp the RHS produced re-asserts the name.
+        from mojo.backend_gimple import emit_exprs as _gex_fw
+        ginf._fw_set_local(gen, tname,
+                           _gex_fw._fw_store_evidence(gen, node.value, v))
     elif isinstance(node.target, gimple_ctypes.MemberExpr):
         # `sys.argv = [...]` — a whole-list rebind. Reads lower to
         # mojo_get_argv() (see _lower_MemberExpr's sys/argv case), so the
@@ -3680,6 +3725,14 @@ def _gen_stmt_AugAssignStmt(gen, node):
             dst = 'int64_t'
         gen._track_pointer_actual_type(tname, dst, v, vtype)
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
+        # BUG-2026-035 residual D: the aug store hook. The fake BinaryOp's
+        # result `v` was just lowered — if THIS operation went native (both
+        # operands fw-evidenced), `v` is an fw temp and the target keeps its
+        # provenance (`h += 1` in the game's loop); anything else (a helper
+        # result, a container/string op) leaves the central `_write_dest`
+        # discard standing. Globals are not locals — skipped.
+        if not _is_mod_global and v in gen._fw_temps:
+            ginf._fw_set_local(gen, tname, True)
     elif isinstance(node.target, gimple_ctypes.MemberExpr):
         # `sys.argv = [...]` — a whole-list rebind. Reads lower to
         # mojo_get_argv() (see _lower_MemberExpr's sys/argv case), so the
@@ -7552,6 +7605,13 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         _var_put(gen, bind_name, exc_ctype)
         had_c_name = bind_name in gen._c_names
         restore_c_name = gen._c_names.get(bind_name)
+        # BUG-2026-035 residual D: the caught object is never an fw int —
+        # discard any fw provenance the name carried for the handler body's
+        # extent. The `_c_names` redirect below points reads at the fresh
+        # `bound` temp and the original slot is never written, so the
+        # permanent discard is sound (conservative: after the handler, the
+        # restored binding keeps no fw evidence — it only ever loses it).
+        ginf._fw_set_local(gen, bind_name, False)
 
         # Retrieve the exception object from the runtime.
         # Use a temp to avoid casting function call results in GIMPLE.
@@ -8382,6 +8442,10 @@ def _with_bind_leaf(gen, name: str, val_type, val) -> None:
         name = name[1:].strip()
     if name not in gen.var_types:
         gen._declare_var(name, val_type)
+    # BUG-2026-035 residual D: a `with ... as` target binds the manager
+    # object — never fw-evidenced — and this store bypasses `_write_dest`,
+    # so the central discard cannot see it. Clear any stale provenance.
+    ginf._fw_set_local(gen, name, False)
     gen._safe_coerce_emit(val_type, _elem_name(gen.var_types[name]), val, name)
 
 

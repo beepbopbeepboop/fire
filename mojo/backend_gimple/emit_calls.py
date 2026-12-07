@@ -10492,6 +10492,23 @@ def _lower_scalar_ctor(gen, fname_raw: str, ctype: str, node: gimple_ctypes.Call
     if node.args:
         at, av = gen.lower_expr(node.args[0])
         for xa in node.args[1:]: gen.lower_expr(xa)
+        # BUG-2026-035 residual D: an INTEGER scalar cast (`Int64(x)`,
+        # `Int(x)`, ...) of an fw-evidenced argument is itself an fw temp —
+        # the cast reinterprets/value-converts a proven plain int64, it
+        # cannot manufacture a box. This is what makes case15/17's
+        # `Int64(Int(a) + 1)` and the game's `var h = Int(chunk_key & MASK)`
+        # chains native end to end. Function-level import: emit_exprs
+        # imports THIS module at module level, so the reverse edge must be
+        # late-bound (the same pattern `_lower_floordiv` uses for ginf).
+        if gimple_ctypes.TypeLattice.is_int_word(ctype):
+            from mojo.backend_gimple import emit_exprs as _gex_fw
+            # allow_const=False: `Int64(8)` must NOT record (a constant is a
+            # value, not a contract — `var x = Int64(8)` would seed an fw
+            # mutable local whose later multiply must still box), while
+            # `Int64(a)` / `Int64(h)` (contract-evidenced argument) do.
+            if _gex_fw._fw_evidenced_operand(gen, node.args[0], at, av,
+                                             allow_const=False):
+                gen._fw_temps.add(t)
         if gimple_ctypes.TypeLattice.ends_in_star(at) and (gimple_ctypes.TypeLattice.is_fp16(ctype) or gimple_ctypes.TypeLattice.is_bool(ctype) or gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype)):
             # `Float64(some_struct)`/`Bool(some_struct)` is a genuinely
             # different call shape from `Int64(some_struct)` below — real

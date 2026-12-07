@@ -113,6 +113,160 @@ def main():
     print(f(3, 0))
 ''',
      '48\n', ['a * '], ['mojo_mul_word']),
+    # --- residual D: local/cast provenance -------------------------------
+    # case16's chain: a local bound from an fw temp is itself fw, so the
+    # whole chain lowers native.
+    ("local_provenance_chain", '''\
+def f(a: Int64, b: Int64) -> Int64:
+    var x = a + 1
+    var y = x * 2
+    return y - b
+
+def main():
+    print(f(4, 1))
+''',
+     '9\n', ['a + '], ['mojo_add_words', 'mojo_mul_word', 'mojo_sub_words']),
+    # The game's `_idx_slot` shape: the parameter-seeded `h` stays native
+    # across loop iterations (the `&` result re-asserts it at the store
+    # hook); the literal-initialized counter `i` keeps the helper — that
+    # IS flow/20's shape and the unbounded rule owns it.
+    ("loop_carried_fw_local", '''\
+comptime MASK: Int = 8191
+
+def idx_slot(chunk_key: Int64) -> Int64:
+    var h = Int(Int64(chunk_key) & MASK)
+    var i = 0
+    while i < 16:
+        h = (h + 1) & MASK
+        i = i + 1
+    return Int64(h)
+
+def main():
+    print(idx_slot(1695))
+''',
+     '1711\n', ['h + '], []),
+    # An annotation-seeded local (the comptime-for test's shape): `var s:
+    # Int = 0` seeds provenance, so `s + i` is native.
+    ("annotated_local_seed", '''\
+def foo() -> Int64:
+    var s: Int = 0
+    comptime for i in [1, 2, 3]:
+        s = s + i
+    return Int64(s)
+
+def main():
+    print(foo())
+''',
+     '6\n', ['s + i'], ['mojo_add_words']),
+    # SOUNDNESS: an fw local REBOUND to a bignum loses provenance (the
+    # store hook's discard) — the next add goes through the helper and the
+    # bignum answers. If the mark stuck, this is native arithmetic on a box
+    # pointer: garbage or a crash.
+    ("fw_local_rebound_to_bignum", '''\
+def f(a: Int64) -> Int64:
+    var x = a + 1
+    x = 2 ** 100
+    return x + 1
+
+def main():
+    print(f(1))
+''',
+     '1267650600228229401496703205377\n', [], []),
+    # SOUNDNESS: a bignum assigned INSIDE a block discards the fw mark
+    # permanently (the value lands in the same slot; the central
+    # `_write_dest` discard covers it).
+    ("block_assign_discards_fw", '''\
+def f(a: Int64, c: Bool) -> Int64:
+    var m = a + 1
+    if c:
+        m = 2 ** 100
+    return m + 1
+
+def main():
+    print(f(1, True))
+''',
+     '1267650600228229401496703205377\n', [], []),
+    # --- residual B: literal-divisor floor div/mod ------------------------
+    # All four sign combinations, values AND the emitted shape: the
+    # helper (box probes + runtime zero-check) is gone for this shape.
+    ("literal_divisor_divmod", '''\
+def fdiv(a: Int64) -> Int64:
+    return a // 7
+
+def fmod(a: Int64) -> Int64:
+    return a % 7
+
+def ndiv(a: Int64) -> Int64:
+    return a // -7
+
+def nmod(a: Int64) -> Int64:
+    return a % -7
+
+def main():
+    print(fdiv(-17), fmod(-17))
+    print(ndiv(-17), nmod(-17))
+    print(fdiv(17), fmod(17))
+    print(ndiv(17), nmod(17))
+''',
+     '-3 4\n2 -3\n2 3\n-3 -4\n',
+     [], ['__mojo_floordiv', '__mojo_floormod']),
+    # A zero divisor keeps the helper (it RAISES; native `/0` traps) and a
+    # non-literal divisor keeps it (the runtime zero-check is needed).
+    ("helper_divisor_shapes_kept", '''\
+def z(a: Int64, b: Int64) -> Int64:
+    return a // b
+
+def main():
+    print(z(-17, 5))
+    print(z(17, 5))
+''',
+     '-4\n3\n', ['mojo_floordiv'], []),
+    # SOUNDNESS (the contract rule): a FOLD-derived constant initializer
+    # must NOT seed fw provenance into a mutable local — a constant is a
+    # value, not a contract. `var x = 1 + 2` then a `x = x * 3` loop must
+    # still box on overflow (3^41 = 36472996377170786403, past int64);
+    # without the rule the loop's multiply goes native and wraps to
+    # -420491770248316829.
+    ("const_expr_init_not_fw", '''\
+def f() -> Int64:
+    var x = 1 + 2
+    var i = 0
+    while i < 40:
+        x = x * 3
+        i = i + 1
+    return x
+
+def main():
+    print(f())
+''',
+     '36472996377170786403\n', [], []),
+    # Nested def lifted INSIDE a block, with a bignum-holding parent local:
+    # the whole shape must answer the bignum (2**100 + 1), not garbage and
+    # not a wrap — the parent's `m` carries no fw provenance (a bignum
+    # store), the inner def's own fw stores die with its function state,
+    # and the parent's post-block `m + 1` goes through the helper. (The
+    # frame-ownership guard in `_fw_note_vardecl` is defense-in-depth for
+    # this invariant: measured, a nested def's body lowers with the parent's
+    # block frames already closed — deferred lifting — so the guard is
+    # currently unreachable from this shape, but it keeps the record/restore
+    # pair correct if lift timing ever changes.)
+    ("nested_def_block_frame_ownership", '''\
+def f(c: Bool) -> Int64:
+    m = 2 ** 100
+    if c:
+        def inner(q: Int64) -> Int64:
+            m = q + 1
+            var m: Int = 5
+            return Int64(m)
+        inner(1)
+    return m + 1
+
+def main():
+    print(f(True))
+    print(f(False))
+''',
+     '1267650600228229401496703205377\n1267650600228229401496703205377\n',
+     [], []),
 ]
 
 
