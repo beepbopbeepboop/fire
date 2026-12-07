@@ -5966,8 +5966,15 @@ def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
 # from a fast loop counter. The annotation (or a compile-time constant) is
 # the only sound evidence that separates "this word is a plain int64 by
 # contract" from "this word may become a bignum at run time".
+#
+# NOTE: bare `Int` is deliberately NOT in this set. In this hybrid language
+# `Int` is the interpreter's Python-style int — UNBOUNDED (the interpreter
+# defines no wrapping for it) — while `Int8`..`Int64`/`UInt8`..`UInt64` are
+# the explicit fixed-width dtypes whose wrapping IS the contract. test_gimple's
+# `comptime_for_int_list_keeps_int64_t` pins the reading for `var s: Int = 0`
+# (`s + i` routes through the helper), and the merged tree's semantic call
+# (f36675051) owns it; the corpus/game dtype is `Int64`, which stays here.
 _FW_INT_DTYPE_ANN = frozenset({
-    'Int',
     'Int8', 'Int16', 'Int32', 'Int64',
     'UInt8', 'UInt16', 'UInt32', 'UInt64',
 })
