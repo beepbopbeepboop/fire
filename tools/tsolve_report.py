@@ -173,8 +173,17 @@ def main():
         print(f"Root file not found: {root_path}")
         sys.exit(1)
     if not os.path.exists(ci_path):
-        print(f"CI dump not found: {ci_path}")
-        sys.exit(1)
+        # This is a SHADOW report: it compares the solver against a real
+        # self-host dump. The dump is a bootstrap artifact (a 40 MB
+        # whole-closure compile, ~7 minutes and 8+ GB), produced by
+        # `make bootstrap`'s stage1 step, so `make check` — which does not run
+        # bootstrap — has no dump to read. Failing here made the everyday loop
+        # red for an artifact the loop deliberately never builds; skipping is
+        # the honest answer, and it is loud: the bootstrap bucket prints the
+        # report whenever the artifact exists.
+        print(f"SKIP  tsolve-report: no self-host dump at {ci_path} "
+              f"(produce one with `make bootstrap`; it writes stage1/fire.ci)")
+        return 0
 
     print(f"Building solver for {root_path}...")
     solver_returns = build_solver_returns(root_path)

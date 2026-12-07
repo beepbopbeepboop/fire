@@ -295,7 +295,11 @@ static void test_dict_and_itoa(void) {
     for (int i = 0; i < 5000; i++) { char *k = mojo_cstr_or_int_str(i); assert(mojo_dict_contains(d, k)); assert(mojo_dict_get_int(d, k) == i * 3); mojo_cstr_or_int_release(i, k); }
     char *k = mojo_cstr_or_int_str(5001); assert(!mojo_dict_contains(d, k)); mojo_cstr_or_int_release(5001, k);
     MojoList *keys = mojo_dict_keys(d); assert(keys->len == 5000);
-    for (int i = 0; i < 5000; i++) { char ref[16]; snprintf(ref, sizeof ref, "%d", i); assert(strcmp(mojo_list_get_str(keys, i), ref) == 0); }
+    /* The keys here were the TRANSIENT blocks `mojo_cstr_or_int_str` produced,
+     * so they are INTEGER-domain slots, and `mojo_dict_keys` hands back each
+     * key OBJECT (CPython's contract, see its own comment) -- an int, not its
+     * decimal text. Reading one as a string was the stale expectation. */
+    for (int i = 0; i < 5000; i++) assert(mojo_list_get_int(keys, i) == i);
     mojo_list_free(keys);
     mojo_dict_free(d);
 }
@@ -314,19 +318,34 @@ static void test_dict_int_keys(void) {
         assert(ok == tab[i].ok);
         if (ok) assert(v == tab[i].v);
     }
-    /* int and string spellings of a key are ONE entry, in both directions. */
+    /* A key's DOMAIN comes from its ORIGIN (`e759e197e`/`9cb78ab7e`, Python's
+     * `5 != "5"` rule): an INT key lives in the integer domain, a plain string
+     * literal is its own entry even when its text is a decimal, and the two
+     * spellings that ARE the integer domain -- `_kw` with a word, and the
+     * transient decimal block `mojo_cstr_or_int_str` produced (what the codegen
+     * hands over for a non-literal integer index) -- address one entry. */
     MojoDict *d = mojo_dict_new();
     mojo_dict_set_int_kw(d, 5, 50);
-    assert(mojo_dict_get_int(d, "5") == 50 && mojo_dict_contains(d, "5"));
+    assert(d->used == 1 && mojo_dict_get_int_kw(d, 5) == 50 && mojo_dict_contains_kw(d, 5));
+    assert(!mojo_dict_contains(d, "5"));                 /* a literal is the str domain */
+    char *ib5 = mojo_cstr_or_int_str(5);                 /* the integer-origin spelling */
+    assert(mojo_dict_get_int(d, ib5) == 50 && mojo_dict_contains(d, ib5));
+    mojo_dict_set_int(d, ib5, 51);                       /* overwrites that ONE slot */
+    mojo_cstr_or_int_release(5, ib5);
+    assert(d->used == 1 && mojo_dict_get_int_kw(d, 5) == 51);
+    mojo_dict_set_int(d, "5", 55);                       /* the str "5", beside the int */
+    assert(d->used == 2 && mojo_dict_get_int(d, "5") == 55 && mojo_dict_get_int_kw(d, 5) == 51);
+    /* a str key stays a str key even when it spells a canonical integer */
     mojo_dict_set_int(d, "7", 70);
-    assert(mojo_dict_get_int_kw(d, 7) == 70 && mojo_dict_contains_kw(d, 7));
-    mojo_dict_set_int(d, "5", 51);                       /* overwrites, does not add */
-    assert(d->used == 2 && mojo_dict_get_int_kw(d, 5) == 51);
-    /* strings that merely LOOK numeric are their own keys, distinct from the int */
+    assert(d->used == 3 && mojo_dict_get_int(d, "7") == 70 && !mojo_dict_contains_kw(d, 7));
+    char *ib7 = mojo_cstr_or_int_str(7);
+    assert(!mojo_dict_contains(d, ib7));                 /* the INT slot 7 is empty */
+    mojo_cstr_or_int_release(7, ib7);
+    /* strings that merely LOOK numeric are their own str keys */
     mojo_dict_set_int(d, "007", 1); mojo_dict_set_int(d, "+7", 2); mojo_dict_set_int(d, "-0", 3);
-    assert(d->used == 5);
+    assert(d->used == 6);
     assert(mojo_dict_get_int(d, "007") == 1 && mojo_dict_get_int(d, "+7") == 2 && mojo_dict_get_int(d, "-0") == 3);
-    assert(mojo_dict_get_int_kw(d, 7) == 70 && !mojo_dict_contains_kw(d, 0) && !mojo_dict_contains_kw(d, 6));
+    assert(!mojo_dict_contains_kw(d, 0) && !mojo_dict_contains_kw(d, 6) && !mojo_dict_contains_kw(d, -7));
     /* a boxed string word goes to the string path. A non-heap buffer (a static
      * array), registered like a codegen literal so the sound predicate routes it
      * to the string path rather than keying it by the decimal of its address. */
@@ -334,31 +353,36 @@ static void test_dict_int_keys(void) {
     mojo_str_register(abc);
     mojo_dict_set_int_kw(d, (int64_t)(intptr_t)abc, 99);
     assert(mojo_dict_get_int(d, "abc") == 99 && mojo_dict_get_int_kw(d, (int64_t)(intptr_t)abc) == 99);
+    assert(d->used == 7);
     /* bytes keys stay their own domain even when their bytes spell an integer */
     MojoBytes *b5 = mojo_bytes_from_cstr("5");
     mojo_dict_set_bytes_int(d, b5, 555);
     assert(mojo_dict_get_bytes_int(d, b5) == 555 && mojo_dict_get_int_kw(d, 5) == 51);
-    /* iteration: integer keys come back as their decimal strings, in insertion order */
+    assert(d->used == 8);
+    /* iteration: an INTEGER slot comes back as the integer OBJECT, a str/bytes
+     * key as its text, both in insertion order (CPython's `keys()` contract;
+     * the codegen records the per-slot kinds row so a reader types the slot). */
     MojoList *keys = mojo_dict_keys(d);
-    const char *want[] = {"5", "7", "007", "+7", "-0", "abc", "5"};
-    assert(keys->len == 7);
-    for (int i = 0; i < 7; i++) assert(strcmp(mojo_list_get_str(keys, i), want[i]) == 0);
+    assert(keys->len == 8);
+    assert(mojo_list_get_int(keys, 0) == 5);                       /* the int key */
+    assert(strcmp(mojo_list_get_str(keys, 1), "5") == 0);
+    assert(strcmp(mojo_list_get_str(keys, 2), "7") == 0);
+    assert(strcmp(mojo_list_get_str(keys, 3), "007") == 0);
+    assert(strcmp(mojo_list_get_str(keys, 4), "+7") == 0);
+    assert(strcmp(mojo_list_get_str(keys, 5), "-0") == 0);
+    assert(strcmp(mojo_list_get_str(keys, 6), "abc") == 0);
+    assert(strcmp(mojo_list_get_str(keys, 7), "5") == 0);          /* the bytes key */
     mojo_list_free(keys);
-    /* pop by int and by string; the rest survive, order kept.
-     *
-     * 7 keys went in -- "5", "7", "007", "+7", "-0", "abc", and the bytes key
-     * "5" in its own domain -- so after popping "5" and "7" FIVE remain: "007",
-     * "+7", "-0", "abc" and the bytes "5". This said 4, and the count was
-     * never checked before 2026-09-30 because the whole harness's asserts were
-     * compiled out by python3-config's -DNDEBUG (see _flags), so a stale
-     * constant sat here unnoticed. */
-    assert(mojo_dict_pop_int_kw(d, 5, 0) == 51 && !mojo_dict_contains(d, "5") && !mojo_dict_contains_kw(d, 5));
-    assert(mojo_dict_pop_int(d, "7", 0) == 70 && !mojo_dict_contains_kw(d, 7));
+    /* pop each domain by its OWN spelling; the rest survive, order kept. */
+    assert(mojo_dict_pop_int_kw(d, 5, 0) == 51 && !mojo_dict_contains_kw(d, 5));
+    assert(mojo_dict_get_int(d, "5") == 55 && d->used == 7);
+    assert(mojo_dict_pop_int(d, "7", 0) == 70 && !mojo_dict_contains(d, "7"));
     assert(mojo_dict_pop_int_kw(d, 12345, -1) == -1);       /* absent: the DEFAULT, not 0 */
-    assert(mojo_dict_get_int(d, "007") == 1 && mojo_dict_get_bytes_int(d, b5) == 555 && d->used == 5);
-    assert(mojo_dict_pop_int(d, "007", 0) == 1 && d->used == 4);
-    assert(mojo_dict_pop_int(d, "+7", 0) == 2 && mojo_dict_pop_int(d, "-0", 0) == 3 && d->used == 2);
-    assert(mojo_dict_get_int(d, "abc") == 99 && mojo_dict_get_bytes_int(d, b5) == 555);
+    assert(mojo_dict_get_int(d, "007") == 1 && mojo_dict_get_bytes_int(d, b5) == 555 && d->used == 6);
+    assert(mojo_dict_pop_int(d, "007", 0) == 1 && d->used == 5);
+    assert(mojo_dict_pop_int(d, "+7", 0) == 2 && mojo_dict_pop_int(d, "-0", 0) == 3 && d->used == 3);
+    assert(mojo_dict_get_int(d, "abc") == 99 && mojo_dict_get_int(d, "5") == 55
+           && mojo_dict_get_bytes_int(d, b5) == 555);
     mojo_dict_free(d);
 
     /* against a reference model: set/get/contains/pop/setdefault, negatives and extremes */
@@ -418,7 +442,8 @@ static void test_dict_set_inline(void) {
     for (int i = 0; i < MOJO_DICT_INLINE; i++) assert(d.slots[i].key == NULL || d.slots[i].key == _ikey_lazy);
     /* reading keys as text materializes them, once, and they are then owned by the slot */
     MojoList *ks = mojo_dict_keys(&d);
-    assert(ks->len == 4 && strcmp(mojo_list_get_str(ks, 0), "100") == 0 && strcmp(mojo_list_get_str(ks, 3), "103") == 0);
+    /* integer slots come back as the integer OBJECT (`mojo_dict_keys`), not text */
+    assert(ks->len == 4 && mojo_list_get_int(ks, 0) == 100 && mojo_list_get_int(ks, 3) == 103);
     mojo_list_free(ks);
     char *k0 = mojo_dict_slot_key(&d, 0); (void)k0;
     /* pop inside the inline table keeps the survivors and their order, and stays inline */
@@ -426,7 +451,7 @@ static void test_dict_set_inline(void) {
     assert(mojo_dict_get_int_kw(&d, 100) == 0 && mojo_dict_get_int_kw(&d, 102) == 2 && mojo_dict_get_int_kw(&d, 103) == 3);
     /* a copy and an update read integer slots without text */
     MojoDict *cp = mojo_dict_copy(&d);
-    assert(cp->used == 3 && mojo_dict_get_int_kw(cp, 102) == 2 && mojo_dict_contains(cp, "103"));
+    assert(cp->used == 3 && mojo_dict_get_int_kw(cp, 102) == 2 && mojo_dict_contains_kw(cp, 103));
     /* the fifth key crosses the half-full mark: the table moves to the heap, entries intact */
     for (int i = 0; i < 6; i++) mojo_dict_set_int_kw(&d, 200 + i, i);
     assert(d.slots != d.inl && d.used == 9);
@@ -447,7 +472,9 @@ static void test_dict_set_inline(void) {
     for (int round = 0; round < 3; round++) {
         MojoDict e; mojo_dict_init(&e);
         mojo_dict_set_int(&e, "a", 1); mojo_dict_set_int(&e, "b", 2); mojo_dict_set_int(&e, "7", 3);
-        assert(e.slots == e.inl && mojo_dict_get_int(&e, "b") == 2 && mojo_dict_get_int_kw(&e, 7) == 3);
+        /* "7" is a str literal, so it is the str key "7" -- not int 7 */
+        assert(e.slots == e.inl && mojo_dict_get_int(&e, "b") == 2 && mojo_dict_get_int(&e, "7") == 3
+               && !mojo_dict_contains_kw(&e, 7));
         assert(mojo_dict_pop_int(&e, "a", 0) == 1 && mojo_dict_pop_int(&e, "7", 0) == 3 && mojo_dict_get_int(&e, "b") == 2);
         mojo_dict_clear(&e); assert(e.used == 0 && !mojo_dict_contains(&e, "b"));
         mojo_dict_set_int(&e, "c", 4); assert(mojo_dict_get_int(&e, "c") == 4);

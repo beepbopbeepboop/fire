@@ -438,7 +438,16 @@ def count_text_binops() -> tuple:
     where: list[str] = []
     files = (sorted(glob.glob(os.path.join(ROOT, 'mojo', 'backend_gimple', 'emit_*.py')))
              + sorted(glob.glob(os.path.join(ROOT, 'mojo', 'middle', '*.py'))))
+    # The PTX and MSL emitters spell their own assembly through `_emit`; a line
+    # like `.local {t} {name};` is PTX, not a GIMPLE statement, and `_emit` in
+    # those files writes to their own line list (never to `gen`). Excluded for
+    # the same reason `_NOT_THIS_PATTERNS_SUBJECT` excludes them in
+    # test_type_string_ratchet.py: leaving them in makes the floor non-zero
+    # where a real GIMPLE regression could hide behind them.
+    _NOT_GIMPLE = {'emit_nvidia.py', 'emit_metal.py'}
     for path in files:
+        if os.path.basename(path) in _NOT_GIMPLE:
+            continue
         with open(path, encoding='utf-8') as f:
             tree = ast.parse(f.read())
         for node in ast.walk(tree):

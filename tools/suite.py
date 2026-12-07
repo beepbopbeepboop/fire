@@ -1806,7 +1806,6 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     expect='10 of 189: known failures in symbols (symbols#2, symbols#4)',
      desc='module cache end-to-end stages')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
@@ -3055,9 +3054,10 @@ test('bootstrap-stage2-cc', ['stage2/mojo'], driver='make', mem='small',
 fanout('bootstrap-stage2-dumps',
        ['./mojo', '--dump', '../{file}'],
        items=BOOTSTRAP_INPUTS, cwd='stage2',
-       env={'MOJO_HOME': '..', 'PYTHONPATH': '..'}, mem='small',
-       memwhy='doc/POLICY_memory_over_4gb.md: the compiled compiler dumping fire_compiler.py peaks 4.1 GB '
-              '(CODEGEN_bootstrap_resource_blowup); every other item is under 1.5 GB',
+       env={'MOJO_HOME': '..', 'PYTHONPATH': '..'}, mem='tiny',
+       memwhy='measured 0.7 GB per item (the largest dump, fire_compiler.py); tiny (4 GB) is 5.7x it. '
+              'The 4.1 GB reading this row used to cite was the whole-closure blowup, which this fanout '
+              'does not run — see CODEGEN_bootstrap_resource_blowup for that one',
        deps=['bootstrap-stage2-cc'], reject=SELFHOST_DUMP_REJECT,
        items_are_files=True,
        desc='stage2: the compiled binary dumps every source')

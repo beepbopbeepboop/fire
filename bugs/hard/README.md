@@ -7,6 +7,7 @@ deleted in the same commit, as for any bug.
 | doc | what it needs | for |
 |---|---|---|
 | `CODEGEN_stdlib_dylib_lazy_undefined_refs.md` | see doc | workers |
+| `CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path.md` | see doc | workers |
 | `CODEGEN_python_stdlib_closure_compilation.md` | see doc | workers |
 | `COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md` | see doc | workers |
 | `DIAGNOSTICS_missing_validation_modular.md` | see doc | workers |

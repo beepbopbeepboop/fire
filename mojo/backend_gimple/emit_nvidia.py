@@ -139,8 +139,8 @@ class NvidiaEmitter:
                 pt = self._ptypes.get(_as_str(base.name))
                 if pt and pt.endswith('*'):
                     elem = pt[:-1].strip().split()[-1]
-                    em = nops.ptx_type('int64_t' if elem in _PTX_INT_SPELLINGS else elem)
-                    if em in _PTX_FLOAT_SPELLINGS:
+                    em = nops.ptx_type('int64_t' if elem in nops._PTX_INT_SPELLINGS else elem)
+                    if em in nops._PTX_FLOAT_SPELLINGS:
                         return em
                     if em:
                         return em
@@ -169,7 +169,7 @@ class NvidiaEmitter:
             # A generated index parameter is a ``.b32``, which is an INTEGER;
             # defaulting it to float would put the 2^24 precision cliff on
             # every global index.
-            if nm in self._ptypes and self._ptypes[nm] in _PTX_INT_SPELLINGS:
+            if nm in self._ptypes and self._ptypes[nm] in nops._PTX_INT_SPELLINGS:
                 return '.b32'
             return self._ltypes.get(nm, '.f32')
         if isinstance(node, MemberExpr):

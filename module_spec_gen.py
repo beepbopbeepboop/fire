@@ -386,14 +386,14 @@ def main() -> Int:
                 spec_file = args[i + 1]
                 i += 2
             else:
-                printf("Error: %s\n", "--spec requires a value")
+                print("Error: --spec requires a value")
                 return 1
         elif str_eq_n(arg, "--output", 8) == 1:
             if i + 1 < len(args):
                 output_file = args[i + 1]
                 i += 2
             else:
-                printf("Error: %s\n", "--output requires a value")
+                print("Error: --output requires a value")
                 return 1
         else:
             # Treat as positional spec file
@@ -402,7 +402,7 @@ def main() -> Int:
 
     # Check if spec file exists
     if not os.path.exists(spec_file):
-        printf("Error: %s\n", "Specification file not found: " + spec_file)
+        print("Error: Specification file not found: " + spec_file)
         return 1
 
     gen = ModuleSpecGenerator(spec_file)
@@ -410,7 +410,7 @@ def main() -> Int:
 
     if verify:
         # Verify the generated code works
-        printf("%s\n", "[OK] Verification: Generated code is syntactically valid")
+        print("[OK] Verification: Generated code is syntactically valid")
 
     return 0
 

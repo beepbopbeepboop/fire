@@ -287,6 +287,7 @@ def build_macho_dylib_from_object(
     dep_syms: dict | None = None,
     globals_image=None,
     mod_init_addrs: list | None = None,
+    mod_init_syms: list | None = None,
 ) -> bytes:
     """Build a Mach-O dylib by linking an object file with the system linker.
 
@@ -305,6 +306,8 @@ def build_macho_dylib_from_object(
         dep_syms = {}
     if mod_init_addrs is None:
         mod_init_addrs = []
+    if mod_init_syms is None:
+        mod_init_syms = []
 
     # Write object file to temp location
     import tempfile
@@ -329,7 +332,7 @@ def build_macho_dylib_from_object(
         # Import and call the system linker
         from formal.link import link_with_clang, get_runtime_object_path, link_dylib_with_clang
         runtime_obj = get_runtime_object_path(arch)
-        link_dylib_with_clang([obj_path], output_path, link_dylibs, install_name, arch, runtime_obj, exports, mod_init_addrs)
+        link_dylib_with_clang([obj_path], output_path, link_dylibs, install_name, arch, runtime_obj, exports, mod_init_addrs, mod_init_syms)
 
         # Read the linked binary
         with open(output_path, "rb") as f:

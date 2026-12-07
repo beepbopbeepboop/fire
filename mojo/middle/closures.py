@@ -100,7 +100,7 @@ def closure_lifted_name(outer_name: str, inner_name: str, tag: str = '') -> str:
     return f"{outer_name}_{inner_name}"
 
 
-def closure_lift_tag(ctx) -> str:
+def closure_lift_tag(ctx: 'GimpleGen') -> str:
     """The DEFINING module's identity for a lifted closure name, or ''.
 
     Derived from the unit's SOURCE FILE whenever its module name is relative:

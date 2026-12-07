@@ -24231,7 +24231,8 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         deps=dep_install,
         dep_syms=dep_syms,
         globals_image=globals_image("macho"),
-        mod_init_addrs=mod_init_addrs)
+        mod_init_addrs=mod_init_addrs,
+        mod_init_syms=info.get("mod_init_syms") or [])
     # ONE publish, not write + chmod + sign -- see `_publish_signed_image`'s
     # docstring for the reader-sees-an-unsigned-Mach-O race this closes, and
     # why it is the whole publish on Linux too. The two sides of this merge

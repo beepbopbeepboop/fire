@@ -1008,6 +1008,12 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_gen_self_struct = struct_name
     gen._cpp_gen_self_fields = self_fields
     gen._cpp_declared = declared
+    # Names this unit declared with C++ `auto` (a self-recursive
+    # generator's loop target): they have no ctype in `declared`, but a
+    # READ of one must emit the identifier, not the unknown-name zero
+    # fallback. See `_cpx_ident_expr` and the self-recursive arm beside
+    # `_cp_gen_for_generator`'s `auto {target}` line.
+    gen._cpp_auto_locals = set()
     # Self-recursion context for `yield from <this-same-function>(...)`
     # (_cpp_yield_from) and this function's own value-type inference
     # (_generator_yield_ctype/_yield_from_delegate_ctype, called just
@@ -2359,6 +2365,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         sv_mod_globals = getattr(gen, '_cpp_module_global_ctypes', None)
         sv_kw = dict(gen._cpp_kw_param_renames or {})
         gen._cpp_declared = hdecl
+        gen._cpp_auto_locals = set()
         gen._cpp_emit_kind = 'helper'
         gen._cpp_func_scope_decls = []
         gen._cpp_gen_self_struct = struct_name
@@ -2979,6 +2986,12 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # compiles) -- see that AwaitExpr case's own comment.
     gen._cpp_async_enclosing_scope = enclosing_scope
     gen._cpp_declared = declared
+    # Names this unit declared with C++ `auto` (a self-recursive
+    # generator's loop target): they have no ctype in `declared`, but a
+    # READ of one must emit the identifier, not the unknown-name zero
+    # fallback. See `_cpx_ident_expr` and the self-recursive arm beside
+    # `_cp_gen_for_generator`'s `auto {target}` line.
+    gen._cpp_auto_locals = set()
     func_decls: list[str] = []
     gen._cpp_func_scope_decls = []
     # The async unit's twin of the generator unit's own map, seeded before

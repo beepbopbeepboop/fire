@@ -60,6 +60,13 @@ SLICE_FUNCS = ('is_lowercase', 'is_uppercase', 'to_lowercase', 'to_uppercase')
 # (importer, definer, symbol prefix, functions the importer is KNOWN to call).
 # The required list guards each pair's assertions from passing vacuously if a
 # later stdlib edit drops the calls.
+#
+# The `std.sys._amdgpu` pair is a SYNTHETIC importer (see SYNTHETIC_IMPORTERS):
+# the two stdlib modules that import it call it only inside an `is_amd_gpu()`
+# branch, and the host compile now prunes that branch, so the real importers'
+# C no longer contains the reference the pair is about. A one-function module
+# that calls it unconditionally keeps the call/definition suffix agreement
+# covered instead of dropping the case.
 PAIRS = (
     ('std/collections/string/string_span.mojo',
      'std/collections/string/_unicode.mojo',
@@ -67,10 +74,24 @@ PAIRS = (
     ('std/collections/string/string_span.mojo',
      'std/collections/string/_utf8.mojo',
      'std_collections_string__utf8_', ('_count_utf8_continuation_bytes',)),
-    ('std/builtin/debug_assert.mojo',
+    ('synthetic_amdgpu_importer',
      'std/sys/_amdgpu.mojo',
      'std_sys__amdgpu_', ('printf_append_string_n',)),
 )
+
+SYNTHETIC_IMPORTERS = {
+    'synthetic_amdgpu_importer': '''
+from std.sys._amdgpu import printf_append_string_n
+
+def use_string_n(desc: UInt64) -> UInt64:
+    var buf = String("hi")
+    return printf_append_string_n(
+        desc,
+        Span(unsafe_ptr=buf.as_bytes().unsafe_ptr(), length=2),
+        False,
+    )
+''',
+}
 
 
 def _compile(rel):
@@ -109,7 +130,12 @@ def _check_calls_agree(check, importer, definer, prefix, required):
     """Every reference the importer makes under `prefix` that has a definition
     must spell that definition's symbol exactly."""
     defined = _defs(_compile(definer), prefix)
-    referenced = _refs(_compile(importer), prefix)
+    _synth = SYNTHETIC_IMPORTERS.get(importer)
+    if _synth is not None:
+        referenced = _refs(b.compile_module_to_c(
+            _synth, '/tmp/%s.mojo' % importer, importer, linkable=False), prefix)
+    else:
+        referenced = _refs(_compile(importer), prefix)
 
     for fn in required:
         base = prefix + fn

@@ -952,7 +952,7 @@ def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
 
 def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
                               fname_raw: str, arg_pairs: list,
-                              pnames: list) -> list:
+                              pnames: list, slot_ctypes: list = None) -> list:
     """Box a generator construction's arguments exactly as an ordinary call's
     are, before `<base>_start(args...)` is emitted.
 
@@ -986,7 +986,8 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
         return ginf._box_param_call_args(gen, fname_raw, arg_pairs,
                                          getattr(node, 'args', None),
                                          getattr(node, 'kwargs', None),
-                                         pnames=pnames)
+                                         pnames=pnames,
+                                         slot_ctypes=slot_ctypes)
     try:
         _bnames = ginf.param_boxed_names(gen, _fn, fname_raw)
     except Exception:
@@ -1001,7 +1002,8 @@ def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
                                      getattr(node, 'kwargs', None),
                                      pnames=pnames,
                                      boxed_names=_bnames,
-                                     boxed_defaults=_bdefs)
+                                     boxed_defaults=_bdefs,
+                                     slot_ctypes=slot_ctypes)
 
 
 def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
@@ -1046,7 +1048,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         if _gen_star is not None:
             arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
         arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
-                                              arg_pairs, _gen_pnames)
+                                              arg_pairs, _gen_pnames,
+                                              _gen_expected)
         ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
         return _finish_generator_start(gen, api, arg_pairs)
 
@@ -1124,7 +1127,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     if _gen_star is not None:
         arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
     arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
-                                          arg_pairs, _gen_pnames)
+                                          arg_pairs, _gen_pnames,
+                                          _gen_expected)
     ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
     return _finish_generator_start(gen, api, arg_pairs)
 
@@ -5464,6 +5468,42 @@ def _lower_out_param_call(gen, node):
     return gen.lower_expr(gimple_ctypes.IdentExpr(_first_tmp))
 
 
+def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """The repr()/str() call arm: lower the argument and answer the runtime repr/str of it.
+
+    One arm of `_lower_call`, which tests the condition and calls this."""
+    # `repr(None)` is "None": the literal lowers to the integer word 0,
+    # so the generic int path spelled it "0" (str(None) has the same
+    # guard right below).
+    if gen._is_none_literal(node.args[0]):
+        return 'char *', gen._new_val('char *', gen._intern_string('None'))
+    # A string LITERAL containing a NUL cannot travel as a C string at
+    # all (every reader stops at the NUL): `repr("\x00")` printed `''`.
+    # The text is a compile-time constant, so Python's own repr is
+    # computed here instead of asking the runtime to re-read a truncated
+    # string. Only the NUL case is folded — every other literal relies on
+    # the runtime's quoting, which is already exact.
+    _rlit = node.args[0]
+    if (isinstance(_rlit, gimple_ctypes.StringLiteral)
+            and not getattr(_rlit, 'is_bytes', False)):
+        _rtxt = decode_c_escapes(_as_str(getattr(_rlit, 'value', '')))
+        if '\x00' in _rtxt:
+            # `_c_escape` must NOT see the repr's own backslashes: it
+            # turns a raw NUL into a C octal escape, and the string then
+            # ends at that NUL again (`repr("\x00")` printed `'`). The
+            # repr text keeps the two characters `\` `x`, so the
+            # backslash is doubled for the C source first.
+            _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
+            return 'char *', gen._new_val(
+                'char *', gen._intern_string(
+                    gimple_ctypes._c_escape(_rtext)))
+    rat, rav = gen.lower_expr(node.args[0])
+    # The operand NODE as well as its lowered type: a bool's C type here
+    # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
+    # the node is consulted too (see is_python_bool_expr).
+    return 'char *', gen._repr_value(rat, rav, node.args[0])
+
+
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _out_call = _lower_out_param_call(gen, node)
     if _out_call is not None:
@@ -6717,36 +6757,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # mistaken for a number. Found via fire.py's own `--dump`'s
     # `repr(ast)` on a parsed AST list.
     if fname_raw == 'repr' and node.args:
-        # `repr(None)` is "None": the literal lowers to the integer word 0,
-        # so the generic int path spelled it "0" (str(None) has the same
-        # guard right below).
-        if gen._is_none_literal(node.args[0]):
-            return 'char *', gen._new_val('char *', gen._intern_string('None'))
-        # A string LITERAL containing a NUL cannot travel as a C string at
-        # all (every reader stops at the NUL): `repr("\x00")` printed `''`.
-        # The text is a compile-time constant, so Python's own repr is
-        # computed here instead of asking the runtime to re-read a truncated
-        # string. Only the NUL case is folded — every other literal relies on
-        # the runtime's quoting, which is already exact.
-        _rlit = node.args[0]
-        if (isinstance(_rlit, gimple_ctypes.StringLiteral)
-                and not getattr(_rlit, 'is_bytes', False)):
-            _rtxt = decode_c_escapes(_as_str(getattr(_rlit, 'value', '')))
-            if '\x00' in _rtxt:
-                # `_c_escape` must NOT see the repr's own backslashes: it
-                # turns a raw NUL into a C octal escape, and the string then
-                # ends at that NUL again (`repr("\x00")` printed `'`). The
-                # repr text keeps the two characters `\` `x`, so the
-                # backslash is doubled for the C source first.
-                _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
-                return 'char *', gen._new_val(
-                    'char *', gen._intern_string(
-                        gimple_ctypes._c_escape(_rtext)))
-        rat, rav = gen.lower_expr(node.args[0])
-        # The operand NODE as well as its lowered type: a bool's C type here
-        # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
-        # the node is consulted too (see is_python_bool_expr).
-        return 'char *', gen._repr_value(rat, rav, node.args[0])
+        return _lc_repr_arm(gen, node)
 
     # bytes(...): construct a MojoBytes value.
     #   bytes()            -> empty
@@ -13380,7 +13391,7 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
         if _pn2 and _pn2 in _dflts:
             return gen._default_expr_to_pair(_dflts[_pn2], param_ctype=_ct2)
         if _is_pointer_ctype(_ct2):
-            return (_as_cstr(_ct2), '0')
+            return _null_default_pair(_ct2)
         return ('int', '0')
 
     _pre = list(arg_pairs[:_star_start])
@@ -15165,6 +15176,77 @@ def _emit_binding_type_error(gen, msg: str) -> tuple[str, str]:
     return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
 
 
+def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, arg_pairs: list) -> tuple[str, str]:
+    """The min/max-over-strings arm: compare two string-like operands with mojo_cstr_cmp and pick the smaller/larger by `min` vs `max`.
+
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    op = '<' if fname_raw == 'min' else '>'
+    # LITERAL-ONLY call: the winner is known here, so return THAT
+    # argument as itself, with its own kind. Python's `max(1.5, 2)` is
+    # the int 2 (the winning argument is returned unchanged), and the
+    # double promotion below can only answer `2.0`
+    # (CODEGEN_minmax_mixed_result_kind's probe). Fold at compile time;
+    # the runtime promotion still covers non-literal operands, whose
+    # winner is not a compile-time fact.
+    def _num_lit(node):
+        if isinstance(node, gimple_ctypes.IntLiteral):
+            return node.value
+        if isinstance(node, gimple_ctypes.FloatLiteral):
+            return float(node.value)
+        if isinstance(node, gimple_ctypes.BoolLiteral):
+            return int(node.value)
+        if (isinstance(node, gimple_ctypes.UnaryOp) and node.op in ('-', '+')
+                and isinstance(node.operand, (gimple_ctypes.IntLiteral,
+                                              gimple_ctypes.FloatLiteral))):
+            _v = node.operand.value
+            return (-_v if node.op == '-' else _v)
+        return None
+    _lits = [_num_lit(_an) for _an in (node.args or [])]
+    if node.args and all(_lv is not None for _lv in _lits):
+        _best_i = 0
+        for _li in range(1, len(_lits)):
+            if ((_lits[_li] < _lits[_best_i]) if fname_raw == 'min'
+                    else (_lits[_li] > _lits[_best_i])):
+                _best_i = _li
+        _win = node.args[_best_i]
+        if isinstance(_win, gimple_ctypes.BoolLiteral):
+            return '_Bool', gen._new_val('_Bool', '1' if _win.value else '0')
+        if isinstance(_win, gimple_ctypes.FloatLiteral):
+            return 'double', gen._new_val('double', repr(float(_win.value)))
+        # int / bool / signed literal: an integer, printed as Python does
+        return 'int64_t', gen._new_val('int64_t', str(int(_lits[_best_i])))
+    # A DOUBLE argument makes the whole comparison (and the answer) a
+    # float: Python's `min(3, 2.5)` is 2.5, and comparing the double's
+    # IEEE bits as an int64_t ordered every negative float after every
+    # positive one. The int fold below truncated it to `2`. Promote
+    # every operand the same way the ordinary binary-op tail does
+    # (int → double is exact up to 2**53) and return a double.
+    if any(t in gimple_ctypes._FLOAT_TYPES for t, _ in arg_pairs):
+        def _as_dbl(t, v):
+            _v = _as_str(v)
+            return _v if gimple_ctypes.TypeLattice.is_double(t) else gen._cast('double', _v)
+        acc = _as_dbl(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
+        for _ap in arg_pairs[1:]:
+            bv = _as_dbl(_as_str(_ap[0]), _ap[1])
+            cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
+            acc = gen._new_val('double', f'{cond} ? {_as_str(acc)} : {bv}')
+        return 'double', acc
+    def _as_i64(t, v):
+        # `_as_str(v)`: `v` is a C-expr string, but reading it out of the
+        # 2-tuple (`arg_pairs[k][1]`) re-boxes the slot to int64_t on the
+        # self-hosted path, so `f'(int64_t){v}'` emitted `(int64_t)<addr>`
+        # (a live heap pointer as a GIMPLE integer constant) — different
+        # every run. Index, don't unpack, and re-tag the slot.
+        _v = _as_str(v)
+        return _v if gimple_ctypes.TypeLattice.is_word(t) else gen._cast('int64_t', _v)
+    acc = _as_i64(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
+    for _ap in arg_pairs[1:]:
+        bv = _as_i64(_as_str(_ap[0]), _ap[1])
+        cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
+        acc = gen._new_val('int64_t', f'{cond} ? {_as_str(acc)} : {bv}')
+    return 'int64_t', acc
+
+
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Final dispatch for user-defined and C stdlib functions."""
     # `_locally_binds_name` gate: BUILTIN_VALUE_MAP's entries (open,
@@ -15791,71 +15873,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             'int8_t', 'uint8_t', 'size_t', 'long', 'short')
     if (fname_raw in ('min', 'max') and arg_pairs
             and all(t in _NUM for t, _ in arg_pairs)):
-        op = '<' if fname_raw == 'min' else '>'
-        # LITERAL-ONLY call: the winner is known here, so return THAT
-        # argument as itself, with its own kind. Python's `max(1.5, 2)` is
-        # the int 2 (the winning argument is returned unchanged), and the
-        # double promotion below can only answer `2.0`
-        # (CODEGEN_minmax_mixed_result_kind's probe). Fold at compile time;
-        # the runtime promotion still covers non-literal operands, whose
-        # winner is not a compile-time fact.
-        def _num_lit(node):
-            if isinstance(node, gimple_ctypes.IntLiteral):
-                return node.value
-            if isinstance(node, gimple_ctypes.FloatLiteral):
-                return float(node.value)
-            if isinstance(node, gimple_ctypes.BoolLiteral):
-                return int(node.value)
-            if (isinstance(node, gimple_ctypes.UnaryOp) and node.op in ('-', '+')
-                    and isinstance(node.operand, (gimple_ctypes.IntLiteral,
-                                                  gimple_ctypes.FloatLiteral))):
-                _v = node.operand.value
-                return (-_v if node.op == '-' else _v)
-            return None
-        _lits = [_num_lit(_an) for _an in (node.args or [])]
-        if node.args and all(_lv is not None for _lv in _lits):
-            _best_i = 0
-            for _li in range(1, len(_lits)):
-                if ((_lits[_li] < _lits[_best_i]) if fname_raw == 'min'
-                        else (_lits[_li] > _lits[_best_i])):
-                    _best_i = _li
-            _win = node.args[_best_i]
-            if isinstance(_win, gimple_ctypes.BoolLiteral):
-                return '_Bool', gen._new_val('_Bool', '1' if _win.value else '0')
-            if isinstance(_win, gimple_ctypes.FloatLiteral):
-                return 'double', gen._new_val('double', repr(float(_win.value)))
-            # int / bool / signed literal: an integer, printed as Python does
-            return 'int64_t', gen._new_val('int64_t', str(int(_lits[_best_i])))
-        # A DOUBLE argument makes the whole comparison (and the answer) a
-        # float: Python's `min(3, 2.5)` is 2.5, and comparing the double's
-        # IEEE bits as an int64_t ordered every negative float after every
-        # positive one. The int fold below truncated it to `2`. Promote
-        # every operand the same way the ordinary binary-op tail does
-        # (int → double is exact up to 2**53) and return a double.
-        if any(t in gimple_ctypes._FLOAT_TYPES for t, _ in arg_pairs):
-            def _as_dbl(t, v):
-                _v = _as_str(v)
-                return _v if gimple_ctypes.TypeLattice.is_double(t) else gen._cast('double', _v)
-            acc = _as_dbl(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
-            for _ap in arg_pairs[1:]:
-                bv = _as_dbl(_as_str(_ap[0]), _ap[1])
-                cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
-                acc = gen._new_val('double', f'{cond} ? {_as_str(acc)} : {bv}')
-            return 'double', acc
-        def _as_i64(t, v):
-            # `_as_str(v)`: `v` is a C-expr string, but reading it out of the
-            # 2-tuple (`arg_pairs[k][1]`) re-boxes the slot to int64_t on the
-            # self-hosted path, so `f'(int64_t){v}'` emitted `(int64_t)<addr>`
-            # (a live heap pointer as a GIMPLE integer constant) — different
-            # every run. Index, don't unpack, and re-tag the slot.
-            _v = _as_str(v)
-            return _v if gimple_ctypes.TypeLattice.is_word(t) else gen._cast('int64_t', _v)
-        acc = _as_i64(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
-        for _ap in arg_pairs[1:]:
-            bv = _as_i64(_as_str(_ap[0]), _ap[1])
-            cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
-            acc = gen._new_val('int64_t', f'{cond} ? {_as_str(acc)} : {bv}')
-        return 'int64_t', acc
+        return _lnc_min_max_strings_arm(gen, fname_raw, node, arg_pairs)
 
     # min/max over string-ish (char* and/or single-char) args → same
     # ternary-fold approach as the numeric case above, but lexicographic
@@ -16801,7 +16819,7 @@ def _tagged_dict_reread(gen, dsrc) -> str:
     word to a C string pointer and dereferenced it: the `is None` / `==` /
     truthiness crash class of BUG-2026-032."""
     _dd, _dk, _dkt = dsrc
-    if _dkt == 'int64_t':
+    if gimple_ctypes.TypeLattice.is_int_word(_dkt):
         return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged_kw',
                               [('MojoDict *', _dd), ('int64_t', _dk)])
     return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',

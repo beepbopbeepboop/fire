@@ -7889,6 +7889,43 @@ def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
     return 'int', gen._new_val('int', '0')
 
 
+def _gmm_dict_items_arm(gen, ov: str) -> tuple:
+    """The items()/keys()/values() arms of a dict method call: answer the runtime view list for each.
+
+    One arm of `_lower_dict_method`, which tests the condition and calls this."""
+    # An INT-keyed dict takes the existing integer-key reader: its pair
+    # slot 0 is the integer, and `_dict_items_int_keys` is what the pair
+    # walkers consult for slot 0's accessor.
+    if ginf._dict_key_int(gen, ov):
+        t = gen._rt_call('MojoList *', 'mojo_dict_items_int', [ov])
+        gen._dict_items_int_keys.add(t)
+        gen._dict_items_val_elems[t] = gen._dict_val_of(ov)
+        return 'MojoList *', t
+    t = gen._rt_call('MojoList *', 'mojo_dict_items', [ov])
+    # Record the dict's VALUE type on the item-list temp so the
+    # for-loop tuple branch can read the (boxed) value slot with the
+    # right accessor — the key slot is always a string (see
+    # _dict_items_val_elems's docstring).
+    gen._dict_items_val_elems[t] = gen._dict_val_of(ov)
+    # A RUNTIME-KINDED key domain (mixed stores, a tuple key) means the
+    # pair's slot 0 is not always a `char *`: the runtime records its kind
+    # in the pair's kinds row, so the key slot must be read boxed — the
+    # same marking the value slot already gets below, now also applied to
+    # the key half (`_dict_items_mixed_keys` is what
+    # `_tuple_unpack_slot_elems` consults for slot 0's C type).
+    if ginf._dict_key_runtime_kinded(gen, ov):
+        gen._dict_items_mixed_keys.add(t)
+    # The pair's value slot carries its RUNTIME kind in the pair's kinds
+    # row (mojo_dict_items sets it from the dict slot's setter): a loop
+    # that unpacks the pair must read the value slot through the
+    # kind-aware accessor, or a bool/None/double value prints as its raw
+    # int word (True printed as 1, None as 0). Pairs are container slots,
+    # so the pair ITSELF still reads raw (a container is never boxed by
+    # mojo_list_get_boxed).
+    gen._word_mark_slot_kinds(t)
+    return 'MojoList *', t
+
+
 def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = None) -> tuple:
     """Lower MojoDict * method calls."""
     if method == 'keys':
@@ -7907,37 +7944,7 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
     if method == 'values':
         return _ldm_values(gen, ov)
     if method == 'items':
-        # An INT-keyed dict takes the existing integer-key reader: its pair
-        # slot 0 is the integer, and `_dict_items_int_keys` is what the pair
-        # walkers consult for slot 0's accessor.
-        if ginf._dict_key_int(gen, ov):
-            t = gen._rt_call('MojoList *', 'mojo_dict_items_int', [ov])
-            gen._dict_items_int_keys.add(t)
-            gen._dict_items_val_elems[t] = gen._dict_val_of(ov)
-            return 'MojoList *', t
-        t = gen._rt_call('MojoList *', 'mojo_dict_items', [ov])
-        # Record the dict's VALUE type on the item-list temp so the
-        # for-loop tuple branch can read the (boxed) value slot with the
-        # right accessor — the key slot is always a string (see
-        # _dict_items_val_elems's docstring).
-        gen._dict_items_val_elems[t] = gen._dict_val_of(ov)
-        # A RUNTIME-KINDED key domain (mixed stores, a tuple key) means the
-        # pair's slot 0 is not always a `char *`: the runtime records its kind
-        # in the pair's kinds row, so the key slot must be read boxed — the
-        # same marking the value slot already gets below, now also applied to
-        # the key half (`_dict_items_mixed_keys` is what
-        # `_tuple_unpack_slot_elems` consults for slot 0's C type).
-        if ginf._dict_key_runtime_kinded(gen, ov):
-            gen._dict_items_mixed_keys.add(t)
-        # The pair's value slot carries its RUNTIME kind in the pair's kinds
-        # row (mojo_dict_items sets it from the dict slot's setter): a loop
-        # that unpacks the pair must read the value slot through the
-        # kind-aware accessor, or a bool/None/double value prints as its raw
-        # int word (True printed as 1, None as 0). Pairs are container slots,
-        # so the pair ITSELF still reads raw (a container is never boxed by
-        # mojo_list_get_boxed).
-        gen._word_mark_slot_kinds(t)
-        return 'MojoList *', t
+        return _gmm_dict_items_arm(gen, ov)
     if method == 'fromkeys' and args:
         return _ldm_fromkeys(gen, ov, args)
     if method == 'get' and args:

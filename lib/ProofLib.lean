@@ -943,7 +943,6 @@ def getByte (bytes : List UInt8) (i : Nat) : UInt8 :=
   | [] => 0
   | b :: bs => if i = 0 then b else getByte bs (i - 1)
 
-/-- AST types (source language) -/
 /-- Conversion specifier for template strings (PEP 750). -/
 inductive Conversion where
   | none

@@ -4868,12 +4868,11 @@ def foo() -> Int:
 
     # 140c. The int path of the same declaration must stay untouched: an int
     # literal list still declares `int64_t` (not `char *`) and still unrolls
-    # the body with the per-element assignments. The `s = s + i` spelling is
-    # NOT asserted any more: Python's `+` on two ints is unbounded, so the
-    # lowering routes it through the overflow-checked `mojo_add_words` (which
-    # answers a bare int when it fits and a big-int box otherwise). What this
-    # case is about is the DECLARATION and the unrolling, so it asserts those
-    # and that the addition still goes through the int helper.
+    # the body with the per-element assignments. The `+` stays the NATIVE C
+    # spelling here: both operands are fixed-width-evidenced ints, which is
+    # the BUG-2026-035 native-arithmetic arm (a site whose evidence is not
+    # fixed-width goes through `mojo_add_words` instead, so the assertion is
+    # about this case's evidence, not about a universal shape).
     _run_isolated(lambda: test_c_shape(
         "comptime_for_int_list_keeps_int64_t", """\
 def foo() -> Int:
@@ -4881,7 +4880,7 @@ def foo() -> Int:
     comptime for i in [1, 2, 3]:
         s = s + i
     return s
-""", ['int64_t i', 'i = 1LL', 'i = 3LL', 'mojo_add_words'], ['char * i']),
+""", ['int64_t i', 'i = 1LL', 'i = 3LL', 's + i'], ['char * i']),
         'comptime_for_int_list_keeps_int64_t')
 
     # 140d. comptime for over a string list (alias/resolved iterable) —

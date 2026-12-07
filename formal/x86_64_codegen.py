@@ -1373,6 +1373,15 @@ class X86_64Codegen:
                 + [self.asm.labels[f.name]
                    for f in M.module_body_functions(functions)
                    if f.name in self.asm.labels]),
+            # The SYMBOL NAMES of `mod_init_addrs`, same order: a dylib's
+            # `-exported_symbols_list` may only name symbols the object DEFINES,
+            # and the load-time address array is data, so `-dead_strip` needs
+            # each body as a rooted export or it removes code the image calls.
+            "mod_init_syms": (
+                ([self._floor_init_label]
+                 if self._floor_init_label else [])
+                + [f.name for f in M.module_body_functions(functions)
+                   if f.name in self.asm.labels]),
             # The EXCEPTION KIND TABLE — the same publisher, the same key and
             # the same reason as arm64's copy: the word an unwinder writes on one
             # side has to mean the same integer on the other, and `info` is how
@@ -1393,18 +1402,23 @@ class X86_64Codegen:
         return code, info
 
     def emit_object(self, stmts: list, base_addr: int = 0x100001000,
-                    emit_startup: bool = True, structs: list = None) -> tuple[bytes, dict]:
+                    emit_startup: bool = True, structs: list = None,
+                    exports: list = None) -> tuple[bytes, dict, bytes]:
         """Compile and emit a Mach-O object file (MH_OBJECT) for the given module.
 
         This uses the system linker path: emit a .o file with proper relocations
         that can be linked by clang/ld64.
 
-        Returns (object_file_bytes, info_dict).
-        """
-        from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation
-        from formal.macho_object import add_external_call_reloc, macho_symbol_name
-        from formal.macho_object import Arm64Reloc, X86_64Reloc
+        `exports` is a list of export dicts (from `_formal_exports`) naming the
+        mangled symbols this object must export. The dylib path only learns its
+        export list from the first compile's `info`, so it rebuilds the object
+        with it through `_build_object_file`; a program pass is unchanged.
 
+        Returns (object_file_bytes, info_dict, code_bytes) -- the same three
+        values the arm64 codegen answers, because `formal/build.py`'s dylib
+        path unpacks all three and rebuilds with `_build_object_file` on BOTH
+        backends.
+        """
         # Enable object file mode: skip RIP-relative resolution for external calls
         # The x86_64 assembler uses resolve() to backpatch RIP-relative calls
         # We need to preserve the extern_refs for the object file
@@ -1415,6 +1429,21 @@ class X86_64Codegen:
 
         # Disable object file mode for subsequent compilations
         self.asm.skip_adrp_resolution = False
+
+        return self._build_object_file(code, info, base_addr, exports), info, code
+
+    def _build_object_file(self, code: bytes, info: dict, base_addr: int,
+                           exports: list = None) -> bytes:
+        """Build a Mach-O object file from pre-compiled code and info.
+
+        The assembler state (`extern_refs`, `relocs`, `labels`) comes from a
+        previous `compile` with `skip_adrp_resolution=True`; the arm64 codegen
+        has the same pair, and `formal/build.py`'s dylib path depends on the
+        name.
+        """
+        from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation
+        from formal.macho_object import add_external_call_reloc, macho_symbol_name
+        from formal.macho_object import Arm64Reloc, X86_64Reloc
 
         # Create object builder
         builder = MachOObjectBuilder(arch="x86_64")
@@ -1461,6 +1490,25 @@ class X86_64Codegen:
                     r_type=X86_64Reloc.SIGNED
                 ))
 
+        # The load-time initializer array's own symbols. `link.py` exports
+        # these (an exported symbol is a `-dead_strip` root; the array holds
+        # bare addresses, which the linker cannot see as a reference), so the
+        # object must DEFINE each one or the link fails with
+        # "Undefined symbols ... referenced from <initial-undefines>".
+        for _mis in (info.get("mod_init_syms") or []):
+            # `self.asm.labels`, not `info["labels"]`: the floor initializer is
+            # an INTERNAL label and `info["labels"]` deliberately omits those.
+            _mia = self.asm.labels.get(_mis)
+            if _mia is None:
+                continue
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(_mis),
+                type=N_SECT,
+                sect=1,  # __text section
+                value=_mia - base_addr,
+                extern=True
+            ))
+
         # Add symbols for all external symbols (undefined, to be resolved at link)
         external_syms = info.get("external_syms", [])
         for sym in external_syms:
@@ -1469,6 +1517,24 @@ class X86_64Codegen:
                 type=N_UNDF,
                 extern=True
             ))
+
+        # Add symbols for exported functions (with mangled names). The dylib
+        # path calls this method a second time, after the first compile's
+        # `info` told it which entry points the library exposes.
+        labels = info.get("labels", {})
+        if exports:
+            for exp in exports:
+                symbol = exp.get("symbol")
+                name = exp.get("name")
+                if symbol and name and name in labels:
+                    addr = labels[name]
+                    builder.add_symbol(Symbol(
+                        name=macho_symbol_name(symbol),
+                        type=N_SECT,
+                        sect=1,  # __text section
+                        value=addr - base_addr,
+                        extern=True
+                    ))
 
         # Add entry point symbol
         func_name = info.get("func_name") or "__module_body__"
@@ -1484,8 +1550,7 @@ class X86_64Codegen:
         ))
 
         # Build and return object file
-        obj = builder.build()
-        return obj, info, code
+        return builder.build()
 
     @property
     def func_name(self):

@@ -180,6 +180,7 @@ def link_dylib_with_clang(
     runtime_obj: str = None,
     exports: list = None,
     mod_init_addrs: list = None,
+    mod_init_syms: list = None,
 ) -> None:
     """Link object files into a Mach-O dylib using clang.
 
@@ -199,6 +200,8 @@ def link_dylib_with_clang(
         exports = []
     if mod_init_addrs is None:
         mod_init_addrs = []
+    if mod_init_syms is None:
+        mod_init_syms = []
 
     # Build the clang command for dylib
     if arch == "arm64":
@@ -242,9 +245,22 @@ def link_dylib_with_clang(
             from formal.macho_object import macho_symbol_name
             export_symbols.append(macho_symbol_name(symbol))
     
-    # Also export the module initializer if present
+    # Also export the module initializer(s) if present. An
+    # `-exported_symbols_list` entry MUST be a symbol the object defines, and
+    # the names are not all `__module_body__`: a library built from several
+    # sources has one body per source (`__module_body__`, then
+    # `__module_body____ov2`, ...) and the floor initializer has its own label.
+    # `info["mod_init_syms"]` is the list `info["mod_init_addrs"]` was built
+    # from, so the two cannot disagree. Exporting them is also what keeps
+    # `-dead_strip` from removing the bodies: the address array is data, so the
+    # linker sees no reference to the code.
     if mod_init_addrs:
-        export_symbols.append("__module_body__")
+        from formal.macho_object import macho_symbol_name as _msn
+        if mod_init_syms:
+            for _mis in mod_init_syms:
+                export_symbols.append(_msn(_mis))
+        else:
+            export_symbols.append("__module_body__")
     
     # Write exported symbols list to a temp file
     import tempfile

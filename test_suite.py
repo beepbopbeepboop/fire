@@ -2289,6 +2289,9 @@ STALE_PER_CHILD_BUDGETS = {
     'test_helper_dump_regression.py': 1,
     # tools/ pin, 2026-11-20: four subprocess timeouts on a compile/run.
     'tools/test_orchestrator_wedge.py': 4,
+    # 2026-12-06: one `subprocess.run(..., timeout=N)` in the closure-lint
+    # pin's compiler invocation (the ast walk's count). A real child budget.
+    'test_closure_lint.py': 1,
     'formal/x86_64_endtoend_test.py': 1,
     'formal/x86_64_model_test.py': 1,
     'scripts/bootstrap_full_test.py': 1,
@@ -4594,6 +4597,21 @@ UNREGISTERED = {
     # Pins that `--dump-full` reports a weak/unavailable stub present in the
     # .ci it just wrote (so a reject= job can see it on stdout); runs directly.
     'test_dump_full_reports_closure_stubs.py': _STANDALONE_TEST_REASON,
+    # The two cross-module generator consumer pins (2026-12-06): each builds
+    # and runs one c-analyzer consumer path (`match_filter_forward`,
+    # `parse_table`) through the compiled generator routing, naming its cause in
+    # its own docstring. Run directly (`python3 <file>`); cheap, so the estate
+    # check wants them named rather than silently unrun.
+    'test_filter_forward_consumer_runtime.py': _STANDALONE_TEST_REASON,
+    'test_parse_table_consumer_runtime.py': _STANDALONE_TEST_REASON,
+    # The whole-closure typed-IR lint (2026-12-06): it dumps fire.py's own
+    # closure (~10 minutes, the same compile `make bootstrap` stage1 runs)
+    # before linting it, so it is a hand-run diagnostic rather than a `check`
+    # job. `make gate`'s bootstrap steps exercise the same closure.
+    'test_closure_lint.py': (
+        'Dumps the whole fire.py closure (~10 minutes) before linting it; run '
+        'by hand (`python3 test_closure_lint.py`). The bootstrap bucket '
+        'compiles that same closure in `make gate`.'),
     'test_gimple_block_shadow.py': _STANDALONE_TEST_REASON,
     # tools/ pins, 2026-11-20; each runs directly (`python3 <file>`) and
     # names its cause in its own docstring. (`test_integrate_probe_loop.py`

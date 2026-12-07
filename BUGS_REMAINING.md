@@ -26,7 +26,7 @@ Status: Core dylib generation fixed; 18 tests still failing
 ### 3. Template Instantiation Gap (1 test)
 **File**: `test_package_relative_dotted_import_resolves`
 **Issue**: Bare call to generic template `base[<type>](...)` without explicit type arguments fails.
-**Known Limitation**: Documented in `bugs/FORMAL_a_bare_call_to_a_template_whose_type_arguments_are_inferrable.md` - type argument inference for template calls not implemented.
+**Known Limitation**: Type argument inference for template calls is not implemented: a bare call to generic template `base[<type>](...)` without explicit type arguments is refused (the refusal is the `cannot be lowered` diagnostic, not a wrong answer).
 
 ### 4. Package Re-export Issues (5 tests)
 **Files**:

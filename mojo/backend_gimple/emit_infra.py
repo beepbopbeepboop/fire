@@ -11465,7 +11465,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                          kwargs: list = None,
                          pnames: list = None,
                          boxed_names: set = None,
-                         boxed_defaults: dict = None) -> list:
+                         boxed_defaults: dict = None,
+                         slot_ctypes: list = None) -> list:
     """Box each argument bound for a PARAMETER whose annotation its body
     contradicts (`infra_infer.param_boxed_names`), so the `int64_t` slot
     receives a tagged word that still says what kind the value is.
@@ -11585,6 +11586,20 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         _at = _as_str(_ap[0])
         _av = _as_str(_ap[1])
         _pn = _as_str(_pnames[_i]) if _i < len(_pnames) else None
+        # A box only fits a slot DECLARED the plain word. `slot_ctypes` is the
+        # callee's registered signature for a path whose declaration may differ
+        # from this table's answer -- a C++-path generator's `_start` types its
+        # parameters from the cpp unit (`bool topdown`, `char * d`), while
+        # `param_boxed_names` (which sees the source body) may still flag the
+        # parameter. Handing such a slot a box is a pointer where a `_Bool` is
+        # read: `g("r", False)` compiled the flag as
+        # `mojo_box_from_bool(0)` and `if topdown:` answered True, so a
+        # `topdown=False` walk yielded its entries in the wrong order.
+        if (slot_ctypes is not None and _i < len(slot_ctypes)
+                and _as_str(slot_ctypes[_i])
+                and not gimple_ctypes.TypeLattice.is_word(slot_ctypes[_i])):
+            out.append((_at, _av))
+            continue
         if _pn is None or _pn not in _names:
             out.append((_at, _av))
             continue

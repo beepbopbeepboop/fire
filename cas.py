@@ -298,6 +298,10 @@ _SELFHOST_EXTRA = [
     # closure check reported it as the one file the walk reaches that the key
     # does not hash.
     'formal/__init__.py',
+    # Reached from fire.py's formal sweep path (added 2026-12-06): the walk
+    # finds it imported by the formal driver, and a module the closure touches
+    # must be in the key.
+    'tools/formal_sweep.py',
 ]
 
 _selfhost_fp_cache = None

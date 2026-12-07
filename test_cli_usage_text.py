@@ -238,6 +238,8 @@ _LEGACY_NAMES_OKAY = {
     'mojo/middle/infra_infer.py': 1,               # stage2/mojo
     'tools/suite.py': 1,                           # stage2/mojo
     'tools/tu_grind.py': 1,                        # stage2/mojo
+    'tools/selfhost_corpus_survey.py': 1,          # stage2/mojo (the artifact, not this tool's old name)
+    'tools/selfhost_trace_diff.py': 1,             # stage2/mojo (same)
     'tools/modular_filecheck.py': 2,               # Modular's RUN-line prefixes quoted as itself
 }
 

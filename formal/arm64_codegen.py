@@ -1284,6 +1284,15 @@ dylib_exports: list = None, globals_base: int = None,
                 + [self.asm.labels[f.name]
                    for f in M.module_body_functions(functions)
                    if f.name in self.asm.labels]),
+            # The SYMBOL NAMES of `mod_init_addrs`, same order: a dylib's
+            # `-exported_symbols_list` may only name symbols the object DEFINES,
+            # and the load-time address array is data, so `-dead_strip` needs
+            # each body as a rooted export or it removes code the image calls.
+            "mod_init_syms": (
+                ([self._floor_init_label]
+                 if self._floor_init_label else [])
+                + [f.name for f in M.module_body_functions(functions)
+                   if f.name in self.asm.labels]),
             # The EXCEPTION KIND TABLE, published rather than recomputed and put
             # in `info` for both proof generators to read, because the word an
             # unwinder writes on one side has to mean the same integer on the
@@ -1380,6 +1389,25 @@ dylib_exports: list = None, globals_base: int = None,
                     r_extern=True,
                     r_type=Arm64Reloc.PAGEOFF12
                 ))
+
+        # The load-time initializer array's own symbols. `link.py` exports
+        # these (an exported symbol is a `-dead_strip` root; the array holds
+        # bare addresses, which the linker cannot see as a reference), so the
+        # object must DEFINE each one or the link fails with
+        # "Undefined symbols ... referenced from <initial-undefines>".
+        for _mis in (info.get("mod_init_syms") or []):
+            # `self.asm.labels`, not `info["labels"]`: the floor initializer is
+            # an INTERNAL label and `info["labels"]` deliberately omits those.
+            _mia = self.asm.labels.get(_mis)
+            if _mia is None:
+                continue
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(_mis),
+                type=N_SECT,
+                sect=1,  # __text section
+                value=_mia - base_addr,
+                extern=True
+            ))
 
         # Add symbols for all external symbols (undefined, to be resolved at link)
         external_syms = info.get("external_syms", [])

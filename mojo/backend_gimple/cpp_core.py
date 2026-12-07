@@ -3439,7 +3439,8 @@ def _cpx_ident_expr(gen, e) -> Ex:
     # already established the positive facts (declared local, known global,
     # known function value, known alias); when `_cpp_declared` is None this
     # body has no declaration map to ask, so keep the old text.
-    if gen._cpp_declared is not None and e.name not in gen._cpp_declared:
+    if (gen._cpp_declared is not None and e.name not in gen._cpp_declared
+            and e.name not in getattr(gen, '_cpp_auto_locals', ())):
         return ex_text('(int64_t)0')
     return ex_text(e.name)
 
@@ -10988,6 +10989,13 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
         # regardless).
         if target not in declared:
             lines.append(_cpp_assign_line(f"auto {target}", f"{base}_value({guard}.g)", body_indent))
+            # `auto`-typed, so `declared` has no ctype for it -- but it IS a
+            # real local from here on, and a READ must emit the identifier.
+            # Without this the unknown-name fallback in `_cpx_ident_expr`
+            # answered `(int64_t)0`: `for y in rec(...): yield join(x, y)`
+            # emitted `join(x, 0)`, so every recursive path came back as the
+            # directory with an empty tail (`glob`'s `_rlistdir` shape).
+            gen._cpp_auto_locals.add(target)
         else:
             lines.append(_cpp_assign_line(target, f"{base}_value({guard}.g)", body_indent))
     else:

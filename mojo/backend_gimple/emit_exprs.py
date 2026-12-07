@@ -675,6 +675,18 @@ def _fstring_str_spec(gen, text: str, spec: str) -> str:
     return res
 
 
+def _tstr_alloc_size(gen, count: int, elem: str) -> str:
+    """`count * sizeof(elem)` as a typed temp, built through `_binop`.
+
+    Spelled as text (`f'{count} * (int64_t)sizeof(...)'` in `_new_val`) it is
+    an arithmetic expression in C, which `test_gimple_lint.py`'s
+    TEXT_BINOP baseline forbids: the builders are the one place an operation's
+    operand types are checked."""
+    _n = gen._new_val('int64_t', str(count))
+    _sz = gen._new_val('int64_t', f'(int64_t)sizeof({elem})')
+    return gen._binop('int64_t', _n, '*', _sz)
+
+
 def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     """Lower a TstringLiteral (PEP 750 t-string) using simplified runtime API.
     
@@ -981,7 +993,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     # Build the values array (void **) - allocate with malloc
     values_ptr = gen._new_val('void **', 'NULL')
     if count > 0:
-        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(void *)')
+        size_val = _tstr_alloc_size(gen, count, 'void *')
         values_ptr = gen._rt_call('void *', 'malloc', [size_val])
         values_ptr = gen._cast('void **', values_ptr)
         for i, ev in enumerate(values_array):
@@ -990,7 +1002,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     # Create the expressions array (char **) - allocate with malloc
     exprs_ptr = gen._new_val('char **', 'NULL')
     if count > 0:
-        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(char *)')
+        size_val = _tstr_alloc_size(gen, count, 'char *')
         exprs_ptr = gen._rt_call('void *', 'malloc', [size_val])
         exprs_ptr = gen._cast('char **', exprs_ptr)
         for i, expr in enumerate(expressions_array):
@@ -999,7 +1011,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     # Create the conversions array (char *) - allocate with malloc
     convs_ptr = gen._new_val('char *', 'NULL')
     if count > 0:
-        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(char)')
+        size_val = _tstr_alloc_size(gen, count, 'char')
         convs_ptr = gen._rt_call('void *', 'malloc', [size_val])
         convs_ptr = gen._cast('char *', convs_ptr)
         for i, conv in enumerate(conversions_array):
@@ -1008,7 +1020,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
     # Create the format specs array (char **) - allocate with malloc
     specs_ptr = gen._new_val('char **', 'NULL')
     if count > 0:
-        size_val = gen._new_val('int64_t', f'{count} * (int64_t)sizeof(char *)')
+        size_val = _tstr_alloc_size(gen, count, 'char *')
         specs_ptr = gen._rt_call('void *', 'malloc', [size_val])
         specs_ptr = gen._cast('char **', specs_ptr)
         for i, spec in enumerate(format_specs_array):
@@ -6860,6 +6872,23 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     return None
 
 
+def _lbt_word_arith_arm(gen, lv: str, rv: str, c_op: str) -> tuple[str, str]:
+    """The unbounded-int arithmetic arm: + - * on two plain integer words goes through the overflow-checked runtime helper.
+
+    One arm of `_lower_binary_tail`, which tests the condition and calls this."""
+    _nt = gen._binop('int64_t', lv, c_op, rv)
+    # The result is a plain int64 by construction (both operands were
+    # proven plain) — record it as a proven integer so a dict-key site
+    # downstream (`d[a + b]`) never hands it to the range discriminator.
+    gen._word_mark_int_word(_nt)
+    # BUG-2026-035 residual D: fw provenance propagates through the
+    # computation — a later `var x = <this temp>` store re-asserts x as
+    # fw (`_fw_store_evidence`), which is how the game's loop-carried
+    # `h = (h + 1) & MASK` stays native across iterations.
+    gen._fw_temps.add(_nt)
+    return 'int64_t', _nt
+
+
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -8352,17 +8381,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             # result must NOT propagate fw provenance into a mutable local.
             and (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
                  or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
-        _nt = gen._binop('int64_t', lv, c_op, rv)
-        # The result is a plain int64 by construction (both operands were
-        # proven plain) — record it as a proven integer so a dict-key site
-        # downstream (`d[a + b]`) never hands it to the range discriminator.
-        gen._word_mark_int_word(_nt)
-        # BUG-2026-035 residual D: fw provenance propagates through the
-        # computation — a later `var x = <this temp>` store re-asserts x as
-        # fw (`_fw_store_evidence`), which is how the game's loop-carried
-        # `h = (h + 1) & MASK` stays native across iterations.
-        gen._fw_temps.add(_nt)
-        return 'int64_t', _nt
+        return _lbt_word_arith_arm(gen, lv, rv, c_op)
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
             and gimple_ctypes.TypeLattice.is_int_word(rt)
@@ -8433,7 +8452,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # at the store hook. Gated on the plain 64-bit word (the narrow-dtype
     # arm above has its own width semantics, and container-kind ops already
     # returned above).
-    if (op in _BITWISE_INT_OPS and res_type == 'int64_t'
+    if (op in _BITWISE_INT_OPS and gimple_ctypes.TypeLattice.is_word(res_type)
             and _fw_evidenced_operand(gen, left_node, lt, lv)
             and _fw_evidenced_operand(gen, right_node, rt, rv)
             # CONTRACT gate: constant-only bitwise (`8191 & 15`) DOES reach
