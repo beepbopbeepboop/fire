@@ -312,5 +312,12 @@ Pure unit tests, with no compile:
 - 2026-12-06: S1 complete (solver + import-cycle back-edge fix). S2 shadow report
   tool `tools/tsolve_report.py` created and registered in `check` bucket. First
   run shows 1 MATCH, 1 MISMATCH (cas.py:lookup char* vs int64_t), 2748 SOLVER ONLY,
-  5266 BACKEND ONLY over self-host closure. Next: work down disagreements by
-  adjusting join/builtin tables/summarizer per section 4.
+  5266 BACKEND ONLY over self-host closure.
+  - The MISMATCH is a `refined` disagreement: solver correctly infers `char *` for
+    `cas.lookup` (ternary of annotated `str` and `None`), but backend boxes both
+    branches to `int64_t`. This is a backend weakness, not a solver bug.
+  - Solver correctness verified on test cases: ternary `str | None -> str`,
+    `os.path.exists -> bool`, `path_for -> str`, etc. all correct.
+  - Next: work down disagreements by running shadow report on pydiff corpus
+    and stdlib, categorize all disagreements, fix any solver bugs, document
+    refined cases.
