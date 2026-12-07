@@ -6271,33 +6271,45 @@ def _dead_branch_calls(stmts, out: set) -> None:
     """
     for st in (stmts or []):
         # A dead ternary can sit inside any expression statement, not just a
-        # branch: `print(f(...) if False else "x")` is the funcs/21 shape.
+        # branch: `print(f(...) if False else "x")` is the funcs/21 shape. One walk of each
+        # top-level statement's whole subtree finds every such ternary under it, so the recursion in
+        # `_dead_branch_walk` does not repeat it per nested statement (that re-walked a statement's
+        # subtree once per nesting level, building a full node list each time).
         _dead_ternary_calls(st, out)
+    _dead_branch_walk(stmts, out)
+
+
+def _dead_branch_walk(stmts, out: set) -> None:
+    """The branch-structure half of `_dead_branch_calls`: calls under a statically-false `if`/`while`."""
+    for st in (stmts or []):
         if isinstance(st, N.IfStmt):
             if _statically_false(st.condition):
                 _collect_call_ids(st.then_body, out)
             else:
-                _dead_branch_calls(st.then_body, out)
+                _dead_branch_walk(st.then_body, out)
             for _cond, _body in (getattr(st, 'elifs', None) or []):
                 if _statically_false(_cond):
                     _collect_call_ids(_body, out)
                 else:
+                    # An `elif` body is a (cond, body) TUPLE in `elifs`, which `_walk` does not
+                    # descend into, so the ternary scan of the enclosing statement never saw it:
+                    # take the full entry point, which scans each of its statements.
                     _dead_branch_calls(_body, out)
-            _dead_branch_calls(getattr(st, 'else_body', None), out)
+            _dead_branch_walk(getattr(st, 'else_body', None), out)
         elif isinstance(st, N.WhileStmt):
             if _statically_false(st.condition):
                 _collect_call_ids(getattr(st, 'body', None), out)
             else:
-                _dead_branch_calls(getattr(st, 'body', None), out)
+                _dead_branch_walk(getattr(st, 'body', None), out)
         elif isinstance(st, N.ForStmt):
-            _dead_branch_calls(getattr(st, 'body', None), out)
+            _dead_branch_walk(getattr(st, 'body', None), out)
         elif isinstance(st, N.FunctionDef):
             continue
         else:
             for _attr in ('body', 'then_body', 'else_body', 'finalbody'):
                 _sub = getattr(st, _attr, None)
                 if isinstance(_sub, list):
-                    _dead_branch_calls(_sub, out)
+                    _dead_branch_walk(_sub, out)
 
 
 def _dead_ternary_calls(node, out: set) -> None:
