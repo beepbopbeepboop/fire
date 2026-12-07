@@ -71,7 +71,7 @@ def link_with_clang(
     cmd.extend([
         "-Wl,-dead_strip",       # Remove unused code
         "-Wl,-export_dynamic",   # Export all symbols
-        f"-Wl,-e,_{entry}",      # Entry point (Mach-O adds leading _)
+        f"-Wl,-e,{entry}",       # Entry point (symbol name as-is, no extra underscore)
     ])
     # The formal codegen emits addresses as ABSOLUTE values biased for
     # `TEXT_BASE`/`GLOBALS_VM` (x86-64 `_lea_abs`, the `string_cells` stores,
