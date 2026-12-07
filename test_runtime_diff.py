@@ -1712,6 +1712,36 @@ BUILTIN_PROGRAMS = {
             print(5 < z)
             print(min(2 ** 100, 2 ** 99))
             print(max(-2 ** 100, -5))
+            # Bitwise `& | ^ ~` on unbounded ints (the compiled path used to
+            # run native C on the 'I' box WORD — the limb vector pointer —
+            # so `(2 ** 100) & 255` printed the address's low byte, exit 0:
+            # bugs/CODEGEN_bitwise_bignum.md, fixed by the kind-dispatched
+            # mojo_and_word/or_word/xor_word/bnot_word helpers. Python's
+            # infinite two's complement: a negative operand is sign-extended
+            # forever, and ~x == -x - 1 exactly. Both engines and CPython
+            # agree on every shape here.)
+            print((2 ** 100) & 255)
+            print((2 ** 100) | 1)
+            print((2 ** 100) ^ 255)
+            print(~(2 ** 64))
+            print(~(2 ** 100))
+            print(-2 & 255)
+            print(-1 | 0)
+            print(-1 ^ -1)
+            print(~( -(2 ** 64) ))
+            print((2 ** 100) & (2 ** 200))
+            print((2 ** 100) & (2 ** 100 - 1))
+            print(-(2 ** 100) & 255)
+            print((2 ** 100) | (2 ** 64) ^ (2 ** 32))
+            print((2 ** 100) & -256)
+            print((2 ** 100) ^ -1)
+            print((2 ** 300) & 12345)
+            print(12345 & (2 ** 300))
+            print(~(2 ** 100) & 0xFFFF)
+            print((2 ** 100) & 0xFF & 0xFF)
+            print((2 ** 100) | (2 ** 100))
+            print((2 ** 100) ^ (2 ** 100))
+            print(~(2 ** 100) == -(2 ** 100) - 1)
     """),
 }
 

@@ -300,6 +300,33 @@ def main():
      '-1\n0\n9223372036854775808\n18446744073709551616\n'
      '1267650600228229401496703205376\n18446744073709551616\n',
      ['mojo_shl_word', 'mojo_sar_word'], []),
+    # Reusing an unbounded operand after a shift/div-mod, fixed 2026-12-07:
+    # the shift/divmod helpers freed the box's OWN limb vector after reading
+    # it (`_bi_of_word` borrows the 'I' vector), so the second shift of the
+    # same box crashed with "pointer being freed was not allocated" — the
+    # helper then reads freed limbs. They now free only what they own, the
+    # same rule mojo_add_words already used (`_bi_word_is_big` marks the
+    # borrowed 'I' case). Pinned by reusing the operand: the old code could
+    # not survive a second `x >> 100` on the same box.
+    ("unbounded_shift_reuse", '''\
+def main():
+    x = 2 ** 200
+    print(x >> 100)
+    print(x >> 100)
+    print(x & 1)
+    print(x ^ x)
+    print(x // (2 ** 100))
+    print(x // (2 ** 100))
+    print(x % 7)
+    print(x % 7)
+    y = x >> 100
+    print(y >> 50)
+    print(y >> 50)
+''',
+     '1267650600228229401496703205376\n1267650600228229401496703205376\n0\n0\n'
+     '1267650600228229401496703205376\n1267650600228229401496703205376\n4\n4\n'
+     '1125899906842624\n1125899906842624\n',
+     ['mojo_sar_word', 'mojo_floordiv_word', 'mojo_mod_word'], []),
     # The fw CONTRACT: an Int64-annotated parameter keeps NATIVE C on a
     # shift — wrapping is the dtype's semantics there (the same rule `+ - *`
     # follows; real Mojo refuses an out-of-dtype value at the call site),
@@ -320,6 +347,65 @@ def main():
 ''',
      '-9223372036854775808\n-9223372036854775808\n2\n',
      ['a << ', 'a >> '], ['mojo_shl_word', 'mojo_sar_word']),
+    # --- bitwise `& | ^ ~`, the compiled path (CODEGEN_bitwise_bignum) -----
+    # CONTRACT: an Int64-annotated parameter keeps NATIVE C on the bitwise
+    # operators too — the same rule as `+ - *` and the shifts (wrapping is
+    # the dtype's semantics; a contract word is never an 'I' box). The
+    # may-be-box routing must not drag a typed operand to the helper. The
+    # `|` here is between two typed operands, so it stays native too; the
+    # `+` case that would make its operand may-be-box is a separate shape
+    # (it legitimately routes, see the `|` in the mixed case below).
+    ("bitwise_annotated_param_native", '''\
+def f(a: Int64, b: Int64) -> Int64:
+    return (a & 255) | (b ^ 0xFF)
+
+def g(a: Int64) -> Int64:
+    return ~(a & 0xF)
+
+def main():
+    print(f(5, 7))
+    print(g(5))
+''',
+     '253\n-6\n',
+     ['_t2 = a & _t1', '_t4 = b ^ _t3', '_t5 = _t2 | _t4', '_t3 = ~_t2'],
+     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word']),
+    # The bug: an 'I' operand is the limb vector POINTER to native C, so the
+    # measured shapes must route to the kind-dispatched helpers (and answer
+    # exactly, exit 0). Negative operands exercise the infinite two's
+    # complement sign extension; `~` is `~x == -x - 1`, not `~pointer`.
+    ("bitwise_bignum_routes", '''\
+def main():
+    print((2 ** 100) & 255)
+    print((2 ** 100) | 1)
+    print((2 ** 100) ^ 255)
+    print(~(2 ** 64))
+    print(~(2 ** 100))
+    print(-2 & 255)
+    print(-1 | 0)
+    print(-1 ^ -1)
+    print(~( -(2 ** 64) ))
+    print((2 ** 100) & (2 ** 100 - 1))
+    print(-(2 ** 100) & 255)
+    print((2 ** 100) ^ -1)
+''',
+     '0\n1267650600228229401496703205377\n1267650600228229401496703205631\n'
+     '-18446744073709551617\n-1267650600228229401496703205377\n'
+     '254\n-1\n0\n18446744073709551615\n'
+     '0\n0\n-1267650600228229401496703205377\n',
+     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word'], []),
+    # Small plain operands stay on the native fast path (the routing keys on
+    # the box/dyn fact, not on the operator being bitwise).
+    ("bitwise_plain_local_native", '''\
+def main():
+    x = 12
+    y = 10
+    print(x & y)
+    print(x | y)
+    print(x ^ y)
+    print(~x)
+''',
+     '8\n14\n6\n-13\n', ['x & ', 'x | ', 'x ^ ', '~x'],
+     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word']),
     # The coercion the marking exposed: a may-be-box word beside a bitwise op
     # is read as its integer via `mojo_box_int` — and the int-side test must
     # be the WHOLE int family (`_SCALAR_INT_TYPES`). std/collections/string's
@@ -327,7 +413,11 @@ def main():
     # shift result is marked may-be-box, `UInt8` is an int to Python, and the
     # old `is_int_word` (exactly int/int64_t) test fell through to
     # `mojo_box_double` and emitted `double ^ double` — a gcc invalid operand
-    # that failed stdlib-syntax AND stdlib-dylib on the real file.
+    # that failed stdlib-syntax AND stdlib-dylib on the real file. The
+    # routing now answers this shape with the kind-dispatched
+    # `mojo_xor_word` (which handles the shift's box and the UInt8 word
+    # between them) instead of a `mojo_box_int` coercion; the pin is the
+    # helper and the absence of the double read, not the old spelling.
     ("narrow_bitwise_shift_coercion", '''\
 def toggle(char: UInt8) -> UInt8:
     return char ^ (1 << 5)
@@ -336,7 +426,7 @@ def main():
     print(toggle(65))
     print(toggle(97))
 ''',
-     '97\n65\n', ['mojo_box_int'], ['mojo_box_double']),
+     '97\n65\n', ['mojo_xor_word'], ['mojo_box_double']),
     # --- bignum ordering comparisons (cmp-order fix, 2026-12-06) -------------
     # `2 ** 100 > 2 ** 99` compared the two 'I' box POINTERS as integers
     # (heap-address order, exit 0). The comparison tail routes may-be-box
