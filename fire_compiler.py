@@ -3750,6 +3750,29 @@ _BUILTIN_TRAITS = {
     'Comparable', 'Indexer', 'Absable', 'Powable', 'Roundable',
 }
 
+_AST_FIELD_NAMES: dict[type, list] = {}
+
+
+def _ast_field_names(node) -> list:
+    """The dataclass field NAMES of an AST node, cached per class; `[]` for anything that is not a
+    dataclass instance (a string, an int, None).
+
+    Whole-AST passes read a node's children through this, not through `dataclasses.fields(node)` (a
+    fresh list per node) or `node.__dict__` (a fresh dict of every field per node, plus a list and a
+    tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
+    per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
+    classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
+    _nc = type(node)
+    if _nc in _AST_FIELD_NAMES:
+        return _as_list(_AST_FIELD_NAMES[_nc])
+    _names: list = []
+    if dataclasses.is_dataclass(node):
+        for _f in dataclasses.fields(node):
+            _names.append(_f.name if hasattr(_f, 'type') else _f)
+    _AST_FIELD_NAMES[_nc] = _names
+    return _names
+
+
 def _scan_yield_bearing(node, out_ids):
     """Walk `node`'s subtree collecting id() of every statement/expression
     node that has a YieldExpr/YieldFromExpr reachable within it, WITHOUT
@@ -3780,9 +3803,9 @@ def _scan_yield_bearing(node, out_ids):
         for item in node:
             if _scan_yield_bearing(item, out_ids):
                 found = True
-    elif dataclasses.is_dataclass(node):
-        for f in dataclasses.fields(node):
-            if _scan_yield_bearing(getattr(node, f.name), out_ids):
+    else:
+        for _fname in _ast_field_names(node):
+            if _scan_yield_bearing(getattr(node, _fname), out_ids):
                 found = True
     if found:
         out_ids.add(id(node))

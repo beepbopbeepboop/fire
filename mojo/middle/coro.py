@@ -35,7 +35,7 @@ import dataclasses
 import os
 
 import fire_compiler as N
-from fire_compiler import for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list
+from fire_compiler import _ast_field_names, for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list
 
 
 def _cm_as_str(x) -> str:
@@ -166,30 +166,6 @@ class pinned:
 
 # ── eligibility ─────────────────────────────────────────────────────────
 
-_NODE_FIELDS_CACHE: dict[type, list] = {}
-
-
-def _node_fields(node) -> list:
-    """The dataclass field NAMES of an AST node, cached per class; `[]` for anything that is not a
-    dataclass instance (a string, an int, None).
-
-    Whole-AST passes read a node's children through this, not through `node.__dict__`: compiled, a
-    `__dict__` read builds a fresh dict of every field (hundreds of bytes plus a grown table) for
-    every node of every walk, and `.items()` then builds a list and a tuple per field, none of it
-    ever freed. Same nodes, same order as `__dict__`: the AST classes are dataclasses and no pass
-    hangs a node-valued attribute outside their fields (checked over every walk of a --dump-full
-    of cas.py)."""
-    _nc = type(node)
-    if _nc in _NODE_FIELDS_CACHE:
-        return _as_list(_NODE_FIELDS_CACHE[_nc])
-    _names: list = []
-    if dataclasses.is_dataclass(node):
-        for _f in dataclasses.fields(node):
-            _names.append(_f.name if hasattr(_f, 'type') else _f)
-    _NODE_FIELDS_CACHE[_nc] = _names
-    return _names
-
-
 def _walk(node, stop_at_defs=False):
     """Return node and every AST descendant (attributes + list attributes),
     as a list, in the same pre-order sequence a recursive `yield`/`yield
@@ -226,7 +202,7 @@ def _walk(node, stop_at_defs=False):
         result.append(cur)
         if stop_at_defs and cur is not node and isinstance(cur, N.FunctionDef):
             continue
-        fnames = _node_fields(cur)
+        fnames = _ast_field_names(cur)
         if not fnames:
             continue
         children = []
@@ -3068,7 +3044,7 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
                                              _async_result_kind(m))
                         _walk_async_funcs(getattr(m, 'body', []) or [], inside_ordinary_func=False, inside_async_func=is_async)
                 continue
-            for k in _node_fields(n):
+            for k in _ast_field_names(n):
                 if k == 'line' or k == 'col':
                     continue
                 v = getattr(n, k, None)
