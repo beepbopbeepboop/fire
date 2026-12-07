@@ -112,17 +112,18 @@ def _wrap_signed64(v: int) -> int:
     branch — which needs `1 << 64` — is reachable ONLY under CPython (every
     self-hosted value is already an int64 in `[-2**63, 2**63-1]`, <= 19
     digits, so it always returns early)."""
+    # In range iff the top 32 bits are a signed 32-bit value: `v >> 32` is in [-2**31, 2**31 - 1]
+    # exactly when `v` is in [-2**63, 2**63 - 1]. An integer test, not `str(v)`: compiled, `str()`
+    # of an integer WORD whose value happens to equal a registered list's address renders that
+    # LIST (`_container_key_str`, a quadratic string build), and one such literal held the
+    # whole-closure run at 100% CPU inside this function for over an hour (sampled: every one of
+    # 6413 samples under parse_int_literal -> _wrap_signed64 -> str).
+    _top = v >> 32
+    if -2147483648 <= _top <= 2147483647:
+        return v
     _s = str(v)
     _neg = _s.startswith('-')
     _l = _s.lstrip('-')
-    _n = len(_l)
-    if _n < 19:
-        return v
-    if _n == 19:
-        if not _neg and _l <= '9223372036854775807':
-            return v
-        if _neg and _l <= '9223372036854775808':
-            return v
     # Wider than int64: wrap modulo 2**64 on the DECIMAL TEXT with two 32-bit limbs, so no
     # operand ever exceeds ~2**36 and nothing here needs a bignum. (The compiled path used to
     # take `int('1844...')` to -1 and then crash in the bignum subtract, so the former
