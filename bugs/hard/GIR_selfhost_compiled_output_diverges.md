@@ -503,7 +503,27 @@ remaining failure is TIME and MEMORY, not output. What got it there, each a comm
   compiled is not what `is not None` tests) passed a null def to `scope_index`; `isinstance(.., FunctionDef)`.
 - runtime: `_key_is_int_text` (every str-keyed dict probe) and `_class_find` were linear scans; now hash indexes.
 
-MEMORY/TIME PROFILE (measured; the next step). The compiler allocates and never frees: about 2 MB and 13,500
+2026-12-07 later, measured on the rebuilt stage 2 (branch `gir-perf2`): (a) `_drop_unreferenced_unimpl_stubs` ran a
+lookaround regex over every part of every module; one 25-minute sample of `--dump-full ../fire.py` was 95%
+`fre_run` under that call. Replaced by `_names_identifier` (`str.find` + boundary test, equal to the regex on 60k
+random strings). (b) With that gone the run is no longer time-bound, it is MEMORY-bound: `s2t21` hit a 55 GB
+ceiling in ~10 min and `s2t22` hit 96 GB (the `stage` class) in ~15 min, with the profile then dominated by
+registry probes (`_pr_has`/`_pr_home` via `mojo_is_boxed`, `mojo_is_registered_list`...) because the `_reg_*`
+tables hold tens of millions of entries and every probe is a cache miss. (c) Reference point: CPython's
+`python3 fire.py --dump-full fire.py` peaks at 9.8 GB in 7.5 min (2889 `_compile_imported_module` calls, ~30M set
+elements snapshotted across 14 rollback sets). (d) Heap of a 100 s `--dump-full ../imports.py`: 7.4 GB, 91.7M live
+blocks (avg 76 B), ~2 GB of it the big registry/kinds tables (1.3 GB + 0.5 GB single blocks). So the compiled
+compiler needs ~10-20x CPython's memory and cannot be rescued by a bigger ceiling (the machine has 128 GB).
+THE NEXT STEP IS MEMORY RECLAMATION, not another hot spot: nothing the compiler allocates is ever freed
+(`_reg_dict`/`_reg_box`/`_reg_tuple`/kinds rows keep every dict, list and box reachable, ~1 KB and ~13,500
+allocations per trivial function). Ordered options: (1) extend `ownership_destruct.py`/`_emit_owned_local_frees` past
+its "no try/except, no nested def" exclusion (the big compiler functions all have one; `_compile_imported_module`
+alone snapshots ~15 sets per call and frees none); (2) stop registering short-lived boxes/lists (a per-call arena
+reset around `_walk`-style passes); (3) a precise sweep over the registries, since they already enumerate every
+list/dict/box; measure each with `heap <pid> -s` and `malloc_history -callTree -invert` on `--dump-full ../imports.py`
+(100 s, 7 GB) rather than on `fire.py`.
+
+MEMORY/TIME PROFILE (measured earlier; superseded in part by the paragraph above). The compiler allocates and never frees: about 2 MB and 13,500
 allocations per trivial function (1600 one-line functions: 3.3 GB, 100 s; hello world 44 MB). Only ~2% is
 unreachable because `_reg_dict`/`_reg_box`/`_reg_tuple` keep every dict, list and box reachable.
 `malloc_history` puts `mojo_dict_new` first: `_mojo_dispatch_asdict` per AST node per walk in
