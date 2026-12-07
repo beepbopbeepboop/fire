@@ -7145,58 +7145,6 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     _tsel = _tagged_arith_select(gen, op, left_node, lt, lv, right_node, rt, rv)
     if _tsel != '':
         return 'int64_t', _tsel
-    # An ORDERING comparison (`< <= > >=`) beside a may-be-box / dyn word: the
-    # kind is a run-time fact, and the native C comparison the generic tail
-    # would emit compares the box's WORD — an 'I' box compares as its limb-
-    # vector POINTER (`2 ** 100 > 2 ** 99` answered False by heap address,
-    # exit 0), and the coercion further down reads it as a DOUBLE.
-    # `mojo_cmp_ord` answers _Bool directly — so NaN is False for all four
-    # (a -1/0/1 encoding cannot express that, and the native comparison this
-    # replaces was NaN-correct) — 'I' operands compare exactly against each
-    # other and against the double's exact mantissa*2**e value (CPython
-    # compares an int and a float exactly), 'd' operands keep native double
-    # semantics, 'v'/'b' boxes unbox. Placed BEFORE `_tagged_cmp_select`: a
-    # tagged word IS may-be-box (`mark_tagged` sets KIND_BOX), so this
-    # subsumes its select — including its int arm's pointer gap for an 'I'
-    # inside a tagged word — and `_tagged_cmp_select` remains the TypeError
-    # answer for the none-possible words this gate excludes. String/char
-    # sides keep the strcmp arm below (the same two type tests it opens
-    # with), container kinds (`_eq_operand_kind`) and none literals /
-    # none-possible words fall through to the arms below that own them.
-    if (op in _ORD_CMP_OPS
-            and (gen._word_may_be_box(lv) or gen._word_may_be_box(rv)
-                 or gen._word_is_dyn(lv) or gen._word_is_dyn(rv))
-            and not gen._is_none_literal(left_node)
-            and not gen._is_none_literal(right_node)
-            and not (gen._word_is_refs_none(lv) or gen._word_is_maybe_none(lv)
-                     or gen._word_is_refs_none(rv) or gen._word_is_maybe_none(rv))
-            and not (gimple_ctypes.TypeLattice.is_cstr(lt) or gimple_ctypes.TypeLattice.is_cstr(rt)
-                     or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(lv)))
-                     or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(rv))))
-            and _eq_operand_kind(gen, left_node, lt, lv) is None
-            and _eq_operand_kind(gen, right_node, rt, rv) is None):
-        # A STATICALLY-double operand holds IEEE bits in its word, and an
-        # int64_t call parameter would truncate them at the call boundary
-        # (`2 ** 100 > 9007199254740992.0` compared the truncated integer;
-        # a NaN compared as whatever the conversion produced). `mojo_box_from_double`
-        # makes it the 'd' box the helper's exact int-vs-float arm reads —
-        # CPython compares an int and a float exactly, and NaN is False for
-        # every ordering.
-        _olv, _orv = lv, rv
-        if (gimple_ctypes.TypeLattice.is_double(lt)
-                or gimple_ctypes.TypeLattice.is_c_float(lt)):
-            _olv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                  [('double', lv)])
-        if (gimple_ctypes.TypeLattice.is_double(rt)
-                or gimple_ctypes.TypeLattice.is_c_float(rt)):
-            _orv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                  [('double', rv)])
-        _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                               [('int64_t', _olv), ('int64_t', _orv),
-                                ('int64_t', str(_ORD_CMP_OPS[op]))])
-        _ocmp = gen._new_temp('_Bool')
-        build.assign(gen, f'{_ocmp}', f'{_ordv} != 0')
-        return '_Bool', _ocmp
     # A tagged word beside an integer under comparison: the comparison
     # counterpart to `_tagged_arith_select` (select by box kind).
     _tcmp_t, _tcmp_v = _tagged_cmp_select(gen, op, left_node, lt, lv, right_node, rt, rv)
