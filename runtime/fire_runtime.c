@@ -3349,7 +3349,11 @@ static int _box_spelled_by_kind(int64_t v);
 static int _key_is_int_text(const char *p);
 
 /* The BigInt a word stands for: its own vector for an 'I' box, else the word as
- * an int64. NULL only on allocation failure. */
+ * an int64. NULL only on allocation failure. The 'I' vector is BORROWED —
+ * the box owns it, so a caller that frees the result must check
+ * `_bi_word_is_big` first (mojo_add_words' rule; freeing a borrowed 'I'
+ * vector leaves the operand dangling — the shift/divmod helpers used to
+ * do exactly that and a second shift of the same box crashed). */
 static MojoBigInt *_bi_of_word(int64_t w)
 {
     if (mojo_is_boxed(w)) {
@@ -3360,6 +3364,16 @@ static MojoBigInt *_bi_of_word(int64_t w)
         return _bi_from_i64(0);
     }
     return _bi_from_i64(w);
+}
+
+/* True when `w` is an 'I' box whose limb vector `_bi_of_word` hands back
+ * borrowed — the box owns it, so the caller must not free it. The
+ * arithmetic helpers free only what they own (mojo_add_words' rule); the
+ * shift/divmod helpers used to free a borrowed 'I' vector and left the
+ * operand dangling (a second shift of the same box crashed). */
+static int _bi_word_is_big(int64_t w)
+{
+    return mojo_is_boxed(w) && ((MojoBox *)(intptr_t)w)->kind == 'I';
 }
 
 /* A BigInt result as the word model wants it: the bare int64 when it fits,
@@ -16400,6 +16414,10 @@ int64_t mojo_neg_word(int64_t v)
         if (bx->kind == 'b') return -(bx->bits ? 1 : 0);
         return -bx->bits;
     }
+    /* -INT64_MIN is 2^63, which does not fit int64: the native negation is
+     * C UB (it wraps to INT64_MIN on x86/arm64), and Python answers
+     * 2^63. Same unbounded-int rule the shift/neg paths use. */
+    if (v == (-0x7FFFFFFFFFFFFFFFLL - 1)) return _bi_result(_bi_pow(2, 63));
     return -v;
 }
 
@@ -16468,7 +16486,11 @@ static void _bi_bit_words(const MojoBigInt *a, uint64_t *w, int n)
     /* The upper words are the sign extension; they must start at zero
      * (a negative operand's negation below turns them into ones). */
     memset(w, 0, (size_t)n * sizeof(uint64_t));
-    for (int i = 0; i < a->n; i++) {
+    /* Horner's method needs the MOST significant limb first: the limbs are
+     * stored low-to-high, so iterate backwards (`d0 + d1*B + ...` built as
+     * `((d_{n-1})*B + d_{n-2})*B + ...`). Forward order would compute
+     * `d0*B + d1` and produce a scrambled value. */
+    for (int i = a->n - 1; i >= 0; i--) {
         uint64_t c2 = (uint64_t)a->d[i];
         for (int j = 0; j < nw; j++) {
             unsigned __int128 cur = (unsigned __int128)w[j] * 1000000000ULL + c2;
@@ -16506,7 +16528,11 @@ static MojoBigInt *_bi_words_to_bi(const uint64_t *w, int n, int negative)
             c2 = s < v;
         }
     }
-    MojoBigInt *a = _bi_new(n + 2);
+    /* The pattern is 64*n bits < 10^(19.27*n), i.e. floor(19.27*n/9) + 1
+     * base-1e9 limbs; the old `n + 2` under-allocates (a 6-word pattern is
+     * 115 digits = 13 limbs, not 8) and overflows the limb array — found
+     * by the 2**300 fuzz (heap overflow, SIGBUS). */
+    MojoBigInt *a = _bi_new((1927 * n) / 900 + 2);
     if (!a) { free(cur); return NULL; }
     int rn = 0;
     while (n > 0) {
@@ -16565,7 +16591,11 @@ static int64_t _bi_bit_word(int64_t a, int64_t b, int op, char opname)
     MojoBigInt *bb = kb == 1 ? (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)b)->bits : _bi_from_i64(ub);
     if (!ba || !bb) { if (ka != 1) _bi_free(ba); if (kb != 1) _bi_free(bb); return 0; }
     MojoBigInt *r = _bi_bit_op_bi(ba, bb, op);
-    if (!r) { _bi_free(ba); _bi_free(bb); return 0; }
+    if (!r) {
+        if (ka != 1) _bi_free(ba);
+        if (kb != 1) _bi_free(bb);
+        return 0;
+    }
     int64_t w = _bi_result(r);
     if (ka != 1) _bi_free(ba);
     if (kb != 1) _bi_free(bb);
@@ -16618,9 +16648,15 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
         MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
         MojoBigInt *q = NULL, *r = NULL;
         int64_t w;
-        if (bb->sign == 0) { _bi_free(ba); _bi_free(bb); return 0; }
+        if (bb->sign == 0) {
+            if (!_bi_word_is_big(a)) _bi_free(ba);
+            if (!_bi_word_is_big(b)) _bi_free(bb);
+            return 0;
+        }
         _bi_divmod(ba, bb, &q, &r);
-        _bi_free(ba); _bi_free(bb); _bi_free(r);
+        if (!_bi_word_is_big(a)) _bi_free(ba);
+        if (!_bi_word_is_big(b)) _bi_free(bb);
+        _bi_free(r);
         w = _bi_result(q);
         return w;
     }
@@ -16654,9 +16690,15 @@ int64_t mojo_mod_word(int64_t a, int64_t b)
         MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
         MojoBigInt *q = NULL, *r = NULL;
         int64_t w;
-        if (bb->sign == 0) { _bi_free(ba); _bi_free(bb); return 0; }
+        if (bb->sign == 0) {
+            if (!_bi_word_is_big(a)) _bi_free(ba);
+            if (!_bi_word_is_big(b)) _bi_free(bb);
+            return 0;
+        }
         _bi_divmod(ba, bb, &q, &r);
-        _bi_free(ba); _bi_free(bb); _bi_free(q);
+        if (!_bi_word_is_big(a)) _bi_free(ba);
+        if (!_bi_word_is_big(b)) _bi_free(bb);
+        _bi_free(q);
         w = _bi_result(r);
         return w;
     }
@@ -16715,11 +16757,12 @@ int64_t mojo_shl_word(int64_t a, int64_t b)
     /* An unbounded int operand: the limb vector. */
     if (mojo_is_boxed(a) || mojo_is_boxed(b)) {
         int64_t bv;
+        int b_big = _bi_word_is_big(b);
         if (mojo_is_boxed(b)) {
             MojoBigInt *bb = _bi_of_word(b);
             int ok = 0;
             bv = _bi_to_i64(bb, &ok);
-            _bi_free(bb);
+            if (!b_big) _bi_free(bb);
             if (!ok) { mojo_raise_value_error((char *)"bad shift count"); return 0; }
         } else {
             bv = b;
@@ -16727,7 +16770,7 @@ int64_t mojo_shl_word(int64_t a, int64_t b)
         if (bv < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
         MojoBigInt *ba = _bi_of_word(a);
         MojoBigInt *q = _bi_shl(ba, bv);
-        _bi_free(ba);
+        if (!_bi_word_is_big(a)) _bi_free(ba);
         return _bi_result(q);
     }
     /* Plain words: the fast path, then the bignum fallback. */
@@ -16756,11 +16799,12 @@ int64_t mojo_sar_word(int64_t a, int64_t b)
     }
     if (mojo_is_boxed(a) || mojo_is_boxed(b)) {
         int64_t bv;
+        int b_big = _bi_word_is_big(b);
         if (mojo_is_boxed(b)) {
             MojoBigInt *bb = _bi_of_word(b);
             int ok = 0;
             bv = _bi_to_i64(bb, &ok);
-            _bi_free(bb);
+            if (!b_big) _bi_free(bb);
             if (!ok) { mojo_raise_value_error((char *)"bad shift count"); return 0; }
         } else {
             bv = b;
@@ -16768,7 +16812,7 @@ int64_t mojo_sar_word(int64_t a, int64_t b)
         if (bv < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
         MojoBigInt *ba = _bi_of_word(a);
         MojoBigInt *q = _bi_sar(ba, bv);
-        _bi_free(ba);
+        if (!_bi_word_is_big(a)) _bi_free(ba);
         return _bi_result(q);
     }
     /* Plain words: a right shift never overflows — only the count needs
