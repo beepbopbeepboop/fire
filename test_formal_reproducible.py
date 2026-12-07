@@ -401,6 +401,12 @@ def _path_and_digest_ranges(data: bytes) -> list:
     out, o = [], 32
     for _ in range(ncmds):
         cmd, cmdsize = struct.unpack_from("<II", data, o)
+        # `LC_REQ_DYLD` (0x80000000) is a FLAG on the command id: ld64 emits
+        # `LC_RPATH` as `0x8000001c`, so an exact-id table silently dropped the
+        # one command this predicate exists to allow -- a two-CAS-root build
+        # then reported a path digit as a non-path difference, at an offset
+        # inside the rpath string.
+        cmd &= ~0x80000000
         if names.get(cmd) == "LC_CODE_SIGNATURE":
             dataoff, datasize = struct.unpack_from("<II", data, o + 8)
             out.append((dataoff, dataoff + datasize))
