@@ -24356,7 +24356,18 @@ def compile_formal_dylib(source_paths: list, output: str = None,
 
     all_external_syms = external_syms
 
-    # Use manual Mach-O linker for dylibs (handles __init_offsets correctly)
+    # The SYSTEM linker, not the manual writer, and the reason is the one that
+    # matters for loading: a dylib must be slideable, so its `__TEXT` has to
+    # start at 0. `build_macho_dylib_from_object` switches to the manual writer
+    # as soon as `code`/`base_addr` are passed, and that writer lays the image
+    # out at `TEXT_BASE + code_file` (0x100000000+): every dylib then had to be
+    # mapped where the executable already is, and dyld failed with
+    # `mmap(addr=0x..., size=0x1000) failed with errno=22` before `main` ran
+    # (measured on `import ast`; measured the same program loading fine when
+    # `__TEXT` is at 0). The manual writer's `__init_offsets` advantage is gone
+    # with the object emitter: module initializers are an
+    # `S_MOD_INIT_FUNC_POINTERS` section in `__DATA,__mod_init_func`, which
+    # ld64 lays out and dyld calls, which is what the system path now emits.
     from formal.macho import build_macho_dylib_from_object
     binary = build_macho_dylib_from_object(
         obj_bytes,
@@ -24371,9 +24382,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         globals_image=globals_image("macho"),
         mod_init_addrs=mod_init_addrs,
         mod_init_syms=info.get("mod_init_syms") or [],
-        data_base=None,
-        code=code,
-        base_addr=TEXT_BASE + code_file)
+        data_base=None)
     # The same two-pass the executable path makes, for the same reason: the
     # library's code and slot words were emitted for `TEXT_BASE + code_file`
     # and `GLOBALS_VM`, but ld64 chooses the header size and places the
