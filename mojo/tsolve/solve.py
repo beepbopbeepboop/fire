@@ -246,6 +246,11 @@ class _Solver:
         name = t.name
         if name == 'append' and cont.kind == 'list':
             x = self.ev(t.args[1])
+            # A `bot` element value means "unknown type" not "no value";
+            # treat it as `dyn` so the list element type widens rather than
+            # collapsing to `bot`.
+            if x.kind == 'bot':
+                x = sty.DYN
             return sty.cap(sty.list_of(sty.join(cont.args[0], x)))
         if name == 'add' and cont.kind == 'set':
             x = self.ev(t.args[1])
