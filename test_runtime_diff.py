@@ -1663,6 +1663,36 @@ BUILTIN_PROGRAMS = {
             two = lambda f, g, *a: f * g + len(a)
             print(two(3, 4, 1, 2))
     """),
+    # INTEGER OVERFLOW is unbounded on both engines (CPython semantics):
+    # the compiled path stages bignums on `+ - * **` (CODEGEN_arbitrary_
+    # precision stages 1-2, pinned by tools/pydiff_corpus/ flow/20), and
+    # the interpreter used to WRAP every result to signed int64 — the
+    # interpreter int64-wrap divergence, fixed 2026-12-06 (pinned by
+    # test_interp_oracle's `int_overflow_unbounded_shifts_and_div_m1`
+    # row). This is the shape that divergence lived on: the loop-carried
+    # multiply past 2**63, and the producers whose boxes the helpers must
+    # consume. All three engines agree row for row (verified 2026-12-06),
+    # so this is in CPYTHON_COMPARABLE — the third opinion is the only
+    # witness that both engines got it RIGHT and not merely that they
+    # agree.
+    # NOTE: `-9223372036854775808 - 1` is deliberately NOT here — its
+    # literal is out-of-int64 and WRAPS AT PARSE in both engines
+    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md); the engines agree
+    # with each other and disagree with CPython, which would fail the
+    # third-opinion check for a reason that bug owns.
+    "int_overflow_unbounded": textwrap.dedent("""\
+        def main():
+            x = 1
+            for _ in range(40):
+                x = x * 3
+            print(x)
+            print(2 ** 100)
+            print(3 ** 40)
+            print(9223372036854775807 + 1)
+            print(2 ** 62 + 2 ** 61)
+            y = 9223372036854775807
+            print(y * 2 - 1)
+    """),
 }
 
 
@@ -1678,6 +1708,11 @@ BUILTIN_PROGRAMS = {
 CPYTHON_COMPARABLE = {
     "minimal_main", "function_def", "method_call_result",
     "dict_get_none_guard",
+    # Integer overflow is unbounded on all three (the interpreter's int64
+    # wrap was removed — fixed 2026-12-06, pinned by the int_overflow rows
+    # in test_interp_oracle / test_runtime_diff); this row is the witness
+    # that both engines got it RIGHT, not merely that they agree.
+    "int_overflow_unbounded",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.
     "dict_int_key_spelling_repr_matches_cpython",
     # Both engines answered these the SAME wrong way before the for-target

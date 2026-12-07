@@ -473,6 +473,35 @@ def main():
     print(str(OnlyRepr(3)))
     print(repr(OnlyRepr(4)))
 ''',
+    # INTEGER OVERFLOW rows — the interpreter int64-wrap divergence, fixed
+    # 2026-12-06 (pinned by test_runtime_diff's `int_overflow_unbounded`
+    # row): the interpreter used to WRAP `+ - * ** & | ^ <<` (and unary
+    # `- ~`) to signed int64 — `2 ** 100` printed 0, `3 ** 40` printed the
+    # wrapped residue, `1 << 63` printed INT64_MIN — while `//`, `%` and
+    # `>>` beside them stayed bare Python. Integer arithmetic is unbounded
+    # here (CPython semantics); these rows pin the interpreter against the
+    # oracle. They live HERE rather than in test_runtime_diff because the
+    # COMPILED path is still wrong on the shift and INT64_MIN//-1 rows
+    # (bugs/CODEGEN_int_overflow_gaps_shifts_div_m1.md) — per this file's
+    # own guidance, a shape the compiled path does not (yet) handle belongs
+    # here; promote them to runtime_diff when that bug lands. The `+ - * **`
+    # rows, where both engines are already right, are pinned there instead
+    # (int_overflow_unbounded).
+    "int_overflow_unbounded_shifts_and_div_m1": '''\
+def main():
+    print(1 << 63)
+    print(1 << 64)
+    print((-9223372036854775807 - 1) // -1)
+    print((-9223372036854775807 - 1) % -1)
+    print(2 ** 100)
+    print(3 ** 40)
+    x = 1
+    for _ in range(40):
+        x = x * 3
+    print(x)
+    print(-(2 ** 63))
+    print(~(2 ** 40))
+''',
 }
 
 # Shapes CPython CANNOT EXPRESS, so the corpus above cannot hold them: a

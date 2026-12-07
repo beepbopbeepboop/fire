@@ -10129,6 +10129,15 @@ class Interpreter:
 
     @staticmethod
     def _wrap_int(v):
+        """Codegen-typing artifact for the `/` arm ONLY (see that arm's
+        comment): a call whose result the self-hosted codegen can type as a
+        word, an identity for non-ints. It is NOT a semantic — integer
+        arithmetic in this interpreter is UNBOUNDED (CPython semantics).
+        The `+ - * ** & | ^ <<` and unary `- ~` sites that used to call it
+        wrapped every overflowing result to signed int64 while `//`, `%`
+        and `>>` beside them stayed bare — the interpreter int64-wrap
+        divergence, fixed 2026-12-06 and pinned by the int_overflow rows
+        in test_interp_oracle / test_runtime_diff."""
         if isinstance(v, int) and not isinstance(v, bool):
             return N._signed_int64(v)
         return v
@@ -10212,28 +10221,47 @@ class Interpreter:
                 return MojoString(left)
             if isinstance(left, _AutoStubValue) and isinstance(right, str):
                 return MojoString(right)
-            return self._wrap_int(left + right)
-        elif op == '-': return self._wrap_int(left - right)
-        elif op == '*': return self._wrap_int(left * right)
+            # Integer arithmetic is UNBOUNDED here (CPython semantics). The
+            # `_wrap_int` that used to sit on `+ - * ** & | ^ <<` (and unary
+            # `- ~`) wrapped every result to signed int64 while `//`, `%`
+            # and `>>` beside them stayed bare — the interpreter int64-wrap
+            # divergence, fixed 2026-12-06 (pinned by the int_overflow rows
+            # in test_interp_oracle / test_runtime_diff). It had diverged
+            # from CPython, from the compiled path (unbounded by
+            # CODEGEN_arbitrary_precision stages 1-2, pinned by
+            # tools/pydiff_corpus/) and from itself; no corpus row carried
+            # an overflowing shape, which is why it survived. The `/` arm
+            # below KEEPS its wrap call — that one is a codegen-typing
+            # artifact, an identity for non-ints, not a semantic.
+            return left + right
+        elif op == '-': return left - right
+        elif op == '*': return left * right
         elif op == '/':
             if isinstance(left, (str, MojoString)) and isinstance(right, (str, MojoString)):
                 return MojoString(os.path.join(str(left), str(right)))
-            # `_wrap_int` like every other arithmetic op above: a bare
-            # `return left / right` emits `mojo_div_double` (double) into a
-            # return slot the str branch types as `MojoString *` — gcc:
-            # "makes pointer from ... double" (no double->pointer cast under
-            # -fgimple). `_wrap_int` is a @staticmethod identity for non-int
-            # (a `/` result is a float), so Python semantics are unchanged —
-            # it only gives codegen a call whose result it can type as a word.
+            # `/` keeps its `_wrap_int` call — and this is the ONE arm that
+            # keeps it: a bare `return left / right` emits `mojo_div_double`
+            # (double) into a return slot the str branch types as
+            # `MojoString *` — gcc: "makes pointer from ... double" (no
+            # double->pointer cast under -fgimple). `_wrap_int` is a
+            # @staticmethod identity for non-int (a `/` result is a float),
+            # so Python semantics are unchanged — it only gives codegen a
+            # call whose result it can type as a word. The semantic wraps on
+            # `+ - * ** & | ^ <<` and unary `- ~` were REMOVED (the
+            # interpreter int64-wrap divergence, fixed 2026-12-06 — pinned
+            # by the int_overflow rows in test_interp_oracle /
+            # test_runtime_diff); if a bare `+`/`*`/`&` arm ever hits the
+            # same codegen-typing shape, the fix is a NON-semantic identity
+            # wrapper or a codegen typing fix, never the wrap back.
             return self._wrap_int(left / right)
         elif op == '//': return left // right
         elif op == '%': return left % right
-        elif op == '**': return self._wrap_int(left ** right)
+        elif op == '**': return left ** right
         elif op in _COMPARE_OPS: return self._apply_compare_op(op, left, right)
-        elif op == '&': return self._wrap_int(left & right)
-        elif op == '|': return self._wrap_int(left | right)
-        elif op == '^': return self._wrap_int(left ^ right)
-        elif op == '<<': return self._wrap_int(left << right)
+        elif op == '&': return left & right
+        elif op == '|': return left | right
+        elif op == '^': return left ^ right
+        elif op == '<<': return left << right
         elif op == '>>': return left >> right
         else:
             raise NotImplementedError(f"{self._loc(expr)}Binary operator {op!r} not implemented")
@@ -10284,9 +10312,9 @@ class Interpreter:
         """Compute a unary operator's result from an already-evaluated
         operand. Factored out of eval_UnaryOp as its own named step."""
         op = expr.op
-        if op == '-': return self._wrap_int(-operand)
+        if op == '-': return -operand
         elif op == '+': return +operand
-        elif op == '~': return self._wrap_int(~operand)
+        elif op == '~': return ~operand
         elif op == '^':
             return operand
         elif op == 'not': return not operand

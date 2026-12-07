@@ -96,5 +96,7 @@ Codegen (`mojo/backend_gimple/emit_exprs.py`):
 - The fw-evidenced contract row: an `Int64`-annotated param shifted past
   63 wraps (documented, pinned) — the contract, not CPython, is the answer
   there, exactly as for `+ - *`.
-- `test_runtime_diff` parity rows once INTERP_int_arith_int64_wrap.md is
-  fixed (the two docs' tables must converge to one column).
+- `test_runtime_diff` parity rows for the shift/-1 shapes — the
+  interpreter int64-wrap divergence has landed (2026-12-06), so the only
+  thing left between this fix and full engine parity is this doc's own
+  (the two docs' tables must converge to one column).
