@@ -15221,7 +15221,48 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
     # positive one. The int fold below truncated it to `2`. Promote
     # every operand the same way the ordinary binary-op tail does
     # (int → double is exact up to 2**53) and return a double.
+    #
+    # However, if any operand may be a boxed integer ('I' box) or dyn,
+    # we must NOT cast to double (that reinterprets the box pointer bits
+    # as a double, giving garbage). Instead, we box statically-float
+    # operands to 'd' boxes via mojo_box_from_double, compare through
+    # mojo_cmp_ord (which handles bigint-vs-double exactly via
+    # _bi_cmp_double), and let the ternary select the winning WORD.
+    # The return type widens from 'double' to the word (int64_t).
     if any(t in gimple_ctypes._FLOAT_TYPES for t, _ in arg_pairs):
+        # Check if any operand may be a box or dyn — if so, use word-based comparison
+        _may_be_box_or_dyn = False
+        for _t, _v in arg_pairs:
+            _vs = _as_str(_v)
+            if (gimple_ctypes.TypeLattice.is_word(_t)
+                    and (gen._word_may_be_box(_vs) or gen._word_is_dyn(_vs))):
+                _may_be_box_or_dyn = True
+                break
+        if _may_be_box_or_dyn:
+            # Box statically-float operands to 'd' boxes, keep word operands as-is
+            def _as_word(t, v):
+                _v = _as_str(v)
+                if gimple_ctypes.TypeLattice.is_double(t):
+                    return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _v)])
+                if gimple_ctypes.TypeLattice.is_float(t):
+                    # float -> double -> box
+                    _d = gen._cast('double', _v)
+                    return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _d)])
+                if gimple_ctypes.TypeLattice.is_word(t):
+                    return _v
+                return gen._cast('int64_t', _v)
+            acc = _as_word(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
+            for _ap in arg_pairs[1:]:
+                bv = _as_word(_as_str(_ap[0]), _ap[1])
+                _ca, _cb = _as_str(acc), _as_str(bv)
+                # Compare through mojo_cmp_ord — handles 'I' vs 'd' exactly
+                _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                                       [('int64_t', _ca), ('int64_t', _cb),
+                                        ('int64_t', str(gex._ORD_CMP_OPS[op]))])
+                cond = gen._binop('_Bool', f'{_ordv}', '!=', '0')
+                acc = gen._new_val('int64_t', f'{cond} ? {_ca} : {_cb}')
+            return 'int64_t', acc
+        # Pure float case: no boxes/dyn, safe to use native double comparison
         def _as_dbl(t, v):
             _v = _as_str(v)
             return _v if gimple_ctypes.TypeLattice.is_double(t) else gen._cast('double', _v)

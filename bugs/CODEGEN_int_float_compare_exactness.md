@@ -34,7 +34,8 @@ comparing:
    the plain-int side with `(double)mojo_box_int(...)` — deliberately
    "native double semantics", the parity the cmp-order landing kept).
 3. The min/max float fold (`_lnc_min_max_strings_arm`'s double arm) —
-   same promotion, see `bugs/CODEGEN_minmax_bignum.md`.
+   same promotion, now fixed (the fold routes through `mojo_cmp_ord` with
+   boxed operands when any argument may be a box).
 
 CPython compares an int and a float EXACTLY (never rounding the int to a
 double first): its richcompare converts the float to an exact rational
