@@ -805,6 +805,7 @@ closure rc=0, 154,199,643-byte artifact, **0** module-compile errors, **0** "una
 mode" stubs, `gcc -x c -fgimple -fsyntax-only` **0** errors, peak 8.2 GB; `compile_stdlib.py` **610/0**;
 runner **688/0**; `test_type_lattice_predicates.py` and `test_type_string_ratchet.py` pass.
 
-**Stage-4 step 3 is complete.** Next open stage: 5c (`None` representation, see
-`bugs/mid/GIR_stage5c_none_representation.md`), then stage 7 T8 (retire the plan document), with
+**Stage-4 step 3 is complete.** Next open stage: 5c (`None` representation — landed
+2026-12-02, its doc deleted with the fix; the rules live on in test_gimple_runner's
+stage5c cases), then stage 7 T8 (retire the plan document), with
 `make bootstrap` as the owner's acceptance.
