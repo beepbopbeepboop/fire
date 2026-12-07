@@ -634,20 +634,26 @@ def build_trie(rules: list):
     return root
 
 
+_NO_CANDIDATES: list = []
+
+
 def candidate_rules(term, trie):
     """One pass over the trie, guided by `term`: at each frontier node, follow
     every literal edge whose path/token the term actually satisfies, plus the
     wildcard edge unconditionally. Cost is bounded by the trie's shape, not
     by how many rules were registered."""
-    found = list(trie.rules)
     if trie.type_only:
         # Nearly every AST node is of a type no rule begins with. The general walk below builds a
         # discriminator list, two strings and a joined key for each one, none of which a compiled
         # run ever frees; the root's answer for such a term is known from its type code alone
         # (`_term_discriminator(term, [])` is `['TYPE', str(code)]` for a node, `['LIT', ...]` for
         # anything else, and every root edge is a `TYPE` edge).
+        # `type_only` means the root holds no rules, so the answer is the empty list, shared: its only
+        # caller (`try_rewrite`) iterates and never mutates it, and a fresh list per term was an
+        # allocation (plus a registry row) per AST node visited, never freed once compiled.
         if _node_type_code(term) not in trie.type_codes:
-            return found
+            return _NO_CANDIDATES
+    found = list(trie.rules)
     frontier = [trie]
     while len(frontier) > 0:
         nxt = []
