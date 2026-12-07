@@ -17079,8 +17079,9 @@ main()
 
 
 def test_none_representation_stage5c_rules():
-    """Stage 5c's rules, each the case a probe found wrong at the time (bugs/mid/
-    GIR_stage5c_none_representation.md). An `object` parameter is a tagged word: a
+    """Stage 5c's rules, each the case a probe found wrong at the time (the
+    None-representation doc was deleted with its fix — these cases are its
+    living record). An `object` parameter is a tagged word: a
     default of None is the None box, so `is None` tells it from the integer 0. A
     `None` element of an untyped list stays a box for `==` against a None box. An
     `is None` test on a dict entry asks the entry's kind, so an int 0 is not None."""
