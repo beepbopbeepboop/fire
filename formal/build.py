@@ -1694,8 +1694,18 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
 
     # Link using system linker (clang/ld64)
     import sys
-    print(f"DEBUG compile_formal: linking with system linker, external_syms={all_external_syms}", file=sys.stderr)
     from formal.macho import build_macho_from_object
+    from formal.macho_object import macho_symbol_name
+    print(f"DEBUG compile_formal: linking with system linker, external_syms={all_external_syms}", file=sys.stderr)
+    entry_sym = info.get("entry_sym")
+    # The STARTUP STUB, not the entry function: the stub materialises the
+    # example's argument and exits with the result. `entry_sym` is present
+    # for an executable (emit_startup=True) and absent for a library. The
+    # object's symbol table stores Mach-O names (a leading underscore) and
+    # `-Wl,-e` matches them as-is, so `entry_sym` must carry the same prefix
+    # or ld64 reports it undefined.
+    entry = (macho_symbol_name(entry_sym) if entry_sym else
+             info.get("func_name") or "__module_body__")
     binary = build_macho_from_object(
         obj_bytes,
         external_syms=all_external_syms,
@@ -1704,11 +1714,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                   "path": d.get("path"),
                   "symbols": set((d.get("map") or {}).keys())}
                  for d in dylibs] or None,
-        # The STARTUP STUB, not the entry function: the stub materialises the
-        # example's argument and exits with the result. `entry_sym` is present
-        # for an executable (emit_startup=True) and absent for a library.
-        entry=(info.get("entry_sym") or info.get("func_name")
-               or "__module_body__"),
+        entry=entry,
         data_base=(_seg_base if _data else None))
     # ld64 chooses the header/load-command size, so `__text` does not land at
     # the address the code was emitted for (`extern_entry_offset` modelled the
@@ -1762,8 +1768,10 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                           "path": d.get("path"),
                           "symbols": set((d.get("map") or {}).keys())}
                          for d in dylibs] or None,
-                entry=(info.get("entry_sym") or info.get("func_name")
-                       or "__module_body__"),
+                # The same entry name as the first link: both emits pass
+                # emit_startup=True, so the stub symbol — and the Mach-O name
+                # computed in `entry` — is identical here.
+                entry=entry,
                 data_base=(_seg_base if _data else None))
     return code, info, all_external_syms, binary, runtime_calls
 

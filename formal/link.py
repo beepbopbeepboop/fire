@@ -69,7 +69,7 @@ def link_with_clang(
 
     # Linker flags matching gimple backend
     cmd.extend([
-        "-Wl,-dead_strip",       # Remove unused code
+        # "-Wl,-dead_strip",       # Remove unused code -- DISABLED: breaks entry point symbol resolution
         "-Wl,-export_dynamic",   # Export all symbols
         f"-Wl,-e,{entry}",       # Entry point (symbol name as-is, no extra underscore)
     ])
@@ -299,7 +299,7 @@ def link_dylib_with_clang(
     try:
         # Linker flags: export only the specified symbols
         cmd.extend([
-            "-Wl,-dead_strip",       # Remove unused code
+            # "-Wl,-dead_strip",       # Remove unused code -- DISABLED: breaks entry point symbol resolution
             "-Wl,-exported_symbols_list," + exports_file,
         ])
         # Same absolute-address contract as the executable path: the code is
