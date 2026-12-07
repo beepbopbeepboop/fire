@@ -64,7 +64,6 @@ def _cm_as_str(x) -> str:
 # instead of just renaming around it, per this project's own "consolidate
 # duplicates" convention.
 from mojo.middle.exprtypes import _is_asyncio_sleep_call, _is_asyncio_sock_recv_call, _walk_ast_invalidate, _gmi_nested_struct_defs
-from mojo.middle.exprtypes import _WALK_FIELD_NAMES_CACHE, _WALK_DATACLASS_CACHE
 import mojo.middle.types as gimple_ctypes
 import mojo.middle.exprtypes as gimple_exprtypes
 from mojo.middle.loops_shared import _single_loop_target_name
@@ -167,6 +166,30 @@ class pinned:
 
 # ── eligibility ─────────────────────────────────────────────────────────
 
+_NODE_FIELDS_CACHE: dict[type, list] = {}
+
+
+def _node_fields(node) -> list:
+    """The dataclass field NAMES of an AST node, cached per class; `[]` for anything that is not a
+    dataclass instance (a string, an int, None).
+
+    Whole-AST passes read a node's children through this, not through `node.__dict__`: compiled, a
+    `__dict__` read builds a fresh dict of every field (hundreds of bytes plus a grown table) for
+    every node of every walk, and `.items()` then builds a list and a tuple per field, none of it
+    ever freed. Same nodes, same order as `__dict__`: the AST classes are dataclasses and no pass
+    hangs a node-valued attribute outside their fields (checked over every walk of a --dump-full
+    of cas.py)."""
+    _nc = type(node)
+    if _nc in _NODE_FIELDS_CACHE:
+        return _as_list(_NODE_FIELDS_CACHE[_nc])
+    _names: list = []
+    if dataclasses.is_dataclass(node):
+        for _f in dataclasses.fields(node):
+            _names.append(_f.name if hasattr(_f, 'type') else _f)
+    _NODE_FIELDS_CACHE[_nc] = _names
+    return _names
+
+
 def _walk(node, stop_at_defs=False):
     """Return node and every AST descendant (attributes + list attributes),
     as a list, in the same pre-order sequence a recursive `yield`/`yield
@@ -203,26 +226,9 @@ def _walk(node, stop_at_defs=False):
         result.append(cur)
         if stop_at_defs and cur is not node and isinstance(cur, N.FunctionDef):
             continue
-        # The node's dataclass fields, by name, from the per-class cache `exprtypes._walk_ast_into`
-        # keeps -- not `cur.__dict__`. Compiled, a `__dict__` read builds a fresh MojoDict of every
-        # field (several hundred bytes plus a grown table) for every node of every walk, and nothing
-        # ever frees it; this runs once per AST node per pre-pass. Same nodes, same order: the AST
-        # classes are dataclasses and no pass hangs a node-valued attribute outside their fields.
-        _nc = type(cur)
-        _is_dc = _WALK_DATACLASS_CACHE.get(_nc)
-        if _is_dc is None:
-            _is_dc = dataclasses.is_dataclass(cur)
-            _WALK_DATACLASS_CACHE[_nc] = _is_dc
-        if not _is_dc:
+        fnames = _node_fields(cur)
+        if not fnames:
             continue
-        fnames = _WALK_FIELD_NAMES_CACHE.get(_nc)
-        if fnames is None:
-            _raw = dataclasses.fields(cur)
-            _names = []
-            for _f in _raw:
-                _names.append(_f.name if hasattr(_f, 'type') else _f)
-            fnames = tuple(_names)
-            _WALK_FIELD_NAMES_CACHE[_nc] = fnames
         children = []
         for fname in fnames:
             v = getattr(cur, fname, None)
@@ -3062,9 +3068,10 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
                                              _async_result_kind(m))
                         _walk_async_funcs(getattr(m, 'body', []) or [], inside_ordinary_func=False, inside_async_func=is_async)
                 continue
-            for k, v in list(getattr(n, '__dict__', {}).items()):
-                if k in ('line', 'col'):
+            for k in _node_fields(n):
+                if k == 'line' or k == 'col':
                     continue
+                v = getattr(n, k, None)
                 if isinstance(v, list):
                     _walk_async_funcs(v, inside_ordinary_func, inside_async_func)
                 elif hasattr(v, '__dict__') and v is not n:
