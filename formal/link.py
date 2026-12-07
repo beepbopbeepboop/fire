@@ -18,6 +18,7 @@ def link_with_clang(
     entry: str = "__module_body__",
     arch: str = "arm64",
     runtime_obj: str = None,
+    data_base: int = None,
 ) -> None:
     """Link object files into a Mach-O executable using clang.
 
@@ -37,6 +38,14 @@ def link_with_clang(
         cmd = ["clang", "-arch", "arm64", "-o", output, *obj_files]
     else:
         cmd = ["clang", "-arch", "x86_64", "-o", output, *obj_files]
+    # The runtime object goes in with the other objects, BEFORE any of the
+    # multi-word `-Wl` groups below: a `-Wl,-segaddr __DATA <addr>` group split
+    # by an object file makes ld read that file as the segment name
+    # ("-segaddr: not a hexadecimal number").
+    if runtime_obj and os.path.exists(runtime_obj):
+        cmd.append(runtime_obj)
+    else:
+        cmd.append(get_runtime_object_path(arch))
 
     # Add linked dylibs
     rpath_dirs = set()
@@ -64,25 +73,28 @@ def link_with_clang(
         "-Wl,-export_dynamic",   # Export all symbols
         f"-Wl,-e,_{entry}",      # Entry point (Mach-O adds leading _)
     ])
-    if arch == "x86_64":
-        # The x86-64 codegen emits addresses as ABSOLUTE values biased for
-        # `TEXT_BASE` (`0x100000000`), which a position-independent image
-        # defeats: under ASLR every such address points outside the mapped
-        # image and the program dies with SIGBUS (138) on its first data
-        # reference. arm64 does not need this (its loads are ADRP-relative) and
-        # macOS 15+ deprecates `-no_pie` there, so the flag is x86-64 only.
-        cmd.append("-Wl,-no_pie")
+    # The formal codegen emits addresses as ABSOLUTE values biased for
+    # `TEXT_BASE`/`GLOBALS_VM` (x86-64 `_lea_abs`, the `string_cells` stores,
+    # the call stubs), which a position-independent image defeats: under ASLR
+    # every such address points outside the mapped image and the program dies
+    # with SIGBUS on its first data reference. A non-PIE image has no slide,
+    # which is the layout the code was emitted for; the caller also re-emits at
+    # the address `__text` actually lands at (`macho_text_vmaddr`), because
+    # ld64's header size is not the codegen's `extern_entry_offset`.
+    cmd.append("-Wl,-no_pie")
+    if data_base is not None:
+        # The module-global data image is emitted into the object's __data;
+        # place the segment at the address every slot access was computed
+        # from (`build.globals_base`). Without this the segment lands after
+        # __TEXT at an address no emitted instruction knows.
+        # `-segaddr __DATA <addr>` is three argv words; clang's `-Wl,a,b,c`
+        # passes them as flags, so each goes through its own `-Wl,`.
+        cmd.extend(["-Wl,-segaddr", "-Wl,__DATA", "-Wl," + hex(data_base)])
 
     # Note: libSystem is automatically linked by macOS linker for undefined symbols
     # like getrlimit, printf, etc. Explicit -lSystem causes duplicate library warning.
     # The runtime object file already has the necessary undefined references.
 
-    # Add runtime object if provided, or compile for the target architecture
-    if runtime_obj and os.path.exists(runtime_obj):
-        cmd.insert(-len(obj_files) - 1, runtime_obj)  # Insert before obj_files
-    else:
-        runtime_obj = get_runtime_object_path(arch)
-        cmd.insert(-len(obj_files) - 1, runtime_obj)
 
     # Add framework if needed (for Foundation etc.)
     # cmd.extend(["-framework", "Foundation"])
@@ -187,6 +199,7 @@ def link_dylib_with_clang(
     exports: list = None,
     mod_init_addrs: list = None,
     mod_init_syms: list = None,
+    data_base: int = None,
 ) -> None:
     """Link object files into a Mach-O dylib using clang.
 
@@ -214,6 +227,14 @@ def link_dylib_with_clang(
         cmd = ["clang", "-arch", "arm64", "-dynamiclib", "-o", output, *obj_files]
     else:
         cmd = ["clang", "-arch", "x86_64", "-dynamiclib", "-o", output, *obj_files]
+    # See the executable twin: the runtime object goes in with the objects,
+    # before any multi-word `-Wl` group. In the dylib path the dependency
+    # dylibs are appended after it; argument order is irrelevant to ld as long
+    # as flags stay whole.
+    if runtime_obj and os.path.exists(runtime_obj):
+        cmd.append(runtime_obj)
+    else:
+        cmd.append(get_runtime_object_path(arch))
 
     # Set the install name
     if install_name:
@@ -281,13 +302,14 @@ def link_dylib_with_clang(
             "-Wl,-dead_strip",       # Remove unused code
             "-Wl,-exported_symbols_list," + exports_file,
         ])
+        # Same absolute-address contract as the executable path: the code is
+        # emitted for `TEXT_BASE`/`GLOBALS_VM` with no slide.
+        cmd.append("-Wl,-no_pie")
+        if data_base is not None:
+            # `-segaddr __DATA <addr>` is three argv words; clang's `-Wl,a,b,c`
+            # passes them as flags, so each goes through its own `-Wl,`.
+            cmd.extend(["-Wl,-segaddr", "-Wl,__DATA", "-Wl," + hex(data_base)])
 
-        # Add runtime object if provided
-        if runtime_obj and os.path.exists(runtime_obj):
-            cmd.insert(-len(obj_files) - 1, runtime_obj)  # Insert before obj_files
-        else:
-            runtime_obj = get_runtime_object_path(arch)
-            cmd.insert(-len(obj_files) - 1, runtime_obj)
 
         # Note: For dylibs, we don't set an entry point (-e flag)
         # Module initializers are handled via __init_offsets section

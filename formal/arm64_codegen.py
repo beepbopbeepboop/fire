@@ -1340,13 +1340,13 @@ dylib_exports: list = None, globals_base: int = None,
         return code, info
 
     def _build_object_file(self, code: bytes, info: dict, base_addr: int,
-                           exports: list = None) -> bytes:
+                           exports: list = None, data: bytes = b"") -> bytes:
         """Build a Mach-O object file from pre-compiled code and info.
 
         This uses the assembler state (extern_refs, relocs, labels) from a
         previous compilation that was done with skip_adrp_resolution=True.
         """
-        from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation
+        from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation, Section
         from formal.macho_object import add_external_call_reloc, macho_symbol_name
         from formal.macho_object import Arm64Reloc
 
@@ -1355,6 +1355,16 @@ dylib_exports: list = None, globals_base: int = None,
 
         # Emit the code into __text section
         builder.emit_code("__text", code)
+
+        # Emit the module-global DATA image (module slots, the reserved stack
+        # words, container blobs). `build.globals_base` maps the segment at a
+        # fixed address and every slot access is an absolute reference computed
+        # from it, so the section must be present and the caller places it
+        # there (`-segaddr __DATA`). Without this an image that reads a module
+        # global or the stack floor faults on a page no segment covers.
+        if data:
+            builder.add_section(Section(name="__data", align=3))
+            builder.emit_code("__data", data)
 
         # Add relocations for external calls
         for sym, addr, size, kind in self.asm.extern_refs:
@@ -1409,14 +1419,25 @@ dylib_exports: list = None, globals_base: int = None,
         # bare addresses, which the linker cannot see as a reference), so the
         # object must DEFINE each one or the link fails with
         # "Undefined symbols ... referenced from <initial-undefines>".
+        # ONE symbol per NAME: ld64 asserts ("malformed atom files with
+        # duplicate names") when an object defines the same name twice, which
+        # happens when the FIRST function of a module dylib is its
+        # `__module_body__` (then `func_name` and the initializer entry name the
+        # same label). Tracked here rather than in the builder because the same
+        # guard has to cover the export table and the undefined list too.
+        _sym_added = set()
         for _mis in (info.get("mod_init_syms") or []):
             # `self.asm.labels`, not `info["labels"]`: the floor initializer is
             # an INTERNAL label and `info["labels"]` deliberately omits those.
             _mia = self.asm.labels.get(_mis)
             if _mia is None:
                 continue
+            _msym = macho_symbol_name(_mis)
+            if _msym in _sym_added:
+                continue
+            _sym_added.add(_msym)
             builder.add_symbol(Symbol(
-                name=macho_symbol_name(_mis),
+                name=_msym,
                 type=N_SECT,
                 sect=1,  # __text section
                 value=_mia - base_addr,
@@ -1426,8 +1447,12 @@ dylib_exports: list = None, globals_base: int = None,
         # Add symbols for all external symbols (undefined, to be resolved at link)
         external_syms = info.get("external_syms", [])
         for sym in external_syms:
+            _esym = macho_symbol_name(sym)
+            if _esym in _sym_added:
+                continue
+            _sym_added.add(_esym)
             builder.add_symbol(Symbol(
-                name=macho_symbol_name(sym),
+                name=_esym,
                 type=N_UNDF,
                 extern=True
             ))
@@ -1440,10 +1465,14 @@ dylib_exports: list = None, globals_base: int = None,
                 name = exp.get("name")
                 if symbol and name and name in labels:
                     # Symbol value is section-relative offset
+                    _xsym = macho_symbol_name(symbol)
+                    if _xsym in _sym_added:
+                        continue
+                    _sym_added.add(_xsym)
                     addr = labels[name]
                     text_offset = addr - base_addr
                     builder.add_symbol(Symbol(
-                        name=macho_symbol_name(symbol),
+                        name=_xsym,
                         type=N_SECT,
                         sect=1,  # __text section
                         value=text_offset,
@@ -1454,7 +1483,8 @@ dylib_exports: list = None, globals_base: int = None,
         # stub is the image's first byte, so its section offset is 0). Absent
         # for a compiled dylib, which has no stub.
         _esym = info.get("entry_sym")
-        if _esym:
+        if _esym and macho_symbol_name(_esym) not in _sym_added:
+            _sym_added.add(macho_symbol_name(_esym))
             builder.add_symbol(Symbol(
                 name=macho_symbol_name(_esym),
                 type=N_SECT,
@@ -1468,13 +1498,15 @@ dylib_exports: list = None, globals_base: int = None,
         # For MH_OBJECT, symbol value is section-relative offset, not absolute address
         func_offset = info.get("func_offset", 0)
         text_offset = func_offset - base_addr
-        builder.add_symbol(Symbol(
-            name=macho_symbol_name(func_name),
-            type=N_SECT,
-            sect=1,  # __text section
-            value=text_offset,
-            extern=True
-        ))
+        if macho_symbol_name(func_name) not in _sym_added:
+            _sym_added.add(macho_symbol_name(func_name))
+            builder.add_symbol(Symbol(
+                name=macho_symbol_name(func_name),
+                type=N_SECT,
+                sect=1,  # __text section
+                value=text_offset,
+                extern=True
+            ))
 
         # Build and return object file
         obj = builder.build()
@@ -1482,7 +1514,8 @@ dylib_exports: list = None, globals_base: int = None,
 
     def emit_object(self, stmts: list, base_addr: int = 0x100000014,
                     emit_startup: bool = True, structs: list = None,
-                    exports: list = None) -> tuple[bytes, dict, bytes]:
+                    exports: list = None,
+                    data: bytes = b"") -> tuple[bytes, dict, bytes]:
         """Compile and emit a Mach-O object file (MH_OBJECT) for the given module.
 
         This uses the system linker path: emit a .o file with proper relocations
@@ -1504,7 +1537,7 @@ dylib_exports: list = None, globals_base: int = None,
         self.asm.skip_adrp_resolution = False
 
         # Build object file from the compiled state
-        obj = self._build_object_file(code, info, base_addr, exports)
+        obj = self._build_object_file(code, info, base_addr, exports, data)
         return obj, info, code
 
     @property
