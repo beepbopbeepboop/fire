@@ -64,6 +64,7 @@ def _cm_as_str(x) -> str:
 # instead of just renaming around it, per this project's own "consolidate
 # duplicates" convention.
 from mojo.middle.exprtypes import _is_asyncio_sleep_call, _is_asyncio_sock_recv_call, _walk_ast_invalidate, _gmi_nested_struct_defs
+from mojo.middle.exprtypes import _WALK_FIELD_NAMES_CACHE, _WALK_DATACLASS_CACHE
 import mojo.middle.types as gimple_ctypes
 import mojo.middle.exprtypes as gimple_exprtypes
 from mojo.middle.loops_shared import _single_loop_target_name
@@ -202,11 +203,29 @@ def _walk(node, stop_at_defs=False):
         result.append(cur)
         if stop_at_defs and cur is not node and isinstance(cur, N.FunctionDef):
             continue
-        d = getattr(cur, '__dict__', None)
-        if not d:
+        # The node's dataclass fields, by name, from the per-class cache `exprtypes._walk_ast_into`
+        # keeps -- not `cur.__dict__`. Compiled, a `__dict__` read builds a fresh MojoDict of every
+        # field (several hundred bytes plus a grown table) for every node of every walk, and nothing
+        # ever frees it; this runs once per AST node per pre-pass. Same nodes, same order: the AST
+        # classes are dataclasses and no pass hangs a node-valued attribute outside their fields.
+        _nc = type(cur)
+        _is_dc = _WALK_DATACLASS_CACHE.get(_nc)
+        if _is_dc is None:
+            _is_dc = dataclasses.is_dataclass(cur)
+            _WALK_DATACLASS_CACHE[_nc] = _is_dc
+        if not _is_dc:
             continue
+        fnames = _WALK_FIELD_NAMES_CACHE.get(_nc)
+        if fnames is None:
+            _raw = dataclasses.fields(cur)
+            _names = []
+            for _f in _raw:
+                _names.append(_f.name if hasattr(_f, 'type') else _f)
+            fnames = tuple(_names)
+            _WALK_FIELD_NAMES_CACHE[_nc] = fnames
         children = []
-        for v in d.values():
+        for fname in fnames:
+            v = getattr(cur, fname, None)
             if isinstance(v, list):
                 for x in v:
                     if hasattr(x, '__dict__'):
