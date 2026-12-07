@@ -4885,7 +4885,10 @@ def desugar_namedtuples(stmts: list) -> list:
             continue
         _c0.args[1] = _nt_spec_literal(_names0)
         _nt_known[_as_str(_st0.target.name)] = list(_names0)
-    nodes = _all_nodes(stmts)
+    # Built at the first namedtuple, not up front: it walks every node of the module, and most
+    # modules have none. Compiled, that walk allocated a field-name list per node, never freed.
+    nodes: list = []
+    _nodes_built = False
     for i, st in enumerate(stmts):
         if not (isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr)
                 and isinstance(st.value, CallExpr)):
@@ -4896,6 +4899,9 @@ def desugar_namedtuples(stmts: list) -> list:
         name = spec[0]
         fields = spec[1]
         shown = spec[2]
+        if not _nodes_built:
+            nodes = _all_nodes(stmts)
+            _nodes_built = True
         types = _namedtuple_field_types(nodes, name, fields)
         use = _namedtuple_tuple_use(nodes, name)
         if use is not None:
