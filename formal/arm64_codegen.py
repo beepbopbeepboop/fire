@@ -17170,31 +17170,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # Return closure pointer in X0
         self.asm.emit(encode_mov_zr_xn(0, 16))
 
-    def _emit_subscript_addr(self, e: F.SubscriptExpr,
-                           for_store: bool = False,
-                           element_kind_ok: bool = False) -> None:
-        """X0 = &obj[index]. Blob path bounds-checks, loudly (exit 1 on OOB).
-        """
-        # Special case: __env subscript for closure environment access
-        # __env is a Pointer[UInt8] to the environment struct
-        # __env[idx] should compute __env + idx*8 and return the address
-        if isinstance(e.obj, F.IdentExpr) and e.obj.name == "__env":
-            import sys
-            # Emit the index first (to X1), so it doesn't clobber the base pointer
-            self._emit_expr_to(e.index, "X1")
-            # Emit the base pointer (__env) to X0
-            self._emit_expr(e.obj)
-            # Multiply index by 8 (element size)
-            self.asm.emit(encode_movz_wd_imm(2, 8))
-            self.asm.emit(encode_mul_xd_xn_xm(1, 1, 2))
-            # Add to base: X0 = __env + index*8
-            self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))
-            # Set width to 8 bytes (word)
-            self._sub_width = 8
-            self._sub_signed = True
-            return
-        # ... rest of original method continues
-
 def _always_returns(stmts: list) -> bool:
     """Whether a statement list provably returns on every path.
 
