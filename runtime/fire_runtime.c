@@ -11019,6 +11019,16 @@ void mojo_set_clear(MojoSet *s)
     }
     s->used = 0;
     s->next_seq = 0;
+    /* Like CPython's set.clear(), return to the small table: a grown table's buffer is the
+     * bulk of a big set, and nothing else ever frees it (a set snapshot that is `.clear()`ed
+     * once dead is how the compiler gives its rollback copies back). The struct and its
+     * caller-visible pointer stay valid, and the set is usable again. */
+    if (s->slots != s->inl) {
+        free(s->slots);
+        s->slots = s->inl;
+        s->cap = MOJO_SET_INLINE;
+        for (int64_t i = 0; i < s->cap; i++) { s->slots[i].tag = -1; s->slots[i].seq = 0; s->slots[i].val_i = 0; s->slots[i].val_s = NULL; }
+    }
 }
 
 static void _set_grow(MojoSet *s);
