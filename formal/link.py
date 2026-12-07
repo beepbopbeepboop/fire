@@ -62,7 +62,7 @@ def link_with_clang(
     cmd.extend([
         "-Wl,-dead_strip",       # Remove unused code
         "-Wl,-export_dynamic",   # Export all symbols
-        f"-Wl,-e,_{entry}",      # Entry point (Mach-O adds leading _)
+        f"-Wl,-e,{entry}",       # Entry point (symbol name as-is, no extra underscore)
     ])
     if arch == "x86_64":
         # The x86-64 codegen emits addresses as ABSOLUTE values biased for
