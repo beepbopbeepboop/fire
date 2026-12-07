@@ -534,6 +534,38 @@ fields without building a dict per visit in the coroutine pre-pass walker; (2) f
 (`doc/OWNERSHIP_MODEL.md` Phase 3); (3) re-sample the real run (`sample <pid> 30`) at 25/50/80 minutes to
 find what dominates after (1)-(2). Stage 3, `bootstrap-verify` and `bootstrap-validate` have not run.
 
+## Status 2026-12-07b — the memory wall moved: the full `fire.py` run now passes 16 minutes at about 50 GB
+
+Measured with `stage2/mojo --dump-full ../fire.py` under `tools/memslot.py --gb 96`, one binary per row:
+
+| run | binary adds | RSS at 5 / 12 min | result |
+|---|---|---|---|
+| s2t25 | snapshot release, trie probe by path, keyword lists | 25.7 / 68.9 GB | killed at 96 GB, ~15 min |
+| s2t26 | + `coro._walk`/`_walk_ast_into` without per-node dicts and lists | 23.9 / 60.7 GB | killed at 96 GB, ~16 min |
+| s2t27 | + `candidate_rules` type-code fast path, lazy `_all_nodes`, erased-None fixes | ~14 (at 4 min) / 62.9 GB | still running at 17+ min, 45-51 GB (memory FELL after 12 min) |
+
+What landed (all on `gir-perf2`, each rebuilt with `bootstrap-stage1-transitive bootstrap-stage2-cc` 4/4, and each
+output compared with the previous stage 2 on `cas.py --dump-full`, identical after path normalisation; `c_oracle`
+289 programs + 35 coroutine programs byte-identical for the walker commits):
+- `ast_rewriter.candidate_rules` returns one shared empty list for a term whose type code no rule starts with (101 of
+  455,757 real terms have any candidate), instead of a discriminator list, two strings and a joined key per node.
+- `coro._walk`, `register_async_result_kinds._walk_async_funcs` and `fire_compiler._scan_yield_bearing` read a node's
+  children through one cached per-class field-name list (`fire_compiler._ast_field_names`), not `__dict__` /
+  `dataclasses.fields` per node. `exprtypes._walk_ast_into` no longer allocates a default list per lookup.
+- `_dead_branch_calls` walks each top-level statement once for dead ternaries (it re-walked a statement's subtree
+  once per nesting level); `_all_nodes` is built at the first namedtuple instead of for every module.
+- Two erased-None sites that dropped imported modules with `AttributeError: name` (found by an lldb breakpoint on
+  `mojo_raise_attribute_error`): `ownership_destruct`'s `callee` (`isinstance(callee, N.FunctionDef)`), and
+  `presence_set_emit`'s unannotated `sdef`.
+
+Still open, in order:
+1. One `# ERROR: compiling imported module 'mojo.middle.module_shared' ... ValueError: not enough values to unpack
+   (expected 2, got 0)` in the full run: a module is silently dropped. Break on `mojo_raise_unpack_error` the same
+   way (the unpack is in compiled-compiler code, not in `module_shared.py`'s own try/except at line 753).
+2. The run has not yet been seen to finish; the stage-2 transitive step still needs a time and memory ceiling it fits.
+3. Live data is about 10 GB (CPython's peak for the same job); everything above that is garbage the compiled runtime
+   never frees. Registry tables alone were 17 GB at 12 min (`_kinds` rows 40 B at load <= 0.5, `_PtrReg`).
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
