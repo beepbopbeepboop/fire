@@ -1705,6 +1705,30 @@ def _repr_cluster_reachable(parts: list[str]) -> bool:
 UNIMPL_STUB_NAMES = ('_ReflectTable_in_dll', '_Bool_items', 'id')
 
 
+_IDENT_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_'
+
+
+def _names_identifier(text: str, name: str) -> bool:
+    """`re.search(r'(?<![A-Za-z0-9_])' + name + r'(?![A-Za-z0-9_])', text)` without a regex:
+    `str.find` for the candidates and an explicit identifier-boundary test on each. The regex
+    form tested a character class at every position of every part of every module, and the
+    compiled regex engine spent over twenty minutes of a `--dump-full ../fire.py` in it."""
+    n: int = len(name)
+    tlen: int = len(text)
+    at: int = text.find(name)
+    while at >= 0:
+        before_ok: bool = True
+        if at > 0 and text[at - 1:at] in _IDENT_CHARS:
+            before_ok = False
+        after_ok: bool = True
+        if before_ok and at + n < tlen and text[at + n:at + n + 1] in _IDENT_CHARS:
+            after_ok = False
+        if before_ok and after_ok:
+            return True
+        at = text.find(name, at + 1)
+    return False
+
+
 def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     """`parts` without the `static` unimplemented-helper stubs (`id`,
     `_Bool_items`, `_ReflectTable_in_dll`) that nothing in the module names.
@@ -1725,10 +1749,6 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     # same test the per-other-part loop ran (its `otext is not text and
     # otext != text` excludes both the same object and any equal-text part,
     # so a duplicate stub does not keep its twin).
-    pats = {
-        name: re.compile(r'(?<![A-Za-z0-9_])' + name + r'(?![A-Za-z0-9_])')
-        for name in UNIMPL_STUB_NAMES
-    }
     # Which distinct texts name each stub: a flat `name\x1ftext` key table and a per-name
     # count, not a dict of sets of texts read back through a generator expression
     # (`any(t != text for t in referenced_by[name])` -- neither a set value nor a generator
@@ -1742,7 +1762,7 @@ def _drop_unreferenced_unimpl_stubs(parts: list[str]) -> list[str]:
     for part in parts:
         text: str = part
         for name in UNIMPL_STUB_NAMES:
-            if pats[name].search(text):
+            if _names_identifier(text, name):
                 _rk: str = name + '\x1f' + text
                 if _rk not in ref_seen:
                     ref_seen[_rk] = True
