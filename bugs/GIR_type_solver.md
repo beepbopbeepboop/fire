@@ -345,6 +345,18 @@ Pure unit tests, with no compile:
     splat binders) the solver lacks precision and these are the S2 work list: each is a `dyn` the summarizer or
     a builtin table does not resolve (a method call returning `str(...)`, a conditional `None`/`str`
     through an attribute call, a callee in another module returning a list).
+  - `tools/tsolve_report.py --explain fire.py "<module.py>:<Name>"` prints each return site of a function with the
+    term and what it evaluated to (the `dyn` sub-term is expanded), which is how the list below was triaged. A second solver
+    fix came out of it: `'a' + x` / `'ab' * n` is a `str` whatever `x` is (it must be one or the expression raises), but
+    the summarizer joined the operands, so `'calling ' + n.func.name` was `dyn` (MATCH 1,613, MISMATCH 218).
+    Triage of the other `dyn` rows with the tool: they are mostly CORRECT answers the backend erases. `_elem_stored`
+    returns a `Type` struct or a `str` (join of two pointer kinds = `dyn`; the backend says `char *`);
+    `_ParamFlow._sources_ok` returns `bool` or a `str` reason (the backend calls that `char *`, a bool as a pointer);
+    `_constraint_text` returns `e.name`/`e.member` of an unannotated `e` (the field name is declared in classes of different
+    types, so unanimity fails and `dyn` is the honest answer; the backend uses its own one-type guess). So the 80-odd
+    "solver `dyn`, backend concrete" rows are not a precision backlog to chase one by one; they are the places where the
+    backend's erasure and the solver disagree, and they belong in the S3 decision (adopt the solver's `dyn`/boxed word) rather
+    than in solver patches.
   - Next: take that list in order, fixing `join`/builtin tables/summarizer with a unit test each, and re-run the
     report; track MATCH/MISMATCH here. The S3 gate (100% on the pydiff corpus and the self-host closure) needs
     the `refined` class decided first: either the report treats solver-precise/backend-boxed as agreement,

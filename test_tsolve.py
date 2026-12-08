@@ -641,6 +641,25 @@ class Slices(unittest.TestCase):
         self.assertIn(_ret({'main': 'def u(x):\n    return x[1:]\n'}, 'u'), (None, 'dyn'))
 
 
+class TextArithmetic(unittest.TestCase):
+    """`'a' + x` and `'ab' * n` are a str whatever the other operand is (it must be a str / an int or the
+    expression raises), so an unknown operand does not make the result `dyn`."""
+
+    def test_concatenation_with_an_unknown_field_is_a_str(self):
+        src = "def f(n: int, y):\n    return 'a' + y.name + 'b'\n"
+        self.assertEqual(_ret({'main': src}, 'f'), 'str')
+
+    def test_repetition_either_way_round_is_a_str(self):
+        self.assertEqual(_ret({'main': "def f(n: int):\n    return n * 'ab'\n"}, 'f'), 'str')
+        self.assertEqual(_ret({'main': "def f(n: int):\n    return 'ab' * n\n"}, 'f'), 'str')
+
+    def test_a_bytes_literal_is_not_text(self):
+        self.assertNotEqual(_ret({'main': "def f(y):\n    return b'a' + y\n"}, 'f'), 'str')
+
+    def test_numeric_addition_still_joins(self):
+        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'dyn')
+
+
 class ShadowReportMatching(unittest.TestCase):
     """`tools/tsolve_report.py` (stage S2): a solver row is matched to the backend symbol it names.
 
@@ -713,7 +732,7 @@ class ShadowReportMatching(unittest.TestCase):
 def main():
     suite = unittest.TestSuite()
     loader = unittest.TestLoader()
-    for case in (JoinTable, FromAnnotation, LowerRows, Origins, Externs, KindPins, Summaries, SelfHostable, Slices, ShadowReportMatching):
+    for case in (JoinTable, FromAnnotation, LowerRows, Origins, Externs, KindPins, Summaries, SelfHostable, Slices, TextArithmetic, ShadowReportMatching):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     return 0 if result.wasSuccessful() else 1
