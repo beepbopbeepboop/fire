@@ -3538,7 +3538,16 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # negative-index / omitted-stop normalization) with slice READS
             # and `del x[a:b]`.
             start_v, stop_v = gen._lower_slice_bounds(stgt)
-            gen._rt_void('mojo_list_splice', [f"{lp}", f"{start_v}", f"{stop_v}", rhs])
+            # The kind of the slots `rhs` contributes, for the target's
+            # kinds row (`_kinds_splice_range`): `rhs`'s own row wins at run
+            # time, so this static element kind only describes an rhs that
+            # carries none (`x[0:1] = [7.5]`). 0 = not known.
+            _rhs_ct = gen._elem_types.get(_as_str(v))
+            _rhs_kind = (ginf._TUPLE_SLOT_KIND_BYTE.get(_as_str(_rhs_ct))
+                         if _rhs_ct else None)
+            gen._rt_void('mojo_list_splice',
+                         [f"{lp}", f"{start_v}", f"{stop_v}", rhs,
+                          f"'{_rhs_kind}'" if _rhs_kind else '0'])
         else:
             # `x[a:b:k] = y` — an "extended slice" assignment: no size
             # change, each selected slot overwritten in order, and Python

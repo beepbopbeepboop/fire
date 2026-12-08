@@ -681,7 +681,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_slot_kind': ['char', 'MojoList *', 'int64_t'],
     'mojo_list_sort': ['void', 'MojoList *', 'int', 'int', 'MojoList *'],
     'mojo_list_sorted_str': ['MojoList *', 'MojoList *'],
-    'mojo_list_splice': ['void', 'MojoList *', 'int64_t', 'int64_t', 'MojoList *'],
+    'mojo_list_splice': ['void', 'MojoList *', 'int64_t', 'int64_t', 'MojoList *', 'char'],
     'mojo_list_unmark_tuple': ['void', 'MojoList *'],
     'mojo_listdir': ['MojoList *', 'char *'],
     'mojo_listiter_new': ['int64_t', 'MojoList *'],
