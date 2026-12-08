@@ -279,8 +279,9 @@ POINTERS) is FIXED, its doc deleted per the queue rule. Landed:
 Three residuals the fix's verification measured and deliberately did not
 fix — each with its own doc: the runtime list-ordering family (sorted(),
 list-form min()/max(): `_mojo_sort_cmp`'s raw-word compares, and the
-list-form max answer FLIPS BETWEEN BUILDS — heap-address order) is
-`bugs/CODEGEN_sorted_bignum.md`; the min/max float fold (compares the box
+list-form max answer FLIPS BETWEEN BUILDS — heap-address order) was
+`CODEGEN_sorted_bignum`, fixed 2026-12-07 (see the section below); the
+min/max float fold (compares the box
 word as a double, returns a double rather than the winner as itself) is
 fixed; and the int-vs-float exactness above 2**53 (the native C promotion
 in the tail's generic arm and the helpers' 'd' arms — `2**53 + 1 ==
@@ -289,4 +290,50 @@ in the tail's generic arm and the helpers' 'd' arms — `2**53 + 1 ==
 Pinned: pydiff flow/42_bignum_order_cmp.py; test_regress's
 bignum_order_cmp; test_runtime_diff's int_overflow_unbounded ordering
 rows (three engines).
+
+## 2026-12-07 (third landing): the list-ordering machinery orders 'I' boxes by value
+
+The 2026-12-06 second landing fixed the comparison TAIL and min/max's
+INT fold; the runtime's sort/extreme C — which never re-enters codegen
+per comparison — was the residual it named, and it is fixed now
+(commit 2637c866f):
+
+- `_mojo_sort_cmp`'s default arm dispatches an 'I' box (either side)
+  through `mojo_cmp_word` — the comparison tail's exact limb answer, so
+  `sorted([2**100, 5, 2**99])` and the list-form min/max order by value
+  instead of by limb-vector heap address, and the between-builds flip is
+  gone (equal bignums answer 0, so the stable insertion sort's tie
+  behavior is unchanged). Plain words keep the native fast path;
+  DOUBLE's bits reinterpretation and STR/BYTES' content compares are
+  untouched.
+- A kinds row mixing int-family and 'd' slots now orders exactly
+  (`_mojo_mixed_num_cmp`: promotion decides when the doubles differ,
+  `_bi_cmp_double_bits` when it cannot, NaN answers 0 so selection keeps
+  the first element) — replacing the `(double)slot` promotion that
+  compared box POINTERS as doubles. `mojo_list_sort` and `mojo_sorted_kind`
+  let a numerically mixed row sort (CPython sorts `[1, 2.5]`); a
+  str-beside-int row is still the TypeError Python raises.
+- `_mojo_permute_by` resolves compare kinds per-pair from the row it
+  permutes in step with the slots.
+- `mojo_repr_list_kinds` reads the list's OWN row when it exists: an
+  in-place `.sort()`/`.reverse()`/`del` moves the slots with the row,
+  and a compile-time snapshot repr would describe each slot where the
+  literal put it (`xs.sort(); print(xs)` rendered the double slot's bits
+  as an integer).
+- `_bi_cmp_double` split into a raw-bits core + the box-word spelling,
+  and the minted bigint side is freed when it was minted (the leak the
+  int-float exactness work introduced; `bugs/CODEGEN_int_float_cmp_operand_swap.md`
+  carries the arm-level residuals of that work, still open).
+
+The fix EXPOSED a pre-existing residual it does not own: subscript reads
+after an in-place mutation still pick their accessor from the compile-
+time kinds snapshot (`xs.sort(); print(xs[0])`), filed as
+`bugs/CODEGEN_subscript_static_kinds_stale.md` with the measured table
+and both fix directions.
+
+Pinned: pydiff min/big_int_sorts.py; test_runtime_diff's
+bignum_list_ordering row (three engines — CPython witnesses all three);
+the stability shape (equal keys keep input order, observable via key=
+tags); the mutation battery (sort/reverse/del + print) measured in the
+fix round.
 

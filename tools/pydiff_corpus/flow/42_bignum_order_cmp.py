@@ -6,13 +6,16 @@
 # rounds the int to a double first). min/max's INT fold had the same
 # pointer-comparison gap and is routed through the same helper.
 #
-# Deliberately OUT of this row (filed residuals, measured unstable or
-# wrong): the float fold (`max(2**100, 2.5)` — CODEGEN_minmax_bignum),
-# the list-form min/max and sorted() (runtime word-ordering family —
-# CODEGEN_sorted_bignum; `max([2**100, 2**99])` flipped its answer
-# between two builds of the same program — heap-address order, exit 0),
-# and the int-vs-float exactness above 2**53 (CODEGEN_int_float_compare_
-# exactness). INT64_MIN-class literals would be spelled computed where
+# Deliberately OUT of this row (status as of 2026-12-07): the float fold
+# (`max(2**100, 2.5)`) is FIXED and measured right; the list-form min/max
+# and sorted() joined 2026-12-07 (2637c866f — the runtime list-ordering
+# machinery used to compare 'I' box words, so `max([2**100, 2**99])`
+# flipped its answer between two builds of the same program —
+# heap-address order, exit 0), pinned by min/big_int_sorts.py; and the
+# int-vs-float exactness above 2**53 is fixed, but the exactness work's
+# arm-level operand swap is a filed residual (CODEGEN_int_float_cmp_
+# operand_swap — `1e-9 > 0` answers inverted). INT64_MIN-class literals
+# would be spelled computed where
 # the parse-time wrap would taint the row (bugs/CODEGEN_huge_int_
 # literals_wrap_at_parse.md) — not an issue here; the (-2) ** 101
 # spelling below is the negative-bignum producer.

@@ -1677,8 +1677,10 @@ BUILTIN_PROGRAMS = {
     # ordering shapes with the same day's cmp-order fix (the comparison
     # tail and min/max's INT fold used to compare the 'I' box POINTERS —
     # `2 ** 100 > 2 ** 99` answered False by heap address; the list-form
-    # min/max and sorted() are a filed residual, CODEGEN_sorted_bignum,
-    # and stay out of this row). All three engines now agree row for row
+    # min/max and sorted() joined them 2026-12-07 (2637c866f — the
+    # runtime list-ordering machinery), pinned by the
+    # bignum_list_ordering row below, and stay out of this row). All three
+    # engines now agree row for row
     # on every shape here (verified 2026-12-06), so this is in
     # CPYTHON_COMPARABLE — the third opinion is the only witness that both
     # engines got it RIGHT and not merely that they agree.

@@ -50,7 +50,62 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
 - Pinned: pydiff `flow/42`, test_regress `bignum_order_cmp`,
   test_runtime_diff ordering rows.
 
+### Compiled path — single-store locals (81287974d)
+- A local whose ONLY store in the whole function is a foldable-constant
+  declaration IS that constant everywhere: `boundnames.single_store_names`
+  counts stores whole-function (incl. nested defs; nested-position stores
+  are ineligible; walrus/comprehension targets disqualify) and the
+  VarDecl/Assign hooks seed exactly the qualified names into a NEW
+  `_fw_const_locals` — not `_fw_locals` (the shift arm's contract gate
+  reads that set alone). The integer scalar CAST propagates census
+  plainness through the fixed-width boundary (`_fw_census_evidenced`);
+  the bitwise recorder keeps excluding census names (no boundary, no
+  seed). Pinned: test_regress's four `single_store_*` cases.
+
+### Compiled path — the list-ordering family (2637c866f)
+- The runtime's sort/extreme C compared element WORDS raw: an 'I' box
+  ordered by its limb-vector heap address, so `sorted([2**100, 5,
+  2**99])` came back in address order and list-form min/max FLIPPED
+  between builds. `_mojo_sort_cmp`'s default arm now dispatches 'I'
+  boxes through `mojo_cmp_word` (the comparison tail's exact answer);
+  numeric-mixed rows order exactly (`_mojo_mixed_num_cmp` — promotion
+  decides when the doubles differ, `_bi_cmp_double_bits` when it
+  cannot); `_mojo_permute_by` resolves kinds per-pair from the row it
+  permutes in step with the slots; `.sort()`/`sorted()` on a numeric
+  mixed row no longer raises (CPython sorts `[1, 2.5]`).
+- `mojo_repr_list_kinds` reads the list's OWN row when it exists: an
+  in-place mutation moves the slots with the row, and a compile-time
+  snapshot repr described each slot where the literal put it.
+- `_bi_cmp_double` split into a raw-bits core + the box-word spelling,
+  and its minted bigint side is freed when minted (the leak the
+  int-float exactness work introduced).
+- Pinned: pydiff `min/big_int_sorts.py`, test_runtime_diff's
+  three-engine `bignum_list_ordering` row. The subscript-read half of
+  the mutation staleness is filed, not fixed
+  (`CODEGEN_subscript_static_kinds_stale`).
+
+### Filed 2026-12-07 (measured, open)
+- `CODEGEN_unmarked_param_bignum_cmp` — an unannotated param receiving
+  a bignum is never marked; ordering compares run on the box POINTER
+  (engine divergence: interp -2^101 vs compiled 10 for the `hole` shape).
+- `CODEGEN_int_float_cmp_operand_swap` — the exact int-vs-float work
+  (5875b9c36) swaps operands without flipping the operator: every
+  ordering compare with the DOUBLE on the left answers inverted
+  (`1e-9 > 0` → False). Three sites measured; the fast-path gate and
+  the bitwise lane measured clean.
+- `CODEGEN_subscript_static_kinds_stale` — subscript reads after an
+  in-place mutation (sort/reverse/del) pick their accessor from the
+  compile-time kinds snapshot (pre-existing; exposed by the
+  list-ordering fix).
+
 ### Maintenance
+- Runtime build repair (7404d898a): the merged int-float exactness work
+  passed a `MojoBigInt *` to `_bi_cmp_double`'s `int64_t` parameter — a
+  hard gcc-15 error that broke every runtime build on that tree.
+- test_runtime_diff.py repair (8b0782938): merge d99e23004 left a
+  94-line unparseable fragment of the 1900+-line file; rebuilt as the
+  union of both parents' versions (a sweep found it the only corrupted
+  .py in the merge diff).
 - Peaks table re-measured (26610553b); live figures recounted after the
   header additions (240b6e44d — the rthdrscan ratchet was red at HEAD).
 - test_gimple's `comptime_for_int_list_keeps_int64_t` re-pinned to helper
@@ -76,28 +131,33 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
 
 ## What remains
 
-The queue is `bugs/` — **49 open docs** (34 top-level + 15 in `bugs/hard/`),
+The queue is `bugs/` — **53 open docs** (35 top-level + 18 in `bugs/hard/`),
 indexed by `bugs/OPEN_WORK.md` for the formal side. This file does not
 duplicate the list; the families, most recent first:
 
 - **Bignum-coverage residuals** (measured 2026-12-06/07 while fixing the
-  lineages above): `CODEGEN_sorted_bignum` (the runtime list-ordering
-  family — and list-form min/max FLIPS BETWEEN BUILDS, heap-address order;
-  the nondeterministic class), `CODEGEN_bitwise_bignum` (`& | ^ ~` on 'I'
+  lineages above): `CODEGEN_int_float_cmp_operand_swap` (the exact
+  int-vs-float compare swaps operands without flipping the operator —
+  every ordering compare with the double on the left answers inverted),
+  `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
+  bignum is never marked; ordering compares run on the box pointer),
+  `CODEGEN_subscript_static_kinds_stale` (subscript reads after an
+  in-place mutation use the stale compile-time kinds snapshot),
+  `CODEGEN_bitwise_bignum` (`& | ^ ~` on 'I'
   boxes; `~` rides `mojo_neg_word`, `& | ^` need a limb base conversion and
-  infinite two's complement), `CODEGEN_minmax_bignum` (the float fold),
-  `CODEGEN_int_float_compare_exactness` (the int side promotes to double;
-  wrong above 2**53), `CODEGEN_huge_int_literals_wrap_at_parse` (bare
+  infinite two's complement), `CODEGEN_huge_int_literals_wrap_at_parse` (bare
   out-of-int64 literals wrap at parse time in BOTH engines).
 - **fw-provenance follow-ups** (the BUG-2026-035 family): call_returns,
-  module_globals, struct_fields, single_store_const_locals — all minor
-  performance/corpus residuals.
+  module_globals, struct_fields — all minor
+  performance/corpus residuals. (single_store_const_locals landed
+  2026-12-07, 81287974d.)
 - `CODEGEN_arbitrary_precision.md` stays open as the staged project doc
-  (stages 1-2 landed; its Status carries the consumer-sweep measurements
-  and points at the residual docs above).
+  (stages 1-2 landed; its Status carries the consumer-sweep measurements,
+  the 2026-12-06/07 landing entries, and points at the residual docs above).
 - The gate/formal/GIR/GPU cluster and `bugs/hard/` are unchanged from
   earlier revisions.
 
-Suggested order (owner's call): `CODEGEN_sorted_bignum` first — the
-nondeterminism is the worst class measured — then
+Suggested order (owner's call): `CODEGEN_int_float_cmp_operand_swap`
+first — the measured inverted answers are user-visible today and the
+fix direction (a flip-table at three sites) is small — then
 `CODEGEN_huge_int_literals_wrap_at_parse`, then the bignum residuals.

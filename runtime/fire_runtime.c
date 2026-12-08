@@ -14372,7 +14372,7 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
      * that in-place mutation invalidates — a `.sort()` permutes the row with
      * the slots (and so do `reverse`, `del`, `remove`), and the repr must
      * describe each slot where it NOW is, not where the literal put it
-     * (CODEGEN_sorted_bignum: `xs = [3, 2**100, 2.5]; xs.sort(); print(xs)`
+     * (2637c866f: `xs = [3, 2**100, 2.5]; xs.sort(); print(xs)`
      * rendered the double slot's bits as an integer under the stale row).
      * The argument remains the source for lists that carry no row at all —
      * the `struct.unpack` format-string case this parameter was built for. */
@@ -18594,7 +18594,7 @@ static int _mojo_sort_cmp(int64_t a, int64_t b, int kind)
         /* 'I' boxes (unbounded ints) order by VALUE, not by their box word:
          * the raw compare below orders two bignums by their limb-vector heap
          * ADDRESSES — `sorted([2**100, 5, 2**99])` came back in address order
-         * and list-form min/max flipped between builds (CODEGEN_sorted_bignum).
+         * and list-form min/max flipped between builds (2637c866f).
          * `mojo_cmp_word`'s 'I' arm is the same answer the comparison tail
          * gives (exact limb ordering, guarded frees), and a plain word beside
          * an 'I' box is read as the int it is. Placed in the default arm so
@@ -18623,7 +18623,7 @@ static int _mojo_kind_numeric(int k)
 
 /* Is EVERY slot of a kinds row numeric (unrecorded bytes count as int)?
  * The mixed-kinds gate of _mojo_extreme_index, extracted so the sort paths
- * ask the same question (CODEGEN_sorted_bignum: the min/max mixed path and
+ * ask the same question (2637c866f: the min/max mixed path and
  * sorted()'s mixed fallback must agree on what "numeric mixed" means). */
 static int _mojo_kinds_numeric(const char *ks, int64_t n)
 {
@@ -18648,7 +18648,7 @@ static int _mojo_kinds_numeric(const char *ks, int64_t n)
  *
  * This replaces the `(double)slot` promotion the mixed min/max path used:
  * casting an 'I' box's WORD to a double compares two heap addresses (the
- * pointer-compare class of CODEGEN_sorted_bignum — max([2**100, 0.5]) was
+ * pointer-compare class of the list-ordering bug, fixed by 2637c866f — max([2**100, 0.5]) was
  * right only by the luck of the pointer's magnitude), and promoting a huge
  * plain int rounds where CPython is exact ([2**60 + 1, 0.5]-class ties). */
 static int _mojo_mixed_num_cmp(int64_t x, int kx, int64_t y, int ky)
@@ -18834,7 +18834,7 @@ static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
              * caller's resolved kind exactly (the row is that resolution's
              * first source), a non-uniform row gets the per-pair ordering —
              * the exact numeric compare for numeric kinds, the lenient
-             * left-kind answer otherwise (CODEGEN_sorted_bignum). With no
+             * left-kind answer otherwise (2637c866f). With no
              * row at all the caller's kind orders every pair, as before. */
             const char *row = keys ? (kk_new ? kk_new : kk)
                                    : (lk_new ? lk_new : lk);
