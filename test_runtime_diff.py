@@ -1743,6 +1743,30 @@ BUILTIN_PROGRAMS = {
             print((2 ** 100) ^ (2 ** 100))
             print(~(2 ** 100) == -(2 ** 100) - 1)
     """),
+    "set_ior_is_in_place": textwrap.dedent("""\
+        def collect(words):
+            acc = set()
+            for w in words:
+                part = set()
+                part |= {w, w + "x"}
+                acc |= part
+            return acc
+
+        def main():
+            s = {1, 2}
+            alias = s
+            s |= {3}
+            print(sorted(s), sorted(alias))
+            print(s is alias)
+            t = {10}
+            t |= t
+            print(sorted(t))
+            print(sorted(collect(["p", "q", "p"])))
+            u = set()
+            for i in range(6):
+                u |= {i % 3}
+            print(sorted(u))
+    """),
 }
 
 

@@ -3672,6 +3672,20 @@ def _gen_stmt_AugAssignStmt(gen, node):
             gen._rt_void('mojo_list_extend',
                          [f"{_as_str(_it_v)}", f"{_as_str(_ir_v)}"])
             return
+    # `s |= other` on a set is Python's IN-PLACE `set.__ior__`: it adds `other`'s elements to the
+    # SAME set. The fake BinaryOp below is `s = s | other`, which builds a whole new set (every
+    # element re-added, strings strdup'd) and leaves the old one behind; the compiler's own
+    # accumulation loops (`acc |= walk(child)`, 108 of them) were quadratic in that, and the
+    # self-hosted binary never frees the discarded copies (a live-allocation sample of
+    # `--dump-full fire.py` put ~2 GB of 25 in `mojo_set_union` alone).
+    if (base_op == '|'
+            and isinstance(node.target, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_set(_as_str(gen._type_of(node.target.name)))):
+        _st_t, _st_v = gen.lower_expr(node.target)
+        _sr_t, _sr_v = gen.lower_expr(node.value)
+        if gimple_ctypes.TypeLattice.is_set(_as_str(_sr_t)):
+            gen._rt_void('mojo_set_update', [f"{_as_str(_st_v)}", f"{_as_str(_sr_v)}"])
+            return
     if base_op in ('//', '**', '+', '-', '*', '/', '%', '|', '&', '^', '<<', '>>', '@'):
         if (base_op == '|'
                 and isinstance(node.target, gimple_ctypes.IdentExpr)

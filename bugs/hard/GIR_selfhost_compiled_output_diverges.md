@@ -567,6 +567,53 @@ Still open, in order:
 3. Live data is about 10 GB (CPython's peak for the same job); everything above that is garbage the compiled runtime
    never frees. Registry tables alone were 17 GB at 12 min (`_kinds` rows 40 B at load <= 0.5, `_PtrReg`).
 
+
+## Status 2026-12-08 (the dump parses and type-solves; it does not yet fit in memory)
+
+**Where it stands.** `cd stage2 && ./mojo --dump-full ../fire.py` no longer crashes: the rollback segfault
+(`list(d.keys() - snapshot)` read a list as a set's slot array in `compile_imported_module`) is fixed, and
+`module_shared` no longer drops. It still dies at the memory ceiling: footprint grows ~5-8 GB/min and a 90 GB
+ceiling is hit at ~11 minutes (60 GB at ~7). Footprint is `phys_footprint` (resident + compressed); RSS
+under-reads it by 2-3x once macOS compresses, so every RSS curve earlier in this doc under-states the
+growth. Use `footprint <pid>` (tools/memcap.py does).
+
+**Landed this round (each with the rebuild `bootstrap-stage1-transitive` + `bootstrap-stage2-cc` green):**
+- rollback maps scanned explicitly, not `d.keys() - snapshot` (2918576e5, was the exit-139 crash)
+- `py_tokenize_named` memoized on the source text (c07f17c60): a run made 29,970 tokenize calls over
+  312M characters of which only 4,331 sources were distinct (93% repeat); the per-character scan allocates
+  and nothing is freed, so the tokenizer was ~26 of 38 GB in the first allocation profile
+- `scan_imported_names` (3e594c438): the per-function `re.search(... re.M)` over the whole source in
+  `ModuleLoader.load_module_from_path` was ~45 of 57 GB of REQUESTED bytes (transient, freed by the regex
+  engine, so not live, but it dominated time)
+- compiled `s |= t` on a set is in place (`mojo_set_update`) like `list +=`; the interpreter rebound (an
+  alias did not see the update); `sorted({0, 1})` printed `[None, 1]` (63c4d5657, new
+  `set_ior_is_in_place` case in test_runtime_diff.py)
+- docstring self-import check skipped for an unchanged file it already passed; a module's lines split once
+  for `_signature_item_positions` (3d00bba39)
+
+**Measuring method that works (use it, do not re-derive):** a sampling `malloc` interposer that tracks LIVE
+sampled pointers (1 in 2048 by count, 8-frame backtrace, `free` removes) and dumps every 20 s; preload it
+with a `python3` launcher (`os.execve` with `DYLD_INSERT_LIBRARIES`; `/usr/bin/env` and `/bin/bash` strip
+`DYLD_*`); symbolize with `nm -n` plus the load address from `vmmap <pid> | grep __TEXT` (the slide the
+dylib reads is wrong). Attribute by OBJECT COUNT, not bytes: the big registry tables are single
+allocations and are missed by sampling. A `heap -s` at 31.6 GB footprint: 285M live malloc nodes, avg
+102 B, plus 5.2 GB / 2.1 GB registry tables.
+
+**Why it still does not fit.** ~170M live objects at 30 GB footprint; per object the registries (`_PtrReg`
+8 B x load 0.5, `_KindRow` 40 B x load 0.5) cost about as much as the payload. The live set is diffuse: no
+function holds more than ~15% (`ast_rewriter.candidate_rules` ~23M objects, `Parser.*` ~30M,
+`coro._walk` ~7M, ...). Chipping the top five lowers the rate but cannot make a 2900-import closure fit
+under 96 GB; completion needs memory REUSE.
+
+**Next steps, in order:**
+1. Extend `doc/OWNERSHIP_MODEL.md` Phase 3's automatic frees past functions with `try` / nested defs /
+   closures: most of the live objects are per-call temporaries of passes that return (candidate lists,
+   discriminator lists, `found = found + child.rules` concatenations, per-visit dicts).
+2. `candidate_rules`: avoid the per-node `found = found + x` / `frontier` / `nxt` lists and the per-gpath
+   `_term_discriminator` list (return a shared empty list when `child.rules` is empty).
+3. Slim the registries: a `_KindRow` only for lists that hold a non-int kind; an int-only list needs none.
+4. Only then a mark-sweep arena reset per top-level pass (every container is already in a `_PtrReg`).
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
