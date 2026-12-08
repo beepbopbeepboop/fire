@@ -2121,42 +2121,37 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 raise RuntimeError(
                     f"{tname!r}: {ginf.mixed_name_non_int64_refusal(vtype)}")
             gen._stored_kinds[_sk_key] = vtype
-        _orig_vtype = vtype
         _decl_t_before = _elem_name(gen.var_types.get(tname))
         if _mixed_box and not _keep_tagged_box:
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, tname)
             if gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tname), 'int64_t')):
                 _keep_tagged_box = True
-        # A tagged generator word cannot also hold a container/pointer value
-        # (the box has no container constructor/kind). Name the binding, the
-        # conflicting C type, and which side was the tagged word vs container,
-        # while keeping the substring "cannot also hold a value of another C
-        # type" that test_dict_slot_read_regression.py Test 2 asserts.
-        _tagged_mixed = ginf.tagged_mixed_name(gen, tname)
-        # Container/struct pointers (other than str `char *`) cannot be carried
-        # by the tagged box. Floats and strs are boxed above and are allowed.
+        # A name bound to a tagged generator word beside plain values is a
+        # box-holding local (`mixed_box_name` -> `tagged_mixed_name`): its C
+        # slot is the `int64_t` box, and a container is carried in that slot
+        # as its bare pointer word (`box_word_value`'s container arm, read
+        # back by kind through `mojo_len_word` / `mojo_cstr_or_int_str` ...),
+        # exactly as a container beside a scalar already is. So a container
+        # store into such a name, and a tagged word into a name that was
+        # declared a container, are not a representation conflict any more:
+        # both are carried by the one slot. The refusal below is left for a
+        # tagged word that reaches a container-declared name WITHOUT the name
+        # being box-holding, which no declaration rule produces today but
+        # which would otherwise be a silent C type mismatch.
+        _box_holding = ginf.mixed_box_name(gen, tname)
+        # Container/struct pointers (other than str `char *`) declared for a
+        # name that is not box-holding cannot take a tagged word.
         _unboxable_ptr = (
             _decl_t_before is not None
             and gimple_ctypes.TypeLattice.ends_in_star(str(_decl_t_before))
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_decl_t_before) or gimple_ctypes.TypeLattice.is_cstr(_decl_t_before)))
-        _unboxable_store = (
-            _orig_vtype is not None
-            and gimple_ctypes.TypeLattice.ends_in_star(str(_orig_vtype))
-            and not (gimple_ctypes.TypeLattice.is_const_cstr(_orig_vtype) or gimple_ctypes.TypeLattice.is_cstr(_orig_vtype)))
-        if _tagged_bind and _unboxable_ptr:
+        if _tagged_bind and _unboxable_ptr and not _box_holding:
             raise RuntimeError(
                 f"{tname!r}: a name bound to a container or pointer value "
                 f"(container value of C type '{_decl_t_before}') elsewhere in "
                 f"this function and also to a tagged generator word here "
                 f"cannot also hold a value of another C type; no "
                 f"representation holds both; refused")
-        if _unboxable_store and _tagged_mixed:
-            raise RuntimeError(
-                f"{tname!r}: a name bound to a tagged generator word elsewhere "
-                f"in this function and also to a container or pointer value "
-                f"(container value of C type '{_orig_vtype}') here cannot also "
-                f"hold a value of another C type; no representation holds "
-                f"both; refused")
         if (not _keep_tagged_box and _copy_src is not None
                 and ginf.tagged_next_bind_name(gen, _as_str(tname))):
             # The local is registered as a box by every store (the static
