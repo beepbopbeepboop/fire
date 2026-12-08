@@ -169,9 +169,13 @@ duplicate the list; the families, most recent first:
   arm, both-'d' comparisons spelled — its doc deleted per the queue
   rule.)
 - **fw-provenance follow-ups** (the BUG-2026-035 family): call_returns,
-  module_globals, struct_fields — all minor
-  performance/corpus residuals. (single_store_const_locals landed
-  2026-12-07, 81287974d.)
+  struct_fields — both minor performance/corpus residuals.
+  (single_store_const_locals landed 2026-12-07, 81287974d;
+  module_globals landed with the annotated-declaration whole-module
+  scan — an annotated fixed-width global whose every write is
+  fw-preserving reads native in read-modify-write; corpus case26 as
+  written (unannotated) stays dynamic until the single-write analysis
+  lands — its doc deleted per the queue rule.)
 - The arbitrary-precision (unbounded-int) project is complete: stages
   1-2 landed, the consumer sweeps measured, and every residual filed in
   its own doc above; its staged project doc is deleted per the queue

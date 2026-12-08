@@ -1913,6 +1913,19 @@ class GimpleGen:
         self._fw_locals: set = set()
         self._fw_temps: set = set()
         self._fw_block_frames: list[dict] = []
+        # Module-scoped fw provenance (CODEGEN_fw_provenance_module_globals):
+        # `(module, name)` pairs PROVEN to hold a plain int64 word at every
+        # read — an annotated fixed-width top-level declaration whose EVERY
+        # write in its module (top-level and inside every function) is
+        # fw-preserving, decided by a whole-module pre-scan in
+        # `gen_module_impl` BEFORE any body is lowered (a lowering-order
+        # discard could not be sound across functions: the writer may
+        # lower after the reader). Read-only during lowering —
+        # never reset per function (it is not a per-function table like
+        # `_fw_locals` above) and never snapshot-restored; entries are
+        # added atomically per module by the scan. Readers in
+        # `emit_exprs` consult it via `_fw_global_read`.
+        self._fw_globals: set = set()
         self._device_kernels: dict[str, bool] = {}
         self._device_parts: list[str] = []
         self._device_launch_args: dict = {}
