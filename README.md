@@ -81,10 +81,8 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
   int-float exactness work introduced).
 - Pinned: pydiff `min/big_int_sorts.py`, test_runtime_diff's
   three-engine `bignum_list_ordering` row. The subscript-read half of
-  the mutation staleness is fixed too: a literal-index read after
-  sort/reverse/del/pop/slice-assign follows the list's live kinds row
-  (pinned by `test_container_subscript_static_kinds.py` and the
-  three-engine `subscript_after_inplace_mutation` row).
+  the mutation staleness is filed, not fixed
+  (`CODEGEN_subscript_static_kinds_stale`).
 
 ### Filed 2026-12-07 (measured, open)
 - `CODEGEN_unmarked_param_bignum_cmp` — an unannotated param receiving
@@ -98,13 +96,10 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
   preserved end to end: the exact arm no longer swaps, and
   `mojo_cmp_ord`'s 'd' arm is order-aware; its doc is deleted per the
   queue rule).
-- Subscript reads after an in-place mutation (sort/reverse/del) picked
-  their accessor from the compile-time kinds snapshot (pre-existing;
-  exposed by the list-ordering fix). FIXED 2026-12-08: a value with a
-  live kinds row reads its slots through the runtime, and slice-assign
-  and `del x[a:b]` keep the row in step (`test_container_subscript_static_kinds.py`).
-- `CODEGEN_list_remove_float_needle` — `list.remove(<float>)` raises
-  ValueError where CPython removes the element (measured, open).
+- `CODEGEN_subscript_static_kinds_stale` — subscript reads after an
+  in-place mutation (sort/reverse/del) pick their accessor from the
+  compile-time kinds snapshot (pre-existing; exposed by the
+  list-ordering fix).
 
 ### Maintenance
 - Runtime build repair (7404d898a): the merged int-float exactness work
@@ -160,6 +155,8 @@ duplicate the list; the families, most recent first:
   and does not answer, `int(float)` saturates at INT64_MAX instead of
   boxing), `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
   bignum is never marked; ordering compares run on the box pointer),
+  `CODEGEN_subscript_static_kinds_stale` (subscript reads after an
+  in-place mutation use the stale compile-time kinds snapshot),
   `CODEGEN_huge_int_literals_wrap_at_parse` (bare out-of-int64 literals
   USED to wrap at parse time in both engines; decimal literals are now
   exact on all three — the hex/binary-past-2^64 and the folded
@@ -172,13 +169,9 @@ duplicate the list; the families, most recent first:
   arm, both-'d' comparisons spelled — its doc deleted per the queue
   rule.)
 - **fw-provenance follow-ups** (the BUG-2026-035 family): call_returns,
-  struct_fields — both minor performance/corpus residuals.
-  (single_store_const_locals landed 2026-12-07, 81287974d;
-  module_globals landed with the annotated-declaration whole-module
-  scan — an annotated fixed-width global whose every write is
-  fw-preserving reads native in read-modify-write; corpus case26 as
-  written (unannotated) stays dynamic until the single-write analysis
-  lands — its doc deleted per the queue rule.)
+  module_globals, struct_fields — all minor
+  performance/corpus residuals. (single_store_const_locals landed
+  2026-12-07, 81287974d.)
 - The arbitrary-precision (unbounded-int) project is complete: stages
   1-2 landed, the consumer sweeps measured, and every residual filed in
   its own doc above; its staged project doc is deleted per the queue

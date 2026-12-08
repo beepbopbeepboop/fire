@@ -150,9 +150,7 @@ small module + async runtime link, same tier as `gimple-async-runner`.
 
 ## Dependencies
 
-Requires part 1 of this split (landed: `_funcptr_target` in
-`mojo/backend_gimple/module_gen.py` redirects async names to `_start`,
-pinned by `test_async_fn_as_value.py`):
+Requires part 1 (`CODEGEN_contextlib_exit_wrapper_captured_callback-part1`):
 the test passes a compiled async function as a value, which only resolves
-once `_funcptr_target` redirects async names to `_start`.
+once `_funcptr_target` redirects async names to `_start`. Land part 1 first.
 Part 3 builds on this part's routing + generic awaiter.

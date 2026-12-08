@@ -2662,17 +2662,6 @@ def claim_loop_iterable_temp(gen, node, val: str, ctype: str) -> None:
     leaking it."""
     if not is_fresh_container_operand(gen, node, val):
         return
-    claim_fresh_temp(gen, val, ctype)
-
-
-def claim_fresh_temp(gen, val: str, ctype: str) -> None:
-    """Register `val` — a value the caller KNOWS is fresh and that only the
-    statement in hand consumes — for free at that statement's end, with the
-    matching cleanup thunk so an exception unwinding through it cannot leak
-    it. The half of `claim_loop_iterable_temp` that does not ask whether the
-    operand is fresh, for a lowering that CONSTRUCTED the value itself (a
-    `for k in d` over a runtime-keyed dict builds the keys() view, which no
-    source expression names)."""
     push_fn = owned_push_fn_for(gen, val, ctype)
     free_fn = owned_free_fn_for(gen, val, ctype)
     if push_fn == '' or free_fn == '':
@@ -3159,62 +3148,6 @@ def _dict_key_int(gen, name: str) -> bool:
     """True when the dict's keys are provably integers, so `keys()`/`items()`
     can be typed `int64_t` with no per-slot kinds row to consult."""
     return _dict_key_of(gen, name) == _DICT_KEY_INT_MARKER
-
-
-def dict_loop_key_domain(gen, it) -> str:
-    """The KEY DOMAIN of the dict that a LOOP iterable `it` names — `int`,
-    `str`, `mixed` — read from the same table `d.keys()`/`d.items()`/
-    `sorted(d)` type their views with (`_dict_key_of`), or '' when `it` does
-    not name a dict this compile can track (a call, a subscript, a field
-    read).
-
-    A bare `for k in d` used to be answered from `gen._int_keyed_dicts`
-    alone, i.e. only an ANNOTATED `Dict[Int, V]` name bound the integer. A
-    dict whose keys the compiler watched being STORED as integers
-    (`squares[i] = i * i`) is not in that set, and every other domain was
-    "the key's text". That made the loop the ONE view that disagreed with
-    `d.keys()` about what a key is: `sorted(squares.keys())` printed
-    `[-2, -1, 0]` while `for k in squares: print(k + 1)` concatenated the
-    decimal text (`-21`). Asking the SAME table for both is what keeps them
-    from disagreeing again.
-
-    Read by BOTH loop lowerings — the `for` statement
-    (`emit_loops._gen_for_iter`) and the comprehension
-    (`_lower_comprehension`'s dict arm) — so the two spellings of iteration
-    cannot drift apart either. The `int` answer takes the integer iterator /
-    a key list typed `int64_t`; `str` keeps the text iterator; `mixed` (only
-    the runtime knows a slot's kind) iterates the keys() view
-    (`lower_dict_keys_view`)."""
-    if not isinstance(it, gimple_ctypes.IdentExpr):
-        return ''
-    return _dict_key_of(gen, it.name)
-
-
-def lower_dict_keys_view(gen, dv: str) -> str:
-    """The `mojo_dict_keys` view of dict `dv`, typed and marked for a
-    RUNTIME-KINDED key domain — the exact list `for k in d.keys()` iterates,
-    so `for k in d` over a `mixed` dict and every `.keys()` loop cannot
-    disagree about whether a key is the object or its text spelling, by
-    construction rather than by two accessors kept in step.
-
-    The result is a `MojoList *` whose element type is `int64_t` and whose
-    per-slot kinds row is the runtime's: every slot comes back as its own
-    object (the integer, the None box, the tuple, the key text) and the
-    kinds-aware list reader a caller already has (`_gen_for_list` /
-    `_compr_list_loop`) yields the word every consumer dispatches on.
-
-    The result is FRESH (`mojo_dict_keys` is in `_FRESH_CONTAINER_RETURNS`,
-    and its key strings/objects are borrowed from the dict, not owned by the
-    list), so the caller owns it and must free it after its one consumer:
-    `claim_fresh_temp` for a loop STATEMENT, `free_fresh_container` after a
-    comprehension's loop."""
-    dptr = dv
-    if dv in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, dv)):
-        dptr = gen._coerce_to_type('int64_t', 'MojoDict *', dv)
-    keys = gen._rt_call('MojoList *', 'mojo_dict_keys', [dptr])
-    _elem_put(gen, keys, 'int64_t')
-    gen._word_mark_slot_kinds(keys)
-    return keys
 
 
 def _dict_key_runtime_kinded(gen, name: str) -> bool:

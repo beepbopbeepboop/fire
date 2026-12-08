@@ -2121,37 +2121,42 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 raise RuntimeError(
                     f"{tname!r}: {ginf.mixed_name_non_int64_refusal(vtype)}")
             gen._stored_kinds[_sk_key] = vtype
+        _orig_vtype = vtype
         _decl_t_before = _elem_name(gen.var_types.get(tname))
         if _mixed_box and not _keep_tagged_box:
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, tname)
             if gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tname), 'int64_t')):
                 _keep_tagged_box = True
-        # A name bound to a tagged generator word beside plain values is a
-        # box-holding local (`mixed_box_name` -> `tagged_mixed_name`): its C
-        # slot is the `int64_t` box, and a container is carried in that slot
-        # as its bare pointer word (`box_word_value`'s container arm, read
-        # back by kind through `mojo_len_word` / `mojo_cstr_or_int_str` ...),
-        # exactly as a container beside a scalar already is. So a container
-        # store into such a name, and a tagged word into a name that was
-        # declared a container, are not a representation conflict any more:
-        # both are carried by the one slot. The refusal below is left for a
-        # tagged word that reaches a container-declared name WITHOUT the name
-        # being box-holding, which no declaration rule produces today but
-        # which would otherwise be a silent C type mismatch.
-        _box_holding = ginf.mixed_box_name(gen, tname)
-        # Container/struct pointers (other than str `char *`) declared for a
-        # name that is not box-holding cannot take a tagged word.
+        # A tagged generator word cannot also hold a container/pointer value
+        # (the box has no container constructor/kind). Name the binding, the
+        # conflicting C type, and which side was the tagged word vs container,
+        # while keeping the substring "cannot also hold a value of another C
+        # type" that test_dict_slot_read_regression.py Test 2 asserts.
+        _tagged_mixed = ginf.tagged_mixed_name(gen, tname)
+        # Container/struct pointers (other than str `char *`) cannot be carried
+        # by the tagged box. Floats and strs are boxed above and are allowed.
         _unboxable_ptr = (
             _decl_t_before is not None
             and gimple_ctypes.TypeLattice.ends_in_star(str(_decl_t_before))
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_decl_t_before) or gimple_ctypes.TypeLattice.is_cstr(_decl_t_before)))
-        if _tagged_bind and _unboxable_ptr and not _box_holding:
+        _unboxable_store = (
+            _orig_vtype is not None
+            and gimple_ctypes.TypeLattice.ends_in_star(str(_orig_vtype))
+            and not (gimple_ctypes.TypeLattice.is_const_cstr(_orig_vtype) or gimple_ctypes.TypeLattice.is_cstr(_orig_vtype)))
+        if _tagged_bind and _unboxable_ptr:
             raise RuntimeError(
                 f"{tname!r}: a name bound to a container or pointer value "
                 f"(container value of C type '{_decl_t_before}') elsewhere in "
                 f"this function and also to a tagged generator word here "
                 f"cannot also hold a value of another C type; no "
                 f"representation holds both; refused")
+        if _unboxable_store and _tagged_mixed:
+            raise RuntimeError(
+                f"{tname!r}: a name bound to a tagged generator word elsewhere "
+                f"in this function and also to a container or pointer value "
+                f"(container value of C type '{_orig_vtype}') here cannot also "
+                f"hold a value of another C type; no representation holds "
+                f"both; refused")
         if (not _keep_tagged_box and _copy_src is not None
                 and ginf.tagged_next_bind_name(gen, _as_str(tname))):
             # The local is registered as a box by every store (the static
@@ -3538,16 +3543,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # negative-index / omitted-stop normalization) with slice READS
             # and `del x[a:b]`.
             start_v, stop_v = gen._lower_slice_bounds(stgt)
-            # The kind of the slots `rhs` contributes, for the target's
-            # kinds row (`_kinds_splice_range`): `rhs`'s own row wins at run
-            # time, so this static element kind only describes an rhs that
-            # carries none (`x[0:1] = [7.5]`). 0 = not known.
-            _rhs_ct = gen._elem_types.get(_as_str(v))
-            _rhs_kind = (ginf._TUPLE_SLOT_KIND_BYTE.get(_as_str(_rhs_ct))
-                         if _rhs_ct else None)
-            gen._rt_void('mojo_list_splice',
-                         [f"{lp}", f"{start_v}", f"{stop_v}", rhs,
-                          f"'{_rhs_kind}'" if _rhs_kind else '0'])
+            gen._rt_void('mojo_list_splice', [f"{lp}", f"{start_v}", f"{stop_v}", rhs])
         else:
             # `x[a:b:k] = y` — an "extended slice" assignment: no size
             # change, each selected slot overwritten in order, and Python
@@ -4343,47 +4339,6 @@ def _check_float_arm_into_annotated_pointer(gen, vtype, node=None) -> None:
         f"(fix the annotation or the returned value)")
 
 
-def _join_return_slot_types(prev: list, new: list) -> list | None:
-    """Join two `return` arms' per-slot C types into the one record a call
-    site may trust, or None when no single record is sound (the caller then
-    withdraws it and the value's runtime kinds row decides).
-
-    The join is PER SLOT, and only inside one storage class: the integer
-    word's spellings (`int64_t` for a variable arm, `int` for a literal arm,
-    `_Bool` for a bool arm, `char` for a byte arm) are one storage
-    (`mojo_list_append_int` in, `mojo_list_get_int` out) under three names,
-    so they join to `int64_t`. Any other disagreement in a slot — a pointer
-    against a word, a double against an int — varies the storage itself,
-    and no static accessor is sound for it, so the whole record is withdrawn
-    (None), exactly as the old all-or-nothing test did. What changes is only
-    that test's reach: `return complete, names` beside `return False, names`
-    disagrees on slot 0's SPELLING while agreeing on slot 1's `MojoSet *`,
-    and withdrawing the record for the spelling threw the unanimous pointer
-    slot away with it — a later caller's `names |= n` then read the set
-    through the boxed word path instead of as a set
-    (ownership_destruct.py's `_nested_capture_names`)."""
-    if len(prev) != len(new):
-        return None
-    _joined = []
-    for _i in range(len(prev)):
-        _a = _as_str(prev[_i])
-        _b = _as_str(new[_i])
-        if _a == _b:
-            _joined.append(_a)
-        elif ((gimple_ctypes.TypeLattice.is_int_word(_a)
-               or gimple_ctypes.TypeLattice.is_bool(_a)
-               or gimple_ctypes.TypeLattice.is_char(_a)
-               or gimple_ctypes.TypeLattice.is_uword(_a))
-              and (gimple_ctypes.TypeLattice.is_int_word(_b)
-                   or gimple_ctypes.TypeLattice.is_bool(_b)
-                   or gimple_ctypes.TypeLattice.is_char(_b)
-                   or gimple_ctypes.TypeLattice.is_uword(_b))):
-            _joined.append('int64_t')
-        else:
-            return None
-    return _joined
-
-
 def _gen_stmt_ReturnStmt(gen, node):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
@@ -4625,19 +4580,15 @@ def _gen_stmt_ReturnStmt(gen, node):
         # since unlike plain C it does not implicitly convert.
         #
         # The record is only sound while every `return` of the function
-        # states JOINABLE per-slot types (`_join_return_slot_types`): a body
-        # with two tuple returns of different shapes has no single answer,
-        # and the last one emitted used to stand for all of them: `min_max`
-        # returns `None, None` on its empty branch and `min(xs), max(xs)`
-        # otherwise, so the caller read the string branch's slots through
-        # whichever branch happened to be emitted last, and `r[0] + r[1]`
-        # added two string pointers (containers/38). A disagreement the join
-        # refuses — different arity, or a slot whose STORAGE class varies —
-        # withdraws the record: the value's runtime kinds row then decides,
-        # which is right because the branch taken is a run-time fact. A
-        # disagreement of SPELLING inside the integer word (`int64_t` here,
-        # `int` on a literal arm) joins instead, per slot, so it cannot take
-        # an agreeing slot's type down with it.
+        # states the SAME per-slot types. A body with two tuple returns of
+        # different shapes has no single answer, and the last one emitted used
+        # to stand for all of them: `min_max` returns `None, None` on its
+        # empty branch and `min(xs), max(xs)` otherwise, so the caller read
+        # the string branch's slots through whichever branch happened to be
+        # emitted last, and `r[0] + r[1]` added two string pointers
+        # (containers/38). A disagreement withdraws the record: the value's
+        # runtime kinds row then decides, which is right because the branch
+        # taken is a run-time fact.
         if gen.current_func_name and v in gen._tuple_slot_types:
             _fk_slots = gen._tuple_slot_types[v]
             _fk_prev = gen._return_slot_types.get(gen.current_func_name)
@@ -4645,13 +4596,15 @@ def _gen_stmt_ReturnStmt(gen, node):
                 pass
             elif _fk_prev is None:
                 gen._return_slot_types[gen.current_func_name] = _fk_slots
+            elif len(_fk_prev) != len(_fk_slots):
+                gen._return_slot_types.pop(gen.current_func_name, None)
+                gen._return_slot_types_conflict.add(gen.current_func_name)
             else:
-                _fk_joined = _join_return_slot_types(_fk_prev, _fk_slots)
-                if _fk_joined is None:
-                    gen._return_slot_types.pop(gen.current_func_name, None)
-                    gen._return_slot_types_conflict.add(gen.current_func_name)
-                else:
-                    gen._return_slot_types[gen.current_func_name] = _fk_joined
+                for _fk_i in range(len(_fk_prev)):
+                    if _as_str(_fk_prev[_fk_i]) != _as_str(_fk_slots[_fk_i]):
+                        gen._return_slot_types.pop(gen.current_func_name, None)
+                        gen._return_slot_types_conflict.add(gen.current_func_name)
+                        break
         # A returned WORD of unknown kind (a `pair[0]` subscript on an untyped
         # parameter, a dyn read): the caller must know the word may carry a
         # BOX. The value facts do not survive the `return`, so without this
@@ -7763,16 +7716,8 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         ginf.push_emit_frame(gen, _hframe)
     try:
         _bscope = ginf._open_block_scope(gen)
-        # Names the try body binds to a statically resolved import cannot
-        # fail to import, so this handler is dead for them: its re-import
-        # must not rebind them (see `_collect_body_import_arms`).
-        import mojo.backend_gimple.emit_funcs as _ggf_dead
-        _ggf_dead._push_dead_handler_imports(
-            gen, _ggf_dead._statically_bound_import_names(
-                gen, list(node.body or []) + list(getattr(node, 'else_body', None) or [])))
         for s in handler.body:
             gen.gen_stmt(s)
-        _ggf_dead._pop_dead_handler_imports(gen)
         ginf._close_block_scope(gen, _bscope)
     finally:
         if _hframe is not None:
