@@ -1683,10 +1683,9 @@ BUILTIN_PROGRAMS = {
     # CPYTHON_COMPARABLE — the third opinion is the only witness that both
     # engines got it RIGHT and not merely that they agree.
     # NOTE: `-9223372036854775808 - 1` is deliberately NOT here — its
-    # literal is out-of-int64 and WRAPS AT PARSE in both engines
-    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md); the engines agree
-    # with each other and disagree with CPython, which would fail the
-    # third-opinion check for a reason that bug owns.
+    # literal is out-of-int64 and WRAPS AT PARSE in both engines (fixed);
+    # the engines agree with each other and disagree with CPython, which
+    # would fail the third-opinion check.
     "int_overflow_unbounded": textwrap.dedent("""\
         def main():
             x = 1
