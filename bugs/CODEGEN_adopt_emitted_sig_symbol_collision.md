@@ -130,3 +130,56 @@ Next step (measure before any fix):
 Quick test to add once a branch is identified: `test_gimple_lint.py` or a new
 `test_gimple_import_ret_annotation.py`, two-unit case, assert one prototype per symbol with the
 annotated return ctype.
+
+## Done when
+
+`test_gimple_lint.py` (or a new `test_gimple_*.py` beside it) holds a two-unit case: importer
+`use.mojo` calls `lib.f(gen, val)` where `lib` has one overload whose return is `str | None` and one
+whose return is `Int`, both with the same mangled parameter tuple. `compile_to_gimple(do_imports=True)`
+must emit exactly one prototype per C symbol, and each prototype's return type must match its
+definition. The doc is deleted in the commit where that test passes.
+
+### 2026-12-08 (round 3): planning guide, no code change landed
+
+Measured with `compile_to_gimple` on scratch modules in `.tmp/repro/` (single-module, `--gb 8`
+not needed at this size). Each row is a separate experiment:
+
+- Loader scan (`ModuleLoader().load_module_from_path`): for an overloaded name the scan keeps the
+  FIRST overload's `c_return_type` (`module_loader.py` ~1375, `existing` branch) and emits
+  `signature = 'char * f (...)'`. So the bare-name import record carries the first overload's return.
+- `from lib import f` with `f(gen: GimpleGen, fname) -> str | None` plus a second overload
+  `f(gen: GimpleGen, fname: Int) -> Int`, call `f(gen, 3)` (`do_imports=True`): the two overloads hash
+  to DIFFERENT suffixes (`_ba2192` for the untyped one, `_ba2192_2` for the Int one, via the
+  duplicate-suffix disambiguation), each prototype and definition agree, and the call binds to the
+  UNTYPED overload (`_ba2192`, `char *`). No `conflicting types` here.
+- Same with the Int overload typed `(gen, fname: String)`: suffixes differ (`_74ddf0` vs `_ba2192`);
+  the call with an int literal binds to the `String` overload (`_74ddf0 (gen, _t3)`, `char *` param).
+- The clash class in the symptom (one symbol, two returns, same parameter tuple) therefore needs a
+  path that emits a prototype under a suffix WITHOUT the `_2` disambiguation. Not yet found.
+
+Candidate writer for the stray `int64_t` prototype (read, not yet reproduced):
+
+1. `mojo/backend_gimple/emit_calls.py` ~15041, `_imported_overload_call_symbol`: the extern for the
+   chosen overload is `_dret = imported_symbols[fname_raw].c_return_type or func_return_types[_sym]`.
+   It takes the BARE-NAME scan record, which is the first overload's return (see above), not the
+   chosen overload's `func_return_types[_sym]` that was just set from `_def`'s annotation. When the
+   chosen overload returns `int64_t` and the scan says `char *` (or the reverse), this emits an extern
+   whose return disagrees with its own definition. This is the one emitter in the call path that
+   reads the bare name instead of the chosen symbol, and the comment there ("so the two prototypes
+   cannot conflict") assumes the scan's return is the chosen overload's, which the first-overload
+   rule breaks. Repro to try next: choose the SECOND overload (its `_sym` returns `Int`) while the
+   scan record is the first's `char *`, with the two overloads' suffixes equal (no `_2` split).
+2. `mojo/backend_gimple/module_gen.py` ~13421 (empty-parameter arm): not the symptom (the symptom has
+   parameters). Still a real defect: a multi-token `return_type` falls back to `int64_t`. Fix only if
+   it is shown to fire.
+
+Next step:
+- Build the repro: two overloads of `f` in `lib`, same parameter tuple WITHOUT the `_2` split (both
+  untyped `fname`, or the same ctype), first returns `str | None`, second returns `Int`; importer calls
+  the second. Expect the stray `int64_t` extern from `_dret`. If it reproduces, the fix is at
+  `emit_calls.py` ~15041: `_dret` must be `func_return_types[_sym]` (the chosen overload's own return),
+  with the scan's return used only when the chosen overload has no annotation.
+- Quick test: the two-overload case above, asserting one prototype per symbol with the chosen
+  overload's return.
+- Separate bug found this round: a call with an int literal binds to a `String` overload of an
+  imported overload set. Filed as `bugs/CODEGEN_imported_overload_literal_binds_wrong_overload.md`.
