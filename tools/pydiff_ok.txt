@@ -124,7 +124,6 @@ flow/39_sentinel_loop.py
 flow/40_bool_ops_in_loop.py
 flow/41_int_overflow_shifts_div_m1.py
 flow/42_bignum_order_cmp.py
-flow/43_bignum_coercion_sites.py
 funcs/01_nested_read_outer.py
 funcs/02_nonlocal_counter.py
 funcs/03_make_adder_factory.py
@@ -251,7 +250,6 @@ params/37_immutable_arg_rebind.py
 params/38_mutual_recursion.py
 params/39_sorted_copy_vs_inplace.py
 params/40_dispatch_table_of_defs.py
-params/41_mutable_default_beside_module_global.py
 strings/01_fstring_ints.py
 strings/02_fstring_floats.py
 strings/03_fstring_str_bool_none.py

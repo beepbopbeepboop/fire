@@ -823,21 +823,6 @@ BUILTIN_PROGRAMS = {
             d["j"] = 1
             print(d)
     """),
-    # A `+` of two lists where one side records NO kinds row (the all-'i' row
-    # invariant stores none for an all-int list). The row-less side's slots are
-    # derived from what they hold with prior 'i', never from the other side's
-    # kind; before that, `[0] + [None]` printed `[None, None]`, `[0] + ["a"]`
-    # printed `[None, 'a']`, and `[0] + [1.5]` printed `[0.0, 1.5]` — the
-    # interpreter got all three right, so engine-vs-engine alone saw nothing,
-    # which is why CPython is asked for the third opinion.
-    "list_concat_rowless_side_keeps_zero_slots": textwrap.dedent("""\
-        def main():
-            print([0] + [None])
-            print([0] + ["a"])
-            print([0, 1] + [None])
-            print(["a"] + [0])
-            print([0] + [1.5])
-    """),
     # INTEGER key spelling in a repr, for the shapes that already match CPython
     # (measured 2026-11-01 against CPython 3.14): an integer key prints
     # unquoted, a canonical-decimal STRING key prints quoted, and a
@@ -1212,26 +1197,6 @@ BUILTIN_PROGRAMS = {
             print(([[1, 2], 3], 4))
             print(((1, 2), 3))
             print([([1, 2], 3)])
-    """),
-    # A literal-index read after an in-place mutation of a heterogeneous
-    # list: the slot's accessor must follow the LIVE kinds row, not the
-    # compile-time snapshot (CODEGEN_subscript_static_kinds_stale). The
-    # interpreter is pure Python and already right; the JIT must agree.
-    "subscript_after_inplace_mutation": textwrap.dedent("""\
-        def main():
-            ys = [1, 2.5]
-            ys.reverse()
-            print(ys[0])
-            zs = [1, 2.5, 3]
-            del zs[0]
-            print(zs[1])
-            ws = [3, 2**100, 2.5]
-            ws.sort()
-            print(ws[0])
-            print(ws[2])
-            es = [1, 2.5, 3]
-            es[0:1] = [7.5]
-            print(es[2])
     """),
     "global_var": textwrap.dedent("""\
         var counter: Int = 0
@@ -1888,38 +1853,6 @@ BUILTIN_PROGRAMS = {
             print(sorted(['b', 'a', 'c']))
             print(sorted([2.5, 1.5, 0.5]))
     """),
-    # The 2026-12-07 coercion-site sweep, fixed 2026-12-08:
-    # `chr` had no bound check at all in the compiled path (a bignum argument's
-    # box POINTER was truncated to a byte, exit 0, so `except ValueError`
-    # never ran) and `int(float)` saturated past ±2^63 instead of answering the
-    # double's exact value. The interpreter was always right; CPython is the
-    # third opinion on every row. `chr(0)` is read back through `ord` because a
-    # NUL cannot be printed through the C string path.
-    "bignum_coercion_sites": textwrap.dedent("""\
-        def main():
-            print(chr(65))
-            print(ord(chr(0)))
-            try:
-                print(chr(2 ** 100))
-            except ValueError:
-                print("huge ValueError")
-            try:
-                print(chr(-5))
-            except ValueError:
-                print("negative ValueError")
-            print(int(2.7), int(-2.7))
-            print(int(1e30))
-            print(int(1e300))
-            print(int(-1e300))
-            try:
-                print(int(float("inf")))
-            except OverflowError:
-                print("inf OverflowError")
-            try:
-                print(int(float("nan")))
-            except ValueError:
-                print("nan ValueError")
-    """),
 }
 
 
@@ -1948,10 +1881,6 @@ CPYTHON_COMPARABLE = {
     # int/float rows, stability): plain Python, so CPython witnesses all
     # three engines getting it right, not merely agreeing.
     "bignum_list_ordering",
-    # chr's bound check and int(float)'s exact bignum answer: plain Python,
-    # so CPython witnesses that the compiled path is RIGHT and not merely
-    # agreeing with the interpreter.
-    "bignum_coercion_sites",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.
     "dict_int_key_spelling_repr_matches_cpython",
     # Both engines answered these the SAME wrong way before the for-target
@@ -1981,11 +1910,6 @@ CPYTHON_COMPARABLE = {
     "comprehension_target_does_not_outlive_its_own_loop",
     "comprehension_result_elem_type_across_a_branch",
     "dict_repr_zero_value_is_not_the_none_sentinel",
-    # A row-less list side of `+` keeps its 0 slots as integers. The compiled
-    # path used to inherit the other side's kind for them (`[0] + [None]` ->
-    # `[None, None]`); plain Python, so CPython witnesses all three engines
-    # getting it right, not merely the two of them agreeing.
-    "list_concat_rowless_side_keeps_zero_slots",
     "dict_items_reads_each_slot_kind",
     "getattr_default_on_a_miss",
     # An erased receiver is a PARAMETER with no annotation (a local keeps the

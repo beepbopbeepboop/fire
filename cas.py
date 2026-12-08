@@ -82,13 +82,6 @@ ABI_VERSION = "2"
 _COMPILER_SOURCES = [
     'mlir.py', 'module_loader.py', 'stdlib_path.py', 'ast_rewriter.py',
     'generated_dispatch.py', 'fire_compiler.py',
-    # The public-spelling -> canonical-module table the PARSER applies
-    # (`max.gpu.host` -> `std.gpu.host`, part 3a). A change here changes which
-    # module a compiled program imports, so it is part of the compiler's own
-    # fingerprint; the import walk from fire.py reaches it through
-    # fire_compiler.py, so leaving it out is the silent-stale-cache class this
-    # list exists to prevent.
-    'module_aliases.py',
     'elaborate.py', 'monomorphize.py', 'comptime.py',
     'imports.py', 'reflect.py', 'build_stdlib_dylib.py',
     'version.py', 'build_config.py',
@@ -180,15 +173,6 @@ _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_runtime.c'),
     os.path.join('runtime', 'fire_metal.h'),
     os.path.join('runtime', 'fire_metal.m'),
-    # Textually included into fire_runtime.c / every emitted unit, so an edit changes the object
-    # whose key names only fire_runtime.c: the redirect header, the collector, the regex engine,
-    # and the coroutine units that include the redirect header.
-    os.path.join('runtime', 'fire_alloc_census.h'),
-    os.path.join('runtime', 'fire_gc.inc'),
-    os.path.join('runtime', 'fire_re_engine.inc'),
-    os.path.join('runtime', 'fire_coro.c'),
-    os.path.join('runtime', 'fire_coro_gen.c'),
-    os.path.join('runtime', 'fire_async_sched.c'),
 ]
 
 # In-process hit/miss instrumentation (and reset for tests).

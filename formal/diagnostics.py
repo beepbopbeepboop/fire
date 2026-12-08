@@ -189,25 +189,6 @@ def match_pattern_kind(pattern, bound=frozenset()) -> str:
     return "value"
 
 
-def class_pattern_duplicate_capture(pattern):
-    """The name captured twice by a `case C(n, n):` class pattern, or None.
-
-    CPython rejects a name bound by two positional sub-patterns at COMPILE time
-    (`multiple assignments to name 'n' in pattern`), so both lowering paths
-    refuse it rather than letting the second capture silently overwrite the
-    first. `_` binds nothing and may repeat.
-    """
-    seen = set()
-    for sub in getattr(pattern, 'args', None) or []:
-        name = getattr(sub, 'name', None)
-        if not isinstance(name, str) or name == '_':
-            continue
-        if name in seen:
-            return name
-        seen.add(name)
-    return None
-
-
 def match_pattern_refusal(kind: str, spelling: str, fn_name: str,
                           line: int = 0) -> str:
     """The refusal for one PEP 634 pattern, naming the CONSTRUCT.

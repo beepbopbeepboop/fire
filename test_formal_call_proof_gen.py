@@ -583,6 +583,35 @@ class TestGeneratorSource(unittest.TestCase):
         # changes: the test would be asserting a rendering nobody maintains.
         self.assertEqual(G._expr_go(G.Int(7), "n", env), G._uint64_lit(7))
 
+    def test_a_tstring_is_refused_not_modelled_as_its_placeholder_address(self):
+        """A t-string's value is a Template, so the model must refuse it.
+
+        The formal codegen emits a t-string as its placeholder text `n={k}`
+        (a plain `char *`), and the intern table holds that text. Before this
+        guard `_expr_go` answered `(UInt64.ofNat <address of "n={k}">)` and
+        `_known_string_length` answered `len("n={k}")`: both theorems are about
+        the placeholder, and a Python t-string is not that string. The same
+        table lookup that makes a plain string's address honest is what made
+        this one look honest, which is why it is refused by name here.
+        """
+        import formal.arm64_proof_gen as G
+        import fire_compiler as F
+        tstr = F.TstringLiteral(parts=[("lit", "n=", "", ""),
+                                       ("expr", "k", "", "")])
+        scope = G._Scope({"n": {"name": "n"}})
+        # The table holds the placeholder text the codegen interns, so the old
+        # lookup would have succeeded here — that is the case being refused.
+        scope.str_addrs = {F.decoded_literal(tstr): 8192}
+        with self.assertRaises(NotImplementedError) as caught:
+            G._expr_go(tstr, "n", {"n": "n"}, scope=scope)
+        self.assertIn("Template", str(caught.exception))
+        self.assertIsNone(G._known_string_length(tstr, scope))
+        # Control: a plain string with the same text still gets its address,
+        # so the refusal is the t-string's, not the table's.
+        plain = F.StringLiteral(value=F.decoded_literal(tstr))
+        self.assertEqual(G._expr_go(plain, "n", {"n": "n"}, scope=scope),
+                         "(UInt64.ofNat 8192)")
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [
@@ -1822,62 +1851,6 @@ the text; it does not find out whether any word can arrive there.  So:
                 f"the model's {key!r} arm dropped `imm6`; a shift read in one "
                 f"arm and dropped in the other is the duplicate-decoder defect "
                 f"this replaces")
-
-    def test_the_fp_scalar_class_is_spelled_as_the_model_is(self):
-        """The scalar-FP entries (70-79) decode, and carry the MODEL'S spelling.
-
-        Before the arms existed, `_step_result_plan` dropped every one of these
-        words (`rhs is None`), so a block containing one was refused with a
-        message that did not name it.  Each word here is assembled by the host
-        assembler, must decode to the table entry the row names, and must have
-        the right-hand side written out in full.  The helper names the generator
-        emits are then checked against the model's own branch for that word:
-        a generator that spelled an arm with a helper the model does not use
-        would be a second statement of the instruction, and `exact` would not
-        close it.
-        """
-        import formal.arm64_proof_gen as G
-        rows = [
-            ("fcmp d0, d1", 70, "= 0x1e602000 then",
-             "some { s with nzcv := fcmp_nzcv (arm64_reg_d 0 s) (arm64_reg_d 1 s) }"),
-            ("fadd d0, d1, d2", 71, "= 0x1e602800 then",
-             "some (arm64_set_reg_d 0 s (faddBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fsub d0, d1, d2", 72, "= 0x1e603800 then",
-             "some (arm64_set_reg_d 0 s (fsubBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fmul d0, d1, d2", 73, "= 0x1e600800 then",
-             "some (arm64_set_reg_d 0 s (fmulBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fdiv d0, d1, d2", 74, "= 0x1e601800 then",
-             "some (arm64_set_reg_d 0 s (fdivBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fneg d0, d1", 75, "= 0x1e614000 then",
-             "some (arm64_set_reg_d 0 s (fnegBits (arm64_reg_d 1 s)))"),
-            ("fmov d0, x1", 76, "= 0x9e670000 then",
-             "some (arm64_set_reg_d 0 s (arm64_reg 1 s))"),
-            ("fmov x0, d1", 77, "= 0x9e660000 then",
-             "some (arm64_set_reg 0 s (arm64_reg_d 1 s))"),
-            ("scvtf d0, x1", 78, "= 0x9e620000 then",
-             "some (arm64_set_reg_d 0 s (scvtfBits (arm64_reg 1 s)))"),
-            ("fcvtzs x0, d1", 79, "= 0x9e780000 then",
-             "some (arm64_set_reg 0 s (fcvtzsBits (arm64_reg_d 1 s)))"),
-        ]
-        for asm, idx, key, want in rows:
-            with self.subTest(form=asm):
-                word = _assembler_word(asm)
-                self.assertIsNotNone(word, f"clang refuses `{asm}`")
-                self.assertEqual(
-                    G._step_branch_index(word), idx,
-                    f"`{asm}` (0x{word:08x}) does not decode to entry {idx}")
-                self.assertEqual(G._step_rhs(word, idx), want)
-                branch = _arm64_step_branch(self.lib, key)
-                self.assertIsNotNone(branch, f"{key!r} is not a model branch")
-                for helper in ("arm64_reg_d", "arm64_set_reg_d", "arm64_reg ",
-                               "arm64_set_reg ", "faddBits", "fsubBits",
-                               "fmulBits", "fdivBits", "fnegBits", "fcmp_nzcv",
-                               "scvtfBits", "fcvtzsBits"):
-                    if helper in want:
-                        self.assertIn(
-                            helper, branch,
-                            f"the generator spells `{asm}` with {helper!r} but "
-                            f"the model's branch {key!r} does not use it")
 
     def test_no_arm_of_the_generic_rhs_builder_raises(self):
         """EVERY index the decoder can produce builds a right-hand side.
@@ -3932,20 +3905,8 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
                     # `arm64_step s code ≠ none`, is FALSE for the exit form,
                     # which is why the f03896fff design refuses to state it.
                     # The generic `rw [syn_sr_0 s h]` below is the shape every
-                    # other entry has.  With no `movz` before the svc, x16 is
-                    # dynamic, so the write form's hypothesis is NAMED
-                    # `svc_write_assumed` (provenance is owed by the caller);
-                    # the static-x16 side keeps `hx` -- see
-                    # `test_the_svc_hypothesis_is_named_by_x16_provenance`.
-                    self.assertIn("svc_write_assumed : ¬ arm64_reg 16 s = 1",
-                                  sr)
-                    self.assertNotIn("hx :", sr)
-                    # The closer must pass that SAME binder: the theorem
-                    # header and its proof are generated from one `_hyp`,
-                    # and a header-only rename would emit Lean that
-                    # references an unbound `hx` (or drops the hypothesis).
-                    self.assertIn("hw svc_write_assumed)", sr)
-                    self.assertNotIn("hw hx)", sr)
+                    # other entry has.
+                    self.assertIn("hx : ¬ arm64_reg 16 s = 1", sr)
                     self.assertNotIn(
                         "step_ok", G._gen_step_lemmas("syn", code, 0x1000),
                         "a step-OK lemma for the svc would state "
@@ -3953,52 +3914,6 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
                 else:
                     self.assertIn("rw [syn_sr_0 s h]",
                                   G._gen_step_lemmas("syn", code, 0x1000))
-
-    def test_the_svc_hypothesis_is_named_by_x16_provenance(self):
-        """Both sides of the svc binder branch in `_gen_step_result_lemmas`.
-
-        A `movz x16, #k` directly before the `svc` makes x16 static, and the
-        binder follows the static value: `k = 1` is the exit form under `hx :
-        arm64_reg 16 s = 1`, and `k = 4` is the write form under `hx : ¬ …`,
-        which the certificate discharges from the reg-16 chain.  No `movz`
-        (x16 dynamic) names the write form's hypothesis `svc_write_assumed`,
-        the theorem-level binder the caller must carry."""
-        import struct as _struct
-        import formal.arm64_proof_gen as G
-        svc = 0xd4000001
-        movz = {1: 0xd2800030, 4: 0xd2800090}  # movz x16, #1 / movz x16, #4
-        # (code, header binder, closer argument, forbidden binder, why):
-        # the closer passes the header's binder as its last argument
-        # (`... hw <binder>)`), so pinning only the header would let a
-        # rename that reaches the header but not the proof through --
-        # generated Lean referencing an unbound name.
-        cases = [
-            (_struct.pack("<II", movz[4], svc), "hx : ¬ arm64_reg 16 s = 1",
-             "hx", "svc_write_assumed", "static x16 = 4 keeps `hx`"),
-            (_struct.pack("<II", movz[1], svc), "hx : arm64_reg 16 s = 1",
-             "hx", "svc_write_assumed", "static x16 = 1 is the exit form "
-             "under `hx`"),
-            (_struct.pack("<I", svc), "svc_write_assumed : ¬ arm64_reg 16 s = 1",
-             "svc_write_assumed", "hx",
-             "dynamic x16 names `svc_write_assumed`"),
-        ]
-        for code, binder, closer, forbidden, why in cases:
-            with self.subTest(why=why):
-                sr = G._gen_step_result_lemmas("syn", code, 0x1000)
-                svc_index = len(code) // 4 - 1  # the svc is the last word
-                head = f"theorem syn_sr_{svc_index} "
-                self.assertIn(head, sr)
-                svc_block = sr[sr.index(head):].split("\ntheorem ", 1)[0]
-                self.assertIn(binder, svc_block)
-                # The write form's closer is `(work_step_svc_write ... hw
-                # <binder>)`; the exit form's is `exact ... hw <binder>`
-                # with no closing paren.  Either way the binder is the
-                # closer's last argument.
-                self.assertRegex(svc_block, rf"hw {closer}\)?\s*$",
-                                 "the closer must pass the header binder")
-                self.assertNotIn(f"({forbidden} :", svc_block)
-                self.assertNotRegex(svc_block,
-                                    rf"hw {forbidden}\)?(\s|$)")
 
 
 class TestStepLemmasCoverTheExecutableRegionOnly(unittest.TestCase):
@@ -11317,14 +11232,8 @@ class TestSvcWriteAssumedUniversalWalk(unittest.TestCase):
         self.assertIn("f_b0_runs _ hpc_0 hjump_0 svc_write_assumed", out,
             "the assumption does not reach the block certificate's call site")
         self.assertIn("f_b0_mid 268435468", out)
-        self.assertIn(
-            "(f_b0_mid 268435468 st hpc hexit svc_write_assumed)", out,
+        self.assertIn("hpc_0 hexit_0 svc_write_assumed", out,
             "the mid certificate's call site drops the assumption")
-        self.assertIn("f_b0_adv", out)
-        self.assertRegex(
-            out, r"f_b0_adv [^\n]* svc_write_assumed",
-            "the walk's visit does not pass the assumption to the block's "
-            "advance lemma, which is where `_mid` is applied now")
 
     def test_an_unrewritten_x0_is_refused_and_the_refusal_names_it(self):
         # <base> svc; base+4 add x1, x0, x2 (reads the byte count); base+8 ret

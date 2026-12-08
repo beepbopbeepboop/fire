@@ -81,10 +81,8 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
   int-float exactness work introduced).
 - Pinned: pydiff `min/big_int_sorts.py`, test_runtime_diff's
   three-engine `bignum_list_ordering` row. The subscript-read half of
-  the mutation staleness is fixed too: a literal-index read after
-  sort/reverse/del/pop/slice-assign follows the list's live kinds row
-  (pinned by `test_container_subscript_static_kinds.py` and the
-  three-engine `subscript_after_inplace_mutation` row).
+  the mutation staleness is filed, not fixed
+  (`CODEGEN_subscript_static_kinds_stale`).
 
 ### Filed 2026-12-07 (measured, open)
 - `CODEGEN_unmarked_param_bignum_cmp` — an unannotated param receiving
@@ -98,20 +96,10 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
   preserved end to end: the exact arm no longer swaps, and
   `mojo_cmp_ord`'s 'd' arm is order-aware; its doc is deleted per the
   queue rule).
-- Subscript reads after an in-place mutation (sort/reverse/del) picked
-  their accessor from the compile-time kinds snapshot (pre-existing;
-  exposed by the list-ordering fix). FIXED 2026-12-08: a value with a
-  live kinds row reads its slots through the runtime, and slice-assign
-  and `del x[a:b]` keep the row in step (`test_container_subscript_static_kinds.py`).
-- `list.remove(<float>)` raised ValueError where CPython removes the element:
-  the float needle was truncated to int64_t at the call site. FIXED
-  2026-12-08: `mojo_list_remove_double` compares each slot in its own kind
-  (`test_container_membership.py`). The same truncation hit `list.count` /
-  `list.index` with a float needle: a `2.5` needle counted the integer 2,
-  answering 0 / -1 (or the slot of a different value) silently. FIXED
-  2026-12-08: `mojo_list_count_double` / `mojo_list_index_double`, the same
-  per-slot rule (`test_container_membership.py`; its doc is deleted per the
-  queue rule).
+- `CODEGEN_subscript_static_kinds_stale` — subscript reads after an
+  in-place mutation (sort/reverse/del) pick their accessor from the
+  compile-time kinds snapshot (pre-existing; exposed by the
+  list-ordering fix).
 
 ### Maintenance
 - Runtime build repair (7404d898a): the merged int-float exactness work
@@ -162,15 +150,13 @@ indexed by `bugs/OPEN_WORK.md` for the formal side. This file does not
 duplicate the list; the families, most recent first:
 
 - **Bignum-coverage residuals** (measured 2026-12-06/07 while fixing the
-  lineages above): the item-4 coercion-site sweep (`chr` never checked its
-  bound, `range(2**100)` materialized and did not answer, `int(float)`
-  saturated at INT64_MAX) is FIXED 2026-12-08 — `chr` raises CPython's
-  ValueError, `int(float)` answers the double's exact integer and raises for
-  inf/NaN, and a range bound that cannot be materialized refuses with a
-  catchable OverflowError instead of OOM/hang. Its lazy-range direction
-  (`r = range(2**100); r[0]`) is still open, `CODEGEN_bignum_coercion_site_gaps`.
-  `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
+  lineages above): `CODEGEN_bignum_coercion_site_gaps` (the item-4
+  sweep: `chr` never checks its bound, `range(2**100)` materializes
+  and does not answer, `int(float)` saturates at INT64_MAX instead of
+  boxing), `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
   bignum is never marked; ordering compares run on the box pointer),
+  `CODEGEN_subscript_static_kinds_stale` (subscript reads after an
+  in-place mutation use the stale compile-time kinds snapshot),
   `CODEGEN_huge_int_literals_wrap_at_parse` (bare out-of-int64 literals
   USED to wrap at parse time in both engines; decimal literals are now
   exact on all three — the hex/binary-past-2^64 and the folded

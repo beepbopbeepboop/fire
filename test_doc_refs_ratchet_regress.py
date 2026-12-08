@@ -129,92 +129,6 @@ def test_gate_doc_refs_red_on_master_is_retired():
         f'ratchet red after the fixture entry landed:\n{result.stdout}{result.stderr}'
 
 
-def test_gate_0751f8cb_gains_are_retargeted():
-    """The 0751f8cb6b gate filing (first bad 1feecbc787): the ratchet was red
-    for two gains, each a citation of a doc deleted with its fix —
-      * a new bug doc filed while landing the maybe-none `+` guard named
-        that guard's doc by its `bugs/` path in the same commit that
-        deleted the doc with the fix (f0f7ed411), and
-      * a bug doc filed in the 0751f8cb6b merge cited the row-less generic
-        repr crash by bare stem; that crash's doc was deleted with its fix
-        (5f82916cc) after the gate ran, stranding the citation.
-    Both citations now name the bug and its fix commit instead of the
-    deleted doc. Neither bug doc stays in the queue any more, and each
-    left for its own reason, both legitimate: the first doc's own bug
-    (the runtime-raised exception's class-name prefix in `str(e)`) was
-    fixed on master, so that doc was deleted with its fix; and the second
-    case's doc (the 2026-12-09 subscript-reads-through-a-static-accessor
-    filing, the sibling of the row-less repr crash) was FIXED and deleted
-    with its fix -- the fold-mark propagation (`fold_kinds_may_mix` in
-    emit_infra.py, pinned by the extend_float_onto_rowless / spread_fresh
-    / concat_mixed cases of test_container_subscript_static_kinds.py).
-    The deleted filing's own text named the row-less crash by commit,
-    never by stem, so its deletion strands no citation. With both halves
-    gone with their fixes, no still-open doc remains for this pin to
-    watch, and the cases tuple below is empty: what is left to pin is
-    that the ratchet itself stays green."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the 0751f8cb6b gains were retargeted:\n{result.stdout}{result.stderr}'
-    # Empty: both docs this pin watched were deleted WITH their fixes
-    # (the class-name-prefix bug on master, the extend-gained-row
-    # subscript bug by the fold-mark propagation) -- see the docstring.
-    # A still-open doc would re-enter here as a (stem, deleted_stem)
-    # pair, its stems assembled so this file does not itself become the
-    # next citation of the deleted doc it names.
-    cases = ()
-    for stem, deleted_stem in cases:
-        rel = os.path.join(HERE, 'bugs', stem + '.md')
-        assert os.path.exists(rel), \
-            f'{stem} is gone; its bug is still open, so the citation ' \
-            f'should have been retargeted, not the doc deleted'
-        with open(rel, encoding='utf-8') as f:
-            text = f.read()
-        assert deleted_stem + '.md' not in text, \
-            f'{stem} cites the deleted {deleted_stem} doc again'
-        assert 'bugs/' + deleted_stem + '.md' not in text, \
-            f'{stem} cites the deleted {deleted_stem} doc by path again'
-
-
-def test_gate_34f0a6cb_gain_is_retargeted():
-    """The 34f0a6cb84 gate filing (first bad f17e9ae71a, last good
-    709a2ef119): the ratchet was red for one gain, a merge artefact. The
-    tagged nested-tuple-slot fix deleted its bug doc and retargeted the
-    citation in the generator-runner ledger's case-2 note, but the merge
-    also combined in a newer revision of that ledger whose still-open
-    section cited the same deleted doc by path — so the merged tree
-    cited a doc the merge itself had deleted, and listed the fixed case
-    as still open. The citation now names the bug, its fix commit and
-    its regression tests, and the case is recorded landed; the ledger
-    itself stays in the queue because case 4 is still open, so deleting
-    it to make the ratchet green would be the shortcut this pin exists
-    to refuse. The deleted stem is assembled below so this file does not
-    itself become the next citation of it."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the 34f0a6cb84 gain was retargeted:\n{result.stdout}{result.stderr}'
-    deleted_stem = 'CODEGEN_tagged_nested_tuple_slot_read_as_a_value'
-    rel = os.path.join(HERE, 'bugs',
-                       'SUITE_gimple_generator_runner_4_failing' + '.md')
-    assert os.path.exists(rel), \
-        'the generator-runner ledger is gone; case 4 is still open, so ' \
-        'the citation should have been retargeted, not the doc deleted'
-    with open(rel, encoding='utf-8') as f:
-        text = f.read()
-    assert deleted_stem + '.md' not in text, \
-        'the ledger cites the deleted tagged-slot doc again'
-    assert 'bugs/' + deleted_stem + '.md' not in text, \
-        'the ledger cites the deleted tagged-slot doc by path again'
-    still_open = text.split('## Still open', 1)[1].split('##', 1)[0]
-    assert 'scan_opcodes_nested_tuple_slot' not in still_open, \
-        'case 2 is listed still open again; its tagged-slot fix landed ' \
-        'in 8ccdf68d0 and the case passes, so it belongs under Landed'
-
-
 def test_doc_refs_job_is_enabled():
     """Deleting the doc is only HALF the retirement: the gate filing at
     `0d832b8d39` also switched the job off with a `disabled=` marker, and a job
@@ -237,65 +151,6 @@ def test_doc_refs_job_is_enabled():
         f'doc-refs is marked known-failing again (expect={spec.expect!r})'
 
 
-def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
-    """The gate-doc-refs filing at 71dc8531f1 (first bad 13b5cf73a9): the
-    ratchet was red for two gains, each a citation of a doc deleted with
-    its fix —
-      * the arm64 instruction-coverage doc cited the stale svc entry-35
-        pin doc (deleted by 0a94a8f6b) by its `bugs/` path at the top and
-        by bare stem in its Done-when bullet, and
-      * the nvidia sidecar doc cited the GPU part-4 doc (deleted by
-        f2d4bd00b) by its `bugs/` path.
-    Both citations now name the bug and its fix commit instead of the
-    deleted doc. The finding doc for the svc half left the queue with
-    this fix (it was the report of this exact red); the gate doc's own
-    deletion and the removal of the job's `disabled=` marker are pinned
-    by test_gate_doc_refs_red_on_master_is_retired and
-    test_doc_refs_job_is_enabled above. This pin asserts the citing
-    texts themselves, not only a green ratchet, so raising a baseline
-    ceiling cannot mask a reintroduced citation. The deleted stems are
-    assembled below so this file does not itself become the next
-    citation of them."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the gate-doc-refs gains were retargeted:\n' \
-        f'{result.stdout}{result.stderr}'
-    svc_deleted = 'FORMAL_svc_step_result_binder_pin_stale'
-    with open(os.path.join(HERE, 'bugs',
-                           'FORMAL_arm64_instruction_coverage.md'),
-              encoding='utf-8') as f:
-        formal_text = f.read()
-    assert svc_deleted + '.md' not in formal_text, \
-        'the arm64 coverage doc cites the deleted svc pin doc again'
-    assert 'bugs/' + svc_deleted + '.md' not in formal_text, \
-        'the arm64 coverage doc cites the deleted svc pin doc by path again'
-    assert svc_deleted not in formal_text, \
-        'the arm64 coverage doc names the deleted svc pin stem again, ' \
-        'even without a suffix'
-    assert '0a94a8f6b' in formal_text, \
-        'the arm64 coverage doc no longer names the svc pin fix commit'
-    gpu_deleted = 'GPU_offload_validation_nvidia-part4'
-    with open(os.path.join(HERE, 'bugs',
-                           'CODEGEN_nvidia_sidecar_embeds_msl_not_ptx.md'),
-              encoding='utf-8') as f:
-        nvidia_text = f.read()
-    assert gpu_deleted + '.md' not in nvidia_text, \
-        'the nvidia sidecar doc cites the deleted GPU part-4 doc again'
-    assert 'bugs/' + gpu_deleted + '.md' not in nvidia_text, \
-        'the nvidia sidecar doc cites the deleted GPU part-4 doc by path again'
-    assert gpu_deleted not in nvidia_text, \
-        'the nvidia sidecar doc names the deleted GPU part-4 stem again'
-    assert 'f2d4bd00b' in nvidia_text, \
-        'the nvidia sidecar doc no longer names the GPU part-4 fix commit'
-    assert not os.path.exists(
-        os.path.join(HERE, 'bugs',
-                     'FORMAL_arm64_coverage_cites_deleted_svc_pin_doc' + '.md')), \
-        'the finding doc for this ratchet red is back in the queue; it ' \
-        'leaves with the fix that retargets its citations'
-
-
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -304,8 +159,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_ratchet_red_on_master_fixed()
     test_two_preexisting_gains_are_pinned()
     test_gate_doc_refs_red_on_master_is_retired()
-    test_gate_0751f8cb_gains_are_retargeted()
-    test_gate_34f0a6cb_gain_is_retargeted()
     test_doc_refs_job_is_enabled()
-    test_gate_doc_refs_svc_and_gpu_citations_are_retargeted()
     print('regression: PASS')

@@ -3,13 +3,9 @@ Lib/contextlib.py — an `async def inner(*args, **kwds)` whose body is
 `async with self._recreate_cm(): return await func(*args, **kwds)`.
 
 Compile-only: the cpp coroutine backend must accept the module (no fallback
-refusal) and emit a co_await. Covers the integration shape: an `async with`
-over a method-produced context manager inside a decorator's nested `async
-def`, returning `await` of a CAPTURED callable parameter with a star-args
-spread. (The tracking doc was deleted once this test went green; the
-defects were the `return self` __aenter__ refusal and the param-callee
-await refusal.) Depends on part1 (vararg __aexit__ await) and part2
-(param-callee star-args).
+refusal) and emit a co_await. Covers the doc
+bugs/CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit-part3.md.
+Depends on part1 (vararg __aexit__ await) and part2 (param-callee star-args).
 """
 import os
 import sys

@@ -3400,26 +3400,21 @@ def _tracked(root):
     return sorted(regs), sorted(cells), upto
 
 
-def _peel_triples(node, cells):
-    """The `(kind, store address, cell)` peels THIS step's store needs.
+def _abs_peel(node, cells):
+    """The `rw`s that take THIS step's store off each tracked cell.
 
     A store is at `(address, value)` — the abstract machine's own record of it —
     and a cell is one of the addresses `_tracked` says a decision may read. Three
     cases, all from the library and all with a side condition Lean can decide,
     because the address is a LITERAL by the time this runs: the store lands
-    exactly on the cell (`same`, `mem_read_bytes_write_same`, which reads the
-    value back and masks it to `lowMask 8`), or it is wholly above the cell
-    (`above`), or wholly below (`below`). A partial overlap cannot arise:
-    every store on this path is eight bytes wide, so two of them either
-    coincide or are disjoint.
+    exactly on the cell (`mem_read_bytes_write_same`, which reads the value back
+    and masks it to `lowMask 8`), or it is wholly above the cell
+    (`mem_read_bytes_write_above`), or wholly below (`…_below`). A partial
+    overlap cannot arise: every store on this path is eight bytes wide, so two
+    of them either coincide or are disjoint.
 
     Nothing is returned for a step that did not store, which is the common case
     on a path: the cell's value is then the previous fact's, verbatim.
-
-    The triple, not the spelled application, is the unit of identity: the same
-    store address peeling the same cell recurs at step after step on a long
-    path (108 above/below applications for 81 distinct triples on
-    `list_literal_index`), and it is the triple that `_abs_peel` names once.
     """
     if node.write is None:
         return []
@@ -3427,61 +3422,13 @@ def _peel_triples(node, cells):
     out = []
     for c in cells:
         if addr == c:
-            out.append(("same", addr, c))
+            out.append("mem_read_bytes_write_same _ %d _" % c)
         elif addr + 8 <= c:
-            out.append(("above", addr, c))
+            out.append("mem_read_bytes_write_above _ %d _ 8 8 %d (by decide)"
+                       % (addr, c))
         elif c + 8 <= addr:
-            out.append(("below", addr, c))
-    return out
-
-
-def _peel_fact_line(name, triple):
-    """The ONE quantified fact spelling `triple`, as a `have` line's text.
-
-    The shape is the leaf `key` lemma's (`emit_terminates`' closing read): a
-    `∀ m v` statement over the fixed literal address pair, proved by one
-    application of the library lemma.  The above/below side condition is the
-    single `(by decide)` inside that proof — proved once here instead of at
-    every citing step.  The `same` case keeps its value/mask reading
-    (`v &&& lowMask 8`); only its repetition is removed.
-    """
-    kind, addr, cell = triple
-    if kind == "same":
-        return ("have %s : ∀ (m : Nat → UInt8) (v : UInt64), "
-                "mem_read_bytes (mem_write_bytes m %d v 8) %d 8 "
-                "= v &&& lowMask 8 "
-                ":= fun m v => mem_read_bytes_write_same m %d v 8"
-                % (name, addr, cell, addr))
-    lemma = ("mem_read_bytes_write_above" if kind == "above"
-             else "mem_read_bytes_write_below")
-    return ("have %s : ∀ (m : Nat → UInt8) (v : UInt64), "
-            "mem_read_bytes (mem_write_bytes m %d v 8) %d 8 "
-            "= mem_read_bytes m %d 8 "
-            ":= fun m v => %s m %d v 8 8 %d (by decide)"
-            % (name, addr, cell, cell, lemma, addr, cell))
-
-
-def _abs_peel(node, cells, peel_names):
-    """The `rw` names that take THIS step's store off each tracked cell.
-
-    `peel_names` is the walk's name supply — a `{triple: name}` dict owned by
-    `emit_terminates` — and this is the only place it grows: a triple seen for
-    the first time takes the next `hpeel<j>` name, and every later step that
-    needs the same triple cites that name.  Naming is deliberately by first
-    USE in walk order, so the supply holds exactly the triples the emitted
-    `rw`s cite — no unused facts, no missing ones — and `emit_terminates`
-    splices the corresponding `_peel_fact_line`s in before the walk, where
-    every citing step is in their scope.  Spelling the application inline
-    instead re-elaborates the address pair and re-decides the side condition
-    at every citing step, which is the per-step cost this exists to remove.
-    """
-    out = []
-    for triple in _peel_triples(node, cells):
-        name = peel_names.get(triple)
-        if name is None:
-            name = "hpeel%d" % len(peel_names)
-            peel_names[triple] = name
-        out.append(name)
+            out.append("mem_read_bytes_write_below _ %d _ 8 8 %d (by decide)"
+                       % (addr, c))
     return out
 
 
@@ -3534,98 +3481,6 @@ _MEM_LEMMAS = ("x86_set_reg_mem", "x86_set_xmm_mem", "x86_flags_logic_mem",
                "x86_flags_add_mem", "x86_flags_sub_mem",
                "x86_set_reg_narrow_mem", "x86_set_flag4_mem",
                "x86_shift_post_mem")
-
-#: The Lean type of each placeholder a register-only successor template uses,
-#: for the named memory-invariance fact that quantifies over it.  The types are
-#: the model's own: `x86_get_reg`/`x86_set_reg` take a `Nat` register index,
-#: `x86_rex_b`/`x86_rex_r` take the `UInt8` REX byte, `x86_eff_addr` takes a
-#: `Nat` base and an `Int` displacement, `rip` is a `Nat`, `$modrm` is the raw
-#: ModRM byte (`.toNat` is applied to it), and the flag
-#: expressions `$fa`/`$fs`/`$fc`/`$fl` are whole `x86_flags_*` states.  A
-#: placeholder missing from this table is an error in `_mem_fact_args`, not a
-#: guess: an untyped binder would make Lean infer it from the first use, which
-#: is a different statement for every form.
-_MEM_FACT_TYPES = {
-    "rex": "UInt8", "reg": "Nat", "rm": "Nat", "dst": "Nat", "m": "Nat",
-    "cc": "Nat", "next": "Nat", "tgt": "Nat", "fall": "Nat", "rip": "Nat",
-    "digit": "Nat", "k": "Nat", "rmv": "Nat",
-    "disp": "Int", "off": "Int", "imm": "UInt64", "res": "UInt64",
-    "modrm": "UInt8",
-    "fa": "X86State", "fs": "X86State", "fc": "X86State", "fl": "X86State",
-}
-
-_PLACEHOLDER = re.compile(r"\$([A-Za-z][A-Za-z0-9_]*)")
-
-
-def _register_only(node):
-    """Does this step write no memory, so its `hmem` fact is the one to state?
-
-    Read off the walk's own `stores`, and not the abstract machine's write list,
-    which a store at an unknown address clears (see `_store_of`).  The walk's
-    `hmem` emission and the named facts' collector both use THIS predicate, so
-    the one cannot name a fact the other never states.
-    """
-    return not node.stores and node.kind not in ("leaves",)
-
-
-def _mem_fact_name(form):
-    """The name of a register-only FORM's memory-invariance fact."""
-    return "x86_mem_fact_" + re.sub(r"[^A-Za-z0-9]", "_", form)
-
-
-def _mem_fact_args(form):
-    """The placeholders of `_SUCCS[form]` other than `$s`, in first-use order.
-
-    Each becomes one binder of the form's named fact, so an instance of the
-    successor is an instance of the fact, and `exact <fact> _ _ ...` unifies
-    the binders with the step's own values.
-    """
-    names = [n for n in dict.fromkeys(_PLACEHOLDER.findall(_SUCCS[form]))
-             if n != "s"]
-    for n in names:
-        if n not in _MEM_FACT_TYPES:
-            raise ValueError(
-                "_SUCCS[%r] uses placeholder $%s, which has no entry in "
-                "_MEM_FACT_TYPES, so its memory-invariance fact cannot be "
-                "stated" % (form, n))
-    return names
-
-
-def _mem_fact_lines(form):
-    """The named memory-invariance fact of a register-only FORM, as Lean lines.
-
-    Quantified over the state and every value the form's successor template
-    mentions, so it is stated ONCE per form and every step of that form is an
-    application of it.  Its proof is the `_MEM_LEMMAS` simp, spelled here and
-    nowhere else.  A form whose successor writes memory cannot be stated this
-    way, and the emitter refuses rather than emit a false fact.
-    """
-    if form in _STORE_FORMS:
-        raise ValueError("_SUCCS[%r] writes memory; it has no register-only "
-                         "memory-invariance fact" % form)
-    args = _mem_fact_args(form)
-    binders = " ".join("(arg_%s : %s)" % (n, _MEM_FACT_TYPES[n]) for n in args)
-    succ = _PLACEHOLDER.sub(
-        lambda mo: "s" if mo.group(1) == "s" else "arg_" + mo.group(1),
-        _SUCCS[form])
-    return [
-        "theorem %s (s : X86State) %s :" % (_mem_fact_name(form), binders),
-        "    (%s).mem = s.mem := by" % succ,
-        "  first | rfl | simp only [%s]" % ", ".join(_MEM_LEMMAS),
-        "",
-    ]
-
-
-def _register_only_forms(root):
-    """Every register-only FORM the tree walks, each once, in first-use order."""
-    seen = []
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if _register_only(node) and node.form not in seen:
-            seen.append(node.form)
-        stack.extend(reversed(node.kids))
-    return seen
 
 #: The state-valued wrappers' DEFINITIONS, which the same file needs
 #: unfolded for a different projection.  `_MEM_LEMMAS` gets `.mem` through a
@@ -4071,11 +3926,6 @@ def emit_terminates(path):
     # admitted closing `hrip` — five holes a reader cannot see from the verdict
     # line, which said "proved, 1 sorry" for all five.  The count is printed
     # beside the verdict now, and it is the number to watch.
-    # One named memory-invariance fact per register-only FORM, before the
-    # theorem that cites them: each `hmem{k}` is an application of its form's
-    # fact (see the walk).  They are top-level, so the theorem sees them.
-    for form in _register_only_forms(root):
-        out.extend(_mem_fact_lines(form))
     out.append("/-- For EVERY input, the model runs this image to one of %d halt\n"
                "    addresses: the exit sentinel, or a `call` that leaves the image.\n"
                "    The path tree is walked once per branch outcome; the holes this\n"
@@ -4120,14 +3970,6 @@ def emit_terminates(path):
     # attempted in full or admitted — see there for why crossing a frame is what
     # makes the difference.
     crossed = [False]
-
-    # The walk's peel name supply: `{triple: hpeel<j>}`, filled by `_abs_peel`
-    # in first-use order as `emit_value_facts` runs.  The facts themselves are
-    # spliced into `out` before the walk's lines once the walk has run (see
-    # the foot of this function), so every citing step — on either arm of a
-    # fork — is in their scope, and the supply holds exactly the triples the
-    # emitted `rw`s cite.
-    peel_names = {}
 
     def walk(node, state, ind, cases, rules, hs_in=None, hs_path=(),
              fs_path=(), hmem_path=(), mem_path=(), hval_base=None):
@@ -4236,13 +4078,11 @@ def emit_terminates(path):
                 simp.append(hmem_fact)
             emit("  simp [%s]" % ", ".join(dict.fromkeys(simp)))
             # A store at this step is PEELLED off the cells the facts track, with
-            # the library's own disjointness lemma, named once per distinct
-            # (kind, address, cell) triple (`_abs_peel`'s name supply) so the
-            # side condition is decided in the fact's proof and not again at
-            # every citing step — which is what one more step of unfolding
-            # buys, and what the whole chain would have cost if it were the
-            # chain's job.
-            peel = _abs_peel(node, cells, peel_names)
+            # the library's own disjointness lemma and a side condition Lean can
+            # decide because the address is a literal by then — which is what one
+            # more step of unfolding buys, and what the whole chain would have
+            # cost if it were the chain's job.
+            peel = _abs_peel(node, cells)
             if peel:
                 emit("  <;> rw [%s]" % ", ".join(peel))
                 # …and the previous fact AGAIN, because the peel has just
@@ -4332,7 +4172,7 @@ def emit_terminates(path):
             emit("have hpop%d : (mem_read_bytes %s.mem (%s.rsp.toNat) 8).toNat"
                  " = %d := by" % (k, state, state, ret_to))
             hmem_for_read = hmem_path
-            if _register_only(node):
+            if not node.stores and node.kind not in ("leaves",):
                 hmem_for_read = hmem_path + ("hmem%d" % (k + 1),)
             mem_for_read = mem_path
             if node.stores:
@@ -4374,17 +4214,12 @@ def emit_terminates(path):
         # the walk's write list, which a store at an unknown address CLEARS --
         # record that memory is unchanged so we can skip reconstructing it.
         hmem_fact = None
-        if _register_only(node):
+        if not node.stores and node.kind not in ("leaves",):
             emit("have hmem%d : %s.mem = %s.mem := by" % (k + 1, nxt, state))
             hmem_fact = "hmem%d" % (k + 1)
-            # The FORM's named fact, applied: the state and every value of the
-            # successor are the fact's binders, and `_` unifies each with this
-            # step's own term.  No `simp` runs here; the `_MEM_LEMMAS` proof is
-            # the named fact's, and it is spelled once per form, not per step.
+            hmem_simp = ", ".join(_MEM_LEMMAS)
             emit("  rw [hs%d]" % (k + 1))
-            emit("  all_goals exact %s%s" % (
-                _mem_fact_name(node.form),
-                " _" * (1 + len(_mem_fact_args(node.form)))))
+            emit("  all_goals first | rfl | simp only [%s]" % hmem_simp)
         emit_value_facts(node, nxt, k + 1, fs_path + (node.form,), hval_base,
                          hmem_fact)
         # `x86_exec_go_exit_step`'s second argument is `h_not_exit : s_k.rip ≠
@@ -4445,7 +4280,7 @@ def emit_terminates(path):
                 emit("by_cases hc%d : x86_cond %d %s = true" % (k, cc, state))
                 emit("\u00b7")
                 hmem_this_local = hmem_path
-                if _register_only(node):
+                if not node.stores and node.kind not in ("leaves",):
                     hmem_this_local = hmem_path + ("hmem%d" % (k + 1),)
                 mem_this_local = mem_path
                 if node.stores:
@@ -4492,7 +4327,7 @@ def emit_terminates(path):
             # this very condition, and without it every later step on this path
             # would be proving an `if`.
             hmem_this_local = hmem_path
-            if _register_only(node):
+            if not node.stores and node.kind not in ("leaves",):
                 hmem_this_local = hmem_path + ("hmem%d" % (k + 1),)
             mem_this_local = mem_path
             if node.stores:
@@ -4550,7 +4385,7 @@ def emit_terminates(path):
             # `s{k+1}` and not `s{k}` -- the same off-by-one the peel below
             # needed, and the reason `hs` is built above.
             hmem_for_hrip = hmem_path
-            if _register_only(node):
+            if not node.stores and node.kind not in ("leaves",):
                 hmem_for_hrip = hmem_path + ("hmem%d" % (k + 1),)
             mem_for_hrip = mem_path
             if node.stores:
@@ -4603,7 +4438,7 @@ def emit_terminates(path):
             return
 
         hmem_this_local = hmem_path
-        if _register_only(node):
+        if not node.stores and node.kind not in ("leaves",):
             hmem_this_local = hmem_path + ("hmem%d" % (k + 1),)
         mem_this_local = mem_path
         if node.stores:
@@ -4626,17 +4461,7 @@ def emit_terminates(path):
         out.append("    simp [i0, X86State.init, x86_get_reg, mem_read_bytes]")
         out.append("    <;> decide")
 
-    # The peel facts are named by the walk as it runs (`peel_names`, above),
-    # so they can only be written once it has: splice them in at the point
-    # the walk's lines begin — after `hval0`, before the first step — where
-    # the theorem's top-level `have`s live and every citing step, on either
-    # arm of a fork, is in their scope.  Dict order is first-use order, which
-    # is the order `_abs_peel` assigned the names in.
-    peel_at = len(out)
     walk(root, "i0", 1, [], [], None, (), (), (), (), 0)
-    if peel_names:
-        out[peel_at:peel_at] = ["  " + _peel_fact_line(name, triple)
-                               for triple, name in peel_names.items()]
     return "\n".join(out) + "\n"
 
 

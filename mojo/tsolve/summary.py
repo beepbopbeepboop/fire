@@ -112,7 +112,6 @@ class Program:
         self.field_index: dict = {}    # field name -> [TVar] over every class
         self.loose: dict = {}          # field name -> TVar, for a field no class declares (4.2f)
         self.kind_pinned: dict = {}    # TVar -> container kind of a bare annotation (4.2g)
-        self.discarded: int = -1       # TVar every method term's result joins into (-1 until first use)
 
     def new_var(self, name: str) -> int:
         self.vars.append(sty.BOT)
@@ -142,19 +141,6 @@ class Program:
             self.loose[name] = var
             self.field_index.setdefault(name, []).append(var)
         return self.loose[name]
-
-    def discarded_var(self) -> int:
-        """The one variable every `method` term's result joins into, created with the term.
-
-        A method's arg-to-param flows are made when the solver EVALUATES the term, and the
-        solver only evaluates flow sources — so a call whose value goes nowhere (a bare
-        expression statement, an argument of `print`) would never be evaluated and its
-        arguments would never flow. Making every method term a flow source guarantees the
-        evaluation; this variable is what the (otherwise discarded) result joins into. It is
-        read by nothing, so its value carries no meaning — only its existence does."""
-        if self.discarded < 0:
-            self.discarded = self.new_var('#discarded')
-        return self.discarded
 
     def add_flow(self, src: Term, dst: int, origin: str = '') -> None:
         self.flows.append(Flow(src, dst, origin))

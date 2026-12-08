@@ -308,7 +308,7 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
             # then boxed `'__enter__'` to int64_t at every
             # `self._call_dunder(ctx, '__enter__')` the reference passed bare.
             _msig_ct = None
-            if _ann_absent(pt) and self_struct and hasattr(gen, '_inferred_param_types'):
+            if pt is None and self_struct and hasattr(gen, '_inferred_param_types'):
                 _msig_key = f"{_as_str(self_struct)}_{_as_str(node.name)}"
                 if _msig_key in gen._inferred_param_types:
                     _msig_tbl = _as_dict(gen._inferred_param_types[_msig_key])
@@ -675,30 +675,24 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
     default='summary')`: `int64_t` prototype against a `char *` definition).
     """
     _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
-    # `_ann_absent`, not `ptype is None`: an absent annotation is the word 0
-    # in the compiled compiler (`0 is None` is false there), so the
-    # None-only gate let no default evidence fire on the self-hosted path
-    # and an unannotated `prefix=''` parameter came out `int64_t` where the
-    # reference declares `char *` -- the definition/prototype divergence
-    # `_param_ctype`'s own `_ann_absent` gates already avoid.
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, StringLiteral)):
         # A `b'...'` default is a `bytes` param; a plain string default is a
         # `str` (char *). bytes must NOT be conflated with str — b[i] is an
         # int, not a 1-char string.
         return 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_cstr(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
             and isinstance(_pdflt, StringLiteral)
             and getattr(_pdflt, 'is_bytes', False)):
         # A `b'...'` default outranks a usage-inferred `char *` (len(b) is
         # the only body signal for many bytes params and resolves to str).
         return 'MojoBytes *'
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, FloatLiteral)):
         # `scale=0.5` is a float parameter; the int64_t box padded the
         # omitted argument with the literal's bits as an integer.
         return 'double'
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
         # A container-literal default states the container kind. A
         # tuple/list is a MojoList (NOT the dict answer): `no_mangle=()`
@@ -841,7 +835,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # and reads are boxed by kind (see `mixed_box_name` and
     # `boxed_param_names`). A same-kind rebinding is not this case and keeps
     # the annotation's real container/string type.
-    if not _ann_absent(ptype):
+    if ptype is not None:
         # Function-local import: `funcs_shared` is imported by the backend,
         # and a top-level edge the other way is the import cycle this file's
         # header describes. The rule itself lives in `infra_infer` so the
@@ -926,14 +920,7 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
             inline_key = os.path.abspath(inline_path)
             if inline_key in gen._inline_module_qualifiers:
                 mod_key = mod.lstrip('.').replace('.', '_').replace('-', '_')
-                # A bare relative import (`from . import x`) sanitizes to
-                # the empty key -- the root compile's own module name.
-                # Planting '' -> <package> there remaps every root-defined
-                # function through the importing package. Never write it;
-                # the empty-name reader guard is defence in depth, not
-                # the invariant.
-                if mod_key:
-                    gen._inline_module_qualifiers[mod_key] = gen._inline_module_qualifiers[inline_key]
+                gen._inline_module_qualifiers[mod_key] = gen._inline_module_qualifiers[inline_key]
     path = None
     if mod.startswith('.'):
         fn = getattr(gen, '_current_filename', '') or ''
@@ -1389,62 +1376,6 @@ def sanitize_module_qualifier(gen, q) -> str:
     key = module_qualifier(q)
     resolved = gen._inline_module_qualifiers.get(key, key)
     return module_qualifier(resolved)
-
-
-def generator_home_spellings(gen, qual: str) -> list:
-    """Every `_generator_home_api` qualifier spelling that names the same
-    module as `qual` in THIS compile, canonical first.
-
-    The registry is written by two passes and read by many, and a reader only
-    has the module ref ITS OWN binding spells (a relative `from . import
-    sibling` yields a bare `sibling`), while a definer files under the
-    per-compile CANONICAL spelling (`sanitize_module_qualifier`). One file
-    reached by two spellings in one build therefore missed itself — real:
-    with `import c_analyzer.match` in the program, `c_common/strutil.py`'s
-    canonical spelling is `c_common.strutil` (it was reached as
-    `import c_common.strutil`), so its A3 generator
-    `_iter_significant_lines` was filed as `c_common_strutil::...`, while
-    `c_common/tables.py`'s `from . import strutil` looks it up as
-    `strutil::...`. The miss made
-    `next(strutil._iter_significant_lines(infile))` an "unresolved callee",
-    which took `read_table`/`parse_table` out of the compiled path into their
-    weak "unavailable in compiled mode" stubs (and parse_table's own
-    refusal).
-
-    The canonical spelling is build-order dependent (it is chosen among the
-    spellings this compile happened to see, see
-    `_gmp_pre_register_inline_module_names`), so a reader cannot reproduce
-    it; the writers must file every spelling instead. That set is exactly
-    the keys of `_inline_module_qualifiers`, the per-compile map Part 7 seeds
-    with an entry for every spelling of every imported file — the same map
-    `sanitize_module_qualifier` reads — grouped here by the one canonical
-    qualifier they resolve to. Abspath keys are skipped: no binding spells a
-    module that way.
-
-    Writers file under every returned spelling; readers that hold a `gen`
-    probe each in turn. Readers without one (the `exprtypes` mirrors of this
-    lookup) keep their single `module_qualifier(mod)` probe, which the writers
-    cover because the raw spelling is in the returned list."""
-    from mojo.middle.module_shared import module_qualifier
-    if not qual:
-        return []
-    canon = sanitize_module_qualifier(gen, qual)
-    if not canon:
-        return []
-    out = [canon]
-    _iq = getattr(gen, '_inline_module_qualifiers', None) or {}
-    for _k in _iq:
-        _ks = _as_str(_k)
-        if not _ks or '/' in _ks or '\\' in _ks:
-            continue
-        if sanitize_module_qualifier(gen, _ks) != canon:
-            continue
-        if _ks not in out:
-            out.append(_ks)
-    _raw = module_qualifier(_as_str(qual))
-    if _raw and _raw not in out:
-        out.append(_raw)
-    return out
 
 
 _SELF_POINTER_STRUCTS = ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')
@@ -2777,11 +2708,7 @@ def _local_sibling_module_exports(gen, module: str):
     path_key = os.path.abspath(path)
     if gen.do_imports and path_key in gen._inline_module_qualifiers:
         module_key = module.lstrip('.').replace('.', '_').replace('-', '_')
-        # See _resolve_import_module_qualifier: a bare relative import
-        # (`from . import x`) sanitizes to the empty key, which is the
-        # root compile's own module name -- never write '' -> <package>.
-        if module_key:
-            gen._inline_module_qualifiers[module_key] = gen._inline_module_qualifiers[path_key]
+        gen._inline_module_qualifiers[module_key] = gen._inline_module_qualifiers[path_key]
     if gen.do_imports and module in gen._compiled_modules:
         exports = dict(exports)
         for fn in (_stmts or []):
@@ -3239,7 +3166,7 @@ def _selfhost_gen_self_param_ctype(gen, pname, ptype, node) -> str | None:
     gen happens to be asking. Using that instead fixes the false rejections
     without weakening the check at all (a name NOT in that index still
     correctly returns None)."""
-    if not _ann_absent(ptype):
+    if ptype is not None:
         return None
     bare = pname.lstrip('*')
     if bare not in ('gen', 'self'):

@@ -62,18 +62,6 @@ def _type_of(gen, name: str) -> str:
     # view every expression-type consumer still needs.
     return gimple_ctypes._elem_name(gen.var_types.get(name, 'int64_t'))
 
-def _is_stdlib_source(gen) -> bool:
-    """True when the module being compiled is a file under STDLIB_PATH (the
-    same prefix test `closures.py` uses to tell a stdlib file from a user's)."""
-    import os as _os
-    import module_loader as _ml
-    _path = getattr(gen, '_current_filename', '') or ''
-    if not _path:
-        return False
-    _pfx = _os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
-    return _os.path.abspath(str(_path)).startswith(_pfx)
-
-
 def _resolve_type(gen, ann: str | None) -> str:
     if ann == '_MojoFloat8Value':
         return 'int64_t'
@@ -99,32 +87,6 @@ def _resolve_type(gen, ann: str | None) -> str:
                 if not _ann_s:
                     break
             ann = _ann_s
-    # Scope of the generic-struct annotation materializer. It is for a USER
-    # module's own annotations (`def read(b: Box[Int])` where `Box` is the
-    # program's generic struct): without it the parameter erased to `int64_t`
-    # and `b.get()` read a dict-shaped fallback, so the program printed 0 with
-    # exit 0. A STDLIB source keeps `_mojo_type`'s answer: its annotations name
-    # imported generic structs whose elaboration is not part of that module's
-    # contract, and materializing them there recurses — measured:
-    # build_stdlib_dylib's module compile -> _resolve_type -> elaborate ->
-    # instantiate -> a nested module compile -> _resolve_type again, without
-    # end, on `import re`.
-    #
-    # The ERASED fat-pointer family (`Span`, `ImmSpan`, `MutSpan`,
-    # `StringSlice`) is also left alone: its mentions stay the builtin `Span *`
-    # C type, and the instance is recorded as a receiver by
-    # funcs_shared._erased_note_param_instance (decision A). Materializing it
-    # here turned `sort`'s `span: Span[T, origin]` into a struct pointer and
-    # the prelude sort printed its input unchanged.
-    if (isinstance(ann, str) and '[' in ann
-            and not _is_stdlib_source(gen)
-            and not any(re.search(r'(?<![\w.])' + _f + r'\s*\[', ann)
-                        for _f in gimple_ctypes.ERASED_SPAN_STRUCTS)):
-        _mg = getattr(gen, '_materialize_generic_struct_mentions', None)
-        if _mg is not None:
-            _mat = _mg(ann)
-            if _mat != ann:
-                ann = _mat
     # Cross-module collision, local-first: when THIS module defines a struct
     # under `ann`'s bare name and that struct is the collision LOSER (its C
     # name is qualified — recorded in `_local_cname_map`), a bare annotation
@@ -1337,7 +1299,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
         and list(getattr(func, 'decorators', None) or []) == ['classmethod'])
     # For each parameter without a type annotation, infer from usage
     for pname, ptype in func.params:
-        if _ann_absent(ptype):
+        if ptype is None:
             if _is_classmethod and pname == (func.params[0][0]
                                              if func.params else None):
                 inferred[pname] = 'int64_t'
@@ -2684,7 +2646,7 @@ def param_none_test_names(gen, func) -> set:
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             _untyped.add(_pn)
     if not _untyped:
         return out
@@ -2697,7 +2659,7 @@ def param_none_test_names(gen, func) -> set:
                         and _as_str(_a.name) in _untyped \
                         and (isinstance(_b, gimple_ctypes.NoneLiteral)
                              or (isinstance(_b, gimple_ctypes.IdentExpr)
-                                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(_b.name)))):
+                                 and _as_str(_b.name) == 'None')):
                     _none_tested.add(_as_str(_a.name))
         elif isinstance(_n, gimple_ctypes.MemberExpr) \
                 and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
@@ -2751,7 +2713,7 @@ def param_kind_test_names(gen, func) -> set:
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             _untyped.add(_pn)
     if not _untyped:
         return out
@@ -2953,7 +2915,7 @@ def param_boxed_names(gen, func, func_key: str = None,
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             try:
                 _conf = untyped_param_mixed_kinds(gen, _pn, body)
             except Exception:
@@ -3879,7 +3841,7 @@ def _returned_param_containers(func) -> dict[str, str]:
         return {}
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if _ann_absent(ptype) and not pname.startswith('*') \
+        if ptype is None and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
@@ -3924,7 +3886,7 @@ def _rebound_param_containers(gen, func) -> dict[str, str]:
     recorded here, because no single container type describes it."""
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if _ann_absent(ptype) and not pname.startswith('*') \
+        if ptype is None and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
@@ -5299,85 +5261,6 @@ def _build_analysis_structs(stmts: list) -> dict:
                     and not m.is_async and not m.is_generator):
                 table[m.name] = m
         out[s.name] = table
-    return out
-
-def _fn_def_returns_closure(fn) -> bool:
-    """Does this one `FunctionDef` hand back a closure on every `return`:
-    a nested `def` of its own body by name, or a `lambda`? The FunctionDef
-    twin of `cpp_core._cpp_fn_returns_closure` (which resolves a module
-    function by name through `_analysis_funcs`): `@staticmethod` /
-    `@classmethod` are admissible here (a factory METHOD is the shape
-    `CbWrap.create_cb_wrapper` takes), any other decorator is not."""
-    if fn is None or getattr(fn, 'is_generator', False) or getattr(fn, 'is_async', False):
-        return False
-    if getattr(fn, 'comptime_params', None):
-        return False
-    for _d in (getattr(fn, 'decorators', None) or []):
-        _dn = None
-        if isinstance(_d, str):
-            _dn = _d
-        elif isinstance(_d, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)):
-            _dn = getattr(_d, 'name', None) or getattr(_d, 'member', None)
-        elif getattr(_d, 'func', None) is not None:
-            _f = _d.func
-            _dn = getattr(_f, 'name', None) or getattr(_f, 'member', None)
-        if _as_str(_dn) not in ('staticmethod', 'classmethod'):
-            return False
-    nested = set()
-    for n in gimple_exprtypes._walk_ast(fn.body):
-        if isinstance(n, gimple_ctypes.FunctionDef) and n is not fn:
-            nested.add(n.name)
-    rets = []
-    for n in gimple_exprtypes._walk_own_body(fn.body):
-        if isinstance(n, gimple_ctypes.ReturnStmt):
-            rets.append(n)
-    if not rets:
-        return False
-    for r in rets:
-        v = r.value
-        if isinstance(v, gimple_ctypes.LambdaExpr):
-            continue
-        if isinstance(v, gimple_ctypes.IdentExpr) and v.name in nested:
-            continue
-        return False
-    return True
-
-def _build_closure_returning_methods(stmts: list) -> dict:
-    """`{(struct name, method name): FunctionDef}` for struct methods whose
-    every call hands back a closure (see `_fn_def_returns_closure`). The
-    method-level twin of `_build_analysis_funcs`' plain-function table,
-    WITHOUT its `self`-parameter / undecorated restrictions: a
-    `@staticmethod` factory has neither, and `_build_analysis_structs`
-    therefore never lists it. A name is included only when the struct and
-    the method are each defined exactly once in the module, so a call
-    `S.m(...)` / `obj.m(...)` (obj's struct known) provably reaches that
-    body; anything else is absent, the conservative default."""
-    counts = {}
-    for n in gimple_exprtypes._walk_ast(stmts):
-        if isinstance(n, (FunctionDef, StructDef)):
-            counts[n.name] = counts.get(n.name, 0) + 1
-        elif isinstance(n, FromImportStmt):
-            for _fip in (getattr(n, 'name_alias_strs', None) or []):
-                counts[gimple_ctypes._fi_name(_fip)] = 2
-                _al = gimple_ctypes._fi_alias(_fip)
-                if _al:
-                    counts[_al] = 2
-        elif isinstance(n, ImportStmt):
-            _ial = getattr(n, 'alias', None)
-            if _ial:
-                counts[_ial] = 2
-    out = {}
-    for s in stmts:
-        if not isinstance(s, StructDef) or counts.get(s.name) != 1:
-            continue
-        mcounts = {}
-        for m in s.methods:
-            mcounts[m.name] = mcounts.get(m.name, 0) + 1
-        for m in s.methods:
-            if mcounts.get(m.name) != 1:
-                continue
-            if _fn_def_returns_closure(m):
-                out[(s.name, m.name)] = m
     return out
 
 def _build_fresh_returning(funcs: dict, structs: dict = None) -> set:

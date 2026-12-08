@@ -2139,7 +2139,7 @@ in the add/subtract extended-register class is modelled for the UXTX option
 `add x0, sp, x16`, `sub x0, sp, x16`, and `cmp sp, x16` are decoded and
 stepped with `Rn` read as SP.  Other extend options (e.g. UXTW/SXTW/SXTX) in
 that class remain outside the model and are refused rather than mis-read;
-`bugs/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
+`bugs/hard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
 
 The 7 spellings this replaces were `if rn = 31 then s.sp else arm64_reg rn s`
 inline, in the unsigned-offset load/store cases, the unscaled LDUR/STUR ones,
