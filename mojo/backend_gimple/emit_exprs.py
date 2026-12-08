@@ -12323,7 +12323,26 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
     elif gimple_ctypes.TypeLattice.is_cstr(it_type):
         gen._compr_cstr_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_dict(it_type):
-        gen._compr_dict_loop(node, gen0, res, res_type, it_val)
+        # A comprehension over a dict iterates its KEYS, so it must bind the
+        # same OBJECT `d.keys()` yields — the comprehension has its own dict
+        # walk (`_compr_dict_loop`), and it kept the text-spelling accessor
+        # after the `for` STATEMENT learned the key domain:
+        # `[k + 1 for k in squares]` concatenated `'-11'` where CPython adds.
+        # Same decision, one table (`emit_infra.dict_loop_key_domain`), and
+        # the `mixed` answer reads the very keys() view a `.keys()`
+        # comprehension does, through the shared list loop — no second
+        # accessor to keep in step. The `str` domain keeps
+        # `_compr_dict_loop`'s text fast path, and a TUPLE target keeps it
+        # too (its lowering unpacks the key's characters; a boxed key word
+        # cannot express that).
+        _ckdom = ginf.dict_loop_key_domain(gen, gen0.iterable)
+        if (_ckdom in (ginf._DICT_KEY_INT_MARKER, ginf._DICT_KEY_MIXED_MARKER)
+                and not for_target_is_tuple(_as_str(gen0.target))):
+            _keys_view = ginf.lower_dict_keys_view(gen, it_val)
+            gen._compr_list_loop(node, gen0, res, res_type, _keys_view)
+            ginf.free_fresh_container(gen, _keys_view, 'MojoList *')
+        else:
+            gen._compr_dict_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_set(it_type):
         gen._compr_set_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_bytes(it_type):
