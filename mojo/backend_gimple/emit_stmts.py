@@ -8581,6 +8581,16 @@ def _with_bind_alias(gen, alias, val_type, val) -> None:
 
 
 def _gen_stmt_WithStmt(gen, node):
+    # `async with` is lowered by the stack-switch pre-pass (coro.py's
+    # `_async_with_stmts`, which rewrites it to the await protocol before any
+    # body reaches this emitter). One that arrives HERE was not rewritten, and
+    # running it through the sync arms below would bind the alias to the bare
+    # manager object and never call __aenter__/__aexit__ -- refuse it by name.
+    if getattr(node, 'is_async', False):
+        raise RuntimeError(
+            "cannot compile module: `async with` reached the sync with-lowering "
+            "(not inside a compiled async function body the stack-switch pass "
+            "rewrites) -- falling back to interpreting this module from source")
     # `contexts` tracks the ORIGINAL context-manager value (`ctx_v`,
     # `ctx_t`) for each item, separately from the user-visible bound
     # name (`alias`, real Python's `with X() as v:` binds `v` to
