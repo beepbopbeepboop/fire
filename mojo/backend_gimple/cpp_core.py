@@ -7259,6 +7259,27 @@ def _cpx_await_expr(gen, e) -> Ex:
                 _bc9_joined = ', '.join(_bc9_args)
                 return _coawait_ex(f"{_bc9_base}_Awaiter"
                         f"{{{_bc9_base}_impl ({_bc9_joined}).h}}")
+    # Parameter-callee fallback: `await callback(*args, **kwds)` where
+    # `callback` is a callable-valued parameter (e.g. _exit_wrapper's callback,
+    # inner's func). The awaiter's base name is the parameter name, and the
+    # call args are unpacked at the call site in the generated C++.
+    elif (isinstance(target, gimple_ctypes.CallExpr) and
+          (isinstance(target.func, gimple_ctypes.IdentExpr)
+           or (isinstance(target.func, gimple_ctypes.MemberExpr)
+               and isinstance(target.func.obj, gimple_ctypes.IdentExpr))) and
+          (target.args or getattr(target, 'kwargs', None))):
+        fname = (target.func.name if isinstance(target.func, gimple_ctypes.IdentExpr)
+                 else target.func.obj.name)
+        param_ctype = getattr(gen, '_cpp_param_ctype', {}).get(fname)
+        if param_ctype is None:
+            _fpt = getattr(gen, 'func_param_types', {}).get(fname)
+            if isinstance(_fpt, str):
+                param_ctype = _fpt
+        if (param_ctype is not None
+                and not gimple_ctypes.TypeLattice.is_word(param_ctype)
+                and not gimple_ctypes.TypeLattice.ends_in_star(param_ctype)):
+            call_args = ', '.join(gen._cpp_expr(a) for a in target.args)
+            return _coawait_ex(f"{fname}_Awaiter{{{fname}_impl ({call_args}).h}}")
     if gimple_exprtypes._is_asyncio_sleep_call(target):
         raise gimple_exprtypes._UnsupportedAsyncShape(
             "`await asyncio.sleep(...)` does not produce a usable "

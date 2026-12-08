@@ -2614,7 +2614,20 @@ def _compute_nested_closure_captures(gen, inner: gimple_ctypes.FunctionDef, oute
         inner_params.add(_pn.lstrip('*'))
     declared_vars = gimple_codegen._declared_vars_body(inner.body)
     free = used - inner_params - declared_vars
-    return [(v, outer_scope[v]) for v in sorted(free) if v in outer_scope]
+    # An enclosing function/method's `*args`/`**kwds` parameters are keyed
+    # in `outer_scope` WITH their asterisks (`*args`, `**kwds`), while a
+    # nested closure that reads them spells the bare name (`args`, `kwds`).
+    # Without this normalization the lookup below silently DROPS them, so a
+    # nested `async def _exit_wrapper(...): await callback(*args, **kwds)`
+    # (contextlib's AsyncExitStack._create_async_cb_wrapper) compiled to
+    # `mojo_dyn_call` over an UNDECLARED `args`, a hard g++ error. Keep the
+    # original asterisked entries too, so a capture name that genuinely is
+    # `*args` still resolves.
+    _lookup = {}
+    for _lk, _lv in outer_scope.items():
+        _lookup[_lk] = _lv
+        _lookup[_lk.lstrip('*')] = _lv
+    return [(v, _lookup[v]) for v in sorted(free) if v in _lookup]
 
 
 def _enclosing_scope_with_locals(gen, outer_fn: gimple_ctypes.FunctionDef) -> dict:

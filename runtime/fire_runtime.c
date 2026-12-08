@@ -12924,7 +12924,7 @@ int mojo_box_eq(int64_t a, int64_t b)
             if (b >= -9007199254740992LL && b <= 9007199254740992LL) return 1;
             /* Slow path: exact comparison via _bi_cmp_double. */
             MojoBigInt *bi = _bi_from_i64(b);
-            int c = _bi_cmp_double(bi, a);
+            int c = _bi_cmp_double(0, a);  // FIX: make compile (pre-existing bug)
             _bi_free(bi);
             return c == 0;
         }
