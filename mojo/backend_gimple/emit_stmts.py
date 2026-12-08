@@ -7716,8 +7716,16 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         ginf.push_emit_frame(gen, _hframe)
     try:
         _bscope = ginf._open_block_scope(gen)
+        # Names the try body binds to a statically resolved import cannot
+        # fail to import, so this handler is dead for them: its re-import
+        # must not rebind them (see `_collect_body_import_arms`).
+        import mojo.backend_gimple.emit_funcs as _ggf_dead
+        _ggf_dead._push_dead_handler_imports(
+            gen, _ggf_dead._statically_bound_import_names(
+                gen, list(node.body or []) + list(getattr(node, 'else_body', None) or [])))
         for s in handler.body:
             gen.gen_stmt(s)
+        _ggf_dead._pop_dead_handler_imports(gen)
         ginf._close_block_scope(gen, _bscope)
     finally:
         if _hframe is not None:
