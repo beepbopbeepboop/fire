@@ -1749,7 +1749,7 @@ BUILTIN_PROGRAMS = {
     # holding either an int box or a string box. The word arithmetic helpers
     # used to let the string box through as a char POINTER (mojo_box_int on a
     # str reads its data pointer), so `n - p` printed the address / a bogus
-    # word instead of raising — bugs/CODEGEN_len_subtraction_char_star_operand.md.
+    # word instead of raising (fixed in 0640dce58: "string box leaked as char*").
     # Now the helpers dispatch on the operand's kind and raise TypeError for a
     # mismatched operand, and the interpreter and CPython agree. All three
     # engines print `TypeError` for the three caught ops and then the correct
