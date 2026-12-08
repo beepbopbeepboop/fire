@@ -1,5 +1,3 @@
-SPLIT: CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path-part1, CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path-part2
-
 # CODEGEN: `async with` is lowered as a SYNC `with` on the stack-switch backend
 
 **Status 2026-12-05: scoped, not started.** Found while closing the async
