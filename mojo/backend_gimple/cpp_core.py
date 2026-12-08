@@ -9742,6 +9742,58 @@ def _cps_return_stmt(gen, s, indent: str) -> list[Instr]:
         i.rhs = ex_none() if s.value is None else ex_text(gen._cpp_expr(s.value))
         i.indent = len(indent)
         return [i]
+    if any(r['kind'] == 'await' for r in _finally_regions(gen)):
+        return _cps_return_through_finally(gen, s, indent)
+    return _cps_return_tail(gen, s, indent)
+
+
+def _cps_return_through_finally(gen, s, indent: str) -> list[Instr]:
+    """`return` inside a `try:` whose `finally:` awaits (see `_cpp_try_await_finally`).
+
+    The return value is evaluated into a block-local `auto` temporary FIRST, then each enclosing awaiting
+    finally body is emitted here (innermost first) before the ordinary `co_return` of that temporary.
+    Each copy is preceded by setting its region's run flag: an exception escaping the copy then reaches
+    the region's own catch clause, which rethrows it instead of running the finally a second time.
+    Copies are lowered with only the regions that enclose them open, so a `return` inside a finally body
+    goes through the outer regions only."""
+    regions = _finally_regions(gen)
+    outer = 0
+    while regions[outer]['kind'] != 'await':
+        outer += 1
+    # A RAII guard nested inside the awaiting region would run its cleanup at `co_return`, AFTER the
+    # awaiting finally copies above it; Python runs it first. Refuse rather than reorder the cleanup.
+    if any(r['kind'] == 'raii' for r in regions[outer + 1:]):
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            "`return` inside a `with`/`try:` block nested in a `try:` whose `finally:` contains `await` is "
+            "not supported (the nested cleanup would run after the awaiting finally)")
+    gen._cpp_return_seq = getattr(gen, '_cpp_return_seq', 0) + 1
+    lines: list[Instr] = []
+    tmp = None
+    if s.value is not None:
+        tmp = f"__mojoret{gen._cpp_return_seq}"
+        lines.append(_cpp_ir_line(indent, 'decl', f"auto {tmp} = ({gen._cpp_expr(s.value)})"))
+    saved = regions   # never mutated: the copies below install fresh slices and restore this object
+    for i in range(len(regions) - 1, outer - 1, -1):
+        r = regions[i]
+        if r['kind'] != 'await':
+            continue
+        lines.append(_cpp_assign_line(r['run_flag'], 'true', indent))
+        gen._cpp_finally_regions = saved[:i]
+        try:
+            for fs in r['finally_body']:
+                lines.extend(gen._cpp_stmt(fs, r['declared'], indent))
+        finally:
+            gen._cpp_finally_regions = saved
+    lines.extend(_cps_return_tail(gen, s, indent, value_text=tmp))
+    return lines
+
+
+def _cps_return_tail(gen, s, indent: str, value_text: str | None = None) -> list[Instr]:
+    """The `co_return` (or generator/helper return) of a `ReturnStmt`, with no finally regions in play.
+    `value_text`, when given, is the already-lowered C text of `s.value` (see
+    `_cps_return_through_finally`, which has evaluated it into a temporary)."""
+    def _value() -> str:
+        return value_text if value_text is not None else gen._cpp_expr(s.value)
     if gen._cpp_emit_kind == 'async':
         # Step B's whole target shape: `return <scalar-expr>` is how
         # this narrow async function's one result gets produced —
@@ -9757,7 +9809,7 @@ def _cps_return_stmt(gen, s, indent: str) -> list[Instr]:
                 "required")
         from mojo.ir.instr import Instr, ex_text
         i = Instr('coreturn')
-        i.rhs = ex_text(gen._cpp_expr(s.value))
+        i.rhs = ex_text(_value())
         i.indent = len(indent)
         return [i]
     if s.value is not None:
@@ -9775,7 +9827,7 @@ def _cps_return_stmt(gen, s, indent: str) -> list[Instr]:
             from mojo.ir.instr import Instr, ex_none, ex_text
             _st = Instr('assign')
             _st.lhs = ex_text(_slot)
-            _st.rhs = _cpp_cast_ex(_rct_cpp, _paren_ex(ex_text(gen._cpp_expr(s.value))))
+            _st.rhs = _cpp_cast_ex(_rct_cpp, _paren_ex(ex_text(_value())))
             _co = Instr('coreturn')
             _co.rhs = ex_none()
             _st.indent = _co.indent = len(indent)
@@ -9893,7 +9945,37 @@ def _cps_import_stmt(gen, s) -> list[Instr]:
     return []  # imports are resolved at module scope; no-op in generators
 
 
+def _finally_regions(gen) -> list:
+    """The `try:` statements whose translated body is currently being lowered and whose `finally:` is
+    NOT a RAII guard: `{'kind': 'await', ...}` (an awaiting finally, see `_cpp_try_await_finally`) or
+    `{'kind': 'raii'}` (the `_MojoScopeExit` guard). Outermost first. A `return` or `break`/`continue`
+    leaving one of them has to run the finally bodies it crosses, which is what the lowering of those
+    statements consults this list for."""
+    regions = getattr(gen, '_cpp_finally_regions', None)
+    if regions is None:
+        regions = []
+        gen._cpp_finally_regions = regions
+    return regions
+
+
 def _cpp_stmt(gen, s: object, declared: dict, indent: str) -> list[Instr]:
+    """Lower one statement. Records, for the duration of a `while`/`for` loop, how many finally regions
+    were open when the loop began, so a `break`/`continue` that would leave an awaiting finally can be
+    refused by `_cpp_stmt_dispatch`."""
+    if isinstance(s, (WhileStmt, ForStmt)):
+        marks = getattr(gen, '_cpp_loop_region_marks', None)
+        if marks is None:
+            marks = []
+            gen._cpp_loop_region_marks = marks
+        marks.append(len(_finally_regions(gen)))
+        try:
+            return _cpp_stmt_dispatch(gen, s, declared, indent)
+        finally:
+            marks.pop()
+    return _cpp_stmt_dispatch(gen, s, declared, indent)
+
+
+def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Instr]:
     # Direct class names, not `gimple_ctypes.X`: a module-alias attribute in `isinstance` never matches in
     # the compiled compiler, so every statement fell through to the refusal ("unsupported statement in
     # generator body: list" for any generator method, bootstrap-stage2-dumps:myinterpreter.py).
@@ -9914,10 +9996,15 @@ def _cpp_stmt(gen, s: object, declared: dict, indent: str) -> list[Instr]:
         return _cps_while_stmt(gen, s, declared, indent)
     if isinstance(s, IfStmt):
         return _cps_if_stmt(gen, s, declared, indent)
-    if isinstance(s, BreakStmt):
-        return [_cpp_ir_line(indent, 'break')]
-    if isinstance(s, ContinueStmt):
-        return [_cpp_ir_line(indent, 'continue')]
+    if isinstance(s, (BreakStmt, ContinueStmt)):
+        # A jump out of a `try:` whose awaiting `finally:` the jump would have to run is not lowered: the
+        # finally copies are only emitted on `return` (see `_cps_return_through_finally`), not on loop jumps.
+        marks = getattr(gen, '_cpp_loop_region_marks', None) or []
+        if marks and any(r['kind'] == 'await' for r in _finally_regions(gen)[marks[-1]:]):
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                "`break`/`continue` leaving a `try:` whose `finally:` contains `await` is not supported "
+                "(the awaiting finally would have to run on the jump)")
+        return [_cpp_ir_line(indent, 'break' if isinstance(s, BreakStmt) else 'continue')]
     if isinstance(s, ReturnStmt):
         return _cps_return_stmt(gen, s, indent)
     if isinstance(s, TryStmt):
@@ -13502,22 +13589,24 @@ def _cpp_try_stmt(gen, node, declared: dict, indent: str) -> list[Instr]:
     # an exception. Tracked via the caught_flag set by any handler that
     # fired — after the catch chain, emit else_body when !caught_flag.
 
-    body_indent = indent
-    closing = []
-    lines: list[Instr] = []
     if node.finally_body:
         gen._cpp_finally_seq = getattr(gen, '_cpp_finally_seq', 0) + 1
-        fin_var = f"__mojofin{gen._cpp_finally_seq}"
+        fin_seq = gen._cpp_finally_seq
+        fin_var = f"__mojofin{fin_seq}"
         finally_lines = []
         for fs in node.finally_body:
             finally_lines.extend(
                 gen._cpp_stmt(fs, declared, indent + '        '))
-        if any('co_yield' in ln or 'co_await' in ln
-               for ln in render_lines(finally_lines)):
+        rendered = render_lines(finally_lines)
+        if any('co_yield' in ln for ln in rendered):
             raise gimple_exprtypes._UnsupportedGeneratorShape(
                 "`yield`/`yield from` inside a `finally:` block is not "
                 "supported in a generator body")
-        lines.append(_cpp_ir_line(indent, 'block'))
+        if any('co_await' in ln for ln in rendered):
+            # A destructor is not a coroutine, so an awaiting finally cannot
+            # be the RAII guard below: see _cpp_try_await_finally.
+            return _cpp_try_await_finally(gen, node, declared, indent, fin_seq)
+        lines: list[Instr] = [_cpp_ir_line(indent, 'block')]
         # `_MojoScopeExit` (shared preamble, alongside `_MojoCppExc`/
         # `_mojogen_sub_guard`) wraps an arbitrary `std::function<void
         # ()>`, run from its destructor on every way this scope can be
@@ -13534,10 +13623,23 @@ def _cpp_try_stmt(gen, node, declared: dict, indent: str) -> list[Instr]:
         lines.append(_cpp_ir_line(indent + '    ', 'scope_open', fin_var))
         lines.extend(finally_lines)
         lines.append(_cpp_ir_line(indent + '    ', 'scope_close'))
-        body_indent = indent + '    '
-        closing.append(_cpp_ir_line(indent, 'end'))
+        regions = _finally_regions(gen)
+        regions.append({'kind': 'raii'})
+        try:
+            lines.extend(_cpp_try_core(gen, node, declared, indent + '    '))
+        finally:
+            regions.pop()
+        lines.append(_cpp_ir_line(indent, 'end'))
+        return lines
+    return _cpp_try_core(gen, node, declared, indent)
 
+
+def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
+    """The `try`/`catch`/handler/else part of a `try` statement, with no
+    `finally:` clause (the caller supplies one). `body_indent` is the
+    indentation of this statement's own `try {`."""
     inner_indent = body_indent + '    '
+    lines: list[Instr] = []
 
     gen._cpp_try_seq = getattr(gen, '_cpp_try_seq', 0) + 1
     seq = gen._cpp_try_seq
@@ -13567,7 +13669,6 @@ def _cpp_try_stmt(gen, node, declared: dict, indent: str) -> list[Instr]:
         # exactly like an ordinary uncaught throw anywhere else in this
         # translation unit.
         lines.append(_cpp_ir_line(body_indent, 'catch_rethrow'))
-        lines.extend(closing)
         return lines
 
     lines.append(_cpp_ir_line(body_indent, 'catch', f"_MojoCppExc &{exc_var}"))
@@ -13637,7 +13738,65 @@ def _cpp_try_stmt(gen, node, declared: dict, indent: str) -> list[Instr]:
             lines.extend(gen._cpp_stmt(es, declared, body_indent + '    '))
         lines.append(_cpp_ir_line(body_indent, 'end'))
 
-    lines.extend(closing)
+    return lines
+
+
+def _cpp_try_await_finally(gen, node, declared: dict, indent: str, fin_seq: int) -> list[Instr]:
+    """A `try` statement whose `finally:` contains `await` (part5 of
+    bugs/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator).
+
+    The RAII guard `_cpp_try_stmt` uses for an await-free finally cannot
+    host an awaiting one (a destructor is not a coroutine), so the finally
+    body is lowered as ordinary straight-line code after the try statement,
+    reached on every way out of the region:
+
+      - normal completion of the try block, handlers and else: the body
+        runs, then control falls through;
+      - `return` from inside the region: `_cps_return_through_finally`
+        emits a copy of the body before the `co_return` (see there);
+      - an exception escaping the region: the outer catch records it, the
+        body runs, and the recorded exception is rethrown.
+
+    Each awaiting region owns a run flag, set just before any copy of its
+    body runs on a `return` path. An exception escaping such a copy then
+    reaches this region's catch, which sees the flag and rethrows at once,
+    so the body never runs twice for one exit.
+    """
+    run_flag = f"__mojofinrun{fin_seq}"
+    pend_flag = f"__mojofinpend{fin_seq}"
+    pend_exc = f"__mojofinexc{fin_seq}"
+    thrown = f"__mojofinthrown{fin_seq}"
+    body_indent = indent + '    '
+    inner = body_indent + '    '
+    lines: list[Instr] = [
+        _cpp_ir_line(indent, 'block'),
+        _cpp_ir_line(body_indent, 'decl', f"bool {run_flag} = false"),
+        _cpp_ir_line(body_indent, 'decl', f"bool {pend_flag} = false"),
+        _cpp_ir_line(body_indent, 'decl', f"_MojoCppExc {pend_exc}{{}}"),
+        _cpp_ir_line(body_indent, 'try'),
+    ]
+    regions = _finally_regions(gen)
+    regions.append({'kind': 'await', 'run_flag': run_flag,
+                    'finally_body': node.finally_body, 'declared': declared})
+    try:
+        lines.extend(_cpp_try_core(gen, node, declared, inner))
+    finally:
+        regions.pop()
+    lines.append(_cpp_ir_line(body_indent, 'end'))
+    lines.append(_cpp_ir_line(body_indent, 'catch', f"_MojoCppExc &{thrown}"))
+    lines.append(_cpp_ir_line(inner, 'if', run_flag))
+    lines.append(_cpp_ir_line(inner + '    ', 'throw', thrown))
+    lines.append(_cpp_ir_line(inner, 'end'))
+    lines.append(_cpp_assign_line(pend_flag, 'true', inner))
+    lines.append(_cpp_assign_line(pend_exc, thrown, inner))
+    lines.append(_cpp_ir_line(body_indent, 'end'))
+    # The finally body on the fallthrough and the caught-exception paths.
+    for fs in node.finally_body:
+        lines.extend(gen._cpp_stmt(fs, declared, body_indent))
+    lines.append(_cpp_ir_line(body_indent, 'if', pend_flag))
+    lines.append(_cpp_ir_line(inner, 'throw', pend_exc))
+    lines.append(_cpp_ir_line(body_indent, 'end'))
+    lines.append(_cpp_ir_line(indent, 'end'))
     return lines
 
 
