@@ -14345,24 +14345,39 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
      * pattern (`(1, 4607182418800017408)` for '<if', `[1.0, 2.5]` for the
      * literal `[1, 2.5]`).
      *
-     * TWO sources for the kind string, in this order:
-     *   - the `kinds` argument, which the CALLER passes when it knows them
-     *     statically — a `struct` format string is a compile-time constant
-     *     (mojo/backend_gimple/emit_methods.py's _struct_slot_kinds), so the
-     *     direct `struct.unpack(...)` case still needs no runtime table;
-     *   - otherwise the kinds recorded on the VALUE itself
-     *     (mojo_list_set_kinds), which is what makes every DERIVED list
-     *     right: `list(t)`, `t[:]`, `t + t`, and a `t` returned from a
-     *     function all carry them because the runtime hands them along. The
-     *     codegen used to lose them there and print raw IEEE-754 bits for a
-     *     copy of a mixed tuple.
+     * TWO sources for the kind string:
+     *   - the kinds recorded on the VALUE itself (mojo_list_set_kinds), which
+     *     win whenever they exist: they describe the list's CURRENT state,
+     *     and they are what makes every DERIVED list right — `list(t)`,
+     *     `t[:]`, `t + t`, and a `t` returned from a function all carry them
+     *     because the runtime hands them along, and an in-place mutation
+     *     (sort, reverse, del) keeps them in step with the slots. The codegen
+     *     used to lose them there and print raw IEEE-754 bits for a copy of a
+     *     mixed tuple.
+     *   - otherwise the `kinds` argument, which the CALLER passes when the
+     *     value carries no row — a `struct` format string is a compile-time
+     *     constant (mojo/backend_gimple/emit_methods.py's
+     *     _struct_slot_kinds), so the direct `struct.unpack(...)` case still
+     *     needs no runtime table. A static argument on a list that DOES carry
+     *     a row is a compile-time snapshot the mutations may have moved, so
+     *     the row supersedes it (see the precedence note at the function top).
      *
      * A slot the string does not cover (a longer list than the kinds
      * describe, which no real call produces) falls back to the int accessor,
      * the same answer the uniform int helper gives. Mirrors
      * mojo_repr_list_doubles' exact structure (tuple parens, single-element
      * trailing comma, [..] otherwise). */
-    if (!kinds) kinds = mojo_list_get_kinds(l);
+    /* The list's OWN recorded row wins whenever it exists: it describes the
+     * list's CURRENT state, while the static argument is a compile-time fact
+     * that in-place mutation invalidates — a `.sort()` permutes the row with
+     * the slots (and so do `reverse`, `del`, `remove`), and the repr must
+     * describe each slot where it NOW is, not where the literal put it
+     * (CODEGEN_sorted_bignum: `xs = [3, 2**100, 2.5]; xs.sort(); print(xs)`
+     * rendered the double slot's bits as an integer under the stale row).
+     * The argument remains the source for lists that carry no row at all —
+     * the `struct.unpack` format-string case this parameter was built for. */
+    const char *live_kinds = l ? mojo_list_get_kinds(l) : NULL;
+    if (live_kinds) kinds = live_kinds;
     int _is_tup = l && mojo_is_tuple(l);
     if (!l) return strdup("None");
     int64_t _n = mojo_list_len(l);
@@ -16337,44 +16352,58 @@ int mojo_cmp_word(int64_t a, int64_t b)
  * caller excludes NaN first (every ordering of a NaN is False, which a sign
  * answer cannot express). The bigint side is the 'I' box's BORROWED vector
  * (never freed, the mojo_cmp_word ownership rule); owned temporaries are
- * freed here. */
-static int _bi_cmp_double(int64_t a, int64_t d)
+ * freed here.
+ *
+ * `_bi_cmp_double_bits` takes the double's RAW IEEE bits, so a caller that
+ * already holds a double (the mixed-list numeric sort) needs no temporary
+ * 'd' box; `_bi_cmp_double` is the box-word spelling the comparison helpers
+ * use. The minted side is now freed: `_bi_of_word` MINTS a vector for a
+ * plain word (and for a 'd'/'v'/'i' box) and borrows only an 'I' box's —
+ * the pre-fix spelling never freed the minted one, leaking it on every
+ * plain-int comparison (found reading the list-sort fix's call sites; the
+ * `_bi_word_is_big` guard is the arithmetic helpers' rule). */
+static int _bi_cmp_double_bits(int64_t a, uint64_t bits)
 {
     MojoBigInt *ba = _bi_of_word(a);
-    uint64_t bits = ((MojoBox *)(intptr_t)d)->bits;
     int dsign = (bits >> 63) ? -1 : 1;
     int exp = (int)((bits >> 52) & 0x7FF);
     uint64_t mant = bits & 0xFFFFFFFFFFFFFULL;
+    int c;
     if (exp == 0x7FF) {
-        return dsign < 0 ? 1 : -1;   /* A vs ±inf: A is finite */
-    }
-    if (exp != 0) mant |= (uint64_t)1 << 52;   /* the normal's implicit bit */
-    if (mant == 0) {
-        /* D is ±0, and -0 == 0 in Python: A's own sign decides. */
-        if (ba->sign == 0) return 0;
-        return ba->sign > 0 ? 1 : -1;
-    }
-    if (ba->sign != dsign) {
-        return ba->sign > dsign ? 1 : -1;
-    }
-    /* Same sign, both nonzero: compare magnitudes exactly. */
-    {
-        int e = (exp == 0) ? -1074 : exp - 1075;  /* subnormal: no implicit bit */
-        MojoBigInt *m = _bi_from_i64((int64_t)mant);
-        MojoBigInt *scaled;
-        int cmp;
-        if (e >= 0) {
-            scaled = _bi_shl(m, e);              /* |D| = M << e */
-            cmp = _bi_cmp_abs(ba, scaled);
+        c = dsign < 0 ? 1 : -1;   /* A vs ±inf: A is finite */
+    } else {
+        if (exp != 0) mant |= (uint64_t)1 << 52;   /* the normal's implicit bit */
+        if (mant == 0) {
+            /* D is ±0, and -0 == 0 in Python: A's own sign decides. */
+            c = ba->sign == 0 ? 0 : (ba->sign > 0 ? 1 : -1);
+        } else if (ba->sign != dsign) {
+            c = ba->sign > dsign ? 1 : -1;
         } else {
-            scaled = _bi_shl(ba, (int64_t)-e);   /* |A| << -e  vs  M */
-            cmp = _bi_cmp_abs(scaled, m);
+            /* Same sign, both nonzero: compare magnitudes exactly. */
+            int e = (exp == 0) ? -1074 : exp - 1075;  /* subnormal: no implicit bit */
+            MojoBigInt *m = _bi_from_i64((int64_t)mant);
+            MojoBigInt *scaled;
+            int cmp;
+            if (e >= 0) {
+                scaled = _bi_shl(m, e);              /* |D| = M << e */
+                cmp = _bi_cmp_abs(ba, scaled);
+            } else {
+                scaled = _bi_shl(ba, (int64_t)-e);   /* |A| << -e  vs  M */
+                cmp = _bi_cmp_abs(scaled, m);
+            }
+            _bi_free(scaled);
+            _bi_free(m);
+            if (cmp == 0) c = 0;
+            else c = ba->sign > 0 ? (cmp > 0 ? 1 : -1) : (cmp > 0 ? -1 : 1);
         }
-        _bi_free(scaled);
-        _bi_free(m);
-        if (cmp == 0) return 0;
-        return ba->sign > 0 ? (cmp > 0 ? 1 : -1) : (cmp > 0 ? -1 : 1);
     }
+    if (!_bi_word_is_big(a)) _bi_free(ba);
+    return c;
+}
+
+static int _bi_cmp_double(int64_t a, int64_t d)
+{
+    return _bi_cmp_double_bits(a, ((MojoBox *)(intptr_t)d)->bits);
 }
 
 /* Python's ordering comparison (`< <= > >=`) for words whose kind is a
@@ -18562,8 +18591,122 @@ static int _mojo_sort_cmp(int64_t a, int64_t b, int kind)
         return 0;
     }
     default:
+        /* 'I' boxes (unbounded ints) order by VALUE, not by their box word:
+         * the raw compare below orders two bignums by their limb-vector heap
+         * ADDRESSES — `sorted([2**100, 5, 2**99])` came back in address order
+         * and list-form min/max flipped between builds (CODEGEN_sorted_bignum).
+         * `mojo_cmp_word`'s 'I' arm is the same answer the comparison tail
+         * gives (exact limb ordering, guarded frees), and a plain word beside
+         * an 'I' box is read as the int it is. Placed in the default arm so
+         * DOUBLE's bits reinterpretation and STR/BYTES' content compares keep
+         * their own semantics; the struct-word gate above still runs first for
+         * object words, and equal bignums answer 0, so the stable ordering's
+         * tie behavior is unchanged. */
+        if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
+                || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I'))
+            return mojo_cmp_word(a, b);
         return a < b ? -1 : (a > b ? 1 : 0);
     }
+}
+
+/* Is this kind byte of the NUMERIC family (int, bool, double)? A kinds-row
+ * byte, with 0 meaning "not recorded" = the int family (the runtime's own
+ * default, and what _mojo_sort_kind assumes for a hole). The mixed-list
+ * orderings consult it: a row that is ALL numeric is numerically orderable
+ * (CPython sorts [1, 2.5] happily), and a numeric pair is ordered by value,
+ * not by word. */
+static int _mojo_kind_numeric(int k)
+{
+    return k == MOJO_KIND_INT || k == MOJO_KIND_BOOL
+            || k == MOJO_KIND_DOUBLE || k == 0;
+}
+
+/* Is EVERY slot of a kinds row numeric (unrecorded bytes count as int)?
+ * The mixed-kinds gate of _mojo_extreme_index, extracted so the sort paths
+ * ask the same question (CODEGEN_sorted_bignum: the min/max mixed path and
+ * sorted()'s mixed fallback must agree on what "numeric mixed" means). */
+static int _mojo_kinds_numeric(const char *ks, int64_t n)
+{
+    if (!ks) return 0;
+    for (int64_t i = 0; i < n; i++) {
+        char c = ks[i] ? ks[i] : MOJO_KIND_INT;
+        if (!_mojo_kind_numeric((int)c)) return 0;
+    }
+    return 1;
+}
+
+/* Exact numeric ordering of two slots of a list whose kinds row MIXES
+ * int-family and double slots — CPython's answer for [2**100, 0.5, 3]:
+ * int-family slots compare exactly among themselves ('I' boxes through
+ * mojo_cmp_word's limb arm, plain words natively), 'd' slots by value, and
+ * int-vs-'d' EXACTLY: the int promoted to double decides when the two
+ * doubles differ (promotion is monotone), and the bigint machinery decides
+ * when it cannot (_bi_cmp_double_bits, on the double's raw bits — no
+ * temporary box). NaN answers 0: every CPython comparison with NaN is
+ * False, so min/max selection keeps the first element, which is what
+ * Python's own comparisons do there.
+ *
+ * This replaces the `(double)slot` promotion the mixed min/max path used:
+ * casting an 'I' box's WORD to a double compares two heap addresses (the
+ * pointer-compare class of CODEGEN_sorted_bignum — max([2**100, 0.5]) was
+ * right only by the luck of the pointer's magnitude), and promoting a huge
+ * plain int rounds where CPython is exact ([2**60 + 1, 0.5]-class ties). */
+static int _mojo_mixed_num_cmp(int64_t x, int kx, int64_t y, int ky)
+{
+    int xb = _bi_word_is_big(x), yb = _bi_word_is_big(y);
+    int xd = (kx == MOJO_KIND_DOUBLE) && !xb;
+    int yd = (ky == MOJO_KIND_DOUBLE) && !yb;
+    if (xd && yd) {
+        double dx = mojo_double_from_bits(x), dy = mojo_double_from_bits(y);
+        if (dx != dx || dy != dy) return 0;   /* NaN: selection keeps first */
+        return dx < dy ? -1 : (dx > dy ? 1 : 0);
+    }
+    if (xd || yd) {
+        /* The promote/exact machinery below answers sign(INT - DOUBLE); the
+         * function's contract is sign(x - y) in the CALLER's orientation, so
+         * a swap here inverts the answer back. */
+        int swapped = 0;
+        if (xd) {   /* put the int-family side in x, the 'd' slot in y */
+            int64_t tv = x; x = y; y = tv;
+            int tk = kx; kx = ky; ky = tk;
+            swapped = 1;
+        }
+        double dv = mojo_double_from_bits(y);
+        if (dv != dv) return 0;               /* NaN */
+        /* Promote the int when it fits ±2^53 — there the promotion is
+         * injective, so equal doubles mean equal exact values; anything
+         * larger goes to the exact machinery. */
+        MojoBigInt *bi = _bi_of_word(x);      /* borrows an 'I' box's vector */
+        int ok = 0;
+        int64_t iv = _bi_to_i64(bi, &ok);
+        if (!_bi_word_is_big(x)) _bi_free(bi);
+        if (ok && iv >= -9007199254740992LL && iv <= 9007199254740992LL) {
+            double xv = (double)iv;
+            if (xv != dv) return swapped ? (xv > dv ? -1 : 1)
+                                        : (xv < dv ? -1 : 1);  /* monotone: final */
+            return 0;
+        }
+        int r = _bi_cmp_double_bits(x, mojo_double_to_bits(dv));
+        return swapped ? -r : r;
+    }
+    /* both int-family */
+    if (xb || yb) return mojo_cmp_word(x, y);
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+/* Ordering of ONE PAIR of slots when the list's kinds row is not uniform:
+ * the same kind (or both unrecorded) takes the ordinary comparator; two
+ * numeric kinds take the exact numeric ordering above; a genuinely
+ * mixed-type pair (a str beside an int) keeps the runtime's long-standing
+ * lenient answer — the left slot's kind — rather than inventing a new one
+ * (CPython raises TypeError there; that refusal is not this fix's question).
+ * Nested-container pairs keep _mojo_sort_cmp_at's elementwise walk. */
+static int _mojo_sort_cmp_pair(int64_t x, int kx, int64_t y, int ky, int depth)
+{
+    if (kx == ky) return _mojo_sort_cmp_at(x, y, kx, depth);
+    if (_mojo_kind_numeric(kx) && _mojo_kind_numeric(ky))
+        return _mojo_mixed_num_cmp(x, kx, y, ky);
+    return _mojo_sort_cmp_at(x, y, kx, depth);
 }
 
 /* The kind to order `l` by, or 0 for "this list has no order" — which is
@@ -18685,7 +18828,25 @@ static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
         while (j > 0) {
             int64_t ki = keys ? mojo_list_get_int(keys, j - 1) : l->data[j - 1];
             int64_t kj = keys ? mojo_list_get_int(keys, j) : l->data[j];
-            int c = _mojo_sort_cmp_at(ki, kj, kind, 0);
+            /* The compare kinds come from the row being permuted in step
+             * with the slots (the KEYS list's row when a `key=` orders by
+             * keys, the list's own otherwise): a uniform row reproduces the
+             * caller's resolved kind exactly (the row is that resolution's
+             * first source), a non-uniform row gets the per-pair ordering —
+             * the exact numeric compare for numeric kinds, the lenient
+             * left-kind answer otherwise (CODEGEN_sorted_bignum). With no
+             * row at all the caller's kind orders every pair, as before. */
+            const char *row = keys ? (kk_new ? kk_new : kk)
+                                   : (lk_new ? lk_new : lk);
+            int c;
+            if (row) {
+                c = _mojo_sort_cmp_pair(ki,
+                                        row[j - 1] ? row[j - 1] : MOJO_KIND_INT,
+                                        kj,
+                                        row[j] ? row[j] : MOJO_KIND_INT, 0);
+            } else {
+                c = _mojo_sort_cmp_at(ki, kj, kind, 0);
+            }
             int swap = reverse ? (c < 0) : (c > 0);
             if (!swap) break;
             int64_t t = l->data[j - 1];
@@ -18737,11 +18898,20 @@ void mojo_list_sort(MojoList *l, int kind, int reverse, MojoList *keys)
     } else {
         kind = _mojo_sort_kind(l, kind);
         if (!kind) {
-            fprintf(stderr,
-                    "TypeError: list.sort() cannot order a list whose elements "
-                    "are not all of one orderable type (Python raises here "
-                    "too); the list is left unchanged\n");
-            exit(1);
+            /* A non-uniform row is a TypeError only when the list is not
+             * numerically orderable: CPython sorts [1, 2.5] and
+             * [2**100, 0.5, 3] by value (the per-pair numeric compare in
+             * _mojo_permute_by answers those), while a str beside an int is
+             * a TypeError in Python too and stays one here. */
+            const char *sk = mojo_list_get_kinds(l);
+            if (!sk || !_mojo_kinds_numeric(sk, l->len)) {
+                fprintf(stderr,
+                        "TypeError: list.sort() cannot order a list whose elements "
+                        "are not all of one orderable type (Python raises here "
+                        "too); the list is left unchanged\n");
+                exit(1);
+            }
+            kind = 0;   /* _mojo_permute_by resolves the pairs per-slot */
         }
     }
     _mojo_permute_by(l, keys, kind, reverse);
@@ -21639,7 +21809,14 @@ void *mojo_sorted_kind(void *iterable, int kind) {
     MojoList *dst = mojo_list_copy(src);
     if (!src) return (void *)dst;
     int k = _mojo_sort_kind(src, kind);
-    if (!k) k = MOJO_KIND_INT;   /* mixed: keep the old lenient answer */
+    if (!k) {
+        /* A NUMERICALLY mixed row sorts by value — CPython sorts
+         * [3, 2.5, 2**100] exactly, and _mojo_permute_by resolves the
+         * per-pair numeric compares from the row when k is 0. Any other
+         * mixed row keeps the old lenient int-word answer. */
+        const char *sk = mojo_list_get_kinds(src);
+        if (!sk || !_mojo_kinds_numeric(sk, src->len)) k = MOJO_KIND_INT;
+    }
     _mojo_permute_by(dst, NULL, k, 0);
     return (void *)dst;
 }
@@ -21943,9 +22120,11 @@ void setattr(int obj, int attr, int value) {
 }
 
 /* min()/max() of one list, ordered by the list's own kinds (the same comparator sorted() uses):
- * strings and double bits compare by content and value, a tuple elementwise, and an int by its
- * word. The raw-word compare this replaces ordered strings and tuples by address. The first of
- * equal maxima/minima wins, as in Python. */
+ * strings and double bits compare by content and value, a tuple elementwise, an int by its VALUE
+ * ('I' boxes by their limbs — the raw-word compare this replaces ordered bignums by heap address,
+ * as it already ordered strings and tuples), and a numerically mixed row compares exactly (CPython
+ * orders int and float without rounding the int first). The first of equal maxima/minima wins, as
+ * in Python. */
 static int64_t _mojo_extreme_index(MojoList *l, int want_max, int kind)
 {
     if (!l || l->len == 0) return -1;
@@ -21955,20 +22134,11 @@ static int64_t _mojo_extreme_index(MojoList *l, int want_max, int kind)
         kind = _mojo_sort_kind(l, 0);
         if (kind == 0) {
             /* Mixed kinds. When every slot is an int/bool/double this is a
-             * numerically orderable list and the per-slot numeric compare
-             * below is Python's answer; anything else (a str beside an int)
-             * is a TypeError in Python, and the old raw-int compare at least
-             * keeps the pre-existing lenient behaviour. */
-            if (ks) {
-                mixed_num = 1;
-                for (int64_t i = 0; i < l->len; i++) {
-                    char c = ks[i] ? ks[i] : MOJO_KIND_INT;
-                    if (c != MOJO_KIND_INT && c != MOJO_KIND_BOOL && c != MOJO_KIND_DOUBLE) {
-                        mixed_num = 0;
-                        break;
-                    }
-                }
-            }
+             * numerically orderable list and the per-slot exact numeric
+             * compare below is Python's answer; anything else (a str beside
+             * an int) is a TypeError in Python, and the old raw-int compare
+             * at least keeps the pre-existing lenient behaviour. */
+            mixed_num = _mojo_kinds_numeric(ks, l->len);
             if (!mixed_num) kind = MOJO_KIND_INT;
         }
     }
@@ -21976,9 +22146,10 @@ static int64_t _mojo_extreme_index(MojoList *l, int want_max, int kind)
     for (int64_t i = 1; i < l->len; i++) {
         int c;
         if (mixed_num) {
-            double da = _mojo_slot_as_double(l, i, ks);
-            double db = _mojo_slot_as_double(l, best, ks);
-            c = da < db ? -1 : (da > db ? 1 : 0);
+            char cxi = ks[i] ? ks[i] : MOJO_KIND_INT;
+            char cyb = ks[best] ? ks[best] : MOJO_KIND_INT;
+            c = _mojo_mixed_num_cmp(l->data[i], (int)cxi,
+                                    l->data[best], (int)cyb);
         } else {
             c = _mojo_sort_cmp_at(l->data[i], l->data[best], kind, 0);
         }
