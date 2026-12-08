@@ -753,52 +753,24 @@ def _int_dict_loop_source(gen, it) -> tuple:
     return '', None
 
 
-def _dict_loop_key_domain(gen, it) -> str:
-    """The KEY DOMAIN of the dict that loop iterable `it` names — `int`,
-    `str`, `mixed` — read from the same table `d.keys()`/`d.items()`/
-    `sorted(d)` type their views with (`ginf._dict_key_of`), or '' when `it`
-    does not name a dict this compile can track (a call, a subscript, a
-    field read).
-
-    A bare `for k in d` used to be answered from `gen._int_keyed_dicts`
-    alone (`_int_dict_loop_source`), i.e. only an ANNOTATED `Dict[Int, V]`
-    name bound the integer. A dict whose keys the compiler watched being
-    STORED as integers (`squares[i] = i * i`) is not in that set, and every
-    other domain was "the key's text". That made the loop the ONE view that
-    disagreed with `d.keys()` about what a key is: `sorted(squares.keys())`
-    printed `[-2, -1, 0]` while `for k in squares: print(k + 1)` concatenated
-    the decimal text (`-21`). Asking the SAME table here is what keeps the
-    two from disagreeing again (`_dict_key_of` = the observed stores first,
-    the annotated-name set as the fallback, `mixed` otherwise)."""
-    if not isinstance(it, gimple_ctypes.IdentExpr):
-        return ''
-    return ginf._dict_key_of(gen, it.name)
-
-
 def _lower_dict_iter_key_view(gen, dv: str) -> tuple:
     """`('MojoList *', <keys view>)` for a `for k in d` over a dict whose key
     domain is only a RUNTIME fact (`mixed`).
 
-    The view is `mojo_dict_keys(d)` — the exact list `for k in d.keys()`
-    builds — so the two spellings cannot disagree about whether a key is the
-    integer/tuple/None OBJECT or its text spelling, by construction rather
-    than by two accessors kept in step. Each slot comes back as its own
-    object with a per-slot kinds row, and `_gen_for_list`'s kinds-aware read
-    then yields the boxed word every consumer already dispatches on (that is
-    what a `.keys()` loop has always done).
+    The view is `emit_infra.lower_dict_keys_view` — `mojo_dict_keys(d)`, the
+    exact list `for k in d.keys()` builds — so the two spellings cannot
+    disagree about whether a key is the integer/tuple/None OBJECT or its text
+    spelling. `_gen_for_list`'s kinds-aware read then binds the boxed word
+    every consumer already dispatches on (that is what a `.keys()` loop has
+    always done).
 
     The list is fresh and nothing else names it, so the loop statement owns
-    it (`claim_fresh_temp`). It is a SNAPSHOT of the keys — CPython's
-    dict iterator raises `RuntimeError` when the dict changes size during
+    it (`claim_fresh_temp`). It is a SNAPSHOT of the keys — CPython's dict
+    iterator raises `RuntimeError` when the dict changes size during
     iteration, so a program that mutates a dict it is iterating is already
     outside the contract this runtime implements, and a snapshot at least
     cannot walk freed slots."""
-    dptr = dv
-    if dv in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, dv)):
-        dptr = gen._coerce_to_type('int64_t', 'MojoDict *', dv)
-    keys = gen._rt_call('MojoList *', 'mojo_dict_keys', [dptr])
-    _elem_put(gen, keys, 'int64_t')
-    gen._word_mark_slot_kinds(keys)
+    keys = ginf.lower_dict_keys_view(gen, dv)
     ginf.claim_fresh_temp(gen, keys, 'MojoList *')
     return 'MojoList *', keys
 
@@ -1180,7 +1152,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
             # is `a='a', b='b'`), which a boxed key word cannot express, and
             # an integer key there is CPython's TypeError the runtime
             # iterator already raises.
-            _kdom = _dict_loop_key_domain(gen, it)
+            _kdom = ginf.dict_loop_key_domain(gen, it)
             if _kdom == ginf._DICT_KEY_MIXED_MARKER and not for_target_is_tuple(var):
                 it_type, it_val = _lower_dict_iter_key_view(gen, it_val)
                 gen._gen_for_list(var, it_val, node.body, shadow_name=shadow_name)

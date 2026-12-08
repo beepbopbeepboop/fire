@@ -11802,6 +11802,11 @@ main()
     #    an int is not iterable). A LOCAL annotation is not evaluated by
     #    CPython inside a function body, which is how this text stays valid
     #    Python for the oracle.
+    # The last clause, `comps()`, covers the SAME decision on the
+    # comprehension lowering (`_lower_comprehension`'s dict arm), which had
+    # its own dict walk and its own text accessor: a list comprehension, a
+    # generator expression, a filtered comprehension and a dict comprehension,
+    # over both the int (mixed) and str domains.
     test_gimple_matches_cpython("gimple_dict_iteration_yields_key_objects", """\
 def annotated() -> Int:
     d: Dict[Int, Int] = {}
@@ -11860,6 +11865,18 @@ def tuple_keyed() -> Int:
         print(k, k[0] + k[1])
     return len(grid)
 
+def comps() -> Int:
+    squares = {}
+    for i in range(-2, 4):
+        squares[i] = i * i
+    names = {"a": 1, "bb": 2, "cc": 3}
+    print(sorted([k + 1 for k in squares]))
+    print(sorted(k * 2 for k in squares))
+    print(sorted([k for k in squares if k > 0]))
+    print(sorted(k.upper() for k in names))
+    print(sorted({k: 1 for k in names}.keys()))
+    return len([k for k in squares])
+
 def main():
     print(annotated())
     print(literal_int_keys())
@@ -11867,6 +11884,7 @@ def main():
     print(str_keyed())
     print(crossed({7: "a", 9: "b"}))
     print(tuple_keyed())
+    print(comps())
     for a, b in {"xy": 1}:
         print("split", a, b)
     try:
