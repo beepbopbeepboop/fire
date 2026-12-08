@@ -155,8 +155,10 @@ duplicate the list; the families, most recent first:
   bignum is never marked; ordering compares run on the box pointer),
   `CODEGEN_subscript_static_kinds_stale` (subscript reads after an
   in-place mutation use the stale compile-time kinds snapshot),
-  `CODEGEN_huge_int_literals_wrap_at_parse` (bare
-  out-of-int64 literals wrap at parse time in BOTH engines).
+  `CODEGEN_huge_int_literals_wrap_at_parse` (bare out-of-int64 literals
+  USED to wrap at parse time in both engines; decimal literals are now
+  exact on all three — the hex/binary-past-2^64 and the folded
+  `-literal - 1` residual is measured in the doc).
   (`CODEGEN_bitwise_bignum` — `& | ^ ~` on 'I' boxes — was FIXED
   2026-12-07, f0556ffb3: the kind-dispatched `mojo_and_word`/`or_word`/
   `xor_word`/`bnot_word` helpers; its doc is deleted per the queue rule.)
