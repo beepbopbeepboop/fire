@@ -17170,8 +17170,10 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
         if _word_key is not None:
             _mark_unknown_dict_value(gen, dp, t, _word_key, 'word')
+            _record_dict_read_src(gen, t, dp, _word_key, 'int64_t')
         else:
             _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
+            _record_dict_read_src(gen, t, dp, idx_for_dict, idx_type_for_dict)
         return 'int64_t', t
     # Otherwise treat as MojoList* stored as int; cast and subscript
     lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))
