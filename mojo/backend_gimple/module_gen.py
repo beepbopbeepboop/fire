@@ -6686,6 +6686,59 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('};')
             cpp_parts.append('')
+            # Dynamic await of a STORED handle (`await c` / `await
+            # self.c`): the await site knows only the handle word, not
+            # which compiled async function produced it, so it cannot
+            # use that function's typed `<base>_Awaiter`. The producing
+            # unit's `{base}_start` registered a type-erased operations
+            # record for the handle in the async runtime (see
+            # `mojo_dyn_async_ops_t` in fire_async_runtime.h); this one
+            # generic awaiter drives any such handle through it:
+            # await_ready polls the record's is_done (an unknown/NULL
+            # handle is "ready" so await_resume can fail loudly instead
+            # of suspending on a continuation nobody will ever wake),
+            # await_suspend records the awaiting coroutine as the
+            # callee's continuation and schedules the callee (the
+            # runtime's ready queue deduplicates the schedule when the
+            # handle was already queued, e.g. by create_task), and
+            # await_resume copies the record out (unregistering before
+            # destroy, so no stale entry survives the frame), reads the
+            # result word or rethrows the staged exception into the
+            # awaiting body exactly as a typed `<base>_Awaiter` does,
+            # and destroys the callee frame -- this awaiter owns the
+            # stored handle's lifetime from here on, exactly like the
+            # typed awaiter owns a direct composition call's.
+            cpp_parts.append('struct _mojoasync_DynAwaiter {')
+            cpp_parts.append('    void *handle;')
+            cpp_parts.append('    bool await_ready() const {')
+            cpp_parts.append('        if (!handle) return true;')
+            cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
+            cpp_parts.append('        return !ops || ops->is_done(handle);')
+            cpp_parts.append('    }')
+            cpp_parts.append('    void await_suspend(std::coroutine_handle<> caller_h) const {')
+            cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
+            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return; }')
+            cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
+            cpp_parts.append('        ops.set_continuation(handle, caller_h.address());')
+            cpp_parts.append('        mojo_async_schedule_ready(handle);')
+            cpp_parts.append('    }')
+            cpp_parts.append('    int64_t await_resume() const {')
+            cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
+            cpp_parts.append('        if (!ops_ptr) throw _MojoCppExc{ (int64_t)0, nullptr, nullptr };')
+            cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
+            cpp_parts.append('        int64_t _tid = 0; char *_msg = nullptr; void *_obj = nullptr;')
+            cpp_parts.append('        if (ops.take_exc(handle, &_tid, &_msg, &_obj)) {')
+            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('            ops.destroy(handle);')
+            cpp_parts.append('            throw _MojoCppExc{ _tid, _msg, _obj };')
+            cpp_parts.append('        }')
+            cpp_parts.append('        int64_t _v = ops.value_word(handle);')
+            cpp_parts.append('        mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('        ops.destroy(handle);')
+            cpp_parts.append('        return _v;')
+            cpp_parts.append('    }')
+            cpp_parts.append('};')
+            cpp_parts.append('')
         # Track enum class names emitted as __enum_ns_<cls_name> by
         # _gmi_transform_enum_classes, so the C++ preamble can declare them
         # before generator bodies reference them (e.g. c_parser/info.py's KIND).
@@ -17291,12 +17344,14 @@ def gen_module_impl(self, stmts: list):
     # `_method_receiver_kind` (not the parameter name) then decides whether
     # the method has a receiver at all.
     _struct_method_ids: set = set()
+    _struct_name_by_method_id: dict = {}
     for _s in stmts:
         if not isinstance(_s, StructDef):
             continue
         for _m in (getattr(_s, 'methods', None) or []):
             if isinstance(_m, FunctionDef):
                 _struct_method_ids.add(id(_m))
+                _struct_name_by_method_id[id(_m)] = _as_str(_s.name)
     self._all_generator_names: set = {n.name for n in _generator_fns.values()}
     # Whether any generator in this module yields `double`. A `for` over a
     # DYNAMIC generator handle (one returned through a function value) lowers
@@ -22245,7 +22300,8 @@ def gen_module_impl(self, stmts: list):
             if not _async_quick_eligible(s, frozenset(self._async_api.keys())):
                 continue
             try:
-                cpp_text, value_ctype, base, param_ctypes = self._gen_cpp_async_unit(s)
+                cpp_text, value_ctype, base, param_ctypes = self._gen_cpp_async_unit(
+                    s, struct_name=_struct_name_by_method_id.get(_gm_id))
             except _UnsupportedGeneratorShape as e:
                 self._cpp_refusal_reasons.setdefault(s.name, str(e))
                 _debug_note(f'async function {s.name!r} not eligible '

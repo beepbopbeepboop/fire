@@ -481,6 +481,13 @@ def _async_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) -> boo
                 continue
             if isinstance(v, IdentExpr):
                 continue
+            if isinstance(v, MemberExpr):
+                # `await self.c` / `await obj.c`: awaiting a stored
+                # handle held in a field -- the dynamic-await shape
+                # `_cpx_await_expr`'s non-call branch lowers through
+                # the type-erased `_mojoasync_DynAwaiter` (the handle
+                # word's producing unit is not statically known here).
+                continue
             if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and (v.func.member in known_async_names) and (not getattr(v, 'kwargs', None)):
                 continue
             if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and (v.func.member == 'wait') and (not v.args) and (not getattr(v, 'kwargs', None)):
@@ -602,6 +609,11 @@ def _async_gen_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) ->
                 continue
             if _is_asyncio_sock_recv_call(n.value):
                 continue
+            if isinstance(n.value, (IdentExpr, MemberExpr)):
+                # `await c` / `await self.c` inside an async generator:
+                # the same stored-handle dynamic await plain async
+                # functions use (see _async_quick_eligible).
+                continue
             return False
     return True
 
@@ -623,6 +635,11 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
     if _is_asyncio_sock_recv_call(call):
         return 'int64_t'
     if isinstance(call, IdentExpr):
+        return 'int64_t'
+    if isinstance(call, MemberExpr):
+        # `await self.c` / `await obj.c` -- a stored handle awaited
+        # through the type-erased dynamic awaiter, which returns one
+        # int64_t word (see `_cpx_await_expr`'s non-call branch).
         return 'int64_t'
     if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and (call.func.member == 'wait') and (not call.args) and (not getattr(call, 'kwargs', None)):
         return 'int64_t'

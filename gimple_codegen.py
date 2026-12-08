@@ -6196,8 +6196,8 @@ class GimpleGen:
         return gca._enclosing_scope_with_locals(self, outer_fn)
     def _mutated_free_names(self, inner: FunctionDef, candidate_names) -> frozenset:
         return gca._mutated_free_names(self, inner, candidate_names)
-    def _gen_cpp_async_unit(self, fn: FunctionDef, extra_captures: list | None=None, base_name_override: str | None=None, scope_prefix: str | None=None, enclosing_scope: str | None=None, mut_capture_names: frozenset=frozenset()) -> tuple[str, str, str, list]:
-        return gca._gen_cpp_async_unit(self, fn, extra_captures, base_name_override, scope_prefix, enclosing_scope, mut_capture_names)
+    def _gen_cpp_async_unit(self, fn: FunctionDef, extra_captures: list | None=None, base_name_override: str | None=None, scope_prefix: str | None=None, enclosing_scope: str | None=None, mut_capture_names: frozenset=frozenset(), struct_name: str | None=None) -> tuple[str, str, str, list]:
+        return gca._gen_cpp_async_unit(self, fn, extra_captures, base_name_override, scope_prefix, enclosing_scope, mut_capture_names, struct_name)
     def _resolve_and_start_task(self, inner) -> tuple[str, dict] | None:
         return gca._resolve_and_start_task(self, inner)
     def _resolve_kwargs_for_known_async_call(self, call) -> None:

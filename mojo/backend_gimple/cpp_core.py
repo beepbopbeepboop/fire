@@ -3514,16 +3514,38 @@ def _cpx_member_expr(gen, e) -> Ex:
             return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE,
                                           _paren_ex(_cpp_int64_thunk(_sym, ['self']))))
         _self_fields = gen.struct_field_types.get(struct_name, {})
+        # Receiver expression for the field reads below. A generator
+        # METHOD's `self` is a real `{struct} *` parameter, so a bare
+        # `self->field` is right; an async METHOD's `self` keeps the
+        # word ctype every call site passes (`int64_t`), so the field
+        # read must cast the word back to the struct pointer first --
+        # `((Holder *)(intptr_t)(self))->c` -- or it is invalid C++
+        # ("member reference base type 'int64_t' is not a structure").
+        # (Falling through to the dynamic `mojo_getattr_any` read
+        # instead is what happened before async methods carried a
+        # self-struct at all: the runtime dispatcher cannot see a
+        # compiled struct's fields and raised AttributeError.)
+        _self_recv = ex_var('self')
+        _self_declared = (gen._cpp_declared or {}).get('self') \
+            if isinstance(getattr(gen, '_cpp_declared', None), dict) else None
+        if _self_declared is not None and gimple_ctypes.TypeLattice.is_word(_self_declared) \
+                and not gimple_ctypes.TypeLattice.ends_in_star(_self_declared):
+            _psn = getattr(gen, '_cpp_param_struct_names', None)
+            if _psn is not None:
+                _psn.add(struct_name)
+            _self_recv = _paren_ex(_cpp_cast_ex(
+                f"{struct_name} *",
+                _cpp_cast_ex('intptr_t', _paren_ex(ex_var('self')))))
         if e.member in _self_fields:
             ft = _self_fields[e.member]
             if gimple_ctypes.TypeLattice.is_py_scalar(ft):
-                return _field_ex(ex_var('self'), gimple_ctypes._safe_field(e.member), True)
+                return _field_ex(_self_recv, gimple_ctypes._safe_field(e.member), True)
             # Unknown-shaped field: emit as self->member (C++ struct pointer access)
-            return _field_ex(ex_var('self'), gimple_ctypes._safe_field(e.member), True)
+            return _field_ex(_self_recv, gimple_ctypes._safe_field(e.member), True)
         # Anything else (neither a field nor a real method — a
         # genuine not-yet-synthesized dynamic attribute) falls
         # through unchanged to the original best-effort raw access.
-        return _field_ex(ex_var('self'), gimple_ctypes._safe_field(e.member), True)
+        return _field_ex(_self_recv, gimple_ctypes._safe_field(e.member), True)
     # `cls.<attr>` — the class-level (not instance) analogue of
     # `self.<field>` just above, for a @classmethod generator (see
     # the classmethod-generator eligibility check, ~line 30536,
@@ -5229,6 +5251,40 @@ def _cpx_call_ident(gen, e) -> Ex:
                 f"'{fname}(...)': the consumed generator is not registered "
                 "yet in this pass (it is defined later in the module, or it "
                 "is not a generator this codegen supports)")
+        # A call to a COMPILED ASYNC function used as a VALUE inside a
+        # coroutine/generator body (`c = inner()`, then later
+        # `await c`): calling an async function never runs its body, it
+        # constructs the coroutine handle -- `{base}_start(...)`,
+        # exactly the construction the ordinary GIMPLE path's
+        # value-consumed branch uses (`emit_calls.py`'s
+        # `fname_raw in gen._async_api` arm), and the same creation
+        # point `{base}_start`'s dynamic-await registration hangs off.
+        # Without this the call fell through to the generic
+        # module-function branches below and emitted a bare `inner()`
+        # call to a symbol nothing defines (an ordinary C function by
+        # that name does not exist for a compiled async def) -- the
+        # handle was never constructed at all, so no later `await c`
+        # could ever work. Same shadowing guard as the generator arm
+        # above, and checked before any argument lowering of our own
+        # (`_cpp_async_call_args` lowers them, with `*args` packing,
+        # exactly as the `await <call>` composition site does).
+        _aapi = (getattr(gen, '_async_api', {}) or {}).get(fname)
+        if _aapi is not None:
+            if getattr(e, 'kwargs', None):
+                raise gimple_exprtypes._UnsupportedGeneratorShape(
+                    f"'{fname}(...)': keyword arguments are not "
+                    "supported when constructing a compiled async "
+                    "coroutine handle as a value in a coroutine body")
+            _acall_args = _cpp_async_call_args(gen, e.args, _aapi)
+            _start_call = _cpp_call_ex(f"{_aapi['base']}_start", [_acall_args] if _acall_args else [])
+            # The handle as a VALUE is the opaque int64_t word every
+            # stored-handle consumer uses (an assignment target is
+            # declared int64_t, a struct field stores the word), never
+            # the raw `MojoAsync *` the extern "C" constructor returns --
+            # C++ rejects assigning the pointer straight into the word.
+            # The dynamic-await branch casts the word back to
+            # `MojoAsync *`'s address when it looks the handle up.
+            return _cpp_cast_ex('int64_t', _cpp_cast_ex('intptr_t', _paren_ex(_start_call)))
     args = [_cpp_call_arg_expr(gen, a) for a in e.args]
     # Python builtins that map directly onto runtime helpers —
     # mirrors the GIMPLE path's own builtin lowering (len/range/
@@ -7378,6 +7434,47 @@ def _cpx_await_expr(gen, e) -> Ex:
     if gimple_exprtypes._is_asyncio_sock_recv_call(target):
         fd_expr = gen._cpp_expr(target.args[0])
         return _coawait_ex(f"_mojoasync_SockRecvAwaiter{{(int)({fd_expr})}}")
+    # Dynamic await of a STORED handle: `await c` (a local bound earlier
+    # by `c = inner()`) or `await self.c` / `await obj.c` (a handle held
+    # in a field). The target is a VALUE, not a call, so the producing
+    # unit's promise type is not available at this site -- the typed
+    # `<base>_Awaiter` composition above cannot be used. The handle
+    # travels as one int64_t word (`c = (int64_t)(intptr_t)(<base>_start(...))`,
+    # a field likewise stores the word), and `{base}_start` registered a
+    # type-erased operations record for it in the async runtime, so the
+    # generic `_mojoasync_DynAwaiter` (emitted once per module in the
+    # .cpp preamble) drives it: it registers this coroutine as the
+    # callee's continuation, schedules the callee on the shared ready
+    # queue (deduped there if a create_task-style producer already
+    # queued it), and on wakeup reads the result word / rethrows a
+    # staged exception / destroys the callee frame.
+    #
+    # Deliberate widening, stated honestly rather than disguised as a
+    # type check: a stored handle word is indistinguishable at this
+    # site from an ordinary int64_t local/field holding a non-handle,
+    # and `_async_quick_eligible` already let a bare `await <ident>`
+    # (and now `await <member>`) through the pre-filter. The runtime
+    # registry is the guard that remains: a word with no registered
+    # record (an ordinary integer, a handle minted bypassing
+    # `{base}_start`) makes the awaiter throw an untyped _MojoCppExc
+    # at runtime instead of silently returning a bogus value, and a
+    # registered handle yields its real result. Literal targets and
+    # `await None` stay a compile-time refusal below.
+    if isinstance(target, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(target.name):
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            "`await None` is not supported in a compiled async "
+            "function body")
+    if isinstance(target, gimple_ctypes.IdentExpr) \
+            and target.name in (getattr(gen, '_async_api', {}) or {}):
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            f"`await {target.name}` awaits the async function itself, "
+            "not a coroutine handle -- call it first (`await "
+            f"{target.name}(...)`) or store its result (`c = "
+            f"{target.name}()` then `await c`)")
+    if isinstance(target, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)):
+        _dyn_handle = gen._cpp_expr(target)
+        return _coawait_ex(
+            f"_mojoasync_DynAwaiter{{(void *)(intptr_t)({_dyn_handle})}}")
     raise gimple_exprtypes._UnsupportedAsyncShape(
         "only `await asyncio.sleep(<seconds>)` (as a bare "
         "statement), `await asyncio.sock_recv(<fd>)`, or `await "
