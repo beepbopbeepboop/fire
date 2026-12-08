@@ -279,8 +279,7 @@ def main():
     # (print(2 ** 64) printed 0) and `mojo_box_int` unwrapping an 'I' box
     # to its limb-vector pointer (2 ** 200 >> 100 shifted the ADDRESS and
     # printed 0). INT64_MIN is spelled (-9223372036854775807 - 1): the bare
-    # literal wraps at parse time in both engines
-    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md).
+    # literal wraps at parse time in both engines (fixed).
     ("unbounded_shifts_and_div_m1", '''\
 def main():
     print(1 << 63)

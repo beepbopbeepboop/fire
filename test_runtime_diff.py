@@ -1684,11 +1684,15 @@ BUILTIN_PROGRAMS = {
     # on every shape here (verified 2026-12-06), so this is in
     # CPYTHON_COMPARABLE — the third opinion is the only witness that both
     # engines got it RIGHT and not merely that they agree.
-    # NOTE: `-9223372036854775808 - 1` is deliberately NOT here — its
-    # literal is out-of-int64 and WRAPS AT PARSE in both engines
-    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md); the engines agree
-    # with each other and disagree with CPython, which would fail the
-    # third-opinion check for a reason that bug owns.
+    # NOTE: `-9223372036854775808 - 1` is deliberately NOT here. Measured
+    # 2026-12-07 on the merged tree: bare DECIMAL literals past int64 are
+    # now exact on all three engines (the parse-wrap fix landed), but this
+    # shape still wraps in the COMPILED path — its huge literal folds under
+    # the unary minus from the wrapped value, while the interpreter is
+    # exact — so the engines would disagree, and hex/binary literals past
+    # int64 still wrap on the compiled path too (the residual is measured
+    # there: bugs/CODEGEN_huge_int_literals_wrap_at_parse.md). The row
+    # takes the shape when that lands.
     "int_overflow_unbounded": textwrap.dedent("""\
         def main():
             x = 1
