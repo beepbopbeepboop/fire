@@ -17367,17 +17367,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     # `a, b = struct.unpack('<if', buf)` then `a`/`b`); a computed
     # index genuinely has no static answer, so it keeps the uniform
     # fallback rather than guessing.
-    # A value with a LIVE kinds row (`mojo_list_set_kinds`) takes its slot
-    # kinds from that row, never from the compile-time snapshot: the row is
-    # kept in step with the slots by every in-place mutator (sort, reverse,
-    # `del`, pop, remove), and the snapshot is not. The static entry is only
-    # consulted for a value with no row of its own, where nothing can move a
-    # slot after the literal that recorded it. Reading the snapshot here
-    # handed `ws[0]` after `ws.sort()` the int accessor for a double's bits
-    # (CODEGEN_subscript_static_kinds_stale). The live-row arm below reads
-    # the slot through the runtime.
-    _sk = (None if gen._word_has_slot_kinds(ov)
-           else gen._struct_slot_kinds.get(ov))
+    _sk = gen._struct_slot_kinds.get(ov)
     if isinstance(_sk, ginf._RuntimeKinded):
         _sk = None      # kinds only known at run time: the boxed read below
     if _sk and isinstance(node.index, gimple_ctypes.IntLiteral):

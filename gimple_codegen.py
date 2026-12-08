@@ -1871,14 +1871,10 @@ class GimpleGen:
         # slot types to a call site EMITTED LATER, which a per-function
         # reset would erase between the two.
         self._return_slot_types: dict[str, list] = {}
-        # Functions whose `return`s state UNJOINABLE per-slot C types
-        # (different arity, or a slot whose storage class varies between
-        # arms; see `_join_return_slot_types` in emit_stmts). No single
-        # static answer exists for those, so `_return_slot_types` carries
-        # none and the call site reads the value through the runtime kinds
-        # row; see the withdrawal in emit_stmts' return handler. A mere
-        # spelling disagreement inside the integer word joins per slot and
-        # never lands a function here.
+        # Functions whose `return`s state DIFFERENT per-slot C types. No
+        # single static answer exists for those, so `_return_slot_types`
+        # carries none and the call site reads the value through the runtime
+        # kinds row; see the withdrawal in emit_stmts' return handler.
         self._return_slot_types_conflict: set = set()
         # Functions that RETURN a word of unknown kind (a dyn read, a boxed
         # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`
@@ -6248,10 +6244,11 @@ class GimpleGen:
                     allow_lambda_reduction: bool=True,
                     default_none_params: set=None,
                     none_default_params: set=None,
-                    mixed_field_params: set=None):
+                    mixed_field_params: set=None,
+                    bigint_params: set=None):
         return ginf._reset_func(self, body, params, allow_lambda_reduction,
                                 default_none_params, none_default_params,
-                                mixed_field_params)
+                                mixed_field_params, bigint_params)
     def _record_sys_path_inserts(self, source: str, base_dir: str=None) -> None:
         return ginf._record_sys_path_inserts(self, source, base_dir)
     def _compile_link_inline_cpp_unit(self, cpp_code: str):
