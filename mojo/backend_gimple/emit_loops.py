@@ -753,28 +753,6 @@ def _int_dict_loop_source(gen, it) -> tuple:
     return '', None
 
 
-def _lower_dict_iter_key_view(gen, dv: str) -> tuple:
-    """`('MojoList *', <keys view>)` for a `for k in d` over a dict whose key
-    domain is only a RUNTIME fact (`mixed`).
-
-    The view is `emit_infra.lower_dict_keys_view` — `mojo_dict_keys(d)`, the
-    exact list `for k in d.keys()` builds — so the two spellings cannot
-    disagree about whether a key is the integer/tuple/None OBJECT or its text
-    spelling. `_gen_for_list`'s kinds-aware read then binds the boxed word
-    every consumer already dispatches on (that is what a `.keys()` loop has
-    always done).
-
-    The list is fresh and nothing else names it, so the loop statement owns
-    it (`claim_fresh_temp`). It is a SNAPSHOT of the keys — CPython's dict
-    iterator raises `RuntimeError` when the dict changes size during
-    iteration, so a program that mutates a dict it is iterating is already
-    outside the contract this runtime implements, and a snapshot at least
-    cannot walk freed slots."""
-    keys = ginf.lower_dict_keys_view(gen, dv)
-    ginf.claim_fresh_temp(gen, keys, 'MojoList *')
-    return 'MojoList *', keys
-
-
 def _lower_int_dict_items(gen, recv) -> tuple:
     """`d.items()` of an Int-keyed dict `d`: the (key, value) pair list with
     an INTEGER key slot (mojo_dict_items_int), remembered in
@@ -1139,27 +1117,8 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
         elif gimple_ctypes.TypeLattice.is_memoryview(it_type):
             gen._gen_for_memoryview(var, it_val, node.body)
         elif gimple_ctypes.TypeLattice.is_dict(it_type):
-            # A bare `for k in d` binds whatever the dict's keys ARE, decided
-            # by the same KEY-DOMAIN table `d.keys()` uses (`_dict_loop_key_domain`):
-            #   int    the provable integer domain — the existing integer
-            #          iterator, no key list;
-            #   str    the text iterator, exactly as it has always been;
-            #   mixed  only the runtime knows, so iterate the keys() view
-            #          (`_lower_dict_iter_key_view`) — the only shape that
-            #          used to disagree with `d.keys()`.
-            # A TUPLE target over a mixed dict keeps the text iterator: its
-            # lowering unpacks the key's CHARACTERS (`for a, b in {"ab": 1}`
-            # is `a='a', b='b'`), which a boxed key word cannot express, and
-            # an integer key there is CPython's TypeError the runtime
-            # iterator already raises.
-            _kdom = ginf.dict_loop_key_domain(gen, it)
-            if _kdom == ginf._DICT_KEY_MIXED_MARKER and not for_target_is_tuple(var):
-                it_type, it_val = _lower_dict_iter_key_view(gen, it_val)
-                gen._gen_for_list(var, it_val, node.body, shadow_name=shadow_name)
-            else:
-                gen._gen_for_dict(var, it_val, node.body, shadow_name=shadow_name,
-                                  int_keys=(bool(_int_mode)
-                                            or _kdom == ginf._DICT_KEY_INT_MARKER))
+            gen._gen_for_dict(var, it_val, node.body, shadow_name=shadow_name,
+                              int_keys=bool(_int_mode))
         elif gimple_ctypes.TypeLattice.is_set(it_type):
             gen._gen_for_set(var, it_val, node.body, shadow_name=shadow_name)
         elif gimple_ctypes.TypeLattice.is_generator(it_type):
