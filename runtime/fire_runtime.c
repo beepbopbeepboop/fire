@@ -12922,14 +12922,10 @@ int mojo_box_eq(int64_t a, int64_t b)
             if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
             /* Fast path said equal. Check if int is exactly representable. */
             if (b >= -9007199254740992LL && b <= 9007199254740992LL) return 1;
-            /* Slow path: exact comparison via _bi_cmp_double — `b` IS the
-             * bigint word (a plain word: the helper runs `_bi_of_word` on
-             * it and minted the vector itself). The first spelling of this
-             * line passed an intermediate `MojoBigInt *` to the `int64_t`
-             * parameter — a hard -Wint-conversion error under gcc-15 that
-             * broke every runtime build, and a cast would have been wrong
-             * too: the helper re-words its arguments through `_bi_of_word`. */
-            int c = _bi_cmp_double(b, a);
+            /* Slow path: exact comparison via _bi_cmp_double.
+             * Convert plain int to a temporary 'I' box and compare. */
+            int64_t i_box = _bi_result(_bi_from_i64(b));
+            int c = _bi_cmp_double(i_box, a);
             return c == 0;
         }
         if (ax->kind == 'p') {
@@ -16154,6 +16150,10 @@ int64_t mojo_getitem_word(int64_t w, int64_t i)
 /* `a + b` where both are words of unknown kind: two strings concatenate, both
  * lists concatenate via mojo_list_concat, double boxes add as a double,
  * otherwise adds as integers (the word is its own value). */
+/* Forward declaration: mojo_add_words (below) is the first caller of the
+ * arithmetic TypeError helper. */
+static char *_mojo_arith_type_error_msg(const char *op, int64_t a, int64_t b);
+
 int64_t mojo_add_words(int64_t a, int64_t b)
 {
     /* `mojo_word_is_text` = a kind-'p' BOX or a plain string word. A str slot
@@ -16165,6 +16165,12 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     if (mojo_word_is_text(a) && mojo_word_is_text(b))
         return (int64_t)(intptr_t)mojo_str_cat((char *)(intptr_t)mojo_unbox_plain(a),
                                                (char *)(intptr_t)mojo_unbox_plain(b));
+    /* A string has no addition with a non-string (CPython: int + str and
+     * str + int are TypeError; only str + str concatenates). Without this
+     * arm the mixed pair falls to the plain-integer path and the string is
+     * coerced through mojo_box_int to its char POINTER. */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("+", a, b));
     /* A LIST operand may arrive BOXED too: a kind-'l' box is how a list travels
      * in a word when the value's kind is a runtime fact (`mojo_box_from_list`,
      * a tagged return, a mixed slot read). `mojo_is_registered_list` answers
@@ -16212,10 +16218,47 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     }
 }
 
+/* The operand's type name for the arithmetic TypeError message. A plain
+ * word is `int` (a bare 0 is the integer here, not the None box — None is
+ * kind 'n'), and a box takes its kind's Python name, so `0 - "x"` reads
+ * 'int' and 'str' rather than 'NoneType' and 'str'. */
+static const char *_mojo_arith_type_name(int64_t v)
+{
+    if (!mojo_is_boxed(v)) return "int";
+    MojoBox *bx = (MojoBox *)(intptr_t)v;
+    switch (bx->kind) {
+    case 'n': return "NoneType";
+    case 'd': return "float";
+    case 'p': return "str";
+    case 's': return "bytes";
+    case 'b': return "bool";
+    case 'l': return "list";
+    default: return "int";
+    }
+}
+
+/* CPython's "unsupported operand type(s) for OP: 'A' and 'B'" for an
+ * arithmetic operand pair, with each operand's type name from the word's
+ * kind. */
+static char *_mojo_arith_type_error_msg(const char *op, int64_t a, int64_t b)
+{
+    static char msg[160];
+    snprintf(msg, sizeof msg, "unsupported operand type(s) for %s: '%s' and '%s'",
+             op, _mojo_arith_type_name(a), _mojo_arith_type_name(b));
+    return msg;
+}
+
 /* Python's `a - b` for words of unknown kind: str/list do not support it,
  * doubles subtract numerically, and the integer path is overflow-checked. */
 int64_t mojo_sub_words(int64_t a, int64_t b)
 {
+    /* A string has no subtraction. Without this arm the operands fall to
+     * the plain-integer path, where mojo_box_int answers a string box with
+     * ITS CHAR POINTER, so `n - p` for a local rebound int->str computed on
+     * the pointer and printed the address difference instead of raising
+     * CPython's TypeError. */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("-", a, b));
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
@@ -16723,6 +16766,11 @@ int64_t mojo_bnot_word(int64_t v)
  * is `_bi_divmod`'s (floor division, the remainder has the divisor's sign). */
 int64_t mojo_floordiv_word(int64_t a, int64_t b)
 {
+    /* A string has no floor division; without this arm the string is read
+     * as a double/char pointer and a bogus quotient is printed instead of
+     * raising TypeError. */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("//", a, b));
     /* A double box: Python's float floor division, boxed so the `.0` prints. */
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
@@ -16763,6 +16811,11 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
 
 int64_t mojo_mod_word(int64_t a, int64_t b)
 {
+    /* A string has no modulo; without this arm the string is coerced to its
+     * char pointer (or read as a double) and a garbage remainder is
+     * returned instead of raising TypeError. */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("%", a, b));
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
         double da = mojo_box_double(a), db = mojo_box_double(b);
