@@ -57,6 +57,16 @@ def parse_backend_returns(ci_path: str) -> dict:
     for ret_type, name in matches:
         funcs[name] = ret_type.strip()
 
+    # A function the dump only DECLARES (`extern T name (...);`, the stub of a symbol defined in a
+    # sibling unit) still states its emitted return type, and for a class method of another module
+    # that stub is the only place this dump says anything about it. A definition wins over a stub.
+    # (with or without the `extern`: the forward declarations of a unit's own imports have none.)
+    proto_pat = r'^(?:extern\s+)?(\w+(?:\s*\*)?)\s+(\w+)\s*\([^)]*\)\s*;'
+    for ret_type, name in re.findall(proto_pat, content, re.MULTILINE):
+        if ret_type.strip() in ('return', 'typedef', 'else', 'goto', 'case'):
+            continue
+        funcs.setdefault(name, ret_type.strip())
+
     return funcs
 
 
@@ -92,68 +102,115 @@ def build_solver_returns(root_path: str) -> dict:
     return results
 
 
-def parse_backend_name(bname: str):
-    """Parse a backend mangled name into (qualifier, func_name, hash).
-    
-    Backend names look like: imports_resolve_source_d719e0
-    Returns (qualifier, func_name, hash) or (None, None, None) if not matching.
-    """
-    parts = bname.rsplit('_', 2)
-    if len(parts) == 3 and len(parts[2]) == 6 and all(c in '0123456789abcdef' for c in parts[2]):
-        return parts[0], parts[1], parts[2]
-    return None, None, None
+_HASH_SUFFIX = re.compile(r'^(.+)_([0-9a-f]{6})$')
 
 
-def match_solver_to_backend(solver_returns: dict, backend_funcs: dict) -> list:
+def strip_overload_hash(bname: str) -> str:
+    """The backend's symbol without its overload-id suffix (`lookup_1b532c` -> `lookup`).
+
+    A six-hex tail on a name that has more before it is the overload id
+    (`overload_suffix_for`); `reset_stats` and `Counter_inc` have none. Stripping
+    never produces an empty base, so a symbol that IS six hex digits is left alone."""
+    m = _HASH_SUFFIX.match(bname)
+    return m.group(1) if m else bname
+
+
+def module_qualifiers(path: str, root_path: str) -> list:
+    """Every spelling of this module's C qualifier the backend may have used for `path`.
+
+    The backend qualifies an imported module's functions with its dotted import
+    name sanitized by `module_qualifier` (`mojo/middle/exprtypes.py` ->
+    `mojo_middle_exprtypes`), and a module reached through a relative or aliased
+    import may carry only a tail of that name (`middle_exprtypes`, `exprtypes`).
+    All suffixes of the dotted name are candidates, longest first."""
+    root_dir = os.path.dirname(os.path.abspath(root_path))
+    ap = os.path.abspath(path)
+    try:
+        rel = os.path.relpath(ap, root_dir)
+    except ValueError:
+        rel = ap
+    if rel.startswith('..'):
+        rel = ap.lstrip(os.sep)
+    parts = rel[:-3].split(os.sep) if rel.endswith('.py') else rel.split(os.sep)
+    parts = [x for x in parts if x and x != '__init__']
+    quals = []
+    for k in range(len(parts)):
+        quals.append(module_qualifier('.'.join(parts[k:])))
+    return quals
+
+
+_GENERATED_PREFIXES = ('root__mojo_global_get_', '__mojo_', '__mgco_', '_alloc_', '_init_', '_mojo_', 'mojo_')
+
+
+def is_generated_symbol(bname: str) -> bool:
+    """A backend symbol that no source function of the program owns: the module-global
+    getters, the struct-repr/getattr registration stubs, coroutine bodies and trampolines,
+    and allocator/runtime helpers. Counting them as "backend only" buried the real signal."""
+    return bname.startswith(_GENERATED_PREFIXES)
+
+
+def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path: str = '') -> list:
     """Match solver results to backend emitted functions.
-    
-    Returns list of (solver_key, solver_ctype, backend_name, backend_ctype, status).
-    status is 'match', 'mismatch', or 'unmatched'.
-    """
+
+    A solver key is (module path, name); the backend's symbol for it is `name`
+    in the root module and `<qualifier>_<name>` elsewhere, each with an optional
+    overload-id suffix (an overloaded or generic function has one symbol per
+    overload, all sharing a base). A solver row matches the backend base it
+    names; when several overloads share the base the row is a `match` if ANY of
+    them agrees and a `mismatch` otherwise (reported with every overload's type).
+
+    Returns list of (solver_key, solver_ctype, backend_name, backend_ctype, status),
+    status in 'match', 'mismatch', 'unmatched', 'backend_only'."""
     results = []
-
-    # Build a mapping from (qualifier, func_name) -> backend info
-    backend_by_qual = {}
+    by_base: dict = {}
     for bname, bctype in backend_funcs.items():
-        qual, func_name, hash_ = parse_backend_name(bname)
-        if qual is not None:
-            backend_by_qual.setdefault(qual, {})[func_name] = (bname, bctype)
-
+        by_base.setdefault(strip_overload_hash(bname), []).append((bname, bctype))
+        by_base.setdefault(bname, [])      # an unhashed symbol is its own base
+        if (bname, bctype) not in by_base[bname]:
+            by_base[bname].append((bname, bctype))
     matched_backend = set()
+    root_abs = os.path.abspath(root_path) if root_path else ''
 
     for (path, name), solver_ctype in solver_returns.items():
-        # Get the qualifier from the path - compute it the same way the backend does
-        # The backend qualifier is the module name sanitized
-        module_name = os.path.basename(path)[:-3]  # remove .py
-        qual = module_qualifier(module_name)
-
-        # Try to find in backend
-        found = False
-        if qual in backend_by_qual:
-            # Try exact match on function name
-            if name in backend_by_qual[qual]:
-                bname, bctype = backend_by_qual[qual][name]
-                status = 'match' if solver_ctype == bctype else 'mismatch'
-                results.append(((path, name), solver_ctype, bname, bctype, status))
-                matched_backend.add(bname)
-                found = True
-
-        if not found:
-            # Also try: the backend might use a different qualifier for this module
-            # (e.g., due to import aliases). Try all qualifiers that contain this function name.
-            for bqual, bfuncs in backend_by_qual.items():
-                if name in bfuncs:
-                    bname, bctype = bfuncs[name]
-                    status = 'match' if solver_ctype == bctype else 'mismatch'
-                    results.append(((path, name), solver_ctype, bname, bctype, status + f" (qual={bqual})"))
-                    matched_backend.add(bname)
-                    found = True
-                    break
-
-        if not found:
+        # A method's solver name is `Class.method`; its backend symbol is `Class_method`
+        # (`_struct_method_csym`), qualified like a free function when the class is not the root's.
+        sym = name.replace('.', '_')
+        cands = []
+        if (root_abs and os.path.abspath(path) == root_abs) or '.' in name:
+            # a class method's symbol carries the CLASS name, not the module's (`GimpleGen__lower_x`)
+            cands.append(sym)
+        for q in module_qualifiers(path, root_path or path):
+            cands.append(f"{q}_{sym}")
+        hit = None
+        for c in cands:
+            if c in by_base and by_base[c]:
+                hit = by_base[c]
+                break
+        if hit is None:
             results.append(((path, name), solver_ctype, None, None, 'unmatched'))
+            continue
+        for bname, _bc in hit:
+            matched_backend.add(bname)
+        if any(bc == solver_ctype for _bn, bc in hit):
+            bn, bc = next((x for x in hit if x[1] == solver_ctype))
+            results.append(((path, name), solver_ctype, bn, bc, 'match'))
+        else:
+            bn = ','.join(x[0] for x in hit)
+            bc = ','.join(sorted(set(x[1] for x in hit)))
+            results.append(((path, name), solver_ctype, bn, bc, 'mismatch'))
 
-    # Also report backend functions that have no solver match
+    # An unmatched row whose WHOLE MODULE matched nothing is a module this dump never compiled
+    # (the solver follows nested and conditional imports the backend closure does not), not a
+    # naming gap: say so, so the rows that remain 'unmatched' are the ones to look at.
+    _mod_hits: dict = {}
+    for r in results:
+        if r[0] is not None and r[4] in ('match', 'mismatch'):
+            _mod_hits[r[0][0]] = _mod_hits.get(r[0][0], 0) + 1
+    results = [((r[0], r[1], r[2], r[3], 'not_emitted')
+                if (r[4] == 'unmatched' and _mod_hits.get(r[0][0], 0) == 0) else r) for r in results]
+
+    # Backend functions no solver row named: only those with a possible source function are
+    # interesting (generated helpers, global getters and registration stubs never have one).
     for bname, bctype in backend_funcs.items():
         if bname not in matched_backend:
             results.append((None, None, bname, bctype, 'backend_only'))
@@ -162,12 +219,14 @@ def match_solver_to_backend(solver_returns: dict, backend_funcs: dict) -> list:
 
 
 def main():
-    if len(sys.argv) != 3:
-        print("Usage: python3 tools/tsolve_report.py <root.py> <dump.ci>")
+    args = [a for a in sys.argv[1:] if a != '-v']
+    verbose = '-v' in sys.argv[1:]
+    if len(args) != 2:
+        print("Usage: python3 tools/tsolve_report.py [-v] <root.py> <dump.ci>")
         sys.exit(1)
 
-    root_path = sys.argv[1]
-    ci_path = sys.argv[2]
+    root_path = args[0]
+    ci_path = args[1]
 
     if not os.path.exists(root_path):
         print(f"Root file not found: {root_path}")
@@ -194,13 +253,15 @@ def main():
     print(f"Backend has {len(backend_funcs)} function definitions")
 
     print("Matching...")
-    matches = match_solver_to_backend(solver_returns, backend_funcs)
+    matches = match_solver_to_backend(solver_returns, backend_funcs, root_path)
 
     # Report
     match_count = 0
     mismatch_count = 0
     unmatched_solver = 0
     backend_only = 0
+    generated = 0
+    not_emitted = 0
 
     for solver_key, solver_ctype, bname, bctype, status in matches:
         if status == 'match':
@@ -210,19 +271,28 @@ def main():
             mismatch_count += 1
             path, name = solver_key
             print(f"MISMATCH: {path}:{name} solver={solver_ctype} backend({bname})={bctype}")
+        elif status == 'not_emitted':
+            not_emitted += 1
         elif status == 'unmatched':
             unmatched_solver += 1
             path, name = solver_key
             print(f"UNMATCHED (solver only): {path}:{name} solver={solver_ctype}")
         elif status == 'backend_only':
+            if is_generated_symbol(bname):
+                generated += 1
+                continue
             backend_only += 1
-            print(f"UNMATCHED (backend only): {bname} backend={bctype}")
+            if verbose:
+                print(f"UNMATCHED (backend only): {bname} backend={bctype}")
 
     print(f"\nSummary:")
     print(f"  MATCH:        {match_count}")
     print(f"  MISMATCH:     {mismatch_count}")
-    print(f"  SOLVER ONLY:  {unmatched_solver}")
-    print(f"  BACKEND ONLY: {backend_only}")
+    print(f"  SOLVER ONLY:  {unmatched_solver}   (module compiled, function not found: the rows to look at)")
+    print(f"  NOT EMITTED:  {not_emitted}   (every row of the module is unmatched: this dump did not compile it)")
+    print(f"  BACKEND ONLY: {backend_only}   (annotated, synthesized or from a module the solver was not asked about;"
+          f" -v lists them)")
+    print(f"  GENERATED:    {generated}   (global getters, registration stubs, coroutine bodies: never a source function)")
     print(f"  TOTAL SOLVER: {len(solver_returns)}")
     print(f"  TOTAL BACKEND: {len(backend_funcs)}")
 

@@ -1304,7 +1304,7 @@ class _Summarizer:
             obj = self._term(scope, e.obj)
             if isinstance(e.index, N.SliceExpr):
                 self._slice_parts(scope, e.index)
-                return obj
+                return op_term('slice', '', [obj])
             if isinstance(e.index, N.IntLiteral):
                 return op_term('slot', str(e.index.value), [obj])
             self._term(scope, e.index)
@@ -1343,9 +1343,12 @@ class _Summarizer:
             self._term(scope, e.value)
             return const_term(sty.DYN)
         if isinstance(e, N.SliceExpr):
-            self._term(scope, e.obj)
+            # `s[a:b]`: the parser hands the whole subscript over as a SliceExpr with `obj` set.
+            # A slice keeps its container's type, so `str[a:b]` is a str (this was `dyn`, which made every
+            # function returning a slice of a string come out `int64_t` in the shadow report).
+            _sl_obj = self._term(scope, e.obj)
             self._slice_parts(scope, e)
-            return const_term(sty.DYN)
+            return op_term('slice', '', [_sl_obj])
         if isinstance(e, (N.EllipsisLiteral, N.ImagLiteral, N.DottedLiteral)):
             return const_term(sty.DYN)
         if isinstance(e, N.TstringLiteral):
