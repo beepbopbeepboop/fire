@@ -721,6 +721,16 @@ class ShadowReportMatching(unittest.TestCase):
         rows = self.r.match_solver_to_backend({('/p/lib.py', 'f'): 'char *'}, {'other': 'void'}, '/p/m.py')
         self.assertEqual(sorted(r[4] for r in rows), ['backend_only', 'not_emitted'])
 
+    def test_mismatch_classes(self):
+        c = self.r.classify_mismatch
+        self.assertEqual(c('dyn', 'int64_t', 'char *'), 'erased')
+        self.assertEqual(c('str', 'char *', 'int64_t'), 'refined')
+        self.assertEqual(c('list', 'MojoList *', 'int64_t'), 'refined')
+        self.assertEqual(c('struct', 'STy *', 'char *'), 'refined')
+        self.assertEqual(c('none', 'void', 'int'), 'entry')
+        self.assertEqual(c('str', 'char *', 'MojoList *'), 'conflict')
+        self.assertEqual(c('int', 'int64_t', 'double'), 'conflict')
+
     def test_generated_symbols_are_recognised(self):
         for g in ('root__mojo_global_get_HERE', '__mojo_register_getattr_cas', '__mgco___genexp_0_body',
                   '_alloc_Node', 'mojo_list_new'):

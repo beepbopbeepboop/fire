@@ -361,4 +361,19 @@ Pure unit tests, with no compile:
     report; track MATCH/MISMATCH here. The S3 gate (100% on the pydiff corpus and the self-host closure) needs
     the `refined` class decided first: either the report treats solver-precise/backend-boxed as agreement,
     or S3 lands with the backend adopting the solver's type.
+- 2026-12-08 (later): the S3 agreement rule is decided and the report enforces it. A solver/backend difference is one of
+  `refined` (the backend boxed the type to `int64_t`, or erased a class instance to `char *`: the solver is the precise side),
+  `erased` (the solver says `dyn`, the honest join of unlike kinds or a failed field-name unanimity, where the backend picked a
+  pointer type), `entry` (`main` returns `int` whatever the source says) or `conflict` (both sides concrete and different:
+  one is wrong). **S3's gate is CONFLICT = 0** (the report now exits 1 on any conflict), and `refined`/`erased` are the S3
+  landings themselves: the backend adopts the solver's type, or the function returns the boxed word. On `stage1/fire.ci`
+  (the self-host closure): MATCH 1,613, **CONFLICT 0**, REFINED 141, ENTRY 1, ERASED 76, SOLVER ONLY 7, NOT EMITTED 925.
+  The four conflicts the first classification showed were not disagreements: `main` (`int`), and three class instances
+  (`STy *`, `Ex *`) the backend returns as `char *`.
+  - Remaining S2 work: (1) the 7 solver rows in compiled modules with no symbol (`close`/`write`/`free` methods of
+    `myinterpreter.py` classes and `_Solver.read`: methods the backend names differently or inlines); (2) the same report on
+    the pydiff corpus (the S3 gate names both corpora; only the self-host closure is covered); (3) the 925 `NOT EMITTED` rows
+    need a dump that compiles those modules to be compared at all.
+  - S3 can start on the 141 `refined` rows (the first function whose return the backend takes from the solver, under
+    `tools/c_oracle.py check`), since the gate it names is met on the corpus measured.
 
