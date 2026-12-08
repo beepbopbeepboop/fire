@@ -3177,11 +3177,38 @@ def py_tokenize(src: str) -> list[Token]:
     return py_tokenize_named(src, "")
 
 
+# The token list of every source text this process has tokenized, keyed by the text.
+#
+# A whole-closure compile asks for the same file's tokens over and over: measured on
+# `--dump-full fire.py`, 29,970 tokenize calls over 312M characters, of which only 4,331
+# sources were distinct and 93% of the characters were a repeat (the closure loader
+# re-parsing each module per importer, `_parsed_import` per query). The self-hosted binary
+# never frees, and the scan below allocates a string per character, so each repeat was
+# about a gigabyte-scale permanent leak (the whole run reached the 96 GB ceiling).
+#
+# The cached list is handed out WHOLE: every caller gives it to `Parser`, which only reads
+# its tokens and never edits the list or a token. A source that does not tokenize raises
+# before anything is stored, so a refusal (which names `filename`) is never replayed under
+# a different file name.
+_TOKENIZE_CACHE: dict[str, list[Token]] = {}
+
+
 def py_tokenize_named(src: str, filename: str) -> list[Token]:
     """`py_tokenize(src)`, with `filename` used only to prefix an
     "unterminated string literal" diagnostic; pass `""` and the message
     carries `line:col:` alone. Same shape as `Parser._loc`, so a lexer
-    refusal reads exactly like the parser's own."""
+    refusal reads exactly like the parser's own.
+
+    Memoized on the source text (see `_TOKENIZE_CACHE`)."""
+    if src in _TOKENIZE_CACHE:
+        return _TOKENIZE_CACHE[src]
+    toks: list[Token] = _py_tokenize_named_uncached(src, filename)
+    _TOKENIZE_CACHE[src] = toks
+    return toks
+
+
+def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
+    """The scan itself, with no memo."""
     import re
     string_cache = {}
     # Kept pairs from the backslash join below, restored into the STRING token
