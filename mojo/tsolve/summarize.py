@@ -55,6 +55,11 @@ class _Mod:
         self.ann_names = None        # cache: the annotation names visible in this module (4.2b)
 
 
+def _is_text_literal(e) -> bool:
+    """A str literal (plain or f-string), not bytes and not a template string."""
+    return isinstance(e, N.StringLiteral) and not e.is_bytes and not e.is_tstring
+
+
 class _Scope:
     """One function body (or the module's top level, when `fn` is None)."""
 
@@ -1460,6 +1465,11 @@ class _Summarizer:
             right = self._term(scope, e.right)
         op = e.op
         if op == '%' and isinstance(e.left, N.StringLiteral) and not e.left.is_bytes:
+            return const_term(sty.STR)
+        if (op == '+' or op == '*') and (_is_text_literal(e.left) or _is_text_literal(e.right)):
+            # `'a' + x` and `'ab' * n` are a str or they raise: str concatenation takes only a str and
+            # repetition only an int, so the other operand cannot change the result type. Joining the
+            # operands made `'calling ' + n.func.name` a `dyn` whenever the field was unknown.
             return const_term(sty.STR)
         if op in _ARITH_OPS:
             return op_term('join', '', [left, right])

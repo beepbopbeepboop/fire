@@ -5,7 +5,8 @@ Compares the solver's lowered return type with the backend's emitted
 definition for every unannotated free function and method in the closure.
 
 Usage:
-    python3 tools/tsolve_report.py <root.py> <dump.ci>
+    python3 tools/tsolve_report.py [-v] <root.py> <dump.ci>
+    python3 tools/tsolve_report.py --explain <root.py> <module.py:Name substring>
 
 The tool:
 1. Builds the solver program for the import closure of root.py (using the
@@ -218,7 +219,46 @@ def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path
     return results
 
 
+def describe_term(prog, t, depth: int = 0) -> str:
+    """One term, spelled for a human: `op name -> solved type` with its arguments nested (to depth 3)."""
+    from mojo.tsolve import solve as _solve
+    ty = _solve.eval_term(prog, t)
+    head = f"{t.op}{(' ' + t.name) if t.name else ''}"
+    if t.var >= 0:
+        head += f" [{prog.var_names[t.var]}]"
+    out = f"{head} -> {ty.key}"
+    if depth < 3 and t.args and ty.kind in ('dyn', 'bot'):
+        inner = '; '.join(describe_term(prog, a, depth + 1) for a in t.args)
+        out += f"  ( {inner} )"
+    return out
+
+
+def explain(root_path: str, wanted: str) -> int:
+    """`--explain <substring>`: for every solver function whose `path:name` contains the substring, print
+    the solved return type and, per return site, the term and what it evaluated to, so a `dyn` can be traced
+    to the sub-term that made it."""
+    gen = gimple_codegen.GimpleGen()
+    gen._current_filename = root_path
+    stmts = ast_rewriter.rewrite(N.Parser(N.py_tokenize(open(root_path).read())).parse_module())
+    sol = solve_closure(os.path.abspath(root_path), stmts, ClosureLoader(gen))
+    shown = 0
+    for key, fs in sol.prog.fns.items():
+        path, name = key.split('\x1f', 1)
+        if wanted not in f"{os.path.basename(path)}:{name}":
+            continue
+        shown += 1
+        t = sol.prog.vars[fs.ret]
+        print(f"{os.path.basename(path)}:{name}  ret={t.key}  annotated={fs.annotated_ret} decidable={fs.decidable}")
+        for rt in fs.ret_terms:
+            print("    " + describe_term(sol.prog, rt))
+    if not shown:
+        print(f"no solver function matches {wanted!r}")
+    return 0
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == '--explain':
+        sys.exit(explain(sys.argv[2], sys.argv[3]))
     args = [a for a in sys.argv[1:] if a != '-v']
     verbose = '-v' in sys.argv[1:]
     if len(args) != 2:
