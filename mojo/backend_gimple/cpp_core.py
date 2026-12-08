@@ -2607,37 +2607,6 @@ def _cpp_generator_start_kwargs_expr(gen, call, api, sub_params, defaults):
     return _gsk
 
 
-def _cpp_emit_async_generator_start_expr(gen, call, api) -> Ex:
-    """`<base>_start(args...)` for a call to a compiled async generator used as a
-    VALUE (`g = agen()`), returning the int64_t word that `await anext(g)` later
-    advances (see runtime/fire_async_runtime.h's MojoAgen). Positional arguments
-    only; each pointer-typed parameter gets the explicit cast its extern "C"
-    signature needs, as the plain generator path does. The extern declaration
-    lands in the preamble via `_cpp_agen_start_refs`."""
-    if getattr(call, 'kwargs', None):
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            f"a keyword argument to async generator '{api['base']}' is not "
-            "supported when it is held as a value")
-    params = list(api.get('params') or [])
-    if len(call.args) != len(params):
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            f"async generator call expects {len(params)} argument(s), got "
-            f"{len(call.args)} (defaulted arguments are not supported when the "
-            "generator is held as a value)")
-    cargs = []
-    for _a, (_pn, _ct) in zip(call.args, params):
-        _ae = _cpp_call_arg_expr(gen, _a)
-        if isinstance(_ct, str) and gimple_ctypes.TypeLattice.ends_in_star(_ct):
-            cargs.append(_cpp_cast_ex(_ct, _paren_ex(_ae)))
-        else:
-            cargs.append(_ae)
-    base = api['base']
-    refs = getattr(gen, '_cpp_agen_start_refs', None)
-    if refs is not None:
-        refs.setdefault(base, list(params))
-    return _cpp_call_ex(f"{base}_start", cargs)
-
-
 def _cpp_emit_generator_start_expr(gen, call, api) -> Ex:
     """Emit the `{base}_start(...)` construction expression for a call to a
     resolved compiled generator inside a coroutine body, registering the
@@ -3545,38 +3514,16 @@ def _cpx_member_expr(gen, e) -> Ex:
             return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE,
                                           _paren_ex(_cpp_int64_thunk(_sym, ['self']))))
         _self_fields = gen.struct_field_types.get(struct_name, {})
-        # Receiver expression for the field reads below. A generator
-        # METHOD's `self` is a real `{struct} *` parameter, so a bare
-        # `self->field` is right; an async METHOD's `self` keeps the
-        # word ctype every call site passes (`int64_t`), so the field
-        # read must cast the word back to the struct pointer first --
-        # `((Holder *)(intptr_t)(self))->c` -- or it is invalid C++
-        # ("member reference base type 'int64_t' is not a structure").
-        # (Falling through to the dynamic `mojo_getattr_any` read
-        # instead is what happened before async methods carried a
-        # self-struct at all: the runtime dispatcher cannot see a
-        # compiled struct's fields and raised AttributeError.)
-        _self_recv = ex_var('self')
-        _self_declared = (gen._cpp_declared or {}).get('self') \
-            if isinstance(getattr(gen, '_cpp_declared', None), dict) else None
-        if _self_declared is not None and gimple_ctypes.TypeLattice.is_word(_self_declared) \
-                and not gimple_ctypes.TypeLattice.ends_in_star(_self_declared):
-            _psn = getattr(gen, '_cpp_param_struct_names', None)
-            if _psn is not None:
-                _psn.add(struct_name)
-            _self_recv = _paren_ex(_cpp_cast_ex(
-                f"{struct_name} *",
-                _cpp_cast_ex('intptr_t', _paren_ex(ex_var('self')))))
         if e.member in _self_fields:
             ft = _self_fields[e.member]
             if gimple_ctypes.TypeLattice.is_py_scalar(ft):
-                return _field_ex(_self_recv, gimple_ctypes._safe_field(e.member), True)
+                return _field_ex(ex_var('self'), gimple_ctypes._safe_field(e.member), True)
             # Unknown-shaped field: emit as self->member (C++ struct pointer access)
-            return _field_ex(_self_recv, gimple_ctypes._safe_field(e.member), True)
+            return _field_ex(ex_var('self'), gimple_ctypes._safe_field(e.member), True)
         # Anything else (neither a field nor a real method — a
         # genuine not-yet-synthesized dynamic attribute) falls
         # through unchanged to the original best-effort raw access.
-        return _field_ex(_self_recv, gimple_ctypes._safe_field(e.member), True)
+        return _field_ex(ex_var('self'), gimple_ctypes._safe_field(e.member), True)
     # `cls.<attr>` — the class-level (not instance) analogue of
     # `self.<field>` just above, for a @classmethod generator (see
     # the classmethod-generator eligibility check, ~line 30536,
@@ -5269,11 +5216,6 @@ def _cpx_call_ident(gen, e) -> Ex:
         _gc_api = _cpp_resolve_generator_call_api(gen, e.func)
         if _gc_api is not None:
             return _as_ex(_cpp_emit_generator_start_expr(gen, e, _gc_api))
-        # An async GENERATOR called as a VALUE (`g = agen()`): the word that
-        # `<base>_start` returns, advanced later by `await anext(g)`.
-        _ag_api = (getattr(gen, '_async_gen_api', None) or {}).get(fname)
-        if _ag_api is not None and _ag_api.get('agen_word'):
-            return _as_ex(_cpp_emit_async_generator_start_expr(gen, e, _ag_api))
         # A generator of THIS module that is not registered yet (defined
         # LATER, so its unit has not compiled on this pass): falling through
         # emitted an ordinary call to `<name>_<suffix>`, which nothing
@@ -5287,40 +5229,6 @@ def _cpx_call_ident(gen, e) -> Ex:
                 f"'{fname}(...)': the consumed generator is not registered "
                 "yet in this pass (it is defined later in the module, or it "
                 "is not a generator this codegen supports)")
-        # A call to a COMPILED ASYNC function used as a VALUE inside a
-        # coroutine/generator body (`c = inner()`, then later
-        # `await c`): calling an async function never runs its body, it
-        # constructs the coroutine handle -- `{base}_start(...)`,
-        # exactly the construction the ordinary GIMPLE path's
-        # value-consumed branch uses (`emit_calls.py`'s
-        # `fname_raw in gen._async_api` arm), and the same creation
-        # point `{base}_start`'s dynamic-await registration hangs off.
-        # Without this the call fell through to the generic
-        # module-function branches below and emitted a bare `inner()`
-        # call to a symbol nothing defines (an ordinary C function by
-        # that name does not exist for a compiled async def) -- the
-        # handle was never constructed at all, so no later `await c`
-        # could ever work. Same shadowing guard as the generator arm
-        # above, and checked before any argument lowering of our own
-        # (`_cpp_async_call_args` lowers them, with `*args` packing,
-        # exactly as the `await <call>` composition site does).
-        _aapi = (getattr(gen, '_async_api', {}) or {}).get(fname)
-        if _aapi is not None:
-            if getattr(e, 'kwargs', None):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"'{fname}(...)': keyword arguments are not "
-                    "supported when constructing a compiled async "
-                    "coroutine handle as a value in a coroutine body")
-            _acall_args = _cpp_async_call_args(gen, e.args, _aapi)
-            _start_call = _cpp_call_ex(f"{_aapi['base']}_start", [_acall_args] if _acall_args else [])
-            # The handle as a VALUE is the opaque int64_t word every
-            # stored-handle consumer uses (an assignment target is
-            # declared int64_t, a struct field stores the word), never
-            # the raw `MojoAsync *` the extern "C" constructor returns --
-            # C++ rejects assigning the pointer straight into the word.
-            # The dynamic-await branch casts the word back to
-            # `MojoAsync *`'s address when it looks the handle up.
-            return _cpp_cast_ex('int64_t', _cpp_cast_ex('intptr_t', _paren_ex(_start_call)))
     args = [_cpp_call_arg_expr(gen, a) for a in e.args]
     # Python builtins that map directly onto runtime helpers —
     # mirrors the GIMPLE path's own builtin lowering (len/range/
@@ -7188,19 +7096,6 @@ def _cpp_async_call_args(gen, args, api, receiver: str | None = None) -> str:
     return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, args[n_fixed:])])
 
 
-def _cpp_agen_word_receiver(gen, recv) -> bool:
-    """True when `recv` is a word-typed async generator value: a local whose
-    declared ctype is int64_t, or `<obj>.<field>` where the field of the
-    enclosing struct method's `self` is int64_t. Anything else is not one."""
-    if isinstance(recv, gimple_ctypes.IdentExpr):
-        return (gen._cpp_declared or {}).get(recv.name) == 'int64_t'
-    if (isinstance(recv, gimple_ctypes.MemberExpr) and isinstance(recv.obj, gimple_ctypes.IdentExpr)
-            and recv.obj.name == 'self'):
-        _sf = getattr(gen, '_cpp_gen_self_fields', None) or {}
-        return _sf.get(recv.member) == 'int64_t'
-    return False
-
-
 def _cpx_await_expr(gen, e) -> Ex:
     """`AwaitExpr` in `_cpp_expr`: `co_await` on a promise or handle.
 
@@ -7246,43 +7141,6 @@ def _cpx_await_expr(gen, e) -> Ex:
             and target.func.name in ('create_task', 'create_raising_task')
             and len(target.args) == 1 and not getattr(target, 'kwargs', None)):
         target = target.args[0]
-    # `await anext(g)` (the builtin, not a method): advance an async generator
-    # VALUE through its type-erased thunks (runtime's MojoAgenAnext), so the
-    # consumer needs neither the generator's name nor its promise type. The
-    # `co_await` suspends this coroutine until the generator yields or ends.
-    if (isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr)
-            and target.func.name == 'anext' and 'anext' not in (gen._cpp_declared or ())):
-        if getattr(target, 'kwargs', None) or len(target.args) != 1:
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                "`anext` takes exactly one positional argument (the async generator)")
-        _ag_arg = target.args[0]
-        if isinstance(_ag_arg, gimple_ctypes.MemberExpr):
-            # A field read `<obj>.<field>` is only typed when the receiver's
-            # struct is known to this unit. An async method's `self` is an
-            # untyped word here (its `self` param carries no struct), so the
-            # read would go through the dynamic getattr and fail at run time.
-            _sf = getattr(gen, '_cpp_gen_self_fields', None)
-            if not (isinstance(_ag_arg.obj, gimple_ctypes.IdentExpr) and _sf
-                    and _ag_arg.member in _sf):
-                raise gimple_exprtypes._UnsupportedAsyncShape(
-                    "`await anext(<obj>.<field>)` needs a statically typed receiver: "
-                    "an async method's `self` is an untyped word in its coroutine unit "
-                    "(see bugs/CODEGEN_async_method_unit_name_collides_across_classes.md)")
-        return _paren_ex(_cpp_call_ex('co_await mojo_agen_anext',
-                                      [_paren_ex(_cpp_call_arg_expr(gen, target.args[0]))]))
-    # `await g.aclose()` on an async generator VALUE: GeneratorExit is thrown at
-    # the generator's suspension point and its own `except GeneratorExit` /
-    # `finally` run, then the close completes (runtime's MojoAgenClose; see
-    # `{base}_vt_arm_close` in cpp_async.py). The receiver is the int64_t word a
-    # local (`g = agen()`) or a struct field (`self.gen = agen()`) holds, typed
-    # by its declaration exactly as `await anext(...)` takes its word. Any other
-    # receiver falls through unchanged.
-    if (isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.MemberExpr)
-            and target.func.member == 'aclose' and not target.args
-            and not getattr(target, 'kwargs', None)
-            and _cpp_agen_word_receiver(gen, target.func.obj)):
-        return _paren_ex(_cpp_call_ex('co_await mojo_agen_aclose',
-                                      [_paren_ex(_cpp_call_arg_expr(gen, target.func.obj))]))
     if isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr) \
             and not getattr(target, 'kwargs', None):
         _async_api_map = getattr(gen, '_async_api', {}) or {}
@@ -7520,47 +7378,6 @@ def _cpx_await_expr(gen, e) -> Ex:
     if gimple_exprtypes._is_asyncio_sock_recv_call(target):
         fd_expr = gen._cpp_expr(target.args[0])
         return _coawait_ex(f"_mojoasync_SockRecvAwaiter{{(int)({fd_expr})}}")
-    # Dynamic await of a STORED handle: `await c` (a local bound earlier
-    # by `c = inner()`) or `await self.c` / `await obj.c` (a handle held
-    # in a field). The target is a VALUE, not a call, so the producing
-    # unit's promise type is not available at this site -- the typed
-    # `<base>_Awaiter` composition above cannot be used. The handle
-    # travels as one int64_t word (`c = (int64_t)(intptr_t)(<base>_start(...))`,
-    # a field likewise stores the word), and `{base}_start` registered a
-    # type-erased operations record for it in the async runtime, so the
-    # generic `_mojoasync_DynAwaiter` (emitted once per module in the
-    # .cpp preamble) drives it: it registers this coroutine as the
-    # callee's continuation, schedules the callee on the shared ready
-    # queue (deduped there if a create_task-style producer already
-    # queued it), and on wakeup reads the result word / rethrows a
-    # staged exception / destroys the callee frame.
-    #
-    # Deliberate widening, stated honestly rather than disguised as a
-    # type check: a stored handle word is indistinguishable at this
-    # site from an ordinary int64_t local/field holding a non-handle,
-    # and `_async_quick_eligible` already let a bare `await <ident>`
-    # (and now `await <member>`) through the pre-filter. The runtime
-    # registry is the guard that remains: a word with no registered
-    # record (an ordinary integer, a handle minted bypassing
-    # `{base}_start`) makes the awaiter throw an untyped _MojoCppExc
-    # at runtime instead of silently returning a bogus value, and a
-    # registered handle yields its real result. Literal targets and
-    # `await None` stay a compile-time refusal below.
-    if isinstance(target, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(target.name):
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            "`await None` is not supported in a compiled async "
-            "function body")
-    if isinstance(target, gimple_ctypes.IdentExpr) \
-            and target.name in (getattr(gen, '_async_api', {}) or {}):
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            f"`await {target.name}` awaits the async function itself, "
-            "not a coroutine handle -- call it first (`await "
-            f"{target.name}(...)`) or store its result (`c = "
-            f"{target.name}()` then `await c`)")
-    if isinstance(target, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)):
-        _dyn_handle = gen._cpp_expr(target)
-        return _coawait_ex(
-            f"_mojoasync_DynAwaiter{{(void *)(intptr_t)({_dyn_handle})}}")
     raise gimple_exprtypes._UnsupportedAsyncShape(
         "only `await asyncio.sleep(<seconds>)` (as a bare "
         "statement), `await asyncio.sock_recv(<fd>)`, or `await "
@@ -9925,58 +9742,6 @@ def _cps_return_stmt(gen, s, indent: str) -> list[Instr]:
         i.rhs = ex_none() if s.value is None else ex_text(gen._cpp_expr(s.value))
         i.indent = len(indent)
         return [i]
-    if any(r['kind'] == 'await' for r in _finally_regions(gen)):
-        return _cps_return_through_finally(gen, s, indent)
-    return _cps_return_tail(gen, s, indent)
-
-
-def _cps_return_through_finally(gen, s, indent: str) -> list[Instr]:
-    """`return` inside a `try:` whose `finally:` awaits (see `_cpp_try_await_finally`).
-
-    The return value is evaluated into a block-local `auto` temporary FIRST, then each enclosing awaiting
-    finally body is emitted here (innermost first) before the ordinary `co_return` of that temporary.
-    Each copy is preceded by setting its region's run flag: an exception escaping the copy then reaches
-    the region's own catch clause, which rethrows it instead of running the finally a second time.
-    Copies are lowered with only the regions that enclose them open, so a `return` inside a finally body
-    goes through the outer regions only."""
-    regions = _finally_regions(gen)
-    outer = 0
-    while regions[outer]['kind'] != 'await':
-        outer += 1
-    # A RAII guard nested inside the awaiting region would run its cleanup at `co_return`, AFTER the
-    # awaiting finally copies above it; Python runs it first. Refuse rather than reorder the cleanup.
-    if any(r['kind'] == 'raii' for r in regions[outer + 1:]):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            "`return` inside a `with`/`try:` block nested in a `try:` whose `finally:` contains `await` is "
-            "not supported (the nested cleanup would run after the awaiting finally)")
-    gen._cpp_return_seq = getattr(gen, '_cpp_return_seq', 0) + 1
-    lines: list[Instr] = []
-    tmp = None
-    if s.value is not None:
-        tmp = f"__mojoret{gen._cpp_return_seq}"
-        lines.append(_cpp_ir_line(indent, 'decl', f"auto {tmp} = ({gen._cpp_expr(s.value)})"))
-    saved = regions   # never mutated: the copies below install fresh slices and restore this object
-    for i in range(len(regions) - 1, outer - 1, -1):
-        r = regions[i]
-        if r['kind'] != 'await':
-            continue
-        lines.append(_cpp_assign_line(r['run_flag'], 'true', indent))
-        gen._cpp_finally_regions = saved[:i]
-        try:
-            for fs in r['finally_body']:
-                lines.extend(gen._cpp_stmt(fs, r['declared'], indent))
-        finally:
-            gen._cpp_finally_regions = saved
-    lines.extend(_cps_return_tail(gen, s, indent, value_text=tmp))
-    return lines
-
-
-def _cps_return_tail(gen, s, indent: str, value_text: str | None = None) -> list[Instr]:
-    """The `co_return` (or generator/helper return) of a `ReturnStmt`, with no finally regions in play.
-    `value_text`, when given, is the already-lowered C text of `s.value` (see
-    `_cps_return_through_finally`, which has evaluated it into a temporary)."""
-    def _value() -> str:
-        return value_text if value_text is not None else gen._cpp_expr(s.value)
     if gen._cpp_emit_kind == 'async':
         # Step B's whole target shape: `return <scalar-expr>` is how
         # this narrow async function's one result gets produced —
@@ -9992,7 +9757,7 @@ def _cps_return_tail(gen, s, indent: str, value_text: str | None = None) -> list
                 "required")
         from mojo.ir.instr import Instr, ex_text
         i = Instr('coreturn')
-        i.rhs = ex_text(_value())
+        i.rhs = ex_text(gen._cpp_expr(s.value))
         i.indent = len(indent)
         return [i]
     if s.value is not None:
@@ -10010,7 +9775,7 @@ def _cps_return_tail(gen, s, indent: str, value_text: str | None = None) -> list
             from mojo.ir.instr import Instr, ex_none, ex_text
             _st = Instr('assign')
             _st.lhs = ex_text(_slot)
-            _st.rhs = _cpp_cast_ex(_rct_cpp, _paren_ex(ex_text(_value())))
+            _st.rhs = _cpp_cast_ex(_rct_cpp, _paren_ex(ex_text(gen._cpp_expr(s.value))))
             _co = Instr('coreturn')
             _co.rhs = ex_none()
             _st.indent = _co.indent = len(indent)
@@ -10128,37 +9893,7 @@ def _cps_import_stmt(gen, s) -> list[Instr]:
     return []  # imports are resolved at module scope; no-op in generators
 
 
-def _finally_regions(gen) -> list:
-    """The `try:` statements whose translated body is currently being lowered and whose `finally:` is
-    NOT a RAII guard: `{'kind': 'await', ...}` (an awaiting finally, see `_cpp_try_await_finally`) or
-    `{'kind': 'raii'}` (the `_MojoScopeExit` guard). Outermost first. A `return` or `break`/`continue`
-    leaving one of them has to run the finally bodies it crosses, which is what the lowering of those
-    statements consults this list for."""
-    regions = getattr(gen, '_cpp_finally_regions', None)
-    if regions is None:
-        regions = []
-        gen._cpp_finally_regions = regions
-    return regions
-
-
 def _cpp_stmt(gen, s: object, declared: dict, indent: str) -> list[Instr]:
-    """Lower one statement. Records, for the duration of a `while`/`for` loop, how many finally regions
-    were open when the loop began, so a `break`/`continue` that would leave an awaiting finally can be
-    refused by `_cpp_stmt_dispatch`."""
-    if isinstance(s, (WhileStmt, ForStmt)):
-        marks = getattr(gen, '_cpp_loop_region_marks', None)
-        if marks is None:
-            marks = []
-            gen._cpp_loop_region_marks = marks
-        marks.append(len(_finally_regions(gen)))
-        try:
-            return _cpp_stmt_dispatch(gen, s, declared, indent)
-        finally:
-            marks.pop()
-    return _cpp_stmt_dispatch(gen, s, declared, indent)
-
-
-def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Instr]:
     # Direct class names, not `gimple_ctypes.X`: a module-alias attribute in `isinstance` never matches in
     # the compiled compiler, so every statement fell through to the refusal ("unsupported statement in
     # generator body: list" for any generator method, bootstrap-stage2-dumps:myinterpreter.py).
@@ -10179,15 +9914,10 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
         return _cps_while_stmt(gen, s, declared, indent)
     if isinstance(s, IfStmt):
         return _cps_if_stmt(gen, s, declared, indent)
-    if isinstance(s, (BreakStmt, ContinueStmt)):
-        # A jump out of a `try:` whose awaiting `finally:` the jump would have to run is not lowered: the
-        # finally copies are only emitted on `return` (see `_cps_return_through_finally`), not on loop jumps.
-        marks = getattr(gen, '_cpp_loop_region_marks', None) or []
-        if marks and any(r['kind'] == 'await' for r in _finally_regions(gen)[marks[-1]:]):
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                "`break`/`continue` leaving a `try:` whose `finally:` contains `await` is not supported "
-                "(the awaiting finally would have to run on the jump)")
-        return [_cpp_ir_line(indent, 'break' if isinstance(s, BreakStmt) else 'continue')]
+    if isinstance(s, BreakStmt):
+        return [_cpp_ir_line(indent, 'break')]
+    if isinstance(s, ContinueStmt):
+        return [_cpp_ir_line(indent, 'continue')]
     if isinstance(s, ReturnStmt):
         return _cps_return_stmt(gen, s, indent)
     if isinstance(s, TryStmt):
@@ -13772,24 +13502,22 @@ def _cpp_try_stmt(gen, node, declared: dict, indent: str) -> list[Instr]:
     # an exception. Tracked via the caught_flag set by any handler that
     # fired — after the catch chain, emit else_body when !caught_flag.
 
+    body_indent = indent
+    closing = []
+    lines: list[Instr] = []
     if node.finally_body:
         gen._cpp_finally_seq = getattr(gen, '_cpp_finally_seq', 0) + 1
-        fin_seq = gen._cpp_finally_seq
-        fin_var = f"__mojofin{fin_seq}"
+        fin_var = f"__mojofin{gen._cpp_finally_seq}"
         finally_lines = []
         for fs in node.finally_body:
             finally_lines.extend(
                 gen._cpp_stmt(fs, declared, indent + '        '))
-        rendered = render_lines(finally_lines)
-        if any('co_yield' in ln for ln in rendered):
+        if any('co_yield' in ln or 'co_await' in ln
+               for ln in render_lines(finally_lines)):
             raise gimple_exprtypes._UnsupportedGeneratorShape(
                 "`yield`/`yield from` inside a `finally:` block is not "
                 "supported in a generator body")
-        if any('co_await' in ln for ln in rendered):
-            # A destructor is not a coroutine, so an awaiting finally cannot
-            # be the RAII guard below: see _cpp_try_await_finally.
-            return _cpp_try_await_finally(gen, node, declared, indent, fin_seq)
-        lines: list[Instr] = [_cpp_ir_line(indent, 'block')]
+        lines.append(_cpp_ir_line(indent, 'block'))
         # `_MojoScopeExit` (shared preamble, alongside `_MojoCppExc`/
         # `_mojogen_sub_guard`) wraps an arbitrary `std::function<void
         # ()>`, run from its destructor on every way this scope can be
@@ -13806,23 +13534,10 @@ def _cpp_try_stmt(gen, node, declared: dict, indent: str) -> list[Instr]:
         lines.append(_cpp_ir_line(indent + '    ', 'scope_open', fin_var))
         lines.extend(finally_lines)
         lines.append(_cpp_ir_line(indent + '    ', 'scope_close'))
-        regions = _finally_regions(gen)
-        regions.append({'kind': 'raii'})
-        try:
-            lines.extend(_cpp_try_core(gen, node, declared, indent + '    '))
-        finally:
-            regions.pop()
-        lines.append(_cpp_ir_line(indent, 'end'))
-        return lines
-    return _cpp_try_core(gen, node, declared, indent)
+        body_indent = indent + '    '
+        closing.append(_cpp_ir_line(indent, 'end'))
 
-
-def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
-    """The `try`/`catch`/handler/else part of a `try` statement, with no
-    `finally:` clause (the caller supplies one). `body_indent` is the
-    indentation of this statement's own `try {`."""
     inner_indent = body_indent + '    '
-    lines: list[Instr] = []
 
     gen._cpp_try_seq = getattr(gen, '_cpp_try_seq', 0) + 1
     seq = gen._cpp_try_seq
@@ -13852,6 +13567,7 @@ def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
         # exactly like an ordinary uncaught throw anywhere else in this
         # translation unit.
         lines.append(_cpp_ir_line(body_indent, 'catch_rethrow'))
+        lines.extend(closing)
         return lines
 
     lines.append(_cpp_ir_line(body_indent, 'catch', f"_MojoCppExc &{exc_var}"))
@@ -13921,65 +13637,7 @@ def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
             lines.extend(gen._cpp_stmt(es, declared, body_indent + '    '))
         lines.append(_cpp_ir_line(body_indent, 'end'))
 
-    return lines
-
-
-def _cpp_try_await_finally(gen, node, declared: dict, indent: str, fin_seq: int) -> list[Instr]:
-    """A `try` statement whose `finally:` contains `await` (part5 of
-    bugs/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator).
-
-    The RAII guard `_cpp_try_stmt` uses for an await-free finally cannot
-    host an awaiting one (a destructor is not a coroutine), so the finally
-    body is lowered as ordinary straight-line code after the try statement,
-    reached on every way out of the region:
-
-      - normal completion of the try block, handlers and else: the body
-        runs, then control falls through;
-      - `return` from inside the region: `_cps_return_through_finally`
-        emits a copy of the body before the `co_return` (see there);
-      - an exception escaping the region: the outer catch records it, the
-        body runs, and the recorded exception is rethrown.
-
-    Each awaiting region owns a run flag, set just before any copy of its
-    body runs on a `return` path. An exception escaping such a copy then
-    reaches this region's catch, which sees the flag and rethrows at once,
-    so the body never runs twice for one exit.
-    """
-    run_flag = f"__mojofinrun{fin_seq}"
-    pend_flag = f"__mojofinpend{fin_seq}"
-    pend_exc = f"__mojofinexc{fin_seq}"
-    thrown = f"__mojofinthrown{fin_seq}"
-    body_indent = indent + '    '
-    inner = body_indent + '    '
-    lines: list[Instr] = [
-        _cpp_ir_line(indent, 'block'),
-        _cpp_ir_line(body_indent, 'decl', f"bool {run_flag} = false"),
-        _cpp_ir_line(body_indent, 'decl', f"bool {pend_flag} = false"),
-        _cpp_ir_line(body_indent, 'decl', f"_MojoCppExc {pend_exc}{{}}"),
-        _cpp_ir_line(body_indent, 'try'),
-    ]
-    regions = _finally_regions(gen)
-    regions.append({'kind': 'await', 'run_flag': run_flag,
-                    'finally_body': node.finally_body, 'declared': declared})
-    try:
-        lines.extend(_cpp_try_core(gen, node, declared, inner))
-    finally:
-        regions.pop()
-    lines.append(_cpp_ir_line(body_indent, 'end'))
-    lines.append(_cpp_ir_line(body_indent, 'catch', f"_MojoCppExc &{thrown}"))
-    lines.append(_cpp_ir_line(inner, 'if', run_flag))
-    lines.append(_cpp_ir_line(inner + '    ', 'throw', thrown))
-    lines.append(_cpp_ir_line(inner, 'end'))
-    lines.append(_cpp_assign_line(pend_flag, 'true', inner))
-    lines.append(_cpp_assign_line(pend_exc, thrown, inner))
-    lines.append(_cpp_ir_line(body_indent, 'end'))
-    # The finally body on the fallthrough and the caught-exception paths.
-    for fs in node.finally_body:
-        lines.extend(gen._cpp_stmt(fs, declared, body_indent))
-    lines.append(_cpp_ir_line(body_indent, 'if', pend_flag))
-    lines.append(_cpp_ir_line(inner, 'throw', pend_exc))
-    lines.append(_cpp_ir_line(body_indent, 'end'))
-    lines.append(_cpp_ir_line(indent, 'end'))
+    lines.extend(closing)
     return lines
 
 

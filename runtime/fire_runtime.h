@@ -1141,8 +1141,7 @@ MojoList*mojo_list_slice(MojoList *l, int64_t start, int64_t stop);
 MojoList*mojo_list_slice_step(MojoList *l, int has_start, int64_t start,
                               int has_stop, int64_t stop, int64_t step);
 void     mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop);
-void     mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
-                          char repl_prior);
+void     mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl);
 void     mojo_list_assign_step(MojoList *l, int has_start, int64_t start,
                                int has_stop, int64_t stop, int64_t step,
                                MojoList *repl);

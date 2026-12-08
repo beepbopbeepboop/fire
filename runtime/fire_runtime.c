@@ -3014,8 +3014,8 @@ static int64_t _bi_to_i64(const MojoBigInt *a, int *ok)
          * (limbs [709551616, 446744073, 18]) wrapped to 0, PASSED the
          * final `u > INT64_MAX` check as 0, and `print(2 ** 64)` printed
          * 0 (found via the shift fix's `1 << 64`, pre-existing for the
-         * pow producer — see the 2026-12-06 unbounded-int entry, its doc
-         * deleted with the fix). With this guard, u <= INT64_MAX/1e9 keeps
+         * pow producer — see bugs/CODEGEN_arbitrary_precision.md's
+         * 2026-12-06 entry). With this guard, u <= INT64_MAX/1e9 keeps
          * u*1e9 + d < UINT64_MAX by construction, and any u above it
          * implies a value past INT64_MAX that the function must reject
          * anyway (the negative path's bound INT64_MAX+1 is above
@@ -5646,59 +5646,6 @@ MojoList *mojo_list_slice(MojoList *l, int64_t start, int64_t stop)
     return r;
 }
 
-/* Rebuild the kinds row of `l` for a slice that replaced slots
- * [start, stop) with `rlen` new slots: the row becomes
- * old[0:start] + <kinds of the new slots> + old[stop:], the same shift
- * `_kinds_insert_byte` / `_kinds_remove_byte` make for one slot. The new
- * slots' kinds are `repl`'s own row when it has one (a heterogeneous
- * literal's row travels with it), else `repl_prior` for every new slot (the
- * codegen's static element kind of `repl`; 0 means "not known", which reads
- * as 'i' exactly as an undescribed slot does). `del lst[a:b]` passes
- * rlen = 0. A list with no row keeps none, as `_kinds_insert_byte` does.
- *
- * Without this the row kept describing the slots the slice REMOVED: after
- * `e = [1, 2.5, 3]; e[0:1] = [7.5]` the row still said "idi", so `e[2]` was
- * read through the double accessor (CODEGEN_subscript_static_kinds_stale).
- *
- * The new string is built in full BEFORE the old one is released, because
- * `repl` may be `l` itself (`lst[a:b] = lst`) and then its row is the old
- * buffer being replaced. */
-static void _kinds_splice_range(MojoList *l, int64_t start, int64_t stop,
-                                MojoList *repl, int64_t rlen, char repl_prior)
-{
-    if (!l) return;
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (!r || !r->kinds) return;
-    size_t n = strlen(r->kinds);
-    size_t at = start < 0 ? 0 : (size_t)start;
-    if (at > n) at = n;
-    size_t tail_from = stop < 0 ? 0 : (size_t)stop;
-    if (tail_from < at) tail_from = at;
-    if (tail_from > n) tail_from = n;
-    size_t tail_len = n - tail_from;
-    size_t mid = rlen > 0 ? (size_t)rlen : 0;
-    const char *rk = repl ? mojo_list_get_kinds(repl) : NULL;
-    size_t rk_len = rk ? strlen(rk) : 0;
-    char *priv = (char *)malloc(at + mid + tail_len + 1);
-    if (!priv) return;
-    memcpy(priv, r->kinds, at);
-    for (size_t j = 0; j < mid; j++) {
-        char k = 0;
-        if (rk && j < rk_len) k = rk[j];
-        else if (repl_prior) k = repl_prior;
-        priv[at + j] = k ? k : 'i';
-    }
-    memcpy(priv + at + mid, r->kinds + tail_from, tail_len);
-    priv[at + mid + tail_len] = '\0';
-    if (r->owned == 2)
-        free(r->kinds - 8);
-    else if (r->owned == 1)
-        free(r->kinds);
-    r->kinds = priv;
-    r->owned = 1;
-    if (r->boxes) r->boxes = NULL;
-}
-
 /* `del lst[start:stop]` — removes elements [start, stop) in place, shifting
  * later elements down. Bound normalization mirrors mojo_list_slice exactly
  * (same negative-index/omitted-stop/clamping rules), since both lower from
@@ -5713,7 +5660,6 @@ void mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop)
     if (start < 0) start = 0;
     if (stop > l->len) stop = l->len;
     if (start >= stop) return;
-    _kinds_splice_range(l, start, stop, NULL, 0, 0);
     int64_t n = stop - start;
     for (int64_t i = start; i < l->len - n; i++)
         l->data[i] = l->data[i + n];
@@ -5728,11 +5674,8 @@ void mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop)
  * treated as `stop = start`, i.e. a pure insertion at `start` (`lst[i:i]
  * = repl`). Element slots are raw int64_t, as with every other MojoList
  * op — interpretation (int/double-bits/pointer) is the caller's. `repl`
- * is snapshotted first so `lst[a:b] = lst` (self-aliasing) is safe.
- * `repl_prior` is the kind byte of `repl`'s slots when `repl` carries no row
- * of its own (see `_kinds_splice_range`); 0 when the codegen does not know. */
-void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
-                      char repl_prior)
+ * is snapshotted first so `lst[a:b] = lst` (self-aliasing) is safe. */
+void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl)
 {
     if (!l) return;
     mojo_require_mutable_list(l, NULL);
@@ -5744,7 +5687,6 @@ void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
     if (start > l->len) start = l->len;
     if (stop < start) stop = start;
     if (stop > l->len) stop = l->len;
-    _kinds_splice_range(l, start, stop, repl, rlen, repl_prior);
 
     int64_t *snap = NULL;
     if (rlen > 0) {
@@ -12900,13 +12842,8 @@ int mojo_word_eq(int64_t a, int64_t b)
     return mojo_value_eq(a, b, MOJO_EQ_UNKNOWN);
 }
 
-/* Forward declarations for _bi_cmp_double / its raw-bits core (defined
- * later, beside mojo_cmp_ord). The raw-bits spelling is what the equality
- * slow paths below call: they hold the int as a PLAIN word (or a
- * 'v'/'i'/'b' box's payload), and the core mints-and-frees its own bigint
- * for that — minting a temporary 'I' box for the call leaked it per call. */
+/* Forward declaration for _bi_cmp_double (defined later). */
 static int _bi_cmp_double(int64_t a, int64_t d);
-static int _bi_cmp_double_bits(int64_t a, uint64_t bits);
 
 /* `a == b` where at least one side is a TAGGED word (a box whose kind only
  * the runtime knows): `None` is equal only to `None`, a float box compares
@@ -12955,20 +12892,9 @@ int mojo_box_eq(int64_t a, int64_t b)
             }
             if (ax->kind == 'p' || bx->kind == 'p') return 0;
             if (ax->kind == 'd' || bx->kind == 'd') {
-                /* Two 'd' boxes compare as doubles (NaN unequal to
-                 * everything, -0.0 == 0.0); the int arm below would read
-                 * the other box's IEEE bits as an integer. */
-                if (ax->kind == 'd' && bx->kind == 'd')
-                    return mojo_double_from_bits(ax->bits)
-                        == mojo_double_from_bits(bx->bits);
                 /* 'd' box vs 'v'/'i'/'b' box: CPython compares exactly.
                  * Fast path: promote to double; if unequal, answer is final.
-                 * If equal but int outside +-2**53, slow path via
-                 * _bi_cmp_double_bits on the int payload and the 'd' box's
-                 * RAW bits. (The previous spelling passed the int box's raw
-                 * `bits` FIELD as the helper's box-word argument — the
-                 * helper dereferenced the integer payload as a MojoBox *,
-                 * garbage-or-segfault exactly on the slow path.) */
+                 * If equal but int outside +-2**53, slow path via _bi_cmp_double. */
                 int ad = (ax->kind == 'd');
                 double dd = ad ? mojo_double_from_bits(ax->bits) : mojo_double_from_bits(bx->bits);
                 int64_t int_word = ad ? bx->bits : ax->bits;  /* 'v'/'i'/'b' boxes hold int in bits. */
@@ -12977,7 +12903,11 @@ int mojo_box_eq(int64_t a, int64_t b)
                 if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
                 /* Fast path said equal. Check if int is exactly representable. */
                 if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) return 1;
-                return _bi_cmp_double_bits(int_word, ad ? ax->bits : bx->bits) == 0;
+                /* Slow path: exact comparison via _bi_cmp_double.
+                 * Create a temporary 'I' box from the int_word. */
+                int64_t i_box = _bi_result(_bi_from_i64(int_word));
+                int c = _bi_cmp_double(i_box, ad ? bx->bits : ax->bits);
+                return c == 0;
             }
             return ax->bits == bx->bits;
         }
@@ -12991,10 +12921,11 @@ int mojo_box_eq(int64_t a, int64_t b)
             if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
             /* Fast path said equal. Check if int is exactly representable. */
             if (b >= -9007199254740992LL && b <= 9007199254740992LL) return 1;
-            /* Slow path: exact comparison via the raw-bits core on the
-             * plain int word and this box's bits (no temporary 'I' box
-             * minted — and leaked — for the call). */
-            return _bi_cmp_double_bits(b, ax->bits) == 0;
+            /* Slow path: exact comparison via _bi_cmp_double.
+             * Convert plain int to a temporary 'I' box and compare. */
+            int64_t i_box = _bi_result(_bi_from_i64(b));
+            int c = _bi_cmp_double(i_box, a);
+            return c == 0;
         }
         if (ax->kind == 'p') {
             if (ax->bits == 0) return b == 0;
@@ -16546,47 +16477,40 @@ int mojo_cmp_ord(int64_t a, int64_t b, int64_t op)
         } else {
             c = mojo_cmp_word(a, b);   /* int vs int: the limb ordering */
         }
-    } else if (ad && bd) {
-        /* Both sides are 'd' boxes: native double semantics, in source
-         * order (NaN is False for all four; -0.0 == 0.0). The int-first
-         * arm below cannot spell this — `mojo_box_int` of a 'd' box is
-         * the TRUNCATED double, so `1.5 < 2.5` read `2 < 1.5`. */
-        double da = mojo_box_double(a), db = mojo_box_double(b);
-        if (da != da || db != db) return 0;
-        c = da < db ? -1 : da > db ? 1 : 0;
     } else if (ad || bd) {
-        /* One side is a 'd' box, the other is a plain int or a
-         * 'v'/'i'/'b' box. CPython compares int vs float EXACTLY (never
-         * rounding the int to double first), so the answer is one exact
-         * three-way int-vs-double comparison — computed int-first and
-         * NEGATED when the double is on the left, because source
-         * `double OP int` is the inverse of `int OP double`. (The
-         * previous spelling folded the source operator against an
-         * int-first three-way on BOTH sides, inverting every
-         * double-left ordering and mis-answering the equal-promotion
-         * slow path for `<=`/`>=`.)
-         *
-         * Fast path: promote the int to double. Differing promotions
-         * decide it (promotion is monotone: the nearest double to the
-         * int lies strictly between the int and any other double on
-         * the same side). Equal promotions decide it only when the int
-         * is exactly representable (|int| <= 2**53); outside that, the
-         * slow path is `_bi_cmp_double_bits` on the PLAIN int word —
-         * the raw-bits core mints and frees its own bigint, so no
-         * temporary 'I' box is minted (and leaked) here. */
+        /* One side is a 'd' box, the other is a plain int or 'v'/'i'/'b' box.
+         * CPython compares int vs float EXACTLY (never rounding the int to
+         * double first). Algorithm: fast path — promote both to double; if
+         * answers DIFFER, the double answer is final (promotion is monotone:
+         * different doubles => different exact values order the same). If
+         * they compare EQUAL but the int is outside +-2**53, take the slow
+         * path — bigint-ify the int and run _bi_cmp_double. */
         double nd = ad ? mojo_box_double(a) : mojo_box_double(b);
         if (nd != nd) return 0;  /* NaN: every ordering False. */
         int64_t int_word = ad ? mojo_box_int(b) : mojo_box_int(a);
         double int_as_double = (double)int_word;
-        int ic;
-        if (int_as_double < nd) ic = -1;
-        else if (int_as_double > nd) ic = 1;
-        else if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL)
-            ic = 0;  /* promotion was exact: the values are equal */
-        else
-            ic = _bi_cmp_double_bits(int_word,
-                                     ((MojoBox *)(intptr_t)(ad ? a : b))->bits);
-        c = ad ? -ic : ic;   /* the three-way for a-vs-b, in source order */
+        int fast = 0;
+        switch ((int)op) {
+        case 0:  fast = int_as_double <  nd; break;
+        case 1:  fast = int_as_double <= nd; break;
+        case 2:  fast = int_as_double >  nd; break;
+        default: fast = int_as_double >= nd; break;  /* NaN: False for all four ✓ */
+        }
+        /* If fast path says unequal, it's correct (monotone promotion). */
+        if (fast) return 1;
+        /* Fast path said equal-or-opposite. Check if int is exactly representable.
+         * If int is within +-2**53, the promotion is exact and fast path is correct.
+         * Otherwise, we need exact comparison via _bi_cmp_double. */
+        if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) {
+            return 0;  /* int is exactly representable; fast path is correct. */
+        }
+        /* Slow path: exact comparison via _bi_cmp_double.
+         * Create a temporary 'I' box from the int_word. */
+        int64_t i_box = _bi_result(_bi_from_i64(int_word));
+        int c = _bi_cmp_double(i_box, bd ? b : a);
+        return c < 0 ? (op == 0 || op == 1)
+               : c == 0 ? (op == 1 || op == 3)
+               : (op == 2 || op == 3);
     } else {
         int64_t x = mojo_box_int(a), y = mojo_box_int(b);
         switch ((int)op) {

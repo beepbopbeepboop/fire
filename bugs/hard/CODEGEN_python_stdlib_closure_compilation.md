@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `except ImportError` imports (fixed; its doc was deleted), CODEGEN_python_stdlib_closure_compilation-part3, the part 4 container-and-tagged-word local refusal (fixed: a name bound to a container and to a tagged generator word is a box-holding local; its doc was deleted)
+SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, CODEGEN_python_stdlib_closure_compilation-part2, CODEGEN_python_stdlib_closure_compilation-part3, CODEGEN_python_stdlib_closure_compilation-part4
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
@@ -49,9 +49,8 @@ Representative shapes (each is a codegen family, not a one-off):
 - `unable to locate module 'java'` / `'setuptools'` — an import of a module
   that is simply absent from the host; a module-missing policy, not codegen.
 - `import of 'warn' is ambiguous: ... two different sibling modules that
-  both define a free function named 'warn'` — FIXED (try/except import
-  alternation: a handler's re-import of a name the try body binds statically
-  is dead code; regression `test_import_try_except_arm_alternation.py`).
+  both define a free function named 'warn'` — alternation in `try`/`except`
+  import arms is flattened into one binding table.
 - `3-argument type(name, bases, namespace) creates a class at run time` —
   the runtime-class-creation feature, already implemented for the literal
   and `type`-metaclass arms, not for a metaclass VALUE

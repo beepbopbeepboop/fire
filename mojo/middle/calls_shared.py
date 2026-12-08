@@ -84,14 +84,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         inlined imported module's (`from os import walk` / `import os as
         o; o.walk`). Membership is `func_return_types` (ordinary defs) OR
         `_generator_api` (a generator this compile already lowered to its
-        `<base>_start` entry point) OR the async registration maps
-        (`_async_api` — top-level async functions, plus nested-in-function
-        ones scoped-pushed there while their enclosing body compiles — and
-        `_async_closure_api` keyed by `(current_func_name, name)` for async
-        closures nested in a struct method / comptime-bracket function:
-        a compiled async function's only bodies are its companion
-        `_mojoasync_*` units, so its value is that unit's `<base>_start`,
-        exactly as for a generator).
+        `<base>_start` entry point).
       * `module.attr` — the same, for a name reached through an `import
         ... as m` / `from pkg import submod` alias.
 
@@ -117,10 +110,9 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     `static void * _funcptr_<sym>` this codegen already uses for every
     other "function as a value" site (registered in
     `_funcptr_builtins_needed`; gen_module's own `_funcptr_target`
-    redirects a generator's — or a compiled async function's — bare csym
-    to `<base>_start` at emission time — see its docstring for why, which
-    is the same reason `_funcptr_` is the right vehicle here). In the
-    C++20-coroutine body there is no such
+    redirects a generator's bare csym to `<base>_start` at emission time —
+    see its docstring for why, which is the same reason `_funcptr_` is the
+    right vehicle here). In the C++20-coroutine body there is no such
     restriction, so the address is spelled directly — against the
     REDIRECTED symbol, because `_funcptr_`'s statics live in the .c
     translation unit and are not visible from the separately-compiled .cpp.
@@ -160,8 +152,6 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     if not _fname:
         return None
     _gen_api = getattr(gen, '_generator_api', None) or {}
-    _async_api = getattr(gen, '_async_api', None) or {}
-    _async_closure_api = getattr(gen, '_async_closure_api', None) or {}
     # `m.f` where `m` really is a MODULE alias (`_module_alias_names`, the set
     # the `import` statements populate and an ordinary `from X import name`
     # binding never does). Its answer is the MODULE's, and that is the only
@@ -181,8 +171,6 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
             return None
         _c_name, _def_name = _mm
         _is_gen = _def_name in _gen_api
-        _is_async = _def_name in _async_api
-        _is_closure_async = False
     else:
         # A local shadows a module-level name, and a global shadows a function of
         # the same name — Python scoping decides both, for the BARE-NAME spelling.
@@ -193,27 +181,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
                 or _fname in getattr(gen, '_global_var_types', ())):
             return None
         _is_gen = _fname in _gen_api
-        # A compiled async function used as a value. `_async_api` covers
-        # top-level async functions AND the nested-in-function ones
-        # gen_module scoped-pushes there (bare name) while the enclosing
-        # body compiles; `_async_closure_api` covers the struct-method /
-        # comptime-bracket nested ones, keyed by exactly
-        # `(gen.current_func_name, name)` — the same key the direct-call
-        # lowering in emit_calls consults, so a same-named closure of some
-        # OTHER enclosing function is never captured here. Unlike a
-        # top-level async function, a nested one is in none of
-        # `func_return_types`/`_generator_api`, so without this it fell
-        # through to a literal 0 (a NULL function-pointer word) — and a
-        # top-level one that DID pass the membership gate emitted a
-        # `_funcptr_` static initialised from its bare csym, a symbol
-        # defined nowhere (only `_mojoasync_<fn>_start` exists, in the
-        # companion .cpp). Both are answered by the `<base>_start`
-        # redirect below / in gen_module's `_funcptr_target`.
-        _is_async = _fname in _async_api
-        _is_closure_async = (_as_str(getattr(gen, 'current_func_name', '')), _fname) in _async_closure_api
-        if _is_closure_async:
-            _is_async = True
-        if not _is_gen and not _is_async and _fname not in getattr(gen, 'func_return_types', ()):
+        if not _is_gen and _fname not in getattr(gen, 'func_return_types', ()):
             return None
         _c_name = gen._func_csym(_fname)
         if _fname in gen._c_names:
@@ -224,18 +192,10 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # supported compiled generator has NO ordinary C definition under its
     # bare csym (only `<base>_start/_resume/_value/_destroy`), so the
     # address that means "call this to get the generator object" is
-    # `<base>_start`. A compiled async function is the same shape (only
-    # `<base>_start/_is_done/_value/_destroy` in the companion .cpp), so
-    # its value is likewise `<base>_start` — real Python's "calling an
-    # async function constructs the coroutine object without running its
-    # body", which is exactly what `_start` does.
+    # `<base>_start`.
     _target = _c_name
     if _is_gen:
         _target = f"{_gen_api[_def_name]['base']}_start"
-    elif _is_closure_async:
-        _target = f"{_async_closure_api[(_as_str(getattr(gen, 'current_func_name', '')), _fname)]['base']}_start"
-    elif _is_async:
-        _target = f"{_async_api[_def_name]['base']}_start"
     # A VARIADIC callee gets the same `MojoVarargFn` a variadic LAMBDA gets
     # (see `_lower_LambdaExpr` and runtime/fire_runtime.h's "Variadic
     # callables"), so the runtime dispatcher packs the arguments instead of

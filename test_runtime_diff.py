@@ -1198,26 +1198,6 @@ BUILTIN_PROGRAMS = {
             print(((1, 2), 3))
             print([([1, 2], 3)])
     """),
-    # A literal-index read after an in-place mutation of a heterogeneous
-    # list: the slot's accessor must follow the LIVE kinds row, not the
-    # compile-time snapshot (CODEGEN_subscript_static_kinds_stale). The
-    # interpreter is pure Python and already right; the JIT must agree.
-    "subscript_after_inplace_mutation": textwrap.dedent("""\
-        def main():
-            ys = [1, 2.5]
-            ys.reverse()
-            print(ys[0])
-            zs = [1, 2.5, 3]
-            del zs[0]
-            print(zs[1])
-            ws = [3, 2**100, 2.5]
-            ws.sort()
-            print(ws[0])
-            print(ws[2])
-            es = [1, 2.5, 3]
-            es[0:1] = [7.5]
-            print(es[2])
-    """),
     "global_var": textwrap.dedent("""\
         var counter: Int = 0
 
@@ -1769,7 +1749,7 @@ BUILTIN_PROGRAMS = {
     # holding either an int box or a string box. The word arithmetic helpers
     # used to let the string box through as a char POINTER (mojo_box_int on a
     # str reads its data pointer), so `n - p` printed the address / a bogus
-    # word instead of raising (fixed in 0640dce58: "string box leaked as char*").
+    # word instead of raising — bugs/CODEGEN_len_subtraction_char_star_operand.md.
     # Now the helpers dispatch on the operand's kind and raise TypeError for a
     # mismatched operand, and the interpreter and CPython agree. All three
     # engines print `TypeError` for the three caught ops and then the correct

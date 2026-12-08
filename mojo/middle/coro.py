@@ -4340,134 +4340,6 @@ def _lock_withs_ok(fn: N.FunctionDef) -> bool:
     return True
 
 
-# `async with` (see `_async_with_stmts`). Both sets are filled by `lower()`
-# on the stack-switch path only, before any coroutine body is rewritten:
-#   _ASYNC_GEN_FN_NAMES -- bare names of module-level async generators that
-#       passed eligibility (`async with gen() as v` drives one of these).
-#   _ASYNC_CM_STRUCTS   -- struct names whose OWN compiled `__aenter__` and
-#       `__aexit__` both passed async-method eligibility.
-_ASYNC_GEN_FN_NAMES: set = set()
-_ASYNC_CM_STRUCTS: set = set()
-
-
-def _is_async_gen_manager(expr) -> bool:
-    """`async with gen(args) as v` where `gen` is a compiled async generator."""
-    return (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
-            and expr.func.name in _ASYNC_GEN_FN_NAMES)
-
-
-def _async_with_check_struct_manager(expr) -> None:
-    """Refuse, by name, a struct manager with no compiled `__aenter__`/
-    `__aexit__` pair. A constructor manager (`CM(...)`) is judged against
-    its own struct; any other expression is judged against the bare-name
-    registry (its static type is not known to this pass)."""
-    if (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
-            and expr.func.name in _STRUCT_NAMES):
-        ok = expr.func.name in _ASYNC_CM_STRUCTS
-        what = f"struct {expr.func.name!r}"
-    else:
-        ok = '__aenter__' in _ASYNC_METHOD_NAMES and '__aexit__' in _ASYNC_METHOD_NAMES
-        what = 'the manager'
-    if not ok:
-        raise RuntimeError(
-            "cannot compile module: async with requires compiled async "
-            f"__aenter__ and __aexit__ on {what} (stack-switch lowering) -- "
-            "falling back to interpreting this module from source instead")
-
-
-def _async_with_stmts(items, body, cvar: str, scope, nested, rewrite, forward) -> list:
-    """Lower `async with I1 as a, I2 as b: BODY` to the await protocol this
-    pass already drives, and return the REWRITTEN statements.
-
-    Each item nests left to right, exactly as the language nests them:
-
-        __acmN = <manager>                    # evaluated once
-        a = await __acmN.__aenter__()         # or a bare await when no `as`
-        try:
-            <rest of the items, then BODY>
-        finally:
-            await __acmN.__aexit__(0, 0, 0)
-
-    The `try/finally` is what makes `return`, `break`, `continue` and a raised
-    exception inside BODY still run `__aexit__`, as Python does. Two things
-    are NOT modelled, and are stated rather than silently dropped: the
-    `__aexit__` arguments are the 0s the cpp backend passes (not the exception
-    triple), and an `__aexit__` that returns True does not suppress an
-    exception.
-
-    An async-generator manager (`async with gen() as v`) drives its handle
-    directly: resume to the first real value (the enter value), run the body,
-    then resume to completion and destroy it. Wait descriptors met on the way
-    are forwarded upward, as every other await drive does."""
-    if not items:
-        return rewrite(list(body), cvar, scope, nested)
-    item = items[0]
-    alias = item.alias
-    alias_name = alias if isinstance(alias, str) else (
-        alias.name if isinstance(alias, N.IdentExpr) else None)
-    _AW_COUNTER[0] += 1
-    if _is_async_gen_manager(item.expr):
-        return _async_gen_with_stmts(item, alias_name, items[1:], body, cvar,
-                                     scope, nested, rewrite, forward)
-    _async_with_check_struct_manager(item.expr)
-    m = f'__acm{_AW_COUNTER[0]}'
-    out = [N.VarDecl(name=m, type_ann=None, value=item.expr)]
-    enter = N.AwaitExpr(value=N.CallExpr(
-        func=N.MemberExpr(obj=_c_ident(m), member='__aenter__'), args=[]))
-    enter_stmt = (N.VarDecl(name=alias_name, type_ann=None, value=enter)
-                  if alias_name is not None else N.ExprStmt(value=enter))
-    out.extend(rewrite([enter_stmt], cvar, scope, nested))
-    exit_await = N.AwaitExpr(value=N.CallExpr(
-        func=N.MemberExpr(obj=_c_ident(m), member='__aexit__'),
-        args=[N.IntLiteral(value=0) for _ in range(3)]))
-    out.append(N.TryStmt(
-        body=_async_with_stmts(items[1:], body, cvar, scope, nested, rewrite, forward),
-        handlers=[], else_body=None,
-        finally_body=rewrite([N.ExprStmt(value=exit_await)], cvar, scope, nested)))
-    return out
-
-
-def _async_gen_with_stmts(item, alias_name, rest_items, body, cvar: str, scope,
-                          nested, rewrite, forward) -> list:
-    """`async with gen(args) as v:` over a compiled async generator (see
-    `_async_with_stmts`). Its own handle `h` is driven by the same runtime
-    primitives `_async_for_drive_stmts` uses."""
-    name = item.expr.func.name
-    args = _resolve_call_args(name, item.expr, cvar)
-    _AW_COUNTER[0] += 1
-    h = f'__agh{_AW_COUNTER[0]}'
-    out = [N.VarDecl(name=h, type_ann=None,
-                     value=_call(f'{_drive_callee_base(name, scope, nested)}_start', args))]
-    # Enter: resume until the generator yields a real value (its first yield
-    # is the `__aenter__` value). Wait descriptors on the way are forwarded.
-    enter_wd = N.IfStmt(
-        condition=_call('__mojo_gen_last_yield_was_wd', [_c_ident(h)]),
-        then_body=[forward(cvar, _call('__mojo_gen_value', [_c_ident(h)])),
-                   N.ContinueStmt()],
-        elifs=[], else_body=None)
-    out.append(N.WhileStmt(
-        condition=_call('__mojo_gen_resume', [_c_ident(h), _call('mojo_box_none', [])]),
-        body=[enter_wd, N.BreakStmt()], else_body=None))
-    if alias_name is not None:
-        out.append(N.VarDecl(name=alias_name, type_ann=None,
-                             value=_call('__mojo_gen_value', [_c_ident(h)])))
-    # Exit: resume the generator to completion, forwarding wait descriptors,
-    # then destroy it -- on the normal path AND on return/break/raise.
-    exit_wd = N.IfStmt(
-        condition=_call('__mojo_gen_last_yield_was_wd', [_c_ident(h)]),
-        then_body=[forward(cvar, _call('__mojo_gen_value', [_c_ident(h)])),
-                   N.ContinueStmt()],
-        elifs=[], else_body=None)
-    exit_loop = N.WhileStmt(
-        condition=_call('__mojo_gen_resume', [_c_ident(h), _call('mojo_box_none', [])]),
-        body=[exit_wd], else_body=None)
-    out.append(N.TryStmt(
-        body=_async_with_stmts(rest_items, body, cvar, scope, nested, rewrite, forward),
-        handlers=[], else_body=None,
-        finally_body=[exit_loop, N.ExprStmt(value=_call('__mojo_gen_destroy', [_c_ident(h)]))]))
-    return out
-
-
 def _async_for_ok(fn: N.FunctionDef) -> bool:
     """Every `async for x in <iter>:` must target a plain single name and
     iterate a plain call to a bare top-level name -- the only shape
@@ -4486,22 +4358,37 @@ def _async_for_ok(fn: N.FunctionDef) -> bool:
 
 
 def _eligible_async_common(fn: N.FunctionDef, nested: bool = False,
-                           is_method: bool = False) -> tuple[bool, str]:
+                           is_method: bool = False,
+                           allow_asynccontextmanager: bool = False) -> tuple[bool, str]:
     """Checks shared by a plain `async def` and an async GENERATOR.
     `nested=True` (a `@parameter async def` local to an ordinary function,
     e.g. create_task's wrapper idiom) allows the `@parameter` decorator
     specifically -- it's a compile-time-only marker in this codegen, not
     a runtime behavior change -- while a top-level def stays refused for
-    ANY decorator."""
+    ANY decorator.
+
+    `allow_asynccontextmanager=True` (passed only by `_eligible_async_gen`):
+    a sole `@contextlib.asynccontextmanager` / `@asynccontextmanager`
+    decorator is accepted, mirroring the sync `_eligible` exception for
+    `@contextlib.contextmanager`. Sound for the same reason: the decorator
+    is a no-op on the emitted async-generator handle once the `async with`
+    lowering drives it (first resume = `__aenter__`, second resume =
+    `__aexit__`, `<base>_value` is what `as` binds), and that lowering asks
+    what the handle IS, never what decorated it. A plain `async def` (no
+    yield) never passes this flag, so the decorator -- meaningless without
+    a yield -- stays refused there, as does every other decorator shape."""
     if not fn.is_async:
         return False, 'not async'
     if getattr(fn, 'comptime_params', None):
         return False, 'comptime params'
     decorators = getattr(fn, 'decorators', None) or []
+    _only_deco = _cm_as_str(decorators[0]) if len(decorators) == 1 else ''
     if nested:
         if any(d != 'parameter' for d in decorators):
             return False, 'decorated (v0 allows only @parameter on a nested async def)'
-    elif decorators:
+    elif decorators and not (allow_asynccontextmanager
+                             and (_only_deco == 'contextlib.asynccontextmanager'
+                                  or _only_deco == 'asynccontextmanager')):
         return False, 'decorated'
     _params = fn.params
     if is_method:
@@ -4561,7 +4448,8 @@ def _eligible_async_gen(fn: N.FunctionDef, nested: bool = False,
             return False, '`x = yield ...` in an async generator (v0)'
         if isinstance(s, N.VarDecl) and isinstance(s.value, N.YieldExpr):
             return False, '`var x = yield ...` in an async generator (v0)'
-    return _eligible_async_common(fn, nested=nested, is_method=is_method)
+    return _eligible_async_common(fn, nested=nested, is_method=is_method,
+                                  allow_asynccontextmanager=True)
 
 
 def _rewrite_async_expr(node, cvar: str):
@@ -5028,10 +4916,6 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
             body = _rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested)
             out.extend(_async_for_drive_stmts(cvar, s.target, s.iterable, body, scope=scope, nested=nested))
             continue
-        if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
-            out.extend(_async_with_stmts(s.items, s.body, cvar, scope, nested,
-                                         _rewrite_async_stmts, _forward_plain))
-            continue
         if _is_lock_with(s):
             # provable no-op in this strictly single-threaded/cooperative
             # runtime (gated by _lock_withs_ok at eligibility) -- elide
@@ -5070,10 +4954,6 @@ def _rewrite_async_gen_stmts(stmts: list, cvar: str,
     await-forward on the SAME channel with is_wd=1 -- see mojo_coro.h."""
     out = []
     for s in stmts:
-        if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
-            out.extend(_async_with_stmts(s.items, s.body, cvar, scope, nested,
-                                         _rewrite_async_gen_stmts, _forward_tagged))
-            continue
         if isinstance(s, N.ReturnStmt) and isinstance(s.value, N.AwaitExpr):
             drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested)
             out.extend(drive)
@@ -7991,25 +7871,6 @@ def lower(stmts: list, closure_stmts: list = (),
                     for _pn, _pa in m.params[1:]:
                         _mpn_list.append(_pn)
                     _PARAM_NAMES.setdefault(m.name, _mpn_list)
-    # The `async with` targets (see `_async_with_stmts`), read once the method
-    # fixpoint above has settled: a struct whose own compiled `__aenter__` AND
-    # `__aexit__` both passed, and each module-level async generator that is
-    # eligible to be driven as an `async with` manager.
-    _ASYNC_CM_STRUCTS.clear()
-    _ASYNC_GEN_FN_NAMES.clear()
-    for s in stmts:
-        if isinstance(s, N.StructDef):
-            _cm_have = set()
-            for m in s.methods:
-                if (isinstance(m, N.FunctionDef) and getattr(m, 'is_async', False)
-                        and _cm_as_str(m.name) in _ASYNC_METHOD_NAMES):
-                    _cm_have.add(_cm_as_str(m.name))
-            if '__aenter__' in _cm_have and '__aexit__' in _cm_have:
-                _ASYNC_CM_STRUCTS.add(_cm_as_str(s.name))
-        elif (isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False)
-                and any(isinstance(n, N.YieldExpr) for n in _walk(s))
-                and _eligible_async_gen(s)[0]):
-            _ASYNC_GEN_FN_NAMES.add(_cm_as_str(s.name))
     out = []
     meta = []
     method_bodies = []

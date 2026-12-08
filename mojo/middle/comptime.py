@@ -2185,38 +2185,6 @@ def branch_condition_state(condition, bindings: dict) -> int:
         return CONST_UNKNOWN
 
 
-#: Exception types whose handler catches a failed `import`. A missing module
-#: under a `try` whose handler names one of these is a handled condition, the
-#: same way CPython treats it, not a compile error.
-IMPORT_GUARD_EXCEPTIONS = frozenset(
-    ('ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'))
-
-
-def try_guards_import(handlers) -> bool:
-    """True when one of a `try` statement's handlers catches a failed import.
-
-    `handlers` is `TryStmt.handlers`. `ExceptHandler.exc_type` is `None` for a
-    bare `except:` (which catches everything), a dotted-name string for
-    `except X:`, a list of names for `except (X, Y):`, or an expression node.
-    A handler that catches a failed import makes an import in that `try`'s
-    body a guarded import: the compiler must not refuse the closure for it
-    (`import X` / `except ImportError:` is how CPython code tests for an
-    optional module). The name stays unresolved, and a call through it raises
-    the run-time "not compiled into this binary" marker, never a silent value.
-    """
-    for _h in handlers or []:
-        _types = _h.exc_type
-        if _types is None:
-            return True
-        if not isinstance(_types, list):
-            _types = [_types]
-        for _t in _types:
-            _tn = _t if isinstance(_t, str) else getattr(_t, 'name', None)
-            if _tn in IMPORT_GUARD_EXCEPTIONS:
-                return True
-    return False
-
-
 def live_branch_bodies(bodies: list, states: list, else_body) -> list:
     """The arms of an `if`/`elif`/`else` chain that can execute.
 
