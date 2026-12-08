@@ -6137,6 +6137,29 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     return False
 
 
+def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
+    """Is this operand fw-evidenced by FIXED-WIDTH means (annotation or
+    store-proven local), not just by being a constant or fw_temp?
+    This is the CONTRACT gate: only explicitly fixed-width values should
+    use the native C fast path. Regular Python ints (even if they start
+    as literals) must use the runtime helpers for unbounded arithmetic."""
+    # Negative evidence first (same as _fw_evidenced_operand)
+    if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
+            or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
+        return False
+    _at = _as_str(gen._get_actual_type(ctype, val))
+    if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
+                or gimple_ctypes.TypeLattice.is_char(_at)):
+        return False
+    # Positive evidence 2: a fixed-width-dtype-annotated parameter.
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        _n = _as_str(node.name)
+        if _n in gen._fw_locals and _n in gen.var_types:
+            return True
+        return _fw_param_evidenced(gen, _n)
+    return False
+
+
 def _fw_store_evidence(gen, node, v) -> bool:
     """Should a store of this value re-assert the target's fw provenance?
     (BUG-2026-035 residual D -- the re-add half of the store hook; the
@@ -8284,6 +8307,42 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and op not in ('&', '|', '^')):
         res_type = 'int64_t'
 
+    # Exact int-vs-float comparison: when comparing a plain int (int64_t/word)
+    # with a double, CPython compares exactly without rounding the int to
+    # double first.
+    # - For ordering ops (< <= > >=): route through mojo_cmp_ord which now
+    #   implements the CPython algorithm: fast path (double promotion, correct
+    #   if unequal); slow path (exact via _bi_cmp_double) when equal but int > 2**53.
+    # - For equality ops (== !=): route through mojo_box_eq which has the same
+    #   promotion issue in its int-vs-double arm.
+    if (op in gimple_ctypes._CMP_OPS
+            and ((gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_double(rt))
+                 or (gimple_ctypes.TypeLattice.is_double(lt) and gimple_ctypes.TypeLattice.is_int_word(rt)))):
+        # Ensure both operands are word/int64_t for the int side, double for the double side
+        _lv, _lt = lv, lt
+        _rv, _rt = rv, rt
+        if gimple_ctypes.TypeLattice.is_double(_lt):
+            # left is double, right is int: swap
+            _lv, _rv = _rv, _lv
+            _lt, _rt = _rt, _lt
+        # Now _lv is int (word/int64_t), _rv is double
+        if not gimple_ctypes.TypeLattice.is_word(_lt):
+            _lv = gen._cast('int64_t', _lv)
+        _rv_box = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _rv)])
+        if op in ('<', '<=', '>', '>='):
+            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                                   [('int64_t', _lv), ('int64_t', _rv_box),
+                                    ('int64_t', str(_ORD_CMP_OPS[op]))])
+            _t = gen._new_temp('_Bool')
+            build.assign(gen, f'{_t}', f'{_ordv} != 0')
+        else:  # ==, !=
+            _eqv = gen._call_expr('int', 'mojo_box_eq',
+                                  [('int64_t', _lv), ('int64_t', _rv_box)])
+            _t = gen._new_temp('_Bool')
+            _cmp = '!= 0' if op == '==' else '== 0'
+            build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
+        return '_Bool', _t
+
     # Type system: Check BIT_WIDTH_PRESERVATION for arithmetic ops
     # `a | b` where either operand is a real MojoDict* is Dict.__or__ (key
     # merge, b's values win on collision) — NOT set union. Must be checked
@@ -8474,15 +8533,12 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and rt not in gimple_ctypes._NARROW_INT_CTYPES
             and _fw_evidenced_operand(gen, left_node, lt, lv)
             and _fw_evidenced_operand(gen, right_node, rt, rv)
-            # CONTRACT gate (defense in depth): at least one operand must be
-            # fw-evidenced by annotation/provenance, not by being a constant.
-            # A constant-only `+ - *` never reaches here (the fold arm
-            # intercepts it first), so this is belt-and-braces — but it makes
-            # the invariant explicit: native arithmetic on a site whose
-            # operands are all constants would be a fold, and the fold's
-            # result must NOT propagate fw provenance into a mutable local.
-            and (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
-                 or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
+            # CONTRACT gate: at least one operand must be fw-evidenced by
+            # FIXED-WIDTH means (explicit annotation or store-proven local),
+            # not just by being a constant or fw_temp. Regular Python ints
+            # (even if they start as literals) must use runtime helpers.
+            and (_fw_fixed_width_evidence(gen, left_node, lt, lv)
+                 or _fw_fixed_width_evidence(gen, right_node, rt, rv))):
         return _lbt_word_arith_arm(gen, lv, rv, c_op)
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
