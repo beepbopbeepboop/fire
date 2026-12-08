@@ -3264,7 +3264,21 @@ def _ris_base(ann) -> str:
     return ann.split('[', 1)[0].split('.')[0].strip() if isinstance(ann, str) else ''
 
 # --- dependency _scan_from_imports_flat (from gimple_gen_funcs.py) ---
+# Source text -> its `from X import ...` list. `_find_generic_source` asks once per (module, name, kind) it
+# hops through, and each ask re-split and re-stripped the whole source line by line (millions of permanent
+# strings in a whole-closure compile). Callers only read the list.
+_FROM_IMPORTS_MEMO: dict[str, list] = {}
+
+
 def _scan_from_imports_flat(src: str) -> list:
+    if src in _FROM_IMPORTS_MEMO:
+        return _FROM_IMPORTS_MEMO[src]
+    res: list = _scan_from_imports_flat_uncached(src)
+    _FROM_IMPORTS_MEMO[src] = res
+    return res
+
+
+def _scan_from_imports_flat_uncached(src: str) -> list:
     """Every `from X import ...` in `src` as a flat list
     [mod0, names0, mod1, names1, ...] — a flat list (not a list of
     2-tuples, not a tuple return) so the self-hosted backend can iterate
