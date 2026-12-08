@@ -2733,6 +2733,10 @@ def _docstring_block_abs_loc(block, node_line: int, node_col: int):
     return (block.line + node_line - 1, node_col)
 
 
+# filename -> mtime at which `_check_docstring_self_imports` last passed it.
+_SELF_IMPORT_CHECKED: dict[str, float] = {}
+
+
 def _check_docstring_self_imports(stmts, filename) -> None:
     """Reject `import X` / `from X import ...` (and equivalent self-imports)
     inside mojo docstring code blocks of module X."""
@@ -2740,6 +2744,15 @@ def _check_docstring_self_imports(stmts, filename) -> None:
     module_name = _module_name_from_filename(filename)
     if not module_name:
         return
+    # Each file is parsed once per importer that asks for it, so this check (a re-read of the
+    # file plus a docstring scan and a re-parse of every example block) ran again for text it
+    # had already passed. A file this call has passed, unchanged since, is not looked at again;
+    # a file that FAILS raises before anything is recorded, so a refusal is never skipped.
+    _stamp = -1.0
+    if filename and os.path.exists(filename):
+        _stamp = os.path.getmtime(filename)
+        if filename in _SELF_IMPORT_CHECKED and _SELF_IMPORT_CHECKED[filename] == _stamp:
+            return
     try:
         from mojo.middle.docstring_blocks import extract_module_docstring_mojo_blocks
     except Exception:
@@ -2781,6 +2794,8 @@ def _check_docstring_self_imports(stmts, filename) -> None:
                     abs_line, abs_col = _docstring_block_abs_loc(block, ln or 1, col or 1)
                     loc = f"{filename}:{abs_line}:{abs_col}: " if filename else f"{abs_line}:{abs_col}: "
                     raise SyntaxError(f"{loc}error: module '{module_name}' cannot import itself")
+    if _stamp >= 0.0:
+        _SELF_IMPORT_CHECKED[filename] = _stamp
 
 
 def _module_function_defs(stmts) -> dict:
@@ -3177,11 +3192,38 @@ def py_tokenize(src: str) -> list[Token]:
     return py_tokenize_named(src, "")
 
 
+# The token list of every source text this process has tokenized, keyed by the text.
+#
+# A whole-closure compile asks for the same file's tokens over and over: measured on
+# `--dump-full fire.py`, 29,970 tokenize calls over 312M characters, of which only 4,331
+# sources were distinct and 93% of the characters were a repeat (the closure loader
+# re-parsing each module per importer, `_parsed_import` per query). The self-hosted binary
+# never frees, and the scan below allocates a string per character, so each repeat was
+# about a gigabyte-scale permanent leak (the whole run reached the 96 GB ceiling).
+#
+# The cached list is handed out WHOLE: every caller gives it to `Parser`, which only reads
+# its tokens and never edits the list or a token. A source that does not tokenize raises
+# before anything is stored, so a refusal (which names `filename`) is never replayed under
+# a different file name.
+_TOKENIZE_CACHE: dict[str, list[Token]] = {}
+
+
 def py_tokenize_named(src: str, filename: str) -> list[Token]:
     """`py_tokenize(src)`, with `filename` used only to prefix an
     "unterminated string literal" diagnostic; pass `""` and the message
     carries `line:col:` alone. Same shape as `Parser._loc`, so a lexer
-    refusal reads exactly like the parser's own."""
+    refusal reads exactly like the parser's own.
+
+    Memoized on the source text (see `_TOKENIZE_CACHE`)."""
+    if src in _TOKENIZE_CACHE:
+        return _TOKENIZE_CACHE[src]
+    toks: list[Token] = _py_tokenize_named_uncached(src, filename)
+    _TOKENIZE_CACHE[src] = toks
+    return toks
+
+
+def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
+    """The scan itself, with no memo."""
     import re
     string_cache = {}
     # Kept pairs from the backslash join below, restored into the STRING token

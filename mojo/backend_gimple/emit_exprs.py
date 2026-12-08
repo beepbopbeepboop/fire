@@ -6060,7 +6060,8 @@ def _fw_param_evidenced(gen, name) -> bool:
 
 
 def _fw_evidenced_operand(gen, node, ctype: str, val: str,
-                          allow_const: bool = True) -> bool:
+                          allow_const: bool = True,
+                          contract_side: bool = False) -> bool:
     """Is this lowered operand PROVEN to be a plain int64 word, so `+ - *` on
     it may be native C (BUG-2026-035)?
 
@@ -6104,7 +6105,13 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
          `var h = Int(chunk_key & MASK)` makes `h` fw by its initializer's
          chain, so the loop-carried `h + 1` is native. Gated on
          `var_types` membership so a stale mark under a RESTORED (block
-         shadow) or unbound name can never fire.
+         shadow) or unbound name can never fire. A census-seeded constant
+         local (`_fw_const_locals`, the single-store census) is
+         evidence here too — but `contract_side=True` restricts source 4 to
+         `_fw_locals`: the shift arm asks whether an operand sits under a
+         FIXED-WIDTH CONTRACT (where wrapping is the semantics), and a
+         census-seeded name is a known constant, not a contract — it still
+         shifts unbounded.
 
     Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
     literal-initialized locals, which is flow/20's shape), and call results
@@ -6132,6 +6139,27 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
         # Positive evidence 4: a store-proven fw local.
         if _n in gen._fw_locals and _n in gen.var_types:
             return True
+        # The census-seeded constant local (the single-store census):
+        # EVIDENCE for arithmetic — the name IS its one declared constant, so
+        # `var m = STRIDE; a * m` is arithmetic on a value no later store can
+        # change — but ONLY under `allow_const`: the name is evidenced by
+        # BEING a constant (a value), and the contract gate
+        # (`allow_const=False`) exists precisely to ask "contract-side, or
+        # merely a value?". Measured when it was not gated that way:
+        # `y = 9223372036854775807; y * 2` went native and WRAPPED (-3 where
+        # CPython answers the bignum) — wrapping-is-semantics belongs to
+        # fixed-width CONTRACT values (real Mojo refuses an out-of-dtype
+        # value at the call site), not to an unbounded int local that
+        # happens to hold a constant. The contract-side question is asked
+        # twice over: `contract_side=True` (the shift arm) also excludes it,
+        # because a known constant must shift unbounded (CPython's answer
+        # for `1 << 63`). Measured: seeding `_fw_locals` with it made the
+        # shift arm's contract gate fire and `1 << n` (n = 63, census-seeded)
+        # answer INT64_MIN through native C.
+        if (allow_const and not contract_side
+                and _n in gen._fw_const_locals
+                and _n in gen.var_types):
+            return True
         # Positive evidence 2: a fixed-width-dtype-annotated parameter.
         return _fw_param_evidenced(gen, _n)
     return False
@@ -6158,6 +6186,70 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
             return True
         return _fw_param_evidenced(gen, _n)
     return False
+
+
+def _fw_census_evidenced(gen, node, ctype: str, val: str) -> bool:
+    """Is this operand a census-seeded single-store constant local — a name
+    whose ONLY store in the function is its foldable-constant declaration
+    (the single-store census, 2026-12-07)?
+
+    The ONE place census plainness propagates is the integer scalar CAST
+    (`Int64(x)`): the cast IS the fixed-width boundary — the result is a
+    fixed-width value downstream, where wrapping is the contract — so a
+    census-proven argument's plainness may record the cast temp. Raw
+    constants still do NOT (`Int64(8)`: a constant is a value, not a
+    contract, and `var x = Int64(8)` followed by a reassigning loop must
+    still box), and the bitwise/arithmetic recorders keep excluding census
+    names: without a cast boundary a seeded `var r = m & 255` would start
+    a native chain that wraps where CPython bloats. Negative evidence
+    first, exactly as `_fw_evidenced_operand` carries it."""
+    if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
+            or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
+        return False
+    _at = _as_str(gen._get_actual_type(ctype, val))
+    if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
+                or gimple_ctypes.TypeLattice.is_char(_at)):
+        return False
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        _n = _as_str(node.name)
+        return _n in gen._fw_const_locals and _n in gen.var_types
+    return False
+
+
+def _fw_single_store_names(gen) -> set:
+    """The current function's single-store names (the census of
+    the 2026-12-07 single-store fix), computed once per function
+    and cached on gen keyed by `current_func_name`: the census is a pure
+    function of the body AST, a function is lowered once per compile, and
+    the key is mangled-unique (struct methods carry the struct name and the
+    overload id) — the cache cannot go stale within a gen's lifetime. The
+    first seed decision in a function pays one walk; every later one in the
+    same function is a set membership.
+
+    WHY A CONSTANT CAN SEED PROVENANCE HERE WHEN THE CONTRACT RULE FORBIDS
+    IT EVERYWHERE ELSE: the rule (45db00cf5, pinned by flow/20 and
+    `const_expr_init_not_fw`) is that a constant seeds no provenance on a
+    MUTABLE local — `var x = 1 + 2` followed by a reassigning loop must
+    still box. The census answers mutability from the AST instead of
+    assuming it: a name whose ONLY store in the whole function is that one
+    declaration (or first straight-line assign), in a position guaranteed
+    to execute, IS that constant everywhere — there is no later store that
+    can change it and no overflow loop that can reach it. Any second store
+    (loop, branch, block shadow, nested-def capture write, walrus,
+    comprehension target) puts the count at 2 or marks it ineligible, and
+    the seed never fires. The contract rule is enforced BY the census, not
+    bypassed by it."""
+    _fname = _as_str(getattr(gen, 'current_func_name', '') or '')
+    _cache = getattr(gen, '_fw_ss_census', None)
+    if _cache is None:
+        _cache = {}
+        gen._fw_ss_census = _cache
+    if _fname in _cache:
+        return _cache[_fname]
+    from mojo.middle.boundnames import single_store_names
+    _names = single_store_names(gen._cur_func_body or [])
+    _cache[_fname] = _names
+    return _names
 
 
 def _fw_store_evidence(gen, node, v) -> bool:
@@ -8579,8 +8671,10 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and gimple_ctypes.TypeLattice.is_int_word(rt)
             and lt not in gimple_ctypes._NARROW_INT_CTYPES
             and rt not in gimple_ctypes._NARROW_INT_CTYPES
-            and not (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
-                     or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
+            and not (_fw_evidenced_operand(gen, left_node, lt, lv,
+                                           allow_const=False, contract_side=True)
+                     or _fw_evidenced_operand(gen, right_node, rt, rv,
+                                              allow_const=False, contract_side=True))):
         _fn = 'mojo_shl_word' if c_op == '<<' else 'mojo_sar_word'
         _st = gen._call_expr('int64_t', _fn,
                              [('int64_t', lv), ('int64_t', rv)])
