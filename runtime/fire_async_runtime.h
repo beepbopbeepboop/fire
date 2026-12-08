@@ -140,6 +140,63 @@ void mojo_async_run_until_complete(void);
 void mojo_coro_resume_generic(int64_t handle);
 void mojo_coro_destroy_generic(int64_t handle);
 
+/* --- Type-erased operations for a stored compiled-async handle ---
+ *
+ * A compiled `async def`'s handle crosses the extern "C" boundary as an
+ * opaque word (MojoAsync * <-> int64_t), and once it is stored in a local
+ * or a struct field the await site (`await c` / `await self.c`) no longer
+ * knows statically WHICH compiled async function produced it -- so the
+ * per-function `<base>_Awaiter` composition shape (which needs the
+ * callee's concrete promise type) cannot be used there. Each compiled
+ * async unit therefore registers, from its own `{base}_start` wrapper,
+ * this record of type-erased operations on its handle at the moment the
+ * handle is created; the one generic erased awaiter the codegen emits
+ * into every async module (`_mojoasync_DynAwaiter`) looks the record up
+ * by handle address and drives the handle through it:
+ *
+ *   is_done(handle)            -- has the coroutine reached final suspend?
+ *   value_word(handle)         -- completed result as one int64_t word
+ *                                 (a pointer result travels as its bits, a
+ *                                 double result as its bit pattern, void
+ *                                 as 0 -- the same word convention stored
+ *                                 handles already use everywhere else)
+ *   destroy(handle)            -- destroy the coroutine frame
+ *   set_continuation(h, cont)  -- record the awaiting coroutine (a
+ *                                 coroutine_handle<> address) on the
+ *                                 callee's promise, exactly as the typed
+ *                                 `<base>_Awaiter::await_suspend` does
+ *   take_exc(h, tid, msg, obj) -- if the callee completed via an uncaught
+ *                                 exception, copy its staged
+ *                                 type_id/msg/obj out and return 1;
+ *                                 otherwise return 0 without touching them.
+ *                                 The caller rethrows it as a fresh
+ *                                 _MojoCppExc in its own body, mirroring
+ *                                 the typed awaiter's rethrow.
+ *
+ * The record is keyed by handle address in this runtime (the same shape
+ * as the per-fd reactor maps above); a handle that was never registered
+ * (an ordinary integer word, a handle minted by a path that bypasses
+ * `{base}_start`) simply has no entry, and the erased awaiter then fails
+ * loudly by throwing an untyped _MojoCppExc rather than returning a
+ * bogus value -- there is deliberately no silent fallback.
+ */
+#ifdef __cplusplus
+typedef bool mojo_dyn_bool_t;
+#else
+typedef _Bool mojo_dyn_bool_t;
+#endif
+typedef struct mojo_dyn_async_ops {
+    mojo_dyn_bool_t (*is_done)(void *handle);
+    int64_t (*value_word)(void *handle);
+    void (*destroy)(void *handle);
+    void (*set_continuation)(void *handle, void *continuation);
+    mojo_dyn_bool_t (*take_exc)(void *handle, int64_t *type_id, char **msg, void **obj);
+} mojo_dyn_async_ops_t;
+
+void mojo_dyn_async_register(void *handle, const mojo_dyn_async_ops_t *ops);
+const mojo_dyn_async_ops_t *mojo_dyn_async_lookup(void *handle);
+void mojo_dyn_async_unregister(void *handle);
+
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) ---
  *
  * DELIBERATE SYNCHRONOUS SIMPLIFICATION, not real GPU stream-ordered
