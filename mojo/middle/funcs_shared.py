@@ -1074,13 +1074,6 @@ def _resolved_export_entry(gen, module: str, name: str, info):
     _out['c_parameters'] = _cparams
     _out['signature'] = (_ret + ' ' + _as_str(name) + ' ('
                          + (', '.join(_cparams) or 'void') + ')')
-    # Store the original function params AND the FunctionDef node so
-    # register_imported_symbol can compute the correct sentinel form ('...')
-    # for func_param_types, instead of using the concrete emitted form
-    # (MojoList *). The node is needed by _signature_ctypes for self-param
-    # handling and other context.
-    _out['fn_params'] = _fn.params
-    _out['fn_node'] = _fn
     # WHETHER `_ret` was measured or defaulted, because a consumer must be able
     # to tell. An unannotated `def make(n): return Thing(n)` has no annotation
     # for `_resolve_type` to read, so `_ret` is the `int64_t` fallback and the
@@ -1221,24 +1214,11 @@ def register_imported_symbol(gen, name: str, info: dict,
                 _c_ret = _home_ret if _home_ret else 'MojoList *'
         gen.func_return_types[_sk] = _c_ret
     _c_params = _info.get('c_parameters')
-    if write_param_types:
-        # Prefer the sentinel form ('...') for varargs functions so call sites
-        # pack arguments correctly. If fn_params is available (from
-        # _resolved_export_entry), use it to compute the signature with the
-        # sentinel. Otherwise fall back to c_parameters (for non-inlined imports
-        # where the text scan doesn't provide fn_params).
-        _fn_params = _info.get('fn_params')
-        _fn_node = _info.get('fn_node')
-        if _fn_params is not None:
-            _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
-            gen.func_param_types[_sk] = [
-                gimple_ctypes.c_client_callable_ctype(t) for t in _sentinel_pts
-            ]
-        elif _c_params is not None:
-            gen.func_param_types[_sk] = [
-                (' '.join(cp.split()[:-1]) if len(cp.split()) > 1 else cp)
-                for cp in (_c_params or [])
-            ]
+    if write_param_types and _c_params is not None:
+        gen.func_param_types[_sk] = [
+            (' '.join(cp.split()[:-1]) if len(cp.split()) > 1 else cp)
+            for cp in (_c_params or [])
+        ]
 
 
 def register_module_member_function(gen, module_name: str, member_name: str,

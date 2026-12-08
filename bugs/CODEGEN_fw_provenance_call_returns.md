@@ -1,9 +1,25 @@
 # CODEGEN: call results carry no fixed-width evidence — corpus case29's `_helper(a, b) + _helper(...)` stays dynamic
 
-Status: open. Measured 2026-12-06, on master after 45db00cf5. Severity:
-minor (performance / corpus residual; part of the BUG-2026-035 follow-up
-family, tracked in the box3d/game corpus checkout's own bug list for
-BUG-2026-035, residual table).
+Status: PARTIALLY FIXED 2026-12-08 (in-module callees; imported callees still
+open — see the Status entry at the end). Measured 2026-12-06, on master after
+45db00cf5. Severity: minor (performance / corpus residual; part of the
+BUG-2026-035 follow-up family, tracked in the box3d/game corpus checkout's own
+bug list for BUG-2026-035, residual table).
+
+## Done when
+
+The bug is fully fixed when ALL of these hold:
+
+- `test_regress_int64_native_arith.py` row `call_result_fw_native` (case29's
+  shape) passes: the outer add is native, value 15.
+- The soundness row `call_result_bignum_callee_dynamic` passes (a callee
+  annotated `-> Int64` whose body returns a box handle stays dynamic).
+- The method row `call_result_method_native` passes (`Struct_method` keys).
+- The same native-outer-add shape holds when the callee is IMPORTED from
+  another module (`from X import f` and the module-qualified call), pinned by
+  a `test_link_mode.py` row or an equivalent cross-module dump test.
+- pydiff unchanged for unannotated callees (they keep the helper), and the
+  stdlib compile shows no new skips or unexpected failures.
 
 ## Measured state
 
@@ -71,3 +87,47 @@ the callee's. The outer add goes native; case29 reaches 0 bad ops.
   `-> Int64` whose body returns a bignum — the call site's behavior pinned
   explicitly whichever way the decision goes.
 - pydiff unchanged (unannotated callees keep the helper); stdlib compile.
+
+## Status
+
+**2026-12-08 — partial fix landed (in-module callees).**
+
+Decision taken on the open question in fix-plan item 2: the annotation alone
+is NOT trusted. `bigret` below is annotated `-> Int64` but returns a box
+handle (`a + z`, `z` unbounded past 2**63); a native add of two such results
+would be wrong. So a callee is registered only when EVERY `return` in its own
+body is fw by construction (`emit_exprs.record_fw_return_fns`). The set is the
+greatest fixpoint of that rule, so a callee calling another fw callee is
+registered too. The rule is conservative: an int64-fitting literal, an fw
+parameter (annotated, not rebound in the body, not demoted by the call-site
+tables), `+ - * &` of those, or a call to a registered callee.
+
+What landed:
+
+- `emit_exprs.record_fw_return_fns` + `_fw_return_expr_ok` + `_fw_rebound_names`
+  (the registry), called from `module_gen.gen_module_impl` after every
+  call-site demotion table is final and before any body is lowered.
+- `_fw_evidenced_operand` source 5: a call to a registered callee is fw
+  evidence (`_fw_return_call_evidenced`).
+- `callee_ret_key` (emit_exprs), the one key rule for a call site
+  (`f`, `Struct_method`); `emit_calls._annotated_call_slots` now uses it too
+  (a local that shadows a function name no longer reads its tuple slots).
+- `test_regress_int64_native_arith.py`: `call_result_fw_native`,
+  `call_result_bignum_callee_dynamic`, `call_result_method_native`.
+
+What remains (the next step, not landed):
+
+1. **Imported callees.** The registry is built from this module's own
+   `stmts` only. A callee imported from another module (`from X import f`,
+   the module-qualified `X.f(...)`, and the imported struct's methods) is not
+   registered, so its call result stays dynamic. The next step is to build the
+   registry over `all_functions` (own + `imported_stmts`) for the
+   do_imports / link_imports path, and to verify the link-mode shape in
+   `test_link_mode.py`. Confirm first that each imported FunctionDef's
+   demotion-table key (`_int64_may_hold_*`) matches the key the definer's
+   emission reads.
+2. **Call-site-only evidence.** A method called through a receiver of an
+   unknown type (`_quick_type` not a struct pointer) is not keyed, so it stays
+   dynamic. Correct but conservative.
+3. **Stdlib compile** and the pydiff check were not run by this round (quick
+   tests only, per the worker task). The integrator runs them.

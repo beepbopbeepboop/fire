@@ -1,4 +1,4 @@
-# CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path-part2: Accept `@contextlib.asynccontextmanager` on async generators via the `async with` generator-call arm (`coro.py::_async_gen_with_stmts`; pinned by `test_coro_nested_async_capture.py::test_async_gen_call_as_async_with_manager`)
+# CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path-part2: Accept `@contextlib.asynccontextmanager` on async generators via the driving arm added in part1
 
 ## Goal
 
@@ -46,7 +46,7 @@ Also assert in the same file that a plain `async def` decorated with `@contextli
 
 1. `mojo/middle/coro.py::_eligible_async_common` — extend the `decorated` refusal with the one exception for async GENERATORS only:
      `_only_deco in ('contextlib.asynccontextmanager', 'asynccontextmanager')`
-   Mirror the sync `_eligible` exception for `@contextlib.contextmanager` (same `_cm_as_str` reading, same single-decorator rule). The exception is sound for the same reason: the decorator is a no-op on the emitted handle once the `with` lowering drives it via the `async with` generator-call arm (`coro.py::_async_gen_with_stmts`).
+   Mirror the sync `_eligible` exception for `@contextlib.contextmanager` (same `_cm_as_str` reading, same single-decorator rule). The exception is sound for the same reason: the decorator is a no-op on the emitted handle once the `with` lowering drives it via part1's generator arm.
    The check must apply only when the function is an async generator — use a parameter or a separate branch in `_eligible_async_gen` so a plain async def is still refused.
 
 2. Tests in `test_coro_nested_async_capture.py` (stack-switch harness):
@@ -55,7 +55,7 @@ Also assert in the same file that a plain `async def` decorated with `@contextli
 
 ## Notes
 
-- Depends on the `async with` generator-call arm (`coro.py::_async_gen_with_stmts`, landed with the stack-switch `async with` fix). Do not start until that commit is on master.
+- Depends on part1 (the `async with` generator-call arm). Do not start until part1 is on master.
 - Exception propagation to `__aexit__` args is out of scope here (matches the cpp backend's stated limitation); file a separate doc if needed.
 - All other decorators on async generators remain refused.
 

@@ -8,7 +8,6 @@ the class; cross-module references are qualified.
 """
 from __future__ import annotations
 
-import dataclasses
 import os
 import re
 import sys
@@ -16,7 +15,7 @@ import sys
 from fire_compiler import (
     IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral,
     EllipsisLiteral, NoneLiteral,
-    IdentExpr, BinaryOp, CompareChain, UnaryOp, CastExpr, CallExpr, MemberExpr,
+    IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr,
     SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr,
     ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension,
     VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt,
@@ -26,7 +25,7 @@ from fire_compiler import (
     IfStmt, WhileStmt, ForStmt,
     FunctionDef, TryStmt, WithStmt,
     ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt,
-    GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, MatchCase,
+    GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
     Parser, py_tokenize, _as_str, _sms_key, _as_floatlit_node, _ptr_slot_in_range,
@@ -1403,19 +1402,6 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
             gen._word_mark_boxed_container(t)
         else:
             gen._actual_types[t] = gtype  # store Mojo type for later dispatch
-    # CODEGEN_fw_provenance_module_globals: a global the module scan proved
-    # fw (`gen._fw_globals`, keyed by the module this read actually loads
-    # from — `_read_mod` after the imported-home/owner adjustments above)
-    # reads back as a proven plain word, so the fresh temp carries fw temp
-    # provenance like an fw operation's result does: `x = g` re-asserts `x`
-    # at the store hook, and a shift on the read goes native under the
-    # contract. Guarded on the temp's own negative facts — a read the
-    # multi-kind reconcile marked boxed must never be recorded plain.
-    _fwg = getattr(gen, '_fw_globals', None)
-    if (_fwg is not None and len(_fwg) > 0
-            and (_as_str(_read_mod), _as_str(name)) in _fwg
-            and not gen._word_may_be_box(t) and not gen._word_is_dyn(t)):
-        gen._fw_temps.add(t)
     # Propagate dict value type even when gtype is int64_t (boxed
     # pointer), so a MojoDict * stored as int64_t in a global still
     # dispatches d["key"] to mojo_dict_get_str — see BUG-2026-044.
@@ -5080,9 +5066,8 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     # folded value that leaves int64 (`3 ** 40`, `2 ** 63`) is DECLINED
     # and the ordinary lowering takes it — the `**` producer boxes it
     # there (`mojo_ipow`), and `+ - *` on its words goes through the
-    # overflow-checked helper (the unbounded-int stages 1-2: the 'I'-box
-    # producers and the overflow-checked arithmetic helpers). Folding an
-    # too-large value into an `LL` literal would
+    # overflow-checked helper (bugs/CODEGEN_arbitrary_precision.md stages
+    # 1-2). Folding an too-large value into an `LL` literal would
     # truncate it — a silent wrong answer, exactly the failure those
     # stages closed (flow/19's `3 ** 40 % 1000` printed 185).
     if node.op in ('+', '-', '*', '//', '%', '**'):
@@ -6034,8 +6019,8 @@ def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
 # on its words may be native C, where overflow wraps as the dtype says (real
 # Mojo refuses a value outside the dtype at the call site, so a bignum 'I' box
 # never reaches such a parameter in a well-typed program). UNANNOTATED sites
-# keep the overflow-checked helper (the unbounded-int stage 2):
-# flow/20's `x = 1; for _ in range(40): x = x * 3` must box on overflow,
+# keep the overflow-checked helper (bugs/CODEGEN_arbitrary_precision.md stage
+# 2): flow/20's `x = 1; for _ in range(40): x = x * 3` must box on overflow,
 # and its `x` is a literal-initialized local — statically indistinguishable
 # from a fast loop counter. The annotation (or a compile-time constant) is
 # the only sound evidence that separates "this word is a plain int64 by
@@ -6105,6 +6090,212 @@ def _fw_param_evidenced(gen, name) -> bool:
     return True
 
 
+def callee_ret_key(gen, node):
+    """The key a call site names its callee by in the return-annotation
+    tables (`gen._return_ann_slot_types`, `gen._fw_return_fns`): a free
+    function's bare name, or a struct method's `Struct_method`. None for any
+    other callee shape, and for a name a local binding shadows (a closure or
+    variable named like a function is not that function)."""
+    if not isinstance(node, gimple_ctypes.CallExpr):
+        return None
+    _fn = node.func
+    if isinstance(_fn, gimple_ctypes.IdentExpr):
+        _n = _as_str(_fn.name)
+        if _n in (getattr(gen, 'var_types', None) or {}):
+            return None
+        return _n
+    if isinstance(_fn, gimple_ctypes.MemberExpr):
+        _rt = _as_str(gen._quick_type(_fn.obj))
+        if gimple_ctypes.TypeLattice.ends_in_star(_rt):
+            return _rt[:-2].strip() + '_' + _as_str(_fn.member)
+    return None
+
+
+def _fw_rebound_names(body: list) -> set:
+    """Every name the statement list `body` may (re)bind, anywhere in it,
+    nested defs included. Conservative by construction: a name listed here is
+    never treated as an fw parameter in a return expression. A `match` binds
+    captures this walk does not model, so it reports `'*'` (every name)."""
+    _names: set = set()
+    for _st in body:
+        for _n in gimple_exprtypes._walk_ast(_st):
+            if isinstance(_n, (AssignStmt, AugAssignStmt)):
+                _names |= _idents_in(_n.target)
+            elif isinstance(_n, MultiAssignStmt):
+                for _t in _n.targets:
+                    _names |= _idents_in(_t)
+            elif isinstance(_n, (ForStmt, ComptimeForStmt)):
+                _names |= _idents_in(_n.target)
+            elif isinstance(_n, (VarDecl, WalrusExpr)):
+                _names.add(_as_str(_n.name))
+            elif isinstance(_n, WithItem):
+                _names |= _idents_in(_n.alias)
+            elif isinstance(_n, ExceptHandler):
+                _names.add(_as_str(_n.name))
+            elif isinstance(_n, (GlobalStmt, NonlocalStmt)):
+                for _g in _n.names:
+                    _names.add(_as_str(_g))
+            elif isinstance(_n, FunctionDef):
+                _names.add(_as_str(_n.name))
+                for _pn, _pt in _n.params:
+                    _names.add(_as_str(_pn))
+            elif isinstance(_n, LambdaExpr):
+                for _pn, _pd in _n.params:
+                    _names.add(_as_str(_pn))
+            elif isinstance(_n, Generator):
+                _names.add(_as_str(_n.target))
+            elif isinstance(_n, MatchStmt):
+                _names.add('*')
+    return _names
+
+
+def _idents_in(node) -> set:
+    """Every IdentExpr name inside `node` (a store target, a comprehension
+    clause): the over-approximation the rebinding census wants."""
+    _out: set = set()
+    for _n in gimple_exprtypes._walk_ast(node):
+        if isinstance(_n, gimple_ctypes.IdentExpr):
+            _out.add(_as_str(_n.name))
+    return _out
+
+
+def _fw_return_params(gen, key: str, fd):
+    """The fw-annotated parameters of a function whose return candidacy is
+    worth checking, as `{name: True}`, or None when the function cannot be a
+    fw-returning callee at all: not `-> <fixed-width dtype>`, a generator,
+    async, decorated, or generic. A parameter is excluded when the body
+    rebinds it, a convention is written on it, or the call-site-evidence
+    tables already demoted it (the same demotion `_fw_param_evidenced`
+    applies at lowering)."""
+    if fd.is_generator or fd.is_async or fd.decorators or fd.comptime_params:
+        return None
+    if _as_str(fd.return_type) not in _FW_INT_DTYPE_ANN:
+        return None
+    _rebound = _fw_rebound_names(fd.body)
+    if '*' in _rebound:
+        return None
+    _dem_s = _as_dict(getattr(gen, '_int64_may_hold_str', None) or {})
+    _dem_f = _as_dict(getattr(gen, '_int64_may_hold_float', None) or {})
+    _demoted = set()
+    if key in _dem_s:
+        _demoted |= _as_set(_dem_s[key])
+    if key in _dem_f:
+        _demoted |= _as_set(_dem_f[key])
+    _pm = {}
+    for _pn, _pt in fd.params:
+        _n = _as_str(_pn)
+        if _as_str(_pt) not in _FW_INT_DTYPE_ANN:
+            continue
+        if _n in _rebound or _n in _demoted or (fd.param_convs or {}).get(_n):
+            continue
+        _pm[_n] = True
+    return _pm
+
+
+def _fw_return_expr_ok(node, pm: dict, owner, live: set) -> bool:
+    """Is this `return` value fw by construction, given the parameters `pm`
+    (fw-annotated, unrebound) and the callees `live` (fw-returning under the
+    current fixpoint assumption)? Conservative: a literal that fits int64, an
+    fw parameter, `+ - * &` of two such values, or a call to a live callee.
+    Anything else -- a local, a non-fw operator, a bignum-capable expression --
+    answers False, which keeps the callee OUT of the registry."""
+    if isinstance(node, gimple_ctypes.IntLiteral):
+        return -0x8000000000000000 <= node.value <= 0x7FFFFFFFFFFFFFFF
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        return _as_str(node.name) in pm
+    if isinstance(node, gimple_ctypes.BinaryOp):
+        if _as_str(node.op) not in ('+', '-', '*', '&'):
+            return False
+        return (_fw_return_expr_ok(node.left, pm, owner, live)
+                and _fw_return_expr_ok(node.right, pm, owner, live))
+    if isinstance(node, gimple_ctypes.CallExpr):
+        if node.kwargs:
+            return False
+        _fn = node.func
+        if isinstance(_fn, gimple_ctypes.IdentExpr):
+            return _as_str(_fn.name) in live
+        if (isinstance(_fn, gimple_ctypes.MemberExpr) and owner is not None
+                and isinstance(_fn.obj, gimple_ctypes.IdentExpr)
+                and _as_str(_fn.obj.name) == 'self'):
+            return owner + '_' + _as_str(_fn.member) in live
+    return False
+
+
+def record_fw_return_fns(gen, stmts: list, all_structs: list) -> None:
+    """BUG-2026-035 follow-up (CODEGEN_fw_provenance_call_returns): publish
+    `gen._fw_return_fns`, the callees whose `-> <fixed-width dtype>` result
+    is a plain int64 word at every call site, so `_fw_evidenced_operand`'s
+    source 5 can treat a call to one as fw evidence (case29's outer `+`).
+
+    The annotation alone is NOT trusted. A body may return a value it built
+    unboxed-unsafe (a local that grew past 2**63 is a box handle), and a
+    native add on that handle is wrong. So a callee is registered only when
+    EVERY `return` in its own body is fw by construction (`_fw_return_expr_ok`),
+    and the set is the greatest fixpoint of that rule: start with every
+    eligible callee, drop any whose returns are not fw under the remaining
+    set, repeat. Sound for terminating calls: by induction on call depth, a
+    returned value of a member of the final set is an int64 word.
+
+    Runs after the call-site demotion tables are complete (`_int64_may_hold_*`)
+    and before any body is lowered, so the parameter evidence it reads is the
+    evidence lowering will read. Keys match `callee_ret_key`. Free functions
+    and struct methods of THIS module only; a name defined twice is dropped."""
+    _entries = []
+    for _s in stmts:
+        if isinstance(_s, FunctionDef):
+            _entries.append((_as_str(_s.name), _s, None))
+    for _st in all_structs:
+        _owner = _as_str(_st.name)
+        for _m in (_st.methods or []):
+            _entries.append((_owner + '_' + _as_str(_m.name), _m, _owner))
+    _count: dict = {}
+    for _key, _fd, _own in _entries:
+        _count[_key] = _count.get(_key, 0) + 1
+    _cand: dict = {}
+    for _key, _fd, _own in _entries:
+        if _count[_key] != 1:
+            continue
+        _pm = _fw_return_params(gen, _key, _fd)
+        if _pm is not None:
+            _cand[_key] = (_fd, _own, _pm)
+    _changed = True
+    while _changed:
+        _changed = False
+        _live = set(_cand.keys())
+        for _key in list(_cand.keys()):
+            _fd, _own, _pm = _cand[_key]
+            if not _fw_returns_ok(_fd, _pm, _own, _live):
+                del _cand[_key]
+                _changed = True
+    gen._fw_return_fns = set(_cand.keys())
+
+
+def _fw_returns_ok(fd, pm: dict, owner, live: set) -> bool:
+    """Every `return` in `fd`'s OWN body (nested defs excluded) is fw, and no
+    bare `return` (a fixed-width function must return a value)."""
+    for _st in fd.body:
+        for _n in gimple_exprtypes._walk_own_body(_st):
+            if isinstance(_n, ReturnStmt):
+                if _n.value is None:
+                    return False
+                if not _fw_return_expr_ok(_n.value, pm, owner, live):
+                    return False
+    return True
+
+
+def _fw_return_call_evidenced(gen, node) -> bool:
+    """Is this CallExpr a call to a callee the fixpoint registered as
+    fw-returning (`record_fw_return_fns`)? The call's result is then a
+    contract value, like a fixed-width parameter."""
+    _key = callee_ret_key(gen, node)
+    if _key is None:
+        return False
+    _reg = getattr(gen, '_fw_return_fns', None)
+    if _reg is None:
+        return False
+    return _key in _reg
+
+
 def _fw_evidenced_operand(gen, node, ctype: str, val: str,
                           allow_const: bool = True,
                           contract_side: bool = False) -> bool:
@@ -6130,7 +6321,7 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     type is a container/string is a contradiction the dynamic path must keep
     answering).
 
-    POSITIVE -- one of five evidence sources:
+    POSITIVE -- one of four evidence sources:
       1. a compile-time constant that fits int64 (literal, comptime binding,
          folded comptime arithmetic): `_eval_const_int` is the shared folder,
          so `a * STRIDE` and `a + (N - 1)` qualify, and a too-large fold
@@ -6158,15 +6349,15 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
          FIXED-WIDTH CONTRACT (where wrapping is the semantics), and a
          census-seeded name is a known constant, not a contract — it still
          shifts unbounded.
-      5. a module global the whole-module scan proved fw
-         (`_fw_global_read`, CODEGEN_fw_provenance_module_globals): an
-         annotated fixed-width declaration whose every write in the module
-         is fw-preserving. Contract-side like source 4 (it IS an
-         annotation), so it counts under `contract_side=True` too.
+
+      5. a call to a callee `record_fw_return_fns` registered: its
+         `-> <fixed-width dtype>` annotation holds because every return in
+         its own body is fw by construction (`_fw_return_call_evidenced`).
 
     Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
-    literal-initialized locals, which is flow/20's shape), and call results
-    (the callee's return annotation is not tracked here -- a follow-up)."""
+    literal-initialized locals, which is flow/20's shape), and a call to an
+    UNREGISTERED callee (an unannotated one, or one whose body can return a
+    bignum box -- the annotation alone is not trusted)."""
     # Negative evidence first.
     if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
             or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
@@ -6185,16 +6376,15 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     # Positive evidence 3: an fw-evidenced operation's temp.
     if val in gen._fw_temps:
         return True
+    # Positive evidence 5: a call to a callee the definer's fixpoint proved
+    # fw-returning (`record_fw_return_fns`): its result is a contract value,
+    # exactly as a fixed-width parameter is.
+    if _fw_return_call_evidenced(gen, node):
+        return True
     if isinstance(node, gimple_ctypes.IdentExpr):
         _n = _as_str(node.name)
         # Positive evidence 4: a store-proven fw local.
         if _n in gen._fw_locals and _n in gen.var_types:
-            return True
-        # Positive evidence 5: a module global the whole-module scan
-        # proved fw (CODEGEN_fw_provenance_module_globals). `_fw_global_read`
-        # asks the bare-global read plan, so a shadowed local of the same
-        # name never fires here.
-        if _fw_global_read(gen, _n):
             return True
         # The census-seeded constant local (the single-store census):
         # EVIDENCE for arithmetic — the name IS its one declared constant, so
@@ -6236,14 +6426,15 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
     if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
                 or gimple_ctypes.TypeLattice.is_char(_at)):
         return False
+    # A call to a fw-returning callee: its `-> <fixed-width dtype>` return is
+    # the callee's contract (`record_fw_return_fns`), exactly as a parameter's
+    # annotation is the caller's.
+    if _fw_return_call_evidenced(gen, node):
+        return True
     # Positive evidence 2: a fixed-width-dtype-annotated parameter.
     if isinstance(node, gimple_ctypes.IdentExpr):
         _n = _as_str(node.name)
         if _n in gen._fw_locals and _n in gen.var_types:
-            return True
-        # A scan-proven fw module global is contract evidence exactly as
-        # an fw local is (the annotation seeded it; see `_fw_global_read`).
-        if _fw_global_read(gen, _n):
             return True
         return _fw_param_evidenced(gen, _n)
     return False
@@ -6335,383 +6526,8 @@ def _fw_store_evidence(gen, node, v) -> bool:
         _n = _as_str(node.name)
         if _n in gen._fw_locals and _n in gen.var_types:
             return True
-        # A read of a scan-proven fw global IS a proven plain word (the
-        # window temp the read minted, guarded by the same negative facts
-        # the arithmetic gates check first — `_fw_store_evidence` has no
-        # negative half of its own, so a boxed-container-marked read temp
-        # must not re-assert here).
-        if (_fw_global_read(gen, _n) and not gen._word_may_be_box(v)
-                and not gen._word_is_dyn(v)):
-            return True
         return _fw_param_evidenced(gen, _n)
     return False
-
-
-# --- module-global fw provenance (CODEGEN_fw_provenance_module_globals) -----
-#
-# `_fw_locals` above is PER-FUNCTION provenance; a module global is
-# module-scoped storage behind `_<mod>_globals`, written from anywhere in
-# the module. The seed — the ANNOTATION (the same contract argument as
-# annotated params/fields, option (a) of the bug doc) — is only sound if
-# the invariant "the field holds a plain int64 word, never a box" holds at
-# EVERY read, and reads and writes live in different functions lowered in
-# source order while calls happen in arbitrary order. So no lowering-order
-# state can decide this: `_fw_scan_module_globals` runs ONCE per module,
-# before any body is lowered, and qualifies a name only when its seed
-# declaration exists AND every write of the bare name anywhere in the
-# module is fw-preserving (see `_fwg_plain_value`). The read side then
-# consults the resulting immutable `gen._fw_globals` set through
-# `_fw_global_read`. An UNANNOTATED `g = 0` module global (corpus case26
-# as written) never seeds — pinned dynamic, documented like case04/05;
-# the module-wide single-write analysis (option (b)) is a follow-on.
-_FWG_FIELDS_CACHE: dict = {}
-_FWG_INT_CAST_NAMES = ('Int', 'Int8', 'Int16', 'Int32', 'Int64',
-                       'UInt', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'int')
-_FWG_PLAIN_BINOPS = ('+', '-', '*', '&', '|', '^')
-_FWG_PLAIN_CTYPE = ('int64_t', 'int32_t', 'int16_t', 'int8_t', 'uint64_t',
-                    'uint32_t', 'uint16_t', 'uint8_t', 'int', 'long')
-
-
-def _fw_global_read(gen, name) -> bool:
-    """Does this bare-name read resolve to a global the module scan proved
-    fw (`gen._fw_globals`)? The ownership question is the ONE
-    `bare_global_read_plan` gate's: a shadowed local must never read as
-    the global, and an imported home is a DIFFERENT slice of the set
-    (keyed by the owning module), so a name qualifies only through the
-    owner the plan itself computed. The empty-set fast path keeps this
-    free for the overwhelmingly common module with no qualified global."""
-    _fwg = getattr(gen, '_fw_globals', None)
-    if _fwg is None or len(_fwg) == 0:
-        return False
-    _n = _as_str(name)
-    _plan = bare_global_read_plan(gen, _n)
-    if not _plan[0]:
-        return False
-    _owner = _as_str(_plan[5]) or ''
-    if len(_owner) == 0:
-        return False
-    return (_owner, _n) in _fwg
-
-
-def _fwg_children(node):
-    """The child values of a dataclass AST node, or an empty tuple for a
-    non-dataclass (scalar / type / plain class). Mirrors
-    `exprtypes._walk_ast_into`'s field enumeration (cached per class) —
-    the generic walk the write census below needs, with the enclosing
-    function's parameter context carried alongside."""
-    _nc = type(node)
-    _fnames = _FWG_FIELDS_CACHE.get(_nc)
-    if _fnames is None:
-        if not dataclasses.is_dataclass(node):
-            _FWG_FIELDS_CACHE[_nc] = ()
-            return ()
-        _names = []
-        for _f in dataclasses.fields(node):
-            _names.append(_f.name if hasattr(_f, 'type') else _f)
-        _fnames = tuple(_names)
-        _FWG_FIELDS_CACHE[_nc] = _fnames
-    _out = []
-    for _fname in _fnames:
-        _child = getattr(node, _fname, None)
-        if _child is not node:
-            _out.append(_child)
-    return _out
-
-
-def _fwg_target_names(target, out) -> None:
-    """Collect the bare names an unpacking target binds (through tuple /
-    list targets only — a member/subscript target binds no bare name)."""
-    if isinstance(target, IdentExpr):
-        out.append(_as_str(target.name))
-    elif isinstance(target, (TupleExpr, ListExpr)):
-        for _elt in (target.elements or []):
-            _fwg_target_names(_elt, out)
-
-
-def _fwg_contract(node, cand, params, bindings) -> bool:
-    """Is this expression fw-evidenced by CONTRACT (under the scan's
-    hypothesis: `cand` itself fw, `params` the enclosing function's
-    fw-annotated parameters) — as opposed to merely by being a constant?
-    Mirrors the lowering gates' contract side (`_fw_fixed_width_evidence`
-    plus, for the global being qualified, this scan's own hypothesis)."""
-    if isinstance(node, IdentExpr):
-        _n = _as_str(node.name)
-        return _n == cand or _n in params
-    if isinstance(node, BinaryOp) and node.op in _FWG_PLAIN_BINOPS:
-        return (_fwg_contract(node.left, cand, params, bindings)
-                or _fwg_contract(node.right, cand, params, bindings))
-    if isinstance(node, UnaryOp) and node.op in ('-', '~', '+'):
-        return _fwg_contract(node.operand, cand, params, bindings)
-    if isinstance(node, CastExpr):
-        return _fwg_contract(node.value, cand, params, bindings)
-    if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
-            and _as_str(node.func.name) in _FWG_INT_CAST_NAMES
-            and len(node.args or []) == 1 and not node.kwargs):
-        return _fwg_contract(node.args[0], cand, params, bindings)
-    return False
-
-
-def _fwg_plain_value(gen, node, cand, params, bindings) -> bool:
-    """Is this expression PROVEN to evaluate to a plain int64 word (never a
-    box/pointer/string), under the qualification hypothesis (`cand` fw,
-    `params` fw-annotated)? This is the value invariant a store into a
-    qualified global must preserve. A constant that fits is plain; a
-    binop is plain when both operands are AND at least one side is
-    contract-evidenced — exactly the shape the lowering's native arm
-    fires on (a non-native site would route through the overflow-checked
-    helper, whose out-of-range answer is an 'I' box and would break the
-    invariant); an int cast of a plain value is plain by construction."""
-    # ONLY the scan's own bindings (see `_comptime_bindings_fold`): the
-    # gen's fold table at scan time holds sibling modules' comptime
-    # values, and qualifying through another module's constant would
-    # prove a plainness this module's lowering cannot reproduce.
-    _cv = _comptime_bindings_fold(node, bindings)
-    if _cv is not None:
-        return (isinstance(_cv, int) and not isinstance(_cv, bool)
-                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF)
-    if isinstance(node, IdentExpr):
-        _n = _as_str(node.name)
-        return _n == cand or _n in params
-    if isinstance(node, BinaryOp) and node.op in _FWG_PLAIN_BINOPS:
-        return (_fwg_plain_value(gen, node.left, cand, params, bindings)
-                and _fwg_plain_value(gen, node.right, cand, params, bindings)
-                and _fwg_contract(node, cand, params, bindings))
-    if isinstance(node, UnaryOp) and node.op in ('-', '~', '+'):
-        return _fwg_plain_value(gen, node.operand, cand, params, bindings)
-    if isinstance(node, CastExpr):
-        return (_as_str(node.ctype) in _FWG_PLAIN_CTYPE
-                and _fwg_plain_value(gen, node.value, cand, params, bindings))
-    if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
-            and _as_str(node.func.name) in _FWG_INT_CAST_NAMES
-            and len(node.args or []) == 1 and not node.kwargs):
-        return _fwg_plain_value(gen, node.args[0], cand, params, bindings)
-    return False
-
-
-def _comptime_bindings_fold(node, bindings):
-    """`eval_const_int` against the SCAN's own comptime bindings (collected
-    from this module's top-level comptime declarations), never the gen's
-    table — at scan time `gen._comptime_vals` holds whatever sibling
-    modules compiled earlier recorded, and folding this module's writes
-    through ANOTHER module's `MASK` would qualify on a value this module
-    never sees. None-hook: calls decline, as they must at scan time."""
-    from mojo.middle import comptime as _comptime_eval
-    return _comptime_eval.eval_const_int(node, bindings)
-
-
-def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
-    """Decide whether every write of bare `cand` reachable from `node` is
-    fw-preserving; set `bad[0]` at the first that is not. Generic descent
-    (the exhaustiveness lesson of `_write_dest`: a hand-listed traversal
-    silently misses the try/if/with nestings), with the enclosing
-    function's fw-annotated parameters substituted at each FuncDef /
-    LambdaExpr boundary. Writes counted conservatively: ANY binding of
-    the name at ANY depth counts, including a same-named local's — a
-    shadow that never lands on the field can only cost the qualification,
-    never forge it."""
-    if bad[0] or node is None or depth > 200:
-        return
-    if isinstance(node, (list, tuple)):
-        for _item in node:
-            _fwg_walk(_item, gen, cand, params, bindings, bad, depth + 1)
-        return
-    if isinstance(node, FunctionDef):
-        _new_params = set()
-        for _pr in (node.params or []):
-            _pn = _as_str(_pr[0])
-            _pt = _as_str(_pr[1]) if len(_pr) > 1 else ''
-            if _pt in _FW_INT_DTYPE_ANN:
-                _new_params.add(_pn)
-        # Defaults evaluate in the ENCLOSING scope; the body in the new one.
-        for _dv in (getattr(node, 'param_defaults', None) or {}).values():
-            _fwg_walk(_dv, gen, cand, params, bindings, bad, depth + 1)
-        _fwg_walk(node.body or [], gen, cand, _new_params, bindings, bad,
-                  depth + 1)
-        return
-    if isinstance(node, LambdaExpr):
-        _new_params = set()
-        _pts = getattr(node, 'param_types', None) or []
-        for _i, _pr in enumerate(node.params or []):
-            _pt = _as_str(_pts[_i]) if _i < len(_pts) else ''
-            if _pt in _FW_INT_DTYPE_ANN:
-                _new_params.add(_as_str(_pr[0]))
-            if len(_pr) > 1 and _pr[1] is not None:
-                _fwg_walk(_pr[1], gen, cand, params, bindings, bad, depth + 1)
-        _fwg_walk(node.body, gen, cand, _new_params, bindings, bad, depth + 1)
-        return
-    # --- write sites -------------------------------------------------------
-    if isinstance(node, AssignStmt):
-        _tnames = []
-        _fwg_target_names(node.target, _tnames)
-        if cand in _tnames and not (
-                len(_tnames) == 1
-                and _fwg_plain_value(gen, node.value, cand, params, bindings)):
-            bad[0] = True
-            return
-    elif isinstance(node, AugAssignStmt):
-        if (isinstance(node.target, IdentExpr)
-                and _as_str(node.target.name) == cand):
-            _bop = _as_str(node.op)[:-1]
-            if (_bop not in _FWG_PLAIN_BINOPS and _bop not in ('<<', '>>')) or not (
-                    _fwg_plain_value(gen, node.value, cand, params, bindings)):
-                bad[0] = True
-                return
-    elif isinstance(node, MultiAssignStmt):
-        _tnames = []
-        for _t in (node.targets or []):
-            _fwg_target_names(_t, _tnames)
-        if cand in _tnames:
-            bad[0] = True
-            return
-    elif isinstance(node, VarDecl):
-        if _as_str(node.name) == cand and not _fwg_plain_value(
-                gen, node.value, cand, params, bindings):
-            bad[0] = True
-            return
-    elif isinstance(node, WalrusExpr):
-        if _as_str(node.name) == cand and not _fwg_plain_value(
-                gen, node.value, cand, params, bindings):
-            bad[0] = True
-            return
-    elif isinstance(node, (ForStmt, Generator)):
-        # A loop/comprehension target binds element values — unproven.
-        # (The generic descent below still walks iterable/body/else.)
-        _tnames = []
-        _fwg_target_names(getattr(node, 'target', None), _tnames)
-        if _as_str(getattr(node, 'target', '')) == cand or cand in _tnames:
-            bad[0] = True
-            return
-    elif isinstance(node, Comprehension):
-        for _g in (node.generators or []):
-            if _as_str(getattr(_g, 'target', '')) == cand:
-                bad[0] = True
-                return
-    elif isinstance(node, ComptimeForStmt):
-        if _as_str(node.target) == cand:
-            bad[0] = True
-            return
-    elif isinstance(node, ComptimeVarStmt):
-        if _as_str(node.target) == cand:
-            bad[0] = True
-            return
-    elif isinstance(node, ExceptHandler):
-        if _as_str(getattr(node, 'name', '')) == cand:
-            bad[0] = True
-            return
-    elif isinstance(node, DelStmt):
-        for _t in (node.targets or []):
-            if isinstance(_t, IdentExpr) and _as_str(_t.name) == cand:
-                bad[0] = True
-                return
-    elif isinstance(node, WithItem):
-        _tnames = []
-        _fwg_target_names(node.alias, _tnames)
-        if _as_str(node.alias) == cand or cand in _tnames:
-            bad[0] = True
-            return
-    elif isinstance(node, MatchCase):
-        # A pattern expression is a comparison in this dialect EXCEPT an
-        # unbound bare name, which captures and rebinds (see MatchStmt).
-        # Either way a `cand` pattern is a binding site the census cannot
-        # prove plain — disqualify rather than guess.
-        _tnames = []
-        for _p in (node.patterns or []):
-            _fwg_pattern_names(_p, _tnames)
-        if cand in _tnames:
-            bad[0] = True
-            return
-    elif isinstance(node, ImportStmt):
-        if _as_str(getattr(node, 'alias', '')) == cand:
-            bad[0] = True
-            return
-    elif isinstance(node, FromImportStmt):
-        for _na in (node.names or []):
-            if isinstance(_na, (tuple, list)):
-                _nm = _as_str(_na[0]) or ''
-                _al = (_as_str(_na[1]) or '') if len(_na) > 1 else ''
-            else:
-                _nm = _as_str(_na) or ''
-                _al = ''
-            if (len(_al) > 0 and _al == cand) or (_al == '' and _nm == cand):
-                bad[0] = True
-                return
-    for _child in _fwg_children(node):
-        _fwg_walk(_child, gen, cand, params, bindings, bad, depth + 1)
-        if bad[0]:
-            return
-
-
-def _fwg_pattern_names(node, out, depth=0) -> None:
-    if node is None or depth > 50:
-        return
-    if isinstance(node, IdentExpr):
-        out.append(_as_str(node.name))
-        return
-    if isinstance(node, (list, tuple)):
-        for _item in node:
-            _fwg_pattern_names(_item, out, depth + 1)
-        return
-    for _child in _fwg_children(node):
-        _fwg_pattern_names(_child, out, depth + 1)
-
-
-def _fw_scan_module_globals(gen, stmts, mod) -> None:
-    """Qualify this module's fw globals into `gen._fw_globals` (the
-    CODEGEN_fw_provenance_module_globals fix, option (a): annotated
-    declarations only). Called once per module from `gen_module_impl`
-    after Phase 1.7 and before the first body is lowered. A candidate is
-    a top-level `var NAME: <fw dtype> = <plain init>` (or the annotated
-    AssignStmt spelling) whose EVERY write in the module — top-level,
-    in any function (declared-`global`, BUG-2026-018 bare-name, nested
-    defs, methods), augmented, walrus, loop/with/except/comprehension
-    targets, tuple unpacks, imports — is fw-preserving under
-    `_fwg_plain_value`. Anything unproven disqualifies the name for the
-    whole module: the set is the evidence, added atomically."""
-    _fwg = getattr(gen, '_fw_globals', None)
-    if _fwg is None:
-        _fwg = set()
-        gen._fw_globals = _fwg
-    if stmts is None:
-        return
-    # This module's own comptime constants, in source order (a later
-    # binding may fold through an earlier one).
-    _bindings: dict = {}
-    for _s in stmts:
-        _bn = None
-        _bv = None
-        if isinstance(_s, ComptimeVarStmt):
-            _bn = _as_str(_s.target)
-            _bv = _s.value
-        elif isinstance(_s, AssignStmt) and getattr(_s, 'is_alias', False):
-            if isinstance(_s.target, IdentExpr):
-                _bn = _as_str(_s.target.name)
-                _bv = _s.value
-        if _bn is not None and _bv is not None:
-            _cv = _comptime_bindings_fold(_bv, _bindings)
-            if _cv is not None and isinstance(_cv, int) and not isinstance(_cv, bool):
-                _bindings[_bn] = _cv
-    _empty_params: set = set()
-    for _s in stmts:
-        _cand = None
-        _init = None
-        if isinstance(_s, VarDecl):
-            if _as_str(_s.type_ann) in _FW_INT_DTYPE_ANN and _s.value is not None:
-                _cand = _as_str(_s.name)
-                _init = _s.value
-        elif isinstance(_s, AssignStmt):
-            _ann = _as_str(getattr(_s, 'type_ann', '')) or ''
-            if (len(_ann) > 0 and _ann in _FW_INT_DTYPE_ANN
-                    and isinstance(_s.target, IdentExpr)):
-                _cand = _as_str(_s.target.name)
-                _init = _s.value
-        if _cand is None or len(_cand) == 0:
-            continue
-        if not _fwg_plain_value(gen, _init, None, _empty_params, _bindings):
-            continue
-        _bad = [False]
-        _fwg_walk(stmts, gen, _cand, _empty_params, _bindings, _bad, 0)
-        if not _bad[0]:
-            _fwg.add((_as_str(mod), _cand))
 
 
 def _fw_lit_divmod(gen, op, left_node, lt, lv, right_node, rt, rv):
@@ -8846,37 +8662,26 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     if (op in gimple_ctypes._CMP_OPS
             and ((gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_double(rt))
                  or (gimple_ctypes.TypeLattice.is_double(lt) and gimple_ctypes.TypeLattice.is_int_word(rt)))):
-        # Keep SOURCE order: `mojo_cmp_ord(a, b, op)` computes a OP b for
-        # either kind layout (its 'd' arm negates the int-first three-way
-        # when the double is on the left), so a double-left source must
-        # reach it double-first. The previous spelling swapped to
-        # int-first while keeping the source operator, inverting every
-        # double-left ordering (`1e-9 > 0` answered False, and the
-        # comprehension filter `v < 0` over double-coerced elements kept
-        # the positives). Each side is prepared in place, exactly as the
-        # may-be-box ordering arm above does: a statically-double operand
-        # becomes the 'd' box the helper's exact arm reads (raw IEEE bits
-        # in an int64_t call parameter would truncate at the boundary),
-        # an int operand is already a word.
-        _lv = lv
-        if gimple_ctypes.TypeLattice.is_double(lt):
-            _lv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
-        elif not gimple_ctypes.TypeLattice.is_word(lt):
-            _lv = gen._cast('int64_t', lv)
-        _rv = rv
-        if gimple_ctypes.TypeLattice.is_double(rt):
-            _rv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
-        elif not gimple_ctypes.TypeLattice.is_word(rt):
-            _rv = gen._cast('int64_t', rv)
+        # Ensure both operands are word/int64_t for the int side, double for the double side
+        _lv, _lt = lv, lt
+        _rv, _rt = rv, rt
+        if gimple_ctypes.TypeLattice.is_double(_lt):
+            # left is double, right is int: swap
+            _lv, _rv = _rv, _lv
+            _lt, _rt = _rt, _lt
+        # Now _lv is int (word/int64_t), _rv is double
+        if not gimple_ctypes.TypeLattice.is_word(_lt):
+            _lv = gen._cast('int64_t', _lv)
+        _rv_box = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _rv)])
         if op in ('<', '<=', '>', '>='):
             _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                                   [('int64_t', _lv), ('int64_t', _rv),
+                                   [('int64_t', _lv), ('int64_t', _rv_box),
                                     ('int64_t', str(_ORD_CMP_OPS[op]))])
             _t = gen._new_temp('_Bool')
             build.assign(gen, f'{_t}', f'{_ordv} != 0')
         else:  # ==, !=
             _eqv = gen._call_expr('int', 'mojo_box_eq',
-                                  [('int64_t', _lv), ('int64_t', _rv)])
+                                  [('int64_t', _lv), ('int64_t', _rv_box)])
             _t = gen._new_temp('_Bool')
             _cmp = '!= 0' if op == '==' else '== 0'
             build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
@@ -12323,26 +12128,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
     elif gimple_ctypes.TypeLattice.is_cstr(it_type):
         gen._compr_cstr_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_dict(it_type):
-        # A comprehension over a dict iterates its KEYS, so it must bind the
-        # same OBJECT `d.keys()` yields — the comprehension has its own dict
-        # walk (`_compr_dict_loop`), and it kept the text-spelling accessor
-        # after the `for` STATEMENT learned the key domain:
-        # `[k + 1 for k in squares]` concatenated `'-11'` where CPython adds.
-        # Same decision, one table (`emit_infra.dict_loop_key_domain`), and
-        # the `mixed` answer reads the very keys() view a `.keys()`
-        # comprehension does, through the shared list loop — no second
-        # accessor to keep in step. The `str` domain keeps
-        # `_compr_dict_loop`'s text fast path, and a TUPLE target keeps it
-        # too (its lowering unpacks the key's characters; a boxed key word
-        # cannot express that).
-        _ckdom = ginf.dict_loop_key_domain(gen, gen0.iterable)
-        if (_ckdom in (ginf._DICT_KEY_INT_MARKER, ginf._DICT_KEY_MIXED_MARKER)
-                and not for_target_is_tuple(_as_str(gen0.target))):
-            _keys_view = ginf.lower_dict_keys_view(gen, it_val)
-            gen._compr_list_loop(node, gen0, res, res_type, _keys_view)
-            ginf.free_fresh_container(gen, _keys_view, 'MojoList *')
-        else:
-            gen._compr_dict_loop(node, gen0, res, res_type, it_val)
+        gen._compr_dict_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_set(it_type):
         gen._compr_set_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_bytes(it_type):

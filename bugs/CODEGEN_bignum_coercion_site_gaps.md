@@ -1,7 +1,7 @@
 # CODEGEN: the bignum coercion sites — `chr` never checks its bound and `range(2**100)` does not answer at all (the item-4 sweep of the arbitrary-precision plan)
 
 Status: open. Measured 2026-12-07 on master while executing the coercion-
-site sweep — item 4 of the unbounded-int (arbitrary-precision) plan
+site sweep named by bugs/CODEGEN_arbitrary_precision.md's plan item 4
 ("Coercion sites that must refuse or convert rather than truncate:
 range(x), list indices, ord/chr bounds checks, struct field stores of
 int64_t, mojo_list_get_int slots") and plan item 3's `int(float)` half.

@@ -1257,22 +1257,6 @@ def _nested_generator_start_arg_pairs(gen, node: gimple_ctypes.CallExpr,
     return arg_pairs
 
 
-def _emit_async_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict) -> str:
-    """`<base>_start(args...)` for a call to a compiled async generator used as a
-    VALUE from ordinary (C-side) code. Positional arguments only -- the same
-    refusal shape the cpp side gives (`_cpp_emit_async_generator_start_expr`);
-    the extern "C" prototype is emitted by gen_module's async API block."""
-    params = list(api.get('params') or [])
-    if getattr(node, 'kwargs', None) or len(node.args) != len(params):
-        raise RuntimeError(
-            "cannot compile module: call to async generator "
-            f"{api.get('base', '<async generator>')!r} held as a value needs exactly "
-            f"{len(params)} positional argument(s) (keywords and defaults are not "
-            "supported in this position)")
-    arg_pairs = [gen.lower_expr(a) for a in node.args]
-    return gen._call_expr('int64_t', f"{api['base']}_start", arg_pairs)
-
-
 def _emit_nested_generator_start_call(gen, node: gimple_ctypes.CallExpr,
                                       api: dict) -> str:
     """Construction of a nested generator that reads enclosing names
@@ -6251,12 +6235,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # to interpretation (link-mode: `_parse_files` undefined). A name THIS
     # module defines at top level keeps winning, so a local `def parse_files`
     # is unaffected.
-    # An async generator called as a VALUE (`self.gen = agen()` in an ordinary
-    # method): the int64_t word `<base>_start` returns, advanced later by
-    # `await anext(...)` in a coroutine body (see _gen_cpp_async_generator_unit).
-    _ag_api = (getattr(gen, '_async_gen_api', None) or {}).get(fname_raw)
-    if _ag_api is not None and _ag_api.get('agen_word'):
-        return 'int64_t', _emit_async_generator_start_call(gen, node, _ag_api)
     _call_api, _call_api_from_import = _generator_api_for_call(gen, fname_raw)
     if _call_api is not None and _call_api_from_import:
         return _emit_imported_generator_start(gen, node, _call_api, fname_raw)
@@ -12777,17 +12755,11 @@ def _annotated_call_slots(gen, operand):
     """The `-> tuple[...]` per-slot types of the callee `operand` calls (a
     free function `f(...)` or a method `obj.m(...)` on a struct-typed
     receiver), or None. See funcs_shared.record_annotated_tuple_slots."""
-    if not isinstance(operand, gimple_ctypes.CallExpr):
+    from mojo.backend_gimple import emit_exprs as _gex_fw
+    _key = _gex_fw.callee_ret_key(gen, operand)
+    if _key is None:
         return None
-    fn = operand.func
-    if isinstance(fn, gimple_ctypes.IdentExpr):
-        return gen._return_ann_slot_types.get(_as_str(fn.name))
-    if isinstance(fn, gimple_ctypes.MemberExpr):
-        rt = _as_str(gen._quick_type(fn.obj))
-        if gimple_ctypes.TypeLattice.ends_in_star(rt):
-            sname = rt[:-2].strip()
-            return gen._return_ann_slot_types.get(sname + '_' + _as_str(fn.member))
-    return None
+    return gen._return_ann_slot_types.get(_key)
 
 
 def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, str]:
@@ -17367,17 +17339,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     # `a, b = struct.unpack('<if', buf)` then `a`/`b`); a computed
     # index genuinely has no static answer, so it keeps the uniform
     # fallback rather than guessing.
-    # A value with a LIVE kinds row (`mojo_list_set_kinds`) takes its slot
-    # kinds from that row, never from the compile-time snapshot: the row is
-    # kept in step with the slots by every in-place mutator (sort, reverse,
-    # `del`, pop, remove), and the snapshot is not. The static entry is only
-    # consulted for a value with no row of its own, where nothing can move a
-    # slot after the literal that recorded it. Reading the snapshot here
-    # handed `ws[0]` after `ws.sort()` the int accessor for a double's bits
-    # (CODEGEN_subscript_static_kinds_stale). The live-row arm below reads
-    # the slot through the runtime.
-    _sk = (None if gen._word_has_slot_kinds(ov)
-           else gen._struct_slot_kinds.get(ov))
+    _sk = gen._struct_slot_kinds.get(ov)
     if isinstance(_sk, ginf._RuntimeKinded):
         _sk = None      # kinds only known at run time: the boxed read below
     if _sk and isinstance(node.index, gimple_ctypes.IntLiteral):

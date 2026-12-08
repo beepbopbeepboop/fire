@@ -1,5 +1,3 @@
-SPLIT: GIR_selfhost_compiled_output_diverges-part1, GIR_selfhost_compiled_output_diverges-part2, GIR_selfhost_compiled_output_diverges-part3, GIR_selfhost_compiled_output_diverges-part4, GIR_selfhost_compiled_output_diverges-part5
-
 # GIR: the self-hosted compiler's output diverges from the reference's
 
 Found 2026-11-25 while making `selfhost` (the gate job) green. The binary now builds, links,

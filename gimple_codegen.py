@@ -1328,15 +1328,6 @@ class GimpleGen:
         # satisfies them at link time. Sorted at emission for deterministic
         # (CAS-cache-stable) output.
         self._cpp_xmod_generator_refs: dict[str, dict] = {}
-        # Async generator VALUE constructors (`<base>_start` of an
-        # `_async_gen_api` entry with agen_word) this module's coroutine bodies
-        # call, keyed by base -> param ctypes. Drives the extern "C" declarations
-        # in generated_cpp's preamble, since a consumer unit can precede the
-        # generator's own definition in the same translation unit.
-        self._cpp_agen_start_refs: dict[str, list] = {}
-        # Set by _gen_cpp_async_generator_unit: whether the unit it just built
-        # has a value word (int64_t yields only). Read at registration.
-        self._cpp_last_agen_word: bool = False
         # Concatenated .cpp text (one C++20 translation unit) for every
         # supported generator in this module, or '' if none. Set at the very
         # end of gen_module, once the API is fully known — the caller
@@ -1871,14 +1862,10 @@ class GimpleGen:
         # slot types to a call site EMITTED LATER, which a per-function
         # reset would erase between the two.
         self._return_slot_types: dict[str, list] = {}
-        # Functions whose `return`s state UNJOINABLE per-slot C types
-        # (different arity, or a slot whose storage class varies between
-        # arms; see `_join_return_slot_types` in emit_stmts). No single
-        # static answer exists for those, so `_return_slot_types` carries
-        # none and the call site reads the value through the runtime kinds
-        # row; see the withdrawal in emit_stmts' return handler. A mere
-        # spelling disagreement inside the integer word joins per slot and
-        # never lands a function here.
+        # Functions whose `return`s state DIFFERENT per-slot C types. No
+        # single static answer exists for those, so `_return_slot_types`
+        # carries none and the call site reads the value through the runtime
+        # kinds row; see the withdrawal in emit_stmts' return handler.
         self._return_slot_types_conflict: set = set()
         # Functions that RETURN a word of unknown kind (a dyn read, a boxed
         # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`
@@ -1889,6 +1876,11 @@ class GimpleGen:
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.
         self._return_ann_slot_types: dict[str, list] = {}
+        # Fw-returning callee keys (free name or `Struct_method`): every return
+        # in the callee's own body is fixed-width by construction, so a call
+        # to it is fw evidence. See emit_exprs.record_fw_return_fns. Module
+        # scope for the same reason as `_return_ann_slot_types`.
+        self._fw_return_fns: set = set()
         # The protected regions (`try` / `with` bodies) whose exits rewrite
         # emitted lines; see emit_infra.EmitFrame.
         self._emit_frames: list = []
@@ -1926,19 +1918,6 @@ class GimpleGen:
         self._fw_locals: set = set()
         self._fw_temps: set = set()
         self._fw_block_frames: list[dict] = []
-        # Module-scoped fw provenance (CODEGEN_fw_provenance_module_globals):
-        # `(module, name)` pairs PROVEN to hold a plain int64 word at every
-        # read — an annotated fixed-width top-level declaration whose EVERY
-        # write in its module (top-level and inside every function) is
-        # fw-preserving, decided by a whole-module pre-scan in
-        # `gen_module_impl` BEFORE any body is lowered (a lowering-order
-        # discard could not be sound across functions: the writer may
-        # lower after the reader). Read-only during lowering —
-        # never reset per function (it is not a per-function table like
-        # `_fw_locals` above) and never snapshot-restored; entries are
-        # added atomically per module by the scan. Readers in
-        # `emit_exprs` consult it via `_fw_global_read`.
-        self._fw_globals: set = set()
         self._device_kernels: dict[str, bool] = {}
         self._device_parts: list[str] = []
         self._device_launch_args: dict = {}
@@ -6222,8 +6201,8 @@ class GimpleGen:
         return gca._enclosing_scope_with_locals(self, outer_fn)
     def _mutated_free_names(self, inner: FunctionDef, candidate_names) -> frozenset:
         return gca._mutated_free_names(self, inner, candidate_names)
-    def _gen_cpp_async_unit(self, fn: FunctionDef, extra_captures: list | None=None, base_name_override: str | None=None, scope_prefix: str | None=None, enclosing_scope: str | None=None, mut_capture_names: frozenset=frozenset(), struct_name: str | None=None) -> tuple[str, str, str, list]:
-        return gca._gen_cpp_async_unit(self, fn, extra_captures, base_name_override, scope_prefix, enclosing_scope, mut_capture_names, struct_name)
+    def _gen_cpp_async_unit(self, fn: FunctionDef, extra_captures: list | None=None, base_name_override: str | None=None, scope_prefix: str | None=None, enclosing_scope: str | None=None, mut_capture_names: frozenset=frozenset()) -> tuple[str, str, str, list]:
+        return gca._gen_cpp_async_unit(self, fn, extra_captures, base_name_override, scope_prefix, enclosing_scope, mut_capture_names)
     def _resolve_and_start_task(self, inner) -> tuple[str, dict] | None:
         return gca._resolve_and_start_task(self, inner)
     def _resolve_kwargs_for_known_async_call(self, call) -> None:
