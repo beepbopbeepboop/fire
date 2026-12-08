@@ -618,10 +618,102 @@ class SelfHostable(unittest.TestCase):
         self.assertEqual(sorted(refs), ['a', 'b', 'c', 'd', 'e', 'g'])
 
 
+class Slices(unittest.TestCase):
+    """`s[a:b]` has its container's type (summarize `slice`, solve `slice`)."""
+
+    def test_a_string_slice_is_a_string(self):
+        self.assertEqual(_ret({'main': 'def f(s: str, a: int, b: int):\n    return s[a:b]\n'}, 'f'), 'str')
+
+    def test_none_or_a_string_slice_is_a_string(self):
+        src = ('def g(s: str, a: int):\n'
+               '    if a > 1:\n        return None\n'
+               '    return s[0:a]\n')
+        self.assertEqual(_ret({'main': src}, 'g'), 'str')
+
+    def test_a_list_slice_is_the_same_list(self):
+        self.assertEqual(_ret({'main': 'def h(xs: list[int]):\n    return xs[1:]\n'}, 'h'), 'list[int]')
+
+    def test_a_tuple_slice_is_a_list_of_its_slots(self):
+        src = 'def t():\n    x = (1, 2, 3)\n    return x[1:]\n'
+        self.assertEqual(_ret({'main': src}, 't'), 'list[int]')
+
+    def test_a_slice_of_an_unknown_is_not_decided(self):
+        self.assertIn(_ret({'main': 'def u(x):\n    return x[1:]\n'}, 'u'), (None, 'dyn'))
+
+
+class ShadowReportMatching(unittest.TestCase):
+    """`tools/tsolve_report.py` (stage S2): a solver row is matched to the backend symbol it names.
+
+    Before this, only a symbol ending in a six-hex overload id was ever matched, and the
+    `qual_name_hash` split was done with `rsplit('_', 2)`, so a function whose own name holds an
+    underscore was split in the wrong place: 2 of ~8,000 rows matched on the self-host closure."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools'))
+        import tsolve_report
+        cls.r = tsolve_report
+
+    def test_overload_hash_is_stripped_only_when_something_precedes_it(self):
+        self.assertEqual(self.r.strip_overload_hash('lookup_1b532c'), 'lookup')
+        self.assertEqual(self.r.strip_overload_hash('_list_py_files_1bc5c2'), '_list_py_files')
+        self.assertEqual(self.r.strip_overload_hash('reset_stats'), 'reset_stats')
+        self.assertEqual(self.r.strip_overload_hash('Counter_inc'), 'Counter_inc')
+        self.assertEqual(self.r.strip_overload_hash('abcdef'), 'abcdef')
+
+    def test_qualifiers_are_every_suffix_of_the_dotted_name_longest_first(self):
+        q = self.r.module_qualifiers('/p/mojo/middle/exprtypes.py', '/p/fire.py')
+        self.assertEqual(q, ['mojo_middle_exprtypes', 'middle_exprtypes', 'exprtypes'])
+        self.assertEqual(self.r.module_qualifiers('/p/pkg/__init__.py', '/p/fire.py'), ['pkg'])
+
+    def test_a_root_function_matches_its_unqualified_symbol_with_or_without_a_hash(self):
+        rows = self.r.match_solver_to_backend(
+            {('/p/m.py', 'f'): 'char *', ('/p/m.py', 'g_h'): 'int64_t'},
+            {'f_1b532c': 'char *', 'g_h': 'int64_t'}, '/p/m.py')
+        st = {k[1]: x for (k, _c, _b, _bc, x) in [r for r in rows if r[0]]}
+        self.assertEqual(st, {'f': 'match', 'g_h': 'match'})
+
+    def test_an_imported_function_matches_its_qualified_symbol(self):
+        rows = self.r.match_solver_to_backend(
+            {('/p/mojo/util.py', 'norm_path'): 'char *'},
+            {'mojo_util_norm_path_d719e0': 'char *'}, '/p/fire.py')
+        self.assertEqual([r[4] for r in rows if r[0]], ['match'])
+
+    def test_overloads_share_a_base_and_any_agreeing_one_is_a_match(self):
+        rows = self.r.match_solver_to_backend(
+            {('/p/m.py', 'f'): 'char *'},
+            {'f_aaaaaa': 'int64_t', 'f_bbbbbb': 'char *'}, '/p/m.py')
+        self.assertEqual([r[4] for r in rows if r[0]], ['match'])
+        rows = self.r.match_solver_to_backend(
+            {('/p/m.py', 'f'): 'double'},
+            {'f_aaaaaa': 'int64_t', 'f_bbbbbb': 'char *'}, '/p/m.py')
+        row = [r for r in rows if r[0]][0]
+        self.assertEqual(row[4], 'mismatch')
+        self.assertEqual(row[3], 'char *,int64_t')
+
+    def test_a_row_with_no_symbol_is_unmatched_and_a_symbol_with_no_row_is_backend_only(self):
+        # `g` has no symbol but its module matched `f`, so it is a naming gap ('unmatched'); a module
+        # with NO match at all is one this dump did not compile ('not_emitted').
+        rows = self.r.match_solver_to_backend(
+            {('/p/m.py', 'f'): 'char *', ('/p/m.py', 'g'): 'char *'}, {'f': 'char *', 'other': 'void'}, '/p/m.py')
+        self.assertEqual(sorted(r[4] for r in rows), ['backend_only', 'match', 'unmatched'])
+
+    def test_a_module_that_matched_nothing_is_not_emitted(self):
+        rows = self.r.match_solver_to_backend({('/p/lib.py', 'f'): 'char *'}, {'other': 'void'}, '/p/m.py')
+        self.assertEqual(sorted(r[4] for r in rows), ['backend_only', 'not_emitted'])
+
+    def test_generated_symbols_are_recognised(self):
+        for g in ('root__mojo_global_get_HERE', '__mojo_register_getattr_cas', '__mgco___genexp_0_body',
+                  '_alloc_Node', 'mojo_list_new'):
+            self.assertTrue(self.r.is_generated_symbol(g), g)
+        for h in ('lookup_1b532c', 'reset_stats', 'cas_lookup'):
+            self.assertFalse(self.r.is_generated_symbol(h), h)
+
+
 def main():
     suite = unittest.TestSuite()
     loader = unittest.TestLoader()
-    for case in (JoinTable, FromAnnotation, LowerRows, Origins, Externs, KindPins, Summaries, SelfHostable):
+    for case in (JoinTable, FromAnnotation, LowerRows, Origins, Externs, KindPins, Summaries, SelfHostable, Slices, ShadowReportMatching):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     return 0 if result.wasSuccessful() else 1

@@ -137,6 +137,12 @@ class _Solver:
             return elem_of(self.ev(t.args[0]))
         if op == 'slot':
             return slot_of(self.ev(t.args[0]), int(t.name))
+        if op == 'slice':
+            # A slice has its container's type; a tuple's arity changes, so it becomes the list of its slots.
+            inner = self.ev(t.args[0])
+            if inner.kind == 'tuple':
+                return sty.cap(sty.list_of(elem_of(inner)))
+            return inner
         if op == 'field':
             return self.field(t)
         if op == 'method':
