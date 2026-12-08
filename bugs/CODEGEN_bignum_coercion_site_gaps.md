@@ -4,9 +4,10 @@ Status: open. Measured 2026-12-07 on master while executing the coercion-
 site sweep named by bugs/CODEGEN_arbitrary_precision.md's plan item 4
 ("Coercion sites that must refuse or convert rather than truncate:
 range(x), list indices, ord/chr bounds checks, struct field stores of
-int64_t, mojo_list_get_int slots"). Two defects, both pre-dating the
-2026-12-07 merges (measured identically before and after), both exit 0
-or worse — no crash the caller can reason about.
+int64_t, mojo_list_get_int slots") and plan item 3's `int(float)` half.
+Three defects, all pre-dating the 2026-12-07 merges (measured identically
+before and after), all exit 0 or worse — no crash the caller can reason
+about.
 
 ## Measured state (the sweep, three engines)
 
@@ -20,6 +21,10 @@ or worse — no crash the caller can reason about.
 | `struct` `Int64` field: `p.f = 2**100`, then read back | (no Python equivalent — real Mojo refuses an out-of-dtype value at the call site) | stores the exact value, reads it back exact | same | **lenient** — the two engines agree, nothing corrupts; the contract deviation is recorded for the fix round's decision, not silently a wrong value |
 | `xs[0] = 2**100` then `xs[0]` (list store/readback) | exact | exact | exact | ok |
 | `int("1" + "0"*25)` | exact | exact | exact | ok — the stage-1 producer |
+| `int(2.7)`, `int(-2.7)` | 2, -2 | same | same | ok — truncation toward zero |
+| `int(1e300)` | the exact 301-digit integer | exact | **9223372036854775807 (INT64_MAX), exit 0** | **WRONG — the conversion SATURATES at the int64 boundary instead of producing an 'I' box** |
+| `int(-1e300)` | the exact 302-character integer | exact | **-9223372036854775808 (INT64_MIN)** | **WRONG — same site** |
+| `int(1e30)` | 1000000000000000019884624838656 (31 digits) | exact | **9223372036854775807** | **WRONG — any double past the int64 range, not just 1e300** |
 
 The chr rows are the silent-wrong-value class: a `try/except ValueError`
 around `chr(2**100)` never catches, because nothing raises — the print
@@ -49,6 +54,20 @@ Not yet located; the sweep's first questions per site:
   — the CPython answer, a real feature whose consumers (every
   `for i in range(n)` site, the stdlib's range shapes) must stay green.
   Owner's call which semantics land.
+- **int(float)** (plan item 3's other half — stage 1 landed
+  `mojo_bigint_from_double_bits` as a constructor, but the CONVERSION
+  path clamps): `int(1e300)` answers INT64_MAX and `int(-1e300)`
+  INT64_MIN — the double→int conversion saturates at the int64 boundary
+  instead of running the value through the bigint constructor and
+  keeping an 'I' box when it does not fit. `int(1e30)` (31 digits, past
+  int64) is wrong the same way, so the site is "any double outside
+  ±2^63", not a 1e300 special case. First questions: where the compiled
+  `int(x)` on a 'd' operand lowers (the `mojo_int_of_word` family? a
+  direct cast?), and why the fit-failure path clamps rather than boxes.
+  CPython's exact answer is the double's exact value (1e300 is not
+  representable as an int64, and Python says so with 301 digits); inf/
+  nan must raise OverflowError/ValueError as CPython does — measure
+  whether the compiled path has those raises at all.
 - **struct Int64 field store**: enforcing the dtype contract (real
   Mojo's refusal) would break whatever stdlib stores out-of-dtype today;
   keeping the lenient box costs a contract deviation. Decision, not
@@ -62,6 +81,9 @@ Not yet located; the sweep's first questions per site:
   test_runtime_diff row (the interpreter is already right): caught
   ValueError with CPython's exact message, and `chr(65)`/`chr(0)`
   controls unchanged.
+- The int(float) shapes: `int(2.7)`/`int(-2.7)` controls, `int(1e30)`,
+  `int(1e300)`, `int(-1e300)` exact against CPython, and the inf/nan
+  raises if the compiled path gains them.
 - The range shape per the fix round's chosen semantics: `r[0]`/`r[1]`
   answering `0 1` (lazy), or the refusal as a caught exception matching
   CPython's error class — plus a memory-ceiling run proving the process

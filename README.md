@@ -138,7 +138,8 @@ duplicate the list; the families, most recent first:
 - **Bignum-coverage residuals** (measured 2026-12-06/07 while fixing the
   lineages above): `CODEGEN_bignum_coercion_site_gaps` (the item-4
   sweep: `chr` never checks its bound, `range(2**100)` materializes
-  and does not answer), `CODEGEN_int_float_cmp_operand_swap` (the exact
+  and does not answer, `int(float)` saturates at INT64_MAX instead of
+  boxing), `CODEGEN_int_float_cmp_operand_swap` (the exact
   int-vs-float compare swaps operands without flipping the operator —
   every ordering compare with the double on the left answers inverted),
   `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a

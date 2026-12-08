@@ -345,16 +345,21 @@ Plan item 4 ("Coercion sites that must refuse or convert rather than
 truncate: range(x), list indices, ord/chr bounds checks, struct field
 stores of int64_t, mojo_list_get_int slots") measured across three
 engines. OK: list subscript with a bignum index (IndexError, as
-CPython), list store/readback exact, `int(str)` exact. DEFECTS, both
+CPython), list store/readback exact, `int(str)` exact. DEFECTS, all
 pre-dating the 2026-12-07 merges: `chr` never checks its bound
 (`chr(2**100)` and `chr(-5)` answer a garbage byte with exit 0 where
 the interpreter and CPython raise ValueError — a `try/except` around
-them never catches), and `range(2**100)` does not answer at all (the
+them never catches); `range(2**100)` does not answer at all (the
 bound is materialized: OOM-killed pre-merge, still running at a 20 s
-timeout post-merge; CPython's range is lazy). A struct's `Int64` field
-store of a bignum is LENIENT in both engines (exact round-trip; real
-Mojo refuses out-of-dtype at the call site — a decision to record, not
-a wrong value). Filed as `bugs/CODEGEN_bignum_coercion_site_gaps.md`
+timeout post-merge; CPython's range is lazy); and `int(float)`
+SATURATES at the int64 boundary instead of boxing (`int(1e300)`
+answers INT64_MAX, `int(-1e300)` INT64_MIN, `int(1e30)` loses its
+last 12 digits — plan item 3's constructor exists but the conversion
+path clamps; any double outside ±2^63 is wrong). A struct's `Int64`
+field store of a bignum is LENIENT in both engines (exact round-trip;
+real Mojo refuses out-of-dtype at the call site — a decision to
+record, not a wrong value). Filed as
+`bugs/CODEGEN_bignum_coercion_site_gaps.md`
 with the per-site root-cause directions and the proving tests; the
 lazy-vs-refusal choice for range is the owner's. With this sweep
 measured, no plan item of this project remains unlanded or unfiled.
