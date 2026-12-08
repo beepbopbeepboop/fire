@@ -2733,6 +2733,10 @@ def _docstring_block_abs_loc(block, node_line: int, node_col: int):
     return (block.line + node_line - 1, node_col)
 
 
+# filename -> mtime at which `_check_docstring_self_imports` last passed it.
+_SELF_IMPORT_CHECKED: dict[str, float] = {}
+
+
 def _check_docstring_self_imports(stmts, filename) -> None:
     """Reject `import X` / `from X import ...` (and equivalent self-imports)
     inside mojo docstring code blocks of module X."""
@@ -2740,6 +2744,15 @@ def _check_docstring_self_imports(stmts, filename) -> None:
     module_name = _module_name_from_filename(filename)
     if not module_name:
         return
+    # Each file is parsed once per importer that asks for it, so this check (a re-read of the
+    # file plus a docstring scan and a re-parse of every example block) ran again for text it
+    # had already passed. A file this call has passed, unchanged since, is not looked at again;
+    # a file that FAILS raises before anything is recorded, so a refusal is never skipped.
+    _stamp = -1.0
+    if filename and os.path.exists(filename):
+        _stamp = os.path.getmtime(filename)
+        if filename in _SELF_IMPORT_CHECKED and _SELF_IMPORT_CHECKED[filename] == _stamp:
+            return
     try:
         from mojo.middle.docstring_blocks import extract_module_docstring_mojo_blocks
     except Exception:
@@ -2781,6 +2794,8 @@ def _check_docstring_self_imports(stmts, filename) -> None:
                     abs_line, abs_col = _docstring_block_abs_loc(block, ln or 1, col or 1)
                     loc = f"{filename}:{abs_line}:{abs_col}: " if filename else f"{abs_line}:{abs_col}: "
                     raise SyntaxError(f"{loc}error: module '{module_name}' cannot import itself")
+    if _stamp >= 0.0:
+        _SELF_IMPORT_CHECKED[filename] = _stamp
 
 
 def _module_function_defs(stmts) -> dict:
