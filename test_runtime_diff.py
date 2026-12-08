@@ -1743,6 +1743,52 @@ BUILTIN_PROGRAMS = {
             print((2 ** 100) ^ (2 ** 100))
             print(~(2 ** 100) == -(2 ** 100) - 1)
     """),
+
+    # A local whose TYPE CHANGES: `p = 2` then `p = "x"` leaves one word slot
+    # holding either an int box or a string box. The word arithmetic helpers
+    # used to let the string box through as a char POINTER (mojo_box_int on a
+    # str reads its data pointer), so `n - p` printed the address / a bogus
+    # word instead of raising — bugs/CODEGEN_len_subtraction_char_star_operand.md.
+    # Now the helpers dispatch on the operand's kind and raise TypeError for a
+    # mismatched operand, and the interpreter and CPython agree. All three
+    # engines print `TypeError` for the three caught ops and then the correct
+    # values for the legitimate neighbours (repetition, //, %, /, bignum -/+).
+    "str_rebound_arith": textwrap.dedent("""\
+        def sub(n: Int) -> Int:
+            p = 2
+            p = "x"
+            return n - p
+
+        def add(n: Int) -> Int:
+            p = 2
+            p = "x"
+            return n + p
+
+        def floordiv(n: Int) -> Int:
+            p = 2
+            p = "x"
+            return n // p
+
+        def main():
+            for name, fn in [("sub", sub), ("add", add), ("floordiv", floordiv)]:
+                try:
+                    print(name, fn(10))
+                except Exception:
+                    print(name, "TypeError")
+            # The legitimate neighbours still work:
+            print(10 * 3)
+            print(10 // 3)
+            print(10 % 3)
+            print(10 / 4)
+            print("ab" + "cd")
+            print("ab" * 3)
+            print(3 * "ab")
+            big = 2 ** 100
+            print(big - 1)
+            print(big + 1)
+            print(big // 3)
+            print(big % 7)
+    """),
 }
 
 
@@ -1763,6 +1809,10 @@ CPYTHON_COMPARABLE = {
     # in test_interp_oracle / test_runtime_diff); this row is the witness
     # that both engines got it RIGHT, not merely that they agree.
     "int_overflow_unbounded",
+    # A type-changing local in word arithmetic: the compiled path must raise
+    # TypeError (not compute on the string box's pointer) exactly as the
+    # interpreter and CPython do — the third opinion is the witness.
+    "str_rebound_arith",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.
     "dict_int_key_spelling_repr_matches_cpython",
     # Both engines answered these the SAME wrong way before the for-target

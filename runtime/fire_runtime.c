@@ -12843,8 +12843,8 @@ int mojo_word_eq(int64_t a, int64_t b)
     return mojo_value_eq(a, b, MOJO_EQ_UNKNOWN);
 }
 
-/* Forward declaration for _bi_cmp_double (defined later). */
-static int _bi_cmp_double(int64_t a, int64_t d);
+/* Forward declaration for _i64_cmp_double (defined later, after _bi_cmp_double). */
+static int _i64_cmp_double(int64_t i64, int64_t d);
 
 /* `a == b` where at least one side is a TAGGED word (a box whose kind only
  * the runtime knows): `None` is equal only to `None`, a float box compares
@@ -12893,41 +12893,23 @@ int mojo_box_eq(int64_t a, int64_t b)
             }
             if (ax->kind == 'p' || bx->kind == 'p') return 0;
             if (ax->kind == 'd' || bx->kind == 'd') {
-                /* 'd' box vs 'v'/'i'/'b' box: CPython compares exactly.
-                 * Fast path: promote to double; if unequal, answer is final.
-                 * If equal but int outside +-2**53, slow path via _bi_cmp_double. */
-                int ad = (ax->kind == 'd');
-                double dd = ad ? mojo_double_from_bits(ax->bits) : mojo_double_from_bits(bx->bits);
-                int64_t int_word = ad ? bx->bits : ax->bits;  /* 'v'/'i'/'b' boxes hold int in bits. */
-                if (dd != dd) return 0;  /* NaN: not equal to anything. */
-                double int_as_double = (double)int_word;
-                if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
-                /* Fast path said equal. Check if int is exactly representable. */
-                if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) return 1;
-                /* Slow path: exact comparison via _bi_cmp_double.
-                 * Create a temporary 'I' box from the int_word. */
-                int64_t i_box = _bi_result(_bi_from_i64(int_word));
-                int c = _bi_cmp_double(i_box, ad ? bx->bits : ax->bits);
-                return c == 0;
+                /* EXACT int-vs-float equality: use _i64_cmp_double (returns
+                 * -1/0/1 like CPython's three-way comparison). This fixes
+                 * `2**53 + 1 == 9007199254740992.0` which was True due to
+                 * double rounding. */
+                int64_t int_val, d_box;
+                if (ax->kind == 'd') {
+                    d_box = a;
+                    int_val = mojo_box_int(b);
+                } else {
+                    d_box = b;
+                    int_val = mojo_box_int(a);
+                }
+                return _i64_cmp_double(int_val, d_box) == 0;
             }
             return ax->bits == bx->bits;
         }
-        if (ax->kind == 'd') {
-            /* 'd' box vs plain int: CPython compares exactly. Fast path —
-             * promote int to double; if unequal, answer is final. If equal
-             * but int outside +-2**53, slow path via _bi_cmp_double. */
-            double dd = mojo_double_from_bits(ax->bits);
-            if (dd != dd) return 0;  /* NaN: not equal to anything. */
-            double int_as_double = (double)b;
-            if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
-            /* Fast path said equal. Check if int is exactly representable. */
-            if (b >= -9007199254740992LL && b <= 9007199254740992LL) return 1;
-            /* Slow path: exact comparison via _bi_cmp_double. */
-            MojoBigInt *bi = _bi_from_i64(b);
-            int c = _bi_cmp_double(bi, a);
-            _bi_free(bi);
-            return c == 0;
-        }
+        if (ax->kind == 'd') return _i64_cmp_double(b, a) == 0;
         if (ax->kind == 'p') {
             if (ax->bits == 0) return b == 0;
             return mojo_boxed_is_str(b)
@@ -16132,6 +16114,13 @@ int64_t mojo_getitem_word(int64_t w, int64_t i)
     return 0;
 }
 
+/* Builds CPython's "unsupported operand type(s) for OP: 'A' and 'B'" for
+ * an arithmetic operand pair; the string arm of the word helpers below
+ * raises it instead of coercing a string box to its char pointer through
+ * mojo_box_int. Declared here because mojo_add_words (above its
+ * definition) is the first caller. */
+static const char *_mojo_arith_type_error_msg(const char *op, int64_t a, int64_t b);
+
 /* `a + b` where both are words of unknown kind: two strings concatenate, both
  * lists concatenate via mojo_list_concat, double boxes add as a double,
  * otherwise adds as integers (the word is its own value). */
@@ -16146,6 +16135,14 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     if (mojo_word_is_text(a) && mojo_word_is_text(b))
         return (int64_t)(intptr_t)mojo_str_cat((char *)(intptr_t)mojo_unbox_plain(a),
                                                (char *)(intptr_t)mojo_unbox_plain(b));
+    /* A string has no addition with a non-string (CPython: int + str and
+     * str + int are TypeError; only str + str concatenates). Without this
+     * arm the mixed pair falls to the plain-integer path and the string is
+     * coerced through mojo_box_int to its char POINTER, so `n + p` for a
+     * local rebound int->str printed an empty/address value instead of
+     * raising (bugs/CODEGEN_len_subtraction_char_star_operand.md). */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("+", a, b));
     /* A LIST operand may arrive BOXED too: a kind-'l' box is how a list travels
      * in a word when the value's kind is a runtime fact (`mojo_box_from_list`,
      * a tagged return, a mixed slot read). `mojo_is_registered_list` answers
@@ -16193,10 +16190,52 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     }
 }
 
+/* The operand's type name for the arithmetic TypeError message. A plain
+ * word is `int` (a bare 0 is the integer here, not the None box — None is
+ * kind 'n'), and a box takes its kind's Python name, so `0 - "x"` reads
+ * 'int' and 'str' rather than 'NoneType' and 'str'. */
+static const char *_mojo_arith_type_name(int64_t v)
+{
+    if (!mojo_is_boxed(v)) return "int";
+    MojoBox *bx = (MojoBox *)(intptr_t)v;
+    switch (bx->kind) {
+    case 'n': return "NoneType";
+    case 'd': return "float";
+    case 'p': return "str";
+    case 's': return "bytes";
+    case 'b': return "bool";
+    case 'l': return "list";
+    default: return "int";
+    }
+}
+
+/* CPython's "unsupported operand type(s) for OP: 'A' and 'B'" for an
+ * arithmetic operand pair, with each operand's type name from the word's
+ * kind (a plain word is `int`, a box takes its kind's Python name, so
+ * `0 - "x"` reads 'int' and 'str' rather than 'NoneType' and 'str'). */
+static const char *_mojo_arith_type_error_msg(const char *op, int64_t a, int64_t b)
+{
+    static char msg[160];
+    snprintf(msg, sizeof msg, "unsupported operand type(s) for %s: '%s' and '%s'",
+             op, _mojo_arith_type_name(a), _mojo_arith_type_name(b));
+    return msg;
+}
+
 /* Python's `a - b` for words of unknown kind: str/list do not support it,
  * doubles subtract numerically, and the integer path is overflow-checked. */
 int64_t mojo_sub_words(int64_t a, int64_t b)
 {
+    /* A string has no subtraction. Without this arm the operands fall to
+     * the plain-integer path, where mojo_box_int answers a string box with
+     * ITS CHAR POINTER (fire_runtime.c mojo_box_int, kind 'p' -> bx->bits),
+     * so `n - p` for a local rebound int->str computed on the pointer and
+     * printed the address difference instead of raising CPython's
+     * TypeError (bugs/CODEGEN_len_subtraction_char_star_operand.md). The
+     * check is first so it also beats the 'I'/'d' arms below: a string
+     * beside a big int or a float is a TypeError too, never a limb/double
+     * operation. */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("-", a, b));
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
@@ -16373,6 +16412,55 @@ static int _bi_cmp_double(int64_t a, int64_t d)
     }
 }
 
+/* sign(I64 - D): I64 is a plain int64_t, D a 'd' box holding a double.
+ * -1/0/1, EXACT in CPython's sense: the double is decomposed into its exact
+ * integer mantissa M and exponent e (D = ±M * 2**e, M < 2**53), and the
+ * magnitudes compare through the limb vectors — |I64| vs M<<e, or |I64|<<(-e)
+ * vs M. This is CPython's exact int-vs-float comparison: it never rounds the
+ * int to a double first. ±inf is decided by its sign alone (an int64_t is
+ * finite); the caller excludes NaN first (every ordering of a NaN is False).
+ * The double is passed as a 'd' box (its bits in the box). */
+static int _i64_cmp_double(int64_t i64, int64_t d)
+{
+    int64_t sign = (i64 >= 0) ? 1 : -1;
+    uint64_t bits = ((MojoBox *)(intptr_t)d)->bits;
+    int dsign = (bits >> 63) ? -1 : 1;
+    int exp = (int)((bits >> 52) & 0x7FF);
+    uint64_t mant = bits & 0xFFFFFFFFFFFFFULL;
+    if (exp == 0x7FF) {
+        return dsign < 0 ? 1 : -1;   /* I64 vs ±inf: I64 is finite */
+    }
+    if (exp != 0) mant |= (uint64_t)1 << 52;   /* the normal's implicit bit */
+    if (mant == 0) {
+        /* D is ±0, and -0 == 0 in Python: I64's own sign decides. */
+        if (i64 == 0) return 0;
+        return sign > 0 ? 1 : -1;
+    }
+    if (sign != dsign) {
+        return sign > dsign ? 1 : -1;
+    }
+    /* Same sign, both nonzero: compare magnitudes exactly. */
+    {
+        int e = (exp == 0) ? -1074 : exp - 1075;  /* subnormal: no implicit bit */
+        MojoBigInt *m = _bi_from_i64((int64_t)mant);
+        MojoBigInt *i64_bi = _bi_from_i64(i64 >= 0 ? i64 : -i64);
+        MojoBigInt *scaled;
+        int cmp;
+        if (e >= 0) {
+            scaled = _bi_shl(m, e);              /* |D| = M << e */
+            cmp = _bi_cmp_abs(i64_bi, scaled);
+        } else {
+            scaled = _bi_shl(i64_bi, (int64_t)-e);   /* |I64| << -e  vs  M */
+            cmp = _bi_cmp_abs(scaled, m);
+        }
+        _bi_free(scaled);
+        _bi_free(m);
+        _bi_free(i64_bi);
+        if (cmp == 0) return 0;
+        return sign > 0 ? (cmp > 0 ? 1 : -1) : (cmp > 0 ? -1 : 1);
+    }
+}
+
 /* Python's ordering comparison (`< <= > >=`) for words whose kind is a
  * run-time fact, answering _Bool DIRECTLY — so NaN is False for all four
  * (the -1/0/1 encoding mojo_cmp_word answers cannot express "False for
@@ -16403,36 +16491,18 @@ int mojo_cmp_ord(int64_t a, int64_t b, int64_t op)
             c = mojo_cmp_word(a, b);   /* int vs int: the limb ordering */
         }
     } else if (ad || bd) {
-        /* One side is a 'd' box, the other is a plain int or 'v'/'i'/'b' box.
-         * CPython compares int vs float EXACTLY (never rounding the int to
-         * double first). Algorithm: fast path — promote both to double; if
-         * answers DIFFER, the double answer is final (promotion is monotone:
-         * different doubles => different exact values order the same). If
-         * they compare EQUAL but the int is outside +-2**53, take the slow
-         * path — bigint-ify the int and run _bi_cmp_double. */
-        double nd = ad ? mojo_box_double(a) : mojo_box_double(b);
-        if (nd != nd) return 0;  /* NaN: every ordering False. */
-        int64_t int_word = ad ? mojo_box_int(b) : mojo_box_int(a);
-        double int_as_double = (double)int_word;
-        int fast = 0;
-        switch ((int)op) {
-        case 0:  fast = int_as_double <  nd; break;
-        case 1:  fast = int_as_double <= nd; break;
-        case 2:  fast = int_as_double >  nd; break;
-        default: fast = int_as_double >= nd; break;  /* NaN: False for all four ✓ */
+        /* 'd' box vs non-'I' (plain int, 'v'/'b' box, or plain word):
+         * use EXACT int-vs-float comparison (CPython semantics) instead of
+         * promoting the int to double. This fixes `2**53 + 1 > 9007199254740992.0`
+         * which was False due to double rounding. */
+        int c;
+        if (ad) {
+            /* a is 'd' box, b is plain int (not 'I') */
+            c = -_i64_cmp_double(mojo_box_int(b), a);
+        } else {
+            /* b is 'd' box, a is plain int (not 'I') */
+            c = _i64_cmp_double(mojo_box_int(a), b);
         }
-        /* If fast path says unequal, it's correct (monotone promotion). */
-        if (fast) return 1;
-        /* Fast path said equal-or-opposite. Check if int is exactly representable.
-         * If int is within +-2**53, the promotion is exact and fast path is correct.
-         * Otherwise, we need exact comparison via _bi_cmp_double. */
-        if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) {
-            return 0;  /* int is exactly representable; fast path is correct. */
-        }
-        /* Slow path: exact comparison via _bi_cmp_double.
-         * Create a temporary 'I' box from the int_word. */
-        int64_t i_box = _bi_result(_bi_from_i64(int_word));
-        int c = _bi_cmp_double(i_box, bd ? b : a);
         return c < 0 ? (op == 0 || op == 1)
                : c == 0 ? (op == 1 || op == 3)
                : (op == 2 || op == 3);
@@ -16690,6 +16760,13 @@ int64_t mojo_bnot_word(int64_t v)
  * is `_bi_divmod`'s (floor division, the remainder has the divisor's sign). */
 int64_t mojo_floordiv_word(int64_t a, int64_t b)
 {
+    /* A string has no floor division. Without this arm the operands fall to
+     * the plain-integer path (the string's char pointer via mojo_box_int)
+     * or the double arm (its bits), so `n // p` for a local rebound
+     * int->str printed a quotient of the address instead of raising
+     * TypeError (bugs/CODEGEN_len_subtraction_char_star_operand.md). */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("//", a, b));
     /* A double box: Python's float floor division, boxed so the `.0` prints. */
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
@@ -16730,6 +16807,11 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
 
 int64_t mojo_mod_word(int64_t a, int64_t b)
 {
+    /* A string has no modulo; without this arm the string is coerced to its
+     * char pointer (or read as a double) and the operation returns a
+     * garbage remainder instead of raising TypeError. */
+    if (mojo_word_is_text(a) || mojo_word_is_text(b))
+        mojo_raise_type_error(_mojo_arith_type_error_msg("%", a, b));
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
         double da = mojo_box_double(a), db = mojo_box_double(b);
