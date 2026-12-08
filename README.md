@@ -131,22 +131,25 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
 
 ## What remains
 
-The queue is `bugs/` — **53 open docs** (35 top-level + 18 in `bugs/hard/`),
+The queue is `bugs/` — **54 open docs** (36 top-level + 18 in `bugs/hard/`),
 indexed by `bugs/OPEN_WORK.md` for the formal side. This file does not
 duplicate the list; the families, most recent first:
 
 - **Bignum-coverage residuals** (measured 2026-12-06/07 while fixing the
-  lineages above): `CODEGEN_int_float_cmp_operand_swap` (the exact
+  lineages above): `CODEGEN_bignum_coercion_site_gaps` (the item-4
+  sweep: `chr` never checks its bound, `range(2**100)` materializes
+  and does not answer), `CODEGEN_int_float_cmp_operand_swap` (the exact
   int-vs-float compare swaps operands without flipping the operator —
   every ordering compare with the double on the left answers inverted),
   `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
   bignum is never marked; ordering compares run on the box pointer),
   `CODEGEN_subscript_static_kinds_stale` (subscript reads after an
   in-place mutation use the stale compile-time kinds snapshot),
-  `CODEGEN_bitwise_bignum` (`& | ^ ~` on 'I'
-  boxes; `~` rides `mojo_neg_word`, `& | ^` need a limb base conversion and
-  infinite two's complement), `CODEGEN_huge_int_literals_wrap_at_parse` (bare
+  `CODEGEN_huge_int_literals_wrap_at_parse` (bare
   out-of-int64 literals wrap at parse time in BOTH engines).
+  (`CODEGEN_bitwise_bignum` — `& | ^ ~` on 'I' boxes — was FIXED
+  2026-12-07, f0556ffb3: the kind-dispatched `mojo_and_word`/`or_word`/
+  `xor_word`/`bnot_word` helpers; its doc is deleted per the queue rule.)
 - **fw-provenance follow-ups** (the BUG-2026-035 family): call_returns,
   module_globals, struct_fields — all minor
   performance/corpus residuals. (single_store_const_locals landed

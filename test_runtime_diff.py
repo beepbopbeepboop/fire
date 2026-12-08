@@ -1716,8 +1716,8 @@ BUILTIN_PROGRAMS = {
             print(max(-2 ** 100, -5))
             # Bitwise `& | ^ ~` on unbounded ints (the compiled path used to
             # run native C on the 'I' box WORD — the limb vector pointer —
-            # so `(2 ** 100) & 255` printed the address's low byte, exit 0:
-            # bugs/CODEGEN_bitwise_bignum.md, fixed by the kind-dispatched
+            # so `(2 ** 100) & 255` printed the address's low byte, exit 0 —
+            # fixed 2026-12-07 by the kind-dispatched
             # mojo_and_word/or_word/xor_word/bnot_word helpers. Python's
             # infinite two's complement: a negative operand is sign-extended
             # forever, and ~x == -x - 1 exactly. Both engines and CPython

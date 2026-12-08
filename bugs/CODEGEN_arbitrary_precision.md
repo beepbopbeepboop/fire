@@ -239,9 +239,11 @@ guessed:
   `max`/`min` and unary minus are correct.
 - `& | ^` on 'I' boxes compute on the pointer word (`(2 ** 100) & 255`
   printed 128, the pointer's low byte) and `~` answers `-(pointer)-1` —
-  `bugs/CODEGEN_bitwise_bignum.md`. `~x == -x - 1` exactly, so `~` rides
-  the existing `mojo_neg_word`; `& | ^` need a limb base conversion and
-  Python's infinite two's complement for negative operands.
+  filed 2026-12-06, FIXED 2026-12-07 (f0556ffb3): `~x == -x - 1`
+  exactly, so `~` rides the existing `mojo_neg_word`; `& | ^` went
+  through a limb base conversion with Python's infinite two's complement
+  for negative operands, in the kind-dispatched `mojo_and_word`/
+  `mojo_or_word`/`mojo_xor_word` helpers.
 
 ## 2026-12-06 (second landing): the ordering-comparison fix — `mojo_cmp_ord`
 
@@ -336,4 +338,24 @@ bignum_list_ordering row (three engines — CPython witnesses all three);
 the stability shape (equal keys keep input order, observable via key=
 tags); the mutation battery (sort/reverse/del + print) measured in the
 fix round.
+
+## 2026-12-07 (fourth measurement): the coercion-site sweep (plan item 4) — two defects filed
+
+Plan item 4 ("Coercion sites that must refuse or convert rather than
+truncate: range(x), list indices, ord/chr bounds checks, struct field
+stores of int64_t, mojo_list_get_int slots") measured across three
+engines. OK: list subscript with a bignum index (IndexError, as
+CPython), list store/readback exact, `int(str)` exact. DEFECTS, both
+pre-dating the 2026-12-07 merges: `chr` never checks its bound
+(`chr(2**100)` and `chr(-5)` answer a garbage byte with exit 0 where
+the interpreter and CPython raise ValueError — a `try/except` around
+them never catches), and `range(2**100)` does not answer at all (the
+bound is materialized: OOM-killed pre-merge, still running at a 20 s
+timeout post-merge; CPython's range is lazy). A struct's `Int64` field
+store of a bignum is LENIENT in both engines (exact round-trip; real
+Mojo refuses out-of-dtype at the call site — a decision to record, not
+a wrong value). Filed as `bugs/CODEGEN_bignum_coercion_site_gaps.md`
+with the per-site root-cause directions and the proving tests; the
+lazy-vs-refusal choice for range is the owner's. With this sweep
+measured, no plan item of this project remains unlanded or unfiled.
 
