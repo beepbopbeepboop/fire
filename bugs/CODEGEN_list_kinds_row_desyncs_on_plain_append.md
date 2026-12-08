@@ -25,24 +25,20 @@ Iteration 1: `append_str("A")` (no row), then `append_word("a")` →
 `_list_word_push` builds a row `"pp"` for len 2.
 
 Iteration 2: `append_str("BB")` appends slot 2 and does NOT touch the row, so
-the row still ends at index 1; then `append_word("b")` runs `_list_word_push`
-with `n = 3`:
-
-- grow branch (runtime/fire_runtime.c ~2751-2773): `for i < n: buf[i] = old[i]
-  ? old[i] : _slot_kind_derive(data[i], prior)` — `old[2]` is PAST the row's
-  NUL terminator, read out of the row buffer's uninitialized malloc bytes, so
-  slot 2's kind is that garbage byte (or, when it happens to be 0, a derived
-  'p' — which is why the answer is intermittent by allocator contents);
-- no-grow branch: `buf[n] = kind` writes index 3 and leaves index 2 as
-  whatever was in the buffer.
-
-`mojo_repr_list_kinds` then reads slot 2 by that garbage kind, which can be
-'i' and prints the `char *` as a decimal.
+the row still ends at index 2 (its NUL); then `append_word("b")` runs
+`_list_word_push` with `n = 3`, and its no-grow branch writes `buf[n] = kind`
+and `buf[n+1] = '\0'` — index 3 — leaving the old NUL at index 2 in place.
+The row now reads `"pp\0p"` while the list has 4 slots. `mojo_list_slot_kind`
+treats a slot at/past the terminator as `'i'` (its own comment: a shorter row
+"is an int"), so `mojo_repr_list_kinds` prints slot 2's `char *` as a decimal
+address. In the grow branch the same gap copies `old[i]` for the skipped
+slots: the first reads the old NUL and derives a kind from the VALUE (right by
+luck), any further ones read uninitialized buffer bytes.
 
 Root cause is the one invariant the row MUST keep — `kinds` has exactly one
 byte per list slot — and only the kinded appenders (`_list_word_push`,
 `mojo_list_append_kinded_int/none`) maintain it. `mojo_list_append_int`
-(and its `append_str`/`append_double` aliases) is the hot path and
+(and its `append_str`/`append_double` wrappers) is the hot path and
 deliberately leaves the row alone.
 
 Next step:
