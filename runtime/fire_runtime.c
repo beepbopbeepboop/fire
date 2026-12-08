@@ -21272,18 +21272,18 @@ MojoList *mojo_list_sorted_str(MojoList *src) {
     return dst;
 }
 
+MojoList *mojo_set_to_list(MojoSet *s);
+
 MojoList *mojo_set_sorted(MojoSet *s) {
-    MojoList *out = mojo_list_new();
-    if (!s) return out;
+    if (!s) return mojo_list_new();
     int is_str = 0;
-    for (int64_t i = 0; i < s->cap; i++) {
-        if (s->slots[i].tag == 0)
-            mojo_list_append_int(out, s->slots[i].val_i);
-        else if (s->slots[i].tag == 1) {
-            mojo_list_append_str(out, s->slots[i].val_s);
-            is_str = 1;
-        }
-    }
+    for (int64_t i = 0; i < s->cap; i++)
+        if (s->slots[i].tag == 1) { is_str = 1; break; }
+    /* Built through mojo_set_to_list, which records each element under the kind its slot tag
+     * names. The plain `mojo_list_append_int` this used to call left the kinds row empty, so
+     * the sorted list printed an integer ELEMENT equal to 0 as `None` (`sorted({0, 1})` gave
+     * `[None, 1]`, while `list({0, 1})` gave `[0, 1]`). */
+    MojoList *out = mojo_set_to_list(s);
     return is_str ? mojo_list_sorted_str(out) : mojo_sorted(out);
 }
 
