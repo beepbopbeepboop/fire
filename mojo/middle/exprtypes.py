@@ -637,6 +637,11 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
             return None
         api = async_api.get(call.func.name)
         return api.get('value_ctype') if api else None
+    # Step J: `await <recv>.<method>(...)` -- a compiled async METHOD, keyed by
+    # its bare name exactly as _cpx_await_expr's MemberExpr arm resolves it.
+    if isinstance(call.func, MemberExpr) and (async_api is not None):
+        api = async_api.get(call.func.member)
+        return api.get('value_ctype') if api else None
     if isinstance(call.func, SubscriptExpr) and isinstance(call.func.obj, IdentExpr) and (closure_api is not None):
         api = closure_api.get(call.func.obj.name)
         if api is None or not api.get('comptime_params'):
