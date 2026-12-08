@@ -205,18 +205,19 @@ def _walk(node, stop_at_defs=False):
         fnames = _ast_field_names(cur)
         if not fnames:
             continue
-        children = []
-        for fname in fnames:
-            v = getattr(cur, fname, None)
+        # Children go straight onto the stack, last field and last element first, so they still pop
+        # (and visit their own full subtrees) in original left-to-right order. A per-node
+        # `children` list plus its `reversed(...)` copy was two allocations per visited node, and
+        # the self-hosted binary never frees them.
+        for _fi in range(len(fnames) - 1, -1, -1):
+            v = getattr(cur, fnames[_fi], None)
             if isinstance(v, list):
-                for x in v:
+                for _xi in range(len(v) - 1, -1, -1):
+                    x = v[_xi]
                     if hasattr(x, '__dict__'):
-                        children.append(x)
+                        stack.append(x)
             elif hasattr(v, '__dict__'):
-                children.append(v)
-        # Push in reverse so children still pop (and thus visit their
-        # own full subtrees) in original left-to-right order.
-        stack.extend(reversed(children))
+                stack.append(v)
     return result
 
 
