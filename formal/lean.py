@@ -379,7 +379,40 @@ LEAN_HEARTBEATS = 200000
 #: Per-proof ceiling overrides: example stem -> `-M` in MB.
 #: Starts empty in part 1; part 3 fills the three memory-ceiling stems.
 #: `proof_memory_mb()` consults it; everything else keeps `LEAN_MEMORY_MB`.
-PROOF_MEMORY_MB: dict[str, int] = {}
+#: Only `wide_recv` fits under 8192 MB (peak 6349 MB → ceil_to_512 = 8192 MB).
+#: The other two stems exceed the ceiling and are filed as a separate bug.
+PROOF_MEMORY_MB: dict[str, int] = {
+    "wide_recv": 8192,
+}
+#: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
+#: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored
+#: at `LEAN_MEMORY_MB`, and never raised above `CEILING_MAX_MB`. The margin and
+#: the rounding are this part's own chosen numbers; they are named here so the
+#: doc and the code cannot drift apart, not inlined.
+CEILING_MARGIN = 1.25
+CEILING_MAX_MB = 8192
+
+
+def ceil_to_512(mb: float | int) -> int:
+    """Round a memory figure UP to the next whole 512 MB ceiling step."""
+    mb = int(round(float(mb)))
+    return int(((mb + 511) // 512) * 512)
+
+
+def proof_ceiling_mb(peak_rss_mb: float | int) -> int | None:
+    """The `-M` ceiling a memory-ceiling proof should be given.
+
+    `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, rounded up to a whole 512 MB
+    and floored at `LEAN_MEMORY_MB`. Returns `None` when the ceiling that would
+    be needed exceeds `CEILING_MAX_MB` -- such a proof must not be raised into
+    the ceiling range, and its residual is filed as a bug doc (part 3, "Done
+    when", last clause).
+    """
+    ceiling = max(int(ceil_to_512(float(peak_rss_mb) * CEILING_MARGIN)),
+                  LEAN_MEMORY_MB)
+    if ceiling > CEILING_MAX_MB:
+        return None
+    return ceiling
 # How often each bound is checked. The wall clock is free, so it is read often;
 # the CPU walk costs one `ps` (~50-100 ms on this platform), so it is not.
 _WALL_POLL_S = 0.25

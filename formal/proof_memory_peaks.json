@@ -1,0 +1,29 @@
+{
+  "list_literal_index": {
+    "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
+    "mem_limit_mb": 8192,
+    "peak_rss_mb": 6963,
+    "ran_at": "2026-11-24T03:39:03+00:00",
+    "returncode": 1,
+    "stem": "list_literal_index",
+    "wall_s": 1586.83
+  },
+  "wide_expr": {
+    "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
+    "mem_limit_mb": 8192,
+    "peak_rss_mb": 7987,
+    "ran_at": "2026-11-24T03:02:00+00:00",
+    "returncode": 1,
+    "stem": "wide_expr",
+    "wall_s": 2231.22
+  },
+  "wide_recv": {
+    "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
+    "mem_limit_mb": 8192,
+    "peak_rss_mb": 6349,
+    "ran_at": "2026-11-24T03:11:29+00:00",
+    "returncode": 1,
+    "stem": "wide_recv",
+    "wall_s": 2831.49
+  }
+}
