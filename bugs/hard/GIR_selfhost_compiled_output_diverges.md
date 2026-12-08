@@ -691,6 +691,9 @@ recurs, capture `log show --predicate 'process == "kernel"'` for the minute of t
    `key_from_str` fit in bytes and `repr`/`keyobj` are rare (move behind one pointer): 72 -> 48 B halves the
    dict-table cost; `_SetSlot` 32 -> 24 B (`val_i`/`val_s` are exclusive by `tag`); `MOJO_LIST_INLINE` 4 -> 2 makes a
    list 40 B (48 B class). Together ~15% of the live bytes. Worth doing for the constant, not an answer.
+   LANDED 2026-12-08: `_DictSlot` 72 -> 56 B (the three tag fields are `int8_t`, adjacent), a dict 640 -> 496 B;
+   header census, runtimediff, gimple, stdlib compile and dylib green; the 10-minute footprint of the full run is
+   unchanged within noise (56 GB; runs vary 47-56), as predicted. `_SetSlot` and the list inline size are not done.
 3. *A conservative mark-sweep over a runtime-owned heap* (the general answer): route the runtime's `malloc` /
    `calloc` / `realloc` / `free` (and the header's, so generated `_alloc_X` is covered) to a size-class arena with
    a mark bitmap; roots are the main and coroutine stacks, `setjmp` registers and the image's `__DATA`; mark follows
