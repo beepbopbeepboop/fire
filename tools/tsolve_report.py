@@ -71,6 +71,11 @@ def parse_backend_returns(ci_path: str) -> dict:
     return funcs
 
 
+# (path, name) -> the solver's STy kind of that row ('dyn', 'int', 'str', ...), kept apart from the ctype because
+# `dyn` and a real `int` both lower to int64_t and the mismatch classes below depend on which it was.
+SOLVER_KINDS: dict = {}
+
+
 def build_solver_returns(root_path: str) -> dict:
     """Build the solver's return types for the import closure of root_path.
     
@@ -99,6 +104,7 @@ def build_solver_returns(root_path: str) -> dict:
                 # key is FuncKey: path + '\x1f' + name
                 path, name = key.split('\x1f', 1)
                 results[(path, name)] = solver_ctype
+                SOLVER_KINDS[(path, name)] = t.kind
 
     return results
 
@@ -256,6 +262,33 @@ def explain(root_path: str, wanted: str) -> int:
     return 0
 
 
+def classify_mismatch(solver_kind: str, solver_ctype: str, backend_ctype: str) -> str:
+    """Why a solver/backend pair differs, and whether it needs work.
+
+    - `refined`: the backend emitted the plain word `int64_t` (it boxes: a `str`, a list, a bool or `void`
+      returned through the universal word) where the solver names the real type. The solver is the more
+      precise side; S3 lands this by the backend adopting the solver's type.
+    - `erased`: the solver says `dyn` (the honest join of unlike kinds, or an unanimity failure) where the
+      backend picked one concrete type for an erased pointer. The solver is not wrong; S3 lands this by the
+      function returning the boxed word.
+    - `entry`: the C `main`, which must return `int` whatever the source function returns.
+    - `conflict`: both sides committed to a concrete type and they differ (`char *` vs `MojoList *`, an int
+      vs a double): one of them is wrong, and these are the rows to work."""
+    if solver_kind == 'dyn':
+        return 'erased'
+    bset = set(backend_ctype.split(','))
+    if bset == {'int64_t'}:
+        return 'refined'
+    if solver_kind == 'struct' and bset == {'char *'}:
+        # A class instance returned as the generic pointer `char *` (the backend has no layout it can
+        # name the class by); the solver's struct is the precise answer.
+        return 'refined'
+    if solver_ctype == 'void' and bset == {'int'}:
+        # the C entry point: `int main(void)` is what the platform requires of a function returning nothing.
+        return 'entry'
+    return 'conflict'
+
+
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == '--explain':
         sys.exit(explain(sys.argv[2], sys.argv[3]))
@@ -302,15 +335,19 @@ def main():
     backend_only = 0
     generated = 0
     not_emitted = 0
+    mismatch_classes = {}
 
     for solver_key, solver_ctype, bname, bctype, status in matches:
         if status == 'match':
             match_count += 1
             # Optionally print matches: print(f"MATCH: {solver_key} -> {solver_ctype}")
         elif status == 'mismatch':
-            mismatch_count += 1
             path, name = solver_key
-            print(f"MISMATCH: {path}:{name} solver={solver_ctype} backend({bname})={bctype}")
+            cls = classify_mismatch(SOLVER_KINDS.get(solver_key, ''), solver_ctype, bctype)
+            mismatch_classes[cls] = mismatch_classes.get(cls, 0) + 1
+            if cls == 'conflict' or verbose:
+                mismatch_count += cls == 'conflict'
+                print(f"{cls.upper()}: {path}:{name} solver={solver_ctype} backend({bname})={bctype}")
         elif status == 'not_emitted':
             not_emitted += 1
         elif status == 'unmatched':
@@ -327,7 +364,10 @@ def main():
 
     print(f"\nSummary:")
     print(f"  MATCH:        {match_count}")
-    print(f"  MISMATCH:     {mismatch_count}")
+    print(f"  CONFLICT:     {mismatch_count}   (both sides concrete and different: the rows to work)")
+    print(f"  REFINED:      {mismatch_classes.get('refined', 0)}   (solver names the type, backend boxed it to int64_t: S3 adopts the solver's)")
+    print(f"  ENTRY:        {mismatch_classes.get('entry', 0)}   (`main`: C requires `int`)")
+    print(f"  ERASED:       {mismatch_classes.get('erased', 0)}   (solver says dyn, backend picked a pointer type: S3 returns the boxed word)")
     print(f"  SOLVER ONLY:  {unmatched_solver}   (module compiled, function not found: the rows to look at)")
     print(f"  NOT EMITTED:  {not_emitted}   (every row of the module is unmatched: this dump did not compile it)")
     print(f"  BACKEND ONLY: {backend_only}   (annotated, synthesized or from a module the solver was not asked about;"
@@ -335,7 +375,11 @@ def main():
     print(f"  GENERATED:    {generated}   (global getters, registration stubs, coroutine bodies: never a source function)")
     print(f"  TOTAL SOLVER: {len(solver_returns)}")
     print(f"  TOTAL BACKEND: {len(backend_funcs)}")
+    if mismatch_count:
+        print(f"FAIL  tsolve-report: {mismatch_count} conflicting return type(s) (both sides concrete, different)")
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
