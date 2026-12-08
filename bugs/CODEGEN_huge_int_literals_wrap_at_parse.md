@@ -151,6 +151,24 @@ Mechanism (direction — the fix round must measure the exact sites):
 merge) keeps the folding shape out of the row until this lands; the row
 takes it — and the bases — when the residual is fixed.
 
+### The landing's own defect, measured and fixed the same day (de7d0b088)
+
+The new branch REPLACED `mojo_make_int_base`'s ordinary-path tail
+(`int64_t v = (int64_t)acc; return neg ? -v : v;`) without restoring
+it, so every SMALL `int(str)` — the ordinary case — fell off a non-void
+function: undefined behavior returning |acc| by register luck, losing
+the sign of every negative `int("...")` / `int("...", base)`. Measured
+on the merged tree: `int("-1a", 16)` answered 26 and `int("-7")`
+answered 7, flipping two pydiff corpus rows red (strings/34_int_base_
+float line 4; flow/16_nested_try line 8 — `parse_pair("-7, 3")`
+computed `7 // 3 = 2`). Non-negative small values looked right by
+luck, which is why the rest of the corpus stayed green. gcc's
+-Wreturn-type said so at every build; the verification only counted
+errors. The ordinary-path tail is restored; all eight sign shapes
+measure exact after it (including the huge negative decimal string),
+and the corpus is back to 289/292 — the three filed
+int-float-cmp-operand-swap rows, nothing else.
+
 ### Tests that prove the residual fix
 
 - The four measured shapes as pydiff corpus rows (compiled vs CPython)
