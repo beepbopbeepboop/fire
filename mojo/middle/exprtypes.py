@@ -460,6 +460,15 @@ def _async_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) -> boo
                 continue
             if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and (v.func.member == 'wait') and (not v.args) and (not getattr(v, 'kwargs', None)):
                 continue
+            if isinstance(v, CallExpr) and isinstance(v.func, (IdentExpr, MemberExpr)):
+                # Allow awaiting a callable value passed with variable arity,
+                # e.g. contextlib's _exit_wrapper/callback(*args, **kwds),
+                # inner/func(*args, **kwds), or a plain call like
+                # `await cb(exc_type, exc, tb)`. The arity/delegation
+                # decision is deferred to runtime in _gen_cpp_async_unit
+                # and _cpp_try_unpack_call / _cpp_dyn_call_expr.
+                # (Bare `await <ident>` was already accepted here.)
+                continue
             return False
     return True
 

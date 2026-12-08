@@ -6330,6 +6330,22 @@ def _find_struct_template_source(gen, module_src, name):
     return None, None
 
 
+# The line list of the module text most recently asked for. `_signature_item_positions` runs once per
+# function with a signature to check and used to `split('\\n')` the WHOLE module each time; the
+# self-hosted binary never frees, so that was a copy of every line of the module per function.
+# One module at a time: the next module's first ask replaces the entry.
+_SRC_LINES_MEMO: dict[str, list] = {}
+
+
+def _source_lines(src: str) -> list:
+    if src in _SRC_LINES_MEMO:
+        return _SRC_LINES_MEMO[src]
+    _SRC_LINES_MEMO.clear()
+    _ls: list = src.split('\n')
+    _SRC_LINES_MEMO[src] = _ls
+    return _ls
+
+
 def _signature_item_positions(module_src, fn):
     """Source positions of a function signature's runtime parameters and return
     type: `({param_name: (line, col)}, (line, col) | None)`, 1-based, read off
@@ -6337,7 +6353,7 @@ def _signature_item_positions(module_src, fn):
     Modular anchors a signature diagnostic at the offending parameter (or the
     `->` return type), not at the `def`; this is how we do the same. Empty when
     the text cannot be read (the caller then keeps the function's position)."""
-    lines = (module_src or '').split('\n')
+    lines = _source_lines(module_src or '')
     start = (getattr(fn, 'line', 0) or 0) - 1
     if start < 0 or start >= len(lines):
         return {}, None

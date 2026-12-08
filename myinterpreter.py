@@ -8405,6 +8405,11 @@ class Interpreter:
         elif op == '&':
             return current & rhs
         elif op == '|':
+            if isinstance(current, set):
+                # `s |= t` is `set.__ior__`: it adds to the SAME set, which an alias
+                # observes. (A frozenset is not a `set`, so it still rebinds.)
+                current |= rhs
+                return current
             return current | rhs
         elif op == '^':
             return current ^ rhs

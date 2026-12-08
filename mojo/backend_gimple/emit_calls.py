@@ -10517,8 +10517,15 @@ def _lower_scalar_ctor(gen, fname_raw: str, ctype: str, node: gimple_ctypes.Call
             # value, not a contract — `var x = Int64(8)` would seed an fw
             # mutable local whose later multiply must still box), while
             # `Int64(a)` / `Int64(h)` (contract-evidenced argument) do.
-            if _gex_fw._fw_evidenced_operand(gen, node.args[0], at, av,
-                                             allow_const=False):
+            # A census-seeded single-store constant ALSO records: the cast
+            # is the fixed-width BOUNDARY (the result is a fixed-width
+            # value downstream, where wrapping is the contract), so the
+            # census-proven argument's plainness propagates — the
+            # bitwise recorder's exclusion stays (no boundary, no seed:
+            # `var r = m & 255` must not start a wrapping native chain).
+            if (_gex_fw._fw_evidenced_operand(gen, node.args[0], at, av,
+                                              allow_const=False)
+                    or _gex_fw._fw_census_evidenced(gen, node.args[0], at, av)):
                 gen._fw_temps.add(t)
         if gimple_ctypes.TypeLattice.ends_in_star(at) and (gimple_ctypes.TypeLattice.is_fp16(ctype) or gimple_ctypes.TypeLattice.is_bool(ctype) or gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype)):
             # `Float64(some_struct)`/`Bool(some_struct)` is a genuinely

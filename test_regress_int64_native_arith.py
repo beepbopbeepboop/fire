@@ -426,7 +426,7 @@ def main():
     print(toggle(65))
     print(toggle(97))
 ''',
-     '97\n65\n', ['mojo_xor_word'], ['mojo_box_double']),
+     '97\n65\n', ['mojo_xor_word', 'mojo_shl_word'], ['mojo_box_double']),
     # --- bignum ordering comparisons (cmp-order fix, 2026-12-06) -------------
     # `2 ** 100 > 2 ** 99` compared the two 'I' box POINTERS as integers
     # (heap-address order, exit 0). The comparison tail routes may-be-box
@@ -446,6 +446,92 @@ def main():
 ''',
      'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
      ['mojo_cmp_ord'], []),
+    # --- single-store constant locals (the 2026-12-07 fix):
+    # a local whose ONLY store in the function is its
+    # declaration (or first straight-line assign) IS that constant
+    # everywhere, so it seeds fw provenance and the arithmetic goes native.
+    # The contract rule is enforced BY the census (boundnames'
+    # single_store_names), not bypassed: the forbidding shape is
+    # `const_expr_init_not_fw` above (var + reassigning loop = two stores,
+    # still boxes), and the three no-seed rows below pin the disqualifiers.
+    ("single_store_const_vardecl", '''\
+comptime STRIDE: Int = 16
+
+def case04(a: Int64, b: Int64) -> Int64:
+    var m = STRIDE
+    return Int64(a * m)
+
+def case05(a: Int64, b: Int64) -> Int64:
+    var x = 5 + 3 * 2
+    return Int64(x) + b
+
+def case04b(a: Int64) -> Int64:
+    m = STRIDE
+    return Int64(a * m)
+
+def main():
+    print(case04(3, 0))
+    print(case05(2, 7))
+    print(case04b(3))
+''',
+     '48\n18\n48\n', ['a * m'], ['mojo_mul_word', 'mojo_add_words']),
+    # Hole 1 (nested bodies): a store inside a nested def counts against the
+    # outer name — fire's current semantics make that store an inner local
+    # (the value proves the outer m survives at 16: 5*16=80, matching the
+    # interpreter and CPython), but the census is conservative over EVERY
+    # nested store: a captured write must disqualify, and so must the
+    # over-count of a same-named inner local.
+    ("single_store_nested_write_no_seed", '''\
+def outer(a: Int64) -> Int64:
+    var m = 16
+    def inner(q: Int64) -> Int64:
+        m = q + 1
+        return Int64(m)
+    inner(1)
+    return Int64(a * m)
+
+def main():
+    print(outer(5))
+''',
+     '80\n', ['mojo_mul_word'], []),
+    # Hole 2 (re-declaration): a block-scoped `var` shadow is a second store
+    # of the name — the outer m keeps no seed (both reads go through the
+    # helpers: 3+5 and -1*16).
+    ("single_store_block_shadow_no_seed", '''\
+def f(a: Int64) -> Int64:
+    var m = 16
+    if a > 0:
+        var m = 5
+        return Int64(a + m)
+    return Int64(a * m)
+
+def main():
+    print(f(3))
+    print(f(-1))
+''',
+     '8\n-16\n', ['mojo_mul_word', 'mojo_add_words'], []),
+    # Expression-position bindings disqualify whatever the statement count
+    # says (the census's second accumulator): a walrus rebinds for real
+    # (m = 16, so 2*16), a comprehension target is the documented
+    # current-scope leak — neither may seed.
+    ("single_store_expr_bound_no_seed", '''\
+comptime STRIDE: Int = 16
+
+def wshape(a: Int64) -> Int64:
+    var m = 1
+    q = (m := STRIDE)
+    return Int64(a * m)
+
+def cshape(a: Int64) -> Int64:
+    var m = 1
+    q = [m for m in [5]]
+    return Int64(a * m)
+
+def main():
+    print(wshape(2))
+    print(cshape(2))
+''',
+     '32\n2\n', ['mojo_mul_word'], []),
 ]
 
 

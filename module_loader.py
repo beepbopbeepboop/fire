@@ -875,6 +875,31 @@ def module_name_for_path(path: str) -> str:
     return os.path.splitext(rel)[0].replace('/', '_').replace('-', '_')
 
 
+_IMPORTED_NAMES_MEMO: dict[str, set] = {}
+
+
+def scan_imported_names(src_content):
+    """Every word on a `from <module> import ...` line of `src_content`.
+
+    A struct name a function returns is an IMPORTED struct exactly when it is a
+    word on such a line. This replaces a per-function
+    `re.search(r'^\\s*from\\s+[\\w.]+\\s+import\\b.*\\b' + name + r'\\b', src, re.M)`, which
+    rescanned the whole source once per function returning a capitalised name; in the
+    self-hosted binary the regex engine allocates per start position and never frees
+    (measured: 50 GB of a 57 GB allocation sample on `--dump-full fire.py`). One pass
+    per source text, the answer kept for the next ask."""
+    if src_content in _IMPORTED_NAMES_MEMO:
+        return _IMPORTED_NAMES_MEMO[src_content]
+    _names: set = set()
+    for _il in src_content.split('\n'):
+        _im = re.match(r'^\s*from\s+[\w.]+\s+import\b(.*)', _il)
+        if _im:
+            for _w in re.findall(r'\w+', _im.group(1)):
+                _names.add(_w)
+    _IMPORTED_NAMES_MEMO[src_content] = _names
+    return _names
+
+
 class ModuleLoader:
     """Loads and caches Mojo modules from stdlib."""
 
@@ -1276,9 +1301,7 @@ class ModuleLoader:
                         # as the definition's `X *`).
                         if (isinstance(return_type, str) and c_return_type == 'int64_t'
                                 and re.match(r'^[A-Z]\w*$', return_type.strip())
-                                and re.search(r'^\s*from\s+[\w.]+\s+import\b.*\b'
-                                              + re.escape(return_type.strip()) + r'\b',
-                                              src_content, re.M)):
+                                and return_type.strip() in scan_imported_names(src_content)):
                             c_return_type = f'struct {return_type.strip()} *'
                         # An `out` parameter is the result: the definer emits the
                         # function void and writes through the pointer, so the

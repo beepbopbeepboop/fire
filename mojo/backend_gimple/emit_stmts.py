@@ -814,6 +814,37 @@ def _gen_stmt_VarDecl(gen, node):
                                 and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF))
             else:
                 _fw_seed = _gex_fw._fw_store_evidence(gen, node.value, v)
+                if not _fw_seed:
+                    # Single-store analysis (the 2026-12-07 constant-locals fix):
+                    # an unannotated declaration whose name is stored exactly
+                    # ONCE in the whole function — this declaration — is that
+                    # constant everywhere: no later store can change it and no
+                    # overflow loop can reach it, so the arithmetic on it IS
+                    # the arithmetic on a constant the evidence rules already
+                    # accept. The contract rule is enforced BY the census, not
+                    # bypassed: `var x = 1 + 2` followed by a reassigning loop
+                    # is two stores (flow/20's shape, `const_expr_init_not_fw`
+                    # in test_regress), and closure-capture writes, block
+                    # shadows, loop/branch stores, walrus and comprehension
+                    # targets all put the count at 2 or mark the name
+                    # ineligible (`boundnames.single_store_names`).
+                    _cv = _gex_fw._eval_const_int_fold(gen, node.value)
+                    if (_cv is not None and isinstance(_cv, int)
+                            and not isinstance(_cv, bool)
+                            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
+                            and _as_str(node.name)
+                            in _gex_fw._fw_single_store_names(gen)):
+                        # The TWO-SET design: the mark goes to
+                        # `_fw_const_locals`, NOT `_fw_locals`. Arithmetic
+                        # EVIDENCE consults both (the name IS its one declared
+                        # constant — `var m = STRIDE; a * m` goes native);
+                        # the CONTRACT side does not: the shift arm's gate
+                        # reads `_fw_locals` alone, so `1 << n` with a
+                        # census-seeded n = 63 still answers 2**63 through the
+                        # helper, not the native wrap (measured: seeding
+                        # `_fw_locals` made the contract gate fire and the
+                        # shift answer INT64_MIN).
+                        gen._fw_const_locals.add(_as_str(node.name))
             ginf._fw_set_local(gen, node.name, _fw_seed)
     else:
         ctype = gen._resolve_type(node.type_ann)
@@ -2692,8 +2723,27 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # This is how `var x = a + 1` (case16) and `var x = a` (case22) keep
         # the chain native: the fw temp the RHS produced re-asserts the name.
         from mojo.backend_gimple import emit_exprs as _gex_fw
-        ginf._fw_set_local(gen, tname,
-                           _gex_fw._fw_store_evidence(gen, node.value, v))
+        _fw_assign_seed = _gex_fw._fw_store_evidence(gen, node.value, v)
+        if not _fw_assign_seed:
+            # Single-store analysis (the 2026-12-07 constant-locals fix),
+            # the first-assignment twin of the VarDecl hook: `x = STRIDE` as
+            # this function's ONLY store of x — in a straight-line position —
+            # makes x that constant everywhere from here on. The seed lands
+            # at THIS statement in lowering order, so reads before it see the
+            # unseeded name; any later store (or any store anywhere in a
+            # nested/conditional position, which the census marks ineligible)
+            # puts the count at 2 and disqualifies both sides. The contract
+            # rule holds: flow/20's `x = 1` + reassigning loop is two stores.
+            _cv = _gex_fw._eval_const_int_fold(gen, node.value)
+            if (_cv is not None and isinstance(_cv, int)
+                    and not isinstance(_cv, bool)
+                    and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
+                    and _as_str(tname) in _gex_fw._fw_single_store_names(gen)):
+                # Two-set design, as the VarDecl hook above: `_fw_const_locals`
+                # (arithmetic evidence), NOT `_fw_locals` (the contract side
+                # the shift arm reads).
+                gen._fw_const_locals.add(_as_str(tname))
+        ginf._fw_set_local(gen, tname, _fw_assign_seed)
     elif isinstance(node.target, gimple_ctypes.MemberExpr):
         # `sys.argv = [...]` — a whole-list rebind. Reads lower to
         # mojo_get_argv() (see _lower_MemberExpr's sys/argv case), so the
@@ -3621,6 +3671,20 @@ def _gen_stmt_AugAssignStmt(gen, node):
         if gimple_ctypes.TypeLattice.is_list(_as_str(_ir_t)):
             gen._rt_void('mojo_list_extend',
                          [f"{_as_str(_it_v)}", f"{_as_str(_ir_v)}"])
+            return
+    # `s |= other` on a set is Python's IN-PLACE `set.__ior__`: it adds `other`'s elements to the
+    # SAME set. The fake BinaryOp below is `s = s | other`, which builds a whole new set (every
+    # element re-added, strings strdup'd) and leaves the old one behind; the compiler's own
+    # accumulation loops (`acc |= walk(child)`, 108 of them) were quadratic in that, and the
+    # self-hosted binary never frees the discarded copies (a live-allocation sample of
+    # `--dump-full fire.py` put ~2 GB of 25 in `mojo_set_union` alone).
+    if (base_op == '|'
+            and isinstance(node.target, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_set(_as_str(gen._type_of(node.target.name)))):
+        _st_t, _st_v = gen.lower_expr(node.target)
+        _sr_t, _sr_v = gen.lower_expr(node.value)
+        if gimple_ctypes.TypeLattice.is_set(_as_str(_sr_t)):
+            gen._rt_void('mojo_set_update', [f"{_as_str(_st_v)}", f"{_as_str(_sr_v)}"])
             return
     if base_op in ('//', '**', '+', '-', '*', '/', '%', '|', '&', '^', '<<', '>>', '@'):
         if (base_op == '|'
