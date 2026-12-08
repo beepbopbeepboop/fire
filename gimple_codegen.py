@@ -4184,6 +4184,7 @@ class GimpleGen:
         'mojo_box_double':           ('double',    ['int64_t']),
         'mojo_box_int':              ('int64_t',   ['int64_t']),
         'mojo_int_of_word':          ('int64_t',   ['int64_t']),
+        'mojo_int_of_double':        ('int64_t',   ['double']),
         'mojo_box_word':             ('int64_t',   ['int64_t']),
         'mojo_truthy_word':          ('int',       ['int64_t']),
         'mojo_list_set_kinds':       ('void',      ['MojoList *', 'const char *']),

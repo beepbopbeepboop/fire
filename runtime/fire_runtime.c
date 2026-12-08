@@ -925,6 +925,7 @@ MojoList *mojo_exc_args(void *obj) {
 #define _MOJO_EXC_TAG_FILENOTFOUND 1834506930
 #define _MOJO_EXC_TAG_OSERROR 2131477727
 #define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
+#define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
 
 int64_t _mojo_exc_type = 0;
 /* The value a `StopIteration` carries (`raise StopIteration(5)`, a generator's `return 5`, a
@@ -3032,7 +3033,7 @@ int64_t mojo_int_of_word(int64_t w)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'd') return (int64_t)mojo_box_double(w);
+        if (bx->kind == 'd') return mojo_int_of_double(mojo_box_double(w));
         if (bx->kind == 'i') return w;
         /* An unbounded int is already an int: `int(big)` is itself. */
         if (bx->kind == 'I') return w;
@@ -3501,6 +3502,80 @@ static int64_t _bi_result(MojoBigInt *a)
     if (ok) { _bi_free(a); return v; }
     w = _bi_box(a);
     return w;
+}
+
+/* ── int(float): exact past ±2^63 ────────────────────────────────────────────
+ *
+ * Plan item 3 of bugs/CODEGEN_arbitrary_precision.md added the BigInt, but the
+ * CONVERSION path still ran a C `(int64_t)` cast on the double. That cast is
+ * undefined for a value outside the destination range, and both arm64 and
+ * x86_64 implement it as a SATURATION trap: `int(1e300)` answered INT64_MAX
+ * and `int(-1e300)` INT64_MIN with exit 0 — a plausible wrong value nothing
+ * told the caller about (the 2026-12-07 coercion-site sweep, fixed
+ * 2026-12-08). CPython
+ * answers the double's EXACT integer value (1e300 is 301 digits), which is the
+ * value a binary double really holds.
+ *
+ * A finite double is `mant * 2^shift` with `mant < 2^53` an exact integer. The
+ * values that reach the bigint arm are outside ±2^63, so their unbiased
+ * exponent is >= 63 > 52 and `shift` is POSITIVE: the fraction, if any, has
+ * already been multiplied out — the exact value IS `mant << shift`. (The
+ * in-range arm below truncates toward zero, which is where a fraction can
+ * still be dropped.)
+ *
+ * inf and NaN have no integer value: CPython raises OverflowError and
+ * ValueError respectively, and neither raise existed in the compiled path at
+ * all, so `int(float("inf"))` answered INT64_MAX. */
+int64_t mojo_int_of_double(double v)
+{
+    if (isnan(v)) {
+        mojo_raise_value_error((char *)"cannot convert float NaN to integer");
+        return 0;  /* unreached */
+    }
+    if (isinf(v)) {
+        mojo_raise_overflow_error((char *)"cannot convert float infinity to integer");
+        return 0;  /* unreached */
+    }
+    /* `2^63` spelled as a double is exact, and the upper bound is EXCLUSIVE:
+     * INT64_MAX as a double is 2^63, so `v < 2^63` also admits every value
+     * that truncates into range, and `-2^63` (INT64_MIN) is inclusive. */
+    if (v >= -9223372036854775808.0 && v < 9223372036854775808.0)
+        return (int64_t)v;
+    {
+        uint64_t bits;
+        int neg, e, shift;
+        uint64_t mant, u;
+        MojoBigInt *a;
+        memcpy(&bits, &v, sizeof bits);
+        neg = (int)(bits >> 63);
+        e = (int)((bits >> 52) & 0x7ff);
+        /* e is 1..2046 here (0 would be a subnormal, < 2^-1022, never outside
+         * int64; 2047 is inf/NaN, handled above). */
+        mant = (1ULL << 52) | (bits & 0xfffffffffffffULL);
+        shift = e - 1075;                 /* unbiased exponent - 52 */
+        a = _bi_new(3);
+        if (!a) {
+            mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
+            return 0;  /* unreached */
+        }
+        u = mant;
+        while (u) { a->d[a->n++] = (int64_t)(u % 1000000000ULL); u /= 1000000000ULL; }
+        a->sign = a->n ? 1 : 0;
+        if (shift > 0) {
+            MojoBigInt *sh = _bi_shl(a, shift);
+            _bi_free(a);
+            a = sh;
+        } else if (shift < 0) {
+            /* Unreachable for the values this arm admits (see above); kept so
+             * a future relaxation of the bound cannot shift by a negative. */
+            MojoBigInt *sh = _bi_sar(a, -shift);
+            _bi_free(a);
+            a = sh;
+        }
+        if (!a) return 0;
+        if (a->sign && neg) a->sign = -1;
+        return _bi_result(a);
+    }
 }
 
 /* See the header. The shared kind-'n' box is the only word that IS None when
@@ -8657,6 +8732,35 @@ int64_t mojo_ord(char *s) {
 }
 
 char *mojo_chr(int64_t code) {
+    /* CPython's contract, which this helper did not have AT ALL: the argument
+     * is a Unicode code point in [0, 0x110000), and anything else raises
+     * ValueError("chr() arg not in range(0x110000)"). Without the check the
+     * cast below truncated whatever word reached it — `chr(2**100)` printed
+     * the low byte of the box POINTER and `chr(-5)` printed 0xFB, both with
+     * exit 0, so a `try/except ValueError` around either never caught.
+     * (the 2026-12-07 coercion-site sweep, fixed 2026-12-08.)
+     *
+     * The kind dispatch matters: the argument travels as this codebase's one
+     * 64-bit word, so a bignum is an 'I' box (its address is positive and
+     * huge) and a float is a 'd' box. CPython raises ValueError for a
+     * too-large INTEGER and TypeError for a float ("'float' object cannot be
+     * interpreted as an integer"), so the two cannot share a check. */
+    if (mojo_is_boxed(code)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)code;
+        if (bx->kind == 'd') {
+            mojo_raise_type_error((char *)"'float' object cannot be interpreted as an integer");
+            return mojo_char_to_str(0);  /* unreached */
+        }
+        if (bx->kind == 'I') {
+            mojo_raise_value_error((char *)"chr() arg not in range(0x110000)");
+            return mojo_char_to_str(0);  /* unreached */
+        }
+        code = mojo_box_int(code);
+    }
+    if (code < 0 || code > 0x10FFFF) {
+        mojo_raise_value_error((char *)"chr() arg not in range(0x110000)");
+        return mojo_char_to_str(0);  /* unreached */
+    }
     return mojo_char_to_str((char)code);
 }
 
@@ -16063,6 +16167,23 @@ void mojo_raise_value_error(char *detail) {
     mojo_raise();
 }
 
+/* `OverflowError: <detail>` — the fourth member of the raise-unwind family
+ * above, same sequence and the same hardcoded-tag derivation
+ * (`zlib.crc32(b"OverflowError") & 0x7fffffff`), so a compiled
+ * `except OverflowError:` catches it. Needed by two conversions that used to
+ * answer a silently wrong value where CPython raises: `int(float)` on an
+ * infinity (see mojo_int_of_double) and range() on a bound too large to
+ * materialize. */
+void mojo_raise_overflow_error(char *detail) {
+    char msg[256];
+    snprintf(msg, sizeof msg, "OverflowError: %s", detail ? detail : "?");
+    char *heap_msg = strdup(msg);
+    mojo_exc_type_set(_MOJO_EXC_TAG_OVERFLOWERROR);
+    mojo_exc_msg_set(heap_msg);
+    mojo_exc_obj_set(heap_msg);
+    mojo_raise();
+}
+
 /* `x, y = <iterable>` with the wrong number of elements. CPython's three
  * spellings, verbatim:
  *   too few, plain:   not enough values to unpack (expected N, got M)
@@ -21910,16 +22031,144 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
 }
 
 
+/* ── range(): refuse a bound this representation cannot materialize ──────────
+ *
+ * `mojo_range`/`mojo_range3` build a real MojoList, so a range VALUE is
+ * materialized (a `for i in range(n)` never comes through here — it lowers to
+ * a counted C loop — but `r = range(n)` / `r[i]` / `len(r)` do). A bignum
+ * bound is an 'I' box, so its WORD is the box's heap address: `range(2**100)`
+ * used to read that address as the stop and start appending ~10^17 elements —
+ * OOM-killed, or still running at a 20 s timeout, with no answer for the
+ * caller (the 2026-12-07 coercion-site sweep, fixed 2026-12-08).
+ *
+ * The chosen semantics are a REFUSAL at the materialization site: CPython's
+ * own range is lazy, but this representation is a list, and CPython raises
+ * exactly this error when a range is materialized into one whose length does
+ * not fit `Py_ssize_t` (`list(range(2**100))`). Refusing here turns “no answer
+ * at all, and the machine pays for the attempt” into a catchable
+ * OverflowError with CPython's message. A lazy range object is the other
+ * direction the bug doc records; it is a real feature (every consumer of a
+ * list-shaped range), not this fix. */
+static int64_t _range_bound_word(int64_t w)
+{
+    if (!mojo_is_boxed(w)) return w;
+    {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'I') {
+            mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
+            return 0;  /* unreached */
+        }
+        if (bx->kind == 'd') {
+            /* CPython: "'float' object cannot be interpreted as an integer". */
+            mojo_raise_type_error((char *)"'float' object cannot be interpreted as an integer");
+            return 0;  /* unreached */
+        }
+        return mojo_box_int(w);
+    }
+}
+
+/* The number of elements `range(start, stop, step)` has, or -1 when it does
+ * not fit int64_t (the materializer refuses that). The span is computed in
+ * 128 bits: stop - start can be 2^64-1 for two plain words. */
+static int64_t _range_count(int64_t start, int64_t stop, int64_t step)
+{
+    __int128 n, span;
+    if (step > 0) {
+        if (start >= stop) return 0;
+        span = (__int128)stop - (__int128)start;
+        n = (span + (__int128)step - 1) / (__int128)step;
+    } else if (step < 0) {
+        if (start <= stop) return 0;
+        span = (__int128)start - (__int128)stop;
+        n = (span + -(__int128)step - 1) / -(__int128)step;
+    } else {
+        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
+        return -1;  /* unreached */
+    }
+    if (n > (__int128)INT64_MAX) return -1;
+    return (int64_t)n;
+}
+
 void *mojo_range(int64_t start, int64_t stop) {
-    MojoList *l = mojo_list_new();
+    MojoList *l;
+    int64_t n;
+    start = _range_bound_word(start);
+    stop  = _range_bound_word(stop);
+    n = _range_count(start, stop, 1);
+    if (n < 0) {
+        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
+        return NULL;  /* unreached */
+    }
+    l = mojo_list_new();
     for (int64_t i = start; i < stop; i++)
         mojo_list_append_int(l, i);
     mojo_list_set_kinds_uniform(l, MOJO_KIND_INT);
     return l;
 }
 
+/* A bignum STEP (|step| >= 2^63 > any plain-word span's magnitude) leaves at
+ * most two elements, but they can still be exact: `range(-2**63, 2**63-1,
+ * 2**63)` is [-2^63, 0] in CPython. Walk in 128 bits so the second element's
+ * addition cannot overflow the word. */
+static void _range_append_big_step(MojoList *l, int64_t start, int64_t stop,
+                                   MojoBigInt *bi)
+{
+    unsigned __int128 mag = 0;
+    int too_big = 0;
+    int sign = bi->sign;
+    __int128 i;
+    if (sign == 0) {
+        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
+        return;
+    }
+    for (int64_t k = bi->n - 1; k >= 0; k--) {
+        unsigned __int128 v = mag * 1000000000u + (uint64_t)bi->d[k];
+        if (v < mag) { too_big = 1; break; }   /* > 2^128, certainly > any span */
+        mag = v;
+        if (mag > (unsigned __int128)UINT64_MAX) { too_big = 1; break; }
+    }
+    if (too_big) {
+        /* |step| > every plain-word span, so the sequence is empty or one
+         * element — decided entirely by the direction. */
+        if ((sign > 0 && start < stop) || (sign < 0 && start > stop))
+            mojo_list_append_int(l, start);
+        return;
+    }
+    i = (__int128)start;
+    for (;;) {
+        if (sign > 0 ? i >= (__int128)stop : i <= (__int128)stop) break;
+        if (i < (__int128)INT64_MIN || i > (__int128)INT64_MAX) break;
+        mojo_list_append_int(l, (int64_t)i);
+        i += (sign > 0 ? (__int128)mag : -(__int128)mag);
+    }
+}
+
 void *mojo_range3(int64_t start, int64_t stop, int64_t step) {
-    MojoList *l = mojo_list_new();
+    MojoList *l;
+    int64_t n;
+    start = _range_bound_word(start);
+    stop  = _range_bound_word(stop);
+    if (mojo_is_boxed(step)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)step;
+        if (bx->kind == 'I') {
+            l = mojo_list_new();
+            _range_append_big_step(l, start, stop,
+                                   (MojoBigInt *)(intptr_t)bx->bits);
+            mojo_list_set_kinds_uniform(l, MOJO_KIND_INT);
+            return l;
+        }
+        if (bx->kind == 'd') {
+            mojo_raise_type_error((char *)"'float' object cannot be interpreted as an integer");
+            return NULL;  /* unreached */
+        }
+        step = mojo_box_int(step);
+    }
+    n = _range_count(start, stop, step);
+    if (n < 0) {
+        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
+        return NULL;  /* unreached */
+    }
+    l = mojo_list_new();
     if (step > 0) {
         for (int64_t i = start; i < stop; i += step)
             mojo_list_append_int(l, i);
