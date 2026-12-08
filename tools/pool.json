@@ -39,7 +39,8 @@
       "kind": "opencode",
       "recover_hours": 0,
       "class": "mid",
-      "note": "Local oMLX server at http://127.0.0.1:8000 — Qwen4-35B-A3B (-oQ4e-mtp), the model the owner is running. MID tier on the owner's word (2026-12-08): it takes bugs/mid/, not the easy queue; add \"also\": [\"easy\"] if the local worker should cover easy too. Renamed from inkling-local the same day (\"inkling becomes qwen4\"); oMLX still lists Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp. The pool's default_slot (a manual spawn pins it whatever the doc's class)."
+      "also": ["easy"],
+      "note": "Local oMLX server at http://127.0.0.1:8000 — Qwen4-35B-A3B (-oQ4e-mtp), the model the owner is running. MID tier on the owner's word (2026-12-08), taking BOTH bugs/mid/ and the easy queue (also: [easy], the owner's same day) — the haiku pattern with the tiers the other way round. Renamed from inkling-local the same day (\"inkling becomes qwen4\"); oMLX still lists Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp. The pool's default_slot (a manual spawn pins it whatever the doc's class)."
     },
     {
       "name": "llama-work",
@@ -120,7 +121,7 @@
     "ORCH_REVIEW"
   ],
   "classes": {
-    "easy": "bugs/*.md, everything not in mid/ or hard/ (haiku and the free slots; the local oMLX slot is mid)",
+    "easy": "bugs/*.md, everything not in mid/ or hard/ (haiku, the free slots, and qwen4-local)",
     "mid": "bugs/mid/*.md (Haiku, qwen4-local)",
     "hard": "bugs/hard/*.md (Opus 5.5)",
     "escalate_after": 2,
