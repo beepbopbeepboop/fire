@@ -1,37 +1,44 @@
 # CODEGEN: `for k in d` yields the key TEXT, so an int-keyed dict disagrees with `d.keys()`
 
-Status: open, measured 2026-12-02, split out of the (now closed) containers
-corpus round. `d.keys()` / `d.items()` / `sorted(d)` hand back key OBJECTS —
-`mojo_dict_keys` contributes each slot's key under its own kind (`i` for a
-`keykind == 2` slot, the None box, the tuple for a container key, the text
-otherwise) with a per-slot kinds row, and `gen._dict_key_types` types the
-result. Dict ITERATION did not move with them: `_gen_for_dict` lowers
-`for k in d` through `mojo_dict_iter_key`, which still returns the key's TEXT.
+Status: FIXED 2026-12-08 — the measured shape below now matches CPython. The
+round applied the KEY DOMAIN to ITERATION, as the next step named: a bare
+`for k in d` decides from `emit_infra._dict_key_of` (the same table
+`d.keys()`/`d.items()`/`sorted(d)` type their views with) and
 
-Measured shape:
+- `int` (an observed integer store, or an annotated `Dict[Int, V]` name) —
+  the existing integer iterator (`mojo_dict_iter_key_int`), target `int64_t`;
+- `str` — the text iterator (`mojo_dict_iter_key`), unchanged, the fast path;
+- `mixed` (only the runtime knows each slot's kind: a dict that crossed a
+  function boundary, an untyped key word) — the loop iterates the SAME
+  `mojo_dict_keys` view `for k in d.keys()` does, so the two spellings cannot
+  disagree by construction. `_gen_for_list`'s kinds-aware read then binds the
+  key OBJECT (boxed word; every consumer already dispatches on it — print,
+  f-strings, arithmetic, string methods, dict lookup, membership).
 
-    squares = {}
-    for i in range(-2, 4):
-        squares[i] = i * i
-    print(sorted(squares.keys()))   # [-2, -1, 0, 1, 2, 3]   (key objects)
-    for k in squares:
-        print(k)                    # '-2', '-1', ...        (key text)
+A tuple target over a mixed dict keeps the text iterator: its lowering
+unpacks the key's CHARACTERS (`for a, b in {"xy": 1}`), which a boxed key
+word cannot express, and an integer key there is CPython's TypeError the
+iterator already raises. The `mojo_dict_order_indices` walk is unchanged.
 
-CPython prints the integer in both. `_int_keyed_dicts` already names an
-ANNOTATED `Dict[Int, V]` local, and `_int_dict_loop_source`
-(`emit_loops.py`) uses it to route `d` / `d.keys()` / `d.items()` through the
-integer-key runtime entry points (`mojo_dict_items_int`) — but a dict whose
-keys the compiler only saw STORED (`squares[i] = i * i`) is not in that set.
+The consumer ABI was checked against the boxed-word path that `.keys()` loops
+have always used: stringification/`len`/`startswith`/`+`/`==`/`in`, use as a
+dict key, arithmetic and comparison on the `int` domain, and tuple-key
+subscripting all match CPython. `tools/pydiff.py tools/pydiff_corpus` is
+292/292 OK after the change.
 
-Next step: apply the same KEY-DOMAIN table `d.keys()` now uses
-(`gen._dict_key_types`, `emit_infra._dict_key_of`) to `_gen_for_dict`'s
-`int_keys` decision and to the iterator's key accessor, so a loop over an
-int-domain dict binds the integer (a `for` over a STR-domain dict keeps the
-text it has always produced). That changes the loop ABI for every dict loop,
-so it wants its own round: every consumer of a dict loop target — a dict
-lookup key, a stringification, an attribute read — must be checked against
-the new kind. The `mojo_dict_order_indices`-based walk and
-`mojo_dict_iter_key`'s text spelling stay for the str domain.
+The two key-OBJECT gaps this doc used to carry (a bool key reading back as
+`1`, a bytes key's view yielding its text) are unchanged, together with a
+third measured on this round (a boxed integer key filing a text entry), and
+now live in `bugs/CODEGEN_dict_key_slot_loses_key_object_or_domain.md`.
+
+## Done when
+
+`test_gimple_runner.py`'s `gimple_dict_iteration_yields_key_objects` passes:
+it CPython-compares the four loop decisions above plus the tuple-target
+refusal, and it FAILED before this round (`for k in squares: print(k + 1)`
+printed `-21`). Run:
+
+    python3 tools/memslot.py --gb 8 --label x -- python3 test_gimple_runner.py
 
 Two smaller gaps in the same views, measured on the same round and NOT fixed:
 

@@ -2662,6 +2662,17 @@ def claim_loop_iterable_temp(gen, node, val: str, ctype: str) -> None:
     leaking it."""
     if not is_fresh_container_operand(gen, node, val):
         return
+    claim_fresh_temp(gen, val, ctype)
+
+
+def claim_fresh_temp(gen, val: str, ctype: str) -> None:
+    """Register `val` — a value the caller KNOWS is fresh and that only the
+    statement in hand consumes — for free at that statement's end, with the
+    matching cleanup thunk so an exception unwinding through it cannot leak
+    it. The half of `claim_loop_iterable_temp` that does not ask whether the
+    operand is fresh, for a lowering that CONSTRUCTED the value itself (a
+    `for k in d` over a runtime-keyed dict builds the keys() view, which no
+    source expression names)."""
     push_fn = owned_push_fn_for(gen, val, ctype)
     free_fn = owned_free_fn_for(gen, val, ctype)
     if push_fn == '' or free_fn == '':
