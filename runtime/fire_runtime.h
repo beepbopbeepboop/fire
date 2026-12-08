@@ -840,25 +840,8 @@ int64_t mojo_bigint_shl(int64_t a, int64_t b);    /* a << b as a word/box */
 int64_t mojo_shl_word(int64_t a, int64_t b);      /* a << b, kind-dispatched */
 int64_t mojo_sar_word(int64_t a, int64_t b);      /* a >> b, kind-dispatched */
 int64_t mojo_neg_word(int64_t v);                 /* -x for a word of unknown kind */
-/* Bitwise `& | ^ ~` on words of unknown kind (the compiled `& | ^ ~`
- * bignum gap, 2026-12-06): native C on plain words, the limb vector for
- * an 'I' box (Python's infinite two's complement — a negative operand is
- * sign-extended forever, and ~x is -x-1 exactly), a TypeError for a
- * non-int box. `~` cannot be native C on a box WORD either: an 'I' box's
- * `bits` is the limb vector pointer, so `~` must negate and subtract one
- * (or convert) rather than complement the pointer. */
-int64_t mojo_and_word(int64_t a, int64_t b);        /* a & b, unbounded ints */
-int64_t mojo_or_word(int64_t a, int64_t b);         /* a | b, unbounded ints */
-int64_t mojo_xor_word(int64_t a, int64_t b);        /* a ^ b, unbounded ints */
-int64_t mojo_bnot_word(int64_t v);                  /* ~v, unbounded ints */
 int64_t mojo_sub_words(int64_t a, int64_t b);     /* a - b, unbounded ints included */
 int mojo_cmp_word(int64_t a, int64_t b);          /* -1/0/1, unbounded ints included */
-/* Python's ordering (`< <= > >=`) for words whose kind is a run-time fact,
- * answering _Bool directly so NaN is False for all four. op: 0='<', 1='<=',
- * 2='>', 3='>=' (the _ORD_CMP_OPS / MOJO_CMP_OP_* encoding). 'I' operands
- * compare exactly — against each other and against a double's exact
- * mantissa*2**e value; 'd' operands keep native double semantics. */
-int mojo_cmp_ord(int64_t a, int64_t b, int64_t op);
 int64_t mojo_mul_word(int64_t a, int64_t b);     /* str*int repeats (a str box/ptr), else integer mul */
 MojoList *mojo_iter_word(int64_t v);   /* list / dict keys / set / str / bytes of a word of unknown kind */
 /* Compiled-generator signatures (filled by each unit's constructor) and the

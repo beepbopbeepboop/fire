@@ -3121,17 +3121,18 @@ static MojoBigInt *_bi_mul(const MojoBigInt *a, const MojoBigInt *b)
     MojoBigInt *r = _bi_new(a->n + b->n);
     if (!r) return NULL;
     for (int64_t i = 0; i < a->n; i++) {
+        int64_t carry = 0;
         for (int64_t j = 0; j < b->n; j++) {
-            int64_t v = r->d[i + j] + a->d[i] * b->d[j];
+            int64_t v = r->d[i + j] + a->d[i] * b->d[j] + carry;
             r->d[i + j] = v % 1000000000LL;
-            int64_t carry = v / 1000000000LL;
-            int64_t k = i + j + 1;
-            while (carry) {
-                int64_t v = r->d[k] + carry;
-                r->d[k] = v % 1000000000LL;
-                carry = v / 1000000000LL;
-                k++;
-            }
+            carry = v / 1000000000LL;
+        }
+        int64_t k = i + b->n;
+        while (carry) {
+            int64_t v = r->d[k] + carry;
+            r->d[k] = v % 1000000000LL;
+            carry = v / 1000000000LL;
+            k++;
         }
     }
     r->n = a->n + b->n;
@@ -3348,11 +3349,7 @@ static int _box_spelled_by_kind(int64_t v);
 static int _key_is_int_text(const char *p);
 
 /* The BigInt a word stands for: its own vector for an 'I' box, else the word as
- * an int64. NULL only on allocation failure. The 'I' vector is BORROWED —
- * the box owns it, so a caller that frees the result must check
- * `_bi_word_is_big` first (mojo_add_words' rule; freeing a borrowed 'I'
- * vector leaves the operand dangling — the shift/divmod helpers used to
- * do exactly that and a second shift of the same box crashed). */
+ * an int64. NULL only on allocation failure. */
 static MojoBigInt *_bi_of_word(int64_t w)
 {
     if (mojo_is_boxed(w)) {
@@ -3363,16 +3360,6 @@ static MojoBigInt *_bi_of_word(int64_t w)
         return _bi_from_i64(0);
     }
     return _bi_from_i64(w);
-}
-
-/* True when `w` is an 'I' box whose limb vector `_bi_of_word` hands back
- * borrowed — the box owns it, so the caller must not free it. The
- * arithmetic helpers free only what they own (mojo_add_words' rule); the
- * shift/divmod helpers used to free a borrowed 'I' vector and left the
- * operand dangling (a second shift of the same box crashed). */
-static int _bi_word_is_big(int64_t w)
-{
-    return mojo_is_boxed(w) && ((MojoBox *)(intptr_t)w)->kind == 'I';
 }
 
 /* A BigInt result as the word model wants it: the bare int64 when it fits,
@@ -12842,9 +12829,6 @@ int mojo_word_eq(int64_t a, int64_t b)
     return mojo_value_eq(a, b, MOJO_EQ_UNKNOWN);
 }
 
-/* Forward declaration for _bi_cmp_double (defined later). */
-static int _bi_cmp_double(int64_t a, int64_t d);
-
 /* `a == b` where at least one side is a TAGGED word (a box whose kind only
  * the runtime knows): `None` is equal only to `None`, a float box compares
  * NUMERICALLY with an int (`0.0 == 0` is True), a bool/int box by payload,
@@ -12892,41 +12876,15 @@ int mojo_box_eq(int64_t a, int64_t b)
             }
             if (ax->kind == 'p' || bx->kind == 'p') return 0;
             if (ax->kind == 'd' || bx->kind == 'd') {
-                /* 'd' box vs 'v'/'i'/'b' box: CPython compares exactly.
-                 * Fast path: promote to double; if unequal, answer is final.
-                 * If equal but int outside +-2**53, slow path via _bi_cmp_double. */
-                int ad = (ax->kind == 'd');
-                double dd = ad ? mojo_double_from_bits(ax->bits) : mojo_double_from_bits(bx->bits);
-                int64_t int_word = ad ? bx->bits : ax->bits;  /* 'v'/'i'/'b' boxes hold int in bits. */
-                if (dd != dd) return 0;  /* NaN: not equal to anything. */
-                double int_as_double = (double)int_word;
-                if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
-                /* Fast path said equal. Check if int is exactly representable. */
-                if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) return 1;
-                /* Slow path: exact comparison via _bi_cmp_double.
-                 * Create a temporary 'I' box from the int_word. */
-                int64_t i_box = _bi_result(_bi_from_i64(int_word));
-                int c = _bi_cmp_double(i_box, ad ? bx->bits : ax->bits);
-                return c == 0;
+                double da = (ax->kind == 'd') ? mojo_double_from_bits(ax->bits)
+                                              : (double)ax->bits;
+                double db = (bx->kind == 'd') ? mojo_double_from_bits(bx->bits)
+                                              : (double)bx->bits;
+                return da == db;
             }
             return ax->bits == bx->bits;
         }
-        if (ax->kind == 'd') {
-            /* 'd' box vs plain int: CPython compares exactly. Fast path —
-             * promote int to double; if unequal, answer is final. If equal
-             * but int outside +-2**53, slow path via _bi_cmp_double. */
-            double dd = mojo_double_from_bits(ax->bits);
-            if (dd != dd) return 0;  /* NaN: not equal to anything. */
-            double int_as_double = (double)b;
-            if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
-            /* Fast path said equal. Check if int is exactly representable. */
-            if (b >= -9007199254740992LL && b <= 9007199254740992LL) return 1;
-            /* Slow path: exact comparison via _bi_cmp_double.
-             * Convert plain int to a temporary 'I' box and compare. */
-            int64_t i_box = _bi_result(_bi_from_i64(b));
-            int c = _bi_cmp_double(i_box, a);
-            return c == 0;
-        }
+        if (ax->kind == 'd') return mojo_double_from_bits(ax->bits) == (double)b;
         if (ax->kind == 'p') {
             if (ax->bits == 0) return b == 0;
             return mojo_boxed_is_str(b)
@@ -14340,39 +14298,24 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
      * pattern (`(1, 4607182418800017408)` for '<if', `[1.0, 2.5]` for the
      * literal `[1, 2.5]`).
      *
-     * TWO sources for the kind string:
-     *   - the kinds recorded on the VALUE itself (mojo_list_set_kinds), which
-     *     win whenever they exist: they describe the list's CURRENT state,
-     *     and they are what makes every DERIVED list right — `list(t)`,
-     *     `t[:]`, `t + t`, and a `t` returned from a function all carry them
-     *     because the runtime hands them along, and an in-place mutation
-     *     (sort, reverse, del) keeps them in step with the slots. The codegen
-     *     used to lose them there and print raw IEEE-754 bits for a copy of a
-     *     mixed tuple.
-     *   - otherwise the `kinds` argument, which the CALLER passes when the
-     *     value carries no row — a `struct` format string is a compile-time
-     *     constant (mojo/backend_gimple/emit_methods.py's
-     *     _struct_slot_kinds), so the direct `struct.unpack(...)` case still
-     *     needs no runtime table. A static argument on a list that DOES carry
-     *     a row is a compile-time snapshot the mutations may have moved, so
-     *     the row supersedes it (see the precedence note at the function top).
+     * TWO sources for the kind string, in this order:
+     *   - the `kinds` argument, which the CALLER passes when it knows them
+     *     statically — a `struct` format string is a compile-time constant
+     *     (mojo/backend_gimple/emit_methods.py's _struct_slot_kinds), so the
+     *     direct `struct.unpack(...)` case still needs no runtime table;
+     *   - otherwise the kinds recorded on the VALUE itself
+     *     (mojo_list_set_kinds), which is what makes every DERIVED list
+     *     right: `list(t)`, `t[:]`, `t + t`, and a `t` returned from a
+     *     function all carry them because the runtime hands them along. The
+     *     codegen used to lose them there and print raw IEEE-754 bits for a
+     *     copy of a mixed tuple.
      *
      * A slot the string does not cover (a longer list than the kinds
      * describe, which no real call produces) falls back to the int accessor,
      * the same answer the uniform int helper gives. Mirrors
      * mojo_repr_list_doubles' exact structure (tuple parens, single-element
      * trailing comma, [..] otherwise). */
-    /* The list's OWN recorded row wins whenever it exists: it describes the
-     * list's CURRENT state, while the static argument is a compile-time fact
-     * that in-place mutation invalidates — a `.sort()` permutes the row with
-     * the slots (and so do `reverse`, `del`, `remove`), and the repr must
-     * describe each slot where it NOW is, not where the literal put it
-     * (2637c866f: `xs = [3, 2**100, 2.5]; xs.sort(); print(xs)`
-     * rendered the double slot's bits as an integer under the stale row).
-     * The argument remains the source for lists that carry no row at all —
-     * the `struct.unpack` format-string case this parameter was built for. */
-    const char *live_kinds = l ? mojo_list_get_kinds(l) : NULL;
-    if (live_kinds) kinds = live_kinds;
+    if (!kinds) kinds = mojo_list_get_kinds(l);
     int _is_tup = l && mojo_is_tuple(l);
     if (!l) return strdup("None");
     int64_t _n = mojo_list_len(l);
@@ -16149,10 +16092,6 @@ int64_t mojo_getitem_word(int64_t w, int64_t i)
 /* `a + b` where both are words of unknown kind: two strings concatenate, both
  * lists concatenate via mojo_list_concat, double boxes add as a double,
  * otherwise adds as integers (the word is its own value). */
-/* Forward declaration: mojo_add_words (below) is the first caller of the
- * arithmetic TypeError helper. */
-static char *_mojo_arith_type_error_msg(const char *op, int64_t a, int64_t b);
-
 int64_t mojo_add_words(int64_t a, int64_t b)
 {
     /* `mojo_word_is_text` = a kind-'p' BOX or a plain string word. A str slot
@@ -16164,12 +16103,6 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     if (mojo_word_is_text(a) && mojo_word_is_text(b))
         return (int64_t)(intptr_t)mojo_str_cat((char *)(intptr_t)mojo_unbox_plain(a),
                                                (char *)(intptr_t)mojo_unbox_plain(b));
-    /* A string has no addition with a non-string (CPython: int + str and
-     * str + int are TypeError; only str + str concatenates). Without this
-     * arm the mixed pair falls to the plain-integer path and the string is
-     * coerced through mojo_box_int to its char POINTER. */
-    if (mojo_word_is_text(a) || mojo_word_is_text(b))
-        mojo_raise_type_error(_mojo_arith_type_error_msg("+", a, b));
     /* A LIST operand may arrive BOXED too: a kind-'l' box is how a list travels
      * in a word when the value's kind is a runtime fact (`mojo_box_from_list`,
      * a tagged return, a mixed slot read). `mojo_is_registered_list` answers
@@ -16217,47 +16150,10 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     }
 }
 
-/* The operand's type name for the arithmetic TypeError message. A plain
- * word is `int` (a bare 0 is the integer here, not the None box — None is
- * kind 'n'), and a box takes its kind's Python name, so `0 - "x"` reads
- * 'int' and 'str' rather than 'NoneType' and 'str'. */
-static const char *_mojo_arith_type_name(int64_t v)
-{
-    if (!mojo_is_boxed(v)) return "int";
-    MojoBox *bx = (MojoBox *)(intptr_t)v;
-    switch (bx->kind) {
-    case 'n': return "NoneType";
-    case 'd': return "float";
-    case 'p': return "str";
-    case 's': return "bytes";
-    case 'b': return "bool";
-    case 'l': return "list";
-    default: return "int";
-    }
-}
-
-/* CPython's "unsupported operand type(s) for OP: 'A' and 'B'" for an
- * arithmetic operand pair, with each operand's type name from the word's
- * kind. */
-static char *_mojo_arith_type_error_msg(const char *op, int64_t a, int64_t b)
-{
-    static char msg[160];
-    snprintf(msg, sizeof msg, "unsupported operand type(s) for %s: '%s' and '%s'",
-             op, _mojo_arith_type_name(a), _mojo_arith_type_name(b));
-    return msg;
-}
-
 /* Python's `a - b` for words of unknown kind: str/list do not support it,
  * doubles subtract numerically, and the integer path is overflow-checked. */
 int64_t mojo_sub_words(int64_t a, int64_t b)
 {
-    /* A string has no subtraction. Without this arm the operands fall to
-     * the plain-integer path, where mojo_box_int answers a string box with
-     * ITS CHAR POINTER, so `n - p` for a local rebound int->str computed on
-     * the pointer and printed the address difference instead of raising
-     * CPython's TypeError. */
-    if (mojo_word_is_text(a) || mojo_word_is_text(b))
-        mojo_raise_type_error(_mojo_arith_type_error_msg("-", a, b));
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
@@ -16384,147 +16280,6 @@ int mojo_cmp_word(int64_t a, int64_t b)
     }
 }
 
-/* sign(A - D): A is an 'I'-box bigint word, D a 'd' box holding a double.
- * -1/0/1, EXACT in CPython's sense: the double is decomposed into its exact
- * integer mantissa M and exponent e (D = ±M * 2**e, M < 2**53), and the
- * magnitudes compare through the limb vectors — |A| vs M<<e, or |A|<<(-e)
- * vs M — which is how `2**53 + 1 > float(2**53)` answers True (CPython
- * compares an int and a float exactly; it never rounds the int to a double
- * first). ±inf is decided by its sign alone (a bigint is finite); the
- * caller excludes NaN first (every ordering of a NaN is False, which a sign
- * answer cannot express). The bigint side is the 'I' box's BORROWED vector
- * (never freed, the mojo_cmp_word ownership rule); owned temporaries are
- * freed here.
- *
- * `_bi_cmp_double_bits` takes the double's RAW IEEE bits, so a caller that
- * already holds a double (the mixed-list numeric sort) needs no temporary
- * 'd' box; `_bi_cmp_double` is the box-word spelling the comparison helpers
- * use. The minted side is now freed: `_bi_of_word` MINTS a vector for a
- * plain word (and for a 'd'/'v'/'i' box) and borrows only an 'I' box's —
- * the pre-fix spelling never freed the minted one, leaking it on every
- * plain-int comparison (found reading the list-sort fix's call sites; the
- * `_bi_word_is_big` guard is the arithmetic helpers' rule). */
-static int _bi_cmp_double_bits(int64_t a, uint64_t bits)
-{
-    MojoBigInt *ba = _bi_of_word(a);
-    int dsign = (bits >> 63) ? -1 : 1;
-    int exp = (int)((bits >> 52) & 0x7FF);
-    uint64_t mant = bits & 0xFFFFFFFFFFFFFULL;
-    int c;
-    if (exp == 0x7FF) {
-        c = dsign < 0 ? 1 : -1;   /* A vs ±inf: A is finite */
-    } else {
-        if (exp != 0) mant |= (uint64_t)1 << 52;   /* the normal's implicit bit */
-        if (mant == 0) {
-            /* D is ±0, and -0 == 0 in Python: A's own sign decides. */
-            c = ba->sign == 0 ? 0 : (ba->sign > 0 ? 1 : -1);
-        } else if (ba->sign != dsign) {
-            c = ba->sign > dsign ? 1 : -1;
-        } else {
-            /* Same sign, both nonzero: compare magnitudes exactly. */
-            int e = (exp == 0) ? -1074 : exp - 1075;  /* subnormal: no implicit bit */
-            MojoBigInt *m = _bi_from_i64((int64_t)mant);
-            MojoBigInt *scaled;
-            int cmp;
-            if (e >= 0) {
-                scaled = _bi_shl(m, e);              /* |D| = M << e */
-                cmp = _bi_cmp_abs(ba, scaled);
-            } else {
-                scaled = _bi_shl(ba, (int64_t)-e);   /* |A| << -e  vs  M */
-                cmp = _bi_cmp_abs(scaled, m);
-            }
-            _bi_free(scaled);
-            _bi_free(m);
-            if (cmp == 0) c = 0;
-            else c = ba->sign > 0 ? (cmp > 0 ? 1 : -1) : (cmp > 0 ? -1 : 1);
-        }
-    }
-    if (!_bi_word_is_big(a)) _bi_free(ba);
-    return c;
-}
-
-static int _bi_cmp_double(int64_t a, int64_t d)
-{
-    return _bi_cmp_double_bits(a, ((MojoBox *)(intptr_t)d)->bits);
-}
-
-/* Python's ordering comparison (`< <= > >=`) for words whose kind is a
- * run-time fact, answering _Bool DIRECTLY — so NaN is False for all four
- * (the -1/0/1 encoding mojo_cmp_word answers cannot express "False for
- * all", and the native C comparison this reroute replaces was NaN-correct;
- * a reroute must not regress that). op: the _ORD_CMP_OPS code — 0='<',
- * 1='<=', 2='>', 3='>=' (the MOJO_CMP_OP_* encoding).
- *
- * 'I' operands compare exactly: against each other through mojo_cmp_word's
- * limb arm, and against a double through the double's EXACT value
- * (_bi_cmp_double). 'd' operands with no 'I' keep native double semantics
- * (the int side promotes to double exactly as the native comparison they
- * replace did). 'v'/'b' boxes unbox through mojo_box_int; plain words are
- * int words. */
-int mojo_cmp_ord(int64_t a, int64_t b, int64_t op)
-{
-    int aI = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I';
-    int bI = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I';
-    int ad = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
-    int bd = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
-    int c;
-    if (aI || bI) {
-        if (ad || bd) {
-            /* bigint vs double — exact; NaN: every ordering False. */
-            double nd = ad ? mojo_box_double(a) : mojo_box_double(b);
-            if (nd != nd) return 0;
-            c = aI ? _bi_cmp_double(a, b) : -_bi_cmp_double(b, a);
-        } else {
-            c = mojo_cmp_word(a, b);   /* int vs int: the limb ordering */
-        }
-    } else if (ad || bd) {
-        /* One side is a 'd' box, the other is a plain int or 'v'/'i'/'b' box.
-         * CPython compares int vs float EXACTLY (never rounding the int to
-         * double first). Algorithm: fast path — promote both to double; if
-         * answers DIFFER, the double answer is final (promotion is monotone:
-         * different doubles => different exact values order the same). If
-         * they compare EQUAL but the int is outside +-2**53, take the slow
-         * path — bigint-ify the int and run _bi_cmp_double. */
-        double nd = ad ? mojo_box_double(a) : mojo_box_double(b);
-        if (nd != nd) return 0;  /* NaN: every ordering False. */
-        int64_t int_word = ad ? mojo_box_int(b) : mojo_box_int(a);
-        double int_as_double = (double)int_word;
-        int fast = 0;
-        switch ((int)op) {
-        case 0:  fast = int_as_double <  nd; break;
-        case 1:  fast = int_as_double <= nd; break;
-        case 2:  fast = int_as_double >  nd; break;
-        default: fast = int_as_double >= nd; break;  /* NaN: False for all four ✓ */
-        }
-        /* If fast path says unequal, it's correct (monotone promotion). */
-        if (fast) return 1;
-        /* Fast path said equal-or-opposite. Check if int is exactly representable.
-         * If int is within +-2**53, the promotion is exact and fast path is correct.
-         * Otherwise, we need exact comparison via _bi_cmp_double. */
-        if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) {
-            return 0;  /* int is exactly representable; fast path is correct. */
-        }
-        /* Slow path: exact comparison via _bi_cmp_double.
-         * Create a temporary 'I' box from the int_word. */
-        int64_t i_box = _bi_result(_bi_from_i64(int_word));
-        int c = _bi_cmp_double(i_box, bd ? b : a);
-        return c < 0 ? (op == 0 || op == 1)
-               : c == 0 ? (op == 1 || op == 3)
-               : (op == 2 || op == 3);
-    } else {
-        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
-        switch ((int)op) {
-        case 0:  return x <  y;
-        case 1:  return x <= y;
-        case 2:  return x >  y;
-        default: return x >= y;
-        }
-    }
-    return c < 0 ? (op == 0 || op == 1)
-           : c == 0 ? (op == 1 || op == 3)
-           : (op == 2 || op == 3);
-}
-
 /* `-x` for a word of unknown kind: a big int negates its vector, a double its
  * bits, a small int the word, and a str/container is the TypeError CPython
  * raises. Used by the unary minus when the operand may be a box. */
@@ -16543,221 +16298,7 @@ int64_t mojo_neg_word(int64_t v)
         if (bx->kind == 'b') return -(bx->bits ? 1 : 0);
         return -bx->bits;
     }
-    /* -INT64_MIN is 2^63, which does not fit int64: the native negation is
-     * C UB (it wraps to INT64_MIN on x86/arm64), and Python answers
-     * 2^63. Same unbounded-int rule the shift/neg paths use. */
-    if (v == (-0x7FFFFFFFFFFFFFFFLL - 1)) return _bi_result(_bi_pow(2, 63));
     return -v;
-}
-
-/* ── Bitwise operators on unbounded ints (`& | ^ ~`) ──────────────────────
- *
- * Python defines `& | ^` on ints as INFINITE two's complement: a negative
- * operand is sign-extended forever (`-2 & 255 == 254`, `-1 | 0 == -1`), and
- * `~x == -x - 1` exactly. The value model is one 64-bit word, so an 'I' box
- * (base-1e9 limbs) cannot be operated on natively — its `bits` is a limb
- * vector, and native C `&`/`|`/`^`/`~` on the box WORD reads that pointer:
- * `(2 ** 100) & 255` printed 192 (the low byte of the heap address) and
- * exited 0. These helpers are the bitwise form of the kind dispatch the
- * shift helpers are: a plain word keeps native C, a 'v'/'b' box unboxes, an
- * 'I' operand goes through a base conversion (limbs -> base-2^64 words ->
- * the op -> back), and a non-int box (`1.5 & 1`, `None & 1`) is the
- * TypeError CPython raises instead of a pointer arithmetic.
- *
- * The two's complement work: each magnitude goes to base-2^64 words,
- * negatives are two's-complemented at a width of 64 * (natural words + 1)
- * — the extra word is the result slack, so a positive result's top word
- * can never read as a sign bit and a negative operand's pattern is wide
- * enough — the op runs wordwise, and the W-bit pattern is read back as a
- * signed value (top word's sign bit) with its magnitude converted to
- * base 1e9. The limbs are decimal (base 1e9), so a digit-wise op is not
- * available; this round trip is the same shape as the shift helpers'
- * bigint fallback. `~` is the cheap identity `~x == -x - 1`: negate the
- * vector (mojo_neg_word's path) and subtract one, no new limb math.
- */
-static int _bi_bit_operand(int64_t v, int64_t *plain)
-{
-    /* 0 = an int word (the value is in *plain), 1 = an 'I' bigint box
-     * (the word IS the box), -1 = not an int (TypeError). 'v'/'b' are the
-     * tagged-int/bool boxes (a bool is an int to Python); 'i' is mojo_id's
-     * token, whose integer value IS the box word (see mojo_box_int). */
-    if (!mojo_is_boxed(v)) { *plain = v; return 0; }
-    MojoBox *bx = (MojoBox *)(intptr_t)v;
-    if (bx->kind == 'I') return 1;
-    if (bx->kind == 'v' || bx->kind == 'b') { *plain = bx->bits; return 0; }
-    if (bx->kind == 'i') { *plain = v; return 0; }
-    return -1;
-}
-
-/* The base-2^64 word count an operand needs at the width the two's
- * complement work runs at: its magnitude's words, plus one for a negative
- * (the pattern 2^W - X needs W > bit length(X)) and one result slack so a
- * positive result's top word is always 0. */
-static int _bi_bit_width(const MojoBigInt *a)
-{
-    if (a->n == 0) return 2;
-    int64_t top = a->d[a->n - 1];
-    int bits = 0;
-    while (top) { bits++; top >>= 1; }
-    int bl = (int)((a->n - 1) * 30 + bits);
-    int nat = (bl + 63) / 64;
-    if (a->sign < 0) nat = bl / 64 + 1;
-    return nat + 1;
-}
-
-/* |a| (or a's two's complement at width n when negative) into w[0..n-1],
- * little-endian. The limbs are base 1e9, so the conversion is the
- * multiply-by-1e9/add-limb walk with a 128-bit carry. */
-static void _bi_bit_words(const MojoBigInt *a, uint64_t *w, int n)
-{
-    int nw = 0;
-    uint64_t carry = 0;
-    /* The upper words are the sign extension; they must start at zero
-     * (a negative operand's negation below turns them into ones). */
-    memset(w, 0, (size_t)n * sizeof(uint64_t));
-    /* Horner's method needs the MOST significant limb first: the limbs are
-     * stored low-to-high, so iterate backwards (`d0 + d1*B + ...` built as
-     * `((d_{n-1})*B + d_{n-2})*B + ...`). Forward order would compute
-     * `d0*B + d1` and produce a scrambled value. */
-    for (int i = a->n - 1; i >= 0; i--) {
-        uint64_t c2 = (uint64_t)a->d[i];
-        for (int j = 0; j < nw; j++) {
-            unsigned __int128 cur = (unsigned __int128)w[j] * 1000000000ULL + c2;
-            w[j] = (uint64_t)cur;
-            c2 = (uint64_t)(cur >> 64);
-        }
-        while (c2) { w[nw++] = c2; c2 = 0; }   /* c2 < 2^30: at most one word */
-    }
-    if (a->sign < 0) {
-        uint64_t c2 = 1;
-        for (int i = 0; i < n; i++) {
-            uint64_t v = ~w[i];
-            uint64_t s = v + c2;
-            w[i] = s;
-            c2 = s < v;
-        }
-    }
-}
-
-/* The W-bit two's complement pattern w (negative => 2^W - |value|) as a
- * signed BigInt: negate to a magnitude when the top word's sign bit is
- * set, then divide out base 1e9 (the same long division the decimal
- * spelling uses, collecting limbs least-significant first). */
-static MojoBigInt *_bi_words_to_bi(const uint64_t *w, int n, int negative)
-{
-    uint64_t *cur = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
-    if (!cur) return NULL;
-    memcpy(cur, w, (size_t)n * sizeof(uint64_t));
-    if (negative) {
-        uint64_t c2 = 1;
-        for (int i = 0; i < n; i++) {
-            uint64_t v = ~cur[i];
-            uint64_t s = v + c2;
-            cur[i] = s;
-            c2 = s < v;
-        }
-    }
-    /* The pattern is 64*n bits < 10^(19.27*n), i.e. floor(19.27*n/9) + 1
-     * base-1e9 limbs; the old `n + 2` under-allocates (a 6-word pattern is
-     * 115 digits = 13 limbs, not 8) and overflows the limb array — found
-     * by the 2**300 fuzz (heap overflow, SIGBUS). */
-    MojoBigInt *a = _bi_new((1927 * n) / 900 + 2);
-    if (!a) { free(cur); return NULL; }
-    int rn = 0;
-    while (n > 0) {
-        uint64_t rem = 0;
-        for (int i = n - 1; i >= 0; i--) {
-            unsigned __int128 cur2 = ((unsigned __int128)rem << 64) | cur[i];
-            cur[i] = (uint64_t)(cur2 / 1000000000ULL);
-            rem = (uint64_t)(cur2 % 1000000000ULL);
-        }
-        a->d[rn++] = (int64_t)rem;
-        while (n > 0 && cur[n - 1] == 0) n--;
-    }
-    a->n = rn;
-    a->sign = 1;
-    _bi_norm(a);
-    if (negative && a->n != 0) a->sign = -1;
-    free(cur);
-    return a;
-}
-
-/* `&`/`|`/`^` on two BigInts, at a width wide enough for the result. */
-static MojoBigInt *_bi_bit_op_bi(const MojoBigInt *a, const MojoBigInt *b, int op)
-{
-    int na = _bi_bit_width(a), nb = _bi_bit_width(b);
-    int n = na > nb ? na : nb;
-    uint64_t *wa = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
-    uint64_t *wb = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
-    uint64_t *wr = (uint64_t *)malloc((size_t)n * sizeof(uint64_t));
-    if (!wa || !wb || !wr) { free(wa); free(wb); free(wr); return NULL; }
-    _bi_bit_words(a, wa, n);
-    _bi_bit_words(b, wb, n);
-    for (int i = 0; i < n; i++) {
-        uint64_t x = wa[i], y = wb[i];
-        wr[i] = op == 0 ? (x & y) : op == 1 ? (x | y) : (x ^ y);
-    }
-    MojoBigInt *r = _bi_words_to_bi(wr, n, wr[n - 1] >> 63);
-    free(wa); free(wb); free(wr);
-    return r;
-}
-
-static int64_t _bi_bit_word(int64_t a, int64_t b, int op, char opname)
-{
-    int64_t ua = 0, ub = 0;
-    int ka = _bi_bit_operand(a, &ua);
-    int kb = _bi_bit_operand(b, &ub);
-    if (ka < 0 || kb < 0) {
-        char msg[160];
-        snprintf(msg, sizeof msg,
-                 "unsupported operand type(s) for %c: 'int' and 'int' "
-                 "(an unbounded int or a plain word is required)", opname);
-        mojo_raise_type_error(msg);
-        return 0;
-    }
-    if (ka == 0 && kb == 0) return op == 0 ? (ua & ub) : op == 1 ? (ua | ub) : (ua ^ ub);
-    MojoBigInt *ba = ka == 1 ? (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)a)->bits : _bi_from_i64(ua);
-    MojoBigInt *bb = kb == 1 ? (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)b)->bits : _bi_from_i64(ub);
-    if (!ba || !bb) { if (ka != 1) _bi_free(ba); if (kb != 1) _bi_free(bb); return 0; }
-    MojoBigInt *r = _bi_bit_op_bi(ba, bb, op);
-    if (!r) {
-        if (ka != 1) _bi_free(ba);
-        if (kb != 1) _bi_free(bb);
-        return 0;
-    }
-    int64_t w = _bi_result(r);
-    if (ka != 1) _bi_free(ba);
-    if (kb != 1) _bi_free(bb);
-    return w;
-}
-
-int64_t mojo_and_word(int64_t a, int64_t b) { return _bi_bit_word(a, b, 0, '&'); }
-int64_t mojo_or_word(int64_t a, int64_t b)  { return _bi_bit_word(a, b, 1, '|'); }
-int64_t mojo_xor_word(int64_t a, int64_t b) { return _bi_bit_word(a, b, 2, '^'); }
-
-/* `~x` for a word of unknown kind: `~x == -x - 1` exactly, so an 'I' box
- * negates its vector and subtracts one (mojo_neg_word's limb path) rather
- * than complementing the box's WORD — the pointer, for an 'I'. */
-int64_t mojo_bnot_word(int64_t v)
-{
-    int64_t u = 0;
-    int k = _bi_bit_operand(v, &u);
-    if (k < 0) {
-        mojo_raise_type_error(
-            (char *)"unsupported operand type(s) for ~: an unbounded int "
-                    "or a plain word is required");
-        return 0;
-    }
-    if (k == 0) return ~u;
-    MojoBigInt *a = (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)v)->bits;
-    MojoBigInt *r = _bi_copy(a);
-    if (!r) return 0;
-    if (r->sign) r->sign = -r->sign;
-    MojoBigInt *one = _bi_from_i64(1);
-    MojoBigInt *r2 = _bi_sub(r, one);
-    _bi_free(one);
-    _bi_free(r);
-    return _bi_result(r2);
 }
 
 /* `a // b` / `a % b` where an operand may be an unbounded int: the limb
@@ -16765,11 +16306,6 @@ int64_t mojo_bnot_word(int64_t v)
  * is `_bi_divmod`'s (floor division, the remainder has the divisor's sign). */
 int64_t mojo_floordiv_word(int64_t a, int64_t b)
 {
-    /* A string has no floor division; without this arm the string is read
-     * as a double/char pointer and a bogus quotient is printed instead of
-     * raising TypeError. */
-    if (mojo_word_is_text(a) || mojo_word_is_text(b))
-        mojo_raise_type_error(_mojo_arith_type_error_msg("//", a, b));
     /* A double box: Python's float floor division, boxed so the `.0` prints. */
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
@@ -16782,15 +16318,9 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
         MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
         MojoBigInt *q = NULL, *r = NULL;
         int64_t w;
-        if (bb->sign == 0) {
-            if (!_bi_word_is_big(a)) _bi_free(ba);
-            if (!_bi_word_is_big(b)) _bi_free(bb);
-            return 0;
-        }
+        if (bb->sign == 0) { _bi_free(ba); _bi_free(bb); return 0; }
         _bi_divmod(ba, bb, &q, &r);
-        if (!_bi_word_is_big(a)) _bi_free(ba);
-        if (!_bi_word_is_big(b)) _bi_free(bb);
-        _bi_free(r);
+        _bi_free(ba); _bi_free(bb); _bi_free(r);
         w = _bi_result(q);
         return w;
     }
@@ -16810,11 +16340,6 @@ int64_t mojo_floordiv_word(int64_t a, int64_t b)
 
 int64_t mojo_mod_word(int64_t a, int64_t b)
 {
-    /* A string has no modulo; without this arm the string is coerced to its
-     * char pointer (or read as a double) and a garbage remainder is
-     * returned instead of raising TypeError. */
-    if (mojo_word_is_text(a) || mojo_word_is_text(b))
-        mojo_raise_type_error(_mojo_arith_type_error_msg("%", a, b));
     if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
             || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
         double da = mojo_box_double(a), db = mojo_box_double(b);
@@ -16829,15 +16354,9 @@ int64_t mojo_mod_word(int64_t a, int64_t b)
         MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
         MojoBigInt *q = NULL, *r = NULL;
         int64_t w;
-        if (bb->sign == 0) {
-            if (!_bi_word_is_big(a)) _bi_free(ba);
-            if (!_bi_word_is_big(b)) _bi_free(bb);
-            return 0;
-        }
+        if (bb->sign == 0) { _bi_free(ba); _bi_free(bb); return 0; }
         _bi_divmod(ba, bb, &q, &r);
-        if (!_bi_word_is_big(a)) _bi_free(ba);
-        if (!_bi_word_is_big(b)) _bi_free(bb);
-        _bi_free(q);
+        _bi_free(ba); _bi_free(bb); _bi_free(q);
         w = _bi_result(r);
         return w;
     }
@@ -16896,12 +16415,11 @@ int64_t mojo_shl_word(int64_t a, int64_t b)
     /* An unbounded int operand: the limb vector. */
     if (mojo_is_boxed(a) || mojo_is_boxed(b)) {
         int64_t bv;
-        int b_big = _bi_word_is_big(b);
         if (mojo_is_boxed(b)) {
             MojoBigInt *bb = _bi_of_word(b);
             int ok = 0;
             bv = _bi_to_i64(bb, &ok);
-            if (!b_big) _bi_free(bb);
+            _bi_free(bb);
             if (!ok) { mojo_raise_value_error((char *)"bad shift count"); return 0; }
         } else {
             bv = b;
@@ -16909,7 +16427,7 @@ int64_t mojo_shl_word(int64_t a, int64_t b)
         if (bv < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
         MojoBigInt *ba = _bi_of_word(a);
         MojoBigInt *q = _bi_shl(ba, bv);
-        if (!_bi_word_is_big(a)) _bi_free(ba);
+        _bi_free(ba);
         return _bi_result(q);
     }
     /* Plain words: the fast path, then the bignum fallback. */
@@ -16938,12 +16456,11 @@ int64_t mojo_sar_word(int64_t a, int64_t b)
     }
     if (mojo_is_boxed(a) || mojo_is_boxed(b)) {
         int64_t bv;
-        int b_big = _bi_word_is_big(b);
         if (mojo_is_boxed(b)) {
             MojoBigInt *bb = _bi_of_word(b);
             int ok = 0;
             bv = _bi_to_i64(bb, &ok);
-            if (!b_big) _bi_free(bb);
+            _bi_free(bb);
             if (!ok) { mojo_raise_value_error((char *)"bad shift count"); return 0; }
         } else {
             bv = b;
@@ -16951,7 +16468,7 @@ int64_t mojo_sar_word(int64_t a, int64_t b)
         if (bv < 0) { mojo_raise_value_error((char *)"negative shift count"); return 0; }
         MojoBigInt *ba = _bi_of_word(a);
         MojoBigInt *q = _bi_sar(ba, bv);
-        if (!_bi_word_is_big(a)) _bi_free(ba);
+        _bi_free(ba);
         return _bi_result(q);
     }
     /* Plain words: a right shift never overflows — only the count needs
@@ -18643,122 +18160,8 @@ static int _mojo_sort_cmp(int64_t a, int64_t b, int kind)
         return 0;
     }
     default:
-        /* 'I' boxes (unbounded ints) order by VALUE, not by their box word:
-         * the raw compare below orders two bignums by their limb-vector heap
-         * ADDRESSES — `sorted([2**100, 5, 2**99])` came back in address order
-         * and list-form min/max flipped between builds (2637c866f).
-         * `mojo_cmp_word`'s 'I' arm is the same answer the comparison tail
-         * gives (exact limb ordering, guarded frees), and a plain word beside
-         * an 'I' box is read as the int it is. Placed in the default arm so
-         * DOUBLE's bits reinterpretation and STR/BYTES' content compares keep
-         * their own semantics; the struct-word gate above still runs first for
-         * object words, and equal bignums answer 0, so the stable ordering's
-         * tie behavior is unchanged. */
-        if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
-                || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I'))
-            return mojo_cmp_word(a, b);
         return a < b ? -1 : (a > b ? 1 : 0);
     }
-}
-
-/* Is this kind byte of the NUMERIC family (int, bool, double)? A kinds-row
- * byte, with 0 meaning "not recorded" = the int family (the runtime's own
- * default, and what _mojo_sort_kind assumes for a hole). The mixed-list
- * orderings consult it: a row that is ALL numeric is numerically orderable
- * (CPython sorts [1, 2.5] happily), and a numeric pair is ordered by value,
- * not by word. */
-static int _mojo_kind_numeric(int k)
-{
-    return k == MOJO_KIND_INT || k == MOJO_KIND_BOOL
-            || k == MOJO_KIND_DOUBLE || k == 0;
-}
-
-/* Is EVERY slot of a kinds row numeric (unrecorded bytes count as int)?
- * The mixed-kinds gate of _mojo_extreme_index, extracted so the sort paths
- * ask the same question (2637c866f: the min/max mixed path and
- * sorted()'s mixed fallback must agree on what "numeric mixed" means). */
-static int _mojo_kinds_numeric(const char *ks, int64_t n)
-{
-    if (!ks) return 0;
-    for (int64_t i = 0; i < n; i++) {
-        char c = ks[i] ? ks[i] : MOJO_KIND_INT;
-        if (!_mojo_kind_numeric((int)c)) return 0;
-    }
-    return 1;
-}
-
-/* Exact numeric ordering of two slots of a list whose kinds row MIXES
- * int-family and double slots — CPython's answer for [2**100, 0.5, 3]:
- * int-family slots compare exactly among themselves ('I' boxes through
- * mojo_cmp_word's limb arm, plain words natively), 'd' slots by value, and
- * int-vs-'d' EXACTLY: the int promoted to double decides when the two
- * doubles differ (promotion is monotone), and the bigint machinery decides
- * when it cannot (_bi_cmp_double_bits, on the double's raw bits — no
- * temporary box). NaN answers 0: every CPython comparison with NaN is
- * False, so min/max selection keeps the first element, which is what
- * Python's own comparisons do there.
- *
- * This replaces the `(double)slot` promotion the mixed min/max path used:
- * casting an 'I' box's WORD to a double compares two heap addresses (the
- * pointer-compare class of the list-ordering bug, fixed by 2637c866f — max([2**100, 0.5]) was
- * right only by the luck of the pointer's magnitude), and promoting a huge
- * plain int rounds where CPython is exact ([2**60 + 1, 0.5]-class ties). */
-static int _mojo_mixed_num_cmp(int64_t x, int kx, int64_t y, int ky)
-{
-    int xb = _bi_word_is_big(x), yb = _bi_word_is_big(y);
-    int xd = (kx == MOJO_KIND_DOUBLE) && !xb;
-    int yd = (ky == MOJO_KIND_DOUBLE) && !yb;
-    if (xd && yd) {
-        double dx = mojo_double_from_bits(x), dy = mojo_double_from_bits(y);
-        if (dx != dx || dy != dy) return 0;   /* NaN: selection keeps first */
-        return dx < dy ? -1 : (dx > dy ? 1 : 0);
-    }
-    if (xd || yd) {
-        /* The promote/exact machinery below answers sign(INT - DOUBLE); the
-         * function's contract is sign(x - y) in the CALLER's orientation, so
-         * a swap here inverts the answer back. */
-        int swapped = 0;
-        if (xd) {   /* put the int-family side in x, the 'd' slot in y */
-            int64_t tv = x; x = y; y = tv;
-            int tk = kx; kx = ky; ky = tk;
-            swapped = 1;
-        }
-        double dv = mojo_double_from_bits(y);
-        if (dv != dv) return 0;               /* NaN */
-        /* Promote the int when it fits ±2^53 — there the promotion is
-         * injective, so equal doubles mean equal exact values; anything
-         * larger goes to the exact machinery. */
-        MojoBigInt *bi = _bi_of_word(x);      /* borrows an 'I' box's vector */
-        int ok = 0;
-        int64_t iv = _bi_to_i64(bi, &ok);
-        if (!_bi_word_is_big(x)) _bi_free(bi);
-        if (ok && iv >= -9007199254740992LL && iv <= 9007199254740992LL) {
-            double xv = (double)iv;
-            if (xv != dv) return swapped ? (xv > dv ? -1 : 1)
-                                        : (xv < dv ? -1 : 1);  /* monotone: final */
-            return 0;
-        }
-        int r = _bi_cmp_double_bits(x, mojo_double_to_bits(dv));
-        return swapped ? -r : r;
-    }
-    /* both int-family */
-    if (xb || yb) return mojo_cmp_word(x, y);
-    return x < y ? -1 : (x > y ? 1 : 0);
-}
-
-/* Ordering of ONE PAIR of slots when the list's kinds row is not uniform:
- * the same kind (or both unrecorded) takes the ordinary comparator; two
- * numeric kinds take the exact numeric ordering above; a genuinely
- * mixed-type pair (a str beside an int) keeps the runtime's long-standing
- * lenient answer — the left slot's kind — rather than inventing a new one
- * (CPython raises TypeError there; that refusal is not this fix's question).
- * Nested-container pairs keep _mojo_sort_cmp_at's elementwise walk. */
-static int _mojo_sort_cmp_pair(int64_t x, int kx, int64_t y, int ky, int depth)
-{
-    if (kx == ky) return _mojo_sort_cmp_at(x, y, kx, depth);
-    if (_mojo_kind_numeric(kx) && _mojo_kind_numeric(ky))
-        return _mojo_mixed_num_cmp(x, kx, y, ky);
-    return _mojo_sort_cmp_at(x, y, kx, depth);
 }
 
 /* The kind to order `l` by, or 0 for "this list has no order" — which is
@@ -18880,25 +18283,7 @@ static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
         while (j > 0) {
             int64_t ki = keys ? mojo_list_get_int(keys, j - 1) : l->data[j - 1];
             int64_t kj = keys ? mojo_list_get_int(keys, j) : l->data[j];
-            /* The compare kinds come from the row being permuted in step
-             * with the slots (the KEYS list's row when a `key=` orders by
-             * keys, the list's own otherwise): a uniform row reproduces the
-             * caller's resolved kind exactly (the row is that resolution's
-             * first source), a non-uniform row gets the per-pair ordering —
-             * the exact numeric compare for numeric kinds, the lenient
-             * left-kind answer otherwise (2637c866f). With no
-             * row at all the caller's kind orders every pair, as before. */
-            const char *row = keys ? (kk_new ? kk_new : kk)
-                                   : (lk_new ? lk_new : lk);
-            int c;
-            if (row) {
-                c = _mojo_sort_cmp_pair(ki,
-                                        row[j - 1] ? row[j - 1] : MOJO_KIND_INT,
-                                        kj,
-                                        row[j] ? row[j] : MOJO_KIND_INT, 0);
-            } else {
-                c = _mojo_sort_cmp_at(ki, kj, kind, 0);
-            }
+            int c = _mojo_sort_cmp_at(ki, kj, kind, 0);
             int swap = reverse ? (c < 0) : (c > 0);
             if (!swap) break;
             int64_t t = l->data[j - 1];
@@ -18950,20 +18335,11 @@ void mojo_list_sort(MojoList *l, int kind, int reverse, MojoList *keys)
     } else {
         kind = _mojo_sort_kind(l, kind);
         if (!kind) {
-            /* A non-uniform row is a TypeError only when the list is not
-             * numerically orderable: CPython sorts [1, 2.5] and
-             * [2**100, 0.5, 3] by value (the per-pair numeric compare in
-             * _mojo_permute_by answers those), while a str beside an int is
-             * a TypeError in Python too and stays one here. */
-            const char *sk = mojo_list_get_kinds(l);
-            if (!sk || !_mojo_kinds_numeric(sk, l->len)) {
-                fprintf(stderr,
-                        "TypeError: list.sort() cannot order a list whose elements "
-                        "are not all of one orderable type (Python raises here "
-                        "too); the list is left unchanged\n");
-                exit(1);
-            }
-            kind = 0;   /* _mojo_permute_by resolves the pairs per-slot */
+            fprintf(stderr,
+                    "TypeError: list.sort() cannot order a list whose elements "
+                    "are not all of one orderable type (Python raises here "
+                    "too); the list is left unchanged\n");
+            exit(1);
         }
     }
     _mojo_permute_by(l, keys, kind, reverse);
@@ -21861,14 +21237,7 @@ void *mojo_sorted_kind(void *iterable, int kind) {
     MojoList *dst = mojo_list_copy(src);
     if (!src) return (void *)dst;
     int k = _mojo_sort_kind(src, kind);
-    if (!k) {
-        /* A NUMERICALLY mixed row sorts by value — CPython sorts
-         * [3, 2.5, 2**100] exactly, and _mojo_permute_by resolves the
-         * per-pair numeric compares from the row when k is 0. Any other
-         * mixed row keeps the old lenient int-word answer. */
-        const char *sk = mojo_list_get_kinds(src);
-        if (!sk || !_mojo_kinds_numeric(sk, src->len)) k = MOJO_KIND_INT;
-    }
+    if (!k) k = MOJO_KIND_INT;   /* mixed: keep the old lenient answer */
     _mojo_permute_by(dst, NULL, k, 0);
     return (void *)dst;
 }
@@ -22172,11 +21541,9 @@ void setattr(int obj, int attr, int value) {
 }
 
 /* min()/max() of one list, ordered by the list's own kinds (the same comparator sorted() uses):
- * strings and double bits compare by content and value, a tuple elementwise, an int by its VALUE
- * ('I' boxes by their limbs — the raw-word compare this replaces ordered bignums by heap address,
- * as it already ordered strings and tuples), and a numerically mixed row compares exactly (CPython
- * orders int and float without rounding the int first). The first of equal maxima/minima wins, as
- * in Python. */
+ * strings and double bits compare by content and value, a tuple elementwise, and an int by its
+ * word. The raw-word compare this replaces ordered strings and tuples by address. The first of
+ * equal maxima/minima wins, as in Python. */
 static int64_t _mojo_extreme_index(MojoList *l, int want_max, int kind)
 {
     if (!l || l->len == 0) return -1;
@@ -22186,11 +21553,20 @@ static int64_t _mojo_extreme_index(MojoList *l, int want_max, int kind)
         kind = _mojo_sort_kind(l, 0);
         if (kind == 0) {
             /* Mixed kinds. When every slot is an int/bool/double this is a
-             * numerically orderable list and the per-slot exact numeric
-             * compare below is Python's answer; anything else (a str beside
-             * an int) is a TypeError in Python, and the old raw-int compare
-             * at least keeps the pre-existing lenient behaviour. */
-            mixed_num = _mojo_kinds_numeric(ks, l->len);
+             * numerically orderable list and the per-slot numeric compare
+             * below is Python's answer; anything else (a str beside an int)
+             * is a TypeError in Python, and the old raw-int compare at least
+             * keeps the pre-existing lenient behaviour. */
+            if (ks) {
+                mixed_num = 1;
+                for (int64_t i = 0; i < l->len; i++) {
+                    char c = ks[i] ? ks[i] : MOJO_KIND_INT;
+                    if (c != MOJO_KIND_INT && c != MOJO_KIND_BOOL && c != MOJO_KIND_DOUBLE) {
+                        mixed_num = 0;
+                        break;
+                    }
+                }
+            }
             if (!mixed_num) kind = MOJO_KIND_INT;
         }
     }
@@ -22198,10 +21574,9 @@ static int64_t _mojo_extreme_index(MojoList *l, int want_max, int kind)
     for (int64_t i = 1; i < l->len; i++) {
         int c;
         if (mixed_num) {
-            char cxi = ks[i] ? ks[i] : MOJO_KIND_INT;
-            char cyb = ks[best] ? ks[best] : MOJO_KIND_INT;
-            c = _mojo_mixed_num_cmp(l->data[i], (int)cxi,
-                                    l->data[best], (int)cyb);
+            double da = _mojo_slot_as_double(l, i, ks);
+            double db = _mojo_slot_as_double(l, best, ks);
+            c = da < db ? -1 : (da > db ? 1 : 0);
         } else {
             c = _mojo_sort_cmp_at(l->data[i], l->data[best], kind, 0);
         }
@@ -22397,47 +21772,8 @@ int64_t mojo_make_int_base(char *s, int64_t base)
                 _bi_free(_bi);
             }
         }
+        return 0;
     }
-    /* Value fits in uint64_t but may exceed int64_t (e.g. 2**63). */
-    if (acc > 0x7FFFFFFFFFFFFFFFULL) {
-        /* Use the string path to create the BigInt correctly. */
-        /* Build the decimal string from the accumulated value. */
-        char _buf[32];
-        size_t _j = 0;
-        uint64_t _tmp = acc;
-        if (neg) {
-            /* We'll add the sign later. */
-        }
-        while (_tmp > 0) {
-            _buf[_j++] = '0' + (_tmp % 10);
-            _tmp /= 10;
-        }
-        /* Reverse the string. */
-        for (size_t _i = 0; _i < _j / 2; _i++) {
-            char _tmp = _buf[_i];
-            _buf[_i] = _buf[_j - 1 - _i];
-            _buf[_j - 1 - _i] = _tmp;
-        }
-        if (neg) {
-            memmove(_buf + 1, _buf, _j + 1);
-            _buf[0] = '-';
-            _j++;
-        }
-        _buf[_j] = '\0';
-        {
-            int _ok = 0;
-            MojoBigInt *_bi = _bi_from_str(_buf, &_ok);
-            if (_ok) return _bi_result(_bi);
-            _bi_free(_bi);
-        }
-    }
-    /* The ordinary path: the value fits int64_t. (The huge-literal landing
-     * replaced this tail with the uint64-exceeds-int64 branch above and
-     * dropped the return — every SMALL int(str) then fell off the end of a
-     * non-void function: undefined behavior that returned |acc| by register
-     * luck, losing the sign of every negative int("...") / int("...", base)
-     * (measured: int("-1a", 16) answered 26, int("-7") answered 7 — two
-     * pydiff corpus rows flipped red on the merged tree). Restored. */
     int64_t v = (int64_t)acc;
     return neg ? -v : v;
 }

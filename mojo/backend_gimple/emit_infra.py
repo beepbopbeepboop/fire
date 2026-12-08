@@ -175,13 +175,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # generation anyway.
     gen._fw_locals = set()
     gen._fw_temps = set()
-    # Census-seeded constant locals (the single-store census):
-    # a name whose ONLY store is a foldable-constant declaration/first-assign.
-    # ARITHMETIC EVIDENCE consults it alongside `_fw_locals` (the name IS its
-    # constant, provably plain), but the CONTRACT side does not — the shift
-    # arm's gate consults `_fw_locals` alone, so a known constant still shifts
-    # unbounded (CPython's answer), not as a dtype wrap would.
-    gen._fw_const_locals = set()
     # Caches keyed on the annotation/body pair, cleared here because both are
     # per-function (`boxed_param_names`, the per-parameter conflict answer).
     gen._cur_boxed_params = None
@@ -1125,7 +1118,6 @@ class FuncState:
         # snapshot carries them like every other per-function table.
         self.fs_fw_locals: set = set()
         self.fs_fw_temps: set = set()
-        self.fs_fw_const_locals: set = set()
         self.fs_cur_boxed_params: object = None
         self.fs_param_conflict_cache: dict = {}
         self.fs_opaque_container_locals: set = set()
@@ -1267,7 +1259,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_param_decl_ann = gen._cur_param_decl_ann
     st.fs_fw_locals = gen._fw_locals
     st.fs_fw_temps = gen._fw_temps
-    st.fs_fw_const_locals = gen._fw_const_locals
     st.fs_cur_boxed_params = gen._cur_boxed_params
     st.fs_param_conflict_cache = gen._param_conflict_cache
     st.fs_opaque_container_locals = gen._opaque_container_locals
@@ -1406,7 +1397,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_param_decl_ann = st.fs_cur_param_decl_ann
     gen._fw_locals = st.fs_fw_locals
     gen._fw_temps = st.fs_fw_temps
-    gen._fw_const_locals = st.fs_fw_const_locals
     gen._cur_boxed_params = st.fs_cur_boxed_params
     gen._param_conflict_cache = st.fs_param_conflict_cache
     gen._opaque_container_locals = st.fs_opaque_container_locals

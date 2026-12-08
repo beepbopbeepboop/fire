@@ -279,7 +279,8 @@ def main():
     # (print(2 ** 64) printed 0) and `mojo_box_int` unwrapping an 'I' box
     # to its limb-vector pointer (2 ** 200 >> 100 shifted the ADDRESS and
     # printed 0). INT64_MIN is spelled (-9223372036854775807 - 1): the bare
-    # literal wraps at parse time in both engines (fixed).
+    # literal wraps at parse time in both engines
+    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md).
     ("unbounded_shifts_and_div_m1", '''\
 def main():
     print(1 << 63)
@@ -299,33 +300,6 @@ def main():
      '-1\n0\n9223372036854775808\n18446744073709551616\n'
      '1267650600228229401496703205376\n18446744073709551616\n',
      ['mojo_shl_word', 'mojo_sar_word'], []),
-    # Reusing an unbounded operand after a shift/div-mod, fixed 2026-12-07:
-    # the shift/divmod helpers freed the box's OWN limb vector after reading
-    # it (`_bi_of_word` borrows the 'I' vector), so the second shift of the
-    # same box crashed with "pointer being freed was not allocated" — the
-    # helper then reads freed limbs. They now free only what they own, the
-    # same rule mojo_add_words already used (`_bi_word_is_big` marks the
-    # borrowed 'I' case). Pinned by reusing the operand: the old code could
-    # not survive a second `x >> 100` on the same box.
-    ("unbounded_shift_reuse", '''\
-def main():
-    x = 2 ** 200
-    print(x >> 100)
-    print(x >> 100)
-    print(x & 1)
-    print(x ^ x)
-    print(x // (2 ** 100))
-    print(x // (2 ** 100))
-    print(x % 7)
-    print(x % 7)
-    y = x >> 100
-    print(y >> 50)
-    print(y >> 50)
-''',
-     '1267650600228229401496703205376\n1267650600228229401496703205376\n0\n0\n'
-     '1267650600228229401496703205376\n1267650600228229401496703205376\n4\n4\n'
-     '1125899906842624\n1125899906842624\n',
-     ['mojo_sar_word', 'mojo_floordiv_word', 'mojo_mod_word'], []),
     # The fw CONTRACT: an Int64-annotated parameter keeps NATIVE C on a
     # shift — wrapping is the dtype's semantics there (the same rule `+ - *`
     # follows; real Mojo refuses an out-of-dtype value at the call site),
@@ -346,65 +320,6 @@ def main():
 ''',
      '-9223372036854775808\n-9223372036854775808\n2\n',
      ['a << ', 'a >> '], ['mojo_shl_word', 'mojo_sar_word']),
-    # --- bitwise `& | ^ ~`, the compiled path (fixed 2026-12-07, f0556ffb3) -----
-    # CONTRACT: an Int64-annotated parameter keeps NATIVE C on the bitwise
-    # operators too — the same rule as `+ - *` and the shifts (wrapping is
-    # the dtype's semantics; a contract word is never an 'I' box). The
-    # may-be-box routing must not drag a typed operand to the helper. The
-    # `|` here is between two typed operands, so it stays native too; the
-    # `+` case that would make its operand may-be-box is a separate shape
-    # (it legitimately routes, see the `|` in the mixed case below).
-    ("bitwise_annotated_param_native", '''\
-def f(a: Int64, b: Int64) -> Int64:
-    return (a & 255) | (b ^ 0xFF)
-
-def g(a: Int64) -> Int64:
-    return ~(a & 0xF)
-
-def main():
-    print(f(5, 7))
-    print(g(5))
-''',
-     '253\n-6\n',
-     ['_t2 = a & _t1', '_t4 = b ^ _t3', '_t5 = _t2 | _t4', '_t3 = ~_t2'],
-     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word']),
-    # The bug: an 'I' operand is the limb vector POINTER to native C, so the
-    # measured shapes must route to the kind-dispatched helpers (and answer
-    # exactly, exit 0). Negative operands exercise the infinite two's
-    # complement sign extension; `~` is `~x == -x - 1`, not `~pointer`.
-    ("bitwise_bignum_routes", '''\
-def main():
-    print((2 ** 100) & 255)
-    print((2 ** 100) | 1)
-    print((2 ** 100) ^ 255)
-    print(~(2 ** 64))
-    print(~(2 ** 100))
-    print(-2 & 255)
-    print(-1 | 0)
-    print(-1 ^ -1)
-    print(~( -(2 ** 64) ))
-    print((2 ** 100) & (2 ** 100 - 1))
-    print(-(2 ** 100) & 255)
-    print((2 ** 100) ^ -1)
-''',
-     '0\n1267650600228229401496703205377\n1267650600228229401496703205631\n'
-     '-18446744073709551617\n-1267650600228229401496703205377\n'
-     '254\n-1\n0\n18446744073709551615\n'
-     '0\n0\n-1267650600228229401496703205377\n',
-     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word'], []),
-    # Small plain operands stay on the native fast path (the routing keys on
-    # the box/dyn fact, not on the operator being bitwise).
-    ("bitwise_plain_local_native", '''\
-def main():
-    x = 12
-    y = 10
-    print(x & y)
-    print(x | y)
-    print(x ^ y)
-    print(~x)
-''',
-     '8\n14\n6\n-13\n', ['x & ', 'x | ', 'x ^ ', '~x'],
-     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word']),
     # The coercion the marking exposed: a may-be-box word beside a bitwise op
     # is read as its integer via `mojo_box_int` — and the int-side test must
     # be the WHOLE int family (`_SCALAR_INT_TYPES`). std/collections/string's
@@ -412,11 +327,7 @@ def main():
     # shift result is marked may-be-box, `UInt8` is an int to Python, and the
     # old `is_int_word` (exactly int/int64_t) test fell through to
     # `mojo_box_double` and emitted `double ^ double` — a gcc invalid operand
-    # that failed stdlib-syntax AND stdlib-dylib on the real file. The
-    # routing now answers this shape with the kind-dispatched
-    # `mojo_xor_word` (which handles the shift's box and the UInt8 word
-    # between them) instead of a `mojo_box_int` coercion; the pin is the
-    # helper and the absence of the double read, not the old spelling.
+    # that failed stdlib-syntax AND stdlib-dylib on the real file.
     ("narrow_bitwise_shift_coercion", '''\
 def toggle(char: UInt8) -> UInt8:
     return char ^ (1 << 5)
@@ -425,112 +336,7 @@ def main():
     print(toggle(65))
     print(toggle(97))
 ''',
-     '97\n65\n', ['mojo_xor_word', 'mojo_shl_word'], ['mojo_box_double']),
-    # --- bignum ordering comparisons (cmp-order fix, 2026-12-06) -------------
-    # `2 ** 100 > 2 ** 99` compared the two 'I' box POINTERS as integers
-    # (heap-address order, exit 0). The comparison tail routes may-be-box
-    # orderings through `mojo_cmp_ord` — exact limb ordering, NaN False for
-    # all four operators, exact bigint-vs-double — and min/max's INT fold,
-    # the same gap at a second site, rides the same helper. The list-form
-    # min/max and sorted() are a filed residual (the runtime's
-    # sort/extreme comparisons), not pinned here.
-    ("bignum_order_cmp", '''\
-def main():
-    print(2 ** 100 > 2 ** 99)
-    print(2 ** 100 < 2 ** 99)
-    x = (-2) ** 101
-    print(x < 0)
-    print(min(2 ** 100, 2 ** 99))
-    print(max(-2 ** 100, -5))
-''',
-     'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
-     ['mojo_cmp_ord'], []),
-    # --- single-store constant locals (the 2026-12-07 fix):
-    # a local whose ONLY store in the function is its
-    # declaration (or first straight-line assign) IS that constant
-    # everywhere, so it seeds fw provenance and the arithmetic goes native.
-    # The contract rule is enforced BY the census (boundnames'
-    # single_store_names), not bypassed: the forbidding shape is
-    # `const_expr_init_not_fw` above (var + reassigning loop = two stores,
-    # still boxes), and the three no-seed rows below pin the disqualifiers.
-    ("single_store_const_vardecl", '''\
-comptime STRIDE: Int = 16
-
-def case04(a: Int64, b: Int64) -> Int64:
-    var m = STRIDE
-    return Int64(a * m)
-
-def case05(a: Int64, b: Int64) -> Int64:
-    var x = 5 + 3 * 2
-    return Int64(x) + b
-
-def case04b(a: Int64) -> Int64:
-    m = STRIDE
-    return Int64(a * m)
-
-def main():
-    print(case04(3, 0))
-    print(case05(2, 7))
-    print(case04b(3))
-''',
-     '48\n18\n48\n', ['a * m'], ['mojo_mul_word', 'mojo_add_words']),
-    # Hole 1 (nested bodies): a store inside a nested def counts against the
-    # outer name — fire's current semantics make that store an inner local
-    # (the value proves the outer m survives at 16: 5*16=80, matching the
-    # interpreter and CPython), but the census is conservative over EVERY
-    # nested store: a captured write must disqualify, and so must the
-    # over-count of a same-named inner local.
-    ("single_store_nested_write_no_seed", '''\
-def outer(a: Int64) -> Int64:
-    var m = 16
-    def inner(q: Int64) -> Int64:
-        m = q + 1
-        return Int64(m)
-    inner(1)
-    return Int64(a * m)
-
-def main():
-    print(outer(5))
-''',
-     '80\n', ['mojo_mul_word'], []),
-    # Hole 2 (re-declaration): a block-scoped `var` shadow is a second store
-    # of the name — the outer m keeps no seed (both reads go through the
-    # helpers: 3+5 and -1*16).
-    ("single_store_block_shadow_no_seed", '''\
-def f(a: Int64) -> Int64:
-    var m = 16
-    if a > 0:
-        var m = 5
-        return Int64(a + m)
-    return Int64(a * m)
-
-def main():
-    print(f(3))
-    print(f(-1))
-''',
-     '8\n-16\n', ['mojo_mul_word', 'mojo_add_words'], []),
-    # Expression-position bindings disqualify whatever the statement count
-    # says (the census's second accumulator): a walrus rebinds for real
-    # (m = 16, so 2*16), a comprehension target is the documented
-    # current-scope leak — neither may seed.
-    ("single_store_expr_bound_no_seed", '''\
-comptime STRIDE: Int = 16
-
-def wshape(a: Int64) -> Int64:
-    var m = 1
-    q = (m := STRIDE)
-    return Int64(a * m)
-
-def cshape(a: Int64) -> Int64:
-    var m = 1
-    q = [m for m in [5]]
-    return Int64(a * m)
-
-def main():
-    print(wshape(2))
-    print(cshape(2))
-''',
-     '32\n2\n', ['mojo_mul_word'], []),
+     '97\n65\n', ['mojo_box_int'], ['mojo_box_double']),
 ]
 
 

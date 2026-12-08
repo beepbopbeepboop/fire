@@ -354,37 +354,6 @@ def _mark_known_int(gen, operand_vals: list, res_type: str,
 
 def _lower_IntLiteral(gen, node) -> tuple[str, str]:
     value = _signed_int64(_as_intlit_node(node).value)
-    # Check if the literal has raw source text that represents a value
-    # outside int64 range (meaning it was wrapped at parse time).
-    # We detect this by parsing the raw text ourselves to see if the
-    # exact value would be outside int64 range.
-    raw = getattr(node, 'raw', '')
-    if raw:
-        # Parse the raw text exactly to determine the true value
-        _text = raw.replace('_', '')
-        _base = 10
-        _body = _text
-        if len(_text) >= 2 and _text[:1] == '0':
-            _p = _text[1:2]
-            if _p in ('x', 'X'):
-                _base = 16
-            elif _p in ('o', 'O'):
-                _base = 8
-            elif _p in ('b', 'B'):
-                _base = 2
-        try:
-            _exact = int(_body, _base)
-            # Check if the exact value is outside int64 range
-            if _exact > 0x7FFFFFFFFFFFFFFF or _exact < -0x8000000000000000:
-                # Emit a call to mojo_make_int_base with the raw text
-                _cstr = gen._intern_string(raw)
-                _base_val = gen._new_val('int64_t', str(_base))
-                _t = gen._call_expr('int64_t', 'mojo_make_int_base',
-                                    [('char *', _cstr), ('int64_t', _base_val)])
-                gen._word_mark_boxed(_t)  # mark as boxed (bignum)
-                return 'int64_t', _t
-        except ValueError:
-            pass
     if -0x80000000 <= value <= 0x7FFFFFFF:
         _iv = str(value)
         # An integer literal is the ONE value whose type needs no inference:
@@ -2242,22 +2211,6 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
         wide = gen._cast('int64_t', actual_ov)
         wide_res = gen._new_val('int64_t', f"{c_op}{wide}")
         return actual_ot, gen._cast(actual_ot, wide_res)
-    # `~x` where x may be a box: native C `~` read the box's WORD, and for
-    # an 'I' box the word is the limb vector POINTER (`~(2 ** 64)` printed
-    # the negated address, exit 0). mojo_bnot_word is the kind-dispatched
-    # form — native C on a plain word, the limb vector for an 'I' via
-    # `~x == -x - 1`, the TypeError CPython raises for a non-int box. The
-    # fw-evidenced / plain-word cases keep the native `~` below (a contract
-    # word is never an 'I' box).
-    if (node.op == '~' and gimple_ctypes.TypeLattice.is_word(actual_ot)
-            and not gimple_ctypes.TypeLattice.ends_in_star(actual_ot)
-            and (gen._word_may_be_box(_as_str(ov))
-                 or gen._word_is_dyn(_as_str(ov))
-                 or gen._word_is_tagged(_as_str(ov)))):
-        t = gen._call_expr('int64_t', 'mojo_bnot_word', [('int64_t', ov)])
-        gen._word_mark_boxed(t)
-        gen._word_mark_dyn(t)
-        return 'int64_t', t
     t = gen._new_val(actual_ot, f"{c_op}{actual_ov}")
     # `-n` / `~n` on a value already known to be an integer is another
     # integer, which is what makes `d[-1]` and `d[~n]` dict writes instead of
@@ -6091,8 +6044,7 @@ def _fw_param_evidenced(gen, name) -> bool:
 
 
 def _fw_evidenced_operand(gen, node, ctype: str, val: str,
-                          allow_const: bool = True,
-                          contract_side: bool = False) -> bool:
+                          allow_const: bool = True) -> bool:
     """Is this lowered operand PROVEN to be a plain int64 word, so `+ - *` on
     it may be native C (BUG-2026-035)?
 
@@ -6136,13 +6088,7 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
          `var h = Int(chunk_key & MASK)` makes `h` fw by its initializer's
          chain, so the loop-carried `h + 1` is native. Gated on
          `var_types` membership so a stale mark under a RESTORED (block
-         shadow) or unbound name can never fire. A census-seeded constant
-         local (`_fw_const_locals`, the single-store census) is
-         evidence here too — but `contract_side=True` restricts source 4 to
-         `_fw_locals`: the shift arm asks whether an operand sits under a
-         FIXED-WIDTH CONTRACT (where wrapping is the semantics), and a
-         census-seeded name is a known constant, not a contract — it still
-         shifts unbounded.
+         shadow) or unbound name can never fire.
 
     Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
     literal-initialized locals, which is flow/20's shape), and call results
@@ -6170,117 +6116,9 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
         # Positive evidence 4: a store-proven fw local.
         if _n in gen._fw_locals and _n in gen.var_types:
             return True
-        # The census-seeded constant local (the single-store census):
-        # EVIDENCE for arithmetic — the name IS its one declared constant, so
-        # `var m = STRIDE; a * m` is arithmetic on a value no later store can
-        # change — but ONLY under `allow_const`: the name is evidenced by
-        # BEING a constant (a value), and the contract gate
-        # (`allow_const=False`) exists precisely to ask "contract-side, or
-        # merely a value?". Measured when it was not gated that way:
-        # `y = 9223372036854775807; y * 2` went native and WRAPPED (-3 where
-        # CPython answers the bignum) — wrapping-is-semantics belongs to
-        # fixed-width CONTRACT values (real Mojo refuses an out-of-dtype
-        # value at the call site), not to an unbounded int local that
-        # happens to hold a constant. The contract-side question is asked
-        # twice over: `contract_side=True` (the shift arm) also excludes it,
-        # because a known constant must shift unbounded (CPython's answer
-        # for `1 << 63`). Measured: seeding `_fw_locals` with it made the
-        # shift arm's contract gate fire and `1 << n` (n = 63, census-seeded)
-        # answer INT64_MIN through native C.
-        if (allow_const and not contract_side
-                and _n in gen._fw_const_locals
-                and _n in gen.var_types):
-            return True
         # Positive evidence 2: a fixed-width-dtype-annotated parameter.
         return _fw_param_evidenced(gen, _n)
     return False
-
-
-def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
-    """Is this operand fw-evidenced by FIXED-WIDTH means (annotation or
-    store-proven local), not just by being a constant or fw_temp?
-    This is the CONTRACT gate: only explicitly fixed-width values should
-    use the native C fast path. Regular Python ints (even if they start
-    as literals) must use the runtime helpers for unbounded arithmetic."""
-    # Negative evidence first (same as _fw_evidenced_operand)
-    if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
-            or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
-        return False
-    _at = _as_str(gen._get_actual_type(ctype, val))
-    if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
-                or gimple_ctypes.TypeLattice.is_char(_at)):
-        return False
-    # Positive evidence 2: a fixed-width-dtype-annotated parameter.
-    if isinstance(node, gimple_ctypes.IdentExpr):
-        _n = _as_str(node.name)
-        if _n in gen._fw_locals and _n in gen.var_types:
-            return True
-        return _fw_param_evidenced(gen, _n)
-    return False
-
-
-def _fw_census_evidenced(gen, node, ctype: str, val: str) -> bool:
-    """Is this operand a census-seeded single-store constant local — a name
-    whose ONLY store in the function is its foldable-constant declaration
-    (the single-store census, 2026-12-07)?
-
-    The ONE place census plainness propagates is the integer scalar CAST
-    (`Int64(x)`): the cast IS the fixed-width boundary — the result is a
-    fixed-width value downstream, where wrapping is the contract — so a
-    census-proven argument's plainness may record the cast temp. Raw
-    constants still do NOT (`Int64(8)`: a constant is a value, not a
-    contract, and `var x = Int64(8)` followed by a reassigning loop must
-    still box), and the bitwise/arithmetic recorders keep excluding census
-    names: without a cast boundary a seeded `var r = m & 255` would start
-    a native chain that wraps where CPython bloats. Negative evidence
-    first, exactly as `_fw_evidenced_operand` carries it."""
-    if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
-            or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
-        return False
-    _at = _as_str(gen._get_actual_type(ctype, val))
-    if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
-                or gimple_ctypes.TypeLattice.is_char(_at)):
-        return False
-    if isinstance(node, gimple_ctypes.IdentExpr):
-        _n = _as_str(node.name)
-        return _n in gen._fw_const_locals and _n in gen.var_types
-    return False
-
-
-def _fw_single_store_names(gen) -> set:
-    """The current function's single-store names (the census of
-    the 2026-12-07 single-store fix), computed once per function
-    and cached on gen keyed by `current_func_name`: the census is a pure
-    function of the body AST, a function is lowered once per compile, and
-    the key is mangled-unique (struct methods carry the struct name and the
-    overload id) — the cache cannot go stale within a gen's lifetime. The
-    first seed decision in a function pays one walk; every later one in the
-    same function is a set membership.
-
-    WHY A CONSTANT CAN SEED PROVENANCE HERE WHEN THE CONTRACT RULE FORBIDS
-    IT EVERYWHERE ELSE: the rule (45db00cf5, pinned by flow/20 and
-    `const_expr_init_not_fw`) is that a constant seeds no provenance on a
-    MUTABLE local — `var x = 1 + 2` followed by a reassigning loop must
-    still box. The census answers mutability from the AST instead of
-    assuming it: a name whose ONLY store in the whole function is that one
-    declaration (or first straight-line assign), in a position guaranteed
-    to execute, IS that constant everywhere — there is no later store that
-    can change it and no overflow loop that can reach it. Any second store
-    (loop, branch, block shadow, nested-def capture write, walrus,
-    comprehension target) puts the count at 2 or marks it ineligible, and
-    the seed never fires. The contract rule is enforced BY the census, not
-    bypassed by it."""
-    _fname = _as_str(getattr(gen, 'current_func_name', '') or '')
-    _cache = getattr(gen, '_fw_ss_census', None)
-    if _cache is None:
-        _cache = {}
-        gen._fw_ss_census = _cache
-    if _fname in _cache:
-        return _cache[_fname]
-    from mojo.middle.boundnames import single_store_names
-    _names = single_store_names(gen._cur_func_body or [])
-    _cache[_fname] = _names
-    return _names
 
 
 def _fw_store_evidence(gen, node, v) -> bool:
@@ -7307,58 +7145,6 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     _tsel = _tagged_arith_select(gen, op, left_node, lt, lv, right_node, rt, rv)
     if _tsel != '':
         return 'int64_t', _tsel
-    # An ORDERING comparison (`< <= > >=`) beside a may-be-box / dyn word: the
-    # kind is a run-time fact, and the native C comparison the generic tail
-    # would emit compares the box's WORD — an 'I' box compares as its limb-
-    # vector POINTER (`2 ** 100 > 2 ** 99` answered False by heap address,
-    # exit 0), and the coercion further down reads it as a DOUBLE.
-    # `mojo_cmp_ord` answers _Bool directly — so NaN is False for all four
-    # (a -1/0/1 encoding cannot express that, and the native comparison this
-    # replaces was NaN-correct) — 'I' operands compare exactly against each
-    # other and against the double's exact mantissa*2**e value (CPython
-    # compares an int and a float exactly), 'd' operands keep native double
-    # semantics, 'v'/'b' boxes unbox. Placed BEFORE `_tagged_cmp_select`: a
-    # tagged word IS may-be-box (`mark_tagged` sets KIND_BOX), so this
-    # subsumes its select — including its int arm's pointer gap for an 'I'
-    # inside a tagged word — and `_tagged_cmp_select` remains the TypeError
-    # answer for the none-possible words this gate excludes. String/char
-    # sides keep the strcmp arm below (the same two type tests it opens
-    # with), container kinds (`_eq_operand_kind`) and none literals /
-    # none-possible words fall through to the arms below that own them.
-    if (op in _ORD_CMP_OPS
-            and (gen._word_may_be_box(lv) or gen._word_may_be_box(rv)
-                 or gen._word_is_dyn(lv) or gen._word_is_dyn(rv))
-            and not gen._is_none_literal(left_node)
-            and not gen._is_none_literal(right_node)
-            and not (gen._word_is_refs_none(lv) or gen._word_is_maybe_none(lv)
-                     or gen._word_is_refs_none(rv) or gen._word_is_maybe_none(rv))
-            and not (gimple_ctypes.TypeLattice.is_cstr(lt) or gimple_ctypes.TypeLattice.is_cstr(rt)
-                     or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(lv)))
-                     or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(rv))))
-            and _eq_operand_kind(gen, left_node, lt, lv) is None
-            and _eq_operand_kind(gen, right_node, rt, rv) is None):
-        # A STATICALLY-double operand holds IEEE bits in its word, and an
-        # int64_t call parameter would truncate them at the call boundary
-        # (`2 ** 100 > 9007199254740992.0` compared the truncated integer;
-        # a NaN compared as whatever the conversion produced). `mojo_box_from_double`
-        # makes it the 'd' box the helper's exact int-vs-float arm reads —
-        # CPython compares an int and a float exactly, and NaN is False for
-        # every ordering.
-        _olv, _orv = lv, rv
-        if (gimple_ctypes.TypeLattice.is_double(lt)
-                or gimple_ctypes.TypeLattice.is_c_float(lt)):
-            _olv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                  [('double', lv)])
-        if (gimple_ctypes.TypeLattice.is_double(rt)
-                or gimple_ctypes.TypeLattice.is_c_float(rt)):
-            _orv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                                  [('double', rv)])
-        _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                               [('int64_t', _olv), ('int64_t', _orv),
-                                ('int64_t', str(_ORD_CMP_OPS[op]))])
-        _ocmp = gen._new_temp('_Bool')
-        build.assign(gen, f'{_ocmp}', f'{_ordv} != 0')
-        return '_Bool', _ocmp
     # A tagged word beside an integer under comparison: the comparison
     # counterpart to `_tagged_arith_select` (select by box kind).
     _tcmp_t, _tcmp_v = _tagged_cmp_select(gen, op, left_node, lt, lv, right_node, rt, rv)
@@ -7416,28 +7202,6 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     _lv_ptr_kind = gimple_ctypes.TypeLattice.ends_in_star(
         _as_str(gen._get_actual_type(lt, lv))) \
         if gen._word_may_be_box(lv) else False
-    # `& | ^` on a may-be-box / dyn word would run native C on the box's
-    # WORD — and for an 'I' box the word is the limb vector POINTER, so
-    # `(2 ** 100) & 255` computed the address (printed 192, exit 0). The
-    # kind-dispatched helpers do native C for a plain word, unbox a
-    # 'v'/'b' box and take the limb-vector path for an 'I' (Python's
-    # infinite two's complement: a negative operand is sign-extended
-    # forever, and the helpers are the only place the width is chosen
-    # correctly). The may-box coercion below still serves `<<`/`>>` (they
-    # route to mojo_shl_word/mojo_sar_word) and the arithmetic arms, so
-    # this arm is ahead of it and returns directly. `<<`/`>>` are excluded
-    # from the arm name list: they have their own kind-dispatched helpers
-    # further down, and the coercion they need happens above.
-    if op in ('&', '|', '^') and (gen._word_may_be_box(lv) or gen._word_is_dyn(lv)
-                                 or gen._word_is_tagged(lv)
-                                 or gen._word_may_be_box(rv) or gen._word_is_dyn(rv)
-                                 or gen._word_is_tagged(rv)):
-        _wfn = {'&': 'mojo_and_word', '|': 'mojo_or_word',
-                '^': 'mojo_xor_word'}[op]
-        _t = gen._call_expr('int64_t', _wfn, [('int64_t', lv), ('int64_t', rv)])
-        gen._word_mark_dyn(_t)
-        gen._word_mark_boxed(_t)
-        return 'int64_t', _t
     # A word beside a str or list operand of `+` is that container at run time
     # (Python's `x + list` is only defined for a list), so keep the word rather
     # than boxing it as a double.
@@ -8430,42 +8194,6 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and op not in ('&', '|', '^')):
         res_type = 'int64_t'
 
-    # Exact int-vs-float comparison: when comparing a plain int (int64_t/word)
-    # with a double, CPython compares exactly without rounding the int to
-    # double first.
-    # - For ordering ops (< <= > >=): route through mojo_cmp_ord which now
-    #   implements the CPython algorithm: fast path (double promotion, correct
-    #   if unequal); slow path (exact via _bi_cmp_double) when equal but int > 2**53.
-    # - For equality ops (== !=): route through mojo_box_eq which has the same
-    #   promotion issue in its int-vs-double arm.
-    if (op in gimple_ctypes._CMP_OPS
-            and ((gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_double(rt))
-                 or (gimple_ctypes.TypeLattice.is_double(lt) and gimple_ctypes.TypeLattice.is_int_word(rt)))):
-        # Ensure both operands are word/int64_t for the int side, double for the double side
-        _lv, _lt = lv, lt
-        _rv, _rt = rv, rt
-        if gimple_ctypes.TypeLattice.is_double(_lt):
-            # left is double, right is int: swap
-            _lv, _rv = _rv, _lv
-            _lt, _rt = _rt, _lt
-        # Now _lv is int (word/int64_t), _rv is double
-        if not gimple_ctypes.TypeLattice.is_word(_lt):
-            _lv = gen._cast('int64_t', _lv)
-        _rv_box = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _rv)])
-        if op in ('<', '<=', '>', '>='):
-            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                                   [('int64_t', _lv), ('int64_t', _rv_box),
-                                    ('int64_t', str(_ORD_CMP_OPS[op]))])
-            _t = gen._new_temp('_Bool')
-            build.assign(gen, f'{_t}', f'{_ordv} != 0')
-        else:  # ==, !=
-            _eqv = gen._call_expr('int', 'mojo_box_eq',
-                                  [('int64_t', _lv), ('int64_t', _rv_box)])
-            _t = gen._new_temp('_Bool')
-            _cmp = '!= 0' if op == '==' else '== 0'
-            build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
-        return '_Bool', _t
-
     # Type system: Check BIT_WIDTH_PRESERVATION for arithmetic ops
     # `a | b` where either operand is a real MojoDict* is Dict.__or__ (key
     # merge, b's values win on collision) — NOT set union. Must be checked
@@ -8656,12 +8384,15 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and rt not in gimple_ctypes._NARROW_INT_CTYPES
             and _fw_evidenced_operand(gen, left_node, lt, lv)
             and _fw_evidenced_operand(gen, right_node, rt, rv)
-            # CONTRACT gate: at least one operand must be fw-evidenced by
-            # FIXED-WIDTH means (explicit annotation or store-proven local),
-            # not just by being a constant or fw_temp. Regular Python ints
-            # (even if they start as literals) must use runtime helpers.
-            and (_fw_fixed_width_evidence(gen, left_node, lt, lv)
-                 or _fw_fixed_width_evidence(gen, right_node, rt, rv))):
+            # CONTRACT gate (defense in depth): at least one operand must be
+            # fw-evidenced by annotation/provenance, not by being a constant.
+            # A constant-only `+ - *` never reaches here (the fold arm
+            # intercepts it first), so this is belt-and-braces — but it makes
+            # the invariant explicit: native arithmetic on a site whose
+            # operands are all constants would be a fold, and the fold's
+            # result must NOT propagate fw provenance into a mutable local.
+            and (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
+                 or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
         return _lbt_word_arith_arm(gen, lv, rv, c_op)
     if (c_op in ('+', '-', '*') and gimple_ctypes.TypeLattice.is_word(res_type)
             and gimple_ctypes.TypeLattice.is_int_word(lt)
@@ -8702,10 +8433,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and gimple_ctypes.TypeLattice.is_int_word(rt)
             and lt not in gimple_ctypes._NARROW_INT_CTYPES
             and rt not in gimple_ctypes._NARROW_INT_CTYPES
-            and not (_fw_evidenced_operand(gen, left_node, lt, lv,
-                                           allow_const=False, contract_side=True)
-                     or _fw_evidenced_operand(gen, right_node, rt, rv,
-                                              allow_const=False, contract_side=True))):
+            and not (_fw_evidenced_operand(gen, left_node, lt, lv, allow_const=False)
+                     or _fw_evidenced_operand(gen, right_node, rt, rv, allow_const=False))):
         _fn = 'mojo_shl_word' if c_op == '<<' else 'mojo_sar_word'
         _st = gen._call_expr('int64_t', _fn,
                              [('int64_t', lv), ('int64_t', rv)])

@@ -9719,35 +9719,8 @@ class Interpreter:
         raise NameError(f"{self._loc(expr)}'super' used outside of struct method with a base class")
 
     def eval_IntLiteral(self, expr):
-        """Evaluate integer literal.
-        
-        If the literal has raw source text and the wrapped value differs from
-        the exact parse of the raw text, parse the raw text exactly
-        (Python ints are unbounded here).
-        """
-        raw = getattr(expr, 'raw', '')
-        value = expr.value
-        if raw:
-            # Parse the raw text exactly using Python's unbounded int
-            # and compare with the wrapped value
-            try:
-                text = raw.replace('_', '')
-                base = 10
-                body = text
-                if len(text) >= 2 and text[:1] == '0':
-                    p = text[1:2]
-                    if p == 'x' or p == 'X':
-                        base = 16; body = text[2:]
-                    elif p == 'o' or p == 'O':
-                        base = 8; body = text[2:]
-                    elif p == 'b' or p == 'B':
-                        base = 2; body = text[2:]
-                exact = int(body, base)
-                if exact != value:
-                    return exact
-            except ValueError:
-                pass
-        return value
+        """Evaluate integer literal."""
+        return expr.value
 
     def eval_FloatLiteral(self, expr):
         """Evaluate float literal."""

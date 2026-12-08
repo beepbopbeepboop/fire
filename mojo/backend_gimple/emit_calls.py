@@ -10517,15 +10517,8 @@ def _lower_scalar_ctor(gen, fname_raw: str, ctype: str, node: gimple_ctypes.Call
             # value, not a contract — `var x = Int64(8)` would seed an fw
             # mutable local whose later multiply must still box), while
             # `Int64(a)` / `Int64(h)` (contract-evidenced argument) do.
-            # A census-seeded single-store constant ALSO records: the cast
-            # is the fixed-width BOUNDARY (the result is a fixed-width
-            # value downstream, where wrapping is the contract), so the
-            # census-proven argument's plainness propagates — the
-            # bitwise recorder's exclusion stays (no boundary, no seed:
-            # `var r = m & 255` must not start a wrapping native chain).
-            if (_gex_fw._fw_evidenced_operand(gen, node.args[0], at, av,
-                                              allow_const=False)
-                    or _gex_fw._fw_census_evidenced(gen, node.args[0], at, av)):
+            if _gex_fw._fw_evidenced_operand(gen, node.args[0], at, av,
+                                             allow_const=False):
                 gen._fw_temps.add(t)
         if gimple_ctypes.TypeLattice.ends_in_star(at) and (gimple_ctypes.TypeLattice.is_fp16(ctype) or gimple_ctypes.TypeLattice.is_bool(ctype) or gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype)):
             # `Float64(some_struct)`/`Bool(some_struct)` is a genuinely
@@ -15228,48 +15221,7 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
     # positive one. The int fold below truncated it to `2`. Promote
     # every operand the same way the ordinary binary-op tail does
     # (int → double is exact up to 2**53) and return a double.
-    #
-    # However, if any operand may be a boxed integer ('I' box) or dyn,
-    # we must NOT cast to double (that reinterprets the box pointer bits
-    # as a double, giving garbage). Instead, we box statically-float
-    # operands to 'd' boxes via mojo_box_from_double, compare through
-    # mojo_cmp_ord (which handles bigint-vs-double exactly via
-    # _bi_cmp_double), and let the ternary select the winning WORD.
-    # The return type widens from 'double' to the word (int64_t).
     if any(t in gimple_ctypes._FLOAT_TYPES for t, _ in arg_pairs):
-        # Check if any operand may be a box or dyn — if so, use word-based comparison
-        _may_be_box_or_dyn = False
-        for _t, _v in arg_pairs:
-            _vs = _as_str(_v)
-            if (gimple_ctypes.TypeLattice.is_word(_t)
-                    and (gen._word_may_be_box(_vs) or gen._word_is_dyn(_vs))):
-                _may_be_box_or_dyn = True
-                break
-        if _may_be_box_or_dyn:
-            # Box statically-float operands to 'd' boxes, keep word operands as-is
-            def _as_word(t, v):
-                _v = _as_str(v)
-                if gimple_ctypes.TypeLattice.is_double(t):
-                    return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _v)])
-                if gimple_ctypes.TypeLattice.is_float(t):
-                    # float -> double -> box
-                    _d = gen._cast('double', _v)
-                    return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _d)])
-                if gimple_ctypes.TypeLattice.is_word(t):
-                    return _v
-                return gen._cast('int64_t', _v)
-            acc = _as_word(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
-            for _ap in arg_pairs[1:]:
-                bv = _as_word(_as_str(_ap[0]), _ap[1])
-                _ca, _cb = _as_str(acc), _as_str(bv)
-                # Compare through mojo_cmp_ord — handles 'I' vs 'd' exactly
-                _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                                       [('int64_t', _ca), ('int64_t', _cb),
-                                        ('int64_t', str(gex._ORD_CMP_OPS[op]))])
-                cond = gen._binop('_Bool', f'{_ordv}', '!=', '0')
-                acc = gen._new_val('int64_t', f'{cond} ? {_ca} : {_cb}')
-            return 'int64_t', acc
-        # Pure float case: no boxes/dyn, safe to use native double comparison
         def _as_dbl(t, v):
             _v = _as_str(v)
             return _v if gimple_ctypes.TypeLattice.is_double(t) else gen._cast('double', _v)
@@ -15290,25 +15242,8 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
     acc = _as_i64(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
     for _ap in arg_pairs[1:]:
         bv = _as_i64(_as_str(_ap[0]), _ap[1])
-        # A may-be-box / dyn operand makes the native `<`/`>` below compare
-        # the box's WORD — an 'I' box compares as its limb-vector POINTER
-        # (`min(2 ** 100, 2 ** 99)` answered by heap address, `max(-2 ** 100,
-        # -5)` kept the more negative bignum). `mojo_cmp_ord` answers the
-        # ordering _Bool directly and exactly (the same helper the `<`/`>`
-        # operator tail routes through — the 2026-12-06 cmp-order fix). The
-        # ternary itself only SELECTS words, so it stays as it was. Plain
-        # int operands keep the native comparison — exact for plain words,
-        # and the hot loop pays nothing.
-        _ca, _cb = _as_str(acc), _as_str(bv)
-        if (gen._word_may_be_box(_ca) or gen._word_may_be_box(_cb)
-                or gen._word_is_dyn(_ca) or gen._word_is_dyn(_cb)):
-            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                                   [('int64_t', _ca), ('int64_t', _cb),
-                                    ('int64_t', str(gex._ORD_CMP_OPS[op]))])
-            cond = gen._binop('_Bool', f'{_ordv}', '!=', '0')
-        else:
-            cond = gen._binop('_Bool', _ca, f"{op}", _cb)
-        acc = gen._new_val('int64_t', f'{cond} ? {_ca} : {_cb}')
+        cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
+        acc = gen._new_val('int64_t', f'{cond} ? {_as_str(acc)} : {bv}')
     return 'int64_t', acc
 
 
@@ -17170,10 +17105,8 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
         if _word_key is not None:
             _mark_unknown_dict_value(gen, dp, t, _word_key, 'word')
-            _record_dict_read_src(gen, t, dp, _word_key, 'int64_t')
         else:
             _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
-            _record_dict_read_src(gen, t, dp, idx_for_dict, idx_type_for_dict)
         return 'int64_t', t
     # Otherwise treat as MojoList* stored as int; cast and subscript
     lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))

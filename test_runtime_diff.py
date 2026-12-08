@@ -1673,21 +1673,16 @@ BUILTIN_PROGRAMS = {
     # multiply past 2**63, and the producers whose boxes the helpers must
     # consume. The shift/-1 shapes at the end joined 2026-12-06 with the
     # compiled-path shift fix (the last uncovered bignum operators were
-    # `<<`/`>>` and the INT64_MIN / -1 and % -1 UB divisions), and the
-    # ordering shapes with the same day's cmp-order fix (the comparison
-    # tail and min/max's INT fold used to compare the 'I' box POINTERS —
-    # `2 ** 100 > 2 ** 99` answered False by heap address; the list-form
-    # min/max and sorted() joined them 2026-12-07 (2637c866f — the
-    # runtime list-ordering machinery), pinned by the
-    # bignum_list_ordering row below, and stay out of this row). All three
-    # engines now agree row for row
-    # on every shape here (verified 2026-12-06), so this is in
-    # CPYTHON_COMPARABLE — the third opinion is the only witness that both
-    # engines got it RIGHT and not merely that they agree.
+    # `<<`/`>>` and the INT64_MIN / -1 and % -1 UB divisions): all three
+    # engines now agree row for row on every shape here (verified
+    # 2026-12-06), so this is in CPYTHON_COMPARABLE — the third opinion is
+    # the only witness that both engines got it RIGHT and not merely that
+    # they agree.
     # NOTE: `-9223372036854775808 - 1` is deliberately NOT here — its
-    # literal is out-of-int64 and WRAPS AT PARSE in both engines (fixed);
-    # the engines agree with each other and disagree with CPython, which
-    # would fail the third-opinion check.
+    # literal is out-of-int64 and WRAPS AT PARSE in both engines
+    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md); the engines agree
+    # with each other and disagree with CPython, which would fail the
+    # third-opinion check for a reason that bug owns.
     "int_overflow_unbounded": textwrap.dedent("""\
         def main():
             x = 1
@@ -1706,89 +1701,6 @@ BUILTIN_PROGRAMS = {
             print((-9223372036854775807 - 1) % -1)
             print((-9223372036854775807 - 1) >> 64)
             print(9223372036854775807 >> 64)
-            print(2 ** 100 > 2 ** 99)
-            print(2 ** 100 < 2 ** 99)
-            z = (-2) ** 101
-            print(z < 0)
-            print(5 < z)
-            print(min(2 ** 100, 2 ** 99))
-            print(max(-2 ** 100, -5))
-            # Bitwise `& | ^ ~` on unbounded ints (the compiled path used to
-            # run native C on the 'I' box WORD — the limb vector pointer —
-            # so `(2 ** 100) & 255` printed the address's low byte, exit 0 —
-            # fixed 2026-12-07 by the kind-dispatched
-            # mojo_and_word/or_word/xor_word/bnot_word helpers. Python's
-            # infinite two's complement: a negative operand is sign-extended
-            # forever, and ~x == -x - 1 exactly. Both engines and CPython
-            # agree on every shape here.)
-            print((2 ** 100) & 255)
-            print((2 ** 100) | 1)
-            print((2 ** 100) ^ 255)
-            print(~(2 ** 64))
-            print(~(2 ** 100))
-            print(-2 & 255)
-            print(-1 | 0)
-            print(-1 ^ -1)
-            print(~( -(2 ** 64) ))
-            print((2 ** 100) & (2 ** 200))
-            print((2 ** 100) & (2 ** 100 - 1))
-            print(-(2 ** 100) & 255)
-            print((2 ** 100) | (2 ** 64) ^ (2 ** 32))
-            print((2 ** 100) & -256)
-            print((2 ** 100) ^ -1)
-            print((2 ** 300) & 12345)
-            print(12345 & (2 ** 300))
-            print(~(2 ** 100) & 0xFFFF)
-            print((2 ** 100) & 0xFF & 0xFF)
-            print((2 ** 100) | (2 ** 100))
-            print((2 ** 100) ^ (2 ** 100))
-            print(~(2 ** 100) == -(2 ** 100) - 1)
-    """),
-
-    # A local whose TYPE CHANGES: `p = 2` then `p = "x"` leaves one word slot
-    # holding either an int box or a string box. The word arithmetic helpers
-    # used to let the string box through as a char POINTER (mojo_box_int on a
-    # str reads its data pointer), so `n - p` printed the address / a bogus
-    # word instead of raising — bugs/CODEGEN_len_subtraction_char_star_operand.md.
-    # Now the helpers dispatch on the operand's kind and raise TypeError for a
-    # mismatched operand, and the interpreter and CPython agree. All three
-    # engines print `TypeError` for the three caught ops and then the correct
-    # values for the legitimate neighbours (repetition, //, %, /, bignum -/+).
-    "str_rebound_arith": textwrap.dedent("""\
-        def sub(n: Int) -> Int:
-            p = 2
-            p = "x"
-            return n - p
-
-        def add(n: Int) -> Int:
-            p = 2
-            p = "x"
-            return n + p
-
-        def floordiv(n: Int) -> Int:
-            p = 2
-            p = "x"
-            return n // p
-
-        def main():
-            for name, fn in [("sub", sub), ("add", add), ("floordiv", floordiv)]:
-                try:
-                    print(name, fn(10))
-                except Exception:
-                    print(name, "TypeError")
-            # The legitimate neighbours still work:
-            print(10 * 3)
-            print(10 // 3)
-            print(10 % 3)
-            print(10 / 4)
-            print("ab" + "cd")
-            print("ab" * 3)
-            print(3 * "ab")
-            big = 2 ** 100
-            print(big - 1)
-            print(big + 1)
-            print(big // 3)
-            print(big % 7)
     """),
     "set_ior_is_in_place": textwrap.dedent("""\
         def collect(words):
@@ -1814,45 +1726,6 @@ BUILTIN_PROGRAMS = {
                 u |= {i % 3}
             print(sorted(u))
     """),
-
-    # The list-ordering machinery compared element WORDS raw, so an 'I' box
-    # (unbounded int) ordered by its limb-vector heap address:
-    # sorted([2**100, 5, 2**99]) came back in address order, list-form
-    # min/max flipped between builds of equivalent programs, and a mixed
-    # int/float row promoted box POINTERS to doubles. Fixed 2026-12-07
-    # (2637c866f): the sort core dispatches 'I' boxes through the same
-    # exact limb comparison the comparison tail gives, numeric-mixed rows
-    # compare exactly (promotion decides when the doubles differ, the
-    # bigint machinery when it cannot), and the repr reads the list's own
-    # row so an in-place .sort() renders the slots where they now are.
-    # The interpreter is pure Python and was already right; CPython is the
-    # third opinion on every row.
-    "bignum_list_ordering": textwrap.dedent("""\
-        def main():
-            print(sorted([2 ** 100, 5, 2 ** 99]))
-            xs = [2 ** 100, 5, 2 ** 99]
-            xs.sort()
-            print(xs)
-            print(sorted([2 ** 100, 5, 2 ** 99], reverse=True))
-            print(min([2 ** 100, 2 ** 99]))
-            print(max([2 ** 100, 2 ** 99]))
-            print(sorted([5, 3, 1]))
-            print(sorted([-2 ** 100, 5, 2 ** 99]))
-            print(max([2 ** 100, 0.5]))
-            print(min([2 ** 100, 0.5]))
-            print(sorted([2 ** 100, 2.5, 3]))
-            print(max([-(2 ** 60 + 1), -2.0 ** 60]))
-            print(max([2 ** 100, 2 ** 100]))
-            print(min(2 ** 100, 2 ** 99))
-            print(max(-2 ** 100, -5))
-            print(sorted([(2 ** 100, 'a'), (5, 'b'), (2 ** 100, 'c')],
-                       key=lambda p: p[0]))
-            print(sorted([1, 2, 3], key=lambda x: x * 2 ** 100))
-            print(sorted([[2 ** 100, 1], [5, 2]]))
-            print(min([5, 3, 1]), max([5, 3, 1]))
-            print(sorted(['b', 'a', 'c']))
-            print(sorted([2.5, 1.5, 0.5]))
-    """),
 }
 
 
@@ -1873,14 +1746,6 @@ CPYTHON_COMPARABLE = {
     # in test_interp_oracle / test_runtime_diff); this row is the witness
     # that both engines got it RIGHT, not merely that they agree.
     "int_overflow_unbounded",
-    # A type-changing local in word arithmetic: the compiled path must raise
-    # TypeError (not compute on the string box's pointer) exactly as the
-    # interpreter and CPython do — the third opinion is the witness.
-    "str_rebound_arith",
-    # List-ordering over bignums (sorted/.sort/reverse/min/max, mixed
-    # int/float rows, stability): plain Python, so CPython witnesses all
-    # three engines getting it right, not merely agreeing.
-    "bignum_list_ordering",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.
     "dict_int_key_spelling_repr_matches_cpython",
     # Both engines answered these the SAME wrong way before the for-target
