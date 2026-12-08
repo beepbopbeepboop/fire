@@ -1813,6 +1813,45 @@ BUILTIN_PROGRAMS = {
                 u |= {i % 3}
             print(sorted(u))
     """),
+
+    # The list-ordering machinery compared element WORDS raw, so an 'I' box
+    # (unbounded int) ordered by its limb-vector heap address:
+    # sorted([2**100, 5, 2**99]) came back in address order, list-form
+    # min/max flipped between builds of equivalent programs, and a mixed
+    # int/float row promoted box POINTERS to doubles. Fixed 2026-12-07
+    # (2637c866f): the sort core dispatches 'I' boxes through the same
+    # exact limb comparison the comparison tail gives, numeric-mixed rows
+    # compare exactly (promotion decides when the doubles differ, the
+    # bigint machinery when it cannot), and the repr reads the list's own
+    # row so an in-place .sort() renders the slots where they now are.
+    # The interpreter is pure Python and was already right; CPython is the
+    # third opinion on every row.
+    "bignum_list_ordering": textwrap.dedent("""\
+        def main():
+            print(sorted([2 ** 100, 5, 2 ** 99]))
+            xs = [2 ** 100, 5, 2 ** 99]
+            xs.sort()
+            print(xs)
+            print(sorted([2 ** 100, 5, 2 ** 99], reverse=True))
+            print(min([2 ** 100, 2 ** 99]))
+            print(max([2 ** 100, 2 ** 99]))
+            print(sorted([5, 3, 1]))
+            print(sorted([-2 ** 100, 5, 2 ** 99]))
+            print(max([2 ** 100, 0.5]))
+            print(min([2 ** 100, 0.5]))
+            print(sorted([2 ** 100, 2.5, 3]))
+            print(max([-(2 ** 60 + 1), -2.0 ** 60]))
+            print(max([2 ** 100, 2 ** 100]))
+            print(min(2 ** 100, 2 ** 99))
+            print(max(-2 ** 100, -5))
+            print(sorted([(2 ** 100, 'a'), (5, 'b'), (2 ** 100, 'c')],
+                       key=lambda p: p[0]))
+            print(sorted([1, 2, 3], key=lambda x: x * 2 ** 100))
+            print(sorted([[2 ** 100, 1], [5, 2]]))
+            print(min([5, 3, 1]), max([5, 3, 1]))
+            print(sorted(['b', 'a', 'c']))
+            print(sorted([2.5, 1.5, 0.5]))
+    """),
 }
 
 
@@ -1837,6 +1876,10 @@ CPYTHON_COMPARABLE = {
     # TypeError (not compute on the string box's pointer) exactly as the
     # interpreter and CPython do — the third opinion is the witness.
     "str_rebound_arith",
+    # List-ordering over bignums (sorted/.sort/reverse/min/max, mixed
+    # int/float rows, stability): plain Python, so CPython witnesses all
+    # three engines getting it right, not merely agreeing.
+    "bignum_list_ordering",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.
     "dict_int_key_spelling_repr_matches_cpython",
     # Both engines answered these the SAME wrong way before the for-target
