@@ -1,5 +1,5 @@
 {
-  "default_slot": "inkling-local",
+  "default_slot": "qwen4-local",
   "mode": "build",
   "mode_note": "build: high-volume campaign - no batch cap, land everything fast. drain: work the backlog down - finishing and gate-repair work starts first, batches of 8. Both gate with the cheap landing gate (tools/gates.json `landing`). `control.py mode build|drain` flips it; everything that used to guess the campaign reads this.",
   "slots": [
@@ -33,12 +33,13 @@
       }
     },
     {
-      "name": "inkling-local",
-      "model": "omlx/Inkling-2-Mini-oQ4e-mtp",
+      "name": "qwen4-local",
+      "model": "omlx/Qwen4-35B-A3B-oQ4e-mtp",
       "count": 1,
       "kind": "opencode",
       "recover_hours": 0,
-      "class": "easy"
+      "class": "easy",
+      "note": "Local oMLX server at http://127.0.0.1:8000 — Qwen4-35B-A3B (-oQ4e-mtp), the model the owner is running. Renamed from inkling-local 2026-12-08 on the owner's word ('inkling becomes qwen4'); oMLX still lists Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp if a slot ever wants them back. The pool's default_slot."
     },
     {
       "name": "llama-work",
@@ -67,6 +68,20 @@
       "recover_hours": 2.5,
       "long_recover_days": 15,
       "class": "easy"
+    },
+    {
+      "name": "nemotron-ultra",
+      "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "count": 1,
+      "kind": "opencode",
+      "recover_hours": 24,
+      "class": "easy",
+      "replenish": {
+        "tz": "UTC",
+        "at": "00:00",
+        "margin_min": 1
+      },
+      "note": "Nemotron 3 Ultra 550B A55B on OpenRouter's FREE tokens — the owner: free tokens there and only there (the nvidia/ provider's same-named model is not the free path). Mirrors openrouter-free's daily replenish (00:00 UTC); a limit bans it 24 h. Added 2026-12-08."
     },
     {
       "name": "sonnet",
