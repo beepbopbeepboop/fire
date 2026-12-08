@@ -3121,18 +3121,17 @@ static MojoBigInt *_bi_mul(const MojoBigInt *a, const MojoBigInt *b)
     MojoBigInt *r = _bi_new(a->n + b->n);
     if (!r) return NULL;
     for (int64_t i = 0; i < a->n; i++) {
-        int64_t carry = 0;
         for (int64_t j = 0; j < b->n; j++) {
-            int64_t v = r->d[i + j] + a->d[i] * b->d[j] + carry;
+            int64_t v = r->d[i + j] + a->d[i] * b->d[j];
             r->d[i + j] = v % 1000000000LL;
-            carry = v / 1000000000LL;
-        }
-        int64_t k = i + b->n;
-        while (carry) {
-            int64_t v = r->d[k] + carry;
-            r->d[k] = v % 1000000000LL;
-            carry = v / 1000000000LL;
-            k++;
+            int64_t carry = v / 1000000000LL;
+            int64_t k = i + j + 1;
+            while (carry) {
+                int64_t v = r->d[k] + carry;
+                r->d[k] = v % 1000000000LL;
+                carry = v / 1000000000LL;
+                k++;
+            }
         }
     }
     r->n = a->n + b->n;
@@ -22174,10 +22173,40 @@ int64_t mojo_make_int_base(char *s, int64_t base)
                 _bi_free(_bi);
             }
         }
-        return 0;
     }
-    int64_t v = (int64_t)acc;
-    return neg ? -v : v;
+    /* Value fits in uint64_t but may exceed int64_t (e.g. 2**63). */
+    if (acc > 0x7FFFFFFFFFFFFFFFULL) {
+        /* Use the string path to create the BigInt correctly. */
+        /* Build the decimal string from the accumulated value. */
+        char _buf[32];
+        size_t _j = 0;
+        uint64_t _tmp = acc;
+        if (neg) {
+            /* We'll add the sign later. */
+        }
+        while (_tmp > 0) {
+            _buf[_j++] = '0' + (_tmp % 10);
+            _tmp /= 10;
+        }
+        /* Reverse the string. */
+        for (size_t _i = 0; _i < _j / 2; _i++) {
+            char _tmp = _buf[_i];
+            _buf[_i] = _buf[_j - 1 - _i];
+            _buf[_j - 1 - _i] = _tmp;
+        }
+        if (neg) {
+            memmove(_buf + 1, _buf, _j + 1);
+            _buf[0] = '-';
+            _j++;
+        }
+        _buf[_j] = '\0';
+        {
+            int _ok = 0;
+            MojoBigInt *_bi = _bi_from_str(_buf, &_ok);
+            if (_ok) return _bi_result(_bi);
+            _bi_free(_bi);
+        }
+    }
 }
 int mojo_make_bool(int val) { return val ? 1 : 0; }
 void *mojo_make_list(void) { return mojo_list_new(); }

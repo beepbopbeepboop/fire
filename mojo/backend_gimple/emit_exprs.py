@@ -354,6 +354,37 @@ def _mark_known_int(gen, operand_vals: list, res_type: str,
 
 def _lower_IntLiteral(gen, node) -> tuple[str, str]:
     value = _signed_int64(_as_intlit_node(node).value)
+    # Check if the literal has raw source text that represents a value
+    # outside int64 range (meaning it was wrapped at parse time).
+    # We detect this by parsing the raw text ourselves to see if the
+    # exact value would be outside int64 range.
+    raw = getattr(node, 'raw', '')
+    if raw:
+        # Parse the raw text exactly to determine the true value
+        _text = raw.replace('_', '')
+        _base = 10
+        _body = _text
+        if len(_text) >= 2 and _text[:1] == '0':
+            _p = _text[1:2]
+            if _p in ('x', 'X'):
+                _base = 16
+            elif _p in ('o', 'O'):
+                _base = 8
+            elif _p in ('b', 'B'):
+                _base = 2
+        try:
+            _exact = int(_body, _base)
+            # Check if the exact value is outside int64 range
+            if _exact > 0x7FFFFFFFFFFFFFFF or _exact < -0x8000000000000000:
+                # Emit a call to mojo_make_int_base with the raw text
+                _cstr = gen._intern_string(raw)
+                _base_val = gen._new_val('int64_t', str(_base))
+                _t = gen._call_expr('int64_t', 'mojo_make_int_base',
+                                    [('char *', _cstr), ('int64_t', _base_val)])
+                gen._word_mark_boxed(_t)  # mark as boxed (bignum)
+                return 'int64_t', _t
+        except ValueError:
+            pass
     if -0x80000000 <= value <= 0x7FFFFFFF:
         _iv = str(value)
         # An integer literal is the ONE value whose type needs no inference:
