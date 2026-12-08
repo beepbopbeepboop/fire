@@ -321,3 +321,32 @@ Pure unit tests, with no compile:
   - Next: work down disagreements by running shadow report on pydiff corpus
     and stdlib, categorize all disagreements, fix any solver bugs, document
     refined cases.
+- 2026-12-08: S2 shadow report made usable. The 2026-12-06 numbers (1 MATCH, 5,266 BACKEND ONLY) were the
+  matcher's, not the solver's: it matched only symbols ending in a six-hex overload id, split
+  `qual_name_hash` with `rsplit('_', 2)` (wrong for any name holding an underscore), ignored methods
+  (`Class.m` -> `Class_m`) and prototypes, and counted global getters and registration stubs as "backend
+  only". `tools/tsolve_report.py` now strips the overload id as a suffix, tries every dotted suffix of the
+  module name as the qualifier, maps methods, reads prototypes (with or without `extern`), lets overloads
+  sharing a base match if any agrees, and counts generated symbols and never-compiled modules apart
+  (`tools/tsolve_report.py [-v] fire.py stage1/fire.ci`, unit-tested in `test_tsolve.py::ShadowReportMatching`).
+  On `stage1/fire.ci`: **MATCH 1,610, MISMATCH 221, SOLVER ONLY 7, NOT EMITTED 925** (92% of the 1,831
+  comparable rows agree; `NOT EMITTED` is whole modules the solver follows through nested imports that the
+  backend closure never compiled, e.g. `myinterpreter.py`, `formal/*`).
+  - One solver bug found and fixed by the first readable report: `s[a:b]` was `dyn` (the parser hands a
+    slice over as a `SliceExpr` with `obj`), so every function returning a string slice came out
+    `int64_t`. It now has its container's type, a tuple slice the list of its slots
+    (`slice` op in `summarize`/`solve`; `test_tsolve.py::Slices`).
+  - The 221 mismatches, by (solver -> backend): `char *` -> `int64_t` 50, `int64_t` -> `char *` 37,
+    `void` -> `int64_t` 28, `int64_t` -> `MojoList *` 24, `MojoList *` -> `int64_t` 14, `_Bool` -> `int64_t` 13,
+    `MojoDict *` -> `int64_t` 8, `int64_t` -> `double` 6, then single digits of struct pointers.
+    Where the BACKEND says `int64_t` (about 120 rows) the solver is the precise one (`refined`, the backend
+    boxes); where the SOLVER says `int64_t` (`dyn`) and the backend a concrete type (about 80 rows, e.g.
+    `MojoInstance.__str__`, `_constraint_text`, `_attr_close_match`, `_elem_stored`, the `emit_calls`
+    splat binders) the solver lacks precision and these are the S2 work list: each is a `dyn` the summarizer or
+    a builtin table does not resolve (a method call returning `str(...)`, a conditional `None`/`str`
+    through an attribute call, a callee in another module returning a list).
+  - Next: take that list in order, fixing `join`/builtin tables/summarizer with a unit test each, and re-run the
+    report; track MATCH/MISMATCH here. The S3 gate (100% on the pydiff corpus and the self-host closure) needs
+    the `refined` class decided first: either the report treats solver-precise/backend-boxed as agreement,
+    or S3 lands with the backend adopting the solver's type.
+
