@@ -7188,6 +7188,19 @@ def _cpp_async_call_args(gen, args, api, receiver: str | None = None) -> str:
     return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, args[n_fixed:])])
 
 
+def _cpp_agen_word_receiver(gen, recv) -> bool:
+    """True when `recv` is a word-typed async generator value: a local whose
+    declared ctype is int64_t, or `<obj>.<field>` where the field of the
+    enclosing struct method's `self` is int64_t. Anything else is not one."""
+    if isinstance(recv, gimple_ctypes.IdentExpr):
+        return (gen._cpp_declared or {}).get(recv.name) == 'int64_t'
+    if (isinstance(recv, gimple_ctypes.MemberExpr) and isinstance(recv.obj, gimple_ctypes.IdentExpr)
+            and recv.obj.name == 'self'):
+        _sf = getattr(gen, '_cpp_gen_self_fields', None) or {}
+        return _sf.get(recv.member) == 'int64_t'
+    return False
+
+
 def _cpx_await_expr(gen, e) -> Ex:
     """`AwaitExpr` in `_cpp_expr`: `co_await` on a promise or handle.
 
@@ -7257,6 +7270,19 @@ def _cpx_await_expr(gen, e) -> Ex:
                     "(see bugs/CODEGEN_async_method_unit_name_collides_across_classes.md)")
         return _paren_ex(_cpp_call_ex('co_await mojo_agen_anext',
                                       [_paren_ex(_cpp_call_arg_expr(gen, target.args[0]))]))
+    # `await g.aclose()` on an async generator VALUE: GeneratorExit is thrown at
+    # the generator's suspension point and its own `except GeneratorExit` /
+    # `finally` run, then the close completes (runtime's MojoAgenClose; see
+    # `{base}_vt_arm_close` in cpp_async.py). The receiver is the int64_t word a
+    # local (`g = agen()`) or a struct field (`self.gen = agen()`) holds, typed
+    # by its declaration exactly as `await anext(...)` takes its word. Any other
+    # receiver falls through unchanged.
+    if (isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.MemberExpr)
+            and target.func.member == 'aclose' and not target.args
+            and not getattr(target, 'kwargs', None)
+            and _cpp_agen_word_receiver(gen, target.func.obj)):
+        return _paren_ex(_cpp_call_ex('co_await mojo_agen_aclose',
+                                      [_paren_ex(_cpp_call_arg_expr(gen, target.func.obj))]))
     if isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr) \
             and not getattr(target, 'kwargs', None):
         _async_api_map = getattr(gen, '_async_api', {}) or {}

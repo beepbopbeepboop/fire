@@ -5,11 +5,10 @@ async_generator.md. A compiled async generator called as a value (`g = agen()`,
 `self.gen = agen()`) yields a word that an async function advances with
 `await anext(g)`; the consumer needs no static knowledge of the generator.
 
-Programs 1 and 3 are compiled AND run; stdout is the assertion. Program 2 (the
-field-held generator read by an async METHOD) is not reachable yet: an async
-method's `self` is an untyped word in its coroutine unit, so the read is
-refused honestly. The test pins that refusal so the gap cannot turn into a
-silent miscompile, and it flips to a run check once the method unit is typed.
+Programs 1, 2 and 3 are compiled AND run; stdout is the assertion. Program 2
+(the field-held generator read by an async METHOD) was refused while an async
+method's `self` was an untyped word in its coroutine unit; master now types
+that receiver, so the read compiles and runs, and the test asserts the run.
 
 Built with the same harness as test_regress_codegen_async_with_aenter_boxed.py.
 """
@@ -19,7 +18,6 @@ import sys
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
-import gimple_codegen
 from exec_budget import RUN_TIMEOUT_S
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
 
@@ -130,19 +128,8 @@ def test_positional_parameters_reach_the_generator():
     _run_program('positional parameter', PARAMETERISED, '56\n')
 
 
-def test_field_held_generator_is_refused_not_miscompiled():
-    # Until async methods carry a typed `self`, the module must not compile
-    # (a compiled `mojo_getattr_any` on the erased receiver would raise at run
-    # time). The refusal names the reason.
-    try:
-        gimple_codegen.compile_to_gimple_with_cpp(_prefix(FIELD_HELD), filename='prog.mojo')
-    except Exception as e:
-        msg = str(e)
-        check('field-held: refused with the typed-receiver reason',
-              'statically typed receiver' in msg, msg[:300])
-        return
-    check('field-held: refused with the typed-receiver reason', False,
-          'the module compiled; it must be refused until the async method unit is typed')
+def test_field_held_generator_read_by_async_method():
+    _run_program('field-held', FIELD_HELD, '1\n')
 
 
 def run_all():

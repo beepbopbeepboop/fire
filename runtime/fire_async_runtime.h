@@ -294,6 +294,16 @@ struct MojoAgenVt {
     int64_t (*anext_result)(void *frame);
     /* Destroy the coroutine frame. */
     void (*destroy)(void *frame);
+    /* `aclose`, first half: make `caller` the continuation and resume the
+     * frame with GeneratorExit staged at its suspension point, so its own
+     * `except GeneratorExit` / `finally` bodies run. A frame that is done,
+     * closed, or never started is not resumed; `caller` is scheduled at once. */
+    void (*arm_close)(void *frame, void *caller);
+    /* `aclose`, second half: the close's outcome. Returns normally when the
+     * generator closed (it finished, or it let GeneratorExit out); rethrows an
+     * exception its cleanup raised; raises RuntimeError if it yielded instead
+     * of finishing. */
+    void (*close_result)(void *frame);
 };
 
 struct MojoAgen {
@@ -319,6 +329,20 @@ struct MojoAgenAnext {
 
 inline MojoAgenAnext mojo_agen_anext(int64_t word) {
     return MojoAgenAnext{ reinterpret_cast<MojoAgen *>(static_cast<intptr_t>(word)) };
+}
+
+/* The awaitable `await g.aclose()` produces, over the word `g` holds. */
+struct MojoAgenClose {
+    MojoAgen *g;
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> caller) noexcept {
+        g->vt->arm_close(g->frame, caller.address());
+    }
+    void await_resume() { g->vt->close_result(g->frame); }
+};
+
+inline MojoAgenClose mojo_agen_aclose(int64_t word) {
+    return MojoAgenClose{ reinterpret_cast<MojoAgen *>(static_cast<intptr_t>(word)) };
 }
 #endif /* __cplusplus */
 
