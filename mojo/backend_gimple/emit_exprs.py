@@ -5066,8 +5066,9 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     # folded value that leaves int64 (`3 ** 40`, `2 ** 63`) is DECLINED
     # and the ordinary lowering takes it — the `**` producer boxes it
     # there (`mojo_ipow`), and `+ - *` on its words goes through the
-    # overflow-checked helper (bugs/CODEGEN_arbitrary_precision.md stages
-    # 1-2). Folding an too-large value into an `LL` literal would
+    # overflow-checked helper (the unbounded-int stages 1-2: the 'I'-box
+    # producers and the overflow-checked arithmetic helpers). Folding an
+    # too-large value into an `LL` literal would
     # truncate it — a silent wrong answer, exactly the failure those
     # stages closed (flow/19's `3 ** 40 % 1000` printed 185).
     if node.op in ('+', '-', '*', '//', '%', '**'):
@@ -6019,8 +6020,8 @@ def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
 # on its words may be native C, where overflow wraps as the dtype says (real
 # Mojo refuses a value outside the dtype at the call site, so a bignum 'I' box
 # never reaches such a parameter in a well-typed program). UNANNOTATED sites
-# keep the overflow-checked helper (bugs/CODEGEN_arbitrary_precision.md stage
-# 2): flow/20's `x = 1; for _ in range(40): x = x * 3` must box on overflow,
+# keep the overflow-checked helper (the unbounded-int stage 2):
+# flow/20's `x = 1; for _ in range(40): x = x * 3` must box on overflow,
 # and its `x` is a literal-initialized local — statically indistinguishable
 # from a fast loop counter. The annotation (or a compile-time constant) is
 # the only sound evidence that separates "this word is a plain int64 by
@@ -8441,26 +8442,37 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     if (op in gimple_ctypes._CMP_OPS
             and ((gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_double(rt))
                  or (gimple_ctypes.TypeLattice.is_double(lt) and gimple_ctypes.TypeLattice.is_int_word(rt)))):
-        # Ensure both operands are word/int64_t for the int side, double for the double side
-        _lv, _lt = lv, lt
-        _rv, _rt = rv, rt
-        if gimple_ctypes.TypeLattice.is_double(_lt):
-            # left is double, right is int: swap
-            _lv, _rv = _rv, _lv
-            _lt, _rt = _rt, _lt
-        # Now _lv is int (word/int64_t), _rv is double
-        if not gimple_ctypes.TypeLattice.is_word(_lt):
-            _lv = gen._cast('int64_t', _lv)
-        _rv_box = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _rv)])
+        # Keep SOURCE order: `mojo_cmp_ord(a, b, op)` computes a OP b for
+        # either kind layout (its 'd' arm negates the int-first three-way
+        # when the double is on the left), so a double-left source must
+        # reach it double-first. The previous spelling swapped to
+        # int-first while keeping the source operator, inverting every
+        # double-left ordering (`1e-9 > 0` answered False, and the
+        # comprehension filter `v < 0` over double-coerced elements kept
+        # the positives). Each side is prepared in place, exactly as the
+        # may-be-box ordering arm above does: a statically-double operand
+        # becomes the 'd' box the helper's exact arm reads (raw IEEE bits
+        # in an int64_t call parameter would truncate at the boundary),
+        # an int operand is already a word.
+        _lv = lv
+        if gimple_ctypes.TypeLattice.is_double(lt):
+            _lv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
+        elif not gimple_ctypes.TypeLattice.is_word(lt):
+            _lv = gen._cast('int64_t', lv)
+        _rv = rv
+        if gimple_ctypes.TypeLattice.is_double(rt):
+            _rv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
+        elif not gimple_ctypes.TypeLattice.is_word(rt):
+            _rv = gen._cast('int64_t', rv)
         if op in ('<', '<=', '>', '>='):
             _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                                   [('int64_t', _lv), ('int64_t', _rv_box),
+                                   [('int64_t', _lv), ('int64_t', _rv),
                                     ('int64_t', str(_ORD_CMP_OPS[op]))])
             _t = gen._new_temp('_Bool')
             build.assign(gen, f'{_t}', f'{_ordv} != 0')
         else:  # ==, !=
             _eqv = gen._call_expr('int', 'mojo_box_eq',
-                                  [('int64_t', _lv), ('int64_t', _rv_box)])
+                                  [('int64_t', _lv), ('int64_t', _rv)])
             _t = gen._new_temp('_Bool')
             _cmp = '!= 0' if op == '==' else '== 0'
             build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
