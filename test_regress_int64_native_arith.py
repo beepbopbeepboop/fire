@@ -346,7 +346,7 @@ def main():
 ''',
      '-9223372036854775808\n-9223372036854775808\n2\n',
      ['a << ', 'a >> '], ['mojo_shl_word', 'mojo_sar_word']),
-    # --- bitwise `& | ^ ~`, the compiled path (CODEGEN_bitwise_bignum) -----
+    # --- bitwise `& | ^ ~`, the compiled path (fixed 2026-12-07, f0556ffb3) -----
     # CONTRACT: an Int64-annotated parameter keeps NATIVE C on the bitwise
     # operators too — the same rule as `+ - *` and the shifts (wrapping is
     # the dtype's semantics; a contract word is never an 'I' box). The

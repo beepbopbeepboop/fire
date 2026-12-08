@@ -4,7 +4,7 @@ The compiled path used to run native C on the 'I' box WORD — an 'I' box's
 `bits` is the limb vector POINTER — so `(2 ** 100) & 255` printed the
 address's low byte (192, exit 0) and `~` negated the pointer. Fixed by the
 kind-dispatched `mojo_and_word` / `mojo_or_word` / `mojo_xor_word` /
-`mojo_bnot_word` helpers (bugs/CODEGEN_bitwise_bignum.md). The interpreter
+`mojo_bnot_word` helpers (fixed 2026-12-07, f0556ffb3). The interpreter
 answered these all along; this is the compiled-path row.
 
 Covered here: the measured table, negative operands (infinite sign

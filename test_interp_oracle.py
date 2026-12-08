@@ -485,8 +485,11 @@ def main():
     # that gap landed 2026-12-06 (kind-dispatched shift helpers + the
     # -1-divisor guards), and the same shapes now also run three-engine in
     # test_runtime_diff's int_overflow_unbounded. The `~(2 ** 40)` row
-    # stays interpreter-only for now: the compiled path is still wrong on
-    # `~` of a bignum (bugs/CODEGEN_bitwise_bignum.md). Per this file's
+    # stays interpreter-only: it was parked here while the compiled path
+    # was wrong on `~` of a bignum (fixed 2026-12-07, f0556ffb3 — the
+    # kind-dispatched helpers; the compiled path answers `~(2 ** 40)` and
+    # `~(2 ** 100)` exactly now, and the three-engine int_overflow_unbounded
+    # row already pins the `~` family). Per this file's
     # own guidance, a shape the compiled path does not (yet) handle belongs
     # here; promote rows to runtime_diff as those bugs land. The `+ - * **`
     # rows, where both engines were already right, are pinned there instead
