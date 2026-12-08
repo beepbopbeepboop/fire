@@ -506,6 +506,23 @@ def _collect_discriminators(pat, path, out):
         out.append((path, 'LIT', str(pat)))
 
 
+# The shared result of `_term_discriminator` (see its docstring) and the text of each node type code.
+_TD_BUF: list[str] = ['', '']
+_TYPE_CODE_TEXT: list[str] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+
+
+def _td_result(kind: str, value: str) -> list:
+    _TD_BUF[0] = kind
+    _TD_BUF[1] = value
+    return _TD_BUF
+
+
+def _type_code_str(code) -> str:
+    if code >= 0 and code < len(_TYPE_CODE_TEXT):
+        return _TYPE_CODE_TEXT[code]
+    return str(code)
+
+
 def _term_discriminator(term, path) -> list:
     """The same-shaped [kind, value] for a concrete AST node at an absolute
     field path from the match root (every path a rule indexes on is fixed at
@@ -522,7 +539,12 @@ def _term_discriminator(term, path) -> list:
     self-hosted, permanently disabling every registered rewrite rule
     (os.environ.get(...), sys.stdin.read(), subprocess.run(...), ...).
     A list return, like this codebase's other `_as_X`-cast fixes for
-    multi-return-path functions, keeps element types intact."""
+    multi-return-path functions, keeps element types intact.
+
+    The list is ONE shared two-element buffer (`_TD_BUF`), overwritten by each call: the
+    self-hosted binary never frees, and a fresh list per probe (a probe is made for every distinct
+    path of every trie node reached, for every AST node visited) was a permanent allocation each.
+    Read both elements before the next call; the only caller (`candidate_rules`) does."""
     # The walk holds NODES; the final hop's value -- a node, or a leaf
     # string/int -- gets its OWN local (`leaf`). One local for both used to
     # make the compiled `node` a `char *` (an `_as_str` assignment joined
@@ -535,21 +557,21 @@ def _term_discriminator(term, path) -> list:
     for _pi in range(len(path)):
         fname = path[_pi]
         if not dataclasses.is_dataclass(node):
-            return ['MISS', '']
+            return _td_result('MISS', '')
         if not hasattr(node, fname):
-            return ['MISS', '']
+            return _td_result('MISS', '')
         if _pi == _last_i:
             leaf = getattr(node, fname)
             if dataclasses.is_dataclass(leaf):
-                return ['TYPE', str(_node_type_code(leaf))]
+                return _td_result('TYPE', _type_code_str(_node_type_code(leaf)))
             # `str()` of an untyped attribute read is the runtime's own
             # string-or-int answer in the compiled compiler, and `str` of a
             # str is itself under CPython.
-            return ['LIT', str(leaf)]
+            return _td_result('LIT', str(leaf))
         node = getattr(node, fname)
     if dataclasses.is_dataclass(node):
-        return ['TYPE', str(_node_type_code(node))]
-    return ['LIT', str(node)]
+        return _td_result('TYPE', _type_code_str(_node_type_code(node)))
+    return _td_result('LIT', str(node))
 
 
 def build_trie(rules: list):
@@ -653,7 +675,9 @@ def candidate_rules(term, trie):
         # allocation (plus a registry row) per AST node visited, never freed once compiled.
         if _node_type_code(term) not in trie.type_codes:
             return _NO_CANDIDATES
-    found = list(trie.rules)
+    # `found` starts as `trie.rules` ITSELF and is only ever REPLACED by a longer list, never edited,
+    # so a term that reaches no rule returns the trie's own list (its one caller only iterates).
+    found = trie.rules
     frontier = [trie]
     while len(frontier) > 0:
         nxt = []
@@ -680,7 +704,8 @@ def candidate_rules(term, trie):
             if _nhit == 1:
                 child = node.edges[_hit_key]
                 nxt.append(child)
-                found = found + child.rules
+                if len(child.rules) > 0:
+                    found = found + child.rules
             elif _nhit > 1:
                 # Several edges match this term: the rules must come out in EDGE order (the first
                 # fully matching rule wins), which the per-path probe above does not preserve, so
@@ -694,10 +719,12 @@ def candidate_rules(term, trie):
                     _computed = _as_str(_path_str(path) + '|' + kind + ':' + value)
                     if _computed == key:
                         nxt.append(child)
-                        found = found + child.rules
+                        if len(child.rules) > 0:
+                            found = found + child.rules
             if node.wild is not None:
                 nxt.append(node.wild)
-                found = found + node.wild.rules
+                if len(node.wild.rules) > 0:
+                    found = found + node.wild.rules
         frontier = nxt
     return found
 
