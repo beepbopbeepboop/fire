@@ -3264,7 +3264,21 @@ def _ris_base(ann) -> str:
     return ann.split('[', 1)[0].split('.')[0].strip() if isinstance(ann, str) else ''
 
 # --- dependency _scan_from_imports_flat (from gimple_gen_funcs.py) ---
+# Source text -> its `from X import ...` list. `_find_generic_source` asks once per (module, name, kind) it
+# hops through, and each ask re-split and re-stripped the whole source line by line (millions of permanent
+# strings in a whole-closure compile). Callers only read the list.
+_FROM_IMPORTS_MEMO: dict[str, list] = {}
+
+
 def _scan_from_imports_flat(src: str) -> list:
+    if src in _FROM_IMPORTS_MEMO:
+        return _FROM_IMPORTS_MEMO[src]
+    res: list = _scan_from_imports_flat_uncached(src)
+    _FROM_IMPORTS_MEMO[src] = res
+    return res
+
+
+def _scan_from_imports_flat_uncached(src: str) -> list:
     """Every `from X import ...` in `src` as a flat list
     [mod0, names0, mod1, names1, ...] — a flat list (not a list of
     2-tuples, not a tuple return) so the self-hosted backend can iterate
@@ -3508,6 +3522,21 @@ class ClosureLoader:
 
     def __init__(self, gen):
         self.gen: object = gen
+        # path -> the statements first parsed for it. The solver asks once per import STATEMENT of
+        # every module in the closure and keeps only the first tree it gets for a path (a later answer
+        # for a path it has seen is read for `.path` and dropped), so every repeat ask used to parse
+        # the whole file again, into a tree nobody read. The compiled binary never frees it.
+        # (Only the statement list is kept: the ModuleFile wrapper is built fresh per ask, exactly as
+        # before; handing one stored ModuleFile back through a dict made the compiled solver's
+        # `res.path` read fail with `AttributeError: path`.)
+        self._parsed: dict[str, list] = {}
+
+    def _stmts_for(self, path: str) -> list:
+        if path in self._parsed:
+            return self._parsed[path]
+        stmts: list = parse_module_file(path)
+        self._parsed[path] = stmts
+        return stmts
 
     def resolve(self, ref: str, importer_path: str):
         """A ModuleFile for `ref` as the compile would load it, or None (external)."""
@@ -3515,5 +3544,5 @@ class ClosureLoader:
             if os.path.exists(path):
                 if path.endswith('.mojoc'):
                     return None
-                return ModuleFile(os.path.abspath(path), parse_module_file(path))
+                return ModuleFile(os.path.abspath(path), self._stmts_for(path))
         return None

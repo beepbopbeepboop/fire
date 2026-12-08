@@ -84,6 +84,14 @@ _WALK_AST_PARENTS: dict = {}
 # hangs_on_large_modules).
 _WALK_INDEX_MEMO: dict = {}
 
+# How many node-list ELEMENTS the walk memo holds, and the most it is allowed to hold before it is dropped
+# whole (see `_walk_ast`). `_WALK_BUILD_DEPTH` is non-zero while a derived index is being built, during
+# which the memo must not be dropped (the index's own entry is written after its build returns and is
+# found for invalidation only through edges the build's walks recorded).
+_WALK_MEMO_ELEMS: list[int] = [0]
+_WALK_MEMO_MAX_ELEMS = 6000000
+_WALK_BUILD_DEPTH: list[int] = [0]
+
 
 def _nid(node) -> int:
     """The memo key of `node`: `id(node) * 2 + 1`.
@@ -151,6 +159,7 @@ def _walk_ast_reset() -> None:
     _WALK_AST_MEMO.clear()
     _WALK_INDEX_MEMO.clear()
     _WALK_AST_PARENTS.clear()
+    _WALK_MEMO_ELEMS[0] = 0
     # The field-names / dataclass caches are also keyed on node types and
     # retain (type -> tuple/bool) entries for every node type ever walked;
     # drop them at the same compile boundary so they do not accumulate
@@ -292,6 +301,14 @@ def _walk_ast(node):
     _walk_ast_into(node, out)
     if len(out) > 1:
         _WALK_AST_MEMO[key] = (node, out)
+        # Every module of a whole-closure compile walks its own tree and every enclosing statement
+        # list, so the memo's node lists hold each node once per enclosing root (measured: 36M
+        # elements over 5.5M distinct nodes four minutes in) and, in the self-hosted binary, are
+        # never freed. Past the cap the whole memo is dropped, as at a compile boundary: it is only a
+        # cache, and the next ask re-walks. Not while a derived index is mid-build.
+        _WALK_MEMO_ELEMS[0] = _WALK_MEMO_ELEMS[0] + len(out)
+        if _WALK_MEMO_ELEMS[0] > _WALK_MEMO_MAX_ELEMS and _WALK_BUILD_DEPTH[0] == 0:
+            _walk_ast_reset()
     return out
 
 def _walk_derived_index(stmts: list, build) -> object:
@@ -330,7 +347,9 @@ def _walk_derived_index(stmts: list, build) -> object:
     hit: list = _as_list(_WALK_INDEX_MEMO.get(key, []))
     if len(hit) == 2:
         return hit[1]
+    _WALK_BUILD_DEPTH[0] = _WALK_BUILD_DEPTH[0] + 1
     out = build(stmts)
+    _WALK_BUILD_DEPTH[0] = _WALK_BUILD_DEPTH[0] - 1
     _WALK_INDEX_MEMO[key] = (stmts, out)
     return out
 
