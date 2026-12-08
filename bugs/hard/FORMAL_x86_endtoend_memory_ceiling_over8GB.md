@@ -1,3 +1,5 @@
+SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part1, FORMAL_x86_endtoend_memory_ceiling_over8GB-part2, FORMAL_x86_endtoend_memory_ceiling_over8GB-part3, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4
+
 SPLIT: FORMAL_x86_endtoend_memory_ceiling-part3 (landed the per-proof ceiling mechanism and wide_recv's entry; this doc covers the two stems whose ceiling exceeds 8192 MB).
 
 # FORMAL_x86_endtoend_memory_ceiling: two proofs still exceed the 8192 MB ceiling
