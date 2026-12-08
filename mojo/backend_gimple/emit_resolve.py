@@ -2807,7 +2807,7 @@ def _rt_call(gen, ret_type: str, fname: str, args: list) -> str:
     THE way to call a runtime function for its value.  Do not spell the call
     as text inside `gen._new_val(...)` (GIR stage 2)."""
     fixed: list = _rt_args(gen, fname, args)
-    rhs: str = fname + ' (' + ', '.join(fixed) + ')'
+    rhs: str = fname + '(' + ', '.join(fixed) + ')'
     if _dtrace.enabled():
         _dtrace.note_text(_dtrace.str_hash(_as_str(ret_type)) ^ _dtrace.str_hash(rhs),
                           'call ' + _as_str(ret_type) + ' | ' + rhs)
