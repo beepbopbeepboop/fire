@@ -6221,7 +6221,8 @@ def _fw_return_expr_ok(node, pm: dict, owner, live: set) -> bool:
     return False
 
 
-def record_fw_return_fns(gen, stmts: list, all_structs: list) -> None:
+def record_fw_return_fns(gen, all_functions: list, all_structs: list,
+                         imported_stmts=(), imported_structs=()) -> None:
     """BUG-2026-035 follow-up (CODEGEN_fw_provenance_call_returns): publish
     `gen._fw_return_fns`, the callees whose `-> <fixed-width dtype>` result
     is a plain int64 word at every call site, so `_fw_evidenced_operand`'s
@@ -6238,36 +6239,77 @@ def record_fw_return_fns(gen, stmts: list, all_structs: list) -> None:
 
     Runs after the call-site demotion tables are complete (`_int64_may_hold_*`)
     and before any body is lowered, so the parameter evidence it reads is the
-    evidence lowering will read. Keys match `callee_ret_key`. Free functions
-    and struct methods of THIS module only; a name defined twice is dropped."""
+    evidence lowering will read. Keys match `callee_ret_key`.
+
+    `all_functions` / `all_structs` are the whole closure this gen lowers
+    (own module plus, on the do_imports / link_imports paths, every inlined
+    import), so an IMPORTED callee is registered under the same bare key a
+    `from X import f` call site names it by, and an imported struct's method
+    under its `Struct_method` key. `imported_stmts` / `imported_structs` are
+    the imported subsets of those lists: they tag which entries are imported
+    definitions, published separately as `gen._fw_return_imported_fns`. The
+    module-qualified spelling (`M.f(...)`) is evidence ONLY for an imported
+    definition: in a compile that does not inline `M` (a dylib extern, a
+    per-file `--dump`), the bare member name could coincide with an own fw
+    def of the same name, and borrowing that def's evidence for the extern
+    callee would be unsound. A name defined by two distinct nodes (a homonym
+    in another module, a redefinition) is dropped; the same node listed twice
+    (a closure list can repeat a module's statements) is one definition."""
     _entries = []
-    for _s in stmts:
-        if isinstance(_s, FunctionDef):
-            _entries.append((_as_str(_s.name), _s, None))
-    for _st in all_structs:
-        _owner = _as_str(_st.name)
-        for _m in (_st.methods or []):
-            _entries.append((_owner + '_' + _as_str(_m.name), _m, _owner))
-    _count: dict = {}
-    for _key, _fd, _own in _entries:
-        _count[_key] = _count.get(_key, 0) + 1
+    _by_key: dict = {}
+    # Imported sources first, so a node listed in both an imported list and
+    # the full closure keeps its imported tag. Dedup is by node identity
+    # within the key's bucket: the same FunctionDef object listed twice is
+    # one definition, two distinct nodes under one key are a homonym pair no
+    # call site may evidence.
+    _sources = [(imported_stmts, False, True),
+                (imported_structs, True, True),
+                (all_functions, False, False),
+                (all_structs, True, False)]
+    for _src, _is_structs, _imp in _sources:
+        for _s in _src:
+            _fds = []
+            if _is_structs:
+                _owner = _as_str(_s.name)
+                for _m in (_s.methods or []):
+                    _fds.append((_owner + '_' + _as_str(_m.name), _m, _owner))
+            elif isinstance(_s, FunctionDef):
+                _fds.append((_as_str(_s.name), _s, None))
+            else:
+                continue
+            for _key, _fd, _own in _fds:
+                _bucket = _by_key.setdefault(_key, [])
+                _dup = False
+                for _seen in _bucket:
+                    if _seen is _fd:
+                        _dup = True
+                        break
+                if _dup:
+                    continue
+                _bucket.append(_fd)
+                _entries.append((_key, _fd, _own, _imp))
     _cand: dict = {}
-    for _key, _fd, _own in _entries:
-        if _count[_key] != 1:
+    for _key, _fd, _own, _imp in _entries:
+        if len(_by_key[_key]) != 1:
             continue
         _pm = _fw_return_params(gen, _key, _fd)
         if _pm is not None:
-            _cand[_key] = (_fd, _own, _pm)
+            _cand[_key] = (_fd, _own, _pm, _imp)
     _changed = True
     while _changed:
         _changed = False
         _live = set(_cand.keys())
         for _key in list(_cand.keys()):
-            _fd, _own, _pm = _cand[_key]
+            _fd, _own, _pm, _imp = _cand[_key]
             if not _fw_returns_ok(_fd, _pm, _own, _live):
                 del _cand[_key]
                 _changed = True
     gen._fw_return_fns = set(_cand.keys())
+    _imp_fns = set()
+    for _key, _val in _cand.items():
+        if _val[3]:
+            _imp_fns.add(_key)
+    gen._fw_return_imported_fns = _imp_fns
 
 
 def _fw_returns_ok(fd, pm: dict, owner, live: set) -> bool:
@@ -6283,17 +6325,58 @@ def _fw_returns_ok(fd, pm: dict, owner, live: set) -> bool:
     return True
 
 
+def _fw_return_module_member_key(gen, node):
+    """The bare member name of a module-qualified call (`M.f(...)`,
+    `pkg.M.f(...)`) whose qualifier is a registered module alias, or None.
+    A root name a local binding shadows is a struct receiver, not a module:
+    `callee_ret_key` owns that spelling. Deliberately separate from
+    `callee_ret_key` (whose bare/struct keys the tuple-slot table also reads):
+    a module member is fw evidence only through the imported-definition set
+    `_fw_return_call_evidenced` consults, never through a same-named own def."""
+    if not isinstance(node, gimple_ctypes.CallExpr):
+        return None
+    _fn = node.func
+    if not isinstance(_fn, gimple_ctypes.MemberExpr):
+        return None
+    _parts = [_as_str(_fn.member)]
+    _obj = _fn.obj
+    while isinstance(_obj, gimple_ctypes.MemberExpr):
+        _parts.append(_as_str(_obj.member))
+        _obj = _obj.obj
+    if not isinstance(_obj, gimple_ctypes.IdentExpr):
+        return None
+    _root = _as_str(_obj.name)
+    if _root in (getattr(gen, 'var_types', None) or {}):
+        return None
+    _parts.append(_root)
+    _parts.reverse()
+    # `_parts` is [root, *intermediate attrs, member]; the qualifier whose
+    # alias registration proves `M` a module namespace is everything but the
+    # final member (`pkg.M` for `pkg.M.f(...)`).
+    _mod = _parts[0]
+    for _pi in range(1, len(_parts) - 1):
+        _mod = _mod + '.' + _parts[_pi]
+    if _mod not in (getattr(gen, '_module_alias_names', None) or ()):
+        return None
+    return _as_str(_fn.member)
+
+
 def _fw_return_call_evidenced(gen, node) -> bool:
     """Is this CallExpr a call to a callee the fixpoint registered as
     fw-returning (`record_fw_return_fns`)? The call's result is then a
     contract value, like a fixed-width parameter."""
     _key = callee_ret_key(gen, node)
-    if _key is None:
+    if _key is not None:
+        _reg = getattr(gen, '_fw_return_fns', None)
+        if _reg is not None and _key in _reg:
+            return True
+    _mkey = _fw_return_module_member_key(gen, node)
+    if _mkey is None:
         return False
-    _reg = getattr(gen, '_fw_return_fns', None)
-    if _reg is None:
+    _imp_reg = getattr(gen, '_fw_return_imported_fns', None)
+    if _imp_reg is None:
         return False
-    return _key in _reg
+    return _mkey in _imp_reg
 
 
 def _fw_evidenced_operand(gen, node, ctype: str, val: str,
