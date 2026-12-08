@@ -3008,7 +3008,9 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
     all_stmts = list(stmts)
     for sub in closure_stmts:
         if isinstance(sub, (list, tuple)):
-            all_stmts.extend(sub)
+            # A module with no async def anywhere records nothing below (see `_cm_facts`).
+            if _cm_has_async(sub):
+                all_stmts.extend(sub)
         else:
             all_stmts.append(sub)
     # Track nesting to avoid conflating nested async functions with same names
@@ -6357,6 +6359,54 @@ def _kind_is_pointer_word(kind) -> bool:
         'list', 'dict', 'set', 'tuple')
 
 
+# What a module of the import closure can contribute to ANOTHER module's coroutine scans, taken once per
+# module instead of once per module that lowers after it. `lower` is called for every module of a
+# whole-program compile with every module compiled before it as `closure_stmts`, and
+# `_scan_callsite_param_kinds` / `_register_async_result_kinds` each walked ALL of them: quadratic in the
+# closure (a 184-module compile walked ~5M nodes per module late in the order, none of it ever freed).
+# The two facts below are everything those walks look for in a module that is not the one being lowered.
+# Keyed by the list's identity, which `_CM_HOLD` keeps from being reused; the length guards a list that
+# grew since (a lifted def appended in place).
+_CM_HOLD: dict = {}
+_CM_LEN: dict = {}
+_CM_ASYNC: dict = {}
+_CM_CALLED: dict = {}
+
+
+def _cm_facts(sub) -> str:
+    key = str(id(sub))
+    if key in _CM_HOLD and _CM_LEN.get(key, -1) == len(sub):
+        return key
+    has_async = 0
+    called: set = set()
+    for _s in sub:
+        for _n in _walk(_s):
+            if isinstance(_n, N.FunctionDef):
+                if getattr(_n, 'is_async', False):
+                    has_async = 1
+            elif isinstance(_n, N.CallExpr):
+                _f = _n.func
+                if isinstance(_f, N.MemberExpr):
+                    called.add(_cm_as_str(_f.member))
+    _CM_HOLD[key] = sub
+    _CM_LEN[key] = len(sub)
+    _CM_ASYNC[key] = has_async
+    _CM_CALLED[key] = ',' + ','.join(sorted(called)) + ','
+    return key
+
+
+def _cm_has_async(sub) -> bool:
+    return _CM_ASYNC[_cm_facts(sub)] == 1
+
+
+def _cm_calls_member_in(sub, names) -> bool:
+    called: str = _cm_as_str(_CM_CALLED[_cm_facts(sub)])
+    for _nm in names:
+        if (',' + _cm_as_str(_nm) + ',') in called:
+            return True
+    return False
+
+
 def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                                module_name: str | None = None) -> None:
     """Populate `_CALLSITE_PARAM_KINDS` (generators / async defs),
@@ -6774,6 +6824,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             _bound_here.update(_from_bound_names(_cs))
             _alias_here.clear()
             _alias_here.update(_module_aliases(_cs))
+            # `_closure_callee` accepts a bare call only through `_bound_here` and a member call only when
+            # its member is one of this module's generator names: a module with neither cannot add a
+            # single observation, and walking it was the quadratic part (see `_cm_facts`).
+            if len(_bound_here) == 0 and not _cm_calls_member_in(_cs, gen_names):
+                continue
             _collect_from(_cs, _visit_closure_call, True)
 
     def _classify():
