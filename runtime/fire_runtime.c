@@ -12922,10 +12922,14 @@ int mojo_box_eq(int64_t a, int64_t b)
             if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
             /* Fast path said equal. Check if int is exactly representable. */
             if (b >= -9007199254740992LL && b <= 9007199254740992LL) return 1;
-            /* Slow path: exact comparison via _bi_cmp_double. */
-            MojoBigInt *bi = _bi_from_i64(b);
-            int c = _bi_cmp_double(bi, a);
-            _bi_free(bi);
+            /* Slow path: exact comparison via _bi_cmp_double — `b` IS the
+             * bigint word (a plain word: the helper runs `_bi_of_word` on
+             * it and minted the vector itself). The first spelling of this
+             * line passed an intermediate `MojoBigInt *` to the `int64_t`
+             * parameter — a hard -Wint-conversion error under gcc-15 that
+             * broke every runtime build, and a cast would have been wrong
+             * too: the helper re-words its arguments through `_bi_of_word`. */
+            int c = _bi_cmp_double(b, a);
             return c == 0;
         }
         if (ax->kind == 'p') {
