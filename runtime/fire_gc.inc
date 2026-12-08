@@ -42,7 +42,9 @@
      MOJO_GC_MB=n         first threshold in MB (default 1024); afterwards
                           max(n, live bytes after the last collection)
      MOJO_GC_STRESS=n     collect on every n-th allocation (test mode)
-     MOJO_GC_STATS=1      one stderr line per collection and one at exit */
+     MOJO_GC_STATS=1      one stderr line per collection and one at exit
+     MOJO_GC_POISON=1     fill every dead block with 0xDD and never free it: a block the program still
+                          uses then faults (or misbehaves) at its first use, with the user's backtrace */
 
 #ifdef MOJO_GC
 
@@ -65,6 +67,7 @@ static uintptr_t _gc_lo = ~(uintptr_t)0, _gc_hi;
 static int       _gc_state;          /* 0 uninitialised, 1 enabled, 2 disabled */
 static int       _gc_in_gc;
 static int       _gc_stats;
+static int       _gc_poison;      /* MOJO_GC_POISON=1: fill dead blocks with 0xDD and keep them (a use-after-free then faults at its first use) */
 static int       _gc_debug;       /* MOJO_GC_DEBUG=1: list every block a collection frees */
 static uint64_t  _gc_stress, _gc_count;
 static uint64_t  _gc_since, _gc_threshold, _gc_min_threshold;
@@ -379,7 +382,8 @@ static void _gc_collect(void) {
                 fprintf(stderr, "mojo-gc free %p size=%zu %s%s\n", (void *)old[i].ptr, sz, txt,
                         (old[i].meta & _GC_F_NOSCAN) ? " [noscan]" : "");
             }
-            (free)((void *)old[i].ptr);
+            if (_gc_poison) memset((void *)old[i].ptr, 0xDD, sz);   /* quarantine: never reused, never freed */
+            else (free)((void *)old[i].ptr);
             fo++;
             fb += sz;
         }
@@ -418,6 +422,8 @@ static void _gc_init(void) {
     _gc_threshold = _gc_min_threshold;
     const char *s = getenv("MOJO_GC_STATS");
     _gc_stats = s && *s && *s != '0';
+    const char *poi = getenv("MOJO_GC_POISON");
+    _gc_poison = poi && *poi && *poi != '0';
     const char *dbg = getenv("MOJO_GC_DEBUG");
     _gc_debug = dbg && *dbg && *dbg != '0';
     if (_gc_stats) atexit(_gc_report);

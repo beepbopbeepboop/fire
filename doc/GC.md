@@ -45,7 +45,7 @@ The default (ordinary redirected allocation) is safe; weak is an opt-in optimisa
 ## Environment
 
 `MOJO_GC=0` off · `MOJO_GC_MB=n` first threshold (default 1024) · `MOJO_GC_STRESS=n` collect every nth
-allocation · `MOJO_GC_STATS=1` per-collection line · `MOJO_GC_DEBUG=1` list every freed block ·
+allocation · `MOJO_GC_STATS=1` per-collection line · `MOJO_GC_DEBUG=1` list every freed block · `MOJO_GC_POISON=1` fill dead blocks with 0xDD and keep them (a premature free faults at its first use, with the user's backtrace) ·
 `-DMOJO_NO_GC` build a unit without the redirect.
 
 ## Debugging: small programs, not the self-compile

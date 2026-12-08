@@ -115,7 +115,15 @@ static MojoCoro *g_active;
    it on the machine stack is the parked resumer's live frames. The collector (fire_gc.inc) reads it to
    bound the machine stack when a collection starts on a coroutine stack. */
 static void *g_outer_sp;
-void *mojo_coro_outer_sp(void) { return g_outer_sp; }
+static MojoCoro *g_outer_coro;
+/* The lowest live address of the parked resumer stack: the resumer's SAVED stack pointer (caller_pt, which
+   points at its spilled callee-saved registers, below coro_run's own frame and locals). Before the body has
+   switched back once there is none, and coro_run's frame address is the bound. */
+void *mojo_coro_outer_sp(void)
+{
+    if (!g_outer_coro) return 0;
+    return g_outer_coro->caller_pt ? g_outer_coro->caller_pt : g_outer_sp;
+}
 
 /* ── entry trampoline (runs on the coroutine stack) ───────────────────── */
 
@@ -211,11 +219,11 @@ coro_run(MojoCoro *c, int64_t send_box)
     c->started  = 1;
 
     MojoCoro *prev = g_active;
-    if (!prev) g_outer_sp = __builtin_frame_address(0);
+    if (!prev) { g_outer_sp = __builtin_frame_address(0); g_outer_coro = c; }
     g_active = c;
     mojo_xfer_t r = mojo_jump_fctx(c->resume_pt, c);
     g_active = prev;
-    if (!prev) g_outer_sp = 0;
+    if (!prev) { g_outer_sp = 0; g_outer_coro = 0; }
     c->resume_pt = r.from;
 
     return c->status != MOJO_CORO_DONE;

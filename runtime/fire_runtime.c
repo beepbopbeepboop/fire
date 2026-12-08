@@ -25,6 +25,46 @@
 #define HEAP_MALLOC_USED __attribute__((used))
 
 #define HEAP_MALLOC_USED __attribute__((used))
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <sys/ucontext.h>
+/* Crash backtrace. Runs on a sigaltstack, so a STACK OVERFLOW (the fault that used to take the handler down
+ * with it and end the process as a bare SIGILL) still reports. The trace is walked from the faulting
+ * frame's saved registers, not from the handler's own frames, and goes through the frame-pointer chain. */
+static void _bm_segv(int sig, siginfo_t *si, void *uctx) {
+    ucontext_t *uc = (ucontext_t *)uctx;
+    void *_bt[48]; int _n = 0;
+    char _msg[160];
+    uintptr_t fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
+    int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d addr=%p sp=%p\n", sig,
+                      si ? si->si_addr : 0, (void *)(uintptr_t)uc->uc_mcontext->__ss.__sp);
+    (void)!write(2, _msg, _m);
+    _bt[_n++] = (void *)(uintptr_t)uc->uc_mcontext->__ss.__pc;
+    _bt[_n++] = (void *)(uintptr_t)uc->uc_mcontext->__ss.__lr;
+    for (uintptr_t last = 0; _n < 48 && fp > last && (fp & 7) == 0; ) {
+        uintptr_t *frame = (uintptr_t *)fp;
+        void *ret = (void *)frame[1];
+        if (!ret) break;
+        _bt[_n++] = ret;
+        last = fp;
+        fp = frame[0];
+    }
+    backtrace_symbols_fd(_bt, _n, 2);
+    _exit(128 + sig);
+}
+#ifndef NO_CONSTRUCTORS
+__attribute__((constructor)) static void _bm_install(void) {
+    static char altstack[65536];
+    stack_t ss; ss.ss_sp = altstack; ss.ss_size = sizeof altstack; ss.ss_flags = 0;
+    sigaltstack(&ss, 0);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = _bm_segv;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGABRT, &sa, 0); sigaction(SIGILL, &sa, 0);
+}
+#endif
+#else
 static void _bm_segv(int sig) {
     void *_bt[24]; int _n = backtrace(_bt, 24);
     char _msg[64]; int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d\n", sig);
@@ -36,6 +76,7 @@ static void _bm_segv(int sig) {
 __attribute__((constructor)) static void _bm_install(void) {
     signal(SIGSEGV, _bm_segv); signal(SIGBUS, _bm_segv); signal(SIGABRT, _bm_segv);
 }
+#endif
 #endif
 #include <fnmatch.h>
 #include <sys/stat.h>
