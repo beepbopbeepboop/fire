@@ -68,6 +68,7 @@ _WALK_AST_MAX_DEPTH = 900
 # at each module boundary as well (baseline: 19,480,348).
 _WALK_AST_MEMO: dict = {}
 _WALK_AST_PARENTS: dict = {}
+_NO_EDGES: list = []   # the shared, never-mutated default of the `.get` reads on these tables
 # A sibling of the walk memo for WHOLE-TREE DERIVED indices: a census or
 # table built from walking a statement list, keyed the same way (id of the
 # list, the list itself held so the address cannot be reused, e.g.
@@ -204,7 +205,12 @@ def _walk_ast_into(node, out, _depth=0, _from=0):
         # Membership, not `.get(_nk, [])`: the default list was allocated on EVERY visit,
         # hit or miss, and a compiled list is never freed.
         if _nk in _WALK_AST_PARENTS:
-            _par: list = _as_list(_WALK_AST_PARENTS[_nk])
+            # `.get(_nk, _NO_EDGES)`, not `_WALK_AST_PARENTS[_nk]`: compiled, an Int-keyed SUBSCRIPT
+            # read formats the key as a decimal in a pooled block and never releases it (the record
+            # kept for a later escape re-reads the key text), one leaked block per node per walk
+            # (9.3M live in a whole-closure compile). The `.get` read releases it. The default is
+            # never mutated: the append below runs only when the list has an element.
+            _par: list = _as_list(_WALK_AST_PARENTS.get(_nk, _NO_EDGES))
             if len(_par) == 0:
                 _WALK_AST_PARENTS[_nk] = [_from]
             elif _par[-1] != _from:
@@ -294,7 +300,7 @@ def _walk_ast(node):
     reuse, and caching it would pin every distinct scalar ever walked."""
     key = _nid(node)
     if key in _WALK_AST_MEMO:
-        hit: list = _as_list(_WALK_AST_MEMO[key])
+        hit: list = _as_list(_WALK_AST_MEMO.get(key, _NO_EDGES))    # `.get`: see `_walk_ast_into`
         if len(hit) == 2:
             return _as_list(hit[1])
     out = []
@@ -344,7 +350,7 @@ def _walk_derived_index(stmts: list, build) -> object:
     returns, and a write-site invalidation can only find it through edges the
     walk already recorded."""
     key = _nid(stmts)
-    hit: list = _as_list(_WALK_INDEX_MEMO.get(key, []))
+    hit: list = _as_list(_WALK_INDEX_MEMO.get(key, _NO_EDGES))
     if len(hit) == 2:
         return hit[1]
     _WALK_BUILD_DEPTH[0] = _WALK_BUILD_DEPTH[0] + 1

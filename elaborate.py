@@ -3195,8 +3195,33 @@ def check_signature_param_bound_evidence(struct_src, tmpl, targs, fn_bounds):
     return None
 
 
+# The last module source asked about, and the struct blocks already cut out of it ('' = no such struct).
+# Every function signature of a module asks for the same few structs again (`find_struct_template_source`
+# per `check_fn_signature`), and each ask split the whole source and re-measured every bracket depth: ~7.7M
+# permanent strings in a whole-closure compile. One slot is enough because the asks come module by module.
+_ESS_SRC: list = ['']
+_ESS_MEMO: dict[str, str] = {}
+
+
 def extract_struct_source(module_src: str, name: str):
     """Pull the source text of a `struct name[...]: ...` block, by indentation."""
+    if _as_str(_ESS_SRC[0]) != module_src:
+        _ESS_MEMO.clear()
+        _ESS_SRC[0] = module_src
+    if name in _ESS_MEMO:
+        _hit: str = _as_str(_ESS_MEMO[name])
+        if _hit == '':
+            return None
+        return _hit
+    _cut = _extract_struct_source_uncached(module_src, name)
+    if _cut is None:
+        _ESS_MEMO[name] = ''
+        return None
+    _ESS_MEMO[name] = _as_str(_cut)
+    return _cut
+
+
+def _extract_struct_source_uncached(module_src: str, name: str):
     lines = module_src.splitlines(keepends=True)
     pat = re.compile(rf'^(\s*)struct\s+{re.escape(name)}\s*[\[\(:]')
     start = None

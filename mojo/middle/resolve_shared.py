@@ -2463,7 +2463,9 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # `gen.struct_field_types` keys are the structs this compile has a layout
     # for; shared by the conflicting-container scan below and the
     # string-vs-known-struct reconciliation (Part 5 Issue 2).
-    _known_structs = set(gen.struct_field_types)
+    # The table itself, not `set(gen.struct_field_types)`: the helper only tests membership, and the copy was
+    # a set of EVERY struct of the compile built on each call (4M live replay entries in a whole-closure compile).
+    _known_structs = gen.struct_field_types
     result: dict[str, str] = {}
     for vname in inferred:
         # Drop the `None` marker before joining (see `_local_value_type`):

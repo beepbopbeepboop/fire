@@ -647,6 +647,62 @@ the runtime's own registries (every list/dict/set/box is already in a `_PtrReg`)
 registers (`setjmp`) and the data/bss segments, with every allocation routed through a tracked
 `mojo_malloc` so the heap can be walked. Neither fits in a round of this size; (1) is the incremental one.
 
+
+## Status 2026-12-08c (the live set is 85M lists, 7M dicts, 6M sets and 135M small strings; per-site fixes no longer move the curve)
+
+Footprint of `./mojo --dump-full ../fire.py` at 10 minutes, one run per change, same 80 GB ceiling:
+75 GB (start of 12-08) -> 59 -> 48 -> 50 -> 54 -> 47 GB. Every run is still killed at the ceiling at 11-12
+minutes; none has finished. Four rounds of allocator fixes in a row (listed below) left the curve inside the
+run-to-run noise, so more profile-driven chipping is not a route to the end.
+
+**The measurement that replaces the allocator ranking** (`heap -s` at 29.6 GB footprint, 253.5M live malloc
+nodes, 28.4 GB). By block size: 64 B x 85.2M = 5.5 GB (a `MojoList` is 56 B: ~85M live lists); 640 B x 7.25M =
+4.6 GB (a `MojoDict` with its 8-slot, 72-byte-slot inline table); 320 B x 6.2M = 2.0 GB (`MojoSet`, 8 inline
+slots); 32 B x 65M and 16 B x 70M = 3.2 GB (small strings and boxes); 1.25 KB x 0.86M = 1.1 GB; and ~7 GB in
+the open-addressing registries (`_reg_list` alone is a 2.1 GB table). The live set is therefore the containers
+and strings the passes build and drop, i.e. garbage: the real data (the AST of the 184-module closure, ~5.5M
+nodes) is a small fraction. No function accounts for more than ~7% of the live objects (sampling profile on the
+same binary), which is why no single fix helps.
+
+Landed this round (each with the stage1/stage2 rebuild green, `compile_stdlib.py` FAILED 0, `build_stdlib_dylib.py`
+0 skips): `coro._walk` pushes children without a per-node list; the walk memo is dropped past 6M elements;
+`mk_round` builds each callee-kind spelling once; `_scan_from_imports_flat` memoized per source; the
+`list(vars(node).items())` loops in `coro.py` iterate `_ast_field_names(node)` (identical key order on 82,681
+nodes); Int-keyed SUBSCRIPT reads in `exprtypes._walk_ast_into` use `.get(k, _NO_EDGES)` (compiled, a subscript
+read formats the key into a pooled decimal block and never releases it: the slot-read record keeps the text for
+a later escape; `.get` releases it; the general fix is in `emit_calls._lower_dict_subscript` /
+`_mark_unknown_dict_value`, which could record the source WORD instead of the text); `extract_struct_source` keeps
+the blocks cut from the last source; `infer_local_var_types_core` no longer copies the struct table into a set
+per call; `coro.lower` takes each closure module's coroutine facts once (it walked every earlier module for each
+later one: quadratic) and the quadratic gate is the only change of the five that is structurally certain to help
+larger closures, though it did not move this curve.
+
+**Open, separate: SIGKILL at ~30 GB.** Two of the last six runs ended `child exit -9` at 29-31 GB with memcap
+silent (ceiling 80 GB) and nothing of ours killing; another lane's `suite.py` jobs were running in the main tree.
+Not reproduced under a launcher that records the wait status (that run reached the ceiling normally). If it
+recurs, capture `log show --predicate 'process == "kernel"'` for the minute of the exit.
+
+**What it takes.** The runtime has to reclaim what the passes drop; three designs, in the order I would try them:
+1. *Sound per-site ownership* (`doc/OWNERSHIP_MODEL.md` Phase 3 extended past named locals): free expression
+   temporaries (call results consumed once, `+` / slice / f-string intermediates, comprehension results) when the
+   consumer is known not to retain them (`ownership_destruct._summarize_params` already computes non-escaping
+   parameters). Incremental, each step verifiable with the byte-identical-C check, but each site class buys a
+   few percent, so it needs many classes.
+2. *Shrink the objects* (a constant factor, no semantics): `_DictSlot` is 9 x 8 = 72 B but `kind`, `keykind` and
+   `key_from_str` fit in bytes and `repr`/`keyobj` are rare (move behind one pointer): 72 -> 48 B halves the
+   dict-table cost; `_SetSlot` 32 -> 24 B (`val_i`/`val_s` are exclusive by `tag`); `MOJO_LIST_INLINE` 4 -> 2 makes a
+   list 40 B (48 B class). Together ~15% of the live bytes. Worth doing for the constant, not an answer.
+3. *A conservative mark-sweep over a runtime-owned heap* (the general answer): route the runtime's `malloc` /
+   `calloc` / `realloc` / `free` (and the header's, so generated `_alloc_X` is covered) to a size-class arena with
+   a mark bitmap; roots are the main and coroutine stacks, `setjmp` registers and the image's `__DATA`; mark follows
+   every word that points into the arena; sweep frees unmarked blocks and, for a block registered as a
+   list/dict/set/box, removes its registry row (`_pr_del`) first; the registries themselves live outside the arena
+   so they are not roots. `strdup`/`asprintf` blocks come from libc and stay unmanaged (they are freed by the
+   existing explicit `free`, which must tell the two apart by address). Collect when the footprint has doubled
+   since the last collection. A multi-day project with real soundness risk (hidden pointers, coroutine stacks,
+   registry/address reuse), so its first step is the arena and the `free` dispatch with collection disabled and
+   `test_runtime_diff.py` / the bootstrap byte-identity check green, then collection behind an env switch.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
