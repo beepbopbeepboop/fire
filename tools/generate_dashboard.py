@@ -61,7 +61,7 @@ ENVIRONMENT = {
     },
     "Models": [
         {"id": "opencode-go/deepseek-v4.1-flash", "use": "default worker; also decent at merging", "note": "Exactly one DeepSeek worker at a time (cost). opencode/big-pickle shares its quota bucket — do not use it as an alternative."},
-        {"id": "omlx/Inkling-2-Mini-oQ4e-mtp", "use": "local; the pool's default slot", "note": "Server http://127.0.0.1:8000."},
+        {"id": "omlx/Qwen4-35B-A3B-oQ4e-mtp", "use": "local; the pool's default slot (qwen4-local: mid + easy)", "note": "Server http://127.0.0.1:8000; it also serves Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp."},
         {"id": "opencode/claude-* / openrouter/anthropic/*", "use": "—", "note": "Failed with 'Insufficient account funds' / 'Key limit exceeded'. Do not rely on them. (Claude Opus/Sonnet available only as Claude Code subagents when the controller is Claude Code.)"},
     ],
 }
@@ -153,10 +153,10 @@ WORKERS = [
         "description": "One agent on one hard problem: bootstrap self-host, Lean proof engineering, deep perf bug.",
     },
     {
-        "role": "Local (Inkling)",
+        "role": "Local (Qwen4)",
         "type": "Default / light merging",
-        "model": "omlx/Inkling-2-Mini-oQ4e-mtp",
-        "status": "Default pool slot",
+        "model": "omlx/Qwen4-35B-A3B-oQ4e-mtp",
+        "status": "Default pool slot (qwen4-local: mid + easy)",
         "description": "Local; the pool's default slot. Server http://127.0.0.1:8000.",
     },
 ]
@@ -234,7 +234,7 @@ DIAGNOSIS = [
     },
     {
         "symptom": "Log has 'oMLX memory guard abort'",
-        "check": "local Inkling server",
+        "check": "local oMLX server",
         "action": "Restart; if recurs, give the work to a remote model.",
     },
     {
@@ -296,7 +296,7 @@ STANDING = [
     "Never lose work. Never discard uncommitted work; no git checkout / restore / stash (stash is shared by all worktrees).",
     "Workers are light (no gate, no heavy builds). The controller runs the gate once per batch. Formal work needs no gate.",
     "No time-boxing of bug work. A fixed bug's doc is deleted in the same commit; run the citation ratchet.",
-    "Model policy: exactly one DeepSeek worker; Inkling 2 Mini is the local default slot; deepseek v4.1 flash is the opencode free tier; big-pickle shares DeepSeek's bucket; a free/local model that stops without an error line is restarted, not 'rate limited'. Bootstrap belongs to one hard-problem agent.",
+    "Model policy: exactly one DeepSeek worker; Qwen4-35B (qwen4-local) is the local default slot — mid tier plus the easy queue; deepseek v4.1 flash is the opencode free tier; big-pickle shares DeepSeek's bucket; a free/local model that stops without an error line is restarted, not 'rate limited'. Bootstrap belongs to one hard-problem agent.",
     "Check workers every 50 minutes. Record the facts, not guesses. Do not claim a cause you have not seen in a log.",
     "Prefer production-quality fixes over quick ones; consolidate duplicates; keep leftover processes and disk under control.",
 ]
