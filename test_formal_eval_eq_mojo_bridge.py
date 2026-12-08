@@ -591,6 +591,65 @@ class TestBridgeSimpset(unittest.TestCase):
                     "the summary does not state an `arm64_reg 0` read of the "
                     "exit state")
 
+    def test_the_branch_facts_are_declared_per_block_where_the_block_decides_them(self):
+        """One `{S}_cond` per source branch whose own block decides it.
+
+        Step 2 of bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md: the
+        per-visit `hcond_<bi>` is about the path's state and is closed per path
+        by `rw [hsid_<bi>]`.  When the branch's own run writes the flags (a
+        `B.cond` after a `cmp`) or the tested register (a `CBZ`/`CBNZ` on a
+        CSET of the block), the fact is about the block's exit state over the
+        entry state `st`, with one entry hypothesis per source variable.
+
+        Pins: (i) the blocks that get a fact are exactly the ones the fixtures'
+        decide-locally rule names (ifonly: block 2; elif3: blocks 2, 4, 6);
+        (ii) each fact is generic -- `st` is a free binder with the entry pc,
+        the statement has no `Arm64State.init`, the proof has no `hsid_` or
+        `_exit`; (iii) every entry hypothesis is an `st.x<R> = <v>` fact the
+        proof uses; (iv) the fact's source condition is the SAME text as the
+        per-visit `hcond_<bi>` it replaces, so the generic fact states the
+        condition the walk assumes and not a different one.
+        """
+        def facts(text, name):
+            return {int(m.group(1)): m for m in re.finditer(
+                rf"theorem {name}_b(\d+)_cond \(st : Arm64State\) "
+                r"\(hpc : st\.pc = \d+\)"
+                r"((?: \(\w+ : UInt64\) \(hx_\w+ : st\.x\d+ = \w+\))*) :\n"
+                r"    \((.*)\) ↔ ¬\((.*)\) := by\n((?:  .*\n)+)", text)}
+
+        expect = {"ifonly": {2}, "elif3": {2, 4, 6}}
+        for name, blocks in sorted(expect.items()):
+            with self.subTest(program=name):
+                text = _read(self.proofs[name])
+                got = facts(text, name)
+                self.assertEqual(
+                    set(got), blocks,
+                    f"{name}: the branch facts are not on the blocks that "
+                    f"decide their own condition")
+                for bi, m in sorted(got.items()):
+                    binders, stmt_src, proof = m.group(2), m.group(4), m.group(5)
+                    with self.subTest(block=bi):
+                        self.assertNotIn(
+                            "Arm64State.init", m.group(0).split(":= by")[0],
+                            "the fact's statement specialises the entry state")
+                        self.assertNotRegex(
+                            proof, r"hsid_|_exit\b",
+                            "the fact's proof unfolds a path (`hsid_`/`_exit`)")
+                        for hx in re.findall(r"\(hx_(\w+) : st\.x\d+ = \w+\)",
+                                             binders):
+                            self.assertIn(
+                                f"hx_{hx}", proof,
+                                f"entry hypothesis hx_{hx} is never used")
+                        perv = re.findall(
+                            rf"have hcond_{bi} : .*? ↔ ¬\((.*)\) := by", text)
+                        self.assertTrue(
+                            perv, f"block {bi} has no per-visit `hcond_{bi}`")
+                        for src in set(perv):
+                            self.assertEqual(
+                                src, stmt_src,
+                                f"block {bi}: the generic fact's source "
+                                f"condition differs from the per-visit hcond")
+
 
 class TestBridgeTypechecks(unittest.TestCase):
     """The bridge must actually close, with no hole left behind."""

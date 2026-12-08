@@ -7156,6 +7156,172 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     return "\n".join(L), f"{S}_runs", f"{S}_mid", exit_expr, def_names, (idx_last == 0)
 
 
+def _branch_condtxt(r: int, state: str, w: int, bidx: int) -> str:
+    """The proposition a conditional branch's taken edge means, in `state`.
+
+    ONE function for the bit test, because the word is in two places: the
+    proposition `hcbz` states and the `hcond` about the source condition. Two
+    spellings of "bit b of register r" that could disagree is how a proof ends
+    up about a different instruction.
+    """
+    if bidx in (52, 53):
+        return _bit_test_condtxt(r, state, w, bidx)
+    if bidx == 51:
+        return f"arm64_matches_condition {w & 0xf} {state}.nzcv = true"
+    if bidx == 17:
+        return f"arm64_reg {r} {state} ≠ 0"
+    return f"arm64_reg {r} {state} = 0"
+
+
+def _branch_flag_lemmas(cset_blk, words: dict) -> list:
+    """The `arm64_flag_*` lemmas that turn a branch's flag test into an order.
+
+    A block that holds CSETs keeps the CSET-derived list: those name the
+    operands a short-circuit `and`/`or` cset-ed, and mixing the branch's own
+    field in would claim a flag the predicate is not.  A block with NO CSET (a
+    `B.cond` after a `cmp`) reads the flag predicate off its terminator
+    (`_cset_cond`), which is the same value the hardware tests.
+    """
+    fls = [_COND_LEMMA.get(c) for c in _cset_conds(cset_blk, words)]
+    fls = [f for f in fls if f is not None]
+    if not fls:
+        fl = _COND_LEMMA.get(_cset_cond(cset_blk, words))
+        if fl is not None:
+            fls = [fl]
+    return fls
+
+
+def _rw_spill_lines(ind: str, tolerant: bool, line_instrs, cur_instrs,
+                    state: str, words: dict) -> list:
+    """The `rw` that resolves a branch's spill reads, as proof lines.
+
+    Emitted only when there IS a read to resolve. A path that spills nothing --
+    which is every path of a bit-test condition whose operands are already in
+    registers -- has an empty rewrite list, and `rw []` is a rewrite with no
+    lemmas: it closes no goal and reads in the generated file as a mistake
+    rather than as "nothing to do here".
+    """
+    rws = _hcond_mem_rws(line_instrs, cur_instrs, words, state)
+    if not rws:
+        return []
+    return [f"{ind}  {'try rw' if tolerant else 'rw'} [{', '.join(rws)}]"]
+
+
+def _hcond_closer_lines(ind: str, chain, fls, src: str, spill_lines,
+                        tw_defs: str) -> list:
+    """The shared closer of a conditional branch's `hcond`, as proof lines.
+
+    **The order is the whole of it, and it is why the flag lemma `fls` is
+    emitted as an explicit `rw` rather than left to the closing `simp`.**
+    `simp only` is IRREVERSIBLE: the moment `arm64_subs_flags` /
+    `arm64_matches_condition` are unfolded, the predicate is a raw bitvector
+    order and the `arm64_flag_*` lemma whose LHS is `arm64_matches_condition
+    cc (arm64_subs_flags a b)` can never match again -- so a closer whose `simp`
+    set names that lemma still hands `bv_decide` an opaque term, which is the
+    "potentially spurious counterexample" the `B.cond`-with-no-`CSET` defect
+    produced.  The lemma has to fire FIRST, which is the order
+    `_cond_flag_lines` already uses for a loop's exit test.
+
+    `try` and not `rw` is what makes it safe when the operands have not
+    reduced: the rewrite is a no-op and the following `simp only` unfolds as
+    before.  `spill_lines` are the proof lines that resolve the spill reads
+    (`_rw_spill_lines`).
+    """
+    lines = [f"{ind}  simp only ["
+             + ', '.join(list(chain) + ['arm64_reg', 'arm64_set_reg']) + "]"]
+    lines.extend(spill_lines)
+    if fls:
+        lines.append(f"{ind}  try rw [{', '.join(fls)}]")
+    # `try` because the `rw` above may have already rewritten the predicate: on
+    # a path where the operands HAD reduced, the flag lemma fires and this
+    # `simp only` has nothing left to unfold.  The two steps are alternatives,
+    # not a sequence.
+    lines.append(f"{ind}  try (simp only [arm64_subs_flags, "
+                 f"arm64_matches_condition])")
+    # Handle CCMP: flags may be of form
+    # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
+    lines.append(f"{ind}  try (split <;> simp_all)")
+    lines.append(f"{ind}  by_cases h : ({src}) <;> simp ["
+                 + _simp_list("h", fls, "Arm64State.init", tw_defs)
+                 + "] <;> bv_decide")
+    return lines
+
+
+def _block_def_names(S: str, m: int) -> list:
+    """The `_qS`/`_qT` def names of a block's run of `m` steps, in order."""
+    return ([f"{S}_qS0", f"{S}_qT0"]
+            + [f"{S}_qS{k}" for k in range(1, m)]
+            + [f"{S}_qT{k}" for k in range(1, m)])
+
+
+def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
+                         run_pcs: list, exit_expr: str, src: str,
+                         var_regs: dict, tw_defs: str) -> str:
+    """Emit one block's GENERIC condition fact, `{S}_cond` (step 2 of
+    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
+
+    The per-visit `hcond_<bi>` is stated about the path's state and closed per
+    path by `rw [hsid_<bi>]`.  When the branch's own block decides it -- the
+    flags or the tested register are written by THIS block's run -- the fact is
+    a statement about the block's exit state over the entry state `st` alone,
+    with one entry hypothesis `hx_<v> : st.x<R> = <v>` per source variable the
+    condition reads:
+
+        theorem {S}_cond (st : Arm64State) (hpc : st.pc = <entry>)
+            (<v> : UInt64) (hx_<v> : st.x<R> = <v>) ... :
+            (<branch proposition over (<exit_expr>)>) ↔ ¬(<src>)
+
+    Only the shapes whose truth does not depend on the path are emitted:
+    * a `B.cond` (bit 51) whose block's own run writes `nzcv`;
+    * a `CBZ`/`CBNZ` whose tested register is a CSET destination of this block.
+    Anything else returns "" -- the cut is stated here, not left to the caller,
+    so a block's fact is never emitted with a hypothesis it cannot have.  The
+    caller also excludes short-circuit chains and range-loop heads, whose
+    `hcond` is path-dependent (`_sc_self`/`_sc_ctx`, `_range_loop_head_info`).
+
+    The proof is the per-visit closer (`_hcond_closer_lines`) with the block's
+    own defs and the entry hypotheses in its simp set, and no `hsid` rewrite:
+    there is no path to unfold.  Nothing is wired to the walk yet; the
+    declaration is emitted beside the summaries it sits with.
+    """
+    if not run_pcs or not src:
+        return ""
+    w = words[block["instrs"][-1]]
+    bidx = _step_branch_index(w)
+    r = w & 0x1f
+    if bidx == 51:
+        wrote_flags = any(
+            "nzcv" in (_step_rhs(words[pc], _step_branch_index(words[pc])) or "")
+            for pc in run_pcs)
+        if not wrote_flags:
+            return ""
+    elif bidx in (16, 17):
+        if r not in _cset_registers(block, words):
+            return ""
+    else:
+        return ""
+    S = f"{name}_{tag}"
+    vars_ = [v for v in var_regs if re.search(rf"\b{re.escape(v)}\b", src)]
+    binders = "".join(f" ({v} : UInt64) (hx_{v} : st.x{var_regs[v]} = {v})"
+                      for v in vars_)
+    hx_names = [f"hx_{v}" for v in vars_]
+    condtxt = _branch_condtxt(r, f"({exit_expr})", w, bidx)
+    fls = _branch_flag_lemmas(block, words)
+    spill = _rw_spill_lines("", False, block["instrs"], block["instrs"],
+                            "st", words)
+    chain = _block_def_names(S, len(run_pcs)) + hx_names
+    out = []
+    A = out.append
+    A(f"/-- The block's branch fact: the condition its own run decides, over "
+      f"the entry state. -/")
+    A(f"theorem {S}_cond (st : Arm64State) (hpc : st.pc = {run_pcs[0]})"
+      f"{binders} :")
+    A(f"    ({condtxt}) ↔ ¬({src}) := by")
+    out.extend(_hcond_closer_lines("", chain, fls, src, spill, tw_defs))
+    A("")
+    return "\n".join(out)
+
+
 def _gen_block_state_summaries(name: str, words: dict, tag: str,
                                run_pcs: list, exit_expr: str,
                                regs=(0,)) -> str:
@@ -7211,9 +7377,7 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
             last_writer[r] = expr
     if not last_writer:
         return ""
-    def_names = ([f"{S}_qS0", f"{S}_qT0"]
-                 + [f"{S}_qS{k}" for k in range(1, m)]
-                 + [f"{S}_qT{k}" for k in range(1, m)])
+    def_names = _block_def_names(S, m)
     out = []
     A = out.append
     for r in sorted(last_writer):
@@ -10488,6 +10652,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
 
     # --- per-block straight-line runs certificates ---
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
+    _rli_top = _range_loop_head_info(fn, blocks) if fn is not None else None
     for bi, block in enumerate(blocks):
         if (block["start"] in _branch_trap_targets
                 and fuel is None and frame is None):
@@ -10576,6 +10741,19 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # Not wired to the walk yet -- the DFS still re-emits the value flow.
         A(_gen_block_state_summaries(
             name, words, f"b{bi}", run_pcs, exit_expr))
+        # The block's generic branch fact, for a condition its own run decides
+        # (step 2 of the part2 doc).  Skipped for a short-circuit chain's own
+        # branch or merge (their `hcond` is per path) and for a range-loop head
+        # (its counter is pinned per path); `_gen_block_cond_fact` states the
+        # rest of the cut.
+        _cb_src = _cbz_src_map.get(block["start"]) if block["kind"] == "cbz" else None
+        _cb_sc = (block["start"] in _sc_by_merge
+                  or any(v["s"] == block["start"] for v in _sc_by_merge.values()))
+        _cb_loop_head = (_rli_top is not None and _rli_top[0] == block["start"])
+        if _cb_src is not None and not _cb_sc and not _cb_loop_head:
+            A(_gen_block_cond_fact(
+                name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
+                _var_regs, _tw_defs))
         A("")
     A("")
 
@@ -11884,15 +12062,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # the proposition `hcbz` states and the `hcond` about the source
             # condition. Two spellings of "bit b of register r" that could
             # disagree is how a proof ends up about a different instruction.
-            if _bidx in (52, 53):
-                _condtxt = _bit_test_condtxt(r, s_cur, w, _bidx)
-            elif _bidx == 51:
-                _condtxt = (f"arm64_matches_condition {w & 0xf} "
-                            f"{s_cur}.nzcv = true")
-            elif _bidx == 17:
-                _condtxt = f"arm64_reg {r} {s_cur} ≠ 0"
-            else:
-                _condtxt = f"arm64_reg {r} {s_cur} = 0"
+            _condtxt = _branch_condtxt(r, s_cur, w, _bidx)
             hpcb_proof = _pc_fact_lookup(s_cur)
             if hpcb_proof is None:
                 A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {cbz_pc} := by change {cbz_pc} = {cbz_pc}; rfl")
@@ -11975,8 +12145,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # reads for a LOOP's exit test, and a conditional branch's flag
                 # predicate is the same question, so the local copy is gone rather
                 # than reconciled.
-                _fls = [_COND_LEMMA.get(c) for c in _cset_conds(_cset_blk, words)]
-                _fls = [f for f in _fls if f is not None]
+                _fls = _branch_flag_lemmas(_cset_blk, words)
                 _fl = _COND_LEMMA.get(_cnd)
                 # **A `B.cond` BLOCK HAS NO CSET, so `_fls` came out EMPTY for it
                 # while `_fl` did not — and that asymmetry was a real defect:
@@ -11999,8 +12168,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # list: that one names the operands a short-circuit `and`/`or`
                 # cset-ed, and mixing the branch's own field in would claim a flag
                 # the predicate is not.
-                if not _fls and _fl is not None:
-                    _fls = [_fl]
                 # A BIT TEST is the fourth question and the only one with no
                 # flag half at all: `TBZ`/`TBNZ` read one bit of a register and
                 # branch, so there is no cset that wrote the register (the
@@ -12121,18 +12288,10 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         "(frame/flag unavailable)")
 
                 def _rw_spills(tolerant, line_instrs, cur_instrs, state):
-                    """The `rw` that resolves this path's spill reads, if any.
-
-                    Emitted only when there IS a read to resolve. A path that
-                    spills nothing — which is every path of a bit-test
-                    condition whose operands are already in registers — has an
-                    empty rewrite list, and `rw []` is a rewrite with no lemmas:
-                    it closes no goal and reads in the generated file as a
-                    mistake rather than as "nothing to do here"."""
-                    rws = _hcond_mem_rws(line_instrs, cur_instrs, words, state)
-                    if rws:
-                        A(f"{IND}  {'try rw' if tolerant else 'rw'} "
-                          f"[{', '.join(rws)}]")
+                    """The `rw` that resolves this path's spill reads, if any
+                    (as proof lines, see `_rw_spill_lines`)."""
+                    return _rw_spill_lines(IND, tolerant, line_instrs,
+                                           cur_instrs, state, words)
 
                 if _src is not None:
                     _hcond_stmt = (f"({_condtxt}) ↔ ¬({_src})" if _hcond_neg
@@ -12140,52 +12299,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     A(f"{IND}have hcond_{bi} : {_hcond_stmt} := by")
 
                     def _hcond_close(chain, spill):
-                        """The shared closer of a conditional branch's `hcond`.
-
-                        **The order is the whole of it, and it is why the flag
-                        lemma `_fls` below is emitted as an explicit `rw` rather
-                        than left to the closing `simp`.**  `simp only` is
-                        IRREVERSIBLE: the moment `arm64_subs_flags` /
-                        `arm64_matches_condition` are unfolded, the predicate is
-                        a raw bitvector order and the `arm64_flag_*` lemma whose
-                        LHS is `arm64_matches_condition cc (arm64_subs_flags a
-                        b)` can never match again — so a closer whose `simp` set
-                        names that lemma still hands `bv_decide` an opaque
-                        `arm64_reg`/`arm64_matches_condition` term, which is the
-                        "potentially spurious counterexample" the `B.cond`-with-
-                        no-`CSET` defect produced on a conditional branch.
-                        The lemma has to fire FIRST, which is the order
-                        `_cond_flag_lines` already uses for a loop's exit test,
-                        and this is the same recipe for a branch.
-
-                        `try` and not `rw` is what makes it safe when the
-                        operands have not reduced: the rewrite is a no-op, the
-                        following `simp only` unfolds exactly as before, and the
-                        closing line is the one emitted without this step.  So a
-                        chain that closed on the old route closes on this one.
-                        """
-                        A(f"{IND}  simp only ["
-                          + ', '.join(list(chain) + ['arm64_reg',
-                                                     'arm64_set_reg'])
-                          + "]")
-                        spill()
-                        if _fls:
-                            A(f"{IND}  try rw [{', '.join(_fls)}]")
-                        # `try` because the `rw` above may have already
-                        # rewritten the predicate: on a path where the operands
-                        # HAD reduced, the flag lemma fires and this `simp only`
-                        # has nothing left to unfold, and Lean reports an
-                        # unperformed `simp only` on a goal it did not change as
-                        # "`simp` made no progress" rather than as a no-op.  The
-                        # two steps are alternatives, not a sequence.
-                        A(f"{IND}  try (simp only [arm64_subs_flags, "
-                          f"arm64_matches_condition])")
-                        # Handle CCMP: flags may be of form
-                        # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
-                        A(f"{IND}  try (split <;> simp_all)")
-                        A(f"{IND}  by_cases h : ({_src}) <;> simp ["
-                          + _simp_list("h", _fls, "Arm64State.init", _tw_defs)
-                          + "] <;> bv_decide")
+                        """The shared closer of a conditional branch's `hcond`
+                        (the proof text is `_hcond_closer_lines`, which the
+                        generic per-block `_cond` fact shares)."""
+                        for _ln in _hcond_closer_lines(
+                                IND, chain, _fls, _src, spill(), _tw_defs):
+                            A(_ln)
 
                     if _cset_bi != bi:
                         # The cset is in a PRIOR block on this path, so this
