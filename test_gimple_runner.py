@@ -17200,6 +17200,57 @@ main()
 """)
 
 
+def test_tuple_set_slot_survives_sibling_slot_disagreement():
+    """`return complete, names` beside `return False, names`: slot 0's lowered
+    ctype is `int64_t` on the variable arm and `int` on the literal arm, and
+    that spelling disagreement used to withdraw the callee's WHOLE per-slot
+    record (`_return_slot_types`), slot 1's unanimous `MojoSet *` included.
+    A later caller's unpack then read the set slot through the boxed reader
+    as an `int64_t` word, so `names |= n` / `names & captured` lowered to
+    generic word operations on the handle (ownership_destruct.py's
+    `_nested_capture_names` / `analyze_returns_fresh` shape). The record is
+    now joined per slot: a disagreeing slot erases to the word, an agreeing
+    pointer slot keeps its type."""
+    test_gimple_matches_cpython("gimple_tuple_set_slot_survives_sibling_disagreement", """\
+def g(node) -> tuple:
+    complete = True
+    names = set()
+    if isinstance(node, list):
+        for item in node:
+            c, n = g(item)
+            complete = complete and c
+            names |= n
+        return complete, names
+    if node:
+        names.add("a")
+        return False, names
+    return True, names
+
+
+def f(node):
+    out = set()
+    c, n = g(node)
+    out |= n
+    if out & n:
+        print("hit", sorted(out))
+    return sorted(out)
+
+
+def h(node):
+    names = {"a", "x"}
+    ok, captured = g(node)
+    if ok:
+        print("ok")
+    if names & captured:
+        print("cap", sorted(names & captured))
+    return sorted(names)
+
+
+print(f([1, 0]), f(1))
+print(h(1), h([0]))
+""")
+
+
 def test_none_representation_stage5c_rules():
     """Stage 5c's rules, each the case a probe found wrong at the time (the
     None-representation doc was deleted with its fix — these cases are its
@@ -19568,6 +19619,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_for_loop_over_plain_function_returning_a_generator()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_tuple_set_slot_survives_sibling_slot_disagreement()
     except Exception as e:
         print(f"ERR: {e}")
     main()
