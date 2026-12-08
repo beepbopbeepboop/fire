@@ -55,3 +55,34 @@ class Dec:
 Test: `test_regress_codegen_contextlib_async_decorator_shape.py`
 Command: `python3 test_regress_codegen_contextlib_async_decorator_shape.py`
 (Compile-only; it fails today with `cannot compile module: function(s) inner`.)
+
+## Status (2026-12-08 — bisection measured; blocked on part2)
+
+Bisection through `compile_to_gimple_with_cpp` (MOJO_CORO=cpp, `.tmp/probe.py`, one shape per case):
+
+| case | source shape | result |
+|---|---|---|
+| A | the full decorator from Acceptance (`async def inner(*args, **kwds)` with `async with self._recreate_cm(): return await func(*args, **kwds)`) | FAILS: `inner` refused; message names `await <call>` (CallExpr) as the unsupported form |
+| B | `async def inner(self)` with `async with self._recreate_cm(): return 1` (no parameter callee) | OK, emits `co_await` |
+| C | `async def inner(func, *args, **kwds): return await func(*args, **kwds)` (no `async with`) | FAILS with the same refusal |
+| D | `async with Ctx(): return await worker()` with a compiled async `worker` | OK |
+
+Conclusion: the `async with` lowering already works for this shape. The
+whole refusal is the **await of a parameter callee with star-args**, which is
+exactly the part2 defect (case C reproduces it with no `async with` at all).
+Part1 (`*exc_details` `__aexit__` arity) is not needed by the Acceptance
+shape, because the Acceptance `__aexit__` takes fixed arguments.
+
+So the part3 acceptance cannot pass until part2 lands. Part3 itself adds no
+code beyond part2 for this shape. The Done-when test
+`test_regress_codegen_contextlib_async_decorator_shape.py` already exists on
+master and fails today with `cannot compile module: function(s) inner`, which
+is the expected pre-fix state.
+
+Next step once part2 is in master: rerun
+`python3 test_regress_codegen_contextlib_async_decorator_shape.py`. If it
+passes, delete this doc in the same commit and run
+`python3 tools/dangling_doc_refs.py --ratchet`. If the decorator still fails
+with the `async with` refusal, reopen the `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` hard doc's
+`__aenter__`/`__aexit__` analysis, since case A is the only shape that
+differs from B and C.
