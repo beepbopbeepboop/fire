@@ -6397,11 +6397,11 @@ main()
 
 def run_tagged_for_target_bind_tests():
     # A name bound to a tagged generator word (the loop target's box) and also
-    # to a container value is refused: no representation holds both. The
-    # refusal names the name, the container C type, and the two binding shapes
-    # (direction 2: tagged word elsewhere, container store here). Direction 1
-    # (container-typed name stored a tagged word) raises at the same site with
-    # the symmetric wording.
+    # to a container value used to be refused: no representation was thought
+    # to hold both. It is one now: the name is box-holding (`mixed_box_name`),
+    # and the container lives in the box slot as its bare pointer word, read
+    # back by kind. Both directions (the tagged loop first, or the container
+    # store first) must compile and print the CPython answer.
     _container_mixed = """\
 def g():
     yield 1
@@ -6412,26 +6412,26 @@ def main():
     for v in g():
         x = v
         print(x)
-    print(len(x))
+    print(x)
 main()
 """
-    global _PASS, _FAIL
-    try:
-        gimple_codegen.compile_to_gimple_with_cpp(_container_mixed, do_imports=False)
-        print("FAIL  tagged_for_target_container_mixed_refused: expected a refusal, but it compiled")
-        _FAIL += 1
-    except Exception as e:
-        _msg = str(e)
-        _ok = ("cannot also hold a value of another C type" in _msg
-               and "'x'" in _msg and "MojoList *" in _msg
-               and "tagged generator word elsewhere" in _msg
-               and "container value" in _msg and "here" in _msg)
-        if _ok:
-            print("PASS  tagged_for_target_container_mixed_refused")
-            _PASS += 1
-        else:
-            print(f"FAIL  tagged_for_target_container_mixed_refused: refused with the wrong reason: {e}")
-            _FAIL += 1
+    test_generator_matches_cpython("tagged_for_target_container_mixed",
+                                   _container_mixed, _container_mixed)
+    _container_after = """\
+def g():
+    yield 1
+    yield "a"
+def main():
+    x = 0
+    for v in g():
+        x = v
+    x = [3, 4]
+    print(len(x))
+    print(x)
+main()
+"""
+    test_generator_matches_cpython("tagged_for_target_container_store_after",
+                                   _container_after, _container_after)
     # A for-loop TARGET over a kind-mixed generator, copied to a name
     # (`x = v`), must keep the yield's kind exactly as `x = next(g)` does
     # (run_tagged_word_bind_tests). The copy used to unwrap the box with
@@ -6627,23 +6627,10 @@ main()
     test_generator_matches_cpython("tagged_for_target_copy_into_float", _mixed_float, _mixed_float)
     test_generator_matches_cpython("tagged_for_target_plain_float_store_after_copy",
                                    _mixed_after, _mixed_after)
-    # A name bound to a tagged generator word cannot also hold a container
-    # (the box has no container constructor/kind). The refusal must name the
-    # container binding rather than describing it as str/float.
-    # CODEGEN_tagged_generator_mixed_type_container (option 2, resolved).
-    test_generator_refused("tagged_generator_mixed_type_container_refused", """\
-def g():
-    yield 1
-    yield None
-    yield 2
-def main():
-    x = [1, 2]
-    for v in g():
-        x = v
-        print(x)
-    print(len(x))
-main()
-""", "container or pointer value")
+    # A name bound to a tagged generator word and to a container is no longer
+    # refused: the container is carried in the box slot (see
+    # `tagged_for_target_container_mixed` above, the same shape, pinned against
+    # CPython). The old "container or pointer value" refusal is gone with it.
 
 def run_cpp_send_tests():
     # `it.send(v)` on a generator compiled by the C++20 backend (MOJO_CORO=cpp).
