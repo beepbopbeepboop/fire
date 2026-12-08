@@ -10260,7 +10260,7 @@ class Interpreter:
             # divergence, fixed 2026-12-06 (pinned by the int_overflow rows
             # in test_interp_oracle / test_runtime_diff). It had diverged
             # from CPython, from the compiled path (unbounded by
-            # CODEGEN_arbitrary_precision stages 1-2, pinned by
+            # the arbitrary-precision stages 1-2, pinned by
             # tools/pydiff_corpus/) and from itself; no corpus row carried
             # an overflowing shape, which is why it survived. The `/` arm
             # below KEEPS its wrap call — that one is a codegen-typing

@@ -445,6 +445,91 @@ def main():
 ''',
      'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
      ['mojo_cmp_ord'], []),
+    # --- int-vs-float ordering: operand order must survive the exact
+    # comparison routing (the int-float operand-swap bug). The exact
+    # int-vs-float arm swapped a double-left comparison to int-first
+    # without flipping the operator, and mojo_cmp_ord's 'd' arm computed
+    # int OP double regardless of which side the double box was on, so
+    # every double-left ordering answered inverted (`1e-9 > 0` False,
+    # `[v for v in values if v < 0]` kept the positives). The rows cover
+    # all four ordering ops in both orders, decisive / equal / outside
+    # +-2**53 values, the measured corpus shapes, a may-be-box double
+    # rebound to a container (the runtime 'd' arm via the may-be-box
+    # ordering arm), and boxed equality against a double (the
+    # box-vs-box slow path).
+    ("int_float_cmp_operand_order", '''\
+def first_negative(items):
+    for i in range(len(items)):
+        if items[i] < 0:
+            return i
+    return -1
+
+
+def rebound_len():
+    q = 2.5
+    if q > 1:
+        q = [1, 2]
+    return len(q)
+
+
+def main():
+    print(1e-9 > 0)
+    print(2.5 < 3)
+    print(2.5 <= 2)
+    print(3.5 > 4)
+    print(3.5 >= 4)
+    print(0.5 < 0)
+    print(-0.5 < 0)
+    print(-0.5 >= 0)
+    print(0 < 1e-9)
+    print(3 > 2.5)
+    print(2 > 3.5)
+    print(4 <= 3.5)
+    print(2.0 < 2)
+    print(2.0 <= 2)
+    print(2.0 > 2)
+    print(2.0 >= 2)
+    print(2 < 2.0)
+    print(2 <= 2.0)
+    print(2 > 2.0)
+    print(2 >= 2.0)
+    print(9007199254740993 > 9007199254740992.0)
+    print(9007199254740992.0 < 9007199254740993)
+    print(9007199254740993 <= 9007199254740992.0)
+    print(9007199254740992.0 >= 9007199254740993)
+    print(9007199254740993 == 9007199254740992.0)
+    print(9007199254740992.0 == 9007199254740993)
+    print(9007199254740992 == 9007199254740992.0)
+    print(-9007199254740993 < -9007199254740992.0)
+    print(9007199254740992.0 > 9007199254740993)
+    print(-9007199254740992.0 > -9007199254740993)
+    values = [0, -1, 1, 255, -1000, 10 ** 20]
+    print([v for v in values if v < 0])
+    print([v for v in values if v > 0])
+    print(first_negative([3, 0, -2, -9]))
+    print(rebound_len())
+    mixed = [2, 2.5]
+    print(2.5 > mixed[0])
+    print(2.5 < mixed[0])
+    print(mixed[0] < 2.5)
+    print(mixed[1] > 2)
+    vals = [9007199254740993, 9007199254740992.0]
+    print(vals[0] == vals[1])
+    print(vals[1] == vals[0])
+    print(vals[0] > vals[1])
+    print(vals[1] < vals[0])
+    print(vals[0] == 9007199254740992.0)
+    print(9007199254740992.0 == vals[0])
+
+
+main()
+''',
+     'True\nTrue\nFalse\nFalse\nFalse\nFalse\nTrue\nFalse\nTrue\nTrue\n'
+     'False\nFalse\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\n'
+     'True\nTrue\nFalse\nFalse\nFalse\nFalse\nTrue\nTrue\nFalse\nTrue\n'
+     '[-1, -1000]\n[1, 255, 100000000000000000000]\n2\n2\n'
+     'True\nFalse\nTrue\nTrue\nFalse\nFalse\nTrue\nTrue\nFalse\nFalse\n',
+     ['mojo_cmp_ord'], []),
     # --- single-store constant locals (the 2026-12-07 fix):
     # a local whose ONLY store in the function is its
     # declaration (or first straight-line assign) IS that constant

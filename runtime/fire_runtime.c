@@ -3014,8 +3014,8 @@ static int64_t _bi_to_i64(const MojoBigInt *a, int *ok)
          * (limbs [709551616, 446744073, 18]) wrapped to 0, PASSED the
          * final `u > INT64_MAX` check as 0, and `print(2 ** 64)` printed
          * 0 (found via the shift fix's `1 << 64`, pre-existing for the
-         * pow producer — see bugs/CODEGEN_arbitrary_precision.md's
-         * 2026-12-06 entry). With this guard, u <= INT64_MAX/1e9 keeps
+         * pow producer — see the 2026-12-06 unbounded-int entry, its doc
+         * deleted with the fix). With this guard, u <= INT64_MAX/1e9 keeps
          * u*1e9 + d < UINT64_MAX by construction, and any u above it
          * implies a value past INT64_MAX that the function must reject
          * anyway (the negative path's bound INT64_MAX+1 is above
@@ -12842,8 +12842,13 @@ int mojo_word_eq(int64_t a, int64_t b)
     return mojo_value_eq(a, b, MOJO_EQ_UNKNOWN);
 }
 
-/* Forward declaration for _bi_cmp_double (defined later). */
+/* Forward declarations for _bi_cmp_double / its raw-bits core (defined
+ * later, beside mojo_cmp_ord). The raw-bits spelling is what the equality
+ * slow paths below call: they hold the int as a PLAIN word (or a
+ * 'v'/'i'/'b' box's payload), and the core mints-and-frees its own bigint
+ * for that — minting a temporary 'I' box for the call leaked it per call. */
 static int _bi_cmp_double(int64_t a, int64_t d);
+static int _bi_cmp_double_bits(int64_t a, uint64_t bits);
 
 /* `a == b` where at least one side is a TAGGED word (a box whose kind only
  * the runtime knows): `None` is equal only to `None`, a float box compares
@@ -12892,9 +12897,20 @@ int mojo_box_eq(int64_t a, int64_t b)
             }
             if (ax->kind == 'p' || bx->kind == 'p') return 0;
             if (ax->kind == 'd' || bx->kind == 'd') {
+                /* Two 'd' boxes compare as doubles (NaN unequal to
+                 * everything, -0.0 == 0.0); the int arm below would read
+                 * the other box's IEEE bits as an integer. */
+                if (ax->kind == 'd' && bx->kind == 'd')
+                    return mojo_double_from_bits(ax->bits)
+                        == mojo_double_from_bits(bx->bits);
                 /* 'd' box vs 'v'/'i'/'b' box: CPython compares exactly.
                  * Fast path: promote to double; if unequal, answer is final.
-                 * If equal but int outside +-2**53, slow path via _bi_cmp_double. */
+                 * If equal but int outside +-2**53, slow path via
+                 * _bi_cmp_double_bits on the int payload and the 'd' box's
+                 * RAW bits. (The previous spelling passed the int box's raw
+                 * `bits` FIELD as the helper's box-word argument — the
+                 * helper dereferenced the integer payload as a MojoBox *,
+                 * garbage-or-segfault exactly on the slow path.) */
                 int ad = (ax->kind == 'd');
                 double dd = ad ? mojo_double_from_bits(ax->bits) : mojo_double_from_bits(bx->bits);
                 int64_t int_word = ad ? bx->bits : ax->bits;  /* 'v'/'i'/'b' boxes hold int in bits. */
@@ -12903,11 +12919,7 @@ int mojo_box_eq(int64_t a, int64_t b)
                 if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
                 /* Fast path said equal. Check if int is exactly representable. */
                 if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) return 1;
-                /* Slow path: exact comparison via _bi_cmp_double.
-                 * Create a temporary 'I' box from the int_word. */
-                int64_t i_box = _bi_result(_bi_from_i64(int_word));
-                int c = _bi_cmp_double(i_box, ad ? bx->bits : ax->bits);
-                return c == 0;
+                return _bi_cmp_double_bits(int_word, ad ? ax->bits : bx->bits) == 0;
             }
             return ax->bits == bx->bits;
         }
@@ -12921,11 +12933,10 @@ int mojo_box_eq(int64_t a, int64_t b)
             if (int_as_double != dd) return 0;  /* Fast path: different => not equal. */
             /* Fast path said equal. Check if int is exactly representable. */
             if (b >= -9007199254740992LL && b <= 9007199254740992LL) return 1;
-            /* Slow path: exact comparison via _bi_cmp_double.
-             * Convert plain int to a temporary 'I' box and compare. */
-            int64_t i_box = _bi_result(_bi_from_i64(b));
-            int c = _bi_cmp_double(i_box, a);
-            return c == 0;
+            /* Slow path: exact comparison via the raw-bits core on the
+             * plain int word and this box's bits (no temporary 'I' box
+             * minted — and leaked — for the call). */
+            return _bi_cmp_double_bits(b, ax->bits) == 0;
         }
         if (ax->kind == 'p') {
             if (ax->bits == 0) return b == 0;
@@ -16477,40 +16488,47 @@ int mojo_cmp_ord(int64_t a, int64_t b, int64_t op)
         } else {
             c = mojo_cmp_word(a, b);   /* int vs int: the limb ordering */
         }
+    } else if (ad && bd) {
+        /* Both sides are 'd' boxes: native double semantics, in source
+         * order (NaN is False for all four; -0.0 == 0.0). The int-first
+         * arm below cannot spell this — `mojo_box_int` of a 'd' box is
+         * the TRUNCATED double, so `1.5 < 2.5` read `2 < 1.5`. */
+        double da = mojo_box_double(a), db = mojo_box_double(b);
+        if (da != da || db != db) return 0;
+        c = da < db ? -1 : da > db ? 1 : 0;
     } else if (ad || bd) {
-        /* One side is a 'd' box, the other is a plain int or 'v'/'i'/'b' box.
-         * CPython compares int vs float EXACTLY (never rounding the int to
-         * double first). Algorithm: fast path — promote both to double; if
-         * answers DIFFER, the double answer is final (promotion is monotone:
-         * different doubles => different exact values order the same). If
-         * they compare EQUAL but the int is outside +-2**53, take the slow
-         * path — bigint-ify the int and run _bi_cmp_double. */
+        /* One side is a 'd' box, the other is a plain int or a
+         * 'v'/'i'/'b' box. CPython compares int vs float EXACTLY (never
+         * rounding the int to double first), so the answer is one exact
+         * three-way int-vs-double comparison — computed int-first and
+         * NEGATED when the double is on the left, because source
+         * `double OP int` is the inverse of `int OP double`. (The
+         * previous spelling folded the source operator against an
+         * int-first three-way on BOTH sides, inverting every
+         * double-left ordering and mis-answering the equal-promotion
+         * slow path for `<=`/`>=`.)
+         *
+         * Fast path: promote the int to double. Differing promotions
+         * decide it (promotion is monotone: the nearest double to the
+         * int lies strictly between the int and any other double on
+         * the same side). Equal promotions decide it only when the int
+         * is exactly representable (|int| <= 2**53); outside that, the
+         * slow path is `_bi_cmp_double_bits` on the PLAIN int word —
+         * the raw-bits core mints and frees its own bigint, so no
+         * temporary 'I' box is minted (and leaked) here. */
         double nd = ad ? mojo_box_double(a) : mojo_box_double(b);
         if (nd != nd) return 0;  /* NaN: every ordering False. */
         int64_t int_word = ad ? mojo_box_int(b) : mojo_box_int(a);
         double int_as_double = (double)int_word;
-        int fast = 0;
-        switch ((int)op) {
-        case 0:  fast = int_as_double <  nd; break;
-        case 1:  fast = int_as_double <= nd; break;
-        case 2:  fast = int_as_double >  nd; break;
-        default: fast = int_as_double >= nd; break;  /* NaN: False for all four ✓ */
-        }
-        /* If fast path says unequal, it's correct (monotone promotion). */
-        if (fast) return 1;
-        /* Fast path said equal-or-opposite. Check if int is exactly representable.
-         * If int is within +-2**53, the promotion is exact and fast path is correct.
-         * Otherwise, we need exact comparison via _bi_cmp_double. */
-        if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL) {
-            return 0;  /* int is exactly representable; fast path is correct. */
-        }
-        /* Slow path: exact comparison via _bi_cmp_double.
-         * Create a temporary 'I' box from the int_word. */
-        int64_t i_box = _bi_result(_bi_from_i64(int_word));
-        int c = _bi_cmp_double(i_box, bd ? b : a);
-        return c < 0 ? (op == 0 || op == 1)
-               : c == 0 ? (op == 1 || op == 3)
-               : (op == 2 || op == 3);
+        int ic;
+        if (int_as_double < nd) ic = -1;
+        else if (int_as_double > nd) ic = 1;
+        else if (int_word >= -9007199254740992LL && int_word <= 9007199254740992LL)
+            ic = 0;  /* promotion was exact: the values are equal */
+        else
+            ic = _bi_cmp_double_bits(int_word,
+                                     ((MojoBox *)(intptr_t)(ad ? a : b))->bits);
+        c = ad ? -ic : ic;   /* the three-way for a-vs-b, in source order */
     } else {
         int64_t x = mojo_box_int(a), y = mojo_box_int(b);
         switch ((int)op) {
