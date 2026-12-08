@@ -18751,8 +18751,11 @@ def gen_module_impl(self, stmts: list):
     # global-declaration scan, which runs AFTER `_gen_toplevel` and so
     # cannot fix this by itself). Mirrors `_gen_stmt_ImportStmt`'s own
     # dict shape exactly; guarded so it never overwrites a richer entry
-    # a `from X import Y` already set for the same local name.
-    for s in stmts:
+    # a `from X import Y` already set for the same local name. The walk is
+    # over module-level control flow too (`module_level_import_stmts`): an
+    # import nested in a live `try`/`if` binds a marker the same way, and
+    # registering only the top level made `try: import X` / `X.f()` a silent 0.
+    for s in module_level_import_stmts(stmts):
         if isinstance(s, ImportStmt):
             # `(module, local-name)` with DIRECT field reads for the primary
             # target (`s.module` / `s.alias`), not a `for _m,_a in

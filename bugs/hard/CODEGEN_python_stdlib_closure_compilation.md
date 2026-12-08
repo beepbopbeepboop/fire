@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, CODEGEN_python_stdlib_closure_compilation-part2, CODEGEN_python_stdlib_closure_compilation-part3, CODEGEN_python_stdlib_closure_compilation-part4
+SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `except ImportError` imports (fixed; its doc was deleted), CODEGEN_python_stdlib_closure_compilation-part3, CODEGEN_python_stdlib_closure_compilation-part4
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
