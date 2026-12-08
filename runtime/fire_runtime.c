@@ -1418,11 +1418,23 @@ static inline uint64_t _pr_home(const _PtrReg *r, uint64_t p) {
     return ((p >> 3) * 0x9E3779B97F4A7C15ULL) >> r->shift;
 }
 
+/* Every registry is a WEAK table for the collector (fire_gc.inc): its storage is raw libc memory the
+ * collector never scans, so a registered address does not keep its block alive, and after marking the
+ * collector drops the entries whose block it is about to free (_pr_gc_sweep). The table of registries
+ * fills as each one first grows. */
+#define _PR_ALL_MAX 64
+static _PtrReg *_pr_all[_PR_ALL_MAX];
+static int _pr_nall;
+static void _pr_gc_sweep_all(void);
+static int _pr_gc_hooked;
+
 static void _pr_grow(_PtrReg *r) {
+    if (!r->cap && _pr_nall < _PR_ALL_MAX) _pr_all[_pr_nall++] = r;
+    if (!_pr_gc_hooked) { _pr_gc_hooked = 1; mojo_gc_register_weak(0, _pr_gc_sweep_all); }
     uint64_t ncap = r->cap ? r->cap * 2 : 256;
     uint64_t *old = r->slots;
     uint64_t ocap = r->cap;
-    r->slots = (uint64_t *)calloc((size_t)ncap, sizeof(uint64_t));
+    r->slots = (uint64_t *)(calloc)((size_t)ncap, sizeof(uint64_t));
     r->cap = ncap;
     r->shift = 64;
     for (uint64_t c = ncap; c > 1; c >>= 1) r->shift--;
@@ -1435,7 +1447,35 @@ static void _pr_grow(_PtrReg *r) {
             r->used++;
         }
     }
-    free(old);
+    (free)(old);
+}
+
+/* Rebuild `r` without the entries whose block the collector found unreachable. */
+static void _pr_gc_sweep(_PtrReg *r) {
+    if (!r->used) return;
+    uint64_t ocap = r->cap, *old = r->slots, keep = 0;
+    for (uint64_t i = 0; i < ocap; i++)
+        if (old[i] && !mojo_gc_ptr_dead((const void *)(uintptr_t)old[i])) keep++;
+    if (keep == r->used) return;
+    uint64_t ncap = 256;
+    while (ncap < keep * 2 + 2) ncap <<= 1;
+    r->slots = (uint64_t *)(calloc)((size_t)ncap, sizeof(uint64_t));
+    r->cap = ncap;
+    r->shift = 64;
+    for (uint64_t c = ncap; c > 1; c >>= 1) r->shift--;
+    r->used = 0;
+    for (uint64_t i = 0; i < ocap; i++) {
+        if (!old[i] || mojo_gc_ptr_dead((const void *)(uintptr_t)old[i])) continue;
+        uint64_t j = _pr_home(r, old[i]);
+        while (r->slots[j]) j = (j + 1) & (ncap - 1);
+        r->slots[j] = old[i];
+        r->used++;
+    }
+    (free)(old);
+}
+
+static void _pr_gc_sweep_all(void) {
+    for (int i = 0; i < _pr_nall; i++) _pr_gc_sweep(_pr_all[i]);
 }
 
 static void _pr_add(_PtrReg *r, uint64_t p) {
@@ -1669,24 +1709,61 @@ static inline uint64_t _kinds_home(uint64_t addr) {
     return ((addr >> 3) * 0x9E3779B97F4A7C15ULL) >> _reg_kinds.shift;
 }
 
+#define _KINDS_TOMB 1   /* addr of a row whose list died: occupied for probing, matches nothing */
+static int _kinds_gc_hooked;
+static void _kinds_gc_mark(void);
+static void _kinds_gc_sweep(void);
+
 static void _kinds_grow(void)
 {
     uint64_t ncap = _reg_kinds.cap ? _reg_kinds.cap * 2 : 64;
     _KindRow *old = _reg_kinds.rows;
     uint64_t ocap = _reg_kinds.cap;
-    _reg_kinds.rows = (_KindRow *)calloc((size_t)ncap, sizeof(_KindRow));
+    if (!_kinds_gc_hooked) { _kinds_gc_hooked = 1; mojo_gc_register_weak(_kinds_gc_mark, _kinds_gc_sweep); }
+    _reg_kinds.rows = (_KindRow *)(calloc)((size_t)ncap, sizeof(_KindRow));
     _reg_kinds.cap  = ncap;
     _reg_kinds.shift = 64;
     for (uint64_t c = ncap; c > 1; c >>= 1) _reg_kinds.shift--;
     _reg_kinds.used = 0;
     for (uint64_t i = 0; i < ocap; i++) {
-        if (!old[i].addr) continue;
+        if (old[i].addr <= _KINDS_TOMB) continue;
         uint64_t j = _kinds_home(old[i].addr);
         while (_reg_kinds.rows[j].addr) j = (j + 1) & (ncap - 1);
         _reg_kinds.rows[j] = old[i];
         _reg_kinds.used++;
     }
-    free(old);
+    (free)(old);
+}
+
+/* The kinds rows are a weak table keyed by list address whose rows OWN a kinds buffer and a box cache
+ * (see _PtrReg above and fire_gc.inc): the payload of a row is live exactly while its list is, and a
+ * row of a dead list is dropped. The rows live in raw memory so the collector does not read the
+ * addresses as references; _kinds_gc_mark marks the payload of the live ones. */
+static void _kinds_gc_mark(void)
+{
+    for (uint64_t i = 0; i < _reg_kinds.cap; i++) {
+        _KindRow *r = &_reg_kinds.rows[i];
+        if (r->addr <= _KINDS_TOMB || mojo_gc_ptr_dead((const void *)(uintptr_t)r->addr)) continue;
+        if (r->kinds) mojo_gc_mark_ptr(r->kinds);
+        if (r->boxes) mojo_gc_mark_ptr(r->boxes);
+    }
+}
+
+/* A dead list's row becomes a tombstone in place. The table is never reallocated or re-ordered here: a
+ * caller in the middle of _list_word_push holds a pointer to ITS (live) row across an allocation that may
+ * trigger a collection, and a rebuild or a backward shift would move or free it. The tombstones are
+ * dropped by the next _kinds_grow, which already invalidates row pointers (callers allow for that). */
+static void _kinds_gc_sweep(void)
+{
+    for (uint64_t i = 0; i < _reg_kinds.cap; i++) {
+        _KindRow *r = &_reg_kinds.rows[i];
+        if (r->addr <= _KINDS_TOMB || !mojo_gc_ptr_dead((const void *)(uintptr_t)r->addr)) continue;
+        r->addr = _KINDS_TOMB;
+        r->kinds = NULL;
+        r->owned = 0;
+        r->boxes = NULL;
+        r->repr_fn = NULL;
+    }
 }
 
 /* The row for `addr`, or NULL. Probe terminates: `used*2 <= cap` is kept. */

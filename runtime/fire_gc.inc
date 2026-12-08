@@ -69,6 +69,7 @@ static int       _gc_debug;       /* MOJO_GC_DEBUG=1: list every block a collect
 static uint64_t  _gc_stress, _gc_count;
 static uint64_t  _gc_since, _gc_threshold, _gc_min_threshold;
 static uint64_t  _gc_live_bytes;
+static uint64_t  _gc_nmarked;      /* blocks marked in the current collection (the weak-table fixpoint reads it) */
 static uint64_t  _gc_ncollect, _gc_freed_objs, _gc_freed_bytes;
 static double    _gc_secs;
 
@@ -200,6 +201,7 @@ static inline void _gc_mark_word(uintptr_t w) {
     }
     if (e->meta & _GC_F_MARK) return;
     e->meta |= _GC_F_MARK;
+    _gc_nmarked++;
     size_t sz = (size_t)(e->meta & _GC_SIZE_MASK);
     if ((e->meta & _GC_F_NOSCAN) || sz < sizeof(uintptr_t)) return;
     if (_gc_sp_n == _gc_sp_cap) {
@@ -277,20 +279,41 @@ __attribute__((noinline)) static void _gc_mark_roots(void) {
     _gc_drain();
 }
 
-/* ── the weak tables' hook (registries that name blocks without owning them) ── */
+/* ── weak tables: registries that NAME blocks without owning them ─────────────
+   The runtime keeps address sets ("is this word a list / dict / box ...") and one address-keyed
+   side table (the per-list kinds rows). Scanned like any other block they would keep every block
+   they name alive, which is all of them. So their storage is allocated with the raw libc allocator
+   (invisible to the collector) and each registers a pair of callbacks:
 
-/* Valid between marking and sweeping: true iff `p` is a tracked block nothing reached. */
-int mojo_gc_block_is_dead(uint64_t p) {
+     mark():  called after the roots are marked, repeatedly until nothing new is marked. A table
+              whose rows OWN payload (a row's kinds buffer, its box cache) marks, for every row whose
+              key is alive, that payload with mojo_gc_mark_ptr: the payload lives exactly as long as
+              its key, and marking it may make other keys alive, hence the fixpoint.
+     sweep(): called once, after the fixpoint, before blocks are freed: drop every entry whose key
+              is a dead block (mojo_gc_ptr_dead).
+
+   A key that is not a tracked block (a stack-homed list, a static) is never dead. */
+
+/* True iff `p` is a tracked block nothing reached: valid inside mark() and sweep() only. */
+int mojo_gc_ptr_dead(const void *p) {
     _GcEnt *e = _gc_find((uintptr_t)p);
     return e && !(e->meta & _GC_F_MARK);
 }
 
+/* Mark whatever block `p` points into (and, through it, everything that block reaches). Valid inside mark(). */
+void mojo_gc_mark_ptr(const void *p) { _gc_mark_word((uintptr_t)p); }
+
 #define _GC_MAX_WEAK 32
-static void (*_gc_weak[_GC_MAX_WEAK])(void);
+static void (*_gc_weak_mark[_GC_MAX_WEAK])(void);
+static void (*_gc_weak_sweep[_GC_MAX_WEAK])(void);
 static int _gc_nweak;
 
-void mojo_gc_register_weak_sweep(void (*fn)(void)) {
-    if (_gc_nweak < _GC_MAX_WEAK) _gc_weak[_gc_nweak++] = fn;
+void mojo_gc_register_weak(void (*mark)(void), void (*sweep)(void)) {
+    if (_gc_nweak < _GC_MAX_WEAK) {
+        _gc_weak_mark[_gc_nweak] = mark;
+        _gc_weak_sweep[_gc_nweak] = sweep;
+        _gc_nweak++;
+    }
 }
 
 /* ── collection ───────────────────────────────────────────────────────── */
@@ -307,6 +330,7 @@ static void _gc_collect(void) {
     _gc_in_gc = 1;
     _gc_sorted = 0;
     _gc_nsorted = 0;
+    _gc_nmarked = 0;
     _gc_mark_roots();
     if (_gc_unsafe_stack) {      /* could not bound the machine stack: free nothing */
         for (size_t i = 0; i < _gc_cap; i++) _gc_tab[i].meta &= ~_GC_F_MARK;
@@ -314,7 +338,15 @@ static void _gc_collect(void) {
         _gc_since = 0;
         return;
     }
-    for (int i = 0; i < _gc_nweak; i++) _gc_weak[i]();
+    for (;;) {                       /* ephemeron fixpoint: payloads of live keys are live */
+        uint64_t before = _gc_nmarked;
+        for (int i = 0; i < _gc_nweak; i++)
+            if (_gc_weak_mark[i]) _gc_weak_mark[i]();
+        _gc_drain();
+        if (_gc_nmarked == before) break;
+    }
+    for (int i = 0; i < _gc_nweak; i++)
+        if (_gc_weak_sweep[i]) _gc_weak_sweep[i]();
     if (_gc_sorted) { (free)(_gc_sorted); _gc_sorted = 0; }
 
     size_t live = 0;
@@ -493,4 +525,9 @@ char *mojo_gc_strndup(const char *s, size_t n) {
 #define strdup(s)      mojo_gc_strdup(s)
 #define strndup(s, n)  mojo_gc_strndup(s, n)
 
-#endif /* MOJO_GC */
+
+#else  /* !MOJO_GC: the runtime registers its weak tables unconditionally */
+static inline void mojo_gc_register_weak(void (*mark)(void), void (*sweep)(void)) { (void)mark; (void)sweep; }
+static inline int  mojo_gc_ptr_dead(const void *p) { (void)p; return 0; }
+static inline void mojo_gc_mark_ptr(const void *p) { (void)p; }
+#endif
