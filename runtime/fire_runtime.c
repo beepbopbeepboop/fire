@@ -22431,6 +22431,15 @@ int64_t mojo_make_int_base(char *s, int64_t base)
             _bi_free(_bi);
         }
     }
+    /* The ordinary path: the value fits int64_t. (The huge-literal landing
+     * replaced this tail with the uint64-exceeds-int64 branch above and
+     * dropped the return — every SMALL int(str) then fell off the end of a
+     * non-void function: undefined behavior that returned |acc| by register
+     * luck, losing the sign of every negative int("...") / int("...", base)
+     * (measured: int("-1a", 16) answered 26, int("-7") answered 7 — two
+     * pydiff corpus rows flipped red on the merged tree). Restored. */
+    int64_t v = (int64_t)acc;
+    return neg ? -v : v;
 }
 int mojo_make_bool(int val) { return val ? 1 : 0; }
 void *mojo_make_list(void) { return mojo_list_new(); }
