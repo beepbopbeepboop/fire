@@ -1568,7 +1568,7 @@ typedef struct {
                      * .keys()/.values()/.items()), matching Python's
                      * insertion-preserving dict guarantee, not raw
                      * hash-slot order. */
-    int64_t  kind;  /* what `val` actually holds, needed by consumers that
+    int8_t   kind;  /* what `val` actually holds, needed by consumers that
                      * must re-interpret the untagged slot (runtime dict-keyed
                      * %-formatting): 0 = plain int64_t, 1 = double bit-cast,
                      * 2 = char * pointer, 3 = a Python bool (0/1, which is
@@ -1583,7 +1583,7 @@ typedef struct {
                      * function cannot describe and which the walker sends to
                      * the generic dispatch. Maintained by the typed setters
                      * below; zero-defaulted everywhere else. */
-    int64_t  keykind; /* key DOMAIN, since every key is stored as its own
+    int8_t   keykind; /* key DOMAIN, since every key is stored as its own
                      * characters in `key` and matched with strcmp: 0 = a str
                      * key, 1 = a bytes key. Keeps `d[b'x']` and `d['x']` the
                      * two distinct entries Python says they are.
@@ -1595,8 +1595,7 @@ typedef struct {
                      * "+5") is stored this way whether it arrived as the int 5
                      * or the string "5", so the two remain one key as before
                      * but a lookup by int needs no formatting at all. */
-    int64_t  ikey;    /* the integer, for keykind == 2; otherwise unused */
-    int64_t  key_from_str; /* keykind == 2 ONLY, and orthogonal to the key
+    int8_t   key_from_str; /* keykind == 2 ONLY, and orthogonal to the key
                      * DOMAIN above: 1 when the LAST key write to this slot
                      * came in through a STR-domain key, 0 when it came in as
                      * an integer. CPython stores the key OBJECT, and int and
@@ -1616,6 +1615,10 @@ typedef struct {
                      * `mojo_dict_slot_key` already formats from `ikey`.
                      * Zero-defaulted: an integer slot freshly made in this
                      * table prints unquoted, as before. */
+    /* Layout: the three small tags above (`kind`, `keykind`, `key_from_str`) are bytes and sit together, so a slot is
+     * 7 words (56 B) rather than 9 (72 B): every dict carries 8 inline slots, and the whole-closure compile holds
+     * millions of dicts that are never freed. Every value they take is 0..6. */
+    int64_t  ikey;    /* the integer, for keykind == 2; otherwise unused */
     void    *repr;    /* kind 6 only: the repr function (int64_t -> char *) of THIS
                      * slot's struct type, recorded by mojo_dict_set_other_struct_repr.
                      * The dict's one recorded function (val_repr) describes kind-5
