@@ -7096,6 +7096,21 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                 cpp_parts.append(f'extern "C" {_xg_vct} {_xg_base}_value (MojoGenerator *);')
                 cpp_parts.append(f'extern "C" void {_xg_base}_destroy (MojoGenerator *);')
             cpp_parts.append('')
+        if getattr(self, '_cpp_agen_start_refs', None):
+            # Extern "C" declarations of the async-generator value constructors
+            # (`{base}_start`, see _gen_cpp_async_generator_unit) a coroutine
+            # body of this module calls. Same-module definitions come later in
+            # this TU; the redundant declaration ahead of them is ordinary C++.
+            cpp_parts.append('/* Extern declarations for async-generator value')
+            cpp_parts.append('   constructors called by this module\'s coroutine')
+            cpp_parts.append('   bodies (defined in this TU or a linked sibling). */')
+            for _ag_base in sorted(self._cpp_agen_start_refs):
+                _ag_parts = []
+                for _agpn, _agct in self._cpp_agen_start_refs[_ag_base]:
+                    _ag_parts.append(f'{_agct.replace("_Bool", "bool")} {_agpn}')
+                _ag_params = ', '.join(_ag_parts) or 'void'
+                cpp_parts.append(f'extern "C" int64_t {_ag_base}_start ({_ag_params});')
+            cpp_parts.append('')
         if getattr(self, '_cpp_runtime_gen_resume_used', False):
             # A cpp unit's `yield from` of a stack-switch sub-generator forwards
             # the sent word through the runtime's `__mojo_gen_resume` (cpp_core's
@@ -22248,6 +22263,9 @@ def gen_module_impl(self, stmts: list):
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
             'tuple_slot_ctypes': self._cpp_last_tuple_slot_ctypes,
             'mixed_slots': self._cpp_last_mixed_slots,
+            # A value word exists (`<base>_start` + the `MojoAgenVt` thunks):
+            # see _gen_cpp_async_generator_unit.
+            'agen_word': self._cpp_last_agen_word,
         }
         self.func_param_types[f"{base}_start"] = param_ctypes
         self._generator_cpp_units.append(cpp_text)
@@ -22273,6 +22291,7 @@ def gen_module_impl(self, stmts: list):
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
                 'tuple_slot_ctypes': self._cpp_last_tuple_slot_ctypes,
                 'mixed_slots': self._cpp_last_mixed_slots,
+                'agen_word': self._cpp_last_agen_word,
             }
             self.func_param_types[f"{base}_start"] = param_ctypes
             self._generator_cpp_units.append(cpp_text)
@@ -25836,6 +25855,16 @@ def gen_module_impl(self, stmts: list):
             parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
             parts.append(f"extern void {_base}_destroy (MojoAsync *);")
             parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
+        # Async generator VALUE constructors (see _gen_cpp_async_generator_unit):
+        # `int64_t <base>_start(...)` returns the word `await anext` advances.
+        for _api in self._async_gen_api.values():
+            if not _api.get('agen_word'):
+                continue
+            _agp_parts = []
+            for _agpt in (_api.get('params') or []):
+                _agp_parts.append(_as_str(_agpt[1]))
+            _agp = ', '.join(_agp_parts) or 'void'
+            parts.append(f"extern int64_t {_as_str(_api['base'])}_start ({_agp});")
         for _api in self._async_closure_api.values():
             _base, _vct = _api['base'], _api['value_ctype']
             _aptypes = ', '.join(_api.get('params') or []) or 'void'

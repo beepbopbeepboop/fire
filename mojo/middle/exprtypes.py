@@ -634,6 +634,12 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
     call = e.value
     if _is_asyncio_sock_recv_call(call):
         return 'int64_t'
+    # `await anext(g)`: an async generator VALUE's yielded word (only int64_t
+    # yields have one -- see _gen_cpp_async_generator_unit's agen_word gate).
+    if (isinstance(call, CallExpr) and isinstance(call.func, IdentExpr)
+            and call.func.name == 'anext' and len(call.args) == 1
+            and not getattr(call, 'kwargs', None)):
+        return 'int64_t'
     if isinstance(call, IdentExpr):
         return 'int64_t'
     if isinstance(call, MemberExpr):

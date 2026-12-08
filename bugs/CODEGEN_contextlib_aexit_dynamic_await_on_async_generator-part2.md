@@ -139,3 +139,57 @@ compiler harness. Expected cost about 4-6 s, under 1 GB.
 - Passing an async generator through a function parameter or `*args` (the
   parent bug's `func(*args, **kwds)` is the separately claimed
   `bugs/hard/CODEGEN_contextlib_exit_wrapper_captured_callback.md`).
+
+## Status (2026-12-08)
+
+**Partial fix landed.** Acceptance programs 1 (local, `12`) and 3 (exhaustion,
+`99`) now compile, run and print the expected stdout; they are asserted in
+`test_codegen_dyn_await_anext.py` (all green, ~5 s, 0.2 GB).
+
+What landed:
+
+- **Value protocol** (`runtime/fire_async_runtime.h`, C++ section): `MojoAgenVt`
+  (`arm`, `anext_result`, `destroy` thunks), `MojoAgen` box, and the
+  `MojoAgenAnext` awaiter that `await anext(g)` produces. The consumer sees only
+  `void *` / `int64_t`, so it needs no knowledge of the generator's promise type.
+- **Generator unit** (`mojo/backend_gimple/cpp_async.py`,
+  `_gen_cpp_async_generator_unit`): for an int64_t-yielding async generator it
+  emits the vtable thunks and `extern "C" int64_t <base>_start(...)`, which
+  builds the suspended coroutine and returns its box as a word. Exhaustion and a
+  generator that already failed raise a catchable `StopAsyncIteration`
+  (`_exc_type_id`); a staged generator exception is rethrown from the
+  generator's own unit. Non-int64 yields get no word, so `g = agen()` stays an
+  honest refusal for them.
+- **Cpp call sites** (`cpp_core.py`): `g = agen()` in an async body lowers to
+  `<base>_start(...)`, with the preamble extern in `_cpp_agen_start_refs`;
+  `await anext(x)` lowers to `co_await mojo_agen_anext(x)`. `anext` is only
+  recognised in the awaited form.
+- **C call site** (`emit_calls.py`, `module_gen.py` prototypes):
+  `self.gen = agen()` in an ordinary method now calls `<base>_start` and stores
+  the word, instead of calling the weak "unavailable in compiled mode" stub,
+  which silently handed back a null handle.
+- **Return inference** (`mojo/middle/exprtypes.py`, `_await_call_ctype`):
+  `await anext(...)` contributes `int64_t`.
+
+Not done, and why program 2 (field-held, `async def first(self)`) is still open:
+
+- An async METHOD's `self` is an untyped word in its coroutine unit, so
+  `self.gen` lowers to the dynamic `mojo_getattr_any` and would raise at run
+  time. The cpp side therefore refuses `await anext(<obj>.<field>)` unless the
+  receiver is typed (`_cpp_gen_self_fields`), with the reason in the message.
+  The test pins that refusal.
+- Next step (exact): make async-method units struct-aware. This is the same
+  root as `bugs/CODEGEN_async_method_unit_name_collides_across_classes.md`
+  (methods are registered and named by bare name, with no receiver struct).
+  Once `_gen_cpp_async_unit` receives the method's struct, seed
+  `gen._cpp_gen_self_struct` / `_cpp_gen_self_fields` (as
+  `_gen_cpp_generator_unit` does) and type `self` as `<Struct> *`. Then flip
+  program 2 in the test to a compile-and-run check (`prints 1\n`) and delete
+  the refusal assertion.
+- Values other than int64_t (bool, double, str yields) have no word yet.
+- Lifetime: a generator box is never freed. Owner-side destruction belongs to
+  part 3 (`aclose`) / part 4 (`athrow`) or a later ref-counting decision.
+- Keywords and defaults are refused for a generator held as a value (positional
+  parameters work: `g = agen(5)` yields `5, 6`, pinned by the test).
+- Consumers in another module (`from m import agen`) are not wired; only
+  same-module generators are reachable through `_async_gen_api`.
