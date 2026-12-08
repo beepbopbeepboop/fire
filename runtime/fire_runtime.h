@@ -288,6 +288,17 @@ static inline double mojo_bound_method_call_d4(MojoBoundMethod *bm, int64_t a, i
 
 
 /* run-time classes (`type(name, bases, ns)`): a call on a class handle makes an instance */
+/* Calling a metaclass VALUE (`Meta = type; Meta(name, bases, ns)`, a metaclass
+   returned from a function, or a run-time class made with `(type,)` bases):
+   `mojo_word_is_type_value` is exact identity with the builtin `type` value,
+   `mojo_try_type_create3` creates the class when the three words are the
+   (string, list, dict) shape (meta 0 = plain `type`), and
+   `mojo_class_mark_type_subclass` records at creation that a run-time class
+   derives from `type` -- the mark `mojo_classobj_call` keys its
+   class-creation arm on. */
+int mojo_word_is_type_value(int64_t w);
+int mojo_try_type_create3(int64_t name, int64_t bases, int64_t ns, int64_t meta, int64_t *out);
+void mojo_class_mark_type_subclass(int64_t cls);
 int mojo_is_classobj(int64_t w);
 int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6);
 int mojo_instobj_class_lookup(void *obj, char *attr, int64_t *out);
@@ -326,6 +337,17 @@ static inline int64_t mojo_fnptr_call_2(void *fp, int64_t a, int64_t b) {
 }
 static inline int64_t mojo_fnptr_call_3(void *fp, int64_t a, int64_t b, int64_t c) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_3(fp, 0, a, b, c));
+    /* The builtin `type` VALUE called with three arguments is class creation,
+       however the value travelled (a local alias, a function return, a
+       parameter, a chained callee) -- the compiler only sees the literal
+       `type(...)` spelling, so the value reaches here as a plain function
+       word. Exact identity with `mojo_type`'s address decides; a word triple
+       that is not the (name, bases, namespace) shape keeps the old call. */
+    if (mojo_word_is_type_value((int64_t)(intptr_t)fp)) {
+        int64_t _created;
+        if (mojo_try_type_create3(a, b, c, 0, &_created))
+            return mojo_fpret(fp, _created);
+    }
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_3((MojoBoundMethod *)fp, a, b, c));
     return mojo_fpret(fp, ((int64_t (*)(int64_t, int64_t, int64_t))fp)(a, b, c));
@@ -1141,8 +1163,7 @@ MojoList*mojo_list_slice(MojoList *l, int64_t start, int64_t stop);
 MojoList*mojo_list_slice_step(MojoList *l, int has_start, int64_t start,
                               int has_stop, int64_t stop, int64_t step);
 void     mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop);
-void     mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
-                          char repl_prior);
+void     mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl);
 void     mojo_list_assign_step(MojoList *l, int has_start, int64_t start,
                                int has_stop, int64_t stop, int64_t step,
                                MojoList *repl);

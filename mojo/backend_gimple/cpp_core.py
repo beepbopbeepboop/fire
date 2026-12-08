@@ -2607,37 +2607,6 @@ def _cpp_generator_start_kwargs_expr(gen, call, api, sub_params, defaults):
     return _gsk
 
 
-def _cpp_emit_async_generator_start_expr(gen, call, api) -> Ex:
-    """`<base>_start(args...)` for a call to a compiled async generator used as a
-    VALUE (`g = agen()`), returning the int64_t word that `await anext(g)` later
-    advances (see runtime/fire_async_runtime.h's MojoAgen). Positional arguments
-    only; each pointer-typed parameter gets the explicit cast its extern "C"
-    signature needs, as the plain generator path does. The extern declaration
-    lands in the preamble via `_cpp_agen_start_refs`."""
-    if getattr(call, 'kwargs', None):
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            f"a keyword argument to async generator '{api['base']}' is not "
-            "supported when it is held as a value")
-    params = list(api.get('params') or [])
-    if len(call.args) != len(params):
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            f"async generator call expects {len(params)} argument(s), got "
-            f"{len(call.args)} (defaulted arguments are not supported when the "
-            "generator is held as a value)")
-    cargs = []
-    for _a, (_pn, _ct) in zip(call.args, params):
-        _ae = _cpp_call_arg_expr(gen, _a)
-        if isinstance(_ct, str) and gimple_ctypes.TypeLattice.ends_in_star(_ct):
-            cargs.append(_cpp_cast_ex(_ct, _paren_ex(_ae)))
-        else:
-            cargs.append(_ae)
-    base = api['base']
-    refs = getattr(gen, '_cpp_agen_start_refs', None)
-    if refs is not None:
-        refs.setdefault(base, list(params))
-    return _cpp_call_ex(f"{base}_start", cargs)
-
-
 def _cpp_emit_generator_start_expr(gen, call, api) -> Ex:
     """Emit the `{base}_start(...)` construction expression for a call to a
     resolved compiled generator inside a coroutine body, registering the
@@ -5269,11 +5238,6 @@ def _cpx_call_ident(gen, e) -> Ex:
         _gc_api = _cpp_resolve_generator_call_api(gen, e.func)
         if _gc_api is not None:
             return _as_ex(_cpp_emit_generator_start_expr(gen, e, _gc_api))
-        # An async GENERATOR called as a VALUE (`g = agen()`): the word that
-        # `<base>_start` returns, advanced later by `await anext(g)`.
-        _ag_api = (getattr(gen, '_async_gen_api', None) or {}).get(fname)
-        if _ag_api is not None and _ag_api.get('agen_word'):
-            return _as_ex(_cpp_emit_async_generator_start_expr(gen, e, _ag_api))
         # A generator of THIS module that is not registered yet (defined
         # LATER, so its unit has not compiled on this pass): falling through
         # emitted an ordinary call to `<name>_<suffix>`, which nothing
@@ -7188,19 +7152,6 @@ def _cpp_async_call_args(gen, args, api, receiver: str | None = None) -> str:
     return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, args[n_fixed:])])
 
 
-def _cpp_agen_word_receiver(gen, recv) -> bool:
-    """True when `recv` is a word-typed async generator value: a local whose
-    declared ctype is int64_t, or `<obj>.<field>` where the field of the
-    enclosing struct method's `self` is int64_t. Anything else is not one."""
-    if isinstance(recv, gimple_ctypes.IdentExpr):
-        return (gen._cpp_declared or {}).get(recv.name) == 'int64_t'
-    if (isinstance(recv, gimple_ctypes.MemberExpr) and isinstance(recv.obj, gimple_ctypes.IdentExpr)
-            and recv.obj.name == 'self'):
-        _sf = getattr(gen, '_cpp_gen_self_fields', None) or {}
-        return _sf.get(recv.member) == 'int64_t'
-    return False
-
-
 def _cpx_await_expr(gen, e) -> Ex:
     """`AwaitExpr` in `_cpp_expr`: `co_await` on a promise or handle.
 
@@ -7246,43 +7197,6 @@ def _cpx_await_expr(gen, e) -> Ex:
             and target.func.name in ('create_task', 'create_raising_task')
             and len(target.args) == 1 and not getattr(target, 'kwargs', None)):
         target = target.args[0]
-    # `await anext(g)` (the builtin, not a method): advance an async generator
-    # VALUE through its type-erased thunks (runtime's MojoAgenAnext), so the
-    # consumer needs neither the generator's name nor its promise type. The
-    # `co_await` suspends this coroutine until the generator yields or ends.
-    if (isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr)
-            and target.func.name == 'anext' and 'anext' not in (gen._cpp_declared or ())):
-        if getattr(target, 'kwargs', None) or len(target.args) != 1:
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                "`anext` takes exactly one positional argument (the async generator)")
-        _ag_arg = target.args[0]
-        if isinstance(_ag_arg, gimple_ctypes.MemberExpr):
-            # A field read `<obj>.<field>` is only typed when the receiver's
-            # struct is known to this unit. An async method's `self` is an
-            # untyped word here (its `self` param carries no struct), so the
-            # read would go through the dynamic getattr and fail at run time.
-            _sf = getattr(gen, '_cpp_gen_self_fields', None)
-            if not (isinstance(_ag_arg.obj, gimple_ctypes.IdentExpr) and _sf
-                    and _ag_arg.member in _sf):
-                raise gimple_exprtypes._UnsupportedAsyncShape(
-                    "`await anext(<obj>.<field>)` needs a statically typed receiver: "
-                    "an async method's `self` is an untyped word in its coroutine unit "
-                    "(see bugs/CODEGEN_async_method_unit_name_collides_across_classes.md)")
-        return _paren_ex(_cpp_call_ex('co_await mojo_agen_anext',
-                                      [_paren_ex(_cpp_call_arg_expr(gen, target.args[0]))]))
-    # `await g.aclose()` on an async generator VALUE: GeneratorExit is thrown at
-    # the generator's suspension point and its own `except GeneratorExit` /
-    # `finally` run, then the close completes (runtime's MojoAgenClose; see
-    # `{base}_vt_arm_close` in cpp_async.py). The receiver is the int64_t word a
-    # local (`g = agen()`) or a struct field (`self.gen = agen()`) holds, typed
-    # by its declaration exactly as `await anext(...)` takes its word. Any other
-    # receiver falls through unchanged.
-    if (isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.MemberExpr)
-            and target.func.member == 'aclose' and not target.args
-            and not getattr(target, 'kwargs', None)
-            and _cpp_agen_word_receiver(gen, target.func.obj)):
-        return _paren_ex(_cpp_call_ex('co_await mojo_agen_aclose',
-                                      [_paren_ex(_cpp_call_arg_expr(gen, target.func.obj))]))
     if isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr) \
             and not getattr(target, 'kwargs', None):
         _async_api_map = getattr(gen, '_async_api', {}) or {}

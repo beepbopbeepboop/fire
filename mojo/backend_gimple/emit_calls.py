@@ -1257,22 +1257,6 @@ def _nested_generator_start_arg_pairs(gen, node: gimple_ctypes.CallExpr,
     return arg_pairs
 
 
-def _emit_async_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict) -> str:
-    """`<base>_start(args...)` for a call to a compiled async generator used as a
-    VALUE from ordinary (C-side) code. Positional arguments only -- the same
-    refusal shape the cpp side gives (`_cpp_emit_async_generator_start_expr`);
-    the extern "C" prototype is emitted by gen_module's async API block."""
-    params = list(api.get('params') or [])
-    if getattr(node, 'kwargs', None) or len(node.args) != len(params):
-        raise RuntimeError(
-            "cannot compile module: call to async generator "
-            f"{api.get('base', '<async generator>')!r} held as a value needs exactly "
-            f"{len(params)} positional argument(s) (keywords and defaults are not "
-            "supported in this position)")
-    arg_pairs = [gen.lower_expr(a) for a in node.args]
-    return gen._call_expr('int64_t', f"{api['base']}_start", arg_pairs)
-
-
 def _emit_nested_generator_start_call(gen, node: gimple_ctypes.CallExpr,
                                       api: dict) -> str:
     """Construction of a nested generator that reads enclosing names
@@ -2621,6 +2605,18 @@ def _lower_type_new(gen, node, args=None, meta=None):
     cls = gen._call_expr('int64_t', 'mojo_type_new', [('char *', nm)])
     if bases_list is not None:
         gen._void_call('mojo_type_add_bases_from_list', [('int64_t', cls), ('MojoList *', bases_list)])
+    elif literal_bases:
+        # A `type` base makes this class a metaclass (`Meta = type('Meta',
+        # (type,), {...})`): the base itself is skipped below as the implicit
+        # root, so record the derivation where the runtime's class-call
+        # dispatch can see it -- `Meta(name, bases, ns)` through a VALUE
+        # reaches `mojo_classobj_call`, which creates a class only for a
+        # class marked here (or deriving from one marked here).
+        for _b in bases_n.elements:
+            if (isinstance(_b, gimple_ctypes.IdentExpr) and _b.name == 'type'
+                    and 'type' not in gen.var_types):
+                gen._void_call('mojo_class_mark_type_subclass', [('int64_t', cls)])
+                break
     if meta is not None:
         mt, mv = gen.lower_expr(meta)
         gen._void_call('mojo_type_set_meta', [('int64_t', cls), ('int64_t', gen._to_int64(mt, mv))])
@@ -6251,12 +6247,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # to interpretation (link-mode: `_parse_files` undefined). A name THIS
     # module defines at top level keeps winning, so a local `def parse_files`
     # is unaffected.
-    # An async generator called as a VALUE (`self.gen = agen()` in an ordinary
-    # method): the int64_t word `<base>_start` returns, advanced later by
-    # `await anext(...)` in a coroutine body (see _gen_cpp_async_generator_unit).
-    _ag_api = (getattr(gen, '_async_gen_api', None) or {}).get(fname_raw)
-    if _ag_api is not None and _ag_api.get('agen_word'):
-        return 'int64_t', _emit_async_generator_start_call(gen, node, _ag_api)
     _call_api, _call_api_from_import = _generator_api_for_call(gen, fname_raw)
     if _call_api is not None and _call_api_from_import:
         return _emit_imported_generator_start(gen, node, _call_api, fname_raw)
@@ -7153,6 +7143,32 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             'creates a class at run time, which the compiled path does not '
             'model unless the bases are a literal tuple/list and the namespace a '
             'dict of string keys (bug:CODEGEN_enum_runtime_class_creation)')
+    # A STATIC stdlib metaclass called by name (`_TypedDictMeta(name, bases,
+    # ns)` in typing.py, `NamedTupleMeta(...)` likewise): the direct-call
+    # spelling of the `type.__new__(Meta, ...)` arm (`_lc_type_new`), which
+    # already accepts exactly these names with the meta recorded. Only the
+    # unambiguous stdlib names are taken here -- a direct call is also the
+    # struct-constructor spelling, so a broader name test would steal
+    # ordinary constructions. A metaclass VALUE (the `type` builtin in a
+    # variable, or a run-time class made with `(type,)` bases) needs no
+    # arm here: it reaches the runtime as a callable word and is dispatched
+    # there (`mojo_fnptr_call_3`'s `type`-value check,
+    # `mojo_classobj_call`'s type-subclass arm). A local/parameter/function
+    # binding shadows the static name and keeps the value-call paths.
+    if (len(node.args) == 3 and not node.kwargs
+            and fname_raw in gen.struct_field_types
+            and fname_raw not in gen.var_types
+            and fname_raw not in gen.func_param_types
+            and (fname_raw in ('EnumType', 'EnumMeta', 'NamedTupleMeta', '_TypedDictMeta')
+                 or fname_raw.endswith(('EnumType', 'EnumMeta', 'NamedTupleMeta', 'TypedDictMeta')))):
+        _cls = _lower_type_new(gen, node, node.args, meta=node.func)
+        if _cls is not None:
+            return _cls
+        raise RuntimeError(
+            'cannot compile module: ' + fname_raw + '(name, bases, namespace) '
+            'creates a class at run time, which the compiled path does not '
+            'model unless the bases are a literal tuple/list and the namespace a '
+            'dict of string keys)')
     # A `namedtuple(...)` the module-level desugar (fire_compiler.
     # desugar_namedtuples) did not lower: a call inside a function, a
     # different typename, `rename=`/`defaults=`, a computed field list. It
@@ -17367,17 +17383,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     # `a, b = struct.unpack('<if', buf)` then `a`/`b`); a computed
     # index genuinely has no static answer, so it keeps the uniform
     # fallback rather than guessing.
-    # A value with a LIVE kinds row (`mojo_list_set_kinds`) takes its slot
-    # kinds from that row, never from the compile-time snapshot: the row is
-    # kept in step with the slots by every in-place mutator (sort, reverse,
-    # `del`, pop, remove), and the snapshot is not. The static entry is only
-    # consulted for a value with no row of its own, where nothing can move a
-    # slot after the literal that recorded it. Reading the snapshot here
-    # handed `ws[0]` after `ws.sort()` the int accessor for a double's bits
-    # (CODEGEN_subscript_static_kinds_stale). The live-row arm below reads
-    # the slot through the runtime.
-    _sk = (None if gen._word_has_slot_kinds(ov)
-           else gen._struct_slot_kinds.get(ov))
+    _sk = gen._struct_slot_kinds.get(ov)
     if isinstance(_sk, ginf._RuntimeKinded):
         _sk = None      # kinds only known at run time: the boxed read below
     if _sk and isinstance(node.index, gimple_ctypes.IntLiteral):

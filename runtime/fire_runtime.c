@@ -5646,59 +5646,6 @@ MojoList *mojo_list_slice(MojoList *l, int64_t start, int64_t stop)
     return r;
 }
 
-/* Rebuild the kinds row of `l` for a slice that replaced slots
- * [start, stop) with `rlen` new slots: the row becomes
- * old[0:start] + <kinds of the new slots> + old[stop:], the same shift
- * `_kinds_insert_byte` / `_kinds_remove_byte` make for one slot. The new
- * slots' kinds are `repl`'s own row when it has one (a heterogeneous
- * literal's row travels with it), else `repl_prior` for every new slot (the
- * codegen's static element kind of `repl`; 0 means "not known", which reads
- * as 'i' exactly as an undescribed slot does). `del lst[a:b]` passes
- * rlen = 0. A list with no row keeps none, as `_kinds_insert_byte` does.
- *
- * Without this the row kept describing the slots the slice REMOVED: after
- * `e = [1, 2.5, 3]; e[0:1] = [7.5]` the row still said "idi", so `e[2]` was
- * read through the double accessor (CODEGEN_subscript_static_kinds_stale).
- *
- * The new string is built in full BEFORE the old one is released, because
- * `repl` may be `l` itself (`lst[a:b] = lst`) and then its row is the old
- * buffer being replaced. */
-static void _kinds_splice_range(MojoList *l, int64_t start, int64_t stop,
-                                MojoList *repl, int64_t rlen, char repl_prior)
-{
-    if (!l) return;
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (!r || !r->kinds) return;
-    size_t n = strlen(r->kinds);
-    size_t at = start < 0 ? 0 : (size_t)start;
-    if (at > n) at = n;
-    size_t tail_from = stop < 0 ? 0 : (size_t)stop;
-    if (tail_from < at) tail_from = at;
-    if (tail_from > n) tail_from = n;
-    size_t tail_len = n - tail_from;
-    size_t mid = rlen > 0 ? (size_t)rlen : 0;
-    const char *rk = repl ? mojo_list_get_kinds(repl) : NULL;
-    size_t rk_len = rk ? strlen(rk) : 0;
-    char *priv = (char *)malloc(at + mid + tail_len + 1);
-    if (!priv) return;
-    memcpy(priv, r->kinds, at);
-    for (size_t j = 0; j < mid; j++) {
-        char k = 0;
-        if (rk && j < rk_len) k = rk[j];
-        else if (repl_prior) k = repl_prior;
-        priv[at + j] = k ? k : 'i';
-    }
-    memcpy(priv + at + mid, r->kinds + tail_from, tail_len);
-    priv[at + mid + tail_len] = '\0';
-    if (r->owned == 2)
-        free(r->kinds - 8);
-    else if (r->owned == 1)
-        free(r->kinds);
-    r->kinds = priv;
-    r->owned = 1;
-    if (r->boxes) r->boxes = NULL;
-}
-
 /* `del lst[start:stop]` — removes elements [start, stop) in place, shifting
  * later elements down. Bound normalization mirrors mojo_list_slice exactly
  * (same negative-index/omitted-stop/clamping rules), since both lower from
@@ -5713,7 +5660,6 @@ void mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop)
     if (start < 0) start = 0;
     if (stop > l->len) stop = l->len;
     if (start >= stop) return;
-    _kinds_splice_range(l, start, stop, NULL, 0, 0);
     int64_t n = stop - start;
     for (int64_t i = start; i < l->len - n; i++)
         l->data[i] = l->data[i + n];
@@ -5728,11 +5674,8 @@ void mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop)
  * treated as `stop = start`, i.e. a pure insertion at `start` (`lst[i:i]
  * = repl`). Element slots are raw int64_t, as with every other MojoList
  * op — interpretation (int/double-bits/pointer) is the caller's. `repl`
- * is snapshotted first so `lst[a:b] = lst` (self-aliasing) is safe.
- * `repl_prior` is the kind byte of `repl`'s slots when `repl` carries no row
- * of its own (see `_kinds_splice_range`); 0 when the codegen does not know. */
-void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
-                      char repl_prior)
+ * is snapshotted first so `lst[a:b] = lst` (self-aliasing) is safe. */
+void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl)
 {
     if (!l) return;
     mojo_require_mutable_list(l, NULL);
@@ -5744,7 +5687,6 @@ void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
     if (start > l->len) start = l->len;
     if (stop < start) stop = start;
     if (stop > l->len) stop = l->len;
-    _kinds_splice_range(l, start, stop, repl, rlen, repl_prior);
 
     int64_t *snap = NULL;
     if (rlen > 0) {
@@ -24269,6 +24211,9 @@ typedef struct MojoClassRec {
     int64_t tag; char *name;
     int64_t bases[8]; int nbases;
     int64_t meta;               /* tag of the metaclass (a run-time class), 0 = plain `type` */
+    int type_subclass;          /* created with a `type` base: calling it with
+                                   (name, bases, ns) CREATES a class (it is a
+                                   metaclass), it does not make an instance */
     int64_t handle;             /* the class handle `mojo_type_new` made for this tag, 0 = a static class */
     MojoDict *attrs;
     struct MojoClassRec *next;
@@ -24504,6 +24449,20 @@ static int64_t _call_words(int64_t fn, int64_t n, const int64_t *a)
     default: return mojo_fnptr_call_8(fp, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
     }
 }
+/* 1 when the class `tag` derives from `type` -- marked at creation with a
+   `type` base, or through a base that carries the mark -- so calling it is
+   class creation, as in CPython (`type(Meta)` is `type` and `Meta`'s bases
+   name `type`). The walk is over the (<=8) recorded bases, depth-bounded
+   like `_class_derives`. */
+static int _class_is_type_subclass(int64_t tag, int depth)
+{
+    MojoClassRec *c = _class_find(tag);
+    if (!c || depth > 32) return 0;
+    if (c->type_subclass) return 1;
+    for (int i = 0; i < c->nbases; i++)
+        if (_class_is_type_subclass(c->bases[i], depth + 1)) return 1;
+    return 0;
+}
 int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6)
 {
     int64_t ctag = ((MojoClassObj *)(intptr_t)cls)->tag;
@@ -24514,6 +24473,16 @@ int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64
             int64_t a[8] = { cls, a0, a1, a2, a3, a4, a5, a6 };
             return _call_words(call_fn, n + 1, a);
         }
+    }
+    /* A metaclass VALUE called as `Meta(name, bases, ns)` creates a class
+       whose metaclass is `cls` -- the direct-call spelling of
+       `type.__new__(Meta, name, bases, ns)` (whose arm records the same
+       meta and invokes no `__new__`/`__init__` of the metaclass either).
+       Only the (string, list, dict) shape takes this arm; any other call
+       of a type-subclass class keeps the instance path below. */
+    if (n == 3 && _class_is_type_subclass(ctag, 0)) {
+        int64_t created;
+        if (mojo_try_type_create3(a0, a1, a2, cls, &created)) return created;
     }
     MojoInstObj *o = (MojoInstObj *)malloc(sizeof *o);
     o->magic = MOJO_INSTOBJ_MAGIC; o->tag = ctag;
@@ -24792,6 +24761,40 @@ int mojo_classobj_lookup(void *obj, char *attr, int64_t *out)
 void mojo_type_set_meta(int64_t cls, int64_t meta)
 {
     _class_get(mojo_classobj_tag(cls))->meta = mojo_classobj_tag(meta);
+}
+/* The builtin `type` VALUE itself, as a word: every spelling of it the
+   compiler materializes (`_funcptr_mojo_type`, `type(x)`'s answer for a
+   class with no recorded metaclass -- see `mojo_type_of`) is this address,
+   so identity here is exact, never a shape guess. */
+int mojo_word_is_type_value(int64_t w)
+{
+    return w == (int64_t)(intptr_t)mojo_type;
+}
+/* Record that the run-time class `cls` was created with a `type` base: it
+   derives from `type`, so calling it as `Meta(name, bases, ns)` creates a
+   class (see the arm in `mojo_classobj_call`). */
+void mojo_class_mark_type_subclass(int64_t cls)
+{
+    _class_get(mojo_classobj_tag(cls))->type_subclass = 1;
+}
+/* `type(name, bases, ns)` arriving as three plain words (a call through a
+   metaclass VALUE, where the compiler could not see the literal spelling):
+   1 and *out set when the words are the (string, list, dict) shape -- the
+   class is made through the same table entries the literal form emits
+   (`mojo_type_new` + bases + namespace fill), with `meta` recorded when
+   nonzero (0 = plain `type`); 0 when they are not, and the caller keeps
+   its previous behaviour for the call. */
+int mojo_try_type_create3(int64_t name, int64_t bases, int64_t ns, int64_t meta, int64_t *out)
+{
+    if (!mojo_boxed_is_str(name)) return 0;
+    if (!mojo_is_registered_list(bases)) return 0;
+    if (!mojo_is_registered_dict(ns)) return 0;
+    int64_t cls = mojo_type_new((char *)(intptr_t)name);
+    mojo_type_add_bases_from_list(cls, (MojoList *)(intptr_t)bases);
+    if (meta) mojo_type_set_meta(cls, meta);
+    mojo_type_fill_from_dict(cls, (MojoDict *)(intptr_t)ns);
+    *out = cls;
+    return 1;
 }
 
 /* Struct reflection across modules: every translation unit registers its own
