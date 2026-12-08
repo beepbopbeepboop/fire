@@ -86,3 +86,33 @@ passes, delete this doc in the same commit and run
 with the `async with` refusal, reopen the `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` hard doc's
 `__aenter__`/`__aexit__` analysis, since case A is the only shape that
 differs from B and C.
+
+## Status (2026-12-08, round 2 — planning: where part2's root cause lives)
+
+Re-ran the Done-when test on this branch (`python3 test_regress_codegen_contextlib_async_decorator_shape.py`,
+under `tools/memslot.py --gb 8`): still FAILS with the same `cannot compile module: function(s) inner`
+refusal, reporting `await <call to another compiled async function>` got `CallExpr`. No code changed
+in this round; the part3 test cannot go green until part2 lands.
+
+Located the refusal path (the code part2 must change):
+
+- `mojo/backend_gimple/cpp_core.py` ~L7255-7283, the "Parameter-callee fallback" `elif` in the `await`
+  lowering. It only emits `co_await {fname}_Awaiter{{{fname}_impl (...).h}}` when the callee name has a
+  callable-value ctype in `gen._cpp_param_ctype` (or a string in `gen.func_param_types`) that is neither a
+  word nor a pointer. Otherwise it falls through to the `_UnsupportedAsyncShape` raise at ~L7299, which is
+  the message the test prints.
+- The spread lowering for a callable parameter is `cpp_core.py` ~L619-690 (`_try_spread_call`-style helper):
+  it already accepts a parameter callee via the same `_cpp_param_ctype` lookup, and returns `None` (no
+  spread lowering) whenever that lookup is `None`.
+- Hypothesis to measure first (not yet verified): for `async def inner(cb, *args, **kwds)`, `cb` has no
+  annotation, so no callable ctype is recorded for it in `_cpp_param_ctype`, and the gate at ~L7273
+  returns `None`. Part2's fix is then to record a callable-value ctype for an unannotated callable
+  parameter of an `async def` (the same way `func_param_types` already does for annotated ones), and to
+  make the `*args, **kwds` unpacking at the call site work in the awaiter's constructor.
+
+Next round (part2), in order:
+1. Measure: dump `gen._cpp_param_ctype` and `gen.func_param_types` for `inner` in the part2 reproducer
+   to confirm or refute the hypothesis above before editing.
+2. Land the fix in `cpp_core.py` (parameter-callee await with star-args), with the part2 Done-when test
+   `test_regress_codegen_async_param_callee_star_args.py` going green.
+3. Then rerun this doc's Done-when test; if green, delete this doc and run `dangling_doc_refs.py --ratchet`.
