@@ -3,8 +3,9 @@
 # `1 << 64` was hardware-masked to 1 on x86, and `INT64_MIN // -1` /
 # `% -1` were C UB divisions — all silent wrong answers with exit 0.
 # INT64_MIN is spelled `(-9223372036854775807 - 1)`: a bare
-# 9223372036854775808 literal wraps at parse time in both engines (fixed),
-# which would taint the row. The last shape raises ValueError in BOTH engines — caught here so
+# 9223372036854775808 literal wraps at parse time in both engines
+# (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md), which would taint the
+# row. The last shape raises ValueError in BOTH engines — caught here so
 # CPython exits 0 (pydiff classifies a CPython failure as PYFAIL) and the
 # compared stdout carries the caught-kind name from each engine's own raise.
 def main():

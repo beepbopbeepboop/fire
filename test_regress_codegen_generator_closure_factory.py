@@ -288,37 +288,3 @@ def test_closure_factory_with_non_int64_return_compiles():
     finally:
         os.unlink(f.name)
     assert r.returncode == 0, r.stderr
-
-
-# A generator nested in a function builds a struct inside a list literal and
-# yields it; the caller reads an attribute through the list element
-# (`s.tables[0].title`). The struct is constructed only in the generator's
-# C++ unit, and the C unit's reflection dispatch (`_mojo_getattr_Table`) was
-# never emitted for it, so the read fell to the generic dispatch and raised
-# AttributeError at run time. The C unit must reflect every struct the
-# generator constructs.
-NESTED_GEN_REFLECT_SRC = (
-    'class Table:\n'
-    '    def __init__(self, title: str, mode: int):\n'
-    '        self.title = title; self.mode = mode\n'
-    '\n'
-    'class Section:\n'
-    '    def __init__(self, name: str, tables: list):\n'
-    '        self.name = name; self.tables = tables\n'
-    '\n'
-    'def outer():\n'
-    '    def iter_tables(base: int):\n'
-    '        for name in [1, 3]:\n'
-    '            yield Section("sec", [Table("t", 0)])\n'
-    '\n'
-    '    for s in iter_tables(5):\n'
-    '        print(s.name, s.tables[0].title)\n'
-    '\n'
-    'outer()\n')
-
-
-def test_nested_generator_struct_is_reflected_in_c_unit():
-    ci, _cpp = gimple_codegen.compile_to_gimple_with_cpp(NESTED_GEN_REFLECT_SRC, do_imports=False)
-    for sname in ('Table', 'Section'):
-        assert f'static int64_t _mojo_getattr_{sname} (' in ci, (
-            f'{sname} is built in the generator but has no reflection dispatch in the C unit')

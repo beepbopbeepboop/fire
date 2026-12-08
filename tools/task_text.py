@@ -10,7 +10,7 @@ was named. A fresh worker starts from the newest attempt that has commits not on
 work), or from master when there is none. The text below is the one place the worker's instructions live; the
 swarm (tools/swarm.py) uses this same module to queue every task.
 """
-import argparse, glob, json, os, re, subprocess, sys
+import argparse, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -36,25 +36,6 @@ DELETED = (
 CONTINUE = (
     "An earlier attempt left %(ahead)d commit(s) on branch %(branch)s, which you start from. Read `git log "
     "master..HEAD` and `git diff master...HEAD` first. "
-)
-# The RESCUE worker's instructions: a dead attempt's unlanded work whose origin doc is NOT on
-# master. The doc's absence decides NOTHING — a doc can have been RENAMED (class moves and human
-# renames keep most of the stem), deleted as fixed by work outside the swarm with no test-case
-# verdict, or never landed from a branch at all. The verdict is the bug's TEST CASE run against
-# the CURRENT master, and any work that survives the verdict moves to the current top of the tree
-# before it lands. The evidence pointers the survey found go in %(evidence)s.
-RESCUE = (
-    "You are RESCUING work a dead attempt left behind: branch %(branch)s carries %(ahead)d commit(s) "
-    "master does not (its worktree was %(worktree)s). %(origin)s FIRST get the verdict from the bug's "
-    "TEST CASE against the CURRENT master: %(evidence)s If that test PASSES on master, the work is "
-    "landed — rescue nothing: `git reset --hard master` so the cleanup pass can remove the tree, then "
-    "report. If it FAILS or no test can be found, the work is OUTSTANDING: bring it current FIRST — "
-    "rebase the branch onto the current master tip (conflicts are expected; earlier ADAPT/decision "
-    "commits in this branch family record what prior rounds tried) — then fix at its ROOT CAUSE and "
-    "pin a test that FAILS before the fix and passes after. Land through the normal DONE flow; the "
-    "integrator gates. Never delete a doc on a branch's word. When there is no work left to gain from "
-    "the worktree, leave it clean and report — deleting the tree and the task is the swarm's cleanup "
-    "pass, not yours. Commit, end with a clean tree and the CONTROL-STATUS line."
 )
 
 
@@ -125,68 +106,6 @@ def no_progress_reason(base):
         return ("no progress: its last %d attempt(s) changed no code outside bugs/ and TASK.md; "
                 "a person decides what it needs" % n)
     return None
-
-
-def rename_candidates(base):
-    """Docs on master whose stem is CLOSE to `base` — a gone doc may have been RENAMED, not fixed: a class
-    move keeps the stem whole, and a human rename usually keeps most of it. Substring in either
-    direction, or three or more shared name tokens; master's worktree IS the tree, so this is a glob
-    and a string test, no git."""
-    core = base.lower()
-    toks_b = set(t for t in re.split(r"[^a-z0-9]+", core) if t)
-    out = []
-    for p in glob.glob(os.path.join(C.MAIN, "bugs", "**", "*.md"), recursive=True):
-        stem = os.path.basename(p)[:-3].lower()
-        if not stem or stem == core:
-            continue
-        toks_s = set(t for t in re.split(r"[^a-z0-9]+", stem) if t)
-        if core in stem or stem in core or len(toks_b & toks_s) >= 3:
-            out.append(os.path.relpath(p, C.MAIN))
-    return sorted(out)
-
-
-def branch_test_files(branch):
-    """The test files BRANCH adds or changes relative to master — the most concrete artifact a dead
-    attempt left when its doc is gone: the attempt's own tests are the candidate 'test case' the
-    rescue worker runs against current master."""
-    r = subprocess.run(["git", "diff", "--name-only", "master..." + branch],
-                       capture_output=True, text=True, cwd=C.MAIN)
-    if r.returncode != 0:
-        return []
-    return [p for p in r.stdout.split() if "test" in os.path.basename(p)]
-
-
-def rescue_plan(branch, ahead, worktree, base, candidates, tests, deleted_on_master, is_bug=True):
-    """The rescue worker's task text: the TEST-CASE verdict first (the doc's absence decides nothing —
-    a gone doc may be renamed, fixed outside the swarm, or never landed), currency second (the branch
-    is old; the work moves to the current master tip before it lands), and the no-work-gain path last
-    (reset to master, clean tree, the swarm's cleanup removes it). EVIDENCE names the pointers the
-    survey gathered: the rename candidates, the branch's own test files, and whether master's history
-    shows the doc deleted. is_bug=False is a gate:/task: family — there is no doc to lose, and the
-    text must not name a bugs/ path that never existed."""
-    ev = []
-    if candidates:
-        ev.append("the doc may exist on master under a renamed name — search bugs/ for these first: %s"
-                  % ", ".join(candidates))
-    if tests:
-        ev.append("the branch's own added/changed test files are the most concrete candidate: %s"
-                  % ", ".join(tests[:6]))
-    if deleted_on_master:
-        ev.append("master's history shows a bugs/ doc with this stem DELETED — find the deleting commit; "
-                  "if it landed a passing test, the bug is fixed and you rescue nothing")
-    if not ev:
-        ev.append("no doc by this name ever existed on master: the attempt's own commits are the evidence "
-                  "— read `git log master...%s` and `git diff master...%s`, and run the tests they added"
-                  % (branch, branch))
-    if is_bug:
-        origin = ("Its origin doc is not on master at bugs/%s.md — it may have been renamed, deleted as "
-                  "fixed by work outside the swarm, or never landed from a branch. A missing doc is NOT "
-                  "evidence the bug is fixed." % base)
-    else:
-        origin = ("It is a %s-family task: there is no bug doc — the work is defined by the branch's "
-                  "commits and tests." % base)
-    return RESCUE % {"branch": branch, "ahead": ahead, "worktree": worktree or "(gone)",
-                     "origin": origin, "evidence": "; ".join(ev)}
 
 
 def plan(doc_or_path, continue_from=None):

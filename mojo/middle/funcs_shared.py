@@ -920,14 +920,7 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
             inline_key = os.path.abspath(inline_path)
             if inline_key in gen._inline_module_qualifiers:
                 mod_key = mod.lstrip('.').replace('.', '_').replace('-', '_')
-                # A bare relative import (`from . import x`) sanitizes to
-                # the empty key -- the root compile's own module name.
-                # Planting '' -> <package> there remaps every root-defined
-                # function through the importing package. Never write it;
-                # the empty-name reader guard is defence in depth, not
-                # the invariant.
-                if mod_key:
-                    gen._inline_module_qualifiers[mod_key] = gen._inline_module_qualifiers[inline_key]
+                gen._inline_module_qualifiers[mod_key] = gen._inline_module_qualifiers[inline_key]
     path = None
     if mod.startswith('.'):
         fn = getattr(gen, '_current_filename', '') or ''
@@ -1081,13 +1074,6 @@ def _resolved_export_entry(gen, module: str, name: str, info):
     _out['c_parameters'] = _cparams
     _out['signature'] = (_ret + ' ' + _as_str(name) + ' ('
                          + (', '.join(_cparams) or 'void') + ')')
-    # Store the original function params AND the FunctionDef node so
-    # register_imported_symbol can compute the correct sentinel form ('...')
-    # for func_param_types, instead of using the concrete emitted form
-    # (MojoList *). The node is needed by _signature_ctypes for self-param
-    # handling and other context.
-    _out['fn_params'] = _fn.params
-    _out['fn_node'] = _fn
     # WHETHER `_ret` was measured or defaulted, because a consumer must be able
     # to tell. An unannotated `def make(n): return Thing(n)` has no annotation
     # for `_resolve_type` to read, so `_ret` is the `int64_t` fallback and the
@@ -1228,24 +1214,11 @@ def register_imported_symbol(gen, name: str, info: dict,
                 _c_ret = _home_ret if _home_ret else 'MojoList *'
         gen.func_return_types[_sk] = _c_ret
     _c_params = _info.get('c_parameters')
-    if write_param_types:
-        # Prefer the sentinel form ('...') for varargs functions so call sites
-        # pack arguments correctly. If fn_params is available (from
-        # _resolved_export_entry), use it to compute the signature with the
-        # sentinel. Otherwise fall back to c_parameters (for non-inlined imports
-        # where the text scan doesn't provide fn_params).
-        _fn_params = _info.get('fn_params')
-        _fn_node = _info.get('fn_node')
-        if _fn_params is not None:
-            _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
-            gen.func_param_types[_sk] = [
-                gimple_ctypes.c_client_callable_ctype(t) for t in _sentinel_pts
-            ]
-        elif _c_params is not None:
-            gen.func_param_types[_sk] = [
-                (' '.join(cp.split()[:-1]) if len(cp.split()) > 1 else cp)
-                for cp in (_c_params or [])
-            ]
+    if write_param_types and _c_params is not None:
+        gen.func_param_types[_sk] = [
+            (' '.join(cp.split()[:-1]) if len(cp.split()) > 1 else cp)
+            for cp in (_c_params or [])
+        ]
 
 
 def register_module_member_function(gen, module_name: str, member_name: str,
@@ -1383,62 +1356,6 @@ def sanitize_module_qualifier(gen, q) -> str:
     key = module_qualifier(q)
     resolved = gen._inline_module_qualifiers.get(key, key)
     return module_qualifier(resolved)
-
-
-def generator_home_spellings(gen, qual: str) -> list:
-    """Every `_generator_home_api` qualifier spelling that names the same
-    module as `qual` in THIS compile, canonical first.
-
-    The registry is written by two passes and read by many, and a reader only
-    has the module ref ITS OWN binding spells (a relative `from . import
-    sibling` yields a bare `sibling`), while a definer files under the
-    per-compile CANONICAL spelling (`sanitize_module_qualifier`). One file
-    reached by two spellings in one build therefore missed itself — real:
-    with `import c_analyzer.match` in the program, `c_common/strutil.py`'s
-    canonical spelling is `c_common.strutil` (it was reached as
-    `import c_common.strutil`), so its A3 generator
-    `_iter_significant_lines` was filed as `c_common_strutil::...`, while
-    `c_common/tables.py`'s `from . import strutil` looks it up as
-    `strutil::...`. The miss made
-    `next(strutil._iter_significant_lines(infile))` an "unresolved callee",
-    which took `read_table`/`parse_table` out of the compiled path into their
-    weak "unavailable in compiled mode" stubs (and parse_table's own
-    refusal).
-
-    The canonical spelling is build-order dependent (it is chosen among the
-    spellings this compile happened to see, see
-    `_gmp_pre_register_inline_module_names`), so a reader cannot reproduce
-    it; the writers must file every spelling instead. That set is exactly
-    the keys of `_inline_module_qualifiers`, the per-compile map Part 7 seeds
-    with an entry for every spelling of every imported file — the same map
-    `sanitize_module_qualifier` reads — grouped here by the one canonical
-    qualifier they resolve to. Abspath keys are skipped: no binding spells a
-    module that way.
-
-    Writers file under every returned spelling; readers that hold a `gen`
-    probe each in turn. Readers without one (the `exprtypes` mirrors of this
-    lookup) keep their single `module_qualifier(mod)` probe, which the writers
-    cover because the raw spelling is in the returned list."""
-    from mojo.middle.module_shared import module_qualifier
-    if not qual:
-        return []
-    canon = sanitize_module_qualifier(gen, qual)
-    if not canon:
-        return []
-    out = [canon]
-    _iq = getattr(gen, '_inline_module_qualifiers', None) or {}
-    for _k in _iq:
-        _ks = _as_str(_k)
-        if not _ks or '/' in _ks or '\\' in _ks:
-            continue
-        if sanitize_module_qualifier(gen, _ks) != canon:
-            continue
-        if _ks not in out:
-            out.append(_ks)
-    _raw = module_qualifier(_as_str(qual))
-    if _raw and _raw not in out:
-        out.append(_raw)
-    return out
 
 
 _SELF_POINTER_STRUCTS = ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')
@@ -2771,11 +2688,7 @@ def _local_sibling_module_exports(gen, module: str):
     path_key = os.path.abspath(path)
     if gen.do_imports and path_key in gen._inline_module_qualifiers:
         module_key = module.lstrip('.').replace('.', '_').replace('-', '_')
-        # See _resolve_import_module_qualifier: a bare relative import
-        # (`from . import x`) sanitizes to the empty key, which is the
-        # root compile's own module name -- never write '' -> <package>.
-        if module_key:
-            gen._inline_module_qualifiers[module_key] = gen._inline_module_qualifiers[path_key]
+        gen._inline_module_qualifiers[module_key] = gen._inline_module_qualifiers[path_key]
     if gen.do_imports and module in gen._compiled_modules:
         exports = dict(exports)
         for fn in (_stmts or []):

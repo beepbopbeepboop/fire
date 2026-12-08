@@ -76,7 +76,7 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
     _seed_addressed_locals, _type_of
@@ -85,7 +85,7 @@ from mojo.middle.infra_infer import (
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
 # f-string route (`_stringify_value`, below), so the two spellings of "ask
 # this object to describe itself" cannot disagree about which dunder wins.
-from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner
+from mojo.middle.calls_shared import user_dunder_repr_call
 import mojo.middle.module_shared as msh
 import mojo.middle.itcursor as itc
 import mojo.middle.rt_call as rt_call
@@ -131,8 +131,7 @@ def _reset_func(gen, body: list = None, params: list = None,
                 allow_lambda_reduction: bool = True,
                 default_none_params: set = None,
                 none_default_params: set = None,
-                mixed_field_params: set = None,
-                bigint_params: set = None):
+                mixed_field_params: set = None):
     # The enclosing AST body, kept so a later pass can answer "how is this
     # local USED?" — specifically the lambda beta-reduction, which may only
     # inline a `lambda`'s body at its call sites when the local holding it
@@ -176,13 +175,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # generation anyway.
     gen._fw_locals = set()
     gen._fw_temps = set()
-    # Census-seeded constant locals (the single-store census):
-    # a name whose ONLY store is a foldable-constant declaration/first-assign.
-    # ARITHMETIC EVIDENCE consults it alongside `_fw_locals` (the name IS its
-    # constant, provably plain), but the CONTRACT side does not — the shift
-    # arm's gate consults `_fw_locals` alone, so a known constant still shifts
-    # unbounded (CPython's answer), not as a dtype wrap would.
-    gen._fw_const_locals = set()
     # Caches keyed on the annotation/body pair, cleared here because both are
     # per-function (`boxed_param_names`, the per-parameter conflict answer).
     gen._cur_boxed_params = None
@@ -351,26 +343,6 @@ def _reset_func(gen, body: list = None, params: list = None,
             _mfpc = None
         if _mfpc:
             gen._word_mark_boxed(_as_str(_mfpc))
-    # An UNANNOTATED parameter some call site passes a provably-big integer
-    # (`_pv_collect_bigint`): the argument arrives as an 'I' box in the word
-    # slot, so every read must dispatch on the box — `mojo_cmp_ord` at the
-    # ordering gate, `mojo_mul_word` in arithmetic — instead of comparing
-    # the limb-vector POINTER as an integer (`a < b` answered by heap
-    # address). Boxed but NOT tagged and NOT dyn, like the mixed-field
-    # parameters above: the values are ints, plain word or 'I' box, and
-    # every reader that consults this mark asks `mojo_is_boxed` at run time,
-    # so a plain-word argument (the small call beside the big one) is still
-    # answered correctly with no call-site half.
-    gen._cur_bigint_params = set(bigint_params or ())
-    for _bp in gen._cur_bigint_params:
-        _bps = _as_str(_bp)
-        gen._word_mark_boxed(_bps)
-        try:
-            _bpc = gen._cname(_bps)
-        except Exception:
-            _bpc = None
-        if _bpc:
-            gen._word_mark_boxed(_as_str(_bpc))
     # `_tagged_word_vals` is the subset of `_boxed_vals` temps that are a
     # TAGGED generator word (a yield-kind box from `next(g)` on a mixed-kind
     # generator). Same scope and reason as `_boxed_vals`: temp names restart
@@ -465,6 +437,18 @@ def _reset_func(gen, body: list = None, params: list = None,
     # only AT the address-of statement itself left that earlier read
     # unprotected -- a real regression this whole-body pre-pass fixes).
     gen._addressed_locals: set = set()
+    # Locals bound to a TAGGED nested generator-tuple slot (see
+    # _emit_generator_tuple_unpack's nested path). Reset per function.
+    gen._tagged_gen_tuple_locals: set = set()
+    # name -> (tagged_box_cvar, pos_literal): a destructured element of a
+    # tagged nested generator tuple whose STATIC type is genuinely unknown
+    # (`name`/`fromlist`/`level` all land in slot 0 across Lib/modulefinder's
+    # yield sites). Reads of the name dispatch at RUNTIME via the tag stored
+    # in the box (see emit_exprs._lower_IdentExpr + the mojo_tagged_* callers).
+    gen._tagged_dyn_src: dict = {}
+    # temp-name -> (box, pos) for reads of a _tagged_dyn_src local, consulted
+    # by use-site dispatch (_tagged_dyn_read / print). Reset per function.
+    gen._tagged_dyn_vals: dict = {}
     # key-temp -> the int64_t local it was converted from, for a dict key /
     # comparison operand `_char_to_cstr(..., transient=True)` heap-formatted:
     # `_emit_call` frees it right after the one call that consumes it. Temp
@@ -888,11 +872,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # Names bound from an unpack slot whose kind is `none` (the shared None
     # box): the bind keeps the box instead of unwrapping it to 0.
     gen._tuple_none_targets: set = set()
-    # Lowered temps read for DESTRUCTURING out of a kind-carrying container
-    # (`_tuple_elem_value`'s boxed arm): the binder keeps a None box among
-    # them instead of flattening it (see `mojo_unbox_keep_none`). Reset per
-    # function because temps are.
-    gen._keep_none_unbox_vals: set = set()
     # Any callable VALUE (a lambda's `_funcptr_X` static, a bound-method
     # handle, a struct method taken as a value) -> that callee's real return
     # type. The `mojo_fnptr_call_N` / `mojo_maybe_bound_call_N` helpers are
@@ -1133,14 +1112,12 @@ class FuncState:
         self.fs_cur_mixed_field_params: set = set()
         self.fs_cur_param_ann: dict = {}
         self.fs_cur_param_decl_ann: dict = {}
-        self.fs_cur_bigint_params: set = set()
         # BUG-2026-035 (residual D): the fixed-width provenance tables are
         # per-function state that crosses the lifted-closure boundary (a
         # lambda is lowered mid-parent through `_reset_func`), so the
         # snapshot carries them like every other per-function table.
         self.fs_fw_locals: set = set()
         self.fs_fw_temps: set = set()
-        self.fs_fw_const_locals: set = set()
         self.fs_cur_boxed_params: object = None
         self.fs_param_conflict_cache: dict = {}
         self.fs_opaque_container_locals: set = set()
@@ -1168,6 +1145,9 @@ class FuncState:
         self.fs_boxed_mut_locals: dict = {}
         self.fs_mut_boxed_param_c: dict = {}
         self.fs_addressed_locals: set = set()
+        self.fs_tagged_gen_tuple_locals: set = set()
+        self.fs_tagged_dyn_src: dict = {}
+        self.fs_tagged_dyn_vals: dict = {}
         self.fs_owned_str_elem_vals: set = set()
         self.fs_owned_str_elem_names: set = set()
         self.fs_closure_vals: set = set()
@@ -1216,7 +1196,6 @@ class FuncState:
         self.fs_tuple_slot_tagged: dict = {}
         self.fs_container_callable_tagged: dict = {}
         self.fs_tuple_none_targets: set = set()
-        self.fs_keep_none_unbox_vals: set = set()
         self.fs_callable_ret_types: dict = {}
         self.fs_container_callable_ret: dict = {}
         # The per-(container, key) half of the same record, reset beside
@@ -1278,10 +1257,8 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_mixed_field_params = gen._cur_mixed_field_params
     st.fs_cur_param_ann = gen._cur_param_ann
     st.fs_cur_param_decl_ann = gen._cur_param_decl_ann
-    st.fs_cur_bigint_params = gen._cur_bigint_params
     st.fs_fw_locals = gen._fw_locals
     st.fs_fw_temps = gen._fw_temps
-    st.fs_fw_const_locals = gen._fw_const_locals
     st.fs_cur_boxed_params = gen._cur_boxed_params
     st.fs_param_conflict_cache = gen._param_conflict_cache
     st.fs_opaque_container_locals = gen._opaque_container_locals
@@ -1299,6 +1276,9 @@ def save_func_state(gen) -> FuncState:
     st.fs_boxed_mut_locals = gen._boxed_mut_locals
     st.fs_mut_boxed_param_c = gen._mut_boxed_param_c
     st.fs_addressed_locals = gen._addressed_locals
+    st.fs_tagged_gen_tuple_locals = gen._tagged_gen_tuple_locals
+    st.fs_tagged_dyn_src = gen._tagged_dyn_src
+    st.fs_tagged_dyn_vals = gen._tagged_dyn_vals
     st.fs_owned_str_elem_vals = gen._owned_str_elem_vals
     st.fs_owned_str_elem_names = gen._owned_str_elem_names
     st.fs_closure_vals = gen._closure_vals
@@ -1348,7 +1328,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_tuple_slot_tagged = gen._tuple_slot_tagged
     st.fs_container_callable_tagged = gen._container_callable_tagged
     st.fs_tuple_none_targets = gen._tuple_none_targets
-    st.fs_keep_none_unbox_vals = gen._keep_none_unbox_vals
     st.fs_callable_ret_types = gen._callable_ret_types
     st.fs_container_callable_ret = gen._container_callable_ret
     st.fs_dict_key_callable_ret = gen._dict_key_callable_ret
@@ -1416,10 +1395,8 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_mixed_field_params = st.fs_cur_mixed_field_params
     gen._cur_param_ann = st.fs_cur_param_ann
     gen._cur_param_decl_ann = st.fs_cur_param_decl_ann
-    gen._cur_bigint_params = st.fs_cur_bigint_params
     gen._fw_locals = st.fs_fw_locals
     gen._fw_temps = st.fs_fw_temps
-    gen._fw_const_locals = st.fs_fw_const_locals
     gen._cur_boxed_params = st.fs_cur_boxed_params
     gen._param_conflict_cache = st.fs_param_conflict_cache
     gen._opaque_container_locals = st.fs_opaque_container_locals
@@ -1439,6 +1416,9 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._boxed_mut_locals = st.fs_boxed_mut_locals
     gen._mut_boxed_param_c = st.fs_mut_boxed_param_c
     gen._addressed_locals = st.fs_addressed_locals
+    gen._tagged_gen_tuple_locals = st.fs_tagged_gen_tuple_locals
+    gen._tagged_dyn_src = st.fs_tagged_dyn_src
+    gen._tagged_dyn_vals = st.fs_tagged_dyn_vals
     gen._owned_str_elem_vals = st.fs_owned_str_elem_vals
     gen._owned_str_elem_names = st.fs_owned_str_elem_names
     gen._closure_vals = st.fs_closure_vals
@@ -1488,7 +1468,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._tuple_slot_tagged = st.fs_tuple_slot_tagged
     gen._container_callable_tagged = st.fs_container_callable_tagged
     gen._tuple_none_targets = st.fs_tuple_none_targets
-    gen._keep_none_unbox_vals = st.fs_keep_none_unbox_vals
     gen._callable_ret_types = st.fs_callable_ret_types
     gen._container_callable_ret = st.fs_container_callable_ret
     gen._dict_key_callable_ret = st.fs_dict_key_callable_ret
@@ -2466,14 +2445,6 @@ _OWNS_STR_ELEMS = frozenset([
 # mojo_char_to_str's table entry, so both must stay off this list.
 _FRESH_STRING_RETURNS = frozenset([
     'mojo_str_cat', 'mojo_str_from_int', 'mojo_cstr_slice',
-    # The codepoint/stepped/length-aware slice twins of `mojo_cstr_slice`:
-    # every return in each body is a fresh malloc (an empty-string malloc on
-    # the degenerate paths, a malloc+memcpy copy otherwise), and none can
-    # return its argument (runtime/fire_runtime.c `mojo_cstr_slice_cp` /
-    # `mojo_cstr_slice_step` / `mojo_cstr_slice_n`). They were absent, so a
-    # printed or otherwise consumed `s[a:b]` / `s[::k]` temp was never
-    # marked fresh and no consumer could free it.
-    'mojo_cstr_slice_cp', 'mojo_cstr_slice_step', 'mojo_cstr_slice_n',
     'mojo_cstr_repeat', 'mojo_cstr_reverse', 'mojo_repr_str', 'mojo_repr_str_or_none',
     # `!a`'s ascii-escape pass: copies its input into a fresh allocation on
     # every path, so a cat may free its result like any other conversion temp.
@@ -2681,17 +2652,6 @@ def claim_loop_iterable_temp(gen, node, val: str, ctype: str) -> None:
     leaking it."""
     if not is_fresh_container_operand(gen, node, val):
         return
-    claim_fresh_temp(gen, val, ctype)
-
-
-def claim_fresh_temp(gen, val: str, ctype: str) -> None:
-    """Register `val` — a value the caller KNOWS is fresh and that only the
-    statement in hand consumes — for free at that statement's end, with the
-    matching cleanup thunk so an exception unwinding through it cannot leak
-    it. The half of `claim_loop_iterable_temp` that does not ask whether the
-    operand is fresh, for a lowering that CONSTRUCTED the value itself (a
-    `for k in d` over a runtime-keyed dict builds the keys() view, which no
-    source expression names)."""
     push_fn = owned_push_fn_for(gen, val, ctype)
     free_fn = owned_free_fn_for(gen, val, ctype)
     if push_fn == '' or free_fn == '':
@@ -2897,30 +2857,8 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._taskgroup_var_api[dst] = gen._taskgroup_var_api[src]
     if src in gen._rtobj_kinds and dst not in gen._rtobj_kinds:
         gen._rtobj_kinds[dst] = gen._rtobj_kinds[src]
-    # A set's recorded element kinds travel with the set: `s = {None}` binds
-    # the literal's temp to `s`, and the iteration lowerings ask the BOUND
-    # name whether a `None` member is possible (`set_may_contain_none`). The
-    # list copy shares the row object, so a later `.add()` on either name
-    # keeps one record -- the same aliasing `_elem_types` does not need
-    # because a scalar elem type is replaced whole, never appended to.
-    if src in gen._set_elem_kinds and dst not in gen._set_elem_kinds:
-        gen._set_elem_kinds[dst] = gen._set_elem_kinds[src]
     if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
         gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
-    # The KEY half of a dict-items pair list travels with the value half, as
-    # one record: `_tuple_unpack_slot_elems` types slot 0 `char *` exactly
-    # when the value record is present and NEITHER key set is, so carrying
-    # `_dict_items_val_elems` alone (the pre-2026-12-09 behaviour) turned a
-    # saved `items = d.items()` over a tuple/bool/int-keyed dict into a
-    # str-keyed one — slot 0 read through `mojo_list_get_str` handed the
-    # tuple's header bytes to `print` as text and a `True` key back as `1`,
-    # while the direct `for k, v in d.items():` loop (whose temp still had
-    # its key set) was correct. The creation sites and the keyed-sorted
-    # path already record/propagate all three together; a copy must too.
-    if src in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(dst)
-    if src in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(dst)
     # The per-temp value record (mojo/middle/valueinfo.py): what KIND the word
     # is (plain int / erased pointer / dynamic word / box) and the facts that
     # are not a kind (tagged, per-slot kinds, an unknown-kind container). They
@@ -3145,19 +3083,16 @@ def _copy_dict_metadata(gen, dst: str, src: str) -> None:
 #   _DICT_KEY_INT_MARKER    every key store was a proven integer word (or an
 #                           integral float literal), so `keys()` hands out
 #                           integers and can be typed `int64_t` outright;
-#   _DICT_KEY_STR_MARKER    every key store was a STRING: `keys()` stays
+#   _DICT_KEY_STR_MARKER    every key store was a string: `keys()` stays
 #                           `char *`, exactly as it always was;
 #   _DICT_KEY_MIXED_MARKER  the stores disagree, the key is something whose
 #                           domain only the runtime knows (an untyped word, a
-#                           non-integral float, a tuple, a BYTES value, or a
-#                           BOOL — the last two because their OBJECT is not
-#                           their text / not the integer they share a word
-#                           with), or NOBODY recorded a store at all — a dict
-#                           that crossed a function boundary. `keys()` is then
-#                           a RUNTIME-KINDED list — `int64_t` plus
-#                           `_word_mark_slot_kinds` — because the runtime
-#                           records a per-slot kinds row on every key view
-#                           (`mojo_dict_keys`).
+#                           non-integral float, a tuple), or NOBODY recorded a
+#                           store at all — a dict that crossed a function
+#                           boundary. `keys()` is then a RUNTIME-KINDED list —
+#                           `int64_t` plus `_word_mark_slot_kinds` — because
+#                           the runtime records a per-slot kinds row on every
+#                           key view (`mojo_dict_keys`).
 #
 # `char *` is only ever claimed from EVIDENCE, never by default. A key list
 # typed `char *` whose slots are integers is a SIGSEGV (an integer read as a
@@ -3203,62 +3138,6 @@ def _dict_key_int(gen, name: str) -> bool:
     """True when the dict's keys are provably integers, so `keys()`/`items()`
     can be typed `int64_t` with no per-slot kinds row to consult."""
     return _dict_key_of(gen, name) == _DICT_KEY_INT_MARKER
-
-
-def dict_loop_key_domain(gen, it) -> str:
-    """The KEY DOMAIN of the dict that a LOOP iterable `it` names — `int`,
-    `str`, `mixed` — read from the same table `d.keys()`/`d.items()`/
-    `sorted(d)` type their views with (`_dict_key_of`), or '' when `it` does
-    not name a dict this compile can track (a call, a subscript, a field
-    read).
-
-    A bare `for k in d` used to be answered from `gen._int_keyed_dicts`
-    alone, i.e. only an ANNOTATED `Dict[Int, V]` name bound the integer. A
-    dict whose keys the compiler watched being STORED as integers
-    (`squares[i] = i * i`) is not in that set, and every other domain was
-    "the key's text". That made the loop the ONE view that disagreed with
-    `d.keys()` about what a key is: `sorted(squares.keys())` printed
-    `[-2, -1, 0]` while `for k in squares: print(k + 1)` concatenated the
-    decimal text (`-21`). Asking the SAME table for both is what keeps them
-    from disagreeing again.
-
-    Read by BOTH loop lowerings — the `for` statement
-    (`emit_loops._gen_for_iter`) and the comprehension
-    (`_lower_comprehension`'s dict arm) — so the two spellings of iteration
-    cannot drift apart either. The `int` answer takes the integer iterator /
-    a key list typed `int64_t`; `str` keeps the text iterator; `mixed` (only
-    the runtime knows a slot's kind) iterates the keys() view
-    (`lower_dict_keys_view`)."""
-    if not isinstance(it, gimple_ctypes.IdentExpr):
-        return ''
-    return _dict_key_of(gen, it.name)
-
-
-def lower_dict_keys_view(gen, dv: str) -> str:
-    """The `mojo_dict_keys` view of dict `dv`, typed and marked for a
-    RUNTIME-KINDED key domain — the exact list `for k in d.keys()` iterates,
-    so `for k in d` over a `mixed` dict and every `.keys()` loop cannot
-    disagree about whether a key is the object or its text spelling, by
-    construction rather than by two accessors kept in step.
-
-    The result is a `MojoList *` whose element type is `int64_t` and whose
-    per-slot kinds row is the runtime's: every slot comes back as its own
-    object (the integer, the None box, the tuple, the key text) and the
-    kinds-aware list reader a caller already has (`_gen_for_list` /
-    `_compr_list_loop`) yields the word every consumer dispatches on.
-
-    The result is FRESH (`mojo_dict_keys` is in `_FRESH_CONTAINER_RETURNS`,
-    and its key strings/objects are borrowed from the dict, not owned by the
-    list), so the caller owns it and must free it after its one consumer:
-    `claim_fresh_temp` for a loop STATEMENT, `free_fresh_container` after a
-    comprehension's loop."""
-    dptr = dv
-    if dv in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, dv)):
-        dptr = gen._coerce_to_type('int64_t', 'MojoDict *', dv)
-    keys = gen._rt_call('MojoList *', 'mojo_dict_keys', [dptr])
-    _elem_put(gen, keys, 'int64_t')
-    gen._word_mark_slot_kinds(keys)
-    return keys
 
 
 def _dict_key_runtime_kinded(gen, name: str) -> bool:
@@ -4631,55 +4510,37 @@ def _ensure_local(gen, ctype: str, val: str) -> str:
     return t
 
 
-def _key_word_text(gen, word: str, key_node=None) -> str:
-    """The transient decimal block for an INTEGER-or-BOOL dict key, under the
-    constructor that records WHICH it is.
-
-    A Python bool lowers to the same `int64_t` 0/1 an integer does, so the key
-    expression is the only place the difference survives — `is_python_bool_expr`
-    is the one predicate every consumer asks (print, a bool VALUE's slot kind,
-    this). `mojo_bool_str_transient` spells the same canonical decimal but
-    marks the block as bool-produced, so the dict's canonical normalisation
-    records `_DictSlot.keybool` on the entry it creates and every view yields
-    `True`/`False`; `mojo_int_str_transient` is the plain integer key.
-
-    ONE helper for the two places that need it (the dict store's int arm and
-    `_char_to_cstr`'s), so a bool key cannot be recorded at one and not the
-    other. Same ownership as either constructor: a pool block the release hook
-    returns to its own free list."""
-    fn = ('mojo_bool_str_transient'
-          if key_node is not None
-          and gimple_exprtypes.is_python_bool_expr(gen, key_node)
-          else 'mojo_int_str_transient')
-    return gen._rt_call('char *', fn, [f"{word}"])
+def _tagged_dyn_read(gen, val: str, want: str) -> str | None:
+    """If `val` is a temp read from a tagged nested generator-tuple slot
+    (registered in `gen._tagged_dyn_vals` by `_lower_IdentExpr`), return the
+    `mojo_tagged_*` read of the requested kind (`'str'`/`'list'`/`'int'`/
+    `'double'`); else None. The tag stored in the box decides at runtime
+    whether the raw word is actually that kind (mismatch yields NULL/0)."""
+    _tdv = getattr(gen, '_tagged_dyn_vals', None)
+    if not _tdv or val not in _tdv:
+        return None
+    box, pos = _tdv[val]
+    if want == 'str':
+        return gen._rt_call('char *', 'mojo_tagged_str', [f"(int64_t){box}", f"{pos}"])
+    if want == 'list':
+        _raw = gen._rt_call('int64_t', 'mojo_tagged_list', [f"(int64_t){box}", f"{pos}"])
+        return gen._coerce_to_type('int64_t', 'MojoList *', _raw)
+    if gimple_ctypes.TypeLattice.is_double(want):
+        return gen._rt_call('double', 'mojo_tagged_double', [f"(int64_t){box}", f"{pos}"])
+    return gen._rt_call('int64_t', 'mojo_tagged_int', [f"(int64_t){box}", f"{pos}"])
 
 
-def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: bool = False,
-                  key_node=None) -> tuple[str, str]:
+def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: bool = False) -> tuple[str, str]:
     """Convert a char-type value to char * for string operations.
     Returns (new_type, new_val) — if typ is 'char', calls mojo_char_to_str.
     If typ is 'int64_t' and actual type isn't a pointer, also converts.
-    Otherwise casts through (char *)(int64_t) for boxed pointers.
-
-    `key_node` is the key EXPRESSION, for the one decision the lowered word
-    cannot carry: a Python bool key (`True`/`a_bool`) is the integer 1 at
-    runtime, and only the expression says the key OBJECT is a bool. It is
-    optional and consulted only on the key path (`word_ok`), so callers
-    without the node behave exactly as before."""
+    Otherwise casts through (char *)(int64_t) for boxed pointers."""
     if gimple_ctypes.TypeLattice.is_char(typ):
         return 'char *', gen._call_expr('char *', 'mojo_char_to_str', [('char', val)])
     if gimple_ctypes.TypeLattice.is_int_word(typ):
-        # A Python BOOL key: the same 0/1 word an integer key is, so the
-        # expression is the last place the OBJECT survives — spell it through
-        # the bool-marked constructor (`_key_word_text`) before either the
-        # dyn-word or the untracked-word arm below can hand it back as a plain
-        # decimal or as a raw `_kw` word (`m[True] = 10` printed `{1: 10}`).
-        if (transient and word_ok and key_node is not None
-                and gimple_exprtypes.is_python_bool_expr(gen, key_node)):
-            _bv = gen._cast('int64_t', val)
-            _bk = _key_word_text(gen, _bv, key_node)
-            gen._cstr_key_src[_bk] = val
-            return 'char *', _bk
+        _td = _tagged_dyn_read(gen, val, 'str')
+        if _td is not None:
+            return 'char *', _td
         # A word whose kind only the runtime knows (a boxed mixed-kind name,
         # a dict-slot read): render it BY KIND before it becomes a key. A
         # str box is a registered `MojoBox`, which the dict layer's
@@ -4688,17 +4549,9 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
         # (`s = 3000000000; s = "sk"; d2[s] = 6; d2["sk"]` missed).
         # `mojo_cstr_or_int_str` answers the same way `print` does; the
         # result is a transient key, released after its one consuming call.
-        # For a DICT KEY (`word_ok`) the answer is `mojo_dict_key_word`
-        # instead: a bool box prints `True` but is KEYED as the integer 1, and
-        # the key spelling has to be the canonical decimal — marked as
-        # bool-produced — or `for k in d: d[k]` looks the entry up in the str
-        # domain. Printing still uses `mojo_cstr_or_int_str`, so it keeps
-        # saying `True`.
         if (gen._word_is_dyn(val)
                 or _as_str(val) in getattr(gen, '_dyn_word_locals', ())):
-            _dk = gen._call_expr('char *',
-                                 'mojo_dict_key_word' if word_ok
-                                 else 'mojo_cstr_or_int_str',
+            _dk = gen._call_expr('char *', 'mojo_cstr_or_int_str',
                                  [('int64_t', val)])
             if transient:
                 gen._cstr_key_src[_dk] = val
@@ -6196,8 +6049,7 @@ def _pv_resolve_callee(gen, call, caller_name, caller_struct, structs, defs):
     function of this module. A free function is its bare name, a method
     `<Struct>_<method>`, a constructor call `<Struct>___init__`; receiver
     resolution is the one the method-observation passes use (`self`, a local
-    typed `<Struct> *`, a `self.<field>` typed `<Struct> *`, a constructor
-    call `Box()` whose callee names the struct)."""
+    typed `<Struct> *`, a `self.<field>` typed `<Struct> *`)."""
     f = call.func
     if isinstance(f, gimple_ctypes.IdentExpr):
         n = _as_str(f.name)
@@ -6227,12 +6079,6 @@ def _pv_resolve_callee(gen, call, caller_name, caller_struct, structs, defs):
             _as_str(caller_struct), {}).get(_as_str(recv.member)))
         if ft and gimple_ctypes.TypeLattice.ends_in_star(ft):
             owner = ft[:-2]
-    elif isinstance(recv, gimple_ctypes.CallExpr) \
-            and isinstance(recv.func, gimple_ctypes.IdentExpr) \
-            and _as_str(recv.func.name) in structs:
-        # A constructor-call receiver (`Box().lt(x)`): the constructed type
-        # is the owner by syntax, no variable type needed.
-        owner = _as_str(recv.func.name)
     if not owner or _as_str(owner) not in structs:
         return None
     k = _as_str(owner) + '_' + _as_str(f.member)
@@ -6255,130 +6101,6 @@ def _pv_is_tagged_literal(node) -> bool:
         return True
     if isinstance(node, gimple_ctypes.IdentExpr):
         return _as_str(node.name) in ('None', 'True', 'False')
-    return False
-
-
-def _pv_const_int(node, depth) -> int | None:
-    """The exact integer `node` evaluates to when it is built only from
-    integer literals by `+ - * ** << >> // %` and unary `+`/`-`, else None.
-
-    `* ** <<` go through `comptime_eval.const_int_op`, the same magnitude
-    policy (CONST_INT_MAX_BITS) every compile-time fold applies: a value
-    past it answers None before it is computed, so a nested power tower
-    cannot exhaust memory here (the compiler OOM on `((2**1000)**1000)**1000`
-    ...). A shape past the policy is no evidence, never a wrong answer."""
-    if node is None or depth > 64:
-        return None
-    if isinstance(node, gimple_ctypes.IntLiteral):
-        return _as_int(node.value)
-    if isinstance(node, gimple_ctypes.UnaryOp):
-        _op = _as_str(node.op)
-        if _op in ('-', '+'):
-            _v = _pv_const_int(node.operand, depth + 1)
-            if _v is None:
-                return None
-            return -_v if _op == '-' else _v
-        return None
-    if isinstance(node, gimple_ctypes.BinaryOp):
-        _op = _as_str(node.op)
-        _lv = _pv_const_int(node.left, depth + 1)
-        if _lv is None:
-            return None
-        _rv = _pv_const_int(node.right, depth + 1)
-        if _rv is None:
-            return None
-        if _op == '+':
-            return _lv + _rv
-        if _op == '-':
-            return _lv - _rv
-        if _op in ('*', '**', '<<'):
-            return comptime_eval.const_int_op(_op, _lv, _rv)
-        if _op == '>>':
-            if _rv < 0 or _rv > 1048576:
-                return None
-            return _lv >> _rv
-        if _op == '//':
-            if _rv == 0:
-                return None
-            return _lv // _rv
-        if _op == '%':
-            if _rv == 0:
-                return None
-            return _lv % _rv
-        return None
-    return None
-
-
-def _pv_is_bigint_arg(gen, node, caller_key) -> bool:
-    """May `node` (a call argument evaluated inside `caller_key`) arrive as
-    an unbounded-int 'I' BOX rather than a plain word?
-
-    Two proofs, both may-analysis in the safe direction (over-marking a
-    parameter only makes its readers dispatch on the box kind at run time,
-    which every one of them already tolerates for a plain word):
-
-      * the argument is an integer CONSTANT outside the int64 range
-        (`_pv_const_int`): `-2 ** 100`, a written-out literal, `1 << 70`.
-        At the call site it lowers to an 'I' box temp, so the callee's word
-        slot holds the box's ADDRESS until a reader asks its kind;
-      * the argument FORWARDS a parameter of the caller that is itself
-        recorded bigint-receiving (`gen._pv_param_bigint_obs`, the previous
-        round's table — see `_pv_collect_bigint`), possibly through a unary
-        `+`/`-`, a ternary whose both arms qualify, or one arithmetic step
-        (`p * 2`, `p << 1`, `2 ** p`): the box (or the multiplication that
-        produces one) reaches the callee unchanged.
-
-    Everything else is silence, exactly as in `value_class_of`: a call
-    returning an int (its declared return kind does not say bigint), a local
-    aliasing a bigint parameter, and arithmetic whose both operands are
-    unproven are residuals this pass does not claim."""
-    if node is None:
-        return False
-    _v = _pv_const_int(node, 0)
-    if _v is not None:
-        return _v > 9223372036854775807 or _v < -9223372036854775807 - 1
-    if isinstance(node, gimple_ctypes.UnaryOp) \
-            and _as_str(node.op) in ('-', '+'):
-        return _pv_is_bigint_arg(gen, node.operand, caller_key)
-    if isinstance(node, gimple_ctypes.TernaryExpr):
-        return (_pv_is_bigint_arg(gen, node.then_val, caller_key)
-                and _pv_is_bigint_arg(gen, node.else_val, caller_key))
-    if isinstance(node, gimple_ctypes.IdentExpr):
-        _tbl = _as_dict(getattr(gen, '_pv_param_bigint_obs', None) or {})
-        return param_value_key(caller_key,
-                               _as_str(node.name)) in _tbl
-    if isinstance(node, gimple_ctypes.BinaryOp):
-        _op = _as_str(node.op)
-        if _op in ('+', '-', '*', '//', '<<', '**', '%'):
-            _lb = _pv_is_bigint_arg(gen, node.left, caller_key)
-            _rb = _pv_is_bigint_arg(gen, node.right, caller_key)
-            if _lb or _rb:
-                _lc = _pv_const_int(node.left, 0)
-                _rc = _pv_const_int(node.right, 0)
-                if _op in ('+', '-', '*'):
-                    return True
-                if _op == '//':
-                    # A may-big dividend stays may-big over any nonzero
-                    # divisor; a may-big divisor only shrinks a constant.
-                    return _lb
-                if _op == '<<':
-                    return _lb
-                if _op == '**':
-                    if _lb:
-                        return True
-                    return _lc is not None and (_lc >= 2 or _lc <= -2)
-                if _op == '%':
-                    # The remainder is bounded by the divisor: a may-big
-                    # dividend over a small constant divisor stays small.
-                    if _lc is not None and _rc is not None:
-                        return False
-                    if _rb and _lb:
-                        return True
-                    return (_rc is not None
-                            and (_rc > 9223372036854775807
-                                 or _rc < -9223372036854775807 - 1)
-                            and _lb)
-        return False
     return False
 
 
@@ -6441,87 +6163,6 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
                     out[param_value_key(callee, kn)] = 1
                 if kn in names and kn not in _ann and _pv_is_none_node(kw[1]):
                     none_out[param_value_key(callee, kn)] = 1
-    return out
-
-
-def _pv_collect_bigint(gen, bodies: list, structs: dict, defs: dict,
-                       pnames: dict) -> dict:
-    """The flat `{callee\\x1fparam: 1}` of parameters that receive a BIGINT
-    value at some call site (`_pv_is_bigint_arg`): a provably out-of-int64
-    integer constant, or a caller parameter already recorded here forwarded
-    on. Such an argument arrives as an 'I' box in the parameter's word slot,
-    so the callee's body must read the parameter as may-be-box — otherwise
-    an ordering comparison compares the box's limb-vector POINTER as an
-    integer (`cmp2(-2 ** 100, 5)` answered False by heap address, exit 0,
-    while arithmetic through `mojo_mul_word` stayed exact).
-
-    The walk is `_pv_collect_tagged`'s (same callee resolution, same
-    annotated-parameter skip — an annotation is the representation
-    decision, and the slot is declared from it), repeated to a fixpoint of
-    at most three rounds because a forwarded argument is only classified
-    from the PREVIOUS round's table, published on `gen._pv_param_bigint_obs`
-    between rounds. Evidence only grows, so the table carries forward.
-
-    Residuals, stated rather than hidden: a bigint produced by a CALL
-    (`f(g())` where `g` returns a huge int) — the return kind does not
-    prove it; a bigint forwarded through a LOCAL alias (`y = a; f(y)`);
-    a constant past `_pv_const_int`'s caps; and a cross-module call site
-    (the published call-kind table has no bigint kind, so only the
-    defining module's own call sites count)."""
-    out: dict = {}
-    gen._pv_param_bigint_obs = out
-    _annot: dict = {}
-    for _k in defs:
-        _fn = defs[_k]
-        _s: set = set()
-        for _p in (getattr(_fn, 'params', None) or []):
-            if isinstance(_p, (tuple, list)) and len(_p) > 1 and not _ann_absent(_p[1]):
-                _s.add(_as_str(_p[0]))
-        _annot[_k] = _s
-    for _round in range(3):
-        _added = False
-        for entry in bodies:
-            caller_name = _as_str(entry[0])
-            caller_struct = entry[1]
-            calls: list = []
-            gen._calls_in_stmts(entry[2], calls)
-            for call in calls:
-                callee = _pv_resolve_callee(gen, call, caller_name,
-                                            caller_struct, structs, defs)
-                if callee is None:
-                    continue
-                names = pnames[callee]
-                spread = False
-                for a in call.args:
-                    if isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) in ('*', '**'):
-                        spread = True
-                for kw in (getattr(call, 'kwargs', None) or []):
-                    if isinstance(kw[1], gimple_ctypes.UnaryOp) and _as_str(kw[1].op) == '**':
-                        spread = True
-                if spread:
-                    continue
-                _ann = _annot.get(callee) or set()
-                for i in range(len(call.args)):
-                    if i >= len(names):
-                        break
-                    if names[i] in _ann:
-                        continue
-                    if _pv_is_bigint_arg(gen, call.args[i], caller_name):
-                        _bk = param_value_key(callee, names[i])
-                        if _bk not in out:
-                            out[_bk] = 1
-                            _added = True
-                for kw in (getattr(call, 'kwargs', None) or []):
-                    kn = _as_str(kw[0])
-                    if kn in names and kn not in _ann \
-                            and _pv_is_bigint_arg(gen, kw[1], caller_name):
-                        _bk = param_value_key(callee, kn)
-                        if _bk not in out:
-                            out[_bk] = 1
-                            _added = True
-        gen._pv_param_bigint_obs = out
-        if not _added:
-            break
     return out
 
 
@@ -6774,13 +6415,6 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
     # kind (`push(False)` / `push(None)` beside `push(1)`).
     gen._pv_tagged_param_obs = _pv_collect_tagged(gen, caller_bodies, structs,
                                                  defs, pnames)
-    # The bigint half: a parameter some call site passes a provably-big
-    # integer constant (or forwards one) receives an 'I' box in its word
-    # slot. `param_bigint_names` is its body-side reader; the call site
-    # needs no half of its own, because every box-aware reader asks
-    # `mojo_is_boxed` at run time and answers a plain word correctly too.
-    gen._pv_param_bigint_obs = _pv_collect_bigint(gen, caller_bodies, structs,
-                                                  defs, pnames)
 
 
 def mixed_field_read(gen, struct_name, member) -> bool:
@@ -7027,22 +6661,6 @@ def param_mixed_field_names(gen, callee_key) -> set:
     return got
 
 
-def param_bigint_names(gen, callee_key) -> set:
-    """The body-side reader of `_pv_collect_bigint`: the parameters of
-    `callee_key` that receive a provably-big integer (an unbounded-int 'I'
-    box at run time) at some call site, as a fresh set. `_reset_func` marks
-    them may-be-box so an ordering comparison dispatches on the box instead
-    of comparing its limb-vector pointer as an integer."""
-    tbl = _as_dict(getattr(gen, '_pv_param_bigint_obs', None) or {})
-    pre = _as_str(callee_key) + _PV_SEP
-    got: set = set()
-    for k in tbl:
-        _k = _as_str(k)
-        if _k.startswith(pre):
-            got.add(_k[len(pre):])
-    return got
-
-
 def mixed_box_name(gen, name) -> bool:
     """True iff `name` is a BOX-HOLDING local of this function: declared as the
     `int64_t` box, every store into it a box of its own kind, every read by
@@ -7061,7 +6679,7 @@ def mixed_box_name(gen, name) -> bool:
             or tagged_mixed_name(gen, _n))
 
 
-def note_field_slot_kinds(gen, ov, field=None) -> None:
+def note_field_slot_kinds(gen, ov) -> None:
     """Record that the STRUCT FIELD behind the container temp `ov` carries a
     per-slot kinds row (`mojo_list_append_kinded` / `_append_word`).
 
@@ -7070,12 +6688,8 @@ def note_field_slot_kinds(gen, ov, field=None) -> None:
     whose facts start empty. `_lower_MemberExpr` consults
     `gen._field_slot_kinds` and marks that temp, which is what makes
     `_ls_list` take the `mojo_list_get_boxed` arm instead of the raw int
-    accessor (a None/bool box's payload then read as 0). `field` may name
-    the `(struct, field)` pair directly, for a store site that reached the
-    list through a field spelling (`obj->field`) rather than a member-read
-    temp the owners table knows."""
-    owners = [field] if field else (
-        (getattr(gen, '_struct_field_owners', None) or {}).get(_as_str(ov)))
+    accessor (a None/bool box's payload then read as 0)."""
+    owners = (getattr(gen, '_struct_field_owners', None) or {}).get(_as_str(ov))
     if not owners:
         return
     tbl = getattr(gen, '_field_slot_kinds', None)
@@ -7302,30 +6916,6 @@ def box_mixed_store(gen, value_node, vtype: str, v: str, name) -> tuple:
     if (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(name), 'int64_t'))):
         return v, vtype
     return box_word_value(gen, value_node, vtype, v)
-
-
-def boxed_capture_none_store(gen, name, value_node, vtype: str, v: str) -> tuple:
-    """The store of `v` (C type `vtype`) into a HEAP-BOXED ({mut}-captured)
-    local, as `(vtype, v)` ready to store into the local's cell.
-
-    A cell whose resolved type is a machine word (`int64_t *`: the local is
-    bound to None and to a value the join cannot give one C type, e.g.
-    `e: int | None = None` then `nonlocal e; e = 5` in a closure) reads its
-    None through `mojo_word_is_none`, which answers True only for the shared
-    None box. A bare `0` written for `None` is therefore read back as "not
-    None", and `if e is not None:` took the value arm for a None. A literal
-    None is stored as `mojo_box_none()` here, the same spelling
-    `box_word_value` gives every other box-holding store; every other store
-    keeps its lowered value unchanged.
-    """
-    _cell = (getattr(gen, '_boxed_mut_locals', None) or {}).get(_as_str(name))
-    if _cell is None or not gimple_ctypes.TypeLattice.is_word(_cell):
-        return vtype, v
-    if not (isinstance(value_node, gimple_ctypes.NoneLiteral)
-            or (isinstance(value_node, gimple_ctypes.IdentExpr)
-                and gimple_ctypes.TypeLattice.is_none_type(_as_str(value_node.name)))):
-        return vtype, v
-    return 'int64_t', gen._call_expr('int64_t', 'mojo_box_none', [])
 
 
 def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: bool = False):
@@ -8180,19 +7770,7 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         return value
     if gimple_ctypes.TypeLattice.is_dict(src_type):
         _dk = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', value)])
-        # The list holds key OBJECTS, so it is typed by the dict's KEY DOMAIN
-        # — the one helper `d.keys()` and `sorted(d)` already use — not
-        # `char *` unconditionally. The unconditional claim ordered an
-        # integer key list as strings: `max({1: 10, 2: 20})` answered 1 (the
-        # string compare of two small ints is 0, so the extreme never moved)
-        # and a pointer-window key was dereferenced by that compare. A
-        # proven str domain keeps `char *`; anything less certain is
-        # `int64_t` plus the slot-kinds mark, because `mojo_dict_keys`
-        # records the per-slot kinds row the kind-aware readers consult.
-        _ke, _kk = _dict_key_list_elem(gen, value)
-        _elem_put(gen, _dk, _ke)
-        if _kk:
-            gen._word_mark_slot_kinds(_dk)
+        _elem_put(gen, _dk, 'char *')
         return _dk
     if gimple_ctypes.TypeLattice.is_set(src_type):
         _sl = gen._call_expr('MojoList *', 'mojo_set_to_list', [('MojoSet *', value)])
@@ -8274,6 +7852,9 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         _elem_put(gen, res, 'char *')
         return res
     if gimple_ctypes.TypeLattice.is_int_word_or_voidp(src_type) or gimple_ctypes.TypeLattice.ends_in_star(src_type):
+        _td = _tagged_dyn_read(gen, value, 'list')
+        if _td is not None:
+            return _td
         it64 = gen._to_int64(src_type, value)
         result = gen._new_temp('MojoList *')
         bb_dict = gen._new_bb(); bb_not_dict = gen._new_bb()
@@ -8286,18 +7867,13 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         _dp = gen._coerce_to_type('int64_t', 'MojoDict *', it64)
         _dk = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', _dp)])
         gen._copy(result, _dk)
-        # Per-slot runtime typing comes from `mojo_dict_keys` itself, which
-        # records each key under its OWN kind byte ('i' for an integer key,
-        # 'p' for text, 'l' for a tuple, ...) — that row is the truth here,
-        # where the compile-time domain of a boxed dict is unknowable. This
-        # arm used to stamp a uniform 'p' over it ("dict keys are all
-        # char*"), so every runtime consumer that derives its ordering from
-        # the row — `mojo_min`/`mojo_max` over `min(d)`/`max(d)`, the sorted
-        # fallback — compared integer keys as string pointers: `max` never
-        # moved off the first key and a pointer-window key SIGSEGV'd in the
-        # compare. The _maybe_kinds_vals marker below tells loop/accessor
+        # Per-slot runtime typing: dict keys are all char*. The kind byte
+        # marks every slot as 'p' (str) so mojo_list_get_boxed answers
+        # correctly; the _maybe_kinds_vals marker tells loop/accessor
         # readers to ask the runtime rather than trust one compile-time
         # element type (the merged temp also carries set/list/box branches).
+        gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
+                       [('MojoList *', result), ('char', gen._new_val('char', "(char)'p'"))])
         gen._word_mark_slot_kinds(result)
         # NO `gen._elem_types[result]` here, and that is load-bearing rather
         # than an omission. This arm merges FOUR different containers into one
@@ -8310,11 +7886,11 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         # `generator_pops_heterogeneous_tagged_stack` and
         # `generator_pops_stack_two_level_tuple_unpack` both went from `7/99/3`
         # to `4382923312/99/4382923328` on that one line. The
-        # `src_type == 'MojoDict *'` arm above can record the key domain's
-        # element type because there is exactly one arm. An element type that
-        # is only knowable per runtime branch needs a per-slot runtime read
-        # (`mojo_list_get_boxed`), which is the open half —
-        # CODEGEN_materialized_container_has_no_element_type
+        # `src_type == 'MojoDict *'` arm above can record `char *` because
+        # there is exactly one arm. An element type that is only knowable per
+        # runtime branch needs a per-slot runtime read (`mojo_list_get_boxed`
+        # + the tagged reader `_tagged_dyn_read` consumes), which is the open
+        # half — CODEGEN_materialized_container_has_no_element_type
         # (list of a boxed dict reads key addresses instead of strings).
         gen._goto(bb_after)
         gen._emit_label(bb_not_dict)
@@ -8492,43 +8068,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     mojo_repr_list_ints (mirrors mojo_repr_list_doubles's structure,
     no None-sentinel check) whenever the element type is known to be
     int64_t.
-
-    PRECEDENCE: a value whose slot kinds this compile RECORDED
-    (`gen._word_has_slot_kinds`) answers `mojo_repr_list_kinds` before every
-    static branch below. Those branches read `_elem_types` /
-    `_nested_elem_types`, which are GUESSES taken when a literal was built;
-    a mutated list outgrows the guess — `nums = [1, 2]; nums += [3];
-    nums.append([]); print(nums)` still has `_elem_types['nums'] ==
-    'MojoList *'` and `_nested_elem_types['nums'] == 'int64_t'` from the
-    literal, so the nested-intlists branch claimed it and the appended []
-    printed its address. `mojo_repr_list_kinds` reads the recorded per-slot
-    kinds (the value's own row when the static table has no pattern) and
-    falls back to the int accessor for a slot the kinds string does not
-    cover, so it is exact for every list whose kinds are known. The static
-    branches stay for values that carry no kinds at all.
     """
-    # The recorded per-slot kinds describe the list as it is NOW; a literal's
-    # nested-element guess describes only its first, unmutated shape. This is
-    # first, before any `_elem_types`/`_nested_elem_types` read.
-    #
-    # ...BUT only when this compile also knows the element TYPE. A
-    # `d.items()` / `zip` / `enumerate` result carries the slot-kinds MARK --
-    # the pair's value kind rides on each PAIR's own row, for the for-loop's
-    # tuple unpack -- while the list ITSELF has no element type and no runtime
-    # row: `mojo_dict_items` / `mojo_zip` append their pairs with
-    # `mojo_list_append_int`, which records none. Routing that mark to
-    # `mojo_repr_list_kinds` read every pair slot through the int fallback and
-    # printed the pair ADDRESSES (`list(zip(names, ages))` ->
-    # `[4376671104, ...]`, containers/19, /31, funcs/37, min/ptr_print). With
-    # no element type the value falls through to the generic `_mojo_repr_list`,
-    # which delegates to the kinds walker when a row EXISTS and otherwise
-    # renders each pair through its pair branch. A mutated literal
-    # (`nums.append([])`, element type 'MojoList *') keeps the mark winning --
-    # that is the case this precedence rule was added for (fe4c23239), and
-    # `_elem_stored` answers None (not the `_elem_of` 'int64_t' default) for an
-    # untyped source, so the two cases separate on the element type alone.
-    if gen._word_has_slot_kinds(rav) and gimple_ctypes._elem_stored(gen, rav) is not None:
-        return 'mojo_repr_list_kinds'
     # A list drained from a tagged-word generator carries its own per-slot kinds.
     if isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded):
         return 'mojo_repr_list_kinds'
@@ -8538,14 +8078,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # `None` instead of `0`. Route to the pair-aware helpers, choosing the
     # one for the SECOND slot's statically known type (a double and an int
     # are indistinguishable in the raw slot).
-    #
-    # Presence test then indexed read, never `.get(rav)`: an untyped `.get()`
-    # miss in the compiled compiler is the truthy None box, which this
-    # decision would go on to treat as a recorded value.
-    if rav in gen._nested_elem_types:
-        nested = gen._nested_elem_types[rav]
-    else:
-        nested = None
+    nested = gen._nested_elem_types.get(rav)
     if isinstance(nested, list) and len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(nested[0]):
         if gimple_ctypes.TypeLattice.is_double(nested[1]):
             return 'mojo_repr_list_pairs_d'
@@ -8581,6 +8114,14 @@ def _list_repr_fn(gen, rav: str) -> str:
     if _struct_slot_kind_bytes(gen, rav) is not None:
         return 'mojo_repr_list_kinds'
     et = gimple_ctypes._elem_stored(gen, rav)
+    # A value that MAY hold slots of different kinds, whose kinds the codegen
+    # cannot name statically, is a derived list: `list(t)`, `t[:]`, `t + t` of
+    # a mixed `struct.unpack` result, or a copy of a mixed literal. Its kinds
+    # travel on the value (`mojo_list_set_kinds`), so the kinds-aware helper
+    # reads them from the runtime row (see `_list_repr_call`). The single
+    # list-wide ctype below is exact only for a list that really is uniform.
+    if gen._word_has_slot_kinds(rav) and (gimple_ctypes.TypeLattice.is_word(et) or gimple_ctypes.TypeLattice.is_double(et)):
+        return 'mojo_repr_list_kinds'
     if gimple_ctypes.TypeLattice.is_double(et):
         return 'mojo_repr_list_doubles'
     if gimple_ctypes.TypeLattice.is_word(et):
@@ -8851,17 +8392,6 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # the integer word the literal lowers to.
     if enode is not None and gen._is_none_literal(enode):
         return gen._new_val('char *', gen._intern_string('None'))
-    # A PEP 750 Template / Interpolation is not a word this dispatch knows:
-    # casting the pointer to int64_t printed its address. Its `str()` is the
-    # runtime `Template(...)` / `Interpolation(...)` repr, the same spelling
-    # `myinterpreter.MojoTemplate.__str__` gives, so `print(t)`, `str(t)` and
-    # an f-string `f'{t}'` all agree with `fire.py run`.
-    if gimple_ctypes.TypeLattice.is_tstr_template(et):
-        return gen._call_expr('char *', 'mojo_template_repr',
-                              [('MojoTStrTemplate *', ev)])
-    if gimple_ctypes.TypeLattice.is_tstr_interpolation(et):
-        return gen._call_expr('char *', 'mojo_interpolation_repr',
-                              [('MojoTStrInterpolation *', ev)])
     if gimple_ctypes.TypeLattice.is_cstr(et):
         return ev
     # A value this codegen KNOWS is a Python bool, decided BEFORE the
@@ -9272,6 +8802,9 @@ def struct_instance_truthiness(gen, sn: str, ctype: str, val: str):
 
 def _to_int64(gen, ctype: str, val: str) -> str:
     """Cast val to int64_t; emits to a temp so the result is always an lvalue."""
+    _td = _tagged_dyn_read(gen, val, 'int')
+    if _td is not None:
+        return _td
     # A value read out of a heterogeneous container at an index that is not a
     # compile-time constant may be a BOX (see mojo_list_get_boxed) — a heap
     # cell, because a float has no int64_t spelling. Every int64_t consumer
@@ -10677,34 +10210,14 @@ def _restore_binding(gen, name, saved):
 
 def _compr_set_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     _iv = _as_str(it_val)   # see _compr_list_loop
-    # The source set's element DOMAIN picks the read, exactly as `_gen_for_set`
-    # (the `for` statement over a set) does for the same three domains:
-    #
-    #  * str (tag 1): must round-trip its elements as `char *` — reading them
-    #    back with mojo_set_iter_val_int tags the pointer bits 'int', so a
-    #    later `x in frozenset` via mojo_set_contains_str misses every element.
-    #  * bytes (tag 2): the slot is a NUL-terminated CONTENT copy, and its
-    #    `val_i` sibling is 0 by construction — `mojo_set_iter_val_int` answers
-    #    the int view of a str slot but has no bytes arm, so it handed back 0
-    #    for every bytes element. Measured: `{x for x in {b'k', b'z'}}` was a
-    #    one-element set of 0 (the filter form `{x for x in g if x == b'k'}`
-    #    was empty), while `for x in g:` was right. Re-materialize the element
-    #    through `mojo_set_val_bytes`, the accessor that exists for this tag.
-    #  * int (tag 0): the bare word.
-    # A source set that may hold `None` (tag 3) must round-trip its elements
-    # as BOXED words (`mojo_set_iter_val_boxed`): the int read spells a
-    # tag-3 slot as the int 0, so `{x for x in {None, 1}}` built `{0, 1}`
-    # (`set_may_contain_none`). The boxed read answers every other tag with
-    # the word that tag's consumers already read, so it subsumes the str and
-    # bytes arms for a None-bearing set.
+    # A source set of strings (e.g. `frozenset({'a','b'})`) must round-trip
+    # its elements as `char *` — reading them back with mojo_set_iter_val_int
+    # tags the pointer bits 'int', so a later `x in frozenset` via
+    # mojo_set_contains_str misses every element.
     _sv_elem = _as_str(gen._elem_of(_iv))
     _sv_is_str = (gimple_ctypes.TypeLattice.is_cstr(_sv_elem))
-    _sv_is_bytes = (gimple_ctypes.TypeLattice.is_bytes(_sv_elem))
-    _sv_may_none = set_may_contain_none(gen, _iv)
     saved_target = _compr_bind_target(gen, _as_str(gen0.target),
-                                    'int64_t' if _sv_may_none
-                                    else ('MojoBytes *' if _sv_is_bytes
-                                          else ('char *' if _sv_is_str else 'int64_t')))
+                                    'char *' if _sv_is_str else 'int64_t')
     iter_t = gen._new_temp('MojoSetIter *')
     more_t = gen._new_temp('int')
     gen._rt_into(iter_t, 'mojo_set_iter_new', [_iv])
@@ -10716,23 +10229,7 @@ def _compr_set_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     cond_t = gen._cmp(more_t, '!=', '0')
     gen._cond_goto(cond_t, bb_body, bb_after)
     gen._emit_label(bb_body)
-    if _sv_may_none:
-        # The tag-aware read, marked exactly as `_compr_list_loop` marks its
-        # kinded-list read: boxed (print/str dispatch by the box's kind) and
-        # maybe-none (an `is None` / `== None` on the target asks the box,
-        # `mojo_word_is_none`), deliberately NOT tagged -- a str slot's read
-        # is its bare `char *`, which a tagged mark spelled by its address.
-        gen._rt_into(gen._cname(gen0.target), 'mojo_set_iter_val_boxed', [iter_t])
-        gen._word_mark_boxed(gen._cname(_as_str(gen0.target)))
-        gen._word_mark_maybe_none(gen._cname(_as_str(gen0.target)))
-    elif _sv_is_bytes:
-        # `mojo_set_val_bytes` takes the backing SLOT INDEX, not the iterator,
-        # and the loop body is the only place that index is still the current
-        # one. Same two calls as `_gen_for_set`'s tag-2 arm.
-        _slot = gen._new_temp('int64_t')
-        gen._rt_into(_slot, 'mojo_set_iter_pos', [iter_t])
-        gen._rt_into(gen._cname(gen0.target), 'mojo_set_val_bytes', [_iv, _slot])
-    elif _sv_is_str:
+    if _sv_is_str:
         gen._rt_into(gen._cname(gen0.target), 'mojo_set_iter_val_str', [iter_t])
     else:
         gen._rt_into(gen._cname(gen0.target), 'mojo_set_iter_val_int', [iter_t])
@@ -11128,23 +10625,6 @@ def note_set_elem_kind(gen, set_name: str, kind: str) -> None:
         gen._word_mark_slot_kinds(_nm)
 
 
-def set_may_contain_none(gen, set_name: str) -> bool:
-    """Could iterating `set_name` yield a `None` member (tag 3)? The
-    compile-time evidence is the recorded element kinds: a set that received
-    a `None` element -- a literal, an `.add(None)` / `.add(<None local>)`, a
-    comprehension element that may be the None box -- has 'n' in its kinds
-    (carried onto the bound name by `carry_value_info`). Such a set must
-    iterate through `mojo_set_iter_val_boxed`: the int read spells a tag-3
-    slot as the int 0, which is how `for x in {None}: print(x)` printed `0`.
-    A set with no recorded kinds (a parameter, a call result) answers False
-    and keeps its typed read, exactly as a list with no kinds row does."""
-    for _nm in (_as_str(set_name), _as_str(gen._cname(_as_str(set_name)))):
-        _ks = gen._set_elem_kinds.get(_nm)
-        if _ks and 'n' in _ks:
-            return True
-    return False
-
-
 # ── module-scope `globals()` ────────────────────────────────────────────────
 #
 # `globals()` at module scope is the one name-table query the compiled path
@@ -11427,36 +10907,6 @@ def _mg_write_compatible(field_t: str, val_t: str) -> bool:
             or (field_t in _floats and val_t in _floats))
 
 
-def _mg_arm_guard(field_t: str, val_t: str):
-    """How a `globals()[key] = value` arm for a field of type `field_t` is
-    taken for a value of type `val_t`.
-
-    None: the arm is omitted -- the value cannot be stored in that field
-    without a lie (a `char *` into a float field, say).
-    'plain': the arm is taken on the key alone; the types agree.
-    'text-word': `val_t` is an integer word, which is what a loop variable
-    over a mixed-key dict is when the compiler cannot name its kind, and the
-    field is text. The word may be a string: a `char *` slot is read as a
-    kind-'p' box (`mojo_list_get_boxed`), so the arm is taken only when the
-    word IS text (`mojo_word_is_text` accepts a string box and a bare
-    registered string). Before this, such a value matched no arm and the store
-    refused for every module global, although the key named it.
-    'int-word': the same word into an integer field: taken only when the word
-    is NOT text, so a string is never written into an int global as its
-    pointer bits.
-    """
-    field_t = _as_str(field_t)
-    val_t = _as_str(val_t)
-    _ints = gimple_ctypes._SCALAR_INT_TYPES
-    if val_t in _ints and gimple_ctypes.TypeLattice.is_cstr(field_t):
-        return 'text-word'
-    if val_t in _ints and field_t in _ints:
-        return 'int-word'
-    if _mg_write_compatible(field_t, val_t):
-        return 'plain'
-    return None
-
-
 def lower_module_globals_setitem(gen, node) -> None:
     """`globals()[key] = value` at module scope -> a field dispatch.
 
@@ -11467,13 +10917,6 @@ def lower_module_globals_setitem(gen, node) -> None:
     loudly instead of dropping the store. Names whose field cannot hold this
     value kind are omitted from the chain for the same reason (`_mg_write_
     compatible`), so they too reach the refusal.
-
-    When the value's kind matches NO field at all the chain is empty and the
-    store can never write anything; that is refused at BUILD time (a
-    `RuntimeError` diagnostic naming the store), not deferred to a run-time
-    raise -- see the `if not _arms` branch (the text-into-int `globals()`
-    store: CPython rebinds the name, a compiled global is a single typed C
-    field that cannot change type).
     """
     _kt, _kv = gen.lower_expr(node.target.index)
     _kc, _key = gen._char_to_cstr(_kt, _kv, True, True)
@@ -11485,22 +10928,11 @@ def lower_module_globals_setitem(gen, node) -> None:
     _arms = []
     for _name in module_globals_bound_names(gen):
         _ft = gen._global_dst_ctype(_name)
-        _guard = _mg_arm_guard(_ft, _vt)
-        if _guard is None:
+        if not _mg_write_compatible(_ft, _vt):
             continue
         _lit = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
         _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_key}", _lit])
         _cond = gen._cmp(_cmp, '==', '0')
-        if _guard != 'plain':
-            # The value is a word of no statically known kind (a loop variable
-            # over a mixed-key dict). Its kind is decided at run time, the way
-            # `_repr_boxed_container` decides one: the arm is taken only for a
-            # word of the field's own kind. The text arm's payload is unwrapped
-            # by the coercion (`mojo_box_word` answers a string box's pointer).
-            _is_text = gen._rt_call('int', 'mojo_word_is_text', [f"{_v}"])
-            if _guard == 'int-word':
-                _is_text = gen._cmp(_is_text, '==', '0')
-            _cond = gen._binop('int', _cond, '&', _is_text)
         _arms.append((_name, _ft, _cond))
     for _i, (_name, _ft, _cond) in enumerate(_arms):
         if _i == 0:
@@ -11510,23 +10942,9 @@ def lower_module_globals_setitem(gen, node) -> None:
         gen._safe_coerce_emit(_vt, _ft, _v, _write_dest(gen, _name))
         build.end_block(gen)
     if not _arms:
-        # The value's kind matches NO module-global field, so this store can
-        # never write anything: the old code emitted a run-time
-        # `mojo_raise_not_implemented` here, so the program BUILT and then died
-        # the first time the store ran (the text-into-int `globals()` store --
-        # CPython rebinds the name to the value, the compiled path cannot). The
-        # compiled path rebinds a name by writing its single typed C field, and
-        # a field cannot change type, so there is nothing honest to emit for a
-        # value the fields cannot hold. Refuse the BUILD with a diagnostic
-        # naming the store rather than deferring the refusal to run time.
-        raise RuntimeError(
-            'error: globals()[name] = value cannot be compiled: the value is '
-            'of type ' + _as_str(_vt) + ', and no module global of this '
-            'compiled module has a field that can hold it -- each global is a '
-            'single typed C field, and the compiled path cannot re-type a '
-            'global at run time (CPython rebinds the name to the value). The '
-            'store would raise when it runs; the build is refused here '
-            'instead.')
+        gen._rt_void('mojo_raise_not_implemented',
+                     ['"globals()[name] = value: this compiled module has no '
+                      'assignable global field for that name"'])
     else:
         build.else_block(gen)
         gen._rt_void('mojo_raise_not_implemented',
@@ -12039,17 +11457,6 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
         return 0
     if _as_str(_pn[index]) in _names:
         return 1
-    # A BIGINT-receiving parameter (`_pv_collect_bigint`) keeps its box too:
-    # the word IS an 'I' box at run time, and `mojo_unbox_plain` on it is the
-    # low 64 bits of the value — forwarding `cmp2(a, 5)` inside
-    # `def fwd(a): return cmp2(a, 5)` truncated its argument to 0 before
-    # cmp2 ever saw it. The callee reads the slot as may-be-box, and a plain
-    # word argument (kept verbatim here as well) is answered correctly by
-    # every reader that asks `mojo_is_boxed`, so no call-site boxing is
-    # needed for this class.
-    _bt = _as_dict(getattr(gen, '_pv_param_bigint_obs', None) or {})
-    if param_value_key(_bare, _as_str(_pn[index])) in _bt:
-        return 1
     return 0
 
 
@@ -12399,54 +11806,15 @@ def _own_repr(gen, fn: str, value: str, out: list) -> str:
     return value
 
 
-def _repr_owned_by_callee(gen, struct_name: str) -> bool:
-    """True when `struct_name`'s plain `__repr__` is PROVEN to return a string
-    the caller owns: every `return` of its body was a fresh allocation, so the
-    repr shim frees it (`_repr_shim_tail`), and a caller that frees the result
-    is not freeing static or field storage.
-
-    The proof is `gen._repr_returns_fresh`, which `_gen_stmt_ReturnStmt` ANDs
-    down as the body is emitted. Two guards keep a call site from trusting a
-    verdict that is not final: a `__repr__` not yet emitted has no entry (the
-    call site may come before the method, since methods are emitted in module
-    order), and the method currently being emitted is still open, so its
-    entry says nothing yet (a `__repr__` that prints its own struct).
-    """
-    _key = f"{struct_name}___repr__"
-    if _as_str(getattr(gen, 'current_func_name', None)) == _key:
-        return False
-    return bool(gen._repr_returns_fresh.get(_key, False))
-
-
-def _peek_returns_niche_word(gen, struct_name: str) -> bool:
-    """True when `<struct>.peek`'s registered C return type is the nullable
-    pointer WORD that lowers `Optional[Pointer[...]]`.
-
-    The return type is what distinguishes the niche from a user method: the
-    peekable iterator's `peek` registers as `int64_t *` (an Optional[Pointer]
-    lowers to a nullable pointer word), while a user's `peek() -> Int`
-    registers as `int64_t`. The receiver's struct merely DEFINING `peek` says
-    nothing — the stdlib `_PeekableIterator` defines the niche method itself,
-    which is how a receiver test made `print(it.peek())` print the address
-    again (CODEGEN_peek_result_prints_raw_address).
-    """
-    _sym = gen._struct_method_csym(struct_name, 'peek', '')
-    _rt = gen.func_return_types.get(_sym)
-    return isinstance(_rt, str) and gimple_ctypes.TypeLattice.ends_with_star(_rt)
-
-
 def _peek_is_user_method(gen, call) -> bool:
     """True when a zero-argument `<obj>.peek()` call is a USER method, not the
     peekable iterator's `Optional[Pointer]` niche that `_gen_print` describes.
 
     The niche is recognised by the method NAME alone, which made a user class
-    with its own `peek()` print `Optional(Some)` for its int result. The
-    method's registered return type settles it: a pointer word is the niche, an
-    integer word is the user's method (see `_peek_returns_niche_word`). When the
-    receiver type is not resolvable here (a boxed module global, an untyped
-    container element), fall back to the call's own lowered C type, and only
-    then to "any struct in the program has a non-niche `peek`" — a program that
-    uses `peekable` alone must not be poisoned by a `peek` it does not call.
+    with its own `peek()` print `Optional(Some)` for its int result. The receiver
+    settles it: an object of a struct that defines `peek` is that method. An
+    unknown receiver is a user method when any struct in the program defines
+    `peek`, so the niche is only assumed where no such class exists.
     """
     fn = getattr(call, 'func', None)
     if not isinstance(fn, gimple_ctypes.MemberExpr):
@@ -12455,20 +11823,8 @@ def _peek_is_user_method(gen, call) -> bool:
     if isinstance(obj, gimple_ctypes.IdentExpr):
         rt = gen._type_of(_as_str(obj.name))
         if isinstance(rt, str) and gimple_ctypes.TypeLattice.ends_in_star(rt):
-            sn = rt[:-2]
-            if 'peek' in gen._struct_method_names.get(sn, ()):
-                return not _peek_returns_niche_word(gen, sn)
-            return False
-    try:
-        _crt = gen._quick_type(call)
-    except Exception:
-        _crt = None
-    if isinstance(_crt, str) and _crt:
-        return not gimple_ctypes.TypeLattice.ends_with_star(_crt)
-    for _s, _ms in gen._struct_method_names.items():
-        if 'peek' in _ms and not _peek_returns_niche_word(gen, _s):
-            return True
-    return False
+            return 'peek' in gen._struct_method_names.get(rt[:-2], ())
+    return any('peek' in ms for ms in gen._struct_method_names.values())
 
 
 def _gen_print(gen, args: list, kwargs: list = None):
@@ -12605,26 +11961,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # returns a fresh buffer. Release only when the word is not a boxed str.
     _owned_boxed_reprs: list = []
     for _pi, (atype, aval) in enumerate(parts):
-        # A PEP 750 Template / Interpolation value: `print(t)` is its
-        # `Template(strings=..., interpolations=...)` repr and
-        # `print(i)` an `Interpolation(...)` one. Neither type is a word
-        # this dispatch knows — a template pointer read as int64_t printed
-        # its address as a decimal (`-620293504` for `print(t)`) — so both
-        # are answered by their runtime reprs before any kind dispatch.
-        # Both helpers return a fresh heap string, released with the other
-        # owned reprs after the print.
-        if gimple_ctypes.TypeLattice.is_tstr_template(atype):
-            _tr = gen._call_expr('char *', 'mojo_template_repr',
-                                 [('MojoTStrTemplate *', aval)])
-            _owned_reprs.append(_tr)
-            resolved_parts.append(('char *', _tr))
-            continue
-        if gimple_ctypes.TypeLattice.is_tstr_interpolation(atype):
-            _ir = gen._call_expr('char *', 'mojo_interpolation_repr',
-                                 [('MojoTStrInterpolation *', aval)])
-            _owned_reprs.append(_ir)
-            resolved_parts.append(('char *', _ir))
-            continue
         # A value this codegen KNOWS is a Python bool is printed True/False
         # before any kind-dispatch arm below: `print(verbose)` on a parameter
         # whose declared default is `False` reached the runtime container
@@ -12648,6 +11984,50 @@ def _gen_print(gen, args: list, kwargs: list = None):
             resolved_parts.append(
                 ('char *', gen._call_expr('char *', 'mojo_repr_bool',
                                          [('_Bool', _bv)])))
+            continue
+        # A DYNAMIC tagged nested-generator-tuple element (see
+        # _lower_IdentExpr's _tagged_dyn_src branch): the real kind is only
+        # known at runtime, so emit a tag-dispatched repr — str passes the
+        # pointer straight through, list/dict go through their repr helpers,
+        # everything else formats the int/double word. Without this the
+        # generic numeric path printed the raw boxed word (modulefinder's
+        # `print(nm)` printed a pointer address).
+        _tdv = getattr(gen, '_tagged_dyn_vals', None)
+        if _tdv and aval in _tdv and gimple_ctypes.TypeLattice.is_int_word(atype):
+            box, pos = _tdv[aval]
+            _res = gen._new_temp('char *')
+            bb_str = gen._new_bb(); bb_chk3 = gen._new_bb()
+            bb_list = gen._new_bb(); bb_chk2 = gen._new_bb()
+            bb_dbl = gen._new_bb(); bb_int = gen._new_bb()
+            bb_done = gen._new_bb()
+            _tag = gen._rt_call('int64_t', 'mojo_tagged_tag_dyn', [f"(int64_t){box}", f"{pos}"])
+            _sp = gen._rt_call('char *', 'mojo_tagged_str', [f"(int64_t){box}", f"{pos}"])
+            _lp = gen._coerce_to_type(
+                'int64_t', 'MojoList *',
+                gen._rt_call('int64_t', 'mojo_tagged_list', [f"(int64_t){box}", f"{pos}"]))
+            _dp = gen._rt_call('double', 'mojo_tagged_double', [f"(int64_t){box}", f"{pos}"])
+            gen._cond_goto(f"{_tag} == 1", bb_str, bb_chk3)
+            gen._emit_label(bb_str)
+            gen._copy(_res, _sp)
+            gen._goto(bb_done)
+            gen._emit_label(bb_chk3)
+            gen._cond_goto(f"{_tag} == 3", bb_list, bb_chk2)
+            gen._emit_label(bb_list)
+            _lrfn, _lrargs = gen._list_repr_call(_lp)
+            _lrepr = gen._call_expr('char *', _lrfn, _lrargs)
+            gen._copy(_res, _lrepr)
+            gen._goto(bb_done)
+            gen._emit_label(bb_chk2)
+            gen._cond_goto(f"{_tag} == 2", bb_dbl, bb_int)
+            gen._emit_label(bb_dbl)
+            _sd = _sprintf_one(gen, '%g', _dp)
+            gen._copy(_res, f"{_sd}")
+            gen._goto(bb_done)
+            gen._emit_label(bb_int)
+            _s = _sprintf_one(gen, '%ld', aval)
+            gen._copy(_res, f"{_s}")
+            gen._emit_label(bb_done)
+            resolved_parts.append(('char *', _res))
             continue
         if (gimple_ctypes.TypeLattice.is_int_word(atype)
                 and gen._word_is_refs_none(aval)):
@@ -12847,66 +12227,13 @@ def _gen_print(gen, args: list, kwargs: list = None):
         if isinstance(atype, str) and gimple_ctypes.TypeLattice.ends_in_star(atype) and not gimple_ctypes.TypeLattice.is_voidp(atype):
             _psn = atype[:-2].strip()
             if _psn in gen.struct_field_types:
-                _pprefer = ('__str__', '__repr__')
-                # The print owns the dunder's result only when the dunder is
-                # `__repr__` and its body is proven to return fresh strings
-                # (`_repr_owned_by_callee`). Otherwise the result is shared,
-                # and nothing here may free it.
-                _pown = (user_dunder_repr_owner(gen, _psn, _pprefer) == '__repr__'
-                         and _repr_owned_by_callee(gen, _psn))
                 _pcall = user_dunder_repr_call(gen, _psn, atype, aval,
-                                               _pprefer, owned=_pown)
+                                               ('__str__', '__repr__'))
                 if _pcall is not None:
-                    if _pown:
-                        # Freed after the last `mojo_print` that copies it.
-                        _owned_reprs.append(_pcall)
                     resolved_parts.append(('char *', _pcall))
                     continue
         resolved_parts.append((atype, aval))
     parts = resolved_parts
-    # Printed arguments that are FRESH temps whose only consumer is this
-    # print (`print(s[1:4])`, `print(str(12))`, an f-string's final cat, a
-    # `str.replace` result, a list literal, ...): owed a free once the last
-    # `mojo_print` has copied out of them. Judged HERE, on the resolved
-    # parts index-aligned with `args`, with the same predicate every other
-    # consumer uses (`is_fresh_container_operand`): the node must be an
-    # expression that PRODUCES the value (never a name -- `t = s[1:4];
-    # print(t)` keeps its owner) and the value must still be in
-    # `_fresh_vals`. Values already owed a different release are excluded:
-    # the pooled transients in `_cstr_held` (released with
-    # `mojo_cstr_or_int_release`, never `free`d) and the repr buffers in
-    # `_owned_reprs` / `_owned_boxed_reprs` (freed below; some of those
-    # arms REPLACED `aval` with the repr temp, which is in `_fresh_vals`
-    # because the repr walkers are in `_FRESH_STRING_RETURNS`, and freeing
-    # it here too would be a double free). The frees themselves are emitted
-    # after the argument loop, before `_emit_end` -- after the LAST print
-    # that reads each value, separators included.
-    _fresh_print_args = []
-    for _fp_i in range(len(parts)):
-        if _fp_i >= len(args):
-            break
-        _fpt = parts[_fp_i][0]
-        _fpv = _as_str(parts[_fp_i][1])
-        _fp_skip = False
-        for _sk_i in range(len(_cstr_held)):
-            if _fpv == _as_str(_cstr_held[_sk_i][0]) or _fpv == _as_str(_cstr_held[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_boxed_reprs)):
-            if _fpv == _as_str(_owned_boxed_reprs[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_reprs)):
-            if _fpv == _as_str(_owned_reprs[_sk_i]):
-                _fp_skip = True
-        if _fp_skip:
-            continue
-        if not is_fresh_container_operand(gen, args[_fp_i], _fpv):
-            continue
-        _fp_dup = False
-        for _dp_i in range(len(_fresh_print_args)):
-            if _fpv == _fresh_print_args[_dp_i][1]:
-                _fp_dup = True
-        if not _fp_dup:
-            _fresh_print_args.append((_fpt, _fpv))
     # The `sep=` keyword's string, resolved ONCE before the argument loop
     # (the loop prints it between every pair of arguments). The default
     # (no sep given) keeps printing the ' ' literal it always did.
@@ -13144,36 +12471,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # separator prints in between read the previous argument's buffer too.
     for _or_i in range(len(_owned_reprs)):
         gen._rt_void('free', [f"{_owned_reprs[_or_i]}"])
-    # The printed arguments' own fresh temps (snapshotted above, after the
-    # resolution loop): every `mojo_print` that read one -- argument,
-    # separator and repr prints alike -- is emitted by now, and
-    # `mojo_print` copies out of its argument and never stores the pointer,
-    # so the free is safe here (before `_emit_end`, whose newline/literal
-    # reads none of them). Re-checked against the release lists as they
-    # stand NOW (the emission loop appended repr temps to `_owned_reprs`)
-    # and against `_fresh_vals` itself, so a value claimed or already
-    # released by an emission arm is never freed a second time; the
-    # `sep=` temp, already freed after `_emit_end` when `_sep_owned`, is
-    # likewise left to that release.
-    for _fp_i in range(len(_fresh_print_args)):
-        _fpt = _fresh_print_args[_fp_i][0]
-        _fpv = _as_str(_fresh_print_args[_fp_i][1])
-        if _fpv not in gen._fresh_vals:
-            continue
-        if sep_var is not None and _sep_owned and _fpv == _as_str(sep_var):
-            continue
-        _fp_skip = False
-        for _sk_i in range(len(_cstr_held)):
-            if _fpv == _as_str(_cstr_held[_sk_i][0]) or _fpv == _as_str(_cstr_held[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_boxed_reprs)):
-            if _fpv == _as_str(_owned_boxed_reprs[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_reprs)):
-            if _fpv == _as_str(_owned_reprs[_sk_i]):
-                _fp_skip = True
-        if not _fp_skip:
-            free_fresh_container(gen, _fpv, _fpt)
     _emit_end(print_fn)
     if _sep_owned:
         gen._rt_void('free', [f"{sep_var}"])

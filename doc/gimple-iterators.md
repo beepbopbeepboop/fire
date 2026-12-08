@@ -271,24 +271,7 @@ for key in config:
 
 #### GIMPLE Lowering
 
-The loop binds whatever the dict's KEYS ARE, decided from the same key-domain
-table `d.keys()`/`d.items()`/`sorted(d)` type their views with
-(`emit_infra.dict_loop_key_domain`). Three cases:
-
-- **`int`** (an annotated `Dict[Int, V]` name, or every observed key store a
-  proven integer): the integer iterator below, target `int64_t`;
-- **`str`** (every observed key store a string): the text iterator below,
-  `char *` — the fast path, and the only domain that reads key text;
-- **`mixed`** (only the runtime knows each slot's kind: a dict that crossed a
-  function call, an untyped key word): iterate the `mojo_dict_keys` view
-  `for k in d.keys()` builds, so a loop and a key view can never disagree
-  about whether a key is the integer/tuple/None OBJECT or its text. The target
-  is the boxed word every consumer dispatches on (`_gen_for_list`'s
-  kinds-aware read).
-
-A tuple target (`for a, b in d`) keeps the text iterator: it unpacks the
-key's characters, which a boxed key word cannot express. The comprehension
-lowering (`_compr_dict_loop` / `_lower_comprehension`) asks the same table.
+Uses dictionary iterator protocol with `mojo_dict_iter_*()` functions:
 
 ```c
 MojoDict *_config = ...;
@@ -314,11 +297,6 @@ L_post:
 L_after:
   mojo_dict_iter_free(_iter);
 ```
-
-For the integer domain the key read is `mojo_dict_iter_key_int(_iter)`
-(`int64_t`), and for `mixed` the loop iterates `mojo_dict_keys(_config)`
-with the same kinds-aware list read `for k in config.keys()` uses instead of
-this iterator.
 
 **Note**: If accessing both key and value:
 ```c

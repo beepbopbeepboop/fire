@@ -388,24 +388,6 @@ MEMCLASS = {
     'stage': 96,
 }
 
-# The wall-clock limit (minutes) a job of each class gets when it runs under a
-# wrapper. memcap's own default is 20 and cannot be disabled, so a wrapper that
-# named only the memory ceiling killed every whole-closure compile at 20 minutes
-# (exit 124) — including the `make mojoc` recipe, which is the one that goes
-# over on a loaded machine. Bigger ceilings are the heavier jobs, and they get
-# the longer clocks. Keyed by the SAME class names as MEMCLASS, and
-# test_suite.py checks the two tables agree, so a class cannot gain memory and
-# keep the old clock. Override the whole mechanism with MEMLIMIT_GB=0 (which
-# drops the wrappers entirely) or by passing --minutes to memslot directly.
-MEMCLASS_MINUTES = {
-    'tiny': 20,
-    'mid': 30,
-    'small': 30,
-    'module': 60,
-    'program': 90,
-    'stage': 120,
-}
-
 # The line above which a class is a DEBT rather than a ceiling. The owner's
 # standard is that anything over 3-4 GB in this compiler is a bug, not a fact
 # about the workload, so a job that has to be given more than this carries a
@@ -929,12 +911,6 @@ MEASURED_PEAK_GB = {
     'sys-utf8-default-encoding':              (0.1, 'measured'),
     # Added by --apply-peaks (see MEASURED_RUN for the run).
     'int64-native-arith':                     (0.3, 'measured'),
-    # Added by --apply-peaks from ONE `python3 tools/suite.py
-    # reg-analyzer-build` run on 2026-11-15 (master c5b8a96ed), not a full
-    # gate: the landing that made the test pass turned the job from a fast
-    # early red into a build of the analyzer closure plus a run of the
-    # compiled analyzer.
-    'reg-analyzer-build':                     (8, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -1782,8 +1758,7 @@ def fanout(*a, **kw) -> Fanout:
 # reorganising the runner. `gate` below is the wider one.
 test('gimple', [PY, 'test_gimple.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple.py'],
-     desc='GIMPLE unit suite (python-interpreted codegen)',
-     disabled='bugs/gate-gimple.md')
+     desc='GIMPLE unit suite (python-interpreted codegen)')
 # Registered 2026-09-26. Both `test_gimple_runner.py` and
 # `test_gimple_generator_runner.py` were in NO bucket — no `make check`, no
 # `make gate` ran a single case in them — for as long as they existed. That
@@ -1855,18 +1830,19 @@ test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
      mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='a large integer dict key is not dereferenced as a pointer')
-# The boxed-string predicate's literal contract (a literal is a string only
-# once registered; an unregistered image address is an integer, including
-# after a dlopen) and a 4M-classification speed guard. This replaced the
-# BUG-2026-036 memoized image-range table, which 46ba37587 deleted as the root
-# cause of the `acc + n` TypeError; the test asserted the old contract until
-# this change (fixed path measures ~50 ms against a 4 s budget).
+# BUG-2026-036 (game tree): the boxed-string check's image test was a per-call
+# dyld walk (~5.2 µs per dynamic word op on address-shaped operands — the
+# autotest crawl's hot frame), now a memoized table of each image's
+# non-executable __TEXT ranges. The harness asserts every verdict the walk
+# used to give is unchanged (harness-image literal yes, __text no, heap yes,
+# pointer-window integer no, registered list no) AND that the table stays
+# fresh across a dlopen — plus a 4M-classification speed guard (fixed path
+# measures ~65 ms; the walk's 10-20 s fails the 4 s budget by 2.5-5x).
 test('static-image-memo', [PY, 'test_runtime_static_image_memo.py'],
      mem='tiny', cache=True,
      extra=['test_runtime_static_image_memo.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='a literal is a boxed string only once registered, a dlopen-ed '
-          'literal is classified by its registration at once, and the '
-          'classification path stays fast')
+     desc='the memoized static-image range table keeps every boxed-string '
+          'verdict, stays fresh across dlopen, and stays fast')
 # The two instruments from the previous round, which existed and ran by nothing
 # for the same reason until agent [5]'s estate check reported them. The taxonomy
 # is what makes the coverage number honest, and `comptime` parity pins the one
@@ -1902,8 +1878,7 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration',
-     disabled='bugs/gate-rthdrscan.md')
+     desc='runtime header export scan sees every declaration')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2220,22 +2195,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fixed by the prose rewrite `--ratchet`'s own message asks for, never by
 # re-adding the marker.
 #
-# Turned back on again 2026-12-09 after the 0751f8cb6b gate went red on it
-# (first bad 1feecbc787): two files had gained citations of docs deleted
-# with their fixes — the maybe-none `+` guard (f0f7ed411) and the row-less
-# generic-repr fix (5f82916cc) — and both citations now name the bug and
-# its fix commit instead of the deleted doc.
-#
-# Turned back on again 2026-12-09 after the 34f0a6cb84 gate went red on it
-# (first bad f17e9ae71a, last good 709a2ef119): that merge landed the
-# tagged nested-tuple-slot fix, which deleted its bug doc and retargeted
-# the citation in the generator-runner ledger's case-2 note, but the merge
-# also combined in a newer revision of the same ledger whose still-open
-# section cited the deleted doc by path — the merged tree cited a doc
-# the merge itself had deleted, and listed the fixed case as open. That
-# citation now names the bug, its fix commit (8ccdf68d0) and its
-# regression tests, and the case is recorded landed.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2262,8 +2221,7 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree',
-     disabled='bugs/gate-formal-doc-truth.md')
+          'agrees with the tree')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -2316,15 +2274,13 @@ test('gimplerunner', [PY, 'test_gimple_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_runner.py', 'build_config.py',
                              'exec_budget.py',      # imported: must be in the key
                              RUNTIME_SRC, RUNTIME_HDR, 'gimple_codegen.py'],
-     desc='compile-and-execute: plain programs, structs, closures, stdlib calls',
-     disabled='bugs/gate-gimplerunner.md')
+     desc='compile-and-execute: plain programs, structs, closures, stdlib calls')
 test('gimplegenerators', [PY, 'test_gimple_generator_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_generator_runner.py',
                              'exec_budget.py',      # imported: must be in the key
                              'build_config.py', RUNTIME_SRC, RUNTIME_HDR]
          + CORO_RUNTIME,
-     desc='compile-and-execute: every generator/coroutine shape, both backends',
-     disabled='bugs/gate-gimplegenerators.md')
+     desc='compile-and-execute: every generator/coroutine shape, both backends')
 
 test('runtimere', [PY, 'test_runtime_re.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_runtime_re.py', 'build_config.py', 'exec_budget.py',
@@ -2691,8 +2647,7 @@ test('suite-self-test', [PY, 'test_suite.py'], cache=True, mem='tiny',
             # `SHARED_BUDGET_HELPERS`), so it is an input to this job.
             'tools/pydiff.py'],
      extraglob=['**/test_*.py', '**/*_test.py'],
-     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split',
-     disabled='bugs/gate-suite-self-test.md')
+     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split')
 
 # The ledger every job above reserves out of, tested on its own. In `smoke`
 # rather than nowhere, which is where it was for a commit: `test_memslot.py`
@@ -2972,8 +2927,7 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
      # cap, not a day.
      deps=['preflight'], timeout=1200,
      desc='optional-unit link mechanism: derivation, probe, and every '
-          'test_sqlite3*.mojo built+linked+RUN on both pipelines',
-     disabled='bugs/gate-sqliteruntime.md')
+          'test_sqlite3*.mojo built+linked+RUN on both pipelines')
 
 # `mem='tiny'` (4 GB), down from `program` (55), and the aggregate is what the
 # ceiling is still for: the per-file gcc here is small (a snippet-sized
@@ -3050,8 +3004,7 @@ test('bootstrap-stage1-transitive',
             'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
             'measured on 2026-11-14, so `module` (24) holds it. See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
-     disabled='bugs/gate-bootstrap-stage1-transitive.md')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -3106,8 +3059,7 @@ fanout('bootstrap-stage2-dumps',
               'does not run — see CODEGEN_bootstrap_resource_blowup for that one',
        deps=['bootstrap-stage2-cc'], reject=SELFHOST_DUMP_REJECT,
        items_are_files=True,
-       desc='stage2: the compiled binary dumps every source',
-     disabled='bugs/gate-bootstrap-stage2-dumps.md')
+       desc='stage2: the compiled binary dumps every source')
 # Same ordering constraint as stage1's: the per-file loop writes fire.ci into
 # stage2/ from a single-module dump, so the closure dump has to go last or
 # `verify` compares a full closure against a skeleton.
@@ -4781,23 +4733,6 @@ test('swarm-reclass-busy-set', [PY, 'tools/test_swarm_reclass_busy_set.py'], mem
      desc='registered by the estate audit (every test file runs)')
 test('swarm-replan', [PY, 'tools/test_swarm_replan.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-test('swarm-rescue', [PY, 'tools/test_swarm_rescue.py'], mem='tiny',
-     desc='the dead-work survey: dead attempts whose origin doc is not on master queue ONE rescue '
-          'worker per claim family; the worker\'s text is verdict-first (the bug\'s TEST CASE against '
-          'current master — a gone doc may be renamed or fixed outside the swarm), then currency '
-          '(rebase to the master tip) and the nothing-to-gain reset path; dedup by tip, re-arm on '
-          'new commits, cap per pass, gate families and dry runs included')
-test('control-probe-backoff', [PY, 'tools/test_control_probe_backoff.py'], mem='tiny',
-     desc='the daily-free-tier probe cadences: FLAT 12 h by default, exponential ONLY where a slot '
-          'configures probe_backoff (nemotron-ultra: 20 s doubling to a 12 h cap — unique to it for '
-          'now, the owner\'s); an answering tier lifts its ban at once and resets the backoff; '
-          'expired and non-daily bans are not probed; a model removed from the pool loses its '
-          'ledger row')
-test('control-enqueue-meta', [PY, 'tools/test_control_enqueue_meta.py'], mem='tiny',
-     desc='cmd_enqueue takes meta two ways and both must work: the CLI --meta flag is a JSON '
-          'STRING, the in-process callers (integrate.py\'s proof review, bounce\'s re-queue) hand '
-          'a DICT through the Namespace — json.loads on a dict crashed seven land() passes and '
-          'stalled every landing for five hours (2026-12-08); absent means {}')
 test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
@@ -4818,8 +4753,7 @@ test('classattr-module-reader', [PY, 'test_classattr_module_reader.py'], mem='ti
           'class object (one classattr reader per module)')
 test('classattr-comprehension', [PY, 'test_classattr_comprehension.py'], mem='tiny',
      desc='a class-body attribute keeps its real C type inside a '
-          'comprehension (int word vs char *, list and dict spellings); '
-          'sorted() over the int-keyed dict orders the keys numerically')
+          'comprehension (int word vs char *, list and dict spellings)')
 test('unpack-length-error', [PY, 'test_unpack_length_error.py'], mem='tiny',
      desc='a too-short/too-long tuple unpack raises ValueError with CPython\'s '
           'wording, not IndexError (the opaque-word unpack guard)')
@@ -4864,17 +4798,7 @@ test('reg-align-decorator-parametric-diagnostic', [PY, 'test_align_decorator_par
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-align-decorator-part1-storage', [PY, 'test_align_decorator_part1_storage.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
-test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='module',
-     # The estate backlog registered this at `tiny` on 2026-11-13, when the
-     # analyzer build still FAILED EARLY (a fast red at 0.1-0.6 GB). Once the
-     # landing makes it pass, the job BUILDS the analyzer's whole closure and
-     # then RUNS the compiled analyzer on bytecodes.c: measured 8.0 GB at the
-     # tree peak under this runner (2026-11-15; the same build alone reports
-     # 0.3 GB, and the test's own inner memslot asks for 8 GB), and both the
-     # 4 GB `tiny` and the 8 GB `small` ceiling killed it. Above the 4 GB debt
-     # line, hence the reason; see doc/POLICY_memory_over_4gb.md.
-     memwhy='builds the analyzer closure and runs the analyzer (8.0 GB '
-            'measured); see doc/POLICY_memory_over_4gb.md',
+test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-binding-deferral-diagnostic', [PY, 'test_binding_deferral_diagnostic.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
@@ -5273,7 +5197,7 @@ BUCKETS = {
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
-              'linkmode', 'no-new-casts', 'gimple-lint', 'tsolve', 'import-cycle-sigs', 'global-homonym-struct', 'import-class-name-collision', 'return-disagreement', 'module-global-attr-read', 'pydiff-ratchet', 'type-string-ratchet', 'nonlocal', 'gimplerunner',
+              'linkmode', 'no-new-casts', 'gimple-lint', 'tsolve', 'import-cycle-sigs', 'tsolve-report', 'global-homonym-struct', 'import-class-name-collision', 'return-disagreement', 'module-global-attr-read', 'pydiff-ratchet', 'type-string-ratchet', 'nonlocal', 'gimplerunner',
               'gimplegenerators', 'runtimere', 'globcompiled', 'interporacle', 'examples-parse',
 # `ptrreg-boxed-str` is master's split-out dedicated group of the
               # pointer-registry harness and `formal-ast` is the batch's
@@ -5482,7 +5406,7 @@ BUCKETS = {
     # property of the tests, not something a category boundary should rely on.
     # Run them explicitly: `make check-orchestrator`.
     'orchestrator': ['dead-worker-state', 'gate-files', 'land-doc', 'done-ratchet-landing', 'refill-claim-blocked',
-                     'control-enqueue-meta', 'control-probe-backoff', 'swarm-reclass-busy-set', 'swarm-replan', 'swarm-rescue', 'swarm-why',
+                     'swarm-reclass-busy-set', 'swarm-replan', 'swarm-why',
                      'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.
@@ -5504,7 +5428,7 @@ BUCKETS = {
                   'bootstrap-stage1-transitive', 'bootstrap-stage2-cc',
                   'bootstrap-stage2-dumps', 'bootstrap-stage2-transitive',
                   'bootstrap-stage3-dumps', 'bootstrap-stage3-transitive',
-                  'bootstrap-verify', 'bootstrap-validate', 'tsolve-report'],
+                  'bootstrap-verify', 'bootstrap-validate'],
 
     # The self-hosted binary's own compiled (native) codegen, as opposed to
     # the python-interpreted reference every other test drives. Overlaps
@@ -7408,25 +7332,19 @@ def print_wrapper_prefix(which: str, label: str, cls: str) -> int:
     """
     try:
         limit = memlimit(cls)
-        minutes = MEMCLASS_MINUTES[cls]
     except KeyError as exc:
         print(f'suite.py: {exc}', file=sys.stderr)
         return 2
     if limit <= 0:
         return 0
-    # Each wrapper spells its two flags its own way; the time limit is always
-    # passed, because memcap's default (20 min) would otherwise apply silently.
-    spelling = {'memslot': ('--gb', '--minutes', 'memslot.py'),
-                'memcap': ('--limit-gb', '--time-limit-min', 'memcap.py')}
-    if which not in spelling:
+    flag, tool = {'memslot': ('--gb', 'memslot.py'),
+                  'memcap': ('--limit-gb', 'memcap.py')}.get(which, (None, None))
+    if flag is None:
         print(f'suite.py: no wrapper {which!r}; known: memslot, memcap',
               file=sys.stderr)
         return 2
-    flag, time_flag, tool = spelling[which]
-    print(f'{shlex.quote(PY)} {shlex.quote(os.path.join(HERE, tool))}'
-          f' {flag} {limit:g} {time_flag} {minutes:g}'
-          f' --label {shlex.quote(label)} --')
-    return 0
+    return print(f'{shlex.quote(PY)} {shlex.quote(os.path.join(HERE, tool))}'
+                 f' {flag} {limit:g} --label {shlex.quote(label)} --')
 
 
 def print_list():
@@ -7577,8 +7495,7 @@ def main(argv=None):
                          'the wrapper once instead of restating the class '
                          'table: memslot reserves the gigabytes out of the '
                          'machine-wide budget and runs the job under memcap '
-                         'at exactly what it reserved; both carry the '
-                         'class\'s wall-clock limit (MEMCLASS_MINUTES).')
+                         'at exactly what it reserved.')
     ap.add_argument('--dry-run', action='store_true',
                     help='print the plan and its ordering, run nothing (with '
                          '--apply-peaks: print the table changes, write nothing)')

@@ -332,10 +332,6 @@ def _gen_stmt_FromImportStmt(gen, node):
         for _fip1 in (getattr(node, 'name_alias_strs', None) or []):
             name = gimple_ctypes._fi_name(_fip1)
             alias = gimple_ctypes._fi_alias(_fip1)
-            if _is_dead_handler_import(gen, _as_str(alias if alias else name)):
-                # Dead `except` handler re-import: the try body binds this
-                # name statically (see `_collect_body_import_arms`).
-                continue
             # Qualify by the module that DEFINES the name, not the one this
             # statement names. A module that only RE-EXPORTS the name (a
             # package `__init__.py`) is not the module it was compiled
@@ -371,8 +367,6 @@ def _gen_stmt_FromImportStmt(gen, node):
         # the `/* from .<mod> */` re-export externs by ADDRESS, differently
         # every run.
         symbol_name = _as_str(alias if alias else name)
-        if _is_dead_handler_import(gen, symbol_name):
-            continue
         # A compiled free-function generator reached through a
         # function-body-scoped cross-module import: bind it exactly like
         # the top-level registration loop does (shared _generator_home_api,
@@ -2759,7 +2753,7 @@ def _effective_def_name(gen, module: str, declared_name, symbol) -> str:
     (`<module_qualifier>_<name>_<6 hex>`), which is the spelling the store uses.
     """
     _n = _as_str(declared_name)
-    if _n and not gimple_ctypes.TypeLattice.is_none_type(_n) and _n != 'unknown':
+    if _n and _n != 'None' and _n != 'unknown':
         return _n
     _sym = _as_str(symbol)
     from mojo.middle.module_shared import module_qualifier
@@ -3648,51 +3642,9 @@ def _pop_import_scope(gen) -> None:
 
 
 
-def _statically_bound_import_names(gen, stmts) -> set:
-    """Local names that the top-level `from M import N` statements of `stmts`
-    bind to a STATICALLY resolved definition (a sibling or stdlib function
-    with a home module). Used for a `try` body: a name it binds this way
-    cannot fail to import, so the `except` handlers that re-bind it are dead
-    code and must not bind it (see `_collect_body_import_arms`)."""
-    out = set()
-    for st in stmts or []:
-        if not isinstance(st, gimple_ctypes.FromImportStmt) or getattr(st, 'wildcard', False):
-            continue
-        for _fip in (getattr(st, 'name_alias_strs', None) or []):
-            nm = gimple_ctypes._fi_name(_fip)
-            alias = gimple_ctypes._fi_alias(_fip)
-            if gen._find_symbol_home_module(st.module, nm, 'fn'):
-                out.add(gimple_ctypes._as_str(alias if alias else nm))
-    return out
-
-
-def _push_dead_handler_imports(gen, names: set) -> None:
-    """Enter the lowering of an `except` handler whose try body statically
-    binds `names`: while it is open, `_gen_stmt_FromImportStmt` does not
-    rebind those names (the handler is unreachable, and its rebinding would
-    otherwise pin every post-construct reference to the dead arm's symbol)."""
-    _stack = getattr(gen, '_dead_handler_import_stack', None)
-    if _stack is None:
-        _stack = []
-        gen._dead_handler_import_stack = _stack
-    _stack.append(names)
-
-
-def _pop_dead_handler_imports(gen) -> None:
-    gen._dead_handler_import_stack.pop()
-
-
-def _is_dead_handler_import(gen, local: str) -> bool:
-    for _names in (getattr(gen, '_dead_handler_import_stack', None) or []):
-        if local in _names:
-            return True
-    return False
-
-
 def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                                   nested_defs: list | None = None,
-                                  sibling_homes: dict | None = None,
-                                  skip_names: set | None = None) -> None:
+                                  sibling_homes: dict | None = None) -> None:
     """Record every `from X import ...` in a function body into `scope`
     (the lexical scope of that body), so a bare-name reference anywhere in
     the body resolves to the module its lexically-closest import statement
@@ -3805,11 +3757,6 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                 if not q:
                     continue
                 _local_nm = alias if alias else nm
-                if skip_names is not None and _local_nm in skip_names:
-                    # A dead `except` handler's re-import of a name its
-                    # try body binds statically: see
-                    # `_collect_body_import_arms`.
-                    continue
                 if sibling_homes is not None:
                     # This arm is one of several MUTUALLY EXCLUSIVE arms (see
                     # `_collect_body_import_arms`). Two arms binding one local
@@ -3887,18 +3834,16 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                 _arms.append(_eb)
             if stmt.else_body:
                 _arms.append(stmt.else_body)
-            _collect_body_import_arms(gen, _arms, scope, nested_defs,
-                                      skip_names)
+            _collect_body_import_arms(gen, _arms, scope, nested_defs)
         elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt, gimple_ctypes.WithStmt)):
             # Sequential with their surroundings, but still inside THIS arm —
             # so the arm registry travels with them (a bare `gen.` delegate
             # call would drop it: the delegate has no such slot).
             _collect_body_import_bindings(gen, stmt.body, scope, nested_defs,
-                                          sibling_homes, skip_names)
+                                          sibling_homes)
             if getattr(stmt, 'else_body', None):
                 _collect_body_import_bindings(gen, stmt.else_body, scope,
-                                              nested_defs, sibling_homes,
-                                              skip_names)
+                                              nested_defs, sibling_homes)
         elif isinstance(stmt, gimple_ctypes.TryStmt):
             # body+else is ONE arm (the else runs only after the body
             # completed), each handler is its own arm, and `finally` is
@@ -3910,32 +3855,16 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
             for _s0 in (getattr(stmt, 'else_body', None) or []):
                 _arm0.append(_s0)
             _arms.append(_arm0)
-            # A handler runs only when the try body raised. A name the try
-            # body binds to a STATICALLY resolved definition cannot fail to
-            # import, so every handler re-binding of it is dead: skip it
-            # there (in this pre-scan and, via `_is_dead_handler_import`, in
-            # the body pass). Left in, the handler's binding is the last one
-            # written and pins the post-construct reference to the dead arm.
-            _dom = _statically_bound_import_names(gen, _arm0)
-            _arm_skips = [skip_names]
             for h in stmt.handlers:
                 _arms.append(getattr(h, 'body', None) or [])
-                _hskip = set(_dom)
-                for _x in (skip_names or ()):
-                    _hskip.add(_x)
-                _arm_skips.append(_hskip)
-            _collect_body_import_arms(gen, _arms, scope, nested_defs,
-                                      arm_skips=_arm_skips)
+            _collect_body_import_arms(gen, _arms, scope, nested_defs)
             if getattr(stmt, 'finally_body', None):
                 _collect_body_import_bindings(gen, stmt.finally_body, scope,
-                                              nested_defs, sibling_homes,
-                                              skip_names)
+                                              nested_defs, sibling_homes)
 
 
 def _collect_body_import_arms(gen, arms: list, scope: dict,
-                              nested_defs: list | None = None,
-                              skip_names: set | None = None,
-                              arm_skips: list | None = None) -> None:
+                              nested_defs: list | None = None) -> None:
     """Record the import bindings of mutually exclusive statement `arms`.
 
     Each arm is walked against a snapshot of the scope OUTSIDE the compound
@@ -3969,9 +3898,7 @@ def _collect_body_import_arms(gen, arms: list, scope: dict,
     note)."""
     if len(arms) <= 1:
         if arms:
-            _collect_body_import_bindings(
-                gen, arms[0], scope, nested_defs, None,
-                arm_skips[0] if arm_skips is not None else skip_names)
+            gen._collect_body_import_bindings(arms[0], scope, nested_defs)
         return
     _base = {}
     for _k in scope:
@@ -3990,9 +3917,7 @@ def _collect_body_import_arms(gen, arms: list, scope: dict,
         # Direct module-level call, NOT the `gen.` delegate: the delegate's
         # signature has no `sibling_homes` slot (it lives in gimple_codegen.py),
         # and the arm registry must reach the walk.
-        _collect_body_import_bindings(
-            gen, arms[_i], scope, nested_defs, _sib,
-            arm_skips[_i] if arm_skips is not None else skip_names)
+        _collect_body_import_bindings(gen, arms[_i], scope, nested_defs, _sib)
         for _k in scope:
             if _k in _disagreed:
                 continue
@@ -4758,8 +4683,6 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
                     none_default_params=ginf.param_none_default_word_names(
                         gen, node, _as_str(node.name)),
                     mixed_field_params=ginf.param_mixed_field_names(
-                        gen, _as_str(node.name)),
-                    bigint_params=ginf.param_bigint_names(
                         gen, _as_str(node.name)))
     # Per-FUNCTION record of which locals hold a beta-reducible
     # capturing lambda (see mojo/middle/lambdareduce). Cleared here,
@@ -6526,8 +6449,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                         gen, node,
                         f"{struct_name}_{_as_str(node.name)}{overload_id}"),
                     mixed_field_params=ginf.param_mixed_field_names(
-                        gen, f"{struct_name}_{_as_str(node.name)}{overload_id}"),
-                    bigint_params=ginf.param_bigint_names(
                         gen, f"{struct_name}_{_as_str(node.name)}{overload_id}"))
     # Per-function, same reason and same placement as gen_func's.
     gen._inlined_lambdas = {}
@@ -6642,12 +6563,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # Key by overload so overloaded methods don't share closure state (each
     # overload's lifted closures + capture env are distinct).
     gen.current_func_name = f"{struct_name}_{node.name}{overload_id}"
-    # A `__repr__` starts out owning its result, and every `return` in its body
-    # can revoke that (see `_gen_stmt_ReturnStmt`). The repr shim reads the
-    # answer once the body is done. Only the plain overload is the shim's
-    # `__repr__`; an overloaded one never gets this entry.
-    if _as_str(node.name) == '__repr__' and not overload_id:
-        gen._repr_returns_fresh[gen.current_func_name] = True
     gen._current_func_node = node
     gimple_exprtypes.record_bool_params(gen, node)
     gen._current_struct_name = struct_name  # for Self() constructor call lowering

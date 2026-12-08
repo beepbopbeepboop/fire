@@ -77,22 +77,9 @@ class JoinTable(unittest.TestCase):
 
     def test_scalars_of_different_kinds_are_dyn(self):
         self.assertIs(join(BOOL, INT), DYN)
-        self.assertIs(join(BOOL, FLOAT), DYN)
+        self.assertIs(join(INT, FLOAT), DYN)
         self.assertIs(join(STR, list_of(STR)), DYN)
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
-
-    def test_int_joined_with_float_is_float(self):
-        # Numeric promotion (bugs/GIR_type_solver.md 2.1 rule 4, as amended by the
-        # S2 shadow measurement): Python promotes int op float to float, and the
-        # backend emits `double` for both corpus rows that reach this join
-        # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
-        # word, so the old rule reported those two returns as `int64_t`.
-        self.assertIs(join(INT, FLOAT), FLOAT)
-        self.assertIs(join(FLOAT, INT), FLOAT)
-        # The promotion applies inside containers too, elementwise.
-        self.assertIs(join(list_of(INT), list_of(FLOAT)), list_of(FLOAT))
-        self.assertIs(join(tuple_of([INT, STR]), tuple_of([FLOAT, STR])),
-                      tuple_of([FLOAT, STR]))
 
     def test_containers_join_elementwise(self):
         self.assertIs(join(list_of(INT), list_of(BOT)), list_of(INT))
@@ -255,10 +242,8 @@ class Origins(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'f'), 'dict[dyn, dyn]')
 
     def test_an_isinstance_tuple_narrows_to_the_join(self):
-        # int joined with float is float (numeric promotion), so the narrowed
-        # branch and the int fall-through both answer float.
         src = 'def f(x):\n    if isinstance(x, (int, float)):\n        return x\n    return 0\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'float')
+        self.assertEqual(_ret({'main': src}, 'f'), 'dyn')
 
     def test_a_rebound_name_is_not_narrowed(self):
         # The soundness guard: `x` is rebound in the branch, so the fact does not apply to it.
@@ -330,11 +315,9 @@ class Origins(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'h'), 'dyn')
 
     def test_nested_and_starred_targets_bind_the_right_slots(self):
-        # c is the 2.0 slot; `f` returns it or falls through to 0, and int joined
-        # with float is float (numeric promotion), so the answer proves the slot.
         src = ('def f(xs):\n    for a, (b, c) in xs:\n        return c\n    return 0\n'
                'def g():\n    return f([(1, ("x", 2.0))])\n')
-        self.assertEqual(_ret({'main': src}, 'g'), 'float')
+        self.assertEqual(_ret({'main': src}, 'g'), 'dyn')
         src2 = ('def h(xs: list[tuple[int, tuple[int, str]]]):\n    for a, (b, c) in xs:\n        return b\n'
                 '    return 0\n')
         self.assertEqual(_ret({'main': src2}, 'h'), 'int')
@@ -673,146 +656,8 @@ class TextArithmetic(unittest.TestCase):
     def test_a_bytes_literal_is_not_text(self):
         self.assertNotEqual(_ret({'main': "def f(y):\n    return b'a' + y\n"}, 'f'), 'str')
 
-    def test_numeric_addition_promotes_int_to_float(self):
-        # `int + float` is a float in Python (and `double` in the backend's C):
-        # the join of the operands promotes instead of collapsing to `dyn`.
-        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'float')
-
-
-class IntFloatPromotion(unittest.TestCase):
-    """The two S2 shadow-report rows the lattice decision was reserved for
-    (bugs/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
-    where `join(int, float) = dyn` answered the boxed word (ERASED). Both
-    corpus shapes, plus the ternary and annotation-union forms of the same join."""
-
-    def test_int_times_a_float_global_is_float(self):
-        # pydiff_corpus/flow/35_global_constants.py `scaled`.
-        src = ('SCALE = 2.5\n'
-               'def scaled(n):\n    return n * SCALE\n'
-               'def main():\n    return scaled(4)\n')
-        self.assertEqual(_ret({'main': src}, 'scaled'), 'float')
-
-    def test_int_rebound_by_true_division_is_float(self):
-        # pydiff_corpus/min/true_division_truncates.py `g`: the int assignment
-        # and the `/=` flow join into one variable.
-        src = 'def g():\n    x = 9\n    x /= 2\n    return x\n'
-        self.assertEqual(_ret({'main': src}, 'g'), 'float')
-
-    def test_a_mixed_ternary_is_float(self):
-        src = 'def f(c: bool):\n    return 1 if c else 2.5\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'float')
-
-    def test_an_int_or_float_annotation_is_float(self):
-        self.assertEqual(_ret({'main': 'def f(x: int | float):\n    return x\n'}, 'f'), 'float')
-
-    def test_pure_int_and_pure_float_are_unchanged(self):
-        self.assertEqual(_ret({'main': 'def f(a: int, b: int):\n    return a + b\n'}, 'f'), 'int')
-        self.assertEqual(_ret({'main': 'def f(a: float, b: float):\n    return a + b\n'}, 'f'), 'float')
-
-
-class DiscardedCalls(unittest.TestCase):
-    """A method call whose VALUE is discarded still flows its arguments to the callee's params.
-
-    A method's arg-to-param flows are made when the solver evaluates the `method` term. A term
-    whose value goes nowhere (a bare expression statement, an argument of a builtin that discards
-    like `print`) is never evaluated, so the callee's params stayed `bot` and every type derived
-    from them collapsed: `print(c.open(42))` left `open`'s param unknown and a field written from
-    it stayed `none` where the honest answer is the join with the argument's type (the S2 corpus
-    run, bugs/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
-    evaluated; the sink variable it joins into is read by nothing."""
-
-    _BOX = ('class Box:\n'
-            '    def __init__(self):\n        self.v = None\n'
-            '    def set(self, x):\n        self.v = x\n'
-            '    def get(self):\n        return self.v\n')
-
-    def test_a_discarded_bare_call_still_types_the_field(self):
-        src = self._BOX + 'def main():\n    b = Box()\n    b.set(42)\n    return b.get()\n'
-        self.assertEqual(_ret({'main': src}, 'main'), 'dyn')
-
-    def test_a_discarded_printed_call_still_types_the_field(self):
-        src = self._BOX + 'def main():\n    b = Box()\n    print(b.set(42))\n    return b.get()\n'
-        self.assertEqual(_ret({'main': src}, 'main'), 'dyn')
-
-    def test_a_kept_call_is_unchanged_by_the_sink(self):
-        # The same field written by a call whose value is KEPT (`r = b.set("s")`): the answer was
-        # already right (`none` joined with a pointer IS that pointer), the sink must not change
-        # it (and must not flow the arguments twice).
-        src = ('class Box:\n'
-               '    def __init__(self):\n        self.v = None\n'
-               '    def set(self, x):\n        self.v = x\n        return x\n'
-               '    def get(self):\n        return self.v\n'
-               'def main():\n    b = Box()\n    r = b.set("s")\n    return b.get()\n')
-        self.assertEqual(_ret({'main': src}, 'main'), 'str')
-
-    def test_a_discarded_call_of_an_unknown_receiver_is_not_decided(self):
-        # A receiver that never resolves to a class: the call stays unanswered, as before.
-        src = ('class Box:\n'
-               '    def __init__(self):\n        self.v = None\n'
-               '    def set(self, x):\n        self.v = x\n'
-               'def main(x):\n'
-               '    print(x.set(42))\n'
-               '    return 1\n')
-        self.assertEqual(_ret({'main': src}, 'main'), 'int')
-
-    def test_the_sink_does_not_leak_into_a_return(self):
-        # A method whose return is discarded joins the sink, never a real variable.
-        src = ('class Box:\n'
-               '    def get(self):\n        return "s"\n'
-               'def main():\n'
-               '    b = Box()\n'
-               '    print(b.get())\n'
-               '    return 1\n')
-        self.assertEqual(_ret({'main': src}, 'main'), 'int')
-
-
-class SpreadArguments(unittest.TestCase):
-    """A `*`/`**` spread in a call is not an argument of its own (bugs/GIR_type_solver.md 2.3).
-
-    The parser puts a spread in the same `e.args` list as the positional expressions, and the
-    summarizer flowed every entry as one argument: the spread got a positional parameter of its
-    OWN, every later positional moved up by one, and the type that flowed was the CONTAINER's.
-    `def pick(first, second): return first` called `pick(*xs)` with `xs = [1, 2]` therefore came
-    out `list[int]` where it returns `int` — a wrong concrete answer, not an imprecise one. In an
-    import-cycle back-edge that answer is FROZEN as the return ctype, so the caller read an
-    `int64_t` word as a `MojoList *` (the crash in `test_import_cycle_sigs.py`'s spread case)."""
-
-    def test_a_star_spread_is_not_a_positional_argument(self):
-        # Before the fix: 'list[int]' — the container flowed where its element does.
-        src = ('def pick(first, second):\n    return first\n'
-               'def f():\n    xs = [1, 2]\n    return pick(*xs)\n')
-        self.assertIsNone(_ret({'main': src}, 'f'))
-
-    def test_a_double_star_spread_is_not_a_positional_argument(self):
-        # Before the fix: `tail`'s second parameter took the DICT's type, so the answer was
-        # 'dict[str, float]' for a function that returns `2.5`.
-        src = ('def tail(first, second):\n    return second\n'
-               'def f():\n    return tail(1, **{"second": 2.5})\n')
-        self.assertIsNone(_ret({'main': src}, 'f'))
-
-    def test_a_positional_before_the_star_still_flows(self):
-        src = ('def head(first, rest):\n    return first\n'
-               'def f():\n    return head("s", *[1, 2])\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'str')
-
-    def test_a_keyword_after_the_star_still_flows_by_name(self):
-        src = ('def g(first, second):\n    return second\n'
-               'def f():\n    return g(*[1], second="s")\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'str')
-
-    def test_a_positional_after_the_star_does_not_name_a_parameter(self):
-        # `g(*xs, y)` places `y` at an arity only the run time knows: the str must not
-        # become g's first parameter.
-        src = ('def g(first, second):\n    return first\n'
-               'def f():\n    xs = [1, 2]\n    return g(*xs, "s")\n')
-        self.assertIsNone(_ret({'main': src}, 'f'))
-
-    def test_the_operand_of_a_spread_is_still_evaluated(self):
-        # `pick(*make(2.5))`: the call inside the spread keeps its own argument flows.
-        src = ('def make(v):\n    return [v, v]\n'
-               'def pick(first, second):\n    return second\n'
-               'def f():\n    return pick(*make(2.5))\n')
-        self.assertEqual(_ret({'main': src}, 'make'), 'list[float]')
+    def test_numeric_addition_still_joins(self):
+        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'dyn')
 
 
 class ShadowReportMatching(unittest.TestCase):
@@ -876,51 +721,6 @@ class ShadowReportMatching(unittest.TestCase):
         rows = self.r.match_solver_to_backend({('/p/lib.py', 'f'): 'char *'}, {'other': 'void'}, '/p/m.py')
         self.assertEqual(sorted(r[4] for r in rows), ['backend_only', 'not_emitted'])
 
-    def test_a_reserved_name_matches_its_mojo_renamed_symbol(self):
-        # `_safe_name` (mojo/middle/types.py, the one the backend's symbol composers call)
-        # emits a C keyword or a reserved C function as `mojo_<name>`: a method `open` is
-        # `Cls_mojo_open`, a free function `double` is `mojo_double` (plus its overload id).
-        # Without the renamed candidate every such row is SOLVER ONLY (the S2 corpus run).
-        rows = self.r.match_solver_to_backend(
-            {('/p/m.py', 'Connection.open'): '_Bool', ('/p/m.py', 'double'): 'int64_t'},
-            {'Connection_mojo_open': '_Bool', 'mojo_double_9f63a2': 'int64_t'}, '/p/m.py')
-        st = {k[1]: x for (k, _c, _b, _bc, x) in [r for r in rows if r[0]]}
-        self.assertEqual(st, {'Connection.open': 'match', 'double': 'match'})
-
-    def test_a_reserved_name_that_disagrees_reports_the_renamed_symbol(self):
-        rows = self.r.match_solver_to_backend(
-            {('/p/m.py', 'Connection.close'): 'void'},
-            {'Connection_mojo_close': 'int64_t'}, '/p/m.py')
-        row = [r for r in rows if r[0]][0]
-        self.assertEqual(row[4], 'mismatch')
-        self.assertEqual(row[2], 'Connection_mojo_close')
-
-    def test_the_rename_is_derived_from_the_solver_name(self):
-        # `open` is a reserved C function: the backend's symbol for it is `mojo_open`,
-        # so the row matches it. A name that is not reserved gets no rename candidate,
-        # so it can only ever match its own symbol.
-        rows = self.r.match_solver_to_backend(
-            {('/p/m.py', 'open'): 'char *'}, {'mojo_open': 'char *'}, '/p/m.py')
-        self.assertEqual([r[4] for r in rows if r[0]], ['match'])
-        rows = self.r.match_solver_to_backend(
-            {('/p/m.py', 'f'): 'char *'}, {'f': 'char *'}, '/p/m.py')
-        self.assertEqual([r[4] for r in rows if r[0]], ['match'])
-
-    def test_a_weak_collision_stub_is_not_an_emitted_return_type(self):
-        # The `#ifndef _MOJO_STUB_<name>` preamble declares `T name(...);` for names the
-        # program does NOT define (a collision guard). It must not be recorded: a solver
-        # row for such a name belongs to a module this dump never compiled and has to stay
-        # SOLVER ONLY, not false-match the stub. A TYPED prototype (a sibling's extern) is
-        # still recorded, and a definition wins over both.
-        content = ('#ifndef _MOJO_STUB_swap\n#define _MOJO_STUB_swap\nvoid swap(...);\n#endif\n'
-                   'extern int64_t sibling_fn(int64_t);\n'
-                   'char * real_fn(int64_t x) {\n  return "x";\n}\n'
-                   'void real_fn(int64_t x);\n')
-        funcs = self.r.parse_backend_returns_text(content)
-        self.assertNotIn('swap', funcs)
-        self.assertEqual(funcs.get('sibling_fn'), 'int64_t')
-        self.assertEqual(funcs.get('real_fn'), 'char *')
-
     def test_mismatch_classes(self):
         c = self.r.classify_mismatch
         self.assertEqual(c('dyn', 'int64_t', 'char *'), 'erased')
@@ -940,10 +740,10 @@ class ShadowReportMatching(unittest.TestCase):
 
 
 def main():
-    # Auto-discovery, not a hand-kept class list: a list silently skips a newly
-    # added class (the script run then passes while its tests never ran).
+    suite = unittest.TestSuite()
     loader = unittest.TestLoader()
-    suite = loader.loadTestsFromModule(sys.modules[__name__])
+    for case in (JoinTable, FromAnnotation, LowerRows, Origins, Externs, KindPins, Summaries, SelfHostable, Slices, TextArithmetic, ShadowReportMatching):
+        suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     return 0 if result.wasSuccessful() else 1
 

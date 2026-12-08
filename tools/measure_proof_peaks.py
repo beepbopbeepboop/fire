@@ -46,17 +46,6 @@ import procrun            # noqa: E402
 STEMS = ("wide_expr", "wide_recv", "list_literal_index")
 MEM_LIMIT_MB = 8192
 MEMSLOT_GB = 8
-#: The wall budget for one measured stem. The memory-ceiling proofs are exactly
-#: the ones that cost more than the corpus's per-proof `PROOF_WALL_S` (1500 s,
-#: 5x the slowest legitimate proof): with `-M` raised off 6144 they do not die
-#: on the memory exception but keep elaborating, so their real wall time is the
-#: full proof cost — the value part 3 measures. Measuring them under 1500 s
-#: would kill each one mid-elaboration and record nothing (the peak line is
-#: only printed on a normal exit or a memcap breach, and a timeout SIGKILLs the
-#: wrapper before it can report). So the measurement runs on its own budget, far
-#: past the corpus bound; it does NOT touch `formal/lean.py::PROOF_WALL_S`, which
-#: stays 1500 for every normal proof.
-MEASURE_WALL_S = 9000.0
 RECORD = os.path.join(ROOT, "formal", "proof_memory_peaks.json")
 RECORD_FIELDS = ("stem", "returncode", "peak_rss_mb", "wall_s",
                  "lean_version", "mem_limit_mb", "ran_at")
@@ -121,7 +110,7 @@ def measure(stem, lean):
                                     stderr=subprocess.STDOUT,
                                     start_new_session=True)
             try:
-                rc = proc.wait(timeout=MEASURE_WALL_S)
+                rc = proc.wait(timeout=L.PROOF_WALL_S)
             except subprocess.TimeoutExpired:
                 procrun.kill_group(proc)
                 rc = None

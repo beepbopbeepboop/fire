@@ -1,5 +1,3 @@
-SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `except ImportError` imports (fixed; its doc was deleted), the part 3 metaclass-value `type(name, bases, namespace)` call (fixed; its doc was deleted), the part 4 container-and-tagged-word local refusal (fixed: a name bound to a container and to a tagged generator word is a box-holding local; its doc was deleted)
-
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
 **Status 2026-12-05: open, not started — a feature project, not a defect in
@@ -49,9 +47,8 @@ Representative shapes (each is a codegen family, not a one-off):
 - `unable to locate module 'java'` / `'setuptools'` — an import of a module
   that is simply absent from the host; a module-missing policy, not codegen.
 - `import of 'warn' is ambiguous: ... two different sibling modules that
-  both define a free function named 'warn'` — FIXED (try/except import
-  alternation: a handler's re-import of a name the try body binds statically
-  is dead code; regression `test_import_try_except_arm_alternation.py`).
+  both define a free function named 'warn'` — alternation in `try`/`except`
+  import arms is flattened into one binding table.
 - `3-argument type(name, bases, namespace) creates a class at run time` —
   the runtime-class-creation feature, already implemented for the literal
   and `type`-metaclass arms, not for a metaclass VALUE
@@ -82,11 +79,9 @@ Representative shapes (each is a codegen family, not a one-off):
    Python programs".
 
 Neither direction is a c-analyzer codegen fix.
-The c-analyzer-side status lives in its per-part commits and the pinned
-consumer tests (`test_c_analyzer_plan_shapes_pinned.py` plus the two
-per-part pins `test_parse_table_consumer_runtime.py` and
-`test_filter_forward_consumer_runtime.py`); the async-with gap found on the same path (`async with` lowered as a sync
-`with` on the stack-switch backend) is fixed: see `coro.py::_eligible_async_gen`.
+`bugs/C_ANALYZER_REMAINING_PLAN.md` carries the c-analyzer-side status and
+the per-part commits; the async-with gap found on the same path is scoped in
+`bugs/hard/CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path.md`.
 
 ## Re-measure
 

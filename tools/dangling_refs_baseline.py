@@ -76,16 +76,7 @@ BASELINE = {
     # the deleted filename is the property under test, like the negative
     # controls above. Raised with --write-baseline and the why restored by hand
     # because regeneration also drops `test_integrate_probe_loop.py`'s comment.
-    # 2026-12-09: +1 for the second DROP of the same shape — the edge-cases
-    # rescue branch's only commit edited the item doc master had deleted
-    # (2ebe6dd74); its land doc is pinned absent in DROPPED_LAND_DOCS too.
-    # Measured: 2 (the two LAND- paths; the colon-bearing item docs are not
-    # matched by REF). Applied by hand for the same comment-preservation reason.
-    # 2026-12-09: +1 for the third DROP of the same shape — the validate
-    # rescue branch's only commit (6941eb4e8) edited the item doc master had
-    # deleted (8d5b63bb1, DROPped by c274bbb3e); its land doc is pinned
-    # absent in DROPPED_LAND_DOCS too. Measured: 3 (the three LAND- paths).
-    'test_bootstrap_stage2_dumps_skip.py': 3,
+    'test_bootstrap_stage2_dumps_skip.py': 1,
     'test_dataclasses_formal.py': 1,
     'test_doc_refs_ratchet_regress.py': 2,
     'test_dunder_repr_pinned.py': 1,

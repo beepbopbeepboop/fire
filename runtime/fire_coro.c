@@ -17,6 +17,11 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+/* Track this unit's allocations with the collector (the coroutine records and generator
+   handles hold the only reference to live values while parked): fire_gc.inc. */
+#define MOJO_GC_WEAK_FALLBACK 1
+#include "fire_alloc_census.h"
+
 
 /* The exception machinery we ride on. Declared locally (rather than
    #include "fire_runtime.h") so Layer 2 stays decoupled from that header's
@@ -106,6 +111,12 @@ struct MojoCoro {
    frame if a future Layer-1 shape wants that. */
 static MojoCoro *g_active;
 
+/* Frame address of the OUTERMOST coro_run while any body is running (NULL otherwise): everything above
+   it on the machine stack is the parked resumer's live frames. The collector (fire_gc.inc) reads it to
+   bound the machine stack when a collection starts on a coroutine stack. */
+static void *g_outer_sp;
+void *mojo_coro_outer_sp(void) { return g_outer_sp; }
+
 /* ── entry trampoline (runs on the coroutine stack) ───────────────────── */
 
 static void
@@ -165,6 +176,7 @@ coro_alloc_stack(MojoCoro *c, size_t want)
     }
     c->map_base = m;
     c->map_size = total;
+    mojo_gc_add_root((char *)m + pg, (char *)m + total);   /* a parked body's locals live here */
     return 0;
 }
 
@@ -199,9 +211,11 @@ coro_run(MojoCoro *c, int64_t send_box)
     c->started  = 1;
 
     MojoCoro *prev = g_active;
+    if (!prev) g_outer_sp = __builtin_frame_address(0);
     g_active = c;
     mojo_xfer_t r = mojo_jump_fctx(c->resume_pt, c);
     g_active = prev;
+    if (!prev) g_outer_sp = 0;
     c->resume_pt = r.from;
 
     return c->status != MOJO_CORO_DONE;
@@ -365,7 +379,10 @@ coro_free(MojoCoro *c)
 {
     free(c->slice);
     c->slice = NULL;
-    if (c->map_base) munmap(c->map_base, c->map_size);
+    if (c->map_base) {
+        mojo_gc_remove_root((char *)c->map_base + sysconf(_SC_PAGESIZE));
+        munmap(c->map_base, c->map_size);
+    }
     free(c);
 }
 
