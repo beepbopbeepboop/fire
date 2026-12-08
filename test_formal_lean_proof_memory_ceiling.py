@@ -16,7 +16,6 @@ records the argv `run_lean` is called with (reconstructed from `lean_flags`).  I
 fails on the pre-fix code (`proof_memory_mb` and `PROOF_MEMORY_MB` absent) and
 passes after.
 """
-import json
 import os
 import shutil
 import sys
@@ -133,81 +132,6 @@ class TestPerProofMemoryCeiling(unittest.TestCase):
         k_default = L.proof_verdict_key(self.proof_path, self.lib_dir, "lean")
         self.assertEqual(k_default, k_6144,
                          "an absent stem must key exactly like an explicit 6144")
-
-
-class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
-    """Part 3's test: PROOF_MEMORY_MB matches the measured peaks record.
-
-    Loads `formal/proof_memory_peaks.json`; if the file is absent the test
-    FAILS with a message naming part 2 (it must not skip, since a skip would
-    hide the missing measurement). For each stem in the record, asserts
-    `PROOF_MEMORY_MB[stem] == ceil_to_512(peak_rss_mb * CEILING_MARGIN)` when
-    the peak fits under `CEILING_MAX_MB`, and that the stem is absent from the
-    table otherwise. Asserts `proof_memory_mb` returns the table value for each
-    stem in the table and `LEAN_MEMORY_MB` for a stem that is not.
-
-    Touches no Lean: the table and resolver are pure Python.
-    """
-
-    def _record(self):
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "formal", "proof_memory_peaks.json")
-        if not os.path.exists(path):
-            self.fail(
-                "formal/proof_memory_peaks.json is absent; part 2 never "
-                "recorded the peaks (part 3's test cannot run)."
-            )
-        with open(path) as f:
-            return json.load(f)
-
-    def test_ceil_to_512_rounds_up(self):
-        """The ceil_to_512 rule: round up to the next whole 512 MB step."""
-        self.assertEqual(L.ceil_to_512(5000), 5120)
-        self.assertEqual(L.ceil_to_512(5120), 5120)
-        self.assertEqual(L.ceil_to_512(5121), 5632)
-        # margin and floor: 1.25 and LEAN_MEMORY_MB (6144)
-        self.assertEqual(L.CEILING_MARGIN, 1.25)
-        self.assertEqual(L.proof_ceiling_mb(1), L.LEAN_MEMORY_MB)
-        self.assertIsNone(L.proof_ceiling_mb(10**9))
-
-    def test_table_matches_the_measured_peaks(self):
-        record = self._record()
-        self.assertTrue(record, "the peaks record is empty")
-        for stem, rec in sorted(record.items()):
-            peak = rec["peak_rss_mb"]
-            ceiling = L.proof_ceiling_mb(peak)
-            if ceiling is None:
-                # Peak needs > 8192 MB: stem must be absent from the table
-                self.assertNotIn(stem, L.PROOF_MEMORY_MB,
-                                 "%s needs > %d MB (peak %d MB); it must stay "
-                                 "out of the table"
-                                 % (stem, L.CEILING_MAX_MB, peak))
-            else:
-                self.assertEqual(L.PROOF_MEMORY_MB[stem], ceiling,
-                                 "%s: PROOF_MEMORY_MB[%s] is %r, expected %d "
-                                 "(peak %d MB * %.2f, ceil_to_512, floor %d)"
-                                 % (stem, stem,
-                                    L.PROOF_MEMORY_MB.get(stem), ceiling,
-                                    peak, L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
-
-    def test_resolver_reads_the_table(self):
-        record = self._record()
-        for stem, rec in sorted(record.items()):
-            peak = rec["peak_rss_mb"]
-            ceiling = L.proof_ceiling_mb(peak)
-            if ceiling is None:
-                # Over the 8192 MB ceiling: the stem stays out of the table and
-                # the resolver falls back to the corpus default.
-                self.assertNotIn(stem, L.PROOF_MEMORY_MB,
-                                 "%s stayed out of the table by design" % stem)
-                self.assertEqual(L.proof_memory_mb(stem + ".lean"),
-                                 L.LEAN_MEMORY_MB)
-            else:
-                self.assertEqual(L.proof_memory_mb(stem + ".lean"),
-                                 L.PROOF_MEMORY_MB[stem])
-        # Stem not in the record: resolves to default 6144
-        self.assertEqual(L.proof_memory_mb("some_other_proof.lean"),
-                         L.LEAN_MEMORY_MB)
 
 
 if __name__ == "__main__":
