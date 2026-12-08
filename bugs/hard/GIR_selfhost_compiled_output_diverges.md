@@ -613,6 +613,39 @@ under 96 GB; completion needs memory REUSE.
 3. Slim the registries: a `_KindRow` only for lists that hold a non-int kind; an int-only list needs none.
 4. Only then a mark-sweep arena reset per top-level pass (every container is already in a `_PtrReg`).
 
+
+## Status 2026-12-08b (footprint rate down ~35%; the wall is now allocation COUNT, not any one allocator)
+
+`--dump-full ../fire.py` footprint at 10 minutes, same binary recipe, ceiling raised each time so the run
+is not what ends the comparison: 75 GB (before ClosureLoader/candidate_rules) -> 59 -> 48 -> 50 (after
+`mk_round` and the from-imports memo, which did not move it). Still killed at the 80-90 GB ceiling at
+12-16 minutes; no run has been seen to finish. `heap -s` at ~30 GB footprint: 253M live malloc nodes
+(285M before this round) averaging 83 B, plus ~7 GB of registry tables (`_KindRow`, `_PtrReg`).
+
+Landed on top of the entry above (all with the rebuild `bootstrap-stage1-transitive` +
+`bootstrap-stage2-cc` green, `compile_stdlib.py` FAILED 0, `build_stdlib_dylib.py` 0 skips):
+`ast_rewriter.candidate_rules` allocation-free in the common case (identical rule lists on 642,840 AST
+nodes); `ClosureLoader.resolve` parses a path once (the solver keeps only the first tree per path;
+return the cached STATEMENT LIST, not a stored `ModuleFile`: a compiled dict of `object` hands back an
+erased word and `res.path` raised `AttributeError: path`); `coro._walk` without per-node child lists
+(identical order on 12,852 walks); the `_walk_ast` memo dropped past 6M elements (not while a derived
+index is mid-build); `mk_round` builds each `,name,` spelling once per growth of the set;
+`_scan_from_imports_flat` memoized per source.
+
+**What the remaining live set is.** ~250M objects, 57% of them 32-63 bytes, spread over every pass (no
+function above ~7%): per-call temporaries nothing frees. `ownership_destruct` frees a named local that is
+assigned once from a container constructor and does not escape; the garbage is mostly UNNAMED
+intermediates (call results, `+` concatenations, slices, f-strings, `str(...)`, comprehension results).
+Chipping allocators by profile now buys a few percent per round.
+
+**What it takes (a feature project, not a fix):** automatic reclamation of unnamed temporaries. Two
+designs, in order of risk: (1) extend `doc/OWNERSHIP_MODEL.md` Phase 3 from named locals to
+expression-statement temporaries and call-result arguments whose callee is known not to retain them (the
+`_summarize_params` machinery already computes non-escaping parameters); (2) a conservative mark-sweep over
+the runtime's own registries (every list/dict/set/box is already in a `_PtrReg`): roots are the C stack,
+registers (`setjmp`) and the data/bss segments, with every allocation routed through a tracked
+`mojo_malloc` so the heap can be walked. Neither fits in a round of this size; (1) is the incremental one.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
