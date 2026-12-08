@@ -1,3 +1,4 @@
+SPLIT: GPU_offload_validation_nvidia-part3a, GPU_offload_validation_nvidia-part3b, GPU_offload_validation_nvidia-part3c
 # GPU: offload validation for NVIDIA-target modular test cases (category C)
 
 ## Symptom
