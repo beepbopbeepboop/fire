@@ -23455,6 +23455,15 @@ def gen_module_impl(self, stmts: list):
     # through, so this conclusion survives it.)
     _phase17_apply_augmented_global_types(self, stmts)
 
+    # CODEGEN_fw_provenance_module_globals: qualify this module's
+    # annotated fixed-width globals (every write in the module
+    # fw-preserving) into `gen._fw_globals`, BEFORE the first body below
+    # is lowered — the qualification is a whole-module fact, and a
+    # function lowered earlier in source order must already see it (its
+    # reads go native only on the scan's proof, never on lowering order).
+    from mojo.backend_gimple import emit_exprs as _gex_fwglob
+    _gex_fwglob._fw_scan_module_globals(self, stmts, _phase17_mod)
+
     func_parts: list[str] = []
 
     _emitted_closures: set[str] = set()

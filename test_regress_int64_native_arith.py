@@ -616,6 +616,146 @@ def main():
     print(cshape(2))
 ''',
      '32\n2\n', ['mojo_mul_word'], []),
+    # --- module-global provenance (CODEGEN_fw_provenance_module_globals) --
+    # An ANNOTATED fixed-width module global whose every write in the
+    # module is fw-preserving goes native on read-modify-write: the
+    # annotation is the contract (option (a) of the bug doc), decided by
+    # a whole-module scan before any body lowers — not by lowering order.
+    ("annotated_global_native", '''\
+var g_int: Int64 = 0
+
+def bump(a: Int64, b: Int64) -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(bump(1, 2))
+    print(bump(1, 2))
+    print(g_int)
+''',
+     '1\n2\n2\n', ['_root_globals.g_int'], ['mojo_add_words', 'mojo_box_word']),
+    # Order independence: the seed declaration AFTER the reader in source
+    # still qualifies it (the scan is whole-module, before any body
+    # lowers) — the property a lowering-order discard could never give.
+    ("annotated_global_seed_after_def", '''\
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+var g_int: Int64 = 41
+
+def main():
+    print(bump())
+''',
+     '42\n', [], ['mojo_add_words']),
+    # The contract wraps: Int64 overflow on the global is the dtype's
+    # semantics, exactly like an annotated parameter.
+    ("annotated_global_wraps", '''\
+var g_int: Int64 = 9223372036854775807
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(bump())
+''',
+     '-9223372036854775808\n', [], ['mojo_add_words']),
+    # `+=` on the annotated global goes native too (the augassign reads
+    # through the same global window).
+    ("annotated_global_augassign_native", '''\
+var g_int: Int64 = 40
+
+def bump() -> Int64:
+    g_int += 2
+    return g_int
+
+def main():
+    print(bump())
+''',
+     '42\n', [], ['mojo_add_words']),
+    # SOUNDNESS: a bignum store from a DIFFERENT function (the
+    # BUG-2026-018 bare-name shape) disqualifies the global module-wide —
+    # the reader's native add must not survive it, and the bignum answers
+    # exactly. The writer is defined FIRST; the scan's order-independence
+    # is what makes the reverse order equally sound (the reader-first
+    # spelling is `annotated_global_bignum_reader_first` below).
+    ("annotated_global_bignum_other_fn", '''\
+var g_int: Int64 = 0
+
+def poison():
+    g_int = 2 ** 100
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    poison()
+    print(bump())
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # SOUNDNESS, the declared-`global` spelling AND reader-first source
+    # order: the scan sees the poison write before ANY body lowers, so
+    # the earlier-written reader still goes through the helper.
+    ("annotated_global_bignum_reader_first", '''\
+var g_int: Int64 = 0
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def poison():
+    global g_int
+    g_int = 2 ** 100
+
+def main():
+    poison()
+    print(bump())
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # Corpus case26 AS WRITTEN (unannotated `g_int = 0`) never seeds fw
+    # provenance — no annotation, no contract — until the module-wide
+    # single-write analysis (option (b)) lands. Pinned by VALUE here: in
+    # this standalone context the field types as C `int`, so the add
+    # rides the pre-existing plain-C-int arm with or without this fix
+    # (measured on pristine master: `_t2 = _t1 + 1`); the doc's
+    # stays-dynamic measurement is the corpus context's int64_t field,
+    # where the helper answers. What must NOT happen either way is a
+    # qualification: the annotated cases above fail on the pre-fix tree,
+    # this one passes on both.
+    ("unannotated_global_stays_dynamic", '''\
+g_int = 0
+
+def case26(a: Int64, b: Int64) -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(case26(1, 2))
+    print(case26(1, 2))
+''',
+     '1\n2\n', [], []),
+    # A same-named LOCAL shadow must not read as the global (the read
+    # plan's ownership gate): the shadow's own annotated-local provenance
+    # answers for it, the global keeps its own, and neither leaks.
+    ("annotated_global_shadowed_local", '''\
+var g_int: Int64 = 10
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def shadow() -> Int64:
+    var g_int: Int64 = 5
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(shadow())
+    print(bump())
+''',
+     '6\n11\n', [], ['mojo_add_words']),
 ]
 
 
