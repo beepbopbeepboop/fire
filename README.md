@@ -115,19 +115,28 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
   (08b414124; the `formal/macho.py` conflict was comment-level, resolved to
   the HEAD side).
 
-## Verification state (2026-12-07)
+## Verification state (2026-12-07, post-merge pass)
 
-- pydiff corpus: **290/290 OK**. The 2026-12-02 revision's "16 programs
-  differ (CRASH 7, ERROR 2, WRONG 9)" is long closed — the corpus reached
-  100% at arbitrary-precision stage 2 and has stayed there.
-- Suite subset 10/10 (stdlib-syntax 610/610, gimple 485+, runtimediff
-  70/70, interporacle, runner, runtimedylib, int64-native-arith 20/20,
-  stdlib-dylib, doc-refs); test_suite.py 451/451;
-  test_runtime_header_scan.py 84/84.
-- NOT run (owner's call): the full `make gate` / bootstrap chain. Three
-  rounds of codegen changes have accumulated (shift arm, coercion widening,
-  comparison tail, INT fold) plus runtime C; the self-hosted binary's
-  compiled codegen is stale until the next bootstrap.
+- pydiff corpus: **292 programs, OK 289 / WRONG 3**. The corpus reached
+  100% at arbitrary-precision stage 2 and held it through 2026-12-06;
+  the three red rows are all the filed `CODEGEN_int_float_cmp_operand_swap`
+  regression (the exact-int-vs-float work swaps operands without
+  flipping the operator: min/float_arith's `1e-9 > 0`,
+  params/21_early_returns' `items[i] < 0`, strings/15's `v < 0`
+  filter). Every row added since (flow/41, flow/42, min/big_int_sorts,
+  min/big_int_bitwise) passes.
+- Suite subset **9/10** (stdlib-syntax, stdlib-dylib, interporacle,
+  runner, runtimedylib, doc-refs green; int64-native-arith 28/28;
+  runtimediff green — all rows including the repaired file's
+  bignum_list_ordering and str_rebound_arith after the merge re-applied
+  the str-box fix; gimple **481/482**, its single red being the same
+  filed operand-swap shape, `a_local_rebound_from_a_scalar_to_a_
+  container_is_the_box` shape 5).
+- NOT run (owner's call): the full `make gate` / bootstrap chain. The
+  accumulated codegen and runtime changes (shift arm, coercion widening,
+  comparison tail, INT fold, the list-ordering machinery, the merged
+  fire240-lineage runtime restoration, the str-box guards) have made the
+  self-hosted binary's compiled codegen stale until the next bootstrap.
 
 ## What remains
 
