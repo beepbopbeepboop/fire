@@ -505,7 +505,7 @@ def _collect_import_modules(modules_to_compile: dict, node_list: list):
     walked: a function-scoped import is inlined into this translation unit, so
     the module it names must be compiled even though Python resolves it lazily."""
     _bindings = _gmi_toplevel_host_const_bindings(node_list)
-    _collect_import_modules_rec(modules_to_compile, node_list, 0, _bindings)
+    _collect_import_modules_rec(modules_to_compile, node_list, 0, _bindings, False)
 
 
 def _gmi_toplevel_host_const_bindings(node_list: list) -> dict:
@@ -549,7 +549,14 @@ def _gmi_toplevel_host_const_bindings(node_list: list) -> dict:
 
 
 def _collect_import_modules_rec(modules_to_compile: dict, node_list: list,
-                                _depth: int, _bindings: dict):
+                                _depth: int, _bindings: dict, _guarded: bool):
+    # `_guarded`: this statement list sits inside the body of a `try` whose
+    # handler catches a failed import (`comptime.try_guards_import`). An
+    # import there is recorded with NO location, so `_compile_imported_module`
+    # never raises the missing-module diagnostic for it (it still compiles
+    # the module when it resolves). A module imported both guarded and
+    # unguarded keeps the location of the unguarded import.
+    #
     # Depth cap: on the self-hosted path a mis-lowered `isinstance(stmt,
     # (WhileStmt, ForStmt, TryStmt))` tuple-isinstance or an aliased `.body`
     # can make this recurse without bound (observed as a multi-GB memory
@@ -562,7 +569,7 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list,
             _loc = f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}"
             _prev = modules_to_compile.get(_as_str(stmt.module))
             if not _prev:
-                modules_to_compile[_as_str(stmt.module)] = _loc
+                modules_to_compile[_as_str(stmt.module)] = None if _guarded else _loc
             # `stmt.name_alias_strs` + `_fi_name`, NOT
             # `gimple_ctypes._fromimport_names(stmt)` + `_fip14[0]` — the
             # latter subscripts a freshly-built 2-tuple (each entry
@@ -597,16 +604,19 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list,
             # `name in modules_to_compile` missed — the compiled --dump-full
             # then emitted a truncated transitive closure.
             _loc = f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}"
+            _site = None if _guarded else _loc
             if not modules_to_compile.get(_as_str(stmt.module)):
-                modules_to_compile[_as_str(stmt.module)] = _loc
+                modules_to_compile[_as_str(stmt.module)] = _site
             _mtc_extra = stmt.extra
             if _mtc_extra and len(_mtc_extra) > 0:
                 for _ex in _mtc_extra:
                     if not modules_to_compile.get(_as_str(_ex[0])):
-                        modules_to_compile[_as_str(_ex[0])] = _loc
+                        modules_to_compile[_as_str(_ex[0])] = _site
         elif isinstance(stmt, FunctionDef):
+            # A function body runs when the function is CALLED, which is
+            # outside any enclosing `try`, so its imports are never guarded.
             _collect_import_modules_rec(modules_to_compile, stmt.body,
-                                        _depth + 1, _bindings)
+                                        _depth + 1, _bindings, False)
         elif isinstance(stmt, StructDef):
             # A `from M import name` inside a CLASS/STRUCT METHOD body is a
             # real import of the module this translation unit must inline:
@@ -623,7 +633,7 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list,
             for _sd_m in (getattr(stmt, 'methods', None) or []):
                 _collect_import_modules_rec(
                     modules_to_compile, getattr(_sd_m, 'body', None) or [],
-                    _depth + 1, _bindings)
+                    _depth + 1, _bindings, False)
         elif isinstance(stmt, IfStmt):
             # Fold-aware, matching the lowering AND the link-mode scan
             # (`emit_resolve._register_link_imports`): an arm whose condition
@@ -644,10 +654,71 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list,
             for _arm in comptime_eval.live_branch_bodies(
                     _bodies, _states, stmt.else_body):
                 _collect_import_modules_rec(
-                    modules_to_compile, _arm, _depth + 1, _bindings)
-        elif isinstance(stmt, (WhileStmt, ForStmt, TryStmt)):
+                    modules_to_compile, _arm, _depth + 1, _bindings, _guarded)
+        elif isinstance(stmt, (WhileStmt, ForStmt)):
             _collect_import_modules_rec(modules_to_compile, stmt.body,
-                                        _depth + 1, _bindings)
+                                        _depth + 1, _bindings, _guarded)
+        elif isinstance(stmt, TryStmt):
+            # Only the `try` BODY is walked (as before); the handlers, else
+            # and finally arms are not import sites this collector has ever
+            # recorded. The body is guarded when a handler catches a failed
+            # import.
+            _collect_import_modules_rec(
+                modules_to_compile, stmt.body, _depth + 1, _bindings,
+                _guarded or comptime_eval.try_guards_import(stmt.handlers))
+
+def module_level_import_stmts(node_list: list) -> list:
+    """Every `ImportStmt` a MODULE-level statement binds, in source order.
+
+    The top level, and the statements nested in module-level control flow: the
+    LIVE arms of an `if` (the same fold-aware rule the import collector uses,
+    `live_branch_bodies`) and the bodies of `while`/`for`/`try` (a `try`'s
+    handlers, `else` and `finally` too). Function and method bodies are not
+    walked: an import there binds when its body is lowered
+    (`_gen_stmt_ImportStmt`), and is never an import of the module scope.
+
+    The module pre-scan that registers bare-import module markers
+    (`module_gen.gen_module_impl`) used to look at the top level only. An
+    import nested in a `try` or `if` was therefore never a registered marker:
+    `try: import argparse` / `except ImportError: pass` then `argparse.f()`
+    read the marker as a plain `0` and returned it silently, because the call
+    site's `_uncompiled_module_marker` answers from `_module_alias_names`,
+    which the nested import had not reached yet when the function bodies were
+    lowered. The same silent value came from an unguarded `if True:
+    import argparse`. Both now register like a top-level import.
+    """
+    _bindings = _gmi_toplevel_host_const_bindings(node_list)
+    _out = []
+    _module_level_import_rec(_out, node_list, 0, _bindings)
+    return _out
+
+
+def _module_level_import_rec(out: list, node_list: list, _depth: int,
+                             _bindings: dict):
+    if _depth > 40:
+        return
+    for stmt in node_list:
+        if isinstance(stmt, ImportStmt):
+            out.append(stmt)
+        elif isinstance(stmt, IfStmt):
+            _states = [comptime_eval.branch_condition_state(stmt.condition, _bindings)]
+            _bodies = [stmt.then_body]
+            for _elif_pair in (stmt.elifs or []):
+                _states.append(comptime_eval.branch_condition_state(
+                    _elif_pair[0], _bindings))
+                _bodies.append(_elif_pair[1])
+            for _arm in comptime_eval.live_branch_bodies(
+                    _bodies, _states, stmt.else_body):
+                _module_level_import_rec(out, _arm, _depth + 1, _bindings)
+        elif isinstance(stmt, (WhileStmt, ForStmt)):
+            _module_level_import_rec(out, stmt.body, _depth + 1, _bindings)
+        elif isinstance(stmt, TryStmt):
+            _module_level_import_rec(out, stmt.body, _depth + 1, _bindings)
+            for _h in (stmt.handlers or []):
+                _module_level_import_rec(out, _h.body or [], _depth + 1, _bindings)
+            _module_level_import_rec(out, stmt.else_body or [], _depth + 1, _bindings)
+            _module_level_import_rec(out, stmt.finally_body or [], _depth + 1, _bindings)
+
 
 def _register_sym(self, s, sym_name: str, orig_name: str, sym_info,
                   _sib_qualifier, _sib_is_local_project):
