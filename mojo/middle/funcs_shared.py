@@ -3508,11 +3508,21 @@ class ClosureLoader:
 
     def __init__(self, gen):
         self.gen: object = gen
-        # path -> the ModuleFile first built for it. The solver asks once per import STATEMENT of
+        # path -> the statements first parsed for it. The solver asks once per import STATEMENT of
         # every module in the closure and keeps only the first tree it gets for a path (a later answer
         # for a path it has seen is read for `.path` and dropped), so every repeat ask used to parse
         # the whole file again, into a tree nobody read. The compiled binary never frees it.
-        self._files: dict[str, object] = {}
+        # (Only the statement list is kept: the ModuleFile wrapper is built fresh per ask, exactly as
+        # before; handing one stored ModuleFile back through a dict made the compiled solver's
+        # `res.path` read fail with `AttributeError: path`.)
+        self._parsed: dict[str, list] = {}
+
+    def _stmts_for(self, path: str) -> list:
+        if path in self._parsed:
+            return self._parsed[path]
+        stmts: list = parse_module_file(path)
+        self._parsed[path] = stmts
+        return stmts
 
     def resolve(self, ref: str, importer_path: str):
         """A ModuleFile for `ref` as the compile would load it, or None (external)."""
@@ -3520,9 +3530,5 @@ class ClosureLoader:
             if os.path.exists(path):
                 if path.endswith('.mojoc'):
                     return None
-                if path in self._files:
-                    return self._files[path]
-                mf = ModuleFile(os.path.abspath(path), parse_module_file(path))
-                self._files[path] = mf
-                return mf
+                return ModuleFile(os.path.abspath(path), self._stmts_for(path))
         return None
