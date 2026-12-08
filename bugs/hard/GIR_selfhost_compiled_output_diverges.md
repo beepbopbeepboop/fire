@@ -670,7 +670,7 @@ Landed this round (each with the stage1/stage2 rebuild green, `compile_stdlib.py
 `list(vars(node).items())` loops in `coro.py` iterate `_ast_field_names(node)` (identical key order on 82,681
 nodes); Int-keyed SUBSCRIPT reads in `exprtypes._walk_ast_into` use `.get(k, _NO_EDGES)` (compiled, a subscript
 read formats the key into a pooled decimal block and never releases it: the slot-read record keeps the text for
-a later escape; `.get` releases it; the general fix is in `emit_calls._lower_dict_subscript` /
+a later escape; `.get` releases it; the general fix is in `emit_calls._ls_dict` / `_ls_scalar_word` /
 `_mark_unknown_dict_value`, which could record the source WORD instead of the text); `extract_struct_source` keeps
 the blocks cut from the last source; `infer_local_var_types_core` no longer copies the struct table into a set
 per call; `coro.lower` takes each closure module's coroutine facts once (it walked every earlier module for each
