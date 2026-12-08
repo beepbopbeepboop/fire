@@ -4389,4 +4389,48 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         f"    }}",
         f"}};",
     ]
+    # The VALUE protocol (see runtime/fire_async_runtime.h's MojoAgenVt): a
+    # generator value is a word, advanced by `await anext(g)` through a
+    # type-erased thunk table. Only an int64_t-yielding generator has one:
+    # the word the thunks hand back IS the yielded value, so any other yield
+    # type would be silently truncated. Its absence leaves `g = f()` honestly
+    # refused rather than handing out a value that cannot be advanced.
+    gen._cpp_last_agen_word = cpp_value_ctype == 'int64_t'
+    if gen._cpp_last_agen_word:
+        # Plain loop, not a genexpr with a tuple-unpack target joined into a
+        # string (the self-hosted trap noted at _gen_sig_params_str above).
+        _agen_arg_names = []
+        for _agn, _agc in param_ctypes:
+            _agen_arg_names.append(_agn)
+        _agen_args = ', '.join(_agen_arg_names)
+        lines += [
+            # `arm`: resume the frame (or, if it has finished, resume the
+            # awaiter so it sees the exhaustion) with `caller` as continuation.
+            f"static void {base}_vt_arm (void *__fp, void *__caller) {{",
+            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
+            f"    if (__h.done()) {{ mojo_async_schedule_ready(__caller); return; }}",
+            f"    __h.promise().continuation = std::coroutine_handle<>::from_address(__caller);",
+            f"    mojo_async_schedule_ready(__fp);",
+            f"}}",
+            # `anext_result`: the step's value, or the exception it staged. A
+            # generator that is exhausted (finished, or failed earlier) raises
+            # StopAsyncIteration, which the consumer's `try` catches by tag.
+            f"static int64_t {base}_vt_result (void *__fp) {{",
+            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
+            f"    {promise} &__p = __h.promise();",
+            f"    if (__p.exc_pending) {{ __p.exc_pending = false; throw __p.exc; }}",
+            f"    if (__h.done()) {{ throw _MojoCppExc{{ (int64_t){gen._exc_type_id('StopAsyncIteration')}, nullptr, nullptr }}; }}",
+            f"    return (int64_t)__p.current_value;",
+            f"}}",
+            f"static void {base}_vt_destroy (void *__fp) {{ {handle_t}::from_address(__fp).destroy(); }}",
+            f"static const MojoAgenVt {base}_vt = {{ &{base}_vt_arm, &{base}_vt_result, &{base}_vt_destroy }};",
+            # `{base}_start`: the value constructor, C-ABI so a consumer in
+            # any translation unit (or the C side of this one) can call it.
+            # The coroutine is created suspended (initial_suspend), so nothing
+            # of the body runs until the first `anext`.
+            f'extern "C" int64_t {base}_start ({_gen_sig_params_str}) {{',
+            f"    {task} __t = {impl} ({_agen_args});",
+            f"    return (int64_t)(intptr_t)mojo_agen_new(&{base}_vt, __t.h.address());",
+            f"}}",
+        ]
     return '\n'.join(render_lines(lines)), value_ctype, base, param_ctypes

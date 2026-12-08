@@ -1328,6 +1328,15 @@ class GimpleGen:
         # satisfies them at link time. Sorted at emission for deterministic
         # (CAS-cache-stable) output.
         self._cpp_xmod_generator_refs: dict[str, dict] = {}
+        # Async generator VALUE constructors (`<base>_start` of an
+        # `_async_gen_api` entry with agen_word) this module's coroutine bodies
+        # call, keyed by base -> param ctypes. Drives the extern "C" declarations
+        # in generated_cpp's preamble, since a consumer unit can precede the
+        # generator's own definition in the same translation unit.
+        self._cpp_agen_start_refs: dict[str, list] = {}
+        # Set by _gen_cpp_async_generator_unit: whether the unit it just built
+        # has a value word (int64_t yields only). Read at registration.
+        self._cpp_last_agen_word: bool = False
         # Concatenated .cpp text (one C++20 translation unit) for every
         # supported generator in this module, or '' if none. Set at the very
         # end of gen_module, once the API is fully known — the caller

@@ -1257,6 +1257,22 @@ def _nested_generator_start_arg_pairs(gen, node: gimple_ctypes.CallExpr,
     return arg_pairs
 
 
+def _emit_async_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict) -> str:
+    """`<base>_start(args...)` for a call to a compiled async generator used as a
+    VALUE from ordinary (C-side) code. Positional arguments only -- the same
+    refusal shape the cpp side gives (`_cpp_emit_async_generator_start_expr`);
+    the extern "C" prototype is emitted by gen_module's async API block."""
+    params = list(api.get('params') or [])
+    if getattr(node, 'kwargs', None) or len(node.args) != len(params):
+        raise RuntimeError(
+            "cannot compile module: call to async generator "
+            f"{api.get('base', '<async generator>')!r} held as a value needs exactly "
+            f"{len(params)} positional argument(s) (keywords and defaults are not "
+            "supported in this position)")
+    arg_pairs = [gen.lower_expr(a) for a in node.args]
+    return gen._call_expr('int64_t', f"{api['base']}_start", arg_pairs)
+
+
 def _emit_nested_generator_start_call(gen, node: gimple_ctypes.CallExpr,
                                       api: dict) -> str:
     """Construction of a nested generator that reads enclosing names
@@ -6235,6 +6251,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # to interpretation (link-mode: `_parse_files` undefined). A name THIS
     # module defines at top level keeps winning, so a local `def parse_files`
     # is unaffected.
+    # An async generator called as a VALUE (`self.gen = agen()` in an ordinary
+    # method): the int64_t word `<base>_start` returns, advanced later by
+    # `await anext(...)` in a coroutine body (see _gen_cpp_async_generator_unit).
+    _ag_api = (getattr(gen, '_async_gen_api', None) or {}).get(fname_raw)
+    if _ag_api is not None and _ag_api.get('agen_word'):
+        return 'int64_t', _emit_async_generator_start_call(gen, node, _ag_api)
     _call_api, _call_api_from_import = _generator_api_for_call(gen, fname_raw)
     if _call_api is not None and _call_api_from_import:
         return _emit_imported_generator_start(gen, node, _call_api, fname_raw)

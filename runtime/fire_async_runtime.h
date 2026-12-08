@@ -263,4 +263,63 @@ const char *mojo_tempdir_guard_path(const mojo_tempdir_guard_t *g);
 } /* extern "C" */
 #endif
 
+#ifdef __cplusplus
+/* --- Async generator VALUES (C++ only) ---
+ *
+ * A compiled `async def f(): ... yield <int> ...` is a coroutine that the
+ * generated translation unit drives through its own `_mojoasyncgen_<f>_impl`.
+ * A value of that generator (`g = f()`, `self.gen = f()`) must be storable in
+ * a plain int64_t word and advanceable by an `await anext(g)` whose consumer
+ * does not know `f`'s static identity. The word is the address of a
+ * `MojoAgen` box: a per-generator vtable of plain C-ABI thunks (emitted in the
+ * generator's own unit, where the promise type is visible) plus the coroutine
+ * frame's address.
+ *
+ * The thunks take and return only `void *` and `int64_t`, so the consumer
+ * side (`MojoAgenAnext`) needs no knowledge of the promise type. The
+ * exception channel stays the generator's own: `anext_result` rethrows a
+ * staged `_MojoCppExc` (or the StopAsyncIteration it throws on exhaustion)
+ * from the generator's translation unit, so the awaiting body catches it
+ * exactly like any other compiled exception. */
+#include <coroutine>
+#include <cstdint>
+
+struct MojoAgenVt {
+    /* Make `caller` the frame's continuation and schedule the frame to run
+     * until its next yield or completion; a finished frame schedules the
+     * caller directly so `anext_result` reports the exhaustion. */
+    void (*arm)(void *frame, void *caller);
+    /* The value of the step `arm` ran: the yielded word, or a thrown
+     * exception (a staged generator exception, or StopAsyncIteration). */
+    int64_t (*anext_result)(void *frame);
+    /* Destroy the coroutine frame. */
+    void (*destroy)(void *frame);
+};
+
+struct MojoAgen {
+    const MojoAgenVt *vt;
+    void *frame;
+};
+
+/* A new box for one async generator value. Never freed yet: a generator
+ * value has no owner-side destruction until aclose/ref-counting land. */
+inline MojoAgen *mojo_agen_new(const MojoAgenVt *vt, void *frame) {
+    return new MojoAgen{vt, frame};
+}
+
+/* The awaitable `await anext(g)` produces, over the word `g` holds. */
+struct MojoAgenAnext {
+    MojoAgen *g;
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> caller) noexcept {
+        g->vt->arm(g->frame, caller.address());
+    }
+    int64_t await_resume() { return g->vt->anext_result(g->frame); }
+};
+
+inline MojoAgenAnext mojo_agen_anext(int64_t word) {
+    return MojoAgenAnext{ reinterpret_cast<MojoAgen *>(static_cast<intptr_t>(word)) };
+}
+#endif /* __cplusplus */
+
 #endif /* MOJO_ASYNC_RUNTIME_H */
