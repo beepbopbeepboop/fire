@@ -27,10 +27,10 @@ Land this rule: when `gen._word_has_slot_kinds(rav)` is true the answer is
 list's current state, and `mojo_repr_list_kinds` already falls back to the int
 accessor for a slot the kinds string does not cover. The static branches stay
 for values that carry no recorded kinds. (The existing kinds arm at line 8133
-is additionally gated on `is_word(et) or is_double(et)`, which is exactly why
-a list whose element ctype was re-recorded as a list takes the intlists branch:
-the kinds are there, the gate is not. The `containers/07` value is that
-shape.)
+is additionally gated on `is_word(et) or is_double(et)`. For the observed
+intlists answer `_elem_stored(rav)` must be a list in the self, which fails
+that gate too — so the gate is why the kinds that ARE recorded do not win; the
+test below pins the ungated rule either way.)
 While there, every `_nested_elem_types` read used by this decision becomes a
 presence test + indexed read: an untyped `.get()` miss in the compiled
 compiler is the truthy None box, which the decision then treats as a value
