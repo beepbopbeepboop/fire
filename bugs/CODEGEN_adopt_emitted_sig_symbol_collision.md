@@ -85,3 +85,48 @@ Next step (planning, not yet a fix):
    `_emitted_sym_sigs[mangled]` record (`(ret, pts)`) before the `int64_t` default.
 4. Quick test: add to `test_gimple_lint.py` or a new `test_gimple_*.py` a two-unit case where
    the emitted `.ci` has exactly one prototype per symbol.
+
+### 2026-12-08 (round 2): planning guide, no code change landed
+
+Measured this round (`compile_to_gimple` on scratch modules under `tools/memslot.py --gb 8`):
+
+- Importer `use_mod.py` calls `lib_mod.adopt_emitted_sig(gen, fname) -> str | None`, with
+  `GimpleGen` imported from `lib_mod` (`do_imports=False`): one prototype,
+  `extern char * lib_mod_adopt_emitted_sig_ba2192 (GimpleGen *, int64_t);`. Correct.
+- Same, with `GimpleGen` unresolved in the importer (`gen` untyped, struct in a third module):
+  same correct `char *` prototype. Not reproduced.
+- Same, `do_imports=True`, definition in the same unit: the prototype and definition agree on
+  `char *`. Not reproduced.
+- `mojo.middle.types._mojo_type`: `'str | None' -> 'char *'`, `'Optional[str]' -> 'char *'`,
+  `'None | str' -> 'char *'`. So the reported `int64_t` return is NOT the resolver's answer for
+  this annotation; it has to come from a path that bypasses `_mojo_type`.
+
+Candidate writers that default the return to `int64_t` (read, not yet proven to be the source):
+
+1. `mojo/backend_gimple/module_gen.py` ~13421 (`_sig_ret`, the empty-parameter arm of the
+   import extern pass). When `c_return_type` is absent and `return_type` is multi-token
+   (`str | None` contains a space, so the single-token guard rejects it), it falls back to
+   `int64_t` without consulting `_mojo_type`. This is a genuine defect (should be `char *`), but
+   it only fires when the import has NO parameters, which does not match the symptom's
+   `(GimpleGen *, int64_t)`.
+2. `mojo/backend_gimple/module_gen.py` ~13625: the return reconciliation uses `_sym_rec` only
+   when the definition was already emitted. A prototype emitted BEFORE the definer's record
+   exists keeps the scan's return. This matches the "pre-emission guess" hypothesis but needs a
+   case where a record is absent at the importing extern's emission.
+3. `mojo/middle/funcs_shared.py` ~1063: `info.get('c_return_type') or 'int64_t'`, overridden by
+   `annotated_return_ctype` when `_fn.return_type` is set. Likely not the source.
+
+Next step (measure before any fix):
+- Reproduce with a stub import record that has parameters but NO `c_return_type` and a
+  multi-token `return_type` (`str | None`): instrument `module_gen.py` ~13421/13438 to log which
+  branch fires for `adopt_emitted_sig`, on a `do_imports=True` compile of `emit_calls.py`
+  alone (the doc's 7.5 GB case) with `--gb 8` replaced by a single-module lib repro first.
+- If (1) fires with params, the fix is to route the multi-token annotation through `_mojo_type`
+  (never the `int64_t` literal), with the regression test: an import record without
+  `c_return_type` for `def f(gen, fname) -> str | None` must produce `char *`.
+- If only (2) fires, the fix is to read the definer's return from the home module's parsed
+  `FunctionDef` before emitting the extern, not from `_sym_rec`.
+
+Quick test to add once a branch is identified: `test_gimple_lint.py` or a new
+`test_gimple_import_ret_annotation.py`, two-unit case, assert one prototype per symbol with the
+annotated return ctype.
