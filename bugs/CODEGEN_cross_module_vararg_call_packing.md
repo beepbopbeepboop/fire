@@ -90,11 +90,14 @@ writer's docstring, and the migration doc was retired with its fix).
   module raise of an imported class DID lower correctly in a 2-module repro, so the trigger is
   something else (nested function, or a class defined in the same module). Unverified.
 
-## Quick test (to add)
+## Quick test
 
-The two-module repro above, as a `test_*.py` that compiles `main.py` with `--dump-full` and
-asserts the call in `use_cat` passes the packed list as one argument, and that gcc accepts
-the result with `-fgimple`.
+`test_link_mode.py::test_cross_module_star_args_call_packs_every_argument`: a `*args` callee
+reached through a transitively imported module and through a direct `from` import, built with
+`driver.compile_program` and compared to CPython. Added 2026-12-08. It PASSES on this tree and
+the two-module repro above does too, so it is coverage of the working path, not yet a
+fail-before/pass-after proof of the bug. The bug is open until the whole-closure symptom (the
+`fire.ci` errors listed above) is shown gone.
 
 ## Status
 
@@ -111,3 +114,32 @@ the result with `-fgimple`.
 findings, including the two `mojo_ir_instr_ex_cat` sites in `cpp_core.py` (lines 5467 and 5892).
 Every one is a call to an imported or cross-module `*args` function with its arguments unpacked.
 `cas__hash` is one of the same kind; the full list is `--verbose --code arg-count`.
+
+### 2026-12-08: does not reproduce at light scale on this tree; coverage landed
+
+Measured on `work/bug-codegen-cross-module-vararg-call-pac` (master at 86daedd94). Every shape below
+packs its arguments correctly, both in `fire.py --dump-full` output and in a `driver.compile_program`
+link-mode binary (`./main` printed the right value):
+
+- the doc's two-module `lib/instr.py` / `main.py` repro (`--dump-full` and `fire build`; output `amidb`);
+- a module-qualified call `import lib.hashes as h; h._hash('x', a, b)` with typed `*parts: String`;
+- a dotted package, `from mojo.ir.instr import ex_cat` (the `mojo_ir_instr_ex_cat` symbol);
+- a transitive chain: `main.py` imports `cpp_core.py`, which imports `mojo.ir.instr`, and then calls
+  `ex_cat` directly (callee already in `_compiled_modules` when the second caller lowers);
+- `from lib.cas import _hash` with `*parts: bytes` and seven arguments (the `cas__hash` shape).
+
+So the doc's failing `fire.ci` closure is not reproduced by these shapes. The mechanism in
+"Root cause" is not confirmed on the tree: I did not instrument which writer populates
+`func_param_types` for the failing call. `emit_infra.py` (~1855-1920) copies an export's
+`c_parameters` into `func_param_types[sym]`; `module_loader.py` exports `'...'` for `*args`, but
+`funcs_shared.py:2734` (the `_compiled_modules` branch) writes `MojoList *`. Which of the two the
+failing closure takes is still unmeasured.
+
+Landed: the regression coverage named under "Quick test" (passes; not a fail-before proof).
+
+Next step, for a round with the whole-closure budget: dump the closure once, run
+`python3 tools/gimple_lint.py fire.ci --verbose --code arg-count`, and check whether the 19
+`arg-count` findings still exist on this tree. If none remain, the bug is fixed upstream and the
+doc is deleted with a commit saying so. If some remain, take the first one, find the callee's
+`func_param_types` writer with a temporary `sys.stderr` print in `emit_infra.py` (~1920), and add
+the smallest repro that reaches that path to the new test.

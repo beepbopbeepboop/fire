@@ -1328,15 +1328,6 @@ class GimpleGen:
         # satisfies them at link time. Sorted at emission for deterministic
         # (CAS-cache-stable) output.
         self._cpp_xmod_generator_refs: dict[str, dict] = {}
-        # Async generator VALUE constructors (`<base>_start` of an
-        # `_async_gen_api` entry with agen_word) this module's coroutine bodies
-        # call, keyed by base -> param ctypes. Drives the extern "C" declarations
-        # in generated_cpp's preamble, since a consumer unit can precede the
-        # generator's own definition in the same translation unit.
-        self._cpp_agen_start_refs: dict[str, list] = {}
-        # Set by _gen_cpp_async_generator_unit: whether the unit it just built
-        # has a value word (int64_t yields only). Read at registration.
-        self._cpp_last_agen_word: bool = False
         # Concatenated .cpp text (one C++20 translation unit) for every
         # supported generator in this module, or '' if none. Set at the very
         # end of gen_module, once the API is fully known — the caller
@@ -1871,14 +1862,10 @@ class GimpleGen:
         # slot types to a call site EMITTED LATER, which a per-function
         # reset would erase between the two.
         self._return_slot_types: dict[str, list] = {}
-        # Functions whose `return`s state UNJOINABLE per-slot C types
-        # (different arity, or a slot whose storage class varies between
-        # arms; see `_join_return_slot_types` in emit_stmts). No single
-        # static answer exists for those, so `_return_slot_types` carries
-        # none and the call site reads the value through the runtime kinds
-        # row; see the withdrawal in emit_stmts' return handler. A mere
-        # spelling disagreement inside the integer word joins per slot and
-        # never lands a function here.
+        # Functions whose `return`s state DIFFERENT per-slot C types. No
+        # single static answer exists for those, so `_return_slot_types`
+        # carries none and the call site reads the value through the runtime
+        # kinds row; see the withdrawal in emit_stmts' return handler.
         self._return_slot_types_conflict: set = set()
         # Functions that RETURN a word of unknown kind (a dyn read, a boxed
         # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`

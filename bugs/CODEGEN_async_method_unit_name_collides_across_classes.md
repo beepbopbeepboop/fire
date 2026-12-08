@@ -57,31 +57,3 @@ duplicate symbol.
 3. Regression test next to `test_regress_codegen_async_aexit_vararg_call.py`:
    the reproducer above must compile to TWO distinct `_impl` symbols, and the
    ambiguous-receiver case must refuse rather than emit a duplicate.
-
-## Second symptom: an async method's `self` is an untyped word (2026-12-08)
-
-Found while landing part 2 of the contextlib split
-(`bugs/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator-part2.md`).
-An async method's coroutine unit is built from a FunctionDef whose `self`
-parameter carries no struct type (`fn.params == [('self', None)]`), so the unit
-declares `self` as `int64_t` and every field read goes through the dynamic
-`mojo_getattr_any`, which raises at run time:
-
-```python
-class AGCM:
-    def __init__(self):
-        self.gen = agen()          # a real value word since part 2
-    async def first(self) -> Int:
-        return await anext(self.gen)
-```
-
-Part 2 refuses the `await anext(self.gen)` line honestly
-(`cpp_core._cpx_await_expr`), so the module falls back rather than miscompiling;
-a plain field read `return self.x` in an async
-method is refused by return-type inference for the same reason.
-
-Fix: the same receiver-keying as above. Once the unit knows its struct, seed
-`gen._cpp_gen_self_struct` / `_cpp_gen_self_fields` as
-`_gen_cpp_generator_unit` does, and declare `self` as `<Struct> *`. Then drop
-the part-2 guard and flip the test `test_field_held_generator_is_refused_not_miscompiled`
-in `test_codegen_dyn_await_anext.py` to a compile-and-run check.

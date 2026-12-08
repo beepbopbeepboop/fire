@@ -3144,6 +3144,49 @@ def test_imported_generator_iterating_a_str_param_yields_characters() -> bool:
     }, "['a', 'b', 'c']\n")
 
 
+def test_cross_module_star_args_call_packs_every_argument() -> bool:
+    """bugs/CODEGEN_cross_module_vararg_call_packing.md: a call to an IMPORTED
+    `*args` function must pack its positional arguments into the one
+    `MojoList *` the callee takes. The doc's failure was an imported `ex_cat`
+    called from a module that is itself compiled into the unit (so the callee
+    is already in `_compiled_modules` when the caller lowers): the call passed
+    the first argument cast to `MojoList *` and the rest unpacked, a gcc
+    "too many arguments" error. Covered here by a callee reached through a
+    transitively imported module AND a direct `from` import, each with a
+    different argument count, compared to CPython."""
+    pkg = {
+        'lib/instr.py': (
+            'def ex_cat(*parts):\n'
+            '    out = ""\n'
+            '    for p in parts:\n'
+            '        out += p\n'
+            '    return out\n'
+        ),
+        'lib/mid.py': (
+            'from lib.instr import ex_cat\n'
+            '\n'
+            'def emit(x):\n'
+            '    return ex_cat("a", x, "b")\n'
+        ),
+        'main.py': (
+            'from lib.mid import emit\n'
+            'from lib.instr import ex_cat\n'
+            '\n'
+            'print(emit("mid"))\n'
+            'print(ex_cat("p", "q", "r", "s"))\n'
+        ),
+    }
+    with tempfile.TemporaryDirectory() as td:
+        rc, stdout = _build_and_run(pkg, 'main.py', td)
+        py_rc, py_stdout = _cpython_run(td, 'main.py')
+    ok = (rc == 0 and py_rc == 0 and stdout == py_stdout
+          and stdout.split() == ['amidb', 'pqrs'])
+    if not ok:
+        print(f"  ✗ cross_module_star_args_call_packs_every_argument: "
+              f"rc={rc} stdout={stdout!r} (CPython rc={py_rc} {py_stdout!r})")
+    return ok
+
+
 CASES = [
     test_nested_def_is_not_a_module_level_fn_export,
     test_extern_import_keyword_call_pads_trailing_default,
@@ -3203,6 +3246,7 @@ CASES = [
     test_imported_function_iterating_a_str_param_does_not_crash,
     test_imported_generator_iterating_a_str_literal_yields_characters,
     test_imported_generator_iterating_a_str_param_yields_characters,
+    test_cross_module_star_args_call_packs_every_argument,
 ]
 
 

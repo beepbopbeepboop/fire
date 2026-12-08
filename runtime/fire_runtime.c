@@ -5646,59 +5646,6 @@ MojoList *mojo_list_slice(MojoList *l, int64_t start, int64_t stop)
     return r;
 }
 
-/* Rebuild the kinds row of `l` for a slice that replaced slots
- * [start, stop) with `rlen` new slots: the row becomes
- * old[0:start] + <kinds of the new slots> + old[stop:], the same shift
- * `_kinds_insert_byte` / `_kinds_remove_byte` make for one slot. The new
- * slots' kinds are `repl`'s own row when it has one (a heterogeneous
- * literal's row travels with it), else `repl_prior` for every new slot (the
- * codegen's static element kind of `repl`; 0 means "not known", which reads
- * as 'i' exactly as an undescribed slot does). `del lst[a:b]` passes
- * rlen = 0. A list with no row keeps none, as `_kinds_insert_byte` does.
- *
- * Without this the row kept describing the slots the slice REMOVED: after
- * `e = [1, 2.5, 3]; e[0:1] = [7.5]` the row still said "idi", so `e[2]` was
- * read through the double accessor (CODEGEN_subscript_static_kinds_stale).
- *
- * The new string is built in full BEFORE the old one is released, because
- * `repl` may be `l` itself (`lst[a:b] = lst`) and then its row is the old
- * buffer being replaced. */
-static void _kinds_splice_range(MojoList *l, int64_t start, int64_t stop,
-                                MojoList *repl, int64_t rlen, char repl_prior)
-{
-    if (!l) return;
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (!r || !r->kinds) return;
-    size_t n = strlen(r->kinds);
-    size_t at = start < 0 ? 0 : (size_t)start;
-    if (at > n) at = n;
-    size_t tail_from = stop < 0 ? 0 : (size_t)stop;
-    if (tail_from < at) tail_from = at;
-    if (tail_from > n) tail_from = n;
-    size_t tail_len = n - tail_from;
-    size_t mid = rlen > 0 ? (size_t)rlen : 0;
-    const char *rk = repl ? mojo_list_get_kinds(repl) : NULL;
-    size_t rk_len = rk ? strlen(rk) : 0;
-    char *priv = (char *)malloc(at + mid + tail_len + 1);
-    if (!priv) return;
-    memcpy(priv, r->kinds, at);
-    for (size_t j = 0; j < mid; j++) {
-        char k = 0;
-        if (rk && j < rk_len) k = rk[j];
-        else if (repl_prior) k = repl_prior;
-        priv[at + j] = k ? k : 'i';
-    }
-    memcpy(priv + at + mid, r->kinds + tail_from, tail_len);
-    priv[at + mid + tail_len] = '\0';
-    if (r->owned == 2)
-        free(r->kinds - 8);
-    else if (r->owned == 1)
-        free(r->kinds);
-    r->kinds = priv;
-    r->owned = 1;
-    if (r->boxes) r->boxes = NULL;
-}
-
 /* `del lst[start:stop]` — removes elements [start, stop) in place, shifting
  * later elements down. Bound normalization mirrors mojo_list_slice exactly
  * (same negative-index/omitted-stop/clamping rules), since both lower from
@@ -5713,7 +5660,6 @@ void mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop)
     if (start < 0) start = 0;
     if (stop > l->len) stop = l->len;
     if (start >= stop) return;
-    _kinds_splice_range(l, start, stop, NULL, 0, 0);
     int64_t n = stop - start;
     for (int64_t i = start; i < l->len - n; i++)
         l->data[i] = l->data[i + n];
@@ -5728,11 +5674,8 @@ void mojo_list_del_slice(MojoList *l, int64_t start, int64_t stop)
  * treated as `stop = start`, i.e. a pure insertion at `start` (`lst[i:i]
  * = repl`). Element slots are raw int64_t, as with every other MojoList
  * op — interpretation (int/double-bits/pointer) is the caller's. `repl`
- * is snapshotted first so `lst[a:b] = lst` (self-aliasing) is safe.
- * `repl_prior` is the kind byte of `repl`'s slots when `repl` carries no row
- * of its own (see `_kinds_splice_range`); 0 when the codegen does not know. */
-void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
-                      char repl_prior)
+ * is snapshotted first so `lst[a:b] = lst` (self-aliasing) is safe. */
+void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl)
 {
     if (!l) return;
     mojo_require_mutable_list(l, NULL);
@@ -5744,7 +5687,6 @@ void mojo_list_splice(MojoList *l, int64_t start, int64_t stop, MojoList *repl,
     if (start > l->len) start = l->len;
     if (stop < start) stop = start;
     if (stop > l->len) stop = l->len;
-    _kinds_splice_range(l, start, stop, repl, rlen, repl_prior);
 
     int64_t *snap = NULL;
     if (rlen > 0) {

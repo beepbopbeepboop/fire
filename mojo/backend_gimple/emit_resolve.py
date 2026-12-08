@@ -2496,14 +2496,7 @@ def _register_link_imports(gen, stmts: list) -> list:
             elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt)):
                 scan(stmt.body, guarded)
             elif isinstance(stmt, gimple_ctypes.TryStmt):
-                # Same arm rule as `module_shared._collect_import_modules_rec`:
-                # only the body is guarded by the `try`'s own handlers; the
-                # handler, else and finally arms carry the outer guard.
                 scan(stmt.body, guarded or comptime_eval.try_guards_import(stmt.handlers))
-                for _h in (stmt.handlers or []):
-                    scan(_h.body or [], guarded)
-                scan(stmt.else_body or [], guarded)
-                scan(stmt.finally_body or [], guarded)
 
     scan(stmts, False)
     return decls

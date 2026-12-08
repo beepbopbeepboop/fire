@@ -6806,24 +6806,10 @@ class Parser:
         _has_finally = False
         if self._is_kw("finally"):
             _has_finally = True
-            # Push try-finally context for PEP 765 check BEFORE parsing finally body.
-            # The pop is in a `finally:`, not on the straight-line path after
-            # it — the same exception-safety `_parse_funcdef`'s save/clear/
-            # restore of this stack already relies on. A SyntaxError raised
-            # BY the finally body (the PEP 765 refusal itself, or any other
-            # malformed statement in it) propagates out of `_parse_block`;
-            # under `parse_module(recover=True)` parsing then CONTINUES at
-            # the next statement, and a straight-line pop would leave the
-            # stale entry on the stack, making every later break/continue
-            # in a loop at this depth look like it jumps out of THIS
-            # finally (measured: a legal top-level `for ... break` after a
-            # refused module-level try/finally was refused as inside a
-            # finally that no longer exists).
+            # Push try-finally context for PEP 765 check BEFORE parsing finally body
             self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
-            try:
-                self._advance(); self._expect("COLON"); finally_body = self._parse_block()
-            finally:
-                self._try_finally_stack.pop()
+            self._advance(); self._expect("COLON"); finally_body = self._parse_block()
+            self._try_finally_stack.pop()
         self._lazy_import_blockers.pop()
         return TryStmt(body=body, handlers=handlers,
                        else_body=else_body, finally_body=finally_body,

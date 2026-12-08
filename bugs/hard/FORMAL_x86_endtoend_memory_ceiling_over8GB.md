@@ -1,4 +1,4 @@
-SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part2, FORMAL_x86_endtoend_memory_ceiling_over8GB-part3, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4 (part1 landed: the generated-text cost baseline is pinned by test_formal_x86_endtoend_hval_cost_baseline.py)
+SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part1, FORMAL_x86_endtoend_memory_ceiling_over8GB-part2, FORMAL_x86_endtoend_memory_ceiling_over8GB-part3, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4
 
 SPLIT: FORMAL_x86_endtoend_memory_ceiling-part3 (landed the per-proof ceiling mechanism and wide_recv's entry; this doc covers the two stems whose ceiling exceeds 8192 MB).
 
