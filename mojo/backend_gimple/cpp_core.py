@@ -7037,6 +7037,65 @@ def _coawait_ex(a) -> Ex:
     return e
 
 
+def _cpp_async_star_list_expr(gen, elems) -> str:
+    """The `MojoList *` a compiled async callee's `*args` slot receives, built
+    from the trailing positional arguments `elems`.
+
+    Elements are boxed exactly as `_cpp_boxed_list_literal_expr` boxes a list
+    literal (ints as int64_t, strings as their pointer), which is the
+    convention the callee's own unit reads back. A float element is refused
+    rather than boxed: `(int64_t)` of a double truncates it silently. An
+    element whose static C type cannot be determined is refused for the same
+    reason -- its box would be a guess."""
+    for el in elems:
+        if isinstance(el, gimple_ctypes.UnaryOp) and _as_str(el.op) == '*':
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                "a `*iterable` spread into a compiled async callee's `*args` "
+                "is not supported in a coroutine body (the element count is "
+                "not known at compile time)")
+        if isinstance(el, (gimple_ctypes.IntLiteral, gimple_ctypes.BoolLiteral,
+                           gimple_ctypes.StringLiteral)):
+            continue
+        _ct = _cpp_expr_static_ctype(gen, el)
+        if _ct is None:
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                "cannot determine the static type of an argument packed into a "
+                "compiled async callee's `*args`")
+        if _ct in ('double', 'float'):
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                "a float argument packed into a compiled async callee's `*args` "
+                "is not supported in a coroutine body")
+    return _cpp_boxed_list_literal_expr(
+        gen, gimple_ctypes.ListExpr(elements=list(elems))).show()
+
+
+def _cpp_async_call_args(gen, args, api, receiver: str | None = None) -> str:
+    """The C argument list for a compiled async callee's `<base>_impl(...)`.
+
+    `receiver` is the C text of a leading `self` word for a method (None for a
+    plain function). When the callee's signature has a `*args` slot
+    (`api['star_slot']`, a slot index counted INCLUDING the receiver), the
+    positional arguments from that slot on are packed into the one `MojoList *`
+    it takes, exactly as the sync `_pack_generator_star_args` does for the
+    `_start` shim. Without that packing the call passed the raw values where
+    the callee declares a `MojoList *`, which is not valid C++."""
+    lead = [] if receiver is None else [receiver]
+    star = api.get('star_slot')
+    if star is None:
+        return ', '.join(lead + [gen._cpp_expr(a) for a in args])
+    if api.get('kwargs_slot') is not None:
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            "a compiled async callee that takes `**kwargs` cannot be awaited "
+            "in a coroutine body")
+    n_fixed = star - len(lead)
+    if n_fixed < 0 or len(args) < n_fixed:
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            "the positional arguments do not reach a compiled async callee's "
+            "`*args` slot")
+    fixed = [gen._cpp_expr(a) for a in args[:n_fixed]]
+    return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, args[n_fixed:])])
+
+
 def _cpx_await_expr(gen, e) -> Ex:
     """`AwaitExpr` in `_cpp_expr`: `co_await` on a promise or handle.
 
@@ -7183,8 +7242,9 @@ def _cpx_await_expr(gen, e) -> Ex:
             # should have been propagated from the passed callable.
             callee_base = api_hit['base']
             # Step H: thread the call's own argument expressions through
-            # to `{callee_base}_impl(...)`
-            call_args = ', '.join(gen._cpp_expr(a) for a in target.args)
+            # to `{callee_base}_impl(...)`, packing a `*args` tail into the
+            # callee's `MojoList *` slot (see _cpp_async_call_args).
+            call_args = _cpp_async_call_args(gen, target.args, api_hit)
             return _coawait_ex(f"{callee_base}_Awaiter{{{callee_base}_impl ({call_args}).h}}")
     # Step I (create_task/Task/TaskGroup/RaisingTask project):
     # `await <call to a SIBLING comptime-bracket-parametrized nested
@@ -7280,6 +7340,27 @@ def _cpx_await_expr(gen, e) -> Ex:
                 and not gimple_ctypes.TypeLattice.ends_in_star(param_ctype)):
             call_args = ', '.join(gen._cpp_expr(a) for a in target.args)
             return _coawait_ex(f"{fname}_Awaiter{{{fname}_impl ({call_args}).h}}")
+    # Step J (await of a compiled async METHOD): `await <recv>.<method>(<args>)`
+    # where `<method>` is a struct's `async def` -- e.g. `await
+    # b.__aexit__(1, 2, 3)` against `async def __aexit__(self, *exc_details)`.
+    # A method's coroutine unit is registered under its bare name
+    # (module_gen's `_async_api[s.name]`, the same key the plain-name branch
+    # above reads), and its `_impl` takes the receiver as a leading int64_t
+    # `self` word, exactly as _cpx_async_with passes it. Eligibility already
+    # accepts this shape (exprtypes._async_quick_eligible's MemberExpr arm).
+    if (isinstance(target, gimple_ctypes.CallExpr)
+            and isinstance(target.func, gimple_ctypes.MemberExpr)
+            and not getattr(target, 'kwargs', None)):
+        _m_api = (getattr(gen, '_async_api', {}) or {}).get(target.func.member)
+        if _m_api is not None:
+            if _m_api.get('kwargs_slot') is not None:
+                raise gimple_exprtypes._UnsupportedAsyncShape(
+                    "awaiting a compiled async method that takes `**kwargs` "
+                    "is not supported in a coroutine body")
+            _m_base = _m_api['base']
+            _m_recv = f"(int64_t)(intptr_t)({gen._cpp_expr(target.func.obj)})"
+            _m_args = _cpp_async_call_args(gen, target.args, _m_api, receiver=_m_recv)
+            return _coawait_ex(f"{_m_base}_Awaiter{{{_m_base}_impl ({_m_args}).h}}")
     if gimple_exprtypes._is_asyncio_sleep_call(target):
         raise gimple_exprtypes._UnsupportedAsyncShape(
             "`await asyncio.sleep(...)` does not produce a usable "
