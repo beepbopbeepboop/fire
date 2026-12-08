@@ -7143,12 +7143,60 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
         # functions). Point such slots at `<base>_start` instead: real
         # Python's "calling a generator FUNCTION constructs the
         # generator object without running its body", which is exactly
-        # what `_start` does.
+        # what `_start` does. A compiled async function's bare csym is
+        # redirected the same way (its only bodies are the companion
+        # `_mojoasync_*` units) — see the async arms in `_funcptr_target`.
         def _funcptr_target(c_name):
             for _gfn, _gapi in self._generator_api.items():
                 try:
                     if self._func_csym(_gfn) == c_name:
                         return f"{_gapi['base']}_start"
+                except Exception:
+                    continue
+            # A compiled ASYNC function has no ordinary C definition under
+            # its bare csym either (only its companion-.cpp
+            # `_mojoasync_*` units: `<base>_start/_is_done/_value/
+            # _destroy`), so a bare `(void *)<csym>` initializer died at
+            # `gcc -fgimple` with "'<csym>' undeclared here" the first
+            # time an async function was used as a VALUE (passed, returned,
+            # stored). Redirect it to `<base>_start` exactly as for a
+            # generator above: calling the value then constructs the
+            # coroutine frame without running its body, which is what
+            # `_start` does. Three registration maps to scan, mirroring
+            # the generator arm's try/except + `base` read:
+            #   * `_async_api` — top-level async functions (async methods
+            #     are keyed there by bare name too, carrying the same
+            #     bare-name collision hazard every other `_async_api`
+            #     consumer already carries; a method's own struct-method
+            #     csym never equals a free-function `_func_csym`, so a
+            #     method VALUE never matches here);
+            #   * `_nested_async_api` — async functions nested in an
+            #     ordinary top-level function, keyed
+            #     `"<enclosing>::<nested>"`: the scoped push into
+            #     `_async_api` under the bare name is popped again before
+            #     this emission runs, so this map is the only record left;
+            #   * `_async_closure_api` — async closures nested in a struct
+            #     method (or a comptime-bracket top-level function), keyed
+            #     `(outer_ctx, inner_name)`.
+            # Test doubles for this generator legitimately carry
+            # `_async_api = None` (test_gimple_cpp_core_arms), hence the
+            # `getattr(...) or {}` guards the generator map does not need.
+            for _afn, _aapi in (getattr(self, '_async_api', None) or {}).items():
+                try:
+                    if self._func_csym(_afn) == c_name:
+                        return f"{_aapi['base']}_start"
+                except Exception:
+                    continue
+            for _qfn, _napi in (getattr(self, '_nested_async_api', None) or {}).items():
+                try:
+                    if self._func_csym(_napi['nested_name']) == c_name:
+                        return f"{_napi['base']}_start"
+                except Exception:
+                    continue
+            for (_outer_ctx, _inner_name), _capi in (getattr(self, '_async_closure_api', None) or {}).items():
+                try:
+                    if self._func_csym(_inner_name) == c_name:
+                        return f"{_capi['base']}_start"
                 except Exception:
                     continue
             return c_name
