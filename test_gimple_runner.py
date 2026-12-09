@@ -16938,6 +16938,7 @@ def main():
                   test_slice_equals_after_a_multibyte_character,
                   test_caught_exception_prints_its_message,
                   test_except_around_builtin_errors_matches_cpython,
+                  test_empty_message_exception_str_repr_is_empty_string,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
                   test_gimple_values_print_as_pointers_inside_containers,
@@ -19703,6 +19704,52 @@ def main():
     print(bool("0"))
 main()
 """)
+
+
+def test_empty_message_exception_str_repr_is_empty_string():
+    """`repr(str(e))` of a handler-bound exception whose message is empty is
+    `''`, as in CPython -- it printed `None`, because the bound object for a
+    message-less raise was a NULL `char *` and `repr` of a `char *` spells NULL
+    as None. The concatenation `"[" + str(e) + "]"` already read NULL as `""`,
+    which is why the two shapes disagreed. Covers a compiled bare
+    `raise StopIteration` (and `raise ValueError`) and a runtime-raised
+    StopIteration from `next()` on an exhausted iterator. The non-empty
+    message keeps printing its text."""
+    test_gimple_stdout("gimple_empty_message_exception_str_repr", """\
+def bare_stop():
+    try:
+        raise StopIteration
+    except StopIteration as e:
+        print(repr(str(e)))
+        print("[" + str(e) + "]")
+
+def bare_value():
+    try:
+        raise ValueError
+    except ValueError as e:
+        print(repr(str(e)))
+
+def with_text():
+    try:
+        raise StopIteration("boom")
+    except StopIteration as e:
+        print(repr(str(e)))
+
+def exhausted():
+    it = iter([1])
+    next(it)
+    try:
+        next(it)
+    except StopIteration as e:
+        print(repr(str(e)))
+
+def main():
+    bare_stop()
+    bare_value()
+    with_text()
+    exhausted()
+main()
+""", "''\n[]\n''\n'boom'\n''\n")
 
 
 def test_except_around_builtin_errors_matches_cpython():

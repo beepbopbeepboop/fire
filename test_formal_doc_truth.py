@@ -603,7 +603,7 @@ CITATION_LINES = [
      'mojo_exc_pending_get'),
     ('doc/ABI.md', 'runtime/fire_runtime.h:745-747', 'runtime/fire_runtime.h',
      '_mojo_exc_pending'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:718-744', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:719-745', 'runtime/fire_runtime.h',
      'mojo_exc_pending_set'),
 ]
 

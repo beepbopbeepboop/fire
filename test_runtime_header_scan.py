@@ -780,7 +780,12 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1025),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1026),   # --fix writes the live figure
+    # 1025 -> 1026 (2026-12-09, the empty-message exception raise): ONE name,
+    # `mojo_exc_set_empty` (`int64_t` in, void out -- word-shaped), the type tag
+    # plus the empty message and object every message-less StopIteration/raise
+    # now sets. The word figure moved 557 -> 558 and the total 1145 -> 1146;
+    # `--fix` wrote every quoted figure from the scan.
     # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
     # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
     # `double` in -- word-shaped by the live rule, the exact `int(float)`

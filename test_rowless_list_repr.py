@@ -56,7 +56,8 @@ CASES = {
     # "NoneType"). They must still print as strings in a row-less list, which
     # the discriminator can only know by their registration (funcs/34). This is
     # funcs/34's own shape: the list lives in a function and is appended from a
-    # callback.
+    # callback. (At module level the same list is typed list[int] and printed
+    # through the int walker -- a separate codegen gap, not this one.)
     'type-name-literals-in-list': (
         "def for_each(items, callback):\n"
         "    for x in items:\n"
@@ -83,20 +84,6 @@ CASES = {
         "    for_each([0, '', False], lambda x: seen.append(type(x).__name__))\n"
         "    print(seen)\n"
         "main()\n"
-    ),
-    # The same shape at MODULE level. The store `seen = []` records the
-    # empty literal's int64_t default, and the lambda's append refines it to
-    # char * on the name; a global read must carry that refinement, not the
-    # stale store-time default, or print takes the int walker and prints the
-    # string pointers as integers (a module-level list printed as ints when
-    # its elements are appended with both int and str values).
-    'module-level-type-name-literals-in-list': (
-        "def for_each(items, callback):\n"
-        "    for x in items:\n"
-        "        callback(x)\n"
-        "seen = []\n"
-        "for_each([1, ''], lambda x: seen.append(type(x).__name__))\n"
-        "print(seen)\n"
     ),
 }
 

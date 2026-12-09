@@ -2886,17 +2886,6 @@ class GimpleGen:
         # (see emit_resolve). Without it such a unit would have to refuse to
         # name a shim at all, which is the wrong answer for an inline import.
         self._elem_repr_hosted: bool = False
-        # The structs a SET OF STRUCT VALUES asked for an
-        # `_mojo_struct_eq_<Struct>` comparator (`gmp.struct_set_eq_shim`
-        # records here when it names one), plus the concrete `__eq__` symbol
-        # each one wraps. Same contract as `_elem_repr_needed`: the name is
-        # written into the generated C at the call site, so the emission is
-        # driven from this set rather than re-deriving "which struct has a
-        # value equality" at preamble time. `_struct_set_hosted` is the
-        # inline-import twin of `_elem_repr_hosted`.
-        self._struct_set_eq_needed: set = set()
-        self._struct_set_eq_csym: dict[str, str] = {}
-        self._struct_set_hosted: bool = False
         self._dict_nested_val_types: dict[str, str] = {}
         self._captures: dict[str, str] = {}
         # Phase 4 (same doc, same pattern): per-top-level-statement
@@ -6260,8 +6249,6 @@ class GimpleGen:
         return gcc_._cpp_hoist_walrus_decls(self, expr, declared, indent)
     def _cpp_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_stmt(self, s, declared, indent)
-    def _cpp_stmt_dispatch(self, s, declared: dict, indent: str) -> list[Instr]:
-        return gcc_._cpp_stmt_dispatch(self, s, declared, indent)
     def _cpp_with_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_with_stmt(self, s, declared, indent)
     def _cpp_for_generator_delegate(self, target, call: 'CallExpr', body: list, declared: dict, indent: str, index_var: str=None, index_start_expr: str='0') -> list[Instr]:
@@ -6904,8 +6891,6 @@ class GimpleGen:
         return grsl._refine_generic_return_type(self, info, module_src, g, mangled_type_args, arg_count, materialize=materialize)
     def _ensure_generic_struct(self, base_name: str, type_args: list) -> str | None:
         return grsl._ensure_generic_struct(self, base_name, type_args)
-    def _materialize_generic_struct_mentions(self, ann: str) -> str:
-        return grsl._materialize_generic_struct_mentions(self, ann)
     def _elaborate_generic_struct_call(self, node: CallExpr):
         return grsl._elaborate_generic_struct_call(self, node)
     def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None):

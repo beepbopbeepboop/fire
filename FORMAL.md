@@ -32,7 +32,7 @@ number that disagrees is stale, not wrong; the name is the claim.
 ## 1. The thesis
 
 `fire.py` has two machine-code backends. The gimple backend emits C, links
-`runtime/fire_runtime.c` (1159 KB) plus the other runtime translation units, and
+`runtime/fire_runtime.c` (1160 KB) plus the other runtime translation units, and
 hands the result to a system linker. The formal backend emits Mach-O or ELF
 itself, links **libSystem, and — since phase 2 landed — the per-architecture
 runtime dylib when and only when the image names something in it**, and carries
@@ -93,10 +93,10 @@ not just `fire_runtime.h`:
 
 | | count | note |
 |---|---|---|
-| entry points across **13** headers | **1145** | `fire_runtime.h` 1025, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 11, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3; `fire_wd.h` scans to **zero** |
-| **word in, word out** | **557** | every parameter and the return value is one 64-bit word |
+| entry points across **13** headers | **1146** | `fire_runtime.h` 1026, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 11, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3; `fire_wd.h` scans to **zero** |
+| **word in, word out** | **558** | every parameter and the return value is one 64-bit word |
 | not word-shaped | **588** | a box crosses the boundary — in an argument, in the return, or both |
-So **557 of 1145 (48.6%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count is 13 rather than 12.
+So **558 of 1146 (48.7%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count is 13 rather than 12.
 
 **Every figure in that table is read out of the document by
 `test_formal_doc_truth.py`, in both directions**, because a census published in
@@ -538,20 +538,20 @@ refused, and the refusal now names the *type* mismatch rather than a prefix.
 
 | | arm64 | x86_64 |
 |---|---|---|
-| word-shaped entry points (`runtime_abi`) | 557 | 557 |
+| word-shaped entry points (`runtime_abi`) | 558 | 558 |
 | …of which the runtime dylib actually **exports** | 427 | 427 |
 | …reachable with no heap handle the formal path cannot obtain | **370** | **370** |
 
 So the honest statement of the surface is **370 word-shaped calls are callable
 from a formal image today**, not the "0" this document published when the phase
-was written, and not the 557 of §2.2. The two gaps between the
-557 of the row above and 370 are
+was written, and not the 558 of §2.2. The two gaps between the
+558 of the row above and 370 are
 both deliberate and both named:
 
 - **57 of the 427** the library exports take a `void *` parameter the
   frame-resident value model cannot obtain — a `MojoList *` or `MojoDict *` that
   only the heap could have produced. That is phase 6's work, not a bug.
-- **130 of the 557** the dylib does not export at all, because
+- **131 of the 558** the dylib does not export at all, because
   `runtime_dylib` links `runtime_units(arch, None)` — the core runtime, the
   coroutine runtime and the async scheduler — and not the OPTIONAL units
   (`fire_sqlite3.c` 16, `fire_ncurses.c` 16, `fire_ssl.c` 11, `fire_metal.c` 5,
@@ -1297,7 +1297,7 @@ site. **Trap:** proving it for a concrete `n` and generalising by hand.
 **[3] per-export contracts.** Phase 4 proper. `export_result_spec` is an
 obligation and `dylib_export_contract_of_spec` is proved, so a caller's theorem
 now consumes a contract instead of asserting one — but no real *spec* exists
-yet for any actual export. **557 of 1145** entry points are word-in/word-out
+yet for any actual export. **558 of 1146** entry points are word-in/word-out
 (§2.2) and **370** of them are callable from a formal image today (§6 phase 2),
 so there is a callable surface with no contracts on it, which is the state phase
 4 exists to end. Start with the

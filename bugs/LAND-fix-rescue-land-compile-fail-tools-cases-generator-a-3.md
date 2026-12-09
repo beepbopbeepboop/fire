@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-formal-eval-eq-mojo-bridge-red-o-3 land?
+# Land: should finished branch fix-rescue-land-compile-fail-tools-cases-generator-a-3 land?
 
-**Branch:** `work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3` (task `bug-mid-formal-eval-eq-mojo-bridge-red-o-3`; its tip is also saved as `refs/archive/work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-08; 3 commit(s) ahead of master, 1815 behind it; task started 2026-12-09 13:39:26
-**Original work:** An earlier attempt left 3 commit(s) on branch work/bug-mid-formal-eval-eq-mojo-bridge-red-o-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part2
+**Branch:** `work/fix-rescue-land-compile-fail-tools-cases-generator-a-3` (task `fix-rescue-land-compile-fail-tools-cases-generator-a-3`; its tip is also saved as `refs/archive/work/fix-rescue-land-compile-fail-tools-cases-generator-a-3`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 5 behind it; task started 2026-12-09 12:33:34
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-land-compile-fail-tools-cases-generator-a-2 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude
+**Original claims:** bug:LAND-compile-fail-tools-cases-generator-a
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 14:15:20: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-08; 3 commit(s) ahead of master, 1815 behind it; task started 2026-12-09 13:39:26)
-  Branch: work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3
-  Conflicting files: bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md
+- 2026-12-09 12:43:14: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 5 behind it; task started 2026-12-09 12:33:34)
+  Branch: work/fix-rescue-land-compile-fail-tools-cases-generator-a-3

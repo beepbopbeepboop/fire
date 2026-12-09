@@ -30,7 +30,6 @@ from fire_compiler import (
     WhileStmt, _as_str,
 )
 import mojo.middle.nvidia_ops as nops
-from mojo.backend_gimple.device_float8 import Float8DeviceRefusals
 import gimple_codegen as gimple_ctypes
 
 
@@ -44,7 +43,7 @@ _UNSUPPORTED_TYPES = frozenset({'MojoList *', 'MojoDict *', 'MojoSet *',
                                 'MojoBytes *', 'MojoStr *'})
 
 
-class NvidiaEmitter(Float8DeviceRefusals):
+class NvidiaEmitter:
     """Emit PTX for one function body.
 
     Not a ``gen`` method: it needs none of the C backend's state (no
@@ -54,14 +53,10 @@ class NvidiaEmitter(Float8DeviceRefusals):
     ``mlir.py`` and ``nvidia_ops.py`` are pure.
     """
 
-    _f8_backend = 'PTX'
-    _f8_refusal = NvidiaUnsupported
-
     def __init__(self, name: str, params, kernel: bool = True):
         self.name = name
         self.params = list(params or [])
         self.kernel = kernel
-        self._f8_init()
         self.lines: list[str] = []
         self._ind = 1 if kernel else 0
         # param name -> PTX type, so a body's identifiers can be typed
@@ -212,7 +207,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
                 self._stmt(st)
         finally:
             self.lines = saved
-        self._f8_finish()
         self.lines = []
         self._ind = 0
         for pline in self.PREAMBLE.rstrip('\n').split('\n'):
@@ -280,11 +274,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
             return '.f32'
         ann = _as_str(ptype)
         c_type = gimple_ctypes._mojo_type(ann)
-        if self._f8_note_param(pname, ann, c_type):
-            # A float8 value has no PTX type. Refused where it is used, with
-            # the use's own message (see device_float8); emit_function refuses
-            # the kernel if no use does. The placeholder is never emitted.
-            return '.f8'
         # Checked on the RESOLVED type, not the annotation: ``List[Float32]``
         # and ``MojoList *`` are the same thing to this backend, and only one
         # of them is what a user writes. Testing the annotation would let
@@ -323,7 +312,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
             self._emit('ret;')
         elif isinstance(st, AssignStmt):
             tgt, val = st.target, st.value
-            self._f8_check_store(self._f8_target_ctype(tgt), val)
             if isinstance(tgt, SubscriptExpr):
                 obj = self._expr(tgt.obj)
                 idx = self._expr(tgt.index)
@@ -337,7 +325,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
         elif isinstance(st, AugAssignStmt):
             cur = self._expr(st.target)
             op = _as_str(st.op)
-            self._f8_check_operation(st.target, st.value)
             if op not in nops.DEVICE_BINOPS:
                 raise NvidiaUnsupported(
                     f'kernel {self.name}: augmented {op!r} has no PTX form.')
@@ -575,7 +562,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
             return result_reg
         if op not in nops.DEVICE_BINOPS:
             raise NvidiaUnsupported(f'kernel {self.name}: binary {op!r} has no PTX form.')
-        self._f8_check_operation(node.left, node.right)
         ptx_op = nops.DEVICE_BINOPS[op]
         ty = self._type_of(node.left).lstrip('.')
         result_reg = self._new_reg(ty)

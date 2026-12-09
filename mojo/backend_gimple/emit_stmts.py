@@ -7725,7 +7725,18 @@ def _gen_stmt_RaiseStmt(gen, node):
     # below) is still live in the runtime slot; leave it alone.
 
     if exc_name:
-        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(exc_name)}"])
+        # A raise with NO message (`raise StopIteration`, `raise ValueError()`)
+        # still needs an exception object: the handler binds it as the empty
+        # text. Setting only the type left the object and message slots holding
+        # whatever the previous raise set, so `str(e)` read stale text, or NULL
+        # printed as `None`. A struct-field class (its object is an instance,
+        # built below / bound as that struct) keeps the type-only path.
+        _struct_exc = (exc_name in gen.struct_field_types
+                       and len(gen.struct_field_types[exc_name]) > 0)
+        if msg_arg is None and not _struct_exc:
+            gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id(exc_name)}"])
+        else:
+            gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(exc_name)}"])
     if exc_name == 'StopIteration' and isinstance(val, gimple_ctypes.CallExpr) and len(val.args) == 1:
         # `raise StopIteration(x)`: `ex.value` is x (set AFTER the type, which clears it).
         _sv_t, _sv_v = gen.lower_expr(val.args[0])

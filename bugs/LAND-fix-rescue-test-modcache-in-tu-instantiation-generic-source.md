@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-fieldless-struct-user-repr-p land?
+# Land: should finished branch fix-rescue-test-modcache-in-tu-instantiation-generic-source land?
 
-**Branch:** `work/bug-codegen-fieldless-struct-user-repr-p` (task `bug-codegen-fieldless-struct-user-repr-p`; its tip is also saved as `refs/archive/work/bug-codegen-fieldless-struct-user-repr-p`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 36 behind it; task started 2026-12-09 12:48:37
-**Original work:** Fix the bug in bugs/CODEGEN_fieldless_struct_user_repr_prints_address.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning
-**Original claims:** bug:CODEGEN_fieldless_struct_user_repr_prints_address
+**Branch:** `work/fix-rescue-test-modcache-in-tu-instantiation-generic-source` (task `fix-rescue-test-modcache-in-tu-instantiation-generic-source`; its tip is also saved as `refs/archive/work/fix-rescue-test-modcache-in-tu-instantiation-generic-source`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-11-15; 3 commit(s) ahead of master, 4317 behind it; task started 2026-12-09 12:12:56
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-test-modcache-in-tu-instantiation-ge-2 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6854).
+**Original claims:** bug:TEST_modcache_in_tu_instantiation_generic_source_text
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 14:04:42: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 36 behind it; task started 2026-12-09 12:48:37)
-  Branch: work/bug-codegen-fieldless-struct-user-repr-p
-  Conflicting files: see `git merge master`
+- 2026-12-09 12:27:40: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-11-15; 3 commit(s) ahead of master, 4317 behind it; task started 2026-12-09 12:12:56)
+  Branch: work/fix-rescue-test-modcache-in-tu-instantiation-generic-source
+  Conflicting files: test_module_cache.py, test_new_syntax_parsing.py
