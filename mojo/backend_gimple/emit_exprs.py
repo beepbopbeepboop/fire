@@ -10915,6 +10915,29 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             # mojo_list_contains_mixed_double.
             gen._emit_call('int', ti, 'mojo_list_contains_mixed_double',
                            [('MojoList *', rv), ('double', xv)])
+        elif gimple_ctypes.TypeLattice.is_double(list_elem) and gimple_ctypes.TypeLattice.is_double(xt):
+            # A DOUBLE list (a promoted literal `[1, 2.5]`, an extend-widened
+            # int list, or a plain `[]` + append of floats). The element type
+            # is recorded, so a row-less slot is a double, and an int slot a
+            # row describes is compared in its own domain. The plain
+            # mojo_list_contains_double bit-compared every slot, so
+            # `1.0 in [1, 2.5]` was False where `==` says True.
+            gen._emit_call('int', ti, 'mojo_list_contains_double_in_double_list',
+                           [('MojoList *', rv), ('double', xv)])
+        elif gimple_ctypes.TypeLattice.is_double(list_elem) and gimple_ctypes.TypeLattice.is_int_word_or_bool(xt):
+            # An INT needle over the same double list. The needle's kind is
+            # known unless it is an erased word, which takes the runtime's
+            # kind-classifying path (mojo_list_contains_word) as everywhere
+            # else. The bit-cast into mojo_list_contains_double compared an
+            # int's word against the slots' double bits, so `1 in [1, 2.5]`
+            # and `1 in ds` (for `ds == [1.0]`) were False.
+            xv64 = gen._to_int64(xt, xv)
+            if _set_needle_is_word(gen, xv):
+                gen._emit_call('int', ti, 'mojo_list_contains_word',
+                               [('MojoList *', rv), ('int64_t', xv64)])
+            else:
+                gen._emit_call('int', ti, 'mojo_list_contains_int_in_double_list',
+                               [('MojoList *', rv), ('int64_t', xv64)])
         else:
             suf = gimple_ctypes.TypeLattice.list_suffix(list_elem)
             xv_cast = gen._cast_for_list(xt, xv, suf)

@@ -637,6 +637,8 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_contains_double': ['int', 'MojoList *', 'double'],
     'mojo_list_contains_int': ['int', 'MojoList *', 'int64_t'],
     'mojo_list_contains_mixed_double': ['int', 'MojoList *', 'double'],
+    'mojo_list_contains_int_in_double_list': ['int', 'MojoList *', 'int64_t'],
+    'mojo_list_contains_double_in_double_list': ['int', 'MojoList *', 'double'],
     'mojo_list_contains_mixed_int': ['int', 'MojoList *', 'int64_t'],
     'mojo_list_contains_none': ['int', 'MojoList *'],
     'mojo_list_contains_str': ['int', 'MojoList *', 'char *'],

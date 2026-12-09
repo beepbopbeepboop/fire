@@ -1148,6 +1148,10 @@ int mojo_list_contains_mixed_int(MojoList *l, int64_t v);
 /* `x in <list>` for a double needle over a str / kind-mixed list (the float
  * counterpart of mojo_list_contains_mixed_int; see the definition). */
 int mojo_list_contains_mixed_double(MojoList *l, double v);
+/* `x in <list>` when the list's element type is double (codegen-known): the
+ * int and double needle forms; see the definitions. */
+int mojo_list_contains_int_in_double_list(MojoList *l, int64_t v);
+int mojo_list_contains_double_in_double_list(MojoList *l, double v);
 /* `x in <list>` for an int64_t needle of unknown kind (str/int/None/float). */
 int mojo_list_contains_word(MojoList *l, int64_t w);
 /* `None in <list>` for a non-str list: a None slot is the one the kinds
