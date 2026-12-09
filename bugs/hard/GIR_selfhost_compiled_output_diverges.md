@@ -421,8 +421,8 @@ not recorded), classes_12 (27: field `value` typed `int64_t` instead of `char *`
 evidence through a default-None parameter), containers_20 (38), classes_14 (73), classes_38 (86).
 
 Verification: compile_stdlib `FAILED: 30 (0 expected, 30 unexpected)` — the same 30 at upstream
-commit 0578c9397 in a clean worktree (all `t"..."` uses; upstream's open
-bugs/CODEGEN_PEP750_tstring_gimple_lowering.md), so this work adds none; build_stdlib_dylib builds
+commit 0578c9397 in a clean worktree (all `t"..."` uses; upstream's open PEP 750 t-string
+gimple-lowering bug), so this work adds none; build_stdlib_dylib builds
 (16 modules skipped); test_ownership_check 40/40, test_tsolve OK, test_type_lattice_predicates pass;
 test_type_string_ratchet and test_gimple_lint each have failures that this work did not add (0 added
 `gen._emit(`/`endswith('*')` lines since 0578c9397). Not run: bootstrap / gate (owner's call).
@@ -460,7 +460,7 @@ identity), emit_infra `_elem_of`, emit_loops `_get_actual_type`; or stop storing
 `_actual_types` (declared `dict[str, str]`). Probe with `k6`/`k7`-shaped files after each step.
 
 Verification (no gate/bootstrap run): compile_stdlib `FAILED: 30 (0 expected, 30 unexpected)` — identical to
-upstream commit 0578c9397 in a clean worktree (all `t"..."`, bugs/CODEGEN_PEP750_tstring_gimple_lowering.md);
+upstream commit 0578c9397 in a clean worktree (all `t"..."`, the PEP 750 t-string gimple-lowering bug);
 build_stdlib_dylib 16 modules skipped, built; test_ownership_check 40/40; test_tsolve OK;
 test_type_lattice_predicates 0 failures; test_link_mode 57/57; `c_oracle check` 288 programs + 35 coroutine
 programs identical; test_gimple_lint 2 failures not from this work (`2 binary operations are spelled as

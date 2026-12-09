@@ -6022,14 +6022,23 @@ class MojoTemplate:
     - values: tuple of evaluated expression values
     """
     def __init__(self, *parts, interpreter=None):
-        # parts alternate between strings and interpolations
-        self.strings = []
+        # Parts are classified by TYPE, not by position: the old
+        # even/odd split misplaced every part of a template that starts
+        # or ends with an interpolation (`t"{x}tail"` parsed to
+        # [interp, 'tail'] and came out strings=(interp,),
+        # interpolations=('tail',)). A part is a string literal unless
+        # it is a MojoInterpolation; the sequence is then normalized to
+        # the PEP 750 invariant len(strings) == len(interpolations) + 1
+        # (empty strings at the ends and between adjacent
+        # interpolations).
+        self.strings = ['']
         self.interpolations = []
-        for i, part in enumerate(parts):
-            if i % 2 == 0:
-                self.strings.append(part)
-            else:
+        for part in parts:
+            if isinstance(part, MojoInterpolation):
                 self.interpolations.append(part)
+                self.strings.append('')
+            else:
+                self.strings[-1] += part
         self.strings = tuple(self.strings)
         self.interpolations = tuple(self.interpolations)
         self._interpreter = None
@@ -10178,7 +10187,7 @@ class Interpreter:
         """
         parts = expr.parts  # List of (kind, text, spec, conv) tuples
         template_parts = []
-        
+
         for kind, text, spec, conv in parts:
             if kind == 'lit':
                 template_parts.append(text)
@@ -10189,11 +10198,15 @@ class Interpreter:
                 except Exception:
                     # Graceful degradation - use the expression text as value
                     value = text
-                
-                # Handle self-documenting form (conv == '=')
+
+                # The parser expands a self-documenting `{x=}` myself:
+                # the `x=` text is already part of the preceding literal
+                # and the conversion already defaults to 'r' when no
+                # explicit conversion/spec was written. A legacy '='
+                # marker (no longer emitted) still means self-doc/`!r`.
                 is_selfdoc = (conv == '=')
                 if is_selfdoc:
-                    conv = 'r'  # self-doc uses !r conversion
+                    conv = 'r' if not spec else ''
                 
                 # If the value is a MojoTemplate, keep it as is (will be evaluated later)
                 # The outer template's to_string method will handle nested templates

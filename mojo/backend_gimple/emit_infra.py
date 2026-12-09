@@ -8841,6 +8841,17 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # the integer word the literal lowers to.
     if enode is not None and gen._is_none_literal(enode):
         return gen._new_val('char *', gen._intern_string('None'))
+    # A PEP 750 Template / Interpolation is not a word this dispatch knows:
+    # casting the pointer to int64_t printed its address. Its `str()` is the
+    # runtime `Template(...)` / `Interpolation(...)` repr, the same spelling
+    # `myinterpreter.MojoTemplate.__str__` gives, so `print(t)`, `str(t)` and
+    # an f-string `f'{t}'` all agree with `fire.py run`.
+    if et == 'MojoTStrTemplate *':
+        return gen._call_expr('char *', 'mojo_template_repr',
+                              [('MojoTStrTemplate *', ev)])
+    if et == 'MojoTStrInterpolation *':
+        return gen._call_expr('char *', 'mojo_interpolation_repr',
+                              [('MojoTStrInterpolation *', ev)])
     if gimple_ctypes.TypeLattice.is_cstr(et):
         return ev
     # A value this codegen KNOWS is a Python bool, decided BEFORE the
@@ -12494,6 +12505,26 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # returns a fresh buffer. Release only when the word is not a boxed str.
     _owned_boxed_reprs: list = []
     for _pi, (atype, aval) in enumerate(parts):
+        # A PEP 750 Template / Interpolation value: `print(t)` is its
+        # `Template(strings=..., interpolations=...)` repr and
+        # `print(i)` an `Interpolation(...)` one. Neither type is a word
+        # this dispatch knows — a template pointer read as int64_t printed
+        # its address as a decimal (`-620293504` for `print(t)`) — so both
+        # are answered by their runtime reprs before any kind dispatch.
+        # Both helpers return a fresh heap string, released with the other
+        # owned reprs after the print.
+        if atype == 'MojoTStrTemplate *':
+            _tr = gen._call_expr('char *', 'mojo_template_repr',
+                                 [('MojoTStrTemplate *', aval)])
+            _owned_reprs.append(_tr)
+            resolved_parts.append(('char *', _tr))
+            continue
+        if atype == 'MojoTStrInterpolation *':
+            _ir = gen._call_expr('char *', 'mojo_interpolation_repr',
+                                 [('MojoTStrInterpolation *', aval)])
+            _owned_reprs.append(_ir)
+            resolved_parts.append(('char *', _ir))
+            continue
         # A value this codegen KNOWS is a Python bool is printed True/False
         # before any kind-dispatch arm below: `print(verbose)` on a parameter
         # whose declared default is `False` reached the runtime container

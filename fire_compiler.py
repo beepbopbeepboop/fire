@@ -8372,8 +8372,20 @@ class Parser:
                               and len(_selfdoc_check) > 1)
                 
                 if _is_selfdoc:
+                    # Mirror `_parse_fstring_parts` (resolve_shared.py): the
+                    # self-documenting text (the expression AS WRITTEN, `=`
+                    # and any surrounding whitespace included) becomes part
+                    # of the preceding literal, and the conversion defaults
+                    # to repr ONLY when neither an explicit conversion nor a
+                    # format spec was written — `{x=}` is `!r`, `{x=:.2f}`
+                    # keeps conversion None, `{x=!r:.2f}` keeps `r`. The old
+                    # `conv == '='` marker overwrote an explicit `!r`/`!s`
+                    # and left every consumer to re-derive (and mis-derive)
+                    # the expansion.
+                    parts.append(('lit', expr_src, '', ''))
                     expr_src = _selfdoc_check[:-1]  # Remove the '='
-                    _conv = '='  # special marker for self-documenting
+                    if _conv == '' and _spec == '':
+                        _conv = 'r'
                 
                 parts.append(('expr', expr_src.strip(), _spec, _conv))
             elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
