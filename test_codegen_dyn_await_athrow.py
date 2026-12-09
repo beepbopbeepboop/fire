@@ -72,6 +72,33 @@ def main():
     print(asyncio.run(main_co()))
 '''
 
+# 2b. Caught and RETURNED: the generator's handler does not yield, it ends
+# the generator, so the await raises StopAsyncIteration (CPython's rule for
+# `athrow` into a generator that swallows the throw). This is the branch the
+# already-finished case below does not cover: the resume path must consume
+# the injected exception (clear `exc_pending`) even when the body then returns
+# without staging a new one.
+CAUGHT_AND_RETURNED = '''
+async def agen():
+    try:
+        yield 1
+    except ValueError:
+        return
+    yield 2
+
+async def main_co() -> Int:
+    g = agen()
+    a = await anext(g)
+    try:
+        v = await g.athrow(ValueError("boom"))
+    except StopAsyncIteration:
+        print("stop")
+    return 0
+
+def main():
+    asyncio.run(main_co())
+'''
+
 # 3. Propagation, then exhaustion: the generator has no handler, so the
 # injected ValueError reaches the caller's except; a second athrow on the
 # now-finished generator raises StopAsyncIteration.
@@ -170,6 +197,10 @@ def test_athrow_catch_and_yield_direct_constructor():
 
 def test_athrow_held_exception_value():
     _run_program('held value', HELD_VALUE, '7\n')
+
+
+def test_athrow_caught_then_returned_is_stop_async_iteration():
+    _run_program('caught then returned', CAUGHT_AND_RETURNED, 'stop\n')
 
 
 def test_athrow_propagates_then_finished_is_stop_async_iteration():
