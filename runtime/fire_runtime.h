@@ -1103,6 +1103,8 @@ void    mojo_list_append_double(MojoList *l, double v);
 void    mojo_list_append_str(MojoList *l, const char *v);
 void    mojo_list_append_kinded_int(MojoList *l, int64_t v);
 void    mojo_list_append_kinded_none(MojoList *l);
+void    mojo_list_append_kinded_bool(MojoList *l, int64_t v);
+void    mojo_list_append_kinded_bytes(MojoList *l, int64_t v);
 
 int64_t mojo_list_get_int(MojoList *l, int64_t i);
 double  mojo_list_get_double(MojoList *l, int64_t i);
@@ -1651,36 +1653,70 @@ typedef struct {
                      * `mojo_dict_slot_key` already formats from `ikey`.
                      * Zero-defaulted: an integer slot freshly made in this
                      * table prints unquoted, as before. */
-    /* Layout: the three small tags above (`kind`, `keykind`, `key_from_str`) are bytes and sit together, so a slot is
-     * 7 words (56 B) rather than 9 (72 B): every dict carries 8 inline slots, and the whole-closure compile holds
-     * millions of dicts that are never freed. Every value they take is 0..6. */
+    int8_t   keybool; /* keykind == 2 ONLY: the key OBJECT is a Python bool
+                     * (True/False), not the integer 1/0 it shares a word
+                     * with. The slot cannot recover that from `ikey` — a bool
+                     * is an int64_t 1 here too — so the store records it, and
+                     * every view that yields the key object (`.keys()`,
+                     * `.items()`, the dict's repr, a loop over the dict) asks
+                     * this flag: `{True: 'x'}.keys()` was `[1]` without it.
+                     *
+                     * FIRST WRITE WINS, like CPython's dict: an equal later
+                     * key updates the value and leaves the key OBJECT alone,
+                     * so `{True: 'a'}` then `d[1] = 'b'` still yields `True`
+                     * and the reverse order still yields `1` (verified against
+                     * CPython 3.15). Only a FRESH slot sets this; overwrites
+                     * leave it, and `_dict_set_ik` sets it only when it
+                     * creates the slot.
+                     *
+                     * Tested with a separate pool of key-text blocks
+                     * (`mojo_bool_str_transient` / `_key_is_bool_text`), not a
+                     * flag the codegen passes sideways: the key's text is what
+                     * the dict layer canonically normalises, so the SAME
+                     * channel that already says "this decimal came from an
+                     * integer" says "this one came from a bool", and every
+                     * setter (literal, subscript, comprehension, update) gets
+                     * it with no per-site bookkeeping. Zero-defaulted. */
+    /* Layout: the four small tags above (`kind`, `keykind`, `key_from_str`,
+     * `keybool`) are bytes and sit together, so a slot is still 7 words
+     * (56 B) rather than 9 (72 B): every dict carries 8 inline slots, and the
+     * whole-closure compile holds millions of dicts that are never freed.
+     * Every value they take is 0..6. */
     int64_t  ikey;    /* the integer, for keykind == 2; otherwise unused */
     void    *repr;    /* kind 6 only: the repr function (int64_t -> char *) of THIS
                      * slot's struct type, recorded by mojo_dict_set_other_struct_repr.
                      * The dict's one recorded function (val_repr) describes kind-5
                      * slots only, so a second struct type otherwise had no repr at
                      * all and printed its address. NULL everywhere else. */
-    void    *keyobj;  /* A CONTAINER key's OBJECT — the tuple, as an owned
-                     * `MojoList *` — for the slots whose key is a tuple
-                     * (`d[(0, 0)] = ...`). `key` stays the entry's IDENTITY: the
-                     * `T1...` content key that is hashed, strcmp'd and rendered
-                     * by `_slot_key`, so `_dict_find_k`/`_slot_key` and every
-                     * probe keep working exactly as they did. This is the OBJECT
-                     * half, which only `keys()`/`items()` (and so iteration over
-                     * them, a sort, and a repr) hand out — CPython's views yield
-                     * key OBJECTS, and a tuple key rendered from its content key
-                     * was the `T1100032...` string (containers/16).
+    void    *keyobj;  /* The key OBJECT, for the domains whose key is not its
+                     * own text: a tuple (`MojoList *`, keykind 0) or a bytes
+                     * value (`MojoBytes *`, keykind 1). `key` stays the entry's
+                     * IDENTITY: the `T1...` content key / the bytes characters,
+                     * which are hashed, strcmp'd and rendered by `_slot_key`, so
+                     * `_dict_find_k`/`_slot_key` and every probe keep working
+                     * exactly as they did. This is the OBJECT half, which only
+                     * `keys()`/`items()` (and so iteration over them, a sort,
+                     * and a repr) hand out — CPython's views yield key OBJECTS,
+                     * and a tuple key rendered from its content key was the
+                     * `T1100032...` string (containers/16), a bytes key its
+                     * un-prefixed TEXT (`['x']` where CPython prints `[b'x']`).
+                     * `keykind` says which of the two this pointer is.
                      *
-                     * OWNED by the slot, and a COPY of what the store was
-                     * given (`_dict_note_key_object`): the store's operand is
-                     * the caller's tuple — a literal, or a variable the program
-                     * still uses (`key = (2, 3); d[key] = v`) — so taking that
-                     * pointer would free the program's own tuple with the slot.
-                     * Freed with the slot by `_slot_free_key` and carried whole
-                     * by grow/copy/merge, like every other slot field. NULL for
-                     * every non-container key, which is every key that is not a
-                     * tuple: a list/dict/set key raises `unhashable type` in
-                     * `mojo_dict_key_for` before it can reach a slot. */
+                     * OWNERSHIP: the tuple is OWNED by the slot and is a COPY of
+                     * what the store was given (`_dict_note_key_object`): the
+                     * store's operand is the caller's tuple — a literal, or a
+                     * variable the program still uses (`key = (2, 3); d[key] =
+                     * v`) — so taking that pointer would free the program's own
+                     * tuple with the slot. Freed with the slot by
+                     * `_slot_free_key` and carried whole by grow/copy/merge, like
+                     * every other slot field. The BYTES object is SHARED, not
+                     * copied: a `MojoBytes` is immutable and this runtime has no
+                     * `mojo_bytes_free` at all (its address is never recycled —
+                     * see `_reg_bytes`), so taking the store's pointer is both
+                     * safe and exactly CPython's keep-the-key-object rule. NULL
+                     * for every other key: a list/dict/set key raises
+                     * `unhashable type` in `mojo_dict_key_for` before it can
+                     * reach a slot. */
 } _DictSlot;
 
 /* Value-kind tags for _DictSlot.kind. Kept in the header so generated code
@@ -2217,13 +2253,20 @@ int            mojo_dict_iter_next(MojoDictIter *it);     /* 1=has entry, 0=done
 char *mojo_dict_iter_key(MojoDictIter *it);
 int64_t mojo_dict_iter_key_kind(MojoDictIter *it);
 /* The current key's OBJECT for a container (tuple) key — the slot's owned
- * `keyobj` copy — or NULL for every other key domain. A tuple key is filed
+ * `keyobj` copy — or NULL for every other key domain, INCLUDING bytes (whose
+ * `keyobj` is its `MojoBytes`, not a list; see the definition for why that must
+ * not come out of here). A tuple key is filed
  * under the str domain (its `T1...` content key is what `keykind` reports),
  * so this accessor, not the kind, is what tells a tuple-unpacking loop
  * target (`for a, b in grid`) that the iterable item is the tuple object
  * rather than the content-key text. Borrowed: the slot owns it. */
 MojoList *mojo_dict_iter_key_obj(MojoDictIter *it);
 char *mojo_dict_slot_key(MojoDict *d, int64_t i);
+/* The key OBJECT of slot `i`, as its repr() — the runtime half of the emitted
+ * dict walker, so the emitted C, `.keys()`, `.items()` and the runtime's own
+ * pair walker cannot disagree about whether a key is a bool, a bytes value, an
+ * integer or text. Always an owned heap string. See its definition. */
+char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i);
 /* The double twin of that one: the emitted dict repr walks slots by index and
  * a double slot's bits are a pointer-shaped word, so reading one back as an
  * int64_t and handing it to the generic element reader SIGSEGV'd. See
@@ -2687,6 +2730,20 @@ char *mojo_word_cstr_value(int64_t v);
    what turned `d[3000000000] = 1` into a `strcmp` of address 3000000000.
    Transient block, same ownership and same release rule as the entry above. */
 char *mojo_int_str_transient(int64_t v);
+/* The BOOL twin of the entry above: the same transient decimal block, marked as
+ * having come from a BOOL key OBJECT, so the dict layer records
+ * `_DictSlot.keybool` and every view yields True/False instead of the integer
+ * the two share. Same ownership and release rule as the entry above; the block
+ * lives in a pool of its own so the mark cannot be inherited by a later integer
+ * key. */
+char *mojo_bool_str_transient(int64_t v);
+/* `mojo_cstr_or_int_str` for a word used as a DICT KEY: a bool box spells the
+ * canonical decimal (its dict key is the integer 1) and is marked bool, a 'v'
+ * integer box spells its payload's decimal in the int-key pool, every other
+ * word gets `mojo_cstr_or_int_str`'s answer. Same ownership and release rule as
+ * that function. Emitted by `_char_to_cstr(..., word_ok=True)`, the flag every
+ * dict-key site passes and no print does. */
+char *mojo_dict_key_word(int64_t w);
 void mojo_cstr_or_int_release(int64_t orig, char *s);
 /* `str(v)` for an Int-kinded word: a FRESH heap copy of the conversion, owned
    by the caller (free it once its one use is done). See the .c comment. */

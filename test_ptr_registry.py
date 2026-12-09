@@ -540,9 +540,11 @@ static void test_dict_int_keys(void) {
     mojo_dict_set_bytes_int(d, b5, 555);
     assert(mojo_dict_get_bytes_int(d, b5) == 555 && mojo_dict_get_int_kw(d, 5) == 51);
     assert(d->used == 8);
-    /* iteration: an INTEGER slot comes back as the integer OBJECT, a str/bytes
-     * key as its text, both in insertion order (CPython's `keys()` contract;
-     * the codegen records the per-slot kinds row so a reader types the slot). */
+    /* iteration: an INTEGER slot comes back as the integer OBJECT, a str key as
+     * its text, and a BYTES key as its `MojoBytes` OBJECT under kind 's' — the
+     * views yield key OBJECTS (CPython prints `[b'5']` where the text spelling
+     * said `['5']`; the codegen records the per-slot kinds row so a reader
+     * types the slot). */
     MojoList *keys = mojo_dict_keys(d);
     assert(keys->len == 8);
     assert(mojo_list_get_int(keys, 0) == 5);                       /* the int key */
@@ -552,7 +554,16 @@ static void test_dict_int_keys(void) {
     assert(strcmp(mojo_list_get_str(keys, 4), "+7") == 0);
     assert(strcmp(mojo_list_get_str(keys, 5), "-0") == 0);
     assert(strcmp(mojo_list_get_str(keys, 6), "abc") == 0);
-    assert(strcmp(mojo_list_get_str(keys, 7), "5") == 0);          /* the bytes key */
+    assert(mojo_list_slot_kind(keys, 7) == MOJO_KIND_BYTES);
+    {   /* the SAME `MojoBytes` object the store was given (shared, never copied:
+         * bytes are immutable and this runtime has no `mojo_bytes_free`) */
+        MojoBytes *kb = (MojoBytes *)(intptr_t)mojo_list_get_int(keys, 7);
+        assert(kb == b5 && mojo_bytes_len(kb) == 1 && mojo_bytes_get(kb, 0) == '5');
+        int64_t *o7 = mojo_dict_order_indices(d);
+        char *kr = mojo_dict_slot_key_repr(d, o7[7]);
+        assert(strcmp(kr, "b'5'") == 0);
+        free(kr); free(o7);
+    }
     mojo_list_free(keys);
     /* pop each domain by its OWN spelling; the rest survive, order kept. */
     assert(mojo_dict_pop_int_kw(d, 5, 0) == 51 && !mojo_dict_contains_kw(d, 5));
@@ -1109,6 +1120,89 @@ static TagProbe *tag_probe(int64_t tag)
     return p;
 }
 
+static void test_dict_bool_keys(void) {
+    /* A Python BOOL key is ONE entry with the integer 1 (`True == 1`, one
+     * hash), but the key OBJECT is `True`, and CPython's views yield the
+     * object. The slot stores the integer, so it needs the OBJECT flag:
+     * without it `{True: 'x'}.keys()` was `[1]` and the repr `{1: 'x'}`.
+     * `mojo_bool_str_transient` is the one constructor that says "this key's
+     * decimal came from a bool"; the dict records it at slot CREATION. */
+    MojoDict *bd = mojo_dict_new();
+    char *bt = mojo_bool_str_transient(1);
+    assert(_key_is_int_text(bt) && _key_is_bool_text(bt));
+    mojo_dict_set_int(bd, bt, 10);
+    mojo_dict_key_release(bd, 1, bt);
+    assert(bd->used == 1 && mojo_dict_get_int_kw(bd, 1) == 10);
+    MojoList *bk = mojo_dict_keys(bd);
+    assert(bk->len == 1 && mojo_list_slot_kind(bk, 0) == MOJO_KIND_BOOL);
+    assert(mojo_list_get_int(bk, 0) == 1);
+    {   int64_t *bo = mojo_dict_order_indices(bd);
+        char *rep = mojo_dict_slot_key_repr(bd, bo[0]);
+        assert(strcmp(rep, "True") == 0); free(rep); free(bo); }
+    MojoList *bi = mojo_dict_items(bd);
+    {   MojoList *pair = (MojoList *)(intptr_t)mojo_list_get_int(bi, 0);
+        const char *pk = mojo_list_get_kinds(pair);
+        assert(pk && pk[0] == MOJO_KIND_BOOL && pk[1] == MOJO_KIND_INT);
+        char *pr = mojo_repr_list_kinds(pair, pk);
+        assert(strcmp(pr, "(True, 10)") == 0); free(pr); }
+    mojo_list_free(bi);
+    mojo_list_free(bk);
+    /* FIRST key object wins, as CPython's dict keeps it: an int-keyed store
+     * over the bool-keyed entry updates the value and leaves `True`. */
+    mojo_dict_set_int_kw(bd, 1, 11);
+    assert(mojo_dict_get_int_kw(bd, 1) == 11);
+    {   int64_t *bo = mojo_dict_order_indices(bd);
+        char *rep = mojo_dict_slot_key_repr(bd, bo[0]);
+        assert(strcmp(rep, "True") == 0); free(rep); free(bo); }
+    mojo_dict_free(bd);
+    /* ...and the reverse order keeps the integer: `{1: 'a'}` then `d[True]`. */
+    MojoDict *id = mojo_dict_new();
+    mojo_dict_set_int_kw(id, 1, 5);
+    char *bt2 = mojo_bool_str_transient(1);
+    mojo_dict_set_int(id, bt2, 6);
+    mojo_dict_key_release(id, 1, bt2);
+    assert(id->used == 1 && mojo_dict_get_int_kw(id, 1) == 6);
+    {   int64_t *io = mojo_dict_order_indices(id);
+        char *rep = mojo_dict_slot_key_repr(id, io[0]);
+        assert(strcmp(rep, "1") == 0); free(rep); free(io); }
+    /* False is its own object and its own (distinct) key. */
+    char *bf = mojo_bool_str_transient(0);
+    mojo_dict_set_int(id, bf, 7);
+    mojo_dict_key_release(id, 0, bf);
+    assert(id->used == 2 && mojo_dict_get_int_kw(id, 0) == 7);
+    {   MojoList *ik = mojo_dict_keys(id);
+        int64_t *ord = mojo_dict_order_indices(id);
+        char *rep = mojo_dict_slot_key_repr(id, ord[1]);
+        assert(mojo_list_slot_kind(ik, 1) == MOJO_KIND_BOOL);
+        assert(mojo_list_get_int(ik, 1) == 0);
+        assert(strcmp(rep, "False") == 0);
+        free(rep); free(ord); mojo_list_free(ik); }
+    mojo_dict_free(id);
+    /* the block pools are SEPARATE: a released bool key's block must never be
+     * handed out as an integer key (its bool mark would describe the wrong
+     * key). */
+    MojoDict *pd = mojo_dict_new();
+    char *pb = mojo_bool_str_transient(1);
+    mojo_dict_set_int(pd, pb, 1);
+    mojo_dict_key_release(pd, 1, pb);       /* `pb` goes to the BOOL pool */
+    char *pi = mojo_int_str_transient(1);
+    assert(pi != pb && !_key_is_bool_text(pi));
+    mojo_cstr_or_int_release(1, pi);
+    mojo_dict_free(pd);
+    /* a bool key crosses a copy/merge with its object */
+    MojoDict *src = mojo_dict_new(), *dst = mojo_dict_new();
+    char *cb = mojo_bool_str_transient(1);
+    mojo_dict_set_int(src, cb, 3);
+    mojo_dict_key_release(src, 1, cb);
+    mojo_dict_update(dst, src);
+    assert(dst->used == 1 && mojo_dict_get_int_kw(dst, 1) == 3);
+    {   int64_t *do_ = mojo_dict_order_indices(dst);
+        char *rep = mojo_dict_slot_key_repr(dst, do_[0]);
+        assert(strcmp(rep, "True") == 0); free(rep); free(do_); }
+    mojo_dict_free(src);
+    mojo_dict_free(dst);
+}
+
 static void test_type_tag_read(void) {
     /* a real struct: the tag is the caller's own, unchanged */
     TagProbe *probe = tag_probe(0x2A5B3C71LL);
@@ -1180,6 +1274,7 @@ int main(int argc, char **argv) {
     GROUP("set_order", test_set_order_roundtrip)
     GROUP("dict_float_keys", test_dict_float_keys)
     GROUP("dict_container_keys", test_dict_container_keys)
+    GROUP("dict_bool_keys", test_dict_bool_keys)
     GROUP("type_tag", test_type_tag_read)
     GROUP("boxedstr", test_boxed_str_discrimination)
     GROUP("boxedstr", test_str_predicates_heap_and_literal)
@@ -1294,7 +1389,8 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
 # is still the case that guards it.
 GREEN_GROUPS = ("ptrreg", "kinds_table", "list_inline", "dict_and_itoa",
                 "dict_int_keys", "dict_set_inline", "set_order",
-                "dict_float_keys", "dict_container_keys", "type_tag", "boxkinds")
+                "dict_float_keys", "dict_container_keys", "dict_bool_keys",
+                "type_tag", "boxkinds")
 DEDICATED_GROUPS = ("boxedstr",)
 
 

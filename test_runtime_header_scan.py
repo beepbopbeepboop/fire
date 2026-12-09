@@ -759,6 +759,28 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
+    # 1006 -> live (2026-12-08, `bug-land-codegen-dict-key-slot-loses-key`,
+    # the dict key OBJECT/domain fix). Measured by the branch on a 998 base, so
+    # its +5 names below are relative to that base; the figure `--fix` writes on
+    # the merged tree is master's 1006 plus this landing's net, not 1009.
+    # FIVE names for the dict key OBJECT/domain fix, all read off the call
+    # (four are `MojoDict *`/`MojoList *` receivers, which the live rule calls
+    # box-shaped, and `mojo_dict_slot_key_repr` returns `char *`):
+    #   +1 `mojo_bool_str_transient` — the transient decimal spelling of a BOOL
+    #      dict key, pooled apart from the integer one so its "this key is
+    #      True/False" mark cannot be inherited by a later integer key.
+    #   +1 `mojo_dict_key_word` — the DICT-KEY spelling of a word (a bool box
+    #      keys as integer 1 but still PRINTs `True`, so print and key cannot
+    #      share `mojo_cstr_or_int_str`).
+    #   +1 `mojo_dict_slot_key_repr` — the one key-object renderer, so the
+    #      emitted dict walker, `.keys()` and `.items()` cannot disagree.
+    #   +2 `mojo_list_append_kinded_bool` / `_bytes` — the kinded appenders the
+    #      key views use for the two domains whose object is not their word.
+    # NOTE the base was already 998, not the 993 this ladder said: FIVE
+    # pre-existing unledgered landing(s) are included in the 1003 (the same
+    # drift this check exists to catch), and `--fix` wrote every quoted figure
+    # above from the live scan.
+    for header, want in (('fire_runtime.h', 1011),   # --fix writes the live figure
     # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
     # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
     # `double` in -- word-shaped by the live rule, the exact `int(float)`
@@ -768,7 +790,6 @@ def test_every_declaration_is_seen():
     # (live 1004 on master against this rung's 993) and are not this
     # landing's; `--fix` wrote the rung and every quoted figure from the
     # same scan.
-    for header, want in (('fire_runtime.h', 1006),   # --fix writes the live figure
     # 986 -> 987 (2026-12-05): ONE name, `mojo_os_path_getmtime` (a3f31789e,
     # "compiled os.path.getmtime: runtime mojo_os_path_getmtime + lowering"),
     # which landed without a rung — the drift this check exists to catch. It

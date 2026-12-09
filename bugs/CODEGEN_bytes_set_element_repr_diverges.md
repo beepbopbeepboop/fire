@@ -3,10 +3,11 @@
 Status: open, measured 2026-12-08 on `work/bug-gir-selfhost-compiled-output-diverge-2`
 while verifying the `_SetSlot`/`MojoList` shrink (that shrink is NOT the cause —
 it moves `seq`'s offset only; `val_i`/`val_s` keep their offsets, and
-`mojo_set_add_bytes` never wrote `val_i` before it either). Sibling of
-`bugs/CODEGEN_dict_key_slot_loses_key_object_or_domain.md`: there the bytes
-DOMAIN loses its object on the dict-key side; here a bytes SET element loses
-its kind entirely on the repr side.
+`mojo_set_add_bytes` never wrote `val_i` before it either). Sibling of the
+dict-key bug fixed by the landing that added `test_gimple_runner.py`'s
+`gimple_dict_key_slot_keeps_the_key_object`: there a bytes key's DOMAIN lost
+its object on the dict-key side; here a bytes SET element loses its kind
+entirely on the repr side.
 
 ## What was run
 

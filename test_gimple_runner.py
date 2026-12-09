@@ -11997,6 +11997,120 @@ def main():
 main()
 """)
 
+    # The KEY OBJECT and its DOMAIN are slot state, not a property of one
+    # VIEW: `keys()`, `items()`, `sorted(d)`, `for k in d` and the repr must
+    # all agree about what a key is. They did for str, integer and tuple keys
+    # and did NOT for three shapes, each a different producer in the runtime:
+    #
+    #  * a BOOL literal key — `{True: 'x'}` is one entry keyed `True`, and the
+    #    slot keeps only the integer 1, so `.keys()` printed `[1]` and the
+    #    repr `{1: 'x'}`. The key's OBJECT is recorded at the store
+    #    (`_DictSlot.keybool`, from `mojo_bool_str_transient`, chosen where the
+    #    key EXPRESSION is still visible because a bool is the same int64_t 1
+    #    an integer key is). CPython's FIRST-key-object rule is exercised both
+    #    ways round (`{True: 'a'}` then `d[1] = 'b'` stays `True`; the reverse
+    #    stays `1`) — the slot flag is set at creation only.
+    #  * a BYTES key — its domain already kept the characters, but not the
+    #    `MojoBytes` OBJECT, so the views yielded the bare text: `[b'x']` read
+    #    back as `['x']`. The slot now records the object (shared: bytes are
+    #    immutable and this runtime never frees one) and the view's kind byte
+    #    is 's'.
+    #  * a BOXED integer key — a key read out of a kinded list is a tagged
+    #    `'v'` box for the value 0 and a bare word for everything else, and the
+    #    box used to spell through the DISPLAY path as a plain heap string, so
+    #    `for k in squares.keys(): e[k] = k * 10` put `0` in the str domain and
+    #    the other keys in the integer one: `('0', 0)` beside `(1, 10)`.
+    #    `mojo_dict_key_word` (the dict-KEY spelling, vs the print spelling)
+    #    unboxes it into the integer pool so the store and every later lookup
+    #    agree, and `_kw_kind` unboxes a boxed word the same way.
+    #
+    # CPython is the oracle for every line (no hand-written answer to rot),
+    # and each case is exactly the `tools/pydiff.py` program that measured the
+    # bug. `for k, v in pairs` is deliberately over `.items()` directly and
+    # over a dict that CROSSED no boundary: unpacking a pair out of a saved
+    # `.items()` VALUE is a separate lowering hole (it types slot 0 from the
+    # list's element type), on the tree for tuple keys already.
+    test_gimple_matches_cpython("gimple_dict_key_slot_keeps_the_key_object", """\
+def bool_keys() -> Int:
+    d = {True: "x"}
+    print(list(d.keys()))
+    print(d)
+    print([k for k in d])
+    first_bool = {True: "a"}
+    first_bool[1] = "b"
+    print(first_bool, list(first_bool.keys()))
+    first_int = {1: "a"}
+    first_int[True] = "b"
+    print(first_int, list(first_int.keys()))
+    print({False: "f"}, list({False: "f"}.keys()))
+    m = {}
+    m[True] = 10
+    m[2] = 20
+    print(m, sorted(m.items())[0])
+    n = {}
+    for k in m:
+        n[k] = k
+    print(n)
+    return len(m)
+
+def bytes_keys() -> Int:
+    b = {b"x": 1, b"y": 2}
+    print(list(b.keys()))
+    print(b)
+    print(b[b"x"], b.get(b"y"))
+    for k, v in b.items():
+        print(k, v)
+    print(b"x" in b, b"z" in b)
+    c = dict(b)
+    print(list(c.keys()))
+    bl = {}
+    bl[b"k"] = b"v"
+    print(bl, list(bl.keys()), list(bl.values()))
+    return len(b)
+
+def boxed_int_keys() -> Int:
+    squares = {}
+    for i in range(-2, 4):
+        squares[i] = i * i
+    e = {}
+    for k in squares.keys():
+        e[k] = k * 10
+    print(sorted(e.items()))
+    print(sorted(e.keys()))
+    print(e)
+    print(0 in e, e[0], e.get(0))
+    f = dict(e)
+    print(f[0], sorted(f.keys()))
+    return len(e)
+
+def main():
+    print(bool_keys())
+    print(bytes_keys())
+    print(boxed_int_keys())
+main()
+""")
+
+    # The loop-TARGET arm of the same rule, and the reason it has its own
+    # case: once a bytes key keeps its `MojoBytes` in `_DictSlot.keyobj`, the
+    # starless-target path's container test (`keyobj != NULL` -> "the list the
+    # target unpacks") read that bytes header as a MojoList and printed
+    # `31096 0` with exit 0 — a SILENT wrong value, which is the one failure
+    # class this file exists to catch and the 46 dict/bytes/repr cases did not.
+    # CPython unpacks `b"xy"` into its byte ints (120, 121); the compiled path
+    # has no bytes arm yet (bugs/CODEGEN_dict_bytes_key_loop_target_refused.md),
+    # so what is pinned here is the LOUD refusal — the tree's documented answer
+    # for a shape it cannot yet compile — and a return of the misread would be
+    # red here. That doc's next step turns this case into the
+    # `test_gimple_matches_cpython` its rule calls for.
+    test_gimple_runtime_error(
+        "gimple_dict_bytes_key_loop_target_does_not_misread_the_object", """\
+def main():
+    d = {b"xy": 1}
+    for a, b in d:
+        print(a, b)
+main()
+""", "cannot unpack non-iterable")
+
     # SIGSEGV on the tree before, printing nothing at all: `i + 1` computed
     # from a large literal, `-1` (a negative word is outside the predicate's
     # window, so it is the ASSIGNMENT that must recognise it), a

@@ -6390,8 +6390,9 @@ class GimpleGen:
         return ginf._declared_int_ctype(self, val)
     def _ensure_local(self, ctype: str, val: str) -> str:
         return ginf._ensure_local(self, ctype, val)
-    def _char_to_cstr(self, typ: str, val: str, transient: bool=False, word_ok: bool=False) -> tuple[str, str]:
-        return ginf._char_to_cstr(self, typ, val, transient, word_ok)
+    def _char_to_cstr(self, typ: str, val: str, transient: bool=False, word_ok: bool=False,
+                      key_node=None) -> tuple[str, str]:
+        return ginf._char_to_cstr(self, typ, val, transient, word_ok, key_node)
     def _resolve_type(self, ann: str | None) -> str:
         return ginf._resolve_type(self, ann)
     def _ensure_tuple_struct(self, ann) -> str:

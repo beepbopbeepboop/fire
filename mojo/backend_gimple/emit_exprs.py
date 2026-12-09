@@ -11857,13 +11857,14 @@ def _dict_key_store_kind(gen, key_node, ktype: str, kname: str = '') -> str:
     The three answers are not symmetric, so the '' arm matters:
     * `int` — a proven integer word, or an integral float literal. `keys()` can
       be typed `int64_t` outright, with no per-slot kinds row.
-    * `str` — a str/bytes operand. `keys()` stays `char *`, unchanged.
+    * `str` — a str operand. `keys()` stays `char *`, unchanged.
     * `mixed` — the domain is a RUNTIME fact: an untyped word (`d[i]` where `i`
       came from a `for` target, so nothing proved it an integer), a
-      non-integral float, the `None` key, or a CONTAINER key (the tuple OBJECT,
-      which the runtime records under kind 'l'). `keys()` is then a
-      runtime-kinded list, and the runtime's per-slot kinds row is what every
-      reader consults.
+      non-integral float, the `None` key, a CONTAINER key (the tuple OBJECT,
+      which the runtime records under kind 'l'), a BYTES key (the `MojoBytes`
+      object, kind 's') or a BOOL key (the True/False object, kind 'b').
+      `keys()` is then a runtime-kinded list, and the runtime's per-slot kinds
+      row is what every reader consults.
     * '' — this store says nothing (a key of a type none of the above names: a
       struct pointer, which the runtime files as a plain text key). Recording
       nothing keeps the dict on the `str` answer it has always had, which is
@@ -11871,11 +11872,26 @@ def _dict_key_store_kind(gen, key_node, ktype: str, kname: str = '') -> str:
       `ginf._dict_key_of`), so silence cannot change any reader's C type.
     """
     t = _as_str(ktype)
-    if gimple_ctypes.TypeLattice.is_bytes(t) or gimple_ctypes.TypeLattice.is_cstr(t) or gimple_ctypes.TypeLattice.is_str(t):
+    if gimple_ctypes.TypeLattice.is_bytes(t):
+        # A bytes key is its OWN domain in the runtime and its OBJECT is the
+        # `MojoBytes` value, not its characters: `mojo_dict_keys` records the
+        # object under kind 's' so `list({b'x': 1}.keys())` prints `[b'x']`
+        # (it printed `['x']`, the bare text). The view therefore has to be the
+        # runtime-kinded list — a `char *` claim about a `MojoBytes *` slot is
+        # the same SIGSEGV shape an integer key in a `char *` list is.
+        return ginf._DICT_KEY_MIXED_MARKER
+    if gimple_ctypes.TypeLattice.is_cstr(t) or gimple_ctypes.TypeLattice.is_str(t):
         return ginf._DICT_KEY_STR_MARKER
     if _is_none_literal(key_node):
         return ginf._DICT_KEY_MIXED_MARKER
     if gimple_ctypes.TypeLattice.is_int_word_or_bool(t):
+        # A BOOL key's OBJECT is `True`/`False`, not the integer 1/0 it shares
+        # a word with. The slot records the object (`_DictSlot.keybool`, from
+        # `mojo_bool_str_transient`), and every view has to yield it, so the
+        # domain is a RUNTIME fact exactly like a tuple key's. Without this,
+        # `for k in {True: 'x'}` took the integer fast path and printed `1`.
+        if gimple_exprtypes.is_python_bool_expr(gen, key_node):
+            return ginf._DICT_KEY_MIXED_MARKER
         return (ginf._DICT_KEY_INT_MARKER
                 if _provably_int_word(gen, key_node, kname)
                 else ginf._DICT_KEY_MIXED_MARKER)
@@ -12207,8 +12223,12 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
         # self-hosted compiler passed every keyword argument of a statement
         # call as 0. The runtime discriminator renders a real integer as its
         # decimal, so a genuine int key is stored exactly as before.
+        # `word_ok=True` asks the KEY spelling (`mojo_dict_key_word`), not the
+        # display one: a bool word must key as the integer 1 (marked bool) or
+        # `for k in d: e[k] = k * 10` over a bool-keyed dict files `True` as the
+        # string text. Printing a bool still goes through `print`'s own path.
         # Transient: released right after the one store that copies it.
-        kt, kv = gen._char_to_cstr(kt, kv, True, False)
+        kt, kv = gen._char_to_cstr(kt, kv, True, True)
     elif gimple_ctypes.TypeLattice.is_int_word_or_bool(kt):
         # Runtime dict keys are always char *; convert non-string keys
         # to strings (e.g. Int key 0 → "0") instead of C-casting the int
@@ -12219,8 +12239,15 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
         # malloc'd string per literal key), and the release is also where
         # the store tells the runtime the key's SPELLING — an integer, so
         # the slot's repr prints the key unquoted.
+        #
+        # A Python BOOL key is the same 0/1 word and the last layer that can
+        # still tell them apart: is_python_bool_expr (the one bool predicate
+        # every consumer uses) chooses mojo_bool_str_transient, whose block is
+        # marked so the dict records the key OBJECT as True/False instead of
+        # the integer ({True: 'x'}.keys() was [1]). `_key_word_text` is the ONE
+        # place that choice is made, shared with `_char_to_cstr`.
         _orig = kv
-        kv = gen._rt_call('char *', 'mojo_int_str_transient', [f"{_orig}"])
+        kv = ginf._key_word_text(gen, _orig, key_expr)
         gen._cstr_key_src[kv] = _orig
         kt = 'char *'
     elif gimple_ctypes.TypeLattice.is_bytes(kt):
