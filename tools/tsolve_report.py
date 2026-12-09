@@ -6,6 +6,7 @@ definition for every unannotated free function and method in the closure.
 
 Usage:
     python3 tools/tsolve_report.py [-v] <root.py> <dump.ci>
+    python3 tools/tsolve_report.py --corpus <dir> [-v]
     python3 tools/tsolve_report.py --explain <root.py> <module.py:Name substring>
 
 The tool:
@@ -13,6 +14,10 @@ The tool:
    same ClosureLoader as the compiler)
 2. Parses the dump.ci to extract the backend's emitted return types
 3. Compares and prints agreement/disagreement rows
+
+`--corpus` runs the same comparison over every program of a directory (the S2
+gate's second corpus, `tools/pydiff_corpus`): each program's C translation unit
+is generated in process (no gcc), so no dump artifact is needed.
 """
 import re
 import sys
@@ -26,6 +31,7 @@ import gimple_codegen
 from mojo.tsolve import solve_closure, lower
 from mojo.tsolve.summarize import ModuleFile
 from mojo.middle.funcs_shared import ClosureLoader, parse_module_file
+from mojo.middle.types import _safe_name
 
 
 class FakeGen:
@@ -41,14 +47,10 @@ def module_qualifier(q: str) -> str:
     return q.lstrip('.').replace('.', '_').replace('-', '_')
 
 
-def parse_backend_returns(ci_path: str) -> dict:
-    """Parse the dump.ci to extract backend-emitted return types for all functions.
-    
-    Returns a dict mapping mangled function name -> return type string.
-    """
-    with open(ci_path) as f:
-        content = f.read()
+def parse_backend_returns_text(content: str) -> dict:
+    """Parse a dump's C text to extract the backend's emitted return types for all functions.
 
+    Returns a dict mapping mangled function name -> return type string."""
     # Pattern to match function definitions: return_type name(params) {
     # Handles: int64_t name, char * name, StructName * name, MojoList * name, etc.
     pattern = r'^(\w+(?:\s*\*)?)\s+(\w+)\s*\([^)]*\)\s*\{'
@@ -62,13 +64,25 @@ def parse_backend_returns(ci_path: str) -> dict:
     # sibling unit) still states its emitted return type, and for a class method of another module
     # that stub is the only place this dump says anything about it. A definition wins over a stub.
     # (with or without the `extern`: the forward declarations of a unit's own imports have none.)
-    proto_pat = r'^(?:extern\s+)?(\w+(?:\s*\*)?)\s+(\w+)\s*\([^)]*\)\s*;'
-    for ret_type, name in re.findall(proto_pat, content, re.MULTILINE):
+    # A `...`-parameter declaration is a WEAK collision stub (the `#ifndef _MOJO_STUB_<name>`
+    # preamble: `void swap(...);`) — the program does NOT define that name, the stub exists only
+    # so a same-named symbol cannot collide. It states no source function's return type, and a
+    # solver row matched against it would be a false match (the row belongs to a module this dump
+    # never compiled and must stay SOLVER ONLY), so it is not recorded.
+    proto_pat = r'^(?:extern\s+)?(\w+(?:\s*\*)?)\s+(\w+)\s*\(([^)]*)\)\s*;'
+    for ret_type, name, params in re.findall(proto_pat, content, re.MULTILINE):
         if ret_type.strip() in ('return', 'typedef', 'else', 'goto', 'case'):
+            continue
+        if params.strip() == '...':
             continue
         funcs.setdefault(name, ret_type.strip())
 
     return funcs
+
+
+def parse_backend_returns(ci_path: str) -> dict:
+    with open(ci_path) as f:
+        return parse_backend_returns_text(f.read())
 
 
 # (path, name) -> the solver's STy kind of that row ('dyn', 'int', 'str', ...), kept apart from the ctype because
@@ -120,6 +134,25 @@ def strip_overload_hash(bname: str) -> str:
     never produces an empty base, so a symbol that IS six hex digits is left alone."""
     m = _HASH_SUFFIX.match(bname)
     return m.group(1) if m else bname
+
+
+def symbol_variants(name: str) -> list:
+    """The symbol shapes the backend may have given this solver name.
+
+    The backend passes every function and method name through `_safe_name`
+    (`mojo/middle/types.py` — the one `_func_csym` and `_struct_method_csym`
+    call): a name that is a C keyword or a reserved C function (`open`, `close`,
+    `double`, `rename`, `remove`, ...) is emitted as `mojo_<name>`. A method's
+    symbol is `{Class}_{safe(method)}`, a free function's `{safe(name)}`; the
+    module qualifier and the overload id are layered on top by the matcher.
+    The plain spelling comes first; the rename only when it differs."""
+    plain = name.replace('.', '_')
+    out = [plain]
+    i = name.rfind('.')
+    renamed = _safe_name(name) if i < 0 else name[:i] + '_' + _safe_name(name[i + 1:])
+    if renamed != plain:
+        out.append(renamed)
+    return out
 
 
 def module_qualifiers(path: str, root_path: str) -> list:
@@ -181,13 +214,15 @@ def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path
     for (path, name), solver_ctype in solver_returns.items():
         # A method's solver name is `Class.method`; its backend symbol is `Class_method`
         # (`_struct_method_csym`), qualified like a free function when the class is not the root's.
-        sym = name.replace('.', '_')
+        # A reserved name (`open`, `double`, ...) is emitted under its `_safe_name` spelling
+        # (`Class_mojo_open`, `mojo_double`), so every spelling is a candidate.
         cands = []
-        if (root_abs and os.path.abspath(path) == root_abs) or '.' in name:
-            # a class method's symbol carries the CLASS name, not the module's (`GimpleGen__lower_x`)
-            cands.append(sym)
-        for q in module_qualifiers(path, root_path or path):
-            cands.append(f"{q}_{sym}")
+        for sym in symbol_variants(name):
+            if (root_abs and os.path.abspath(path) == root_abs) or '.' in name:
+                # a class method's symbol carries the CLASS name, not the module's (`GimpleGen__lower_x`)
+                cands.append(sym)
+            for q in module_qualifiers(path, root_path or path):
+                cands.append(f"{q}_{sym}")
         hit = None
         for c in cands:
             if c in by_base and by_base[c]:
@@ -289,13 +324,138 @@ def classify_mismatch(solver_kind: str, solver_ctype: str, backend_ctype: str) -
     return 'conflict'
 
 
+def tally_matches(matches: list, verbose: bool) -> dict:
+    """Count one mode's match rows, printing the rows to work (conflicts, solver-only rows).
+
+    The single-dump mode and the corpus mode both call this, so a row is counted the
+    same way in both. Returns {'match', 'conflict', 'not_emitted', 'unmatched',
+    'backend_only', 'generated', 'mismatch_classes': {verdict: count}}."""
+    counts = {'match': 0, 'conflict': 0, 'not_emitted': 0, 'unmatched': 0,
+              'backend_only': 0, 'generated': 0}
+    classes: dict = {}
+    for solver_key, solver_ctype, bname, bctype, status in matches:
+        if status == 'match':
+            counts['match'] += 1
+        elif status == 'mismatch':
+            path, name = solver_key
+            cls = classify_mismatch(SOLVER_KINDS.get(solver_key, ''), solver_ctype, bctype)
+            classes[cls] = classes.get(cls, 0) + 1
+            if cls == 'conflict' or verbose:
+                counts['conflict'] += cls == 'conflict'
+                print(f"{cls.upper()}: {path}:{name} solver={solver_ctype} backend({bname})={bctype}")
+        elif status == 'not_emitted':
+            counts['not_emitted'] += 1
+        elif status == 'unmatched':
+            counts['unmatched'] += 1
+            path, name = solver_key
+            print(f"UNMATCHED (solver only): {path}:{name} solver={solver_ctype}")
+        elif status == 'backend_only':
+            if is_generated_symbol(bname):
+                counts['generated'] += 1
+                continue
+            counts['backend_only'] += 1
+            if verbose:
+                print(f"UNMATCHED (backend only): {bname} backend={bctype}")
+    counts['mismatch_classes'] = classes
+    return counts
+
+
+def print_summary(counts: dict, total_solver: int, total_backend: int) -> None:
+    classes = counts['mismatch_classes']
+    print(f"\nSummary:")
+    print(f"  MATCH:        {counts['match']}")
+    print(f"  CONFLICT:     {counts['conflict']}   (both sides concrete and different: the rows to work)")
+    print(f"  REFINED:      {classes.get('refined', 0)}   (solver names the type, backend boxed it to int64_t: S3 adopts the solver's)")
+    print(f"  ENTRY:        {classes.get('entry', 0)}   (`main`: C requires `int`)")
+    print(f"  ERASED:       {classes.get('erased', 0)}   (solver says dyn, backend picked a pointer type: S3 returns the boxed word)")
+    print(f"  SOLVER ONLY:  {counts['unmatched']}   (module compiled, function not found: the rows to look at)")
+    print(f"  NOT EMITTED:  {counts['not_emitted']}   (every row of the module is unmatched: this dump did not compile it)")
+    print(f"  BACKEND ONLY: {counts['backend_only']}   (annotated, synthesized or from a module the solver was not asked about;"
+          f" -v lists them)")
+    print(f"  GENERATED:    {counts['generated']}   (global getters, registration stubs, coroutine bodies: never a source function)")
+    print(f"  TOTAL SOLVER: {total_solver}")
+    print(f"  TOTAL BACKEND: {total_backend}")
+
+
+def corpus_report(corpus_dir: str, verbose: bool) -> int:
+    """The S2 gate's second corpus: the same comparison over every program of a directory
+    (`tools/pydiff_corpus`). Each program's C translation unit is generated in process (no
+    gcc, no link), its import closure is solved, and the rows are matched and classified
+    exactly as the single-dump mode does — one tally, one verdict. A program the compiler
+    refuses or crashes on is printed as an error and does not stop the run (its verdict is
+    pydiff-ratchet's subject, not this report's); the gate is the same: CONFLICT = 0."""
+    paths = []
+    for root, _dirs, names in os.walk(corpus_dir):
+        for n in sorted(names):
+            if n.endswith('.py'):
+                paths.append(os.path.join(root, n))
+    paths.sort()
+    if not paths:
+        print(f"No .py programs under {corpus_dir}")
+        return 1
+    total = {'match': 0, 'conflict': 0, 'not_emitted': 0, 'unmatched': 0,
+             'backend_only': 0, 'generated': 0}
+    classes: dict = {}
+    solver_total = 0
+    backend_total = 0
+    errors = 0
+    for path in paths:
+        rel = os.path.relpath(path, corpus_dir)
+        src = open(path).read()
+        try:
+            # The same routing `tools/selfhost_ci.py` uses: the CAS-cached compile unless the
+            # module may carry a generator the C++20 path lowers (then the uncached one).
+            if gimple_codegen.module_may_have_supported_generator(src, filename=path):
+                c_code, _cpp = gimple_codegen.compile_to_gimple_with_cpp(
+                    src, do_imports=True, filename=path, link_objects_out=[])
+            else:
+                c_code = gimple_codegen.compile_to_gimple_cached(
+                    src, do_imports=True, filename=path)
+        except Exception as e:
+            errors += 1
+            print(f"CODEGEN ERROR {rel}: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            continue
+        try:
+            solver_returns = build_solver_returns(path)
+            backend_funcs = parse_backend_returns_text(c_code)
+            matches = match_solver_to_backend(solver_returns, backend_funcs, path)
+        except Exception as e:
+            errors += 1
+            print(f"SOLVER ERROR {rel}: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            continue
+        counts = tally_matches(matches, verbose)
+        solver_total += len(solver_returns)
+        backend_total += len(backend_funcs)
+        for k in total:
+            total[k] += counts[k]
+        for k, v in counts['mismatch_classes'].items():
+            classes[k] = classes.get(k, 0) + v
+        if verbose:
+            print(f"  {rel}: match={counts['match']} conflict={counts['conflict']} "
+                  f"unmatched={counts['unmatched']}")
+    total['mismatch_classes'] = classes
+    print(f"\nCorpus: {len(paths)} programs, {errors} compile/solve errors")
+    print_summary(total, solver_total, backend_total)
+    if total['conflict']:
+        print(f"FAIL  tsolve-corpus: {total['conflict']} conflicting return type(s) (both sides concrete, different)")
+        return 1
+    return 0
+
+
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == '--explain':
         sys.exit(explain(sys.argv[2], sys.argv[3]))
+    if '--corpus' in sys.argv:
+        i = sys.argv.index('--corpus')
+        if i + 1 >= len(sys.argv):
+            print("Usage: python3 tools/tsolve_report.py --corpus <dir> [-v]")
+            return 1
+        return corpus_report(sys.argv[i + 1], '-v' in sys.argv)
     args = [a for a in sys.argv[1:] if a != '-v']
     verbose = '-v' in sys.argv[1:]
     if len(args) != 2:
         print("Usage: python3 tools/tsolve_report.py [-v] <root.py> <dump.ci>")
+        print("       python3 tools/tsolve_report.py --corpus <dir> [-v]")
         sys.exit(1)
 
     root_path = args[0]
@@ -328,55 +488,10 @@ def main():
     print("Matching...")
     matches = match_solver_to_backend(solver_returns, backend_funcs, root_path)
 
-    # Report
-    match_count = 0
-    mismatch_count = 0
-    unmatched_solver = 0
-    backend_only = 0
-    generated = 0
-    not_emitted = 0
-    mismatch_classes = {}
-
-    for solver_key, solver_ctype, bname, bctype, status in matches:
-        if status == 'match':
-            match_count += 1
-            # Optionally print matches: print(f"MATCH: {solver_key} -> {solver_ctype}")
-        elif status == 'mismatch':
-            path, name = solver_key
-            cls = classify_mismatch(SOLVER_KINDS.get(solver_key, ''), solver_ctype, bctype)
-            mismatch_classes[cls] = mismatch_classes.get(cls, 0) + 1
-            if cls == 'conflict' or verbose:
-                mismatch_count += cls == 'conflict'
-                print(f"{cls.upper()}: {path}:{name} solver={solver_ctype} backend({bname})={bctype}")
-        elif status == 'not_emitted':
-            not_emitted += 1
-        elif status == 'unmatched':
-            unmatched_solver += 1
-            path, name = solver_key
-            print(f"UNMATCHED (solver only): {path}:{name} solver={solver_ctype}")
-        elif status == 'backend_only':
-            if is_generated_symbol(bname):
-                generated += 1
-                continue
-            backend_only += 1
-            if verbose:
-                print(f"UNMATCHED (backend only): {bname} backend={bctype}")
-
-    print(f"\nSummary:")
-    print(f"  MATCH:        {match_count}")
-    print(f"  CONFLICT:     {mismatch_count}   (both sides concrete and different: the rows to work)")
-    print(f"  REFINED:      {mismatch_classes.get('refined', 0)}   (solver names the type, backend boxed it to int64_t: S3 adopts the solver's)")
-    print(f"  ENTRY:        {mismatch_classes.get('entry', 0)}   (`main`: C requires `int`)")
-    print(f"  ERASED:       {mismatch_classes.get('erased', 0)}   (solver says dyn, backend picked a pointer type: S3 returns the boxed word)")
-    print(f"  SOLVER ONLY:  {unmatched_solver}   (module compiled, function not found: the rows to look at)")
-    print(f"  NOT EMITTED:  {not_emitted}   (every row of the module is unmatched: this dump did not compile it)")
-    print(f"  BACKEND ONLY: {backend_only}   (annotated, synthesized or from a module the solver was not asked about;"
-          f" -v lists them)")
-    print(f"  GENERATED:    {generated}   (global getters, registration stubs, coroutine bodies: never a source function)")
-    print(f"  TOTAL SOLVER: {len(solver_returns)}")
-    print(f"  TOTAL BACKEND: {len(backend_funcs)}")
-    if mismatch_count:
-        print(f"FAIL  tsolve-report: {mismatch_count} conflicting return type(s) (both sides concrete, different)")
+    counts = tally_matches(matches, verbose)
+    print_summary(counts, len(solver_returns), len(backend_funcs))
+    if counts['conflict']:
+        print(f"FAIL  tsolve-report: {counts['conflict']} conflicting return type(s) (both sides concrete, different)")
         return 1
     return 0
 

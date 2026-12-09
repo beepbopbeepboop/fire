@@ -44,7 +44,7 @@ class _Solver:
         self.depends: dict = {}     # var -> {flow id: True} of the flows that read it
         self.cur: int = -1          # the flow being evaluated
         self.cur_reads: list = []   # the vars the current evaluation read
-        self.resolved: dict = {}    # "flow|method key" -> True: arguments already flowed
+        self.resolved: dict = {}    # "call-site term|method key" -> True: arguments already flowed
 
     def enqueue(self, fid: int) -> None:
         if not self.queued[fid]:
@@ -228,7 +228,11 @@ class _Solver:
             fs = self.prog.find_method_in(cs, t.name)
             if fs is None:
                 return sty.DYN
-            key = str(self.cur) + '|' + str(id(fs))
+            # The key is the CALL SITE (the term object), not the flow being evaluated: every
+            # method term is also the src of a sink flow (`Program.discarded_var`), so the same
+            # term can be evaluated more than once, and its arguments must flow to the resolved
+            # method's params exactly once however many flows read it.
+            key = str(id(t)) + '|' + str(id(fs))
             if key not in self.resolved:
                 self.resolved[key] = True
                 self.flow_arguments(fs, t)
