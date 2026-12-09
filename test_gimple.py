@@ -740,6 +740,31 @@ def __merge_with__[address_space: AddressSpace](x: Int):
         monomorphize._check_no_value_shadow(brace_src, ['T'])
     except ValueError as e:
         problems.append(f'a brace-literal label raised: {e}')
+    # A keyword label on its own line inside `(...)` only (no enclosing
+    # `[...]`) is the same non-binding shape; the pre-fix `{}`-only depth
+    # count read it as a statement-level assignment. (Carried over from the
+    # unlanded branch work/bug-codegen-prelude-sort-is-not-resolved-6
+    # (400384b99), whose bracket-label test master already carries in
+    # bracket form.)
+    paren_src = ('def make() -> Pointer[Int, MutOrigin]:\n'
+                 '    return Pointer[Int, MutOrigin](\n'
+                 '        address_space=0,\n'
+                 '    )\n')
+    try:
+        monomorphize._check_no_value_shadow(paren_src, ['address_space'])
+    except ValueError as e:
+        problems.append(f'a keyword label inside parens raised: {e}')
+    # The other two binding shapes the check exists for must still raise:
+    # excusing labels by depth must not excuse a real `var`/`for` binding
+    # of a type parameter.
+    for src, tp in (('def f():\n    var T = 3\n', 'T'),
+                    ('def f():\n    for T in xs:\n        pass\n', 'T')):
+        try:
+            monomorphize._check_no_value_shadow(src, [tp])
+            problems.append(f'a statement-level binding {src.strip()!r} '
+                            f'for type parameter {tp!r} did not raise')
+        except ValueError:
+            pass
     if problems:
         raise AssertionError('; '.join(problems))
     print("PASS  keyword_label_in_brackets_is_not_a_value_shadow")
