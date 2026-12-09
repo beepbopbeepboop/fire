@@ -20573,6 +20573,89 @@ def test_struct_repr_fresh_single_value_not_leaked():
     assert ok, f"{name}: peak {peak_kb // 1024} MB, exit {got.returncode}"
 
 
+def _assert_repr_route_not_leaked(name: str, src: str, expect_stdout: bytes) -> None:
+    """Compile `src`, run it, and require the expected stdout and a peak RSS
+    under 16 MB. Shared by the str()/repr() route leak tests: a fresh `__repr__`
+    string (or a dump) reached through a consumer that never frees it grows the
+    peak by ~1 KB per iteration, so 30000 iterations is ~30 MB."""
+    global _PASS, _FAIL
+    exe_path = compile_mojo_to_gimple_exe(src, filename='x.py')
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
+    peak_kb = _run_child_peak_rss_kb(exe_path)
+    ok = got.returncode == 0 and got.stdout.strip() == expect_stdout and peak_kb < 16 * 1024
+    if ok:
+        print(f"PASS  {name}: peak {peak_kb // 1024} MB")
+        _PASS += 1
+    else:
+        print(f"FAIL  {name}: exit {got.returncode} stdout {got.stdout!r} "
+              f"peak {peak_kb // 1024} MB (a str()/repr() result is leaked "
+              f"once per iteration)")
+        _FAIL += 1
+    assert ok, f"{name}: peak {peak_kb // 1024} MB, exit {got.returncode}"
+
+
+_FRESH_R_CLASS = (
+    'class R:\n'
+    '    def __init__(self):\n'
+    '        self.x = 1\n'
+    '    def __repr__(self):\n'
+    '        return f"R<{self.x}>" + "y" * 1000\n'
+    '\n'
+)
+
+
+def test_struct_field_dump_fresh_repr_field_not_leaked():
+    """`len(str(h))` on a dataclass holding a fresh-`__repr__` struct field:
+    the str route's struct arm (`_mojo_dispatch_repr`) result is never released.
+    Expected peak under 16 MB; measured RED at 32 MB before the fix."""
+    _assert_repr_route_not_leaked(
+        "gimple_struct_field_dump_fresh_repr_not_leaked",
+        _FRESH_R_CLASS +
+        '@dataclass\n'
+        'class H:\n'
+        '    r: R\n'
+        '\n'
+        'def main():\n'
+        '    h = H(R())\n'
+        '    total = 0\n'
+        '    for i in range(30000):\n'
+        '        total = total + len(str(h))\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n',
+        expect_stdout=b'30270000')
+
+
+def test_struct_str_and_repr_of_fresh_repr_not_leaked():
+    """`len(str(r))` and `len(repr(r))` on a bare struct with a fresh `__repr__`
+    must not leak the dunder's result per iteration."""
+    _assert_repr_route_not_leaked(
+        "gimple_struct_str_of_fresh_repr_not_leaked",
+        _FRESH_R_CLASS +
+        'def main():\n'
+        '    r = R()\n'
+        '    total = 0\n'
+        '    for i in range(30000):\n'
+        '        total = total + len(str(r))\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n',
+        expect_stdout=b'30120000')
+    _assert_repr_route_not_leaked(
+        "gimple_struct_repr_of_fresh_repr_not_leaked",
+        _FRESH_R_CLASS +
+        'def main():\n'
+        '    r = R()\n'
+        '    total = 0\n'
+        '    for i in range(30000):\n'
+        '        total = total + len(repr(r))\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n',
+        expect_stdout=b'30120000')
+
+
 def test_struct_repr_mixed_return_shapes_matches_cpython():
     """The repr shim frees the user's result only when EVERY `return` of the
     `__repr__` was fresh. A method that mixes shapes (a literal, a field, a

@@ -1669,6 +1669,7 @@ def _render_struct_typedef_body(struct_name: str, fields: dict, optional_tags=No
 # is the loud failure mode to expect while landing this.
 REPR_CLUSTER_NAMES = (
     '_mojo_dispatch_repr',
+    '_mojo_dispatch_repr_owned',
     '_mojo_generic_elem_repr',
     '_mojo_repr_list',
     '_mojo_repr_dict',
@@ -1689,6 +1690,7 @@ REPR_CLUSTER_NAMES = (
 # can be.
 REPR_CLUSTER_DECLS = (
     'static char * _mojo_dispatch_repr (void *);',
+    'static char * _mojo_dispatch_repr_owned (void *);',
     'static char * _mojo_repr_list (MojoList *);',
     'static char * _mojo_repr_dict (MojoDict *);',
     'static char * _mojo_generic_elem_repr (int64_t);',
@@ -3419,6 +3421,19 @@ def _emit_reflection_dispatch(self, parts):
              "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_repr}\n"
             + ("  return mojo_repr_obj((int64_t)(intptr_t)obj);\n"
+               "}\n"
+               # The OWNED twin of `_mojo_dispatch_repr`, for a caller that
+               # frees what it gets (`str(x)`, `repr(x)` on a struct value,
+               # `emit_infra.struct_repr_owned_call`). Every struct arm already
+               # returns the reflected dump, which is a fresh buffer; the two
+               # shared arms are copied, the same remedy the dump's own
+               # `_mojo_repr_none()` applies. It lives in THIS block so the
+               # reachability gate withdraws it with the rest of the cluster.
+               "static char * _mojo_dispatch_repr_owned (void *obj) {\n"
+               "  if (!obj) return strdup(\"None\");\n"
+               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
+               + f"{tag_cases_repr}\n"
+               "  return strdup(mojo_repr_obj((int64_t)(intptr_t)obj));\n"
                "}\n"
                # DESIGN.html R3 exception, NOT routed through the chokepoint:
                # this is static C SOURCE TEXT for a runtime helper function,
