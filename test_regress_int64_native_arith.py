@@ -1116,6 +1116,23 @@ def main():
     print(f(576460752303423487))
 ''',
      '-9223372036854775808\n', [], ['mojo_add_words']),
+    # Silent wrong answer `None + 1` on a maybe-none list slot (exit 0, `add: 1`): a live-row slot read
+    # of a heterogeneous list is maybe-none, and its None box must raise
+    # TypeError on `+` as CPython does (the comparison arms already do). The
+    # arithmetic arm used to hand the None box's word (0) to `mojo_add_words`
+    # and print `add: 1`, exit 0.
+    ("maybe_none_slot_add_raises", '''\
+def main():
+    vals = [9007199254740993, 9007199254740992.0, None]
+    try:
+        print("add:", vals[2] + 1)
+    except TypeError as e:
+        print("add TypeError:", "unsupported operand type(s) for +: 'NoneType' and 'int'" in str(e))
+    print("done")
+main()
+''',
+     'add TypeError: True\ndone\n',
+     ['mojo_none_arith_guard'], []),
 ]
 
 
