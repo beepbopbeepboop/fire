@@ -5452,6 +5452,22 @@ int mojo_list_contains_str(MojoList *l, char *v)
         if (kinds) {
             char _k = mojo_list_slot_kind(l, i);
             if (v == NULL ? _k != 'n' : _k != 'p') continue;
+        } else if (v != NULL && !mojo_boxed_is_str(l->data[i])) {
+            /* NO row and a STRING needle: a slot whose word is not a
+             * registered string is not a `char *` either, and strcmp on it
+             * is a wild pointer read. The all-'i' row invariant (be2d55e0e)
+             * stopped storing a row for an int list, so a string needle over
+             * an int list -- `"0" in [3, 0, -12, 40]` -- reached
+             * `strcmp((char *)3, "0")` and SIGSEGVed (containers/04). A
+             * row-less STRING list's slots ARE registered strings
+             * (`mojo_boxed_is_str` is true for a live heap pointer or the
+             * rodata pool, false for a bare integer of any size), so they
+             * still reach the strcmp below and `c in ["a", "c"]` stays
+             * True. And CPython compares a str needle to a non-str slot as
+             * False anyway, so skipping is the right ANSWER, not only a
+             * crash guard. A NULL needle is unaffected: it takes the
+             * `v == NULL` arm below, exactly as a row-less string list did. */
+            continue;
         }
         if (v == NULL) {
             if (s == NULL) return 1;
