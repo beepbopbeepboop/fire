@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Regression test: PEP 750 t-strings on the compiled (gimple) path.
 
-The bug this pins (its `bugs/CODEGEN_PEP750_tstring_gimple_lowering.md` doc is
-deleted with the fix): `fire.py build` lowered a `t"..."` literal to a plain
-`char *`/placeholder text, so `print(t)` printed a pointer as text,
-`.strings` / `.interpolations` / `.values` had no lowering at all, and an
-interpolation whose expression the constant table happened to know was folded
-to its value AT COMPILE TIME (`x = 0; while x < 3: x += 1; t"{x}"` compiled
-to "0", and `{x!r}` / `{x:>3}` folded without applying the conversion/spec).
+The bug this pins (its doc was retired with the fix): `fire.py build` lowered
+a `t"..."` literal to a plain `char *`/placeholder text, so `print(t)` printed
+a pointer as text, `.strings` / `.interpolations` / `.values` had no lowering
+at all, and an interpolation whose expression the constant table happened to
+know was folded to its value AT COMPILE TIME (`x = 0; while x < 3: x += 1;
+t"{x}"` compiled to "0", and `{x!r}` / `{x:>3}` folded without applying the
+conversion/spec).
 
 This test compiles ONE program that exercises the whole surface — member
 access, conversions, format specs, self-documenting interpolations, leading

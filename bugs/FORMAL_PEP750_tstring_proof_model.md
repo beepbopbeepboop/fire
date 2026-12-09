@@ -67,7 +67,7 @@ No `Template`/`Interpolation` types exist in Lean, and the proof generator emits
 - Stdlib rebuild: ⚠️ stdlib dylib build has errors
 
 ### Depends On
-- `CODEGEN_PEP750_tstring_gimple_lowering.md` — runtime Template support needed first
+- the PEP 750 t-string gimple-lowering bug (deleted with its fix) — runtime Template support needed first
 - Stdlib rebuild to include template functions
 
 ### Next Steps
