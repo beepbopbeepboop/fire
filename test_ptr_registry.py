@@ -120,6 +120,12 @@ static void test_ptrreg(void) {
  * list silently losing the element kinds that describe it. Checked here
  * against a reference model over forced collisions, plus the exact shape
  * that broke (two colliding lists, one destroyed, the survivor intact). */
+static char *test_repr_fn(int64_t v) {
+    char *s = (char *)malloc(16);
+    snprintf(s, 16, "R%lld", (long long)v);
+    return s;
+}
+
 static void test_kinds_table(void) {
     enum { M = 512 };
     static uint64_t live[M]; static int present[M];
@@ -204,8 +210,45 @@ static void test_kinds_table(void) {
     /* and the row is really gone afterwards, so a reused address starts clean */
     MojoList *z = mojo_list_new();
     assert(mojo_list_get_kinds(z) == NULL);
+    mojo_list_append_int(z, 10); mojo_list_append_int(z, 20);
+    uint64_t used0 = _reg_kinds.used;
+    /* An all-int description is no description: no row, and an int-only
+     * list's appends never create one either. */
     mojo_list_set_kinds(z, "ii");
-    assert(mojo_list_get_kinds(z) && strcmp(mojo_list_get_kinds(z), "ii") == 0);
+    assert(mojo_list_get_kinds(z) == NULL);
+    assert(mojo_list_slot_kind(z, 0) == 'i' && mojo_list_slot_kind(z, 1) == 'i');
+    assert(_reg_kinds.used == used0);
+    /* A mixed description keeps its row and its bytes. */
+    mojo_list_set_kinds(z, "ip");
+    assert(mojo_list_get_kinds(z) && strcmp(mojo_list_get_kinds(z), "ip") == 0);
+    assert(mojo_list_slot_kind(z, 0) == 'i' && mojo_list_slot_kind(z, 1) == 'p');
+    /* Overwriting it with all-int drops the row again. */
+    mojo_list_set_kinds(z, "ii");
+    assert(mojo_list_get_kinds(z) == NULL);
+    assert(_reg_kinds.used == used0);
+    /* A kind-changing typed store on an all-int list creates the row, with
+     * every earlier slot 'i' and the stored kind at its index. */
+    MojoList *w = mojo_list_new();
+    mojo_list_append_int(w, 1); mojo_list_append_int(w, 2); mojo_list_append_int(w, 3);
+    assert(mojo_list_get_kinds(w) == NULL);
+    mojo_list_set_str(w, 2, "s");
+    assert(mojo_list_get_kinds(w) && strcmp(mojo_list_get_kinds(w), "iip") == 0);
+    assert(mojo_list_slot_kind(w, 0) == 'i' && mojo_list_slot_kind(w, 1) == 'i');
+    assert(mojo_list_slot_kind(w, 2) == 'p');
+    mojo_list_free(w);
+    /* A repr on an all-int list keeps the row (and the repr); the kinds stay
+     * NULL, so every slot still reads as an int. */
+    MojoList *v = mojo_list_new();
+    mojo_list_append_int(v, 7);
+    mojo_list_set_elem_repr(v, (void *)test_repr_fn);
+    assert(mojo_list_get_kinds(v) == NULL);
+    assert(_reg_kinds.used == used0 + 1);
+    char *rv = mojo_list_repr_elem(v, 7);
+    assert(rv && strcmp(rv, "R7") == 0);
+    free(rv);
+    assert(mojo_list_slot_kind(v, 0) == 'i');
+    mojo_list_free(v);
+    assert(_reg_kinds.used == used0);
     mojo_list_free(z);
 }
 

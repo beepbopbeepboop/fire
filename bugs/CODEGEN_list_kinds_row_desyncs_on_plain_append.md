@@ -56,7 +56,6 @@ Next step:
 4. Test both the repr and the slot-read path: the bug shows in `print(list)`
    and in any `mojo_list_slot_kind` consumer (sort, compare, repr).
 
-`bugs/GIR_selfhost_compiled_output_diverges-part3.md` plans to stop creating a
-row for an all-`i` list. That does not remove this bug (`'p'`/`'l'` rows stay),
-and this invariant is a precondition for that doc's "a missing row means all
-`i`" model, so land them together or land this one first.
+The all-`i` row invariant has landed (a list whose slots are all int has no
+`_KindRow`; pinned by `test_ptr_registry.py --group kinds_table`). That does not
+remove this bug: `'p'`/`'l'` rows still exist and still desync on a plain append.
