@@ -9821,22 +9821,23 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
 
         if isinstance(expr, F.TstringLiteral):
-            # Template string (PEP 750): evaluate as a Template object.
-            # For now, emit the plain string representation (like f-string)
-            # by concatenating all literal parts.
-            parts = expr.parts
-            plain = ''
-            for kind, text, spec, conv in parts:
-                if kind == 'lit':
-                    plain += text
-                else:
-                    plain += '{' + text + '}'
-            # Create a synthetic StringLiteral with the plain representation
-            synthetic = F.StringLiteral(value=plain, line=expr.line, col=expr.col)
-            self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
-            self.asm.emit_label_rip(self._intern_string(synthetic),
-                                    here_offset=-4)
-            return
+            # REFUSED, never lowered to text. A t-string's value is a
+            # Template object (PEP 750) and this backend has no Template to
+            # build — the arm that was here interned a synthetic plain
+            # literal (`n=` + `{k}` re-spelled) and handed back its address,
+            # so `t = t"n={k}"` built, ran and printed the placeholder where
+            # CPython's value is a Template. The build pipeline refuses
+            # t-strings earlier and in one place for both backends
+            # (`model.refuse_interpolated_literals`, asked by
+            # `build._prepare_functions`); this arm is the same refusal for
+            # a caller that reaches an emitter without that pipeline, with
+            # the message read from the shared model so the two spellings
+            # cannot drift. Building a Template here is the open work in
+            # bugs/FORMAL_PEP750_tstring_proof_model.md (runtime constructors
+            # `mojo_template_new`/`mojo_interpolation_new` exist and are
+            # linked into formal images; the proof model lags behind them).
+            raise CodegenError(M.interpolated_literal_refusal(
+                expr, getattr(expr, "line", "")))
 
         if isinstance(expr, F.UnaryOp):
             self._emit_unary(expr)

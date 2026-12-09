@@ -3890,6 +3890,22 @@ def is_interpolated_literal(node) -> bool:
         getattr(node, "is_interpolated", False))
 
 
+def is_tstring_literal(node) -> bool:
+    """Whether `node` is a t-string literal — the parser's `TstringLiteral`.
+
+    A t-string does not arrive as the interpolated `StringLiteral` an
+    f-string does (`is_interpolated_literal` above): `fire_compiler` parses
+    it into structured `parts` on its own node class, so every reader that
+    asks only about `StringLiteral` — the fold, the printf rewrite and,
+    for a long time, the refusal — has no t-string in its world at all.
+    Naming the class here, in the one place the family is spelled, is what
+    keeps the next reader from repeating that: a reader that means "an
+    interpolated literal" asks both predicates, and one that means only
+    the f-string shape says so by asking only the one above.
+    """
+    return isinstance(node, F.TstringLiteral)
+
+
 def _is_string_prefix_letter(c: str) -> bool:
     """True for a character a Python string prefix may be spelled with.
 
@@ -4750,8 +4766,32 @@ def refuse_interpolated_literals(stmts) -> None:
     A module-level statement the walker does not descend into is not a hole:
     `iter_nodes` recurses through dataclass fields, and a `FunctionDef`'s body
     is one of them.
+
+    A `TstringLiteral` is refused HERE too, and it is the half this loop used
+    to miss: the parser does not spell a t-string as an interpolated
+    `StringLiteral` (the token-as-value shape an f-string keeps) but as a
+    `TstringLiteral` node with parsed `parts`, so `is_interpolated_literal`
+    is False for it and the loop walked past every t-string in the program.
+    Both emitters then lowered it to a synthetic plain literal — the literal
+    parts with each `{expr}` re-spelled as text — so `t = t"n={k}"` BUILT and
+    printed `n={k}` where the value CPython gives that source is a Template
+    (measured on both architectures, exit 0; pinned by the
+    `tstring_literal_refused` / `tstring_used_as_a_value_is_refused` rows in
+    `test_formal_run.py`, which failed on exactly that). There is no fold for
+    it either: a field-less t-string is still a Template with zero
+    interpolations, not the plain literal a field-less f-string folds into,
+    so the check is the node class and nothing about its parts. The message
+    is the shared `interpolated_literal_refusal`, whose t-string arm (the
+    `a t-string literal` kind and the TEMPLATE sentence) was written for
+    precisely this construct and simply never reached it:
+    `TstringLiteral.value` reconstructs the `t\"\"\"…\"\"\"` spelling that
+    message's segment reader parses, so the one wording serves both node
+    shapes.
     """
     for node in iter_nodes(stmts):
+        if is_tstring_literal(node):
+            raise CodegenError(interpolated_literal_refusal(
+                node, getattr(node, "line", "")))
         if is_interpolated_literal(node) and not fold_interpolated_literal(node):
             raise CodegenError(interpolated_literal_refusal(
                 node, getattr(node, "line", "")))

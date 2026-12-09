@@ -2898,6 +2898,30 @@ CASES = [
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
      "refuse:its `{name}` is a TEMPLATE, which is `str.format`", None),
+    # …and the t-string in VALUE position, bound to a name and printed
+    # through it — the shape the proof-model bug is about. The parser hands
+    # this one a `TstringLiteral` node, not the interpolated `StringLiteral`
+    # the refusal above asks about, so it used to BUILD and print the
+    # emitters' placeholder text `n={k}` on both architectures. The refusal
+    # is asked over the module (`refuse_interpolated_literals`), so the
+    # position cannot matter — which is what this row pins.
+    ("tstring_used_as_a_value_is_refused",
+     "def main(n):\n"
+     "    k = 7\n"
+     "    t = t\"n={k}\"\n"
+     "    printf(\"[%s]\\n\", t)\n"
+     "    return 0\n",
+     "refuse:a t-string literal", None),
+    # A field-less t-string is still a Template (zero interpolations), not
+    # the plain literal a field-less f-string folds into, so it is refused
+    # too rather than folded — `fold_interpolated_literal` already declines
+    # it, and this row is the other half of that sentence.
+    ("tstring_with_no_field_is_still_a_template",
+     "def main(n):\n"
+     "    t = t\"hello\"\n"
+     "    printf(\"[%s]\\n\", t)\n"
+     "    return 0\n",
+     "refuse:a t-string literal", None),
     # The advice is GONE, and this row is why: it was measured wrong, not
     # merely unhelpful. CPython's `print` puts a `sep` between its operands, so
     # "Print the parts as separate operands" on `f"n={n}"` with `n = 7` gives
@@ -26191,7 +26215,20 @@ def check_interpolated_literal_census(verbose=False):
                     continue      # a file this parser cannot read is a sweep fact
                 scanned += 1
                 for node in _TYPE_VALUE_MODEL.iter_nodes(stmts):
-                    if not _TYPE_VALUE_MODEL.is_interpolated_literal(node):
+                    # Both shapes of "a literal whose text is not its value":
+                    # the interpolated `StringLiteral` an f-string arrives
+                    # as, and the `TstringLiteral` node a t-string arrives
+                    # as. Asked only the first, this census counted zero
+                    # t-strings in a corpus holding 40 of them (in 23 stdlib
+                    # files) and the row below failed on a fact it could not
+                    # read — the same node-shape blind spot that let the
+                    # build refusal walk past every t-string (see
+                    # `model.strings.is_tstring_literal`). A TstringLiteral's
+                    # `.value` reconstructs its `t"""…"""` spelling, which
+                    # is what the segment reader and the `is_t` prefix test
+                    # below already parse.
+                    if not (_TYPE_VALUE_MODEL.is_interpolated_literal(node)
+                            or _TYPE_VALUE_MODEL.is_tstring_literal(node)):
                         continue
                     spelled = getattr(node, "value", "")
                     try:

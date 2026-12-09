@@ -522,9 +522,9 @@ def _known_string_length(arg, scope=None, term=None):
                     is_strlit = True
             except Exception:
                 pass
-        # A TstringLiteral is NOT a string whose length is known: its length
-        # is that of a Template's text, and the text this image holds is the
-        # codegen's placeholder. Left unanswered (None) so the caller refuses.
+        # A TstringLiteral is NOT a string whose length is known: its value
+        # is a Template, not text, and this path refuses to build one.
+        # Left unanswered (None) so the caller refuses.
         if type(arg).__name__ == 'TstringLiteral' or (
                 hasattr(F, 'TstringLiteral') and isinstance(arg, F.TstringLiteral)):
             return None
@@ -1594,17 +1594,18 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
     if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
         # REFUSED, not modelled as an address. A t-string's value is a
         # `string.templatelib.Template` object (PEP 750), and no such value
-        # exists on the machine: the formal codegen emits the placeholder text
-        # `n={k}` as a plain `char *` (see `_lower_TstringLiteral` in
-        # arm64_codegen.py / x86_64_codegen.py). Answering the address of that
-        # text would prove a theorem about the placeholder, which is not what
-        # the program means. The Template term is the open work (see
-        # bugs/FORMAL_PEP750_tstring_proof_model.md).
+        # exists on this path: the formal codegen refuses t-strings rather
+        # than build one (`model.refuse_interpolated_literals` in the shared
+        # build pipeline, and each emitter's own arm), so a `TstringLiteral`
+        # reaching this generator arrived without that pipeline — the
+        # unit-level case this refusal exists for. Answering any address here
+        # would state a value no image holds. The Template term is the open
+        # work (see bugs/FORMAL_PEP750_tstring_proof_model.md).
         raise NotImplementedError(
             "model: a t-string literal has no value in the semantic model. Its "
-            "value is a Template object (PEP 750), and the formal codegen emits "
-            "its placeholder text as a plain string, so the address this model "
-            "would state is the address of that text, not of a Template")
+            "value is a Template object (PEP 750), and the formal codegen "
+            "refuses t-strings rather than build one, so there is no Template "
+            "value in any image for this model to name")
     if isinstance(e, Unary):
         op = _expr_go(e.operand, param, env, vtypes, call_types, scope)
         is_float = False

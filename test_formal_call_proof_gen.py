@@ -586,13 +586,16 @@ class TestGeneratorSource(unittest.TestCase):
     def test_a_tstring_is_refused_not_modelled_as_its_placeholder_address(self):
         """A t-string's value is a Template, so the model must refuse it.
 
-        The formal codegen emits a t-string as its placeholder text `n={k}`
-        (a plain `char *`), and the intern table holds that text. Before this
-        guard `_expr_go` answered `(UInt64.ofNat <address of "n={k}">)` and
-        `_known_string_length` answered `len("n={k}")`: both theorems are about
-        the placeholder, and a Python t-string is not that string. The same
-        table lookup that makes a plain string's address honest is what made
-        this one look honest, which is why it is refused by name here.
+        The formal codegen refuses t-strings outright
+        (`model.refuse_interpolated_literals` in the shared build pipeline),
+        so this guard is the generator-level half of that refusal, for a
+        caller that reaches the generator without the pipeline. Before it,
+        `_expr_go` answered `(UInt64.ofNat <address of "n={k}">)` and
+        `_known_string_length` answered `len("n={k}")` — the address/length
+        of the placeholder text the emitters then interned — and a Python
+        t-string is not that string. The same table lookup that makes a
+        plain string's address honest is what made this one look honest,
+        which is why it is refused by name here.
         """
         import formal.arm64_proof_gen as G
         import fire_compiler as F
