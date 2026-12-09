@@ -17667,6 +17667,11 @@ main()
     _run_isolated(lambda: test_global_slot_info_is_declared_in_generator_init,
                   'global_slot_info_is_declared_in_generator_init')
 
+    # Part 3a: the public `max.gpu.host` spelling is canonicalised where the
+    # AST is built, so both backends agree on the module identity.
+    _run_isolated(test_public_module_alias_is_canonicalised_at_parse_time,
+                  'public_module_alias_is_canonicalised_at_parse_time')
+
     # The isolation itself: a test that raises is one FAIL and the run goes on.
     # Before `_isolate` existed, the first raise ended run_tests with no tally.
     if isinstance(_isolate(lambda: 1 / 0), ZeroDivisionError) and _isolate(lambda: None) is None:
@@ -17977,6 +17982,50 @@ def match(ctrl: UnsafePointer[Scalar[DType.uint8]], target: Scalar[DType.uint8])
         for p in problems:
             print(f"      {p}")
         raise AssertionError('; '.join(problems[:4]))
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
+def test_public_module_alias_is_canonicalised_at_parse_time():
+    """A public module spelling is resolved to THIS tree's canonical module
+    where the AST is built, not once per resolver.
+
+    Part 3a: `max.gpu.host` is Modular's public home for the GPU host
+    surface; the table is `module_aliases.py`, applied by
+    `fire_compiler._parse_import_target`/`_parse_from_import`, so the
+    interpreter and the compiled backend see ONE module spelling and
+    therefore one module qualifier. Pinning it at the parser is what keeps
+    the two engines from growing separate alias code.
+
+    Negative cases are the blast radius: an unrelated module and a RELATIVE
+    same-named package (`from .max.gpu.host import X`, a real sibling) must
+    come through untouched."""
+    global _PASS, _FAIL
+    name = "public_module_alias_is_canonicalised_at_parse_time"
+    from fire_compiler import Parser, py_tokenize, FromImportStmt, ImportStmt
+    cases = [
+        ("from max.gpu.host import DeviceContext\n",
+         FromImportStmt, "std.gpu.host"),
+        ("import max.gpu.host\n", ImportStmt, "std.gpu.host"),
+        ("import max.gpu.host as mgh\n", ImportStmt, "std.gpu.host"),
+        ("from .max.gpu.host import X\n", FromImportStmt, ".max.gpu.host"),
+        ("from std.math import sqrt\n", FromImportStmt, "std.math"),
+        ("import max\n", ImportStmt, "max"),
+    ]
+    problems = []
+    for src, want_type, want_module in cases:
+        stmt = Parser(py_tokenize(src)).parse_module()[0]
+        if not isinstance(stmt, want_type):
+            problems.append(f"{src.strip()!r} parsed as {type(stmt).__name__}")
+        elif stmt.module != want_module:
+            problems.append(
+                f"{src.strip()!r} -> {stmt.module!r}, want {want_module!r}")
+    if problems:
+        print(f"FAIL  {name}:")
+        for p in problems:
+            print(f"      {p}")
+        _FAIL += 1
+        return
     print(f"PASS  {name}")
     _PASS += 1
 
