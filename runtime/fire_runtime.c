@@ -5403,6 +5403,31 @@ static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
     return 0;
 }
 
+/* One slot against a DOUBLE needle, in the slot's own domain (the double
+ * counterpart of _list_slot_equals_int; see mojo_list_contains_mixed_double for
+ * the rules): an int slot is equal only when the needle is integral, in int64_t
+ * range, and that integer is the slot's word; a double slot is ordinary
+ * floating equality (NaN equals nothing); every other kind is never a number. */
+static int _list_slot_equals_double(MojoList *l, int64_t i, double v)
+{
+    char k = mojo_list_slot_kind(l, i);
+    if (k == 'i')
+        return v >= -9223372036854775808.0 && v < 9223372036854775808.0
+               && (double)(int64_t)v == v && l->data[i] == (int64_t)v;
+    if (k == 'd') return mojo_double_from_bits(l->data[i]) == v;
+    return 0;
+}
+
+/* Remove slot `i`: the kinds row shifts with the data (see mojo_list_remove_none
+ * for why), then the slots after it move down one. */
+static void _list_remove_slot(MojoList *l, int64_t i)
+{
+    _kinds_remove_byte(l, i);
+    for (int64_t j = i; j < l->len - 1; j++)
+        l->data[j] = l->data[j+1];
+    l->len--;
+}
+
 /* `container in <list>`: the needle is itself a container (a tuple from
  * `d.items()`, a list literal), so `==` is CONTENT equality. The `_int` entry
  * points compared the needle's POINTER, so `("apple", 3) in d.items()` was
@@ -5462,17 +5487,8 @@ int mojo_list_contains_word(MojoList *l, int64_t w)
 
 int mojo_list_contains_mixed_double(MojoList *l, double v)
 {
-    int needle_is_int = v >= -9223372036854775808.0 && v < 9223372036854775808.0
-                        && (double)(int64_t)v == v;
-    int64_t vi = needle_is_int ? (int64_t)v : 0;
-    for (int64_t i = 0; i < l->len; i++) {
-        char k = mojo_list_slot_kind(l, i);
-        if (k == 'i') {
-            if (needle_is_int && l->data[i] == vi) return 1;
-        } else if (k == 'd') {
-            if (mojo_double_from_bits(l->data[i]) == v) return 1;
-        }
-    }
+    for (int64_t i = 0; i < l->len; i++)
+        if (_list_slot_equals_double(l, i, v)) return 1;
     return 0;
 }
 
@@ -12362,9 +12378,7 @@ void mojo_list_remove_value(MojoList *l, int64_t v)
         mojo_raise_value_error("list.remove(x): x not in list");
         return;
     }
-    _kinds_remove_byte(l, at);
-    for (int64_t j = at; j < l->len - 1; j++) l->data[j] = l->data[j + 1];
-    l->len--;
+    _list_remove_slot(l, at);
 }
 
 /* A dict is order-INSENSITIVE: same entries, any insertion order. Keys are
@@ -19093,17 +19107,26 @@ void mojo_list_remove_int(MojoList *l, int64_t v) {
     mojo_require_mutable_list(l, "remove");
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_int(l, i, v)) {
-            /* The kinds row must shift with the data (see
-             * mojo_list_remove_none): a kind-mixed list's row otherwise
-             * describes the slot BEFORE the removed one. */
-            _kinds_remove_byte(l, i);
-            for (int64_t j = i; j < l->len - 1; j++)
-                l->data[j] = l->data[j+1];
-            l->len--;
+            _list_remove_slot(l, i);
             return;
         }
     }
     /* CPython: list.remove(x) with x absent is a ValueError. */
+    mojo_raise_value_error("list.remove(x): x not in list");
+}
+/* `l.remove(<float>)`: the double counterpart of mojo_list_remove_int. The
+ * needle keeps its double domain (a call-site cast to int64_t turned
+ * `c.remove(2.5)` into `remove(2)`, which found nothing and raised), and each
+ * slot is compared in its own kind via _list_slot_equals_double. */
+void mojo_list_remove_double(MojoList *l, double v) {
+    if (!l) return;
+    mojo_require_mutable_list(l, "remove");
+    for (int64_t i = 0; i < l->len; i++) {
+        if (_list_slot_equals_double(l, i, v)) {
+            _list_remove_slot(l, i);
+            return;
+        }
+    }
     mojo_raise_value_error("list.remove(x): x not in list");
 }
 /* `l.remove(None)`: the kinds row names the None slot, so an int 0 ahead of
@@ -19117,10 +19140,7 @@ void mojo_list_remove_none(MojoList *l) {
     mojo_require_mutable_list(l, "remove");
     for (int64_t i = 0; i < l->len; i++) {
         if (mojo_list_slot_kind(l, i) == 'n') {
-            _kinds_remove_byte(l, i);
-            for (int64_t j = i; j < l->len - 1; j++)
-                l->data[j] = l->data[j+1];
-            l->len--;
+            _list_remove_slot(l, i);
             return;
         }
     }

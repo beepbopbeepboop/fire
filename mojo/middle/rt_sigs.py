@@ -662,6 +662,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_pop_at_boxed': ['int64_t', 'MojoList *', 'int64_t'],
     'mojo_list_print': ['void', 'MojoList *'],
     'mojo_list_remove_int': ['void', 'MojoList *', 'int64_t'],
+    'mojo_list_remove_double': ['void', 'MojoList *', 'double'],
     'mojo_list_remove_none': ['void', 'MojoList *'],
     'mojo_list_remove_str': ['void', 'MojoList *', 'char *'],
     'mojo_list_remove_value': ['void', 'MojoList *', 'int64_t'],

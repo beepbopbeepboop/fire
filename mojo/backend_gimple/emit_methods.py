@@ -3043,6 +3043,8 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
     lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
     if gimple_ctypes.TypeLattice.is_cstr(at):
         gen._emit_call('void', '', 'mojo_list_remove_str', [('MojoList *', lp), ('char *', av)])
+    elif gimple_ctypes.TypeLattice.is_double(at) or gimple_ctypes.TypeLattice.is_c_float(at):
+        gen._emit_call('void', '', 'mojo_list_remove_double', [('MojoList *', lp), ('double', av)])
     else:
         gen._emit_call('void', '', 'mojo_list_remove_int', [('MojoList *', lp), (at, av)])
     build.assign(gen, f'{result}', f'0')
@@ -8481,6 +8483,10 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                   [('MojoList *', ov), ('int64_t', _nv)])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_list_remove_str', [('MojoList *', ov), ('char *', av)])
+        if gimple_ctypes.TypeLattice.is_double(at) or gimple_ctypes.TypeLattice.is_c_float(at):
+            # A float needle keeps its double domain: as an int64_t it was
+            # truncated (`c.remove(2.5)` removed 2, or raised ValueError).
+            return gen._void_call('mojo_list_remove_double', [('MojoList *', ov), ('double', av)])
         return gen._void_call('mojo_list_remove_int', [('MojoList *', ov), (at, av)])
     if method == 'index' and args:
         if _is_none_literal(args[0]):

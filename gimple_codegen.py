@@ -4538,6 +4538,7 @@ class GimpleGen:
         'mojo_list_remove_at':   ('void',       ['MojoList *', 'int64_t']),
         'mojo_list_remove_str':  ('void',       ['MojoList *', 'char *']),
         'mojo_list_remove_int':  ('void',       ['MojoList *', 'int64_t']),
+        'mojo_list_remove_double': ('void',     ['MojoList *', 'double']),
         'mojo_list_index_str':   ('int64_t',    ['MojoList *', 'char *']),
         'mojo_list_index_int':   ('int64_t',    ['MojoList *', 'int64_t']),
         'MojoList_index':        ('int64_t',    ['MojoList *', 'int']),
