@@ -48,5 +48,5 @@ driver loads (`mojo_cuda_init`).
 4. Stdlib compile gate: `compile_stdlib.py` and `build_stdlib_dylib.py` (module_gen
    is compiled-path code).
 
-Related: the PTX refusal parity fix, commit `f2d4bd00b` (GPU offload part 4) and
+Related: `bugs/GPU_offload_validation_nvidia-part4.md` (PTX refusal parity) and
 `bugs/GPU_offload_validation_nvidia-part5.md` both assume the PTX sidecar exists.

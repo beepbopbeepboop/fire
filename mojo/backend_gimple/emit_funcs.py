@@ -28,7 +28,7 @@ from fire_compiler import (
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
     Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key,
-    _as_structdef_node, _as_funcdef_node, _ann_absent,
+    _as_structdef_node, _as_funcdef_node,
     for_target_is_tuple, for_target_names,
     _as_comptimevar_node, _as_intlit_node, _as_boollit_node,
 )
@@ -2073,11 +2073,11 @@ def _sgfs_inferred(gen, _inf_cache: dict, _fn):
 def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _self_fn):
     """Hoisted out of `_selfhost_gimplegen_frozen_sigs` — see
     `_sgfs_fn_delegate_target`'s docstring."""
-    if not _ann_absent(_ann):
+    if _ann is not None:
         return _sgfs_resolve_ann(gen, _ann)
     if _tgt_fn is not None and _pos < len(_tgt_fn.params):
         _ta = _tgt_fn.params[_pos][1]
-        if not _ann_absent(_ta):
+        if _ta is not None:
             return _sgfs_resolve_ann(gen, _ta)
     _ct = _sgfs_inferred(gen, _inf_cache, _tgt_fn).get(_tgt_pn) if _tgt_fn is not None else None
     if _ct is None:
@@ -6685,7 +6685,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             _var_put(gen, bare, 'MojoList *')
             gen._actual_types[bare] = 'MojoList *'
         else:
-            if _ann_absent(ptype):
+            if ptype is None:
                 ctype = gen._resolve_type(ptype)
                 # The cross-call refinement (Pass 1.3e: every call site passes a
                 # string / float) is what the definition's signature declares, so
@@ -6900,7 +6900,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             hc_ctype = hardcoded_params[i]
             ctype = hc_ctype
         else:
-            if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
+            if ptype is None and hasattr(gen, '_inferred_param_types'):
                 if method_full_name in gen._inferred_param_types and bare in gen._inferred_param_types[method_full_name]:
                     ctype = gen._inferred_param_types[method_full_name][bare]
                 else:
