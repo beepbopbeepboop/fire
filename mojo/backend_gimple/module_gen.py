@@ -6552,10 +6552,98 @@ def _cpp_generator_param_names(fn, receiver: str = '') -> list:
     return names
 
 
+def _async_value_api(self, c_name):
+    """The registration of the compiled ASYNC function whose bare C symbol is
+    `c_name`, or None.
+
+    A compiled async function has no ordinary C definition under its bare
+    csym (its only bodies are the companion `_mojoasync_*` units:
+    `<base>_start/_is_done/_value/_destroy`), so anything that takes its
+    VALUE must use `<base>_start` instead: calling the value then constructs
+    the coroutine frame without running its body, which is what `_start`
+    does. Three registration maps to scan:
+      * `_async_api` — top-level async functions (async methods are keyed
+        there by bare name too, carrying the same bare-name collision hazard
+        every other `_async_api` consumer already carries; a method's own
+        struct-method csym never equals a free-function `_func_csym`, so a
+        method VALUE never matches here);
+      * `_nested_async_api` — async functions nested in an ordinary
+        top-level function, keyed `"<enclosing>::<nested>"`: the scoped push
+        into `_async_api` under the bare name is popped again before
+        emission runs, so this map is the only record left;
+      * `_async_closure_api` — async closures nested in a struct method (or
+        a comptime-bracket top-level function), keyed `(outer_ctx, inner)`.
+    Test doubles legitimately carry `_async_api = None`
+    (test_gimple_cpp_core_arms), hence the `or {}` guards.
+
+    Only valid once every registration pass has run: the generator units are
+    generated before the async maps are populated (see
+    `_cpp_resolve_fnvalue_word`)."""
+    for _afn, _aapi in (getattr(self, '_async_api', None) or {}).items():
+        try:
+            if self._func_csym(_afn) == c_name:
+                return _aapi
+        except Exception:
+            continue
+    for _qfn, _napi in (getattr(self, '_nested_async_api', None) or {}).items():
+        try:
+            if self._func_csym(_napi['nested_name']) == c_name:
+                return _napi
+        except Exception:
+            continue
+    for (_outer_ctx, _inner_name), _capi in (getattr(self, '_async_closure_api', None) or {}).items():
+        try:
+            if self._func_csym(_inner_name) == c_name:
+                return _capi
+        except Exception:
+            continue
+    return None
+
+
+def _cpp_resolve_fnvalue_word(self, name):
+    """The C++ text of the module function `name` used as a VALUE inside a
+    generator's runtime signature (`cpp_async._cpp_sig_default_word`'s
+    `@@FNVALUE:name@@` placeholder) or read inside a coroutine body
+    (`cpp_core._cpx_ident_expr`), answered now that the registrations are
+    final.
+
+    An ordinary function keeps its bare csym (left to the `@@CSYM` pass that
+    follows, which needs the overload suffix). A compiled async function
+    answers its `<base>_start` entry instead — the same word the C-side
+    `_funcptr_` table holds for it — and records the extern declaration the
+    companion TU needs ahead of the units, since a unit can precede the async
+    definition in the same translation unit."""
+    _api = _async_value_api(self, self._func_csym(name))
+    if _api is None:
+        # An ordinary function: its bare csym, with the extern declaration
+        # the preamble consumes (added here, not at the emitter, because
+        # the emitter cannot yet tell an async name from an ordinary one).
+        self._cpp_module_func_refs.add(name)
+        return f'@@CSYM:{name}@@'
+    self._cpp_fnvalue_start_refs.setdefault(
+        _api['base'], list(_api.get('params') or []))
+    return f"{_api['base']}_start"
+
+
+def _cpp_resolve_fnvalue_placeholders(self, text: str) -> str:
+    """Replace every `@@FNVALUE:name@@` in one companion C++ unit's text."""
+    if '@@FNVALUE:' not in text:
+        return text
+    return re.sub(r'@@FNVALUE:([A-Za-z0-9_]+)@@',
+                  lambda _m: _cpp_resolve_fnvalue_word(self, _m.group(1)), text)
+
+
 def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
     """Write the C++ units for the compiled generators and coroutines.
 
     One pass of `gen_module_impl`, which calls this once."""
+    # Resolve the function-value placeholders of the generator units FIRST:
+    # an async function named as a generator-signature default adds an
+    # extern declaration to the preamble below, and an ordinary one adds to
+    # `_cpp_module_func_refs`, which the preamble consumes. Runs here, after
+    # every registration pass (the async maps are final by now).
+    _unit_texts = [_cpp_resolve_fnvalue_placeholders(self, _u)
+                   for _u in self._generator_cpp_units]
     if self._generator_cpp_units:
         _float8_cpp_decls = _float8_dtype.c_typedef_lines()
         cpp_parts = [
@@ -7102,6 +7190,23 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                 cpp_parts.append(f'extern "C" {_xg_vct} {_xg_base}_value (MojoGenerator *);')
                 cpp_parts.append(f'extern "C" void {_xg_base}_destroy (MojoGenerator *);')
             cpp_parts.append('')
+        if self._cpp_fnvalue_start_refs:
+            # Extern "C" declarations of the `<base>_start` entries of compiled
+            # async functions a generator signature names as a default or a
+            # coroutine body reads as a value (`_cpp_resolve_fnvalue_word`).
+            # Their definitions live in this TU's own async units or a linked
+            # sibling's, and come after the units that name them, so the
+            # declaration must precede those units. `MojoAsync` is the typedef
+            # the preamble above already declares.
+            cpp_parts.append('/* Extern declarations for the start entries of')
+            cpp_parts.append('   compiled async functions used as a generator')
+            cpp_parts.append('   signature default or read as a value in a')
+            cpp_parts.append('   coroutine body (defined in the async units). */')
+            for _fb in sorted(self._cpp_fnvalue_start_refs):
+                _fparams = ', '.join(
+                    p.replace('_Bool', 'bool') for p in self._cpp_fnvalue_start_refs[_fb]) or 'void'
+                cpp_parts.append(f'extern "C" MojoAsync *{_fb}_start ({_fparams});')
+            cpp_parts.append('')
         if getattr(self, '_cpp_agen_start_refs', None):
             # Extern "C" declarations of the async-generator value constructors
             # (`{base}_start`, see _gen_cpp_async_generator_unit) a coroutine
@@ -7122,7 +7227,7 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             # the sent word through the runtime's `__mojo_gen_resume` (cpp_core's
             # `_cpp_yield_from`), which this TU otherwise never declares.
             cpp_parts.append('extern "C" int64_t __mojo_gen_resume (int64_t, int64_t);')
-        for unit in self._generator_cpp_units:
+        for unit in _unit_texts:
             cpp_parts.append(unit)
             cpp_parts.append('')
         self.generated_cpp = '\n'.join(cpp_parts)
@@ -7175,51 +7280,11 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
                 except Exception:
                     continue
             # A compiled ASYNC function has no ordinary C definition under
-            # its bare csym either (only its companion-.cpp
-            # `_mojoasync_*` units: `<base>_start/_is_done/_value/
-            # _destroy`), so a bare `(void *)<csym>` initializer died at
-            # `gcc -fgimple` with "'<csym>' undeclared here" the first
-            # time an async function was used as a VALUE (passed, returned,
-            # stored). Redirect it to `<base>_start` exactly as for a
-            # generator above: calling the value then constructs the
-            # coroutine frame without running its body, which is what
-            # `_start` does. Three registration maps to scan, mirroring
-            # the generator arm's try/except + `base` read:
-            #   * `_async_api` — top-level async functions (async methods
-            #     are keyed there by bare name too, carrying the same
-            #     bare-name collision hazard every other `_async_api`
-            #     consumer already carries; a method's own struct-method
-            #     csym never equals a free-function `_func_csym`, so a
-            #     method VALUE never matches here);
-            #   * `_nested_async_api` — async functions nested in an
-            #     ordinary top-level function, keyed
-            #     `"<enclosing>::<nested>"`: the scoped push into
-            #     `_async_api` under the bare name is popped again before
-            #     this emission runs, so this map is the only record left;
-            #   * `_async_closure_api` — async closures nested in a struct
-            #     method (or a comptime-bracket top-level function), keyed
-            #     `(outer_ctx, inner_name)`.
-            # Test doubles for this generator legitimately carry
-            # `_async_api = None` (test_gimple_cpp_core_arms), hence the
-            # `getattr(...) or {}` guards the generator map does not need.
-            for _afn, _aapi in (getattr(self, '_async_api', None) or {}).items():
-                try:
-                    if self._func_csym(_afn) == c_name:
-                        return f"{_aapi['base']}_start"
-                except Exception:
-                    continue
-            for _qfn, _napi in (getattr(self, '_nested_async_api', None) or {}).items():
-                try:
-                    if self._func_csym(_napi['nested_name']) == c_name:
-                        return f"{_napi['base']}_start"
-                except Exception:
-                    continue
-            for (_outer_ctx, _inner_name), _capi in (getattr(self, '_async_closure_api', None) or {}).items():
-                try:
-                    if self._func_csym(_inner_name) == c_name:
-                        return f"{_capi['base']}_start"
-                except Exception:
-                    continue
+            # its bare csym either (see `_async_value_api`), so it is
+            # redirected to `<base>_start` exactly as for a generator above.
+            _aapi = _async_value_api(self, c_name)
+            if _aapi is not None:
+                return f"{_aapi['base']}_start"
             return c_name
         if _new_names:
             # A target whose bare csym is the program ENTRY-POINT name
@@ -17439,6 +17504,21 @@ def gen_module_impl(self, stmts: list):
                for _dv in (getattr(_gf, 'param_defaults', None) or {}).values())
         for _gf in sorted(_generator_fns.values(), key=lambda _x: _as_str(getattr(_x, 'name', ''))))
     self._all_async_fn_names: set[str] = {n.name for n in _async_fns.values()}
+    # ...and the subset a coroutine body may name as a bare VALUE. An async
+    # METHOD's value is only ever reached as `self.<name>` (a MemberExpr, not
+    # this IdentExpr arm), and an async GENERATOR's value word is its own
+    # `<base>_start`/MojoAgen path rather than the plain async `<base>_start`
+    # extern — so both are excluded, leaving the free functions (top-level,
+    # nested inside an ordinary function, and closures nested in one, the
+    # last two only discoverable by the AST walk this scan is). Read by
+    # `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
+    self._cpp_async_value_names: set = set()
+    for _avn_id, _avn_fn in _async_fns.items():
+        if _avn_id in _struct_method_ids:
+            continue
+        if _avn_fn.is_generator:
+            continue
+        self._cpp_async_value_names.add(_avn_fn.name)
 
     for _s in stmts:
         if isinstance(_s, StructDef) and _s.name in _C_KEYWORDS:

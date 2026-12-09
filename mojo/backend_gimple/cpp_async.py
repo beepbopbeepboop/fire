@@ -1794,14 +1794,19 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
         if (_api is not None and dv.name in getattr(gen, '_supported_generators', ())
                 and not gimple_ctypes._as_str(_api['base']).startswith('__mgco_')):
             return f"(int64_t)(intptr_t)(void *){_api['base']}_start"
-        # An ORDINARY module function named as a default (`_f=upper`): its C
-        # symbol, resolved at assembly (the overload suffix is final only
-        # then), with the extern declaration registered for the preamble.
+        # A module FUNCTION named as a default (`_f=upper`, or a compiled
+        # async function `_f=known_cb`): its word cannot be spelled yet. An
+        # async function's bare csym is defined nowhere (its only bodies are
+        # the companion `_mojoasync_*` units), and the async maps are EMPTY
+        # while generator units are generated — so the choice between the
+        # bare csym and `<base>_start` is deferred to assembly, where
+        # `module_gen._cpp_resolve_fnvalue_placeholders` answers it from the
+        # final registrations (the same answer the C-side `_funcptr_` table
+        # gives for that name).
         if (_api is None and dv.name in getattr(gen, 'func_param_types', {})
                 and dv.name not in getattr(gen, '_global_var_types', {})
                 and dv.name not in getattr(gen, 'struct_field_types', {})):
-            gen._cpp_module_func_refs.add(dv.name)
-            return f"(int64_t)(intptr_t)(void *)@@CSYM:{dv.name}@@"
+            return f"(int64_t)(intptr_t)(void *)@@FNVALUE:{dv.name}@@"
         # A builtin with a runtime-callable-word implementation: `_open=open`
         # is Tools/c-analyzer's `read_table` default. One unspellable default
         # drops the generator's whole signature (see `_cpp_generator_sig_lines`),

@@ -3379,6 +3379,29 @@ def _cpx_ident_expr(gen, e) -> Ex:
         _gw = gen._cpp_sig_default_word(e)
         if _gw is not None:
             return ex_text(_gw)
+    # A compiled ASYNC function referenced as a value inside a coroutine body
+    # (`f = known_cb`): neither spelling the arms below would answer is the
+    # function. The bare csym is defined nowhere (an async function's only C
+    # bodies are its companion `_mojoasync_*` units), and the module-globals
+    # field is not even emitted — the `_root_globals` mirror carries only the
+    # globals a generator body actually reads, so `_root_globals.known_cb`
+    # failed to compile. Its VALUE is the `<base>_start` entry, exactly as
+    # for a generator above (calling it constructs the coroutine frame
+    # without running the body). Deferred through `@@FNVALUE` for the same
+    # reason a generator-signature default is: coroutine units are emitted in
+    # source order and by several registration passes, so a forward reference
+    # (or a nested/closure name registered by a later pass) is not in the
+    # async maps yet. The assembly point resolves the placeholder against the
+    # FINAL registrations (`module_gen._cpp_resolve_fnvalue_word`) — the same
+    # answer the C-side `_funcptr_` table gives for the name.
+    # `_cpp_async_value_names` is the early AST scan's set of async FREE
+    # functions and closures (no struct methods, whose value is only ever
+    # reached as `self.<name>`, and no async generators, whose value path is
+    # the separate `<base>_start`/MojoAgen one).
+    if (gen._cpp_declared is not None
+            and e.name not in gen._cpp_declared
+            and e.name in getattr(gen, '_cpp_async_value_names', ())):
+        return ex_text(f"(int64_t)(intptr_t)(void *)@@FNVALUE:{e.name}@@")
     # `from M import f as g` where f is a compiled GENERATOR: `g` used as a
     # VALUE (`parse_files or _parse_files`, the c-analyzer's own default)
     # has no local binding, so the branch below read it as a module global
