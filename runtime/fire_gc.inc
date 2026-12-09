@@ -225,19 +225,7 @@ static inline void _gc_mark_word(uintptr_t w) {
     _gc_sp_n++;
 }
 
-/* A conservative scanner reads every word of a root range by design, including the words AddressSanitizer
-   poisons on the machine stack (redzones, alloca guards) and any other unaddressable bytes it finds there.
-   Those reads are the mechanism, not a bug: a word that names no block is simply not marked. Under ASan
-   (the runtime's -fsanitize=address unit) the instrumented load aborts the process, so the scanners opt out
-   of instrumentation. The attribute is applied to every function that reads a root range directly, and
-   noinline keeps the instrumentation decision on the function that carries it. */
-#if defined(__clang__) || defined(__GNUC__)
-#define _GC_SCANNER __attribute__((no_sanitize_address, noinline))
-#else
-#define _GC_SCANNER
-#endif
-
-_GC_SCANNER static void _gc_scan_range(uintptr_t lo, uintptr_t hi) {
+static void _gc_scan_range(uintptr_t lo, uintptr_t hi) {
     lo = (lo + 7) & ~(uintptr_t)7;
     for (; lo + sizeof(uintptr_t) <= hi; lo += sizeof(uintptr_t))
         _gc_mark_word(*(uintptr_t *)lo);
@@ -251,6 +239,7 @@ static void _gc_drain(void) {
 }
 
 /* __DATA of every image that is ours (system images hold no references to our blocks). */
+#ifdef __APPLE__
 static void _gc_scan_images(void) {
     uint32_t n = _dyld_image_count();
     for (uint32_t i = 0; i < n; i++) {
@@ -267,6 +256,12 @@ static void _gc_scan_images(void) {
         }
     }
 }
+#else
+static void _gc_scan_images(void) {
+    /* On Linux, we rely on explicit root registration via mojo_gc_register_root
+     * rather than scanning all loaded images. */
+}
+#endif
 
 /* Defined by fire_coro.c when it is linked; this fallback is for builds without coroutines. */
 __attribute__((weak)) void *mojo_coro_outer_sp(void) { return 0; }
@@ -287,7 +282,25 @@ __attribute__((noinline)) static void _gc_mark_roots(void) {
     _gc_scan_range((uintptr_t)&jb, (uintptr_t)&jb + sizeof jb);
 
     uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
-    uintptr_t base = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    uintptr_t base = 0;
+    #ifdef __APPLE__
+        base = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    #else
+        /* Linux: use pthread_getattr_np to get stack address and size */
+        pthread_attr_t attr;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            void *stackaddr = NULL;
+            size_t stacksize = 0;
+            if (pthread_attr_getstack(&attr, &stackaddr, &stacksize) == 0) {
+                base = (uintptr_t)stackaddr + stacksize;
+            }
+            pthread_attr_destroy(&attr);
+        }
+        /* Fallback: if we couldn't get the stack info, scan from sp upwards
+         * to a reasonable limit. This is conservative but safe. */
+        if (base == 0) base = sp + (1 << 20); /* 1MB default */
+    #endif
+
     if (_gc_root_containing(sp)) {
         /* Running on a coroutine stack: the machine stack below the outermost resume is parked. */
         void *outer = mojo_coro_outer_sp();

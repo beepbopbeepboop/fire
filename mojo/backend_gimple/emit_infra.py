@@ -2816,45 +2816,6 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
     _emit_cf(gen, kind, line, val, level - 1)
 
 
-def carry_dict_items_pair_shape(gen, dst: str, src: str) -> None:
-    """`dst` is a list of the same `.items()` PAIRS as `src`: copy the pair
-    shape across as ONE record -- the value type and both key sets together.
-
-    The KEY half travels with the value half: `_tuple_unpack_slot_elems` types
-    slot 0 `char *` exactly when the value record is present and NEITHER key
-    set is, so carrying `_dict_items_val_elems` alone turned a saved
-    `items = d.items()` over a tuple/bool/int-keyed dict into a str-keyed one
-    (slot 0 read through `mojo_list_get_str`; a `True` key came back as `1`).
-    The creation sites, the sorted() paths and every list-building copy
-    (`list(...)`, `tuple(...)`, a plain assignment) go through here, so a
-    new copy site cannot carry one half and not the other.
-    """
-    if src == dst:
-        return
-    if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
-        gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
-    if src in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(dst)
-    if src in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(dst)
-
-
-def dict_items_sort_kind(gen, name: str):
-    """The slot-kind constant that makes the runtime order a list of `.items()`
-    pairs by CONTAINER compare (MOJO_KIND_LIST), or None when `name` is not a
-    dict-items list.
-
-    A pair's elements are not a word the element type can describe -- the
-    items record holds the dict's VALUE type, not the list's element type --
-    so `_elem_of` cannot select the kind. Every sort consumer asks here: the
-    `.sort()` method arm and sorted()'s generic branch. CPython orders pairs
-    lexicographically, which is exactly the compare MOJO_KIND_LIST selects.
-    """
-    if name in gen._dict_items_val_elems:
-        return gimple_ctypes.TypeLattice.slot_kind_const('l')
-    return None
-
-
 def carry_value_info(gen, dst: str, src: str) -> None:
     """`dst` now holds the same VALUE as `src` (a plain copy, same declared
     type): everything this backend knows about the value is true of `dst`.
@@ -2944,7 +2905,22 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     # because a scalar elem type is replaced whole, never appended to.
     if src in gen._set_elem_kinds and dst not in gen._set_elem_kinds:
         gen._set_elem_kinds[dst] = gen._set_elem_kinds[src]
-    carry_dict_items_pair_shape(gen, dst, src)
+    if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
+        gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
+    # The KEY half of a dict-items pair list travels with the value half, as
+    # one record: `_tuple_unpack_slot_elems` types slot 0 `char *` exactly
+    # when the value record is present and NEITHER key set is, so carrying
+    # `_dict_items_val_elems` alone (the pre-2026-12-09 behaviour) turned a
+    # saved `items = d.items()` over a tuple/bool/int-keyed dict into a
+    # str-keyed one — slot 0 read through `mojo_list_get_str` handed the
+    # tuple's header bytes to `print` as text and a `True` key back as `1`,
+    # while the direct `for k, v in d.items():` loop (whose temp still had
+    # its key set) was correct. The creation sites and the keyed-sorted
+    # path already record/propagate all three together; a copy must too.
+    if src in gen._dict_items_int_keys:
+        gen._dict_items_int_keys.add(dst)
+    if src in gen._dict_items_mixed_keys:
+        gen._dict_items_mixed_keys.add(dst)
     # The per-temp value record (mojo/middle/valueinfo.py): what KIND the word
     # is (plain int / erased pointer / dynamic word / box) and the facts that
     # are not a kind (tagged, per-slot kinds, an unknown-kind container). They
@@ -7116,81 +7092,6 @@ def note_field_slot_kinds(gen, ov, field=None) -> None:
         _fm[_fn] = 1
 
 
-def fold_kinds_may_mix(gen, dst, src) -> bool:
-    """Whether folding `src`'s slots into `dst` can leave a list whose slots
-    one static accessor cannot describe.
-
-    The three places one list's slots are folded into another --
-    `dst.extend(src)`, a `*src` element of a list/tuple display, and
-    `dst + src` -- all end with the runtime describing the result by its
-    OWN per-slot kinds row (`mojo_list_extend` copies each slot under the
-    kind THAT slot has, `mojo_list_concat` lays the two rows end to end,
-    fire_runtime.c), while the codegen side keeps only ONE static element
-    type for the result. When the two sides' kinds agree the static
-    accessor is exact and the value stays as it is. When they disagree --
-    a double folded onto an all-int list, a marked heterogeneous source,
-    a string beside ints -- the result must take the read-side mark
-    (`gen._word_mark_slot_kinds`) so every later subscript read asks the
-    runtime row instead (`_ls_list`'s boxed arm), exactly as a
-    heterogeneous literal does. Without the mark
-    `xs = [1, 2]; xs.extend([3.5]); print(xs[0])` read the int slot
-    through the double accessor (5e-324) while `print(xs)` was already
-    correct -- the row was right, the accessor choice was wrong. The
-    pinning cases are `extend_float_onto_rowless` / `spread_fresh` /
-    `concat_mixed` in `test_container_subscript_static_kinds.py`.
-
-    Three questions, in order:
-
-    * Does either side ALREADY carry per-slot kinds the read side must
-      honour -- the `_word_has_slot_kinds` mark (a heterogeneous/None/
-      spread-bearing literal, a kinded append, a concat result), or a
-      `_struct_slot_kinds` entry that disagrees with itself (a mixed
-      `struct.unpack` format, a returned heterogeneous literal)? A
-      homogeneous scalar literal answers no here by design: its single
-      accessor is exact about its OWN slots, and marking one is what
-      sent `u[0]` on a plain `[7, 8]` through the boxed reader
-      (`print(u[0]+1)` printed `8.0` -- see `_lower_list_literal`'s
-      read-side-marker comment).
-    * Do the two sides' recorded element types map to DIFFERENT alphabet
-      bytes (`TypeLattice.slot_kind_byte`)? `int` and `int64_t` both map
-      to 'i' and describe the same slot kind, so they must not mark each
-      other; `double` vs `int64_t`, `char *` vs `int64_t`, a container
-      vs a scalar all do. This is the question a homogeneous non-int
-      source answers -- `[3.5]` records a runtime row ('d') and NO
-      read-side mark, so the first question alone misses it.
-    * Is one side's element a PYTHON BOOL and the other's not? A bool
-      and an int are the same 0/1 word and `slot_kind_byte` maps both to
-      'i', but the row's 'b' byte is the only thing that tells
-      `[1, 2, True]` from `[1, 2, 1]` -- the append arm marks every bool
-      append for exactly this reason.
-
-    Membership tests before indexed reads, never an untyped `.get()`: a
-    `.get` miss on these tables is the shared None box (truthy, non-zero)
-    on the self-hosted path.
-    """
-    _dst = _as_str(dst)
-    _src = _as_str(src)
-    for _nm in [_dst, _src]:
-        if gen._word_has_slot_kinds(_nm):
-            return True
-        if _nm in gen._struct_slot_kinds:
-            _sk = gen._struct_slot_kinds[_nm]
-            if isinstance(_sk, _RuntimeKinded):
-                return True
-            if len(set(_sk)) > 1:
-                return True
-    if _dst in gen._elem_types and _src in gen._elem_types:
-        _de = gen._elem_types[_dst]
-        _se = gen._elem_types[_src]
-        if (gimple_ctypes.TypeLattice.slot_kind_byte(_de)
-                != gimple_ctypes.TypeLattice.slot_kind_byte(_se)):
-            return True
-        if (gimple_ctypes.TypeLattice.is_bool(_de)
-                != gimple_ctypes.TypeLattice.is_bool(_se)):
-            return True
-    return False
-
-
 def body_may_fall_off(body) -> bool:
     """Can execution reach the end of `body` without a `return` / `raise`?
 
@@ -9116,8 +9017,8 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # is spelled by the route that owns that decision.
         _rsn = et[:-2].strip()
         if _rsn:
-            _rcall = struct_repr_owned_call(gen, _rsn, et, ev,
-                                            ('__str__', '__repr__'))
+            _rcall = user_dunder_repr_call(gen, _rsn, et, ev,
+                                           ('__str__', '__repr__'))
             if _rcall is not None:
                 return _rcall
             if _rsn in gen.struct_field_types:
@@ -10944,70 +10845,6 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
         gen._container_callable_ret[container_val] = ''
 
 
-def set_struct_elem_operands(gen, ctype, val):
-    """The runtime operands that make a STRUCT value a set element, or None.
-
-    Returns `(eq_operand, hash_temp, repr_operand, type_name)`:
-    the `void *` naming the struct's `_mojo_struct_eq_<S>` comparator, the
-    value hash computed by the struct's own `__hash__`, the `void *` naming
-    its element-repr shim (or a NULL word), and the struct's name as the
-    element's TYPE DOMAIN.
-
-    A set slot is compared only against slots of the same domain, so a set
-    holding two different struct types never calls one type's `__eq__` on
-    the other's layout. One helper rather than a copy per lowering site: the
-    literal, the comprehension, `.add`, `discard`/`remove` and the `in` probe
-    must all agree on the domain string and on which hash they store, or the
-    same value added one way is invisible to the probe written another.
-    """
-    shim = gmp.struct_set_eq_shim(gen, ctype)
-    if not shim:
-        return None
-    hashv = ggc._struct_hash_value(gen, ctype, val)
-    if hashv is None:
-        return None
-    sn = gimple_exprtypes._struct_name_of(ctype)
-    if not sn:
-        return None
-    eq_operand = elem_repr_operand(gen, shim)
-    rshim = gimple_exprtypes.struct_elem_repr_shim(gen, ctype)
-    repr_operand = (elem_repr_operand(gen, rshim) if rshim
-                    else gen._new_val('void *', '0'))
-    return eq_operand, hashv, repr_operand, gen._intern_string(sn)
-
-
-def emit_set_add_struct(gen, set_val: str, ctype, val) -> bool:
-    """Add a struct value to a set under its value-equality domain. False
-    when `ctype` is not a value-comparable struct (caller keeps its own
-    fallback)."""
-    ops = set_struct_elem_operands(gen, ctype, val)
-    if ops is None:
-        return False
-    eq_operand, hashv, repr_operand, type_name = ops
-    gen._emit_call('void', '', 'mojo_set_add_struct',
-                   [('MojoSet *', set_val), ('void *', val),
-                    ('int64_t', hashv), ('char *', type_name),
-                    ('void *', eq_operand), ('void *', repr_operand)])
-    return True
-
-
-def emit_set_probe_struct(gen, fname: str, set_val: str, ctype, val,
-                          result_var: str = '') -> bool:
-    """`mojo_set_<fname>_struct(set, val, hash, type, eq)` — the contains /
-    discard / remove family, which shares one operand shape. `contains`
-    writes its int answer into `result_var`."""
-    ops = set_struct_elem_operands(gen, ctype, val)
-    if ops is None:
-        return False
-    eq_operand, hashv, _repr_operand, type_name = ops
-    gen._emit_call('int' if fname == 'contains' else 'void', result_var,
-                   f'mojo_set_{fname}_struct',
-                   [('MojoSet *', set_val), ('void *', val),
-                    ('int64_t', hashv), ('char *', type_name),
-                    ('void *', eq_operand)])
-    return True
-
-
 def elem_repr_operand(gen, shim: str) -> str:
     """The `void *` OPERAND naming the element-repr shim, for the runtime call.
 
@@ -12579,42 +12416,6 @@ def _repr_owned_by_callee(gen, struct_name: str) -> bool:
     if _as_str(getattr(gen, 'current_func_name', None)) == _key:
         return False
     return bool(gen._repr_returns_fresh.get(_key, False))
-
-
-def struct_repr_owned_call(gen, struct_name: str, ctype: str, cval: str, prefer):
-    """`char *` expression for `str(x)` / `repr(x)` of a struct value whose
-    result the caller OWNS and must release, or None when the struct is not one
-    this compile registered a field table for (the caller then keeps its own
-    fallback).
-
-    Two answers, tried in order, both noted fresh (`_note_fresh_result`) so a
-    consumer that reads the value once (`len`, `+`, an f-string cat) frees it,
-    the same as a fresh container operand:
-
-    - The user dunder (`user_dunder_repr_call`, the lookup `repr()` and `str()`
-      share). Its result is owned only when `__repr__` is proven to return a
-      fresh string (`_repr_owned_by_callee`); a `__str__` or an unproven
-      `__repr__` is shared and is NOT noted fresh.
-    - `_mojo_dispatch_repr_owned`, the owned twin of `_mojo_dispatch_repr`: a
-      reflected struct's dump is a fresh buffer and its NULL and shared arms
-      are copied. The shared `_mojo_dispatch_repr` itself is not owned (its
-      `repr(x)` caller has no release point for its static arms), so it stays
-      as it is for the callers that do not free.
-    """
-    _pown = (user_dunder_repr_owner(gen, struct_name, prefer) == '__repr__'
-             and _repr_owned_by_callee(gen, struct_name))
-    _dcall = user_dunder_repr_call(gen, struct_name, ctype, cval, prefer,
-                                   owned=_pown)
-    if _dcall is not None:
-        if _pown:
-            gen._note_fresh_result(_dcall)
-        return _dcall
-    if struct_name not in gen.struct_field_types:
-        return None
-    _vp = gen._cast('void *', cval)
-    _rcall = gen._call_expr('char *', '_mojo_dispatch_repr_owned', [('void *', _vp)])
-    gen._note_fresh_result(_rcall)
-    return _rcall
 
 
 def _peek_returns_niche_word(gen, struct_name: str) -> bool:
