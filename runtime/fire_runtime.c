@@ -3638,6 +3638,25 @@ int64_t mojo_unbox_plain(int64_t v)
     return v;
 }
 
+/* `mojo_unbox_plain` for a word read out of a container whose slot KIND is a
+ * runtime fact (`mojo_list_get_boxed`), except that a None box STAYS a box.
+ *
+ * The flattening above is right for a plain local (`if x:`, passing `x` to a
+ * user function, `x == 0` all want the 0/1 words), but it loses the only
+ * representation of None. The `for x in <kinded list>:` binder already keeps
+ * the boxed word and lets every consumer dispatch by kind; destructuring
+ * (`a, b = row`) goes through the binder that normalises, so a None element
+ * came back as the integer 0 and `print(a)` spelled `0` where CPython spells
+ * `None`. Keeping exactly the 'n' box (and unboxing every other kind as
+ * before) is the smallest rule that makes both spellings agree: a None box is
+ * falsy to `mojo_truthy_word`, `mojo_word_is_none` answers it, and
+ * `mojo_repr_boxed` spells it `None`. */
+int64_t mojo_unbox_keep_none(int64_t v)
+{
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'n') return v;
+    return mojo_unbox_plain(v);
+}
+
 int mojo_word_is_none(int64_t v)
 {
     if (!mojo_is_boxed(v)) return 0;

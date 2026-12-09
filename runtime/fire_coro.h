@@ -130,6 +130,11 @@ int64_t  mojo_tagged_tag_dyn(int64_t box, int64_t p);
 char    *mojo_tagged_str(int64_t box, int64_t p);
 int64_t  mojo_tagged_list(int64_t box, int64_t p);
 double   mojo_tagged_double(int64_t box, int64_t p);
+/* The VALUE view: the same box converted ONCE into an ordinary tuple-marked
+   MojoList * (its bits as an int64_t), every element appended under its tag's
+   kind, so print/repr, len, indexing, iteration and destructuring work on it
+   with no knowledge of the tag layout. Definitions in fire_coro_gen.c. */
+int64_t  mojo_tagged_tuple_unbox(int64_t box);
 
 /* The IEEE-754 bits of a double as a word, and nothing else — the float rule
    above is why a formal image cannot use either half of this pair. */

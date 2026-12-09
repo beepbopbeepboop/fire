@@ -1302,14 +1302,14 @@ def _generator_tuple_slots(fn: N.FunctionDef, env: dict | None = None):
         if k == 'tuple':
             # A nested tuple literal in a slot (Lib/modulefinder.py's
             # `yield "store", (name,)` / `yield "relative_import", (level,
-            # fromlist, name)`): boxed RECURSIVELY as its own MojoList *, but
-            # carrying a runtime TYPE TAG per element (see
-            # `_tagged_nested_box` / runtime/fire_coro_gen.c's MOJO_TAG_*),
-            # so the consumer can recover each inner element's real type
-            # (`_generator_nested_slots` records which slots are tagged, and
-            # `_emit_generator_tuple_unpack` + the tagged unpack path in
-            # `_assign_target` read them back via `mojo_tagged_*`). The inner
-            # arity MAY differ across sites (`(name,)` vs `(level, fromlist,
+            # fromlist, name)`): boxed as its own `[tag, word, ...]` pair
+            # list, carrying a runtime TYPE TAG per element (see
+            # `_tagged_nested_box` / runtime/fire_coro_gen.c's MOJO_TAG_*).
+            # `_generator_nested_slots` records which slots are tagged, and
+            # `_emit_generator_tuple_unpack` converts the box ONCE into an
+            # ordinary tuple value (`mojo_tagged_tuple_unbox`), so every
+            # consumer of the slot sees a plain Python tuple. The inner arity
+            # MAY differ across sites (`(name,)` vs `(level, fromlist,
             # name)`) -- the tag is what makes that safe.
             slots.append('MojoList *')
             continue
@@ -10091,6 +10091,8 @@ def register_abi_externs(gen) -> None:
         gen.func_return_types.setdefault(f'__mojo_tuple_box_tag_{_k}', 'int64_t')
     gen.func_param_types.setdefault('mojo_double_bits', ['double'])
     gen.func_return_types.setdefault('mojo_double_bits', 'int64_t')
+    gen.func_param_types.setdefault('mojo_tagged_tuple_unbox', ['int64_t'])
+    gen.func_return_types.setdefault('mojo_tagged_tuple_unbox', 'int64_t')
     gen.func_param_types.setdefault('mojo_tagged_int', ['int64_t', 'int64_t'])
     gen.func_return_types.setdefault('mojo_tagged_int', 'int64_t')
     gen.func_param_types.setdefault('mojo_tagged_word_dyn', ['int64_t', 'int64_t'])

@@ -25208,6 +25208,12 @@ def gen_module_impl(self, stmts: list):
             'extern char *  mojo_tagged_str (int64_t, int64_t);',
             'extern int64_t mojo_tagged_list (int64_t, int64_t);',
             'extern double  mojo_tagged_double (int64_t, int64_t);',
+            'extern int64_t mojo_tagged_tuple_unbox (int64_t);',
+            # The producer side's double box (`_tagged_nested_box` stores a
+            # float element's IEEE bits). Declared in fire_coro.h, which the
+            # generated unit does not include, so the extern belongs here
+            # beside the accessors it pairs with.
+            'extern int64_t mojo_double_bits (double);',
             'extern void    __mojo_async_await_sleep (int64_t, double);',
             'extern int64_t __mojo_async_await_sock_recv (int64_t, int64_t);',
             'extern int64_t __mojo_gen_retval (int64_t);',

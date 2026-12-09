@@ -1057,6 +1057,10 @@ int64_t     mojo_box_word(int64_t v);
 int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
+/* `mojo_unbox_plain` for a word read out of a kind-carrying container
+ * (`mojo_list_get_boxed`), except a None box stays the box so a destructured
+ * None still reprs `None` instead of the integer 0. */
+int64_t     mojo_unbox_keep_none(int64_t v);
 /* A possibly-boxed operand of a binary operator (`x + 1` on a None received
  * by `x = yield`, or an ordering comparison on a may-be-none word): a None
  * box raises a catchable TypeError, as CPython does, instead of being
