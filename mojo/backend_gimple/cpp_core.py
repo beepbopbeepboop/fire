@@ -7266,8 +7266,7 @@ def _cpx_await_expr(gen, e) -> Ex:
                     and _ag_arg.member in _sf):
                 raise gimple_exprtypes._UnsupportedAsyncShape(
                     "`await anext(<obj>.<field>)` needs a statically typed receiver: "
-                    "an async method's `self` is an untyped word in its coroutine unit "
-                    "(see bugs/CODEGEN_async_method_unit_name_collides_across_classes.md)")
+                    "an async method's `self` is an untyped word in its coroutine unit")
         return _paren_ex(_cpp_call_ex('co_await mojo_agen_anext',
                                       [_paren_ex(_cpp_call_arg_expr(gen, target.args[0]))]))
     # `await g.aclose()` on an async generator VALUE: GeneratorExit is thrown at
@@ -7523,15 +7522,23 @@ def _cpx_await_expr(gen, e) -> Ex:
     # Step J (await of a compiled async METHOD): `await <recv>.<method>(<args>)`
     # where `<method>` is a struct's `async def` -- e.g. `await
     # b.__aexit__(1, 2, 3)` against `async def __aexit__(self, *exc_details)`.
-    # A method's coroutine unit is registered under its bare name
-    # (module_gen's `_async_api[s.name]`, the same key the plain-name branch
-    # above reads), and its `_impl` takes the receiver as a leading int64_t
-    # `self` word, exactly as _cpx_async_with passes it. Eligibility already
-    # accepts this shape (exprtypes._async_quick_eligible's MemberExpr arm).
+    # A method's coroutine unit is registered under its struct-qualified key
+    # `<Struct>.<method>` (module_gen's async pass 2, see
+    # exprtypes.async_method_key), so the receiver's static struct type picks
+    # the unit: two classes that each define `m` never share one slot. A
+    # receiver of unknown type resolves only when the name is unambiguous
+    # (exprtypes.resolve_async_method_api); otherwise the shape is refused.
+    # The `_impl` takes the receiver as a leading int64_t `self` word, exactly
+    # as _cpx_async_with passes it. Eligibility already accepts this shape
+    # (exprtypes._async_quick_eligible's MemberExpr arm).
     if (isinstance(target, gimple_ctypes.CallExpr)
             and isinstance(target.func, gimple_ctypes.MemberExpr)
             and not getattr(target, 'kwargs', None)):
-        _m_api = (getattr(gen, '_async_api', {}) or {}).get(target.func.member)
+        _m_recv_ct = gimple_exprtypes._infer_simple_expr_ctype(
+            target.func.obj, gen._cpp_declared, getattr(gen, '_cpp_gen_self_fields', None),
+            gen._async_api, known_structs=frozenset(gen.struct_field_types.keys()))
+        _m_api = gimple_exprtypes.resolve_async_method_api(
+            getattr(gen, '_async_api', {}) or {}, target.func.member, _m_recv_ct)
         if _m_api is not None:
             if _m_api.get('kwargs_slot') is not None:
                 raise gimple_exprtypes._UnsupportedAsyncShape(

@@ -90,7 +90,7 @@ def _is_enum_class_def(node):
 # in the wrong direction. Same rule and same precedent as
 # `emit_funcs._struct_method_qualifier`'s function-local
 # `from mojo.middle.module_shared import module_qualifier`.
-from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate, expr_provably_str as _gmi_expr_provably_str
+from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate, expr_provably_str as _gmi_expr_provably_str, async_method_key
 from mojo.middle.boundnames import bound_name_set, global_declared_names
 from mojo.middle.literal_bindings import (
     binding_index as _gmi_binding_index, scope_index as _gmi_scope_index,
@@ -22358,6 +22358,20 @@ def gen_module_impl(self, stmts: list):
                 if isinstance(_nf, FunctionDef):
                     _nested_in_fn_ids.add(id(_nf))
     if _async_fns:
+        # Which struct(s) list each FunctionDef in their `.methods`. A
+        # method's coroutine unit is named after its DEFINING struct and
+        # registered under `<Struct>.<method>` for every struct that carries
+        # it (an inherited method is one unit, reached through each subclass's
+        # key). Built in source order, so the first entry is the definer:
+        # `_merge_struct_inheritance` gives subclasses the same FunctionDef
+        # objects, and a base is always declared before its subclasses.
+        _async_method_structs: dict[int, list] = {}
+        for _sd_m in stmts:
+            if not isinstance(_sd_m, StructDef):
+                continue
+            for _m_sd in _sd_m.methods:
+                if isinstance(_m_sd, FunctionDef):
+                    _async_method_structs.setdefault(id(_m_sd), []).append(_as_str(_sd_m.name))
         for _gm_id, s in sorted(list(_async_fns.items()), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
             if _gm_id in _generator_fns:
                 continue  # async generator — separate path
@@ -22369,15 +22383,27 @@ def gen_module_impl(self, stmts: list):
             self._normalize_await_kwargs(s.body)
             if not _async_quick_eligible(s, frozenset(self._async_api.keys())):
                 continue
+            # Registry key(s) and unit base. A top-level function keeps its
+            # bare name. A struct method is keyed `<Struct>.<name>` and gets
+            # the unit base `_mojoasync_<Struct>_<name>`: the bare name is
+            # shared by every class that defines it, so two classes' `m`
+            # previously emitted two `_mojoasync_m_impl` definitions.
+            _m_owners = _async_method_structs.get(_gm_id)
+            if _m_owners:
+                _api_keys = [async_method_key(_o, s.name) for _o in _m_owners]
+                _base_override = f"{_m_owners[0]}_{s.name}"
+            else:
+                _api_keys = [s.name]
+                _base_override = None
             try:
                 cpp_text, value_ctype, base, param_ctypes = self._gen_cpp_async_unit(
-                    s, struct_name=_struct_name_by_method_id.get(_gm_id))
+                    s, struct_name=_struct_name_by_method_id.get(_gm_id),
+                    base_name_override=_base_override)
             except _UnsupportedGeneratorShape as e:
                 self._cpp_refusal_reasons.setdefault(s.name, str(e))
                 _debug_note(f'async function {s.name!r} not eligible '
                             '(pass 2)', e)
                 continue
-            self._supported_async[s.name] = s
             _astar = None
             _akw = None
             for _i, (_pn, _pt) in enumerate(getattr(s, 'params', None) or []):
@@ -22385,10 +22411,13 @@ def gen_module_impl(self, stmts: list):
                     _akw = _i
                 elif _pn.startswith('*'):
                     _astar = _i
-            self._async_api[s.name] = {
+            _api_entry = {
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
                 'star_slot': _astar, 'kwargs_slot': _akw,
             }
+            for _ak in _api_keys:
+                self._supported_async[_ak] = s
+                self._async_api[_ak] = _api_entry
             self.func_param_types[f"{base}_start"] = param_ctypes
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
