@@ -169,6 +169,12 @@ BASELINE = {
     'tools/test_swarm_class_refresh.py': 2,
     'tools/test_swarm_feed.py': 13,
     'tools/test_swarm_replan.py': 2,
+    # tools/test_swarm_rescue.py's fixture docs live only in its temp repo
+    # (CODEGEN_foo and kin): the literal path strings are the property under
+    # test (rename candidates, evidence text), like test_swarm_feed.py above.
+    # Raised on purpose with --write-baseline for the doc-refs gate fix; the
+    # committed tree has no such docs, so the walk counts every fixture.
+    'tools/test_swarm_rescue.py': 12,
 }
 
 # `BARE_BASELINE`: the same per-file ceilings for the BARE class — a citation

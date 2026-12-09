@@ -1,6 +1,7 @@
 """Regression: `await` inside a `finally:` block of a compiled `async def`.
 
-Covers bugs/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator-part5.md.
+Covers part 5 of the CODEGEN_contextlib_aexit_dynamic_await_on_async_generator
+split (the awaiting-finally case; that part's doc was deleted with its fix).
 
 An awaiting finally cannot live in the RAII `_MojoScopeExit` guard (a
 destructor is not a coroutine), so its body is lowered onto every exit path
