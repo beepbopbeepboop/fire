@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin land?
+# Land: should finished branch bug-mid-land-codegen-bignum-coercion-sit land?
 
-**Branch:** `work/fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin` (task `fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 0 behind it; task started 2026-12-09 08:36:52
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-a-none-held-in-an-int64-loca-3679 carries 7 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-378
-**Original claims:** bug:CODEGEN_a_none_held_in_an_int64_local_is_indistinguishable_from_zero_in_memb
+**Branch:** `work/bug-mid-land-codegen-bignum-coercion-sit` (task `bug-mid-land-codegen-bignum-coercion-sit`; its tip is also saved as `refs/archive/work/bug-mid-land-codegen-bignum-coercion-sit`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-08; 4 commit(s) ahead of master, 376 behind it; task started 2026-12-09 07:01:12
+**Original work:** An earlier attempt left 4 commit(s) on branch work/bug-land-codegen-bignum-coercion-site-ga-3, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:LAND-codegen-bignum-coercion-site-gaps
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 08:45:54: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 0 behind it; task started 2026-12-09 08:36:52)
-  Branch: work/fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin
+- 2026-12-09 07:15:04: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-08; 4 commit(s) ahead of master, 376 behind it; task started 2026-12-09 07:01:12)
+  Branch: work/bug-mid-land-codegen-bignum-coercion-sit
+  Conflicting files: FORMAL.md, README.md, build_stdlib_dylib.py, formal/build.py, formal/model/builtins.py, test_gimple_runner.py, test_runtime_header_scan.py

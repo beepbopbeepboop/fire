@@ -2678,26 +2678,6 @@ def _mixed_field_fn(gen, sn, fname) -> bool:
     return _mei.mixed_field_read(gen, sn, fname)
 
 
-def _repr_shim_tail(call: str, owned: bool) -> str:
-    """The C tail of a struct repr shim that returns a user `__repr__`'s result.
-
-    The container walkers free every string a shim returns, so the shim must
-    return memory it owns. It always copies the user's result (the user's
-    string may be a literal or a field, and the copy is what the walker frees).
-    When `owned` (every `return` of that `__repr__` was a fresh allocation,
-    `gen._repr_returns_fresh`), the user's own allocation is freed after the
-    copy, so the walker's free is not the only release it gets and nothing
-    leaks one string per element. When it is not owned, the original is left
-    alone: freeing it could be a `free` of static storage.
-    """
-    if not owned:
-        return f"  return strdup({call});\n"
-    return (f"  char *_r = {call};\n"
-            f"  char *_c = strdup(_r);\n"
-            f"  free(_r);\n"
-            f"  return _c;\n")
-
-
 def _emit_reflection_dispatch(self, parts):
     """Emit the generic reflection dispatch (getattr/setattr/repr/
     dataclasses.fields/asdict). Extracted from gen_module_impl so its
@@ -3212,11 +3192,6 @@ def _emit_reflection_dispatch(self, parts):
         # the same user symbol when the gate is open).
         _erep = self._struct_method_csym(sn, '__repr__', '')
         _erep_ok = gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(_erep))
-        # Whether the user `__repr__` owns every string it returns (every
-        # `return` was a fresh allocation, `_note_repr_return`). Only then may
-        # the shim free the user's result after copying it; see
-        # `_repr_shim_tail`.
-        _erep_owned = bool(self._repr_returns_fresh.get(f"{sn}___repr__", False))
         # A class with NO `__repr__` and NO `@dataclass` prints CPython's
         # default `<module.Name object at 0x...>`; the reflective field dump
         # it used to print is dataclass-shaped text (`Plain(v=5)`) that only
@@ -3237,7 +3212,7 @@ def _emit_reflection_dispatch(self, parts):
                 f"  return strdup(_b);\n")
         if _erep_ok:
             repr_body = (f"  if (!obj) return strdup(\"None\");\n"
-                         + _repr_shim_tail(f"{_erep} (obj)", _erep_owned))
+                         f"  return strdup({_erep} (obj));\n")
         refl_parts.append(
             f"static char * _mojo_repr_{sn} ({sn} *obj) {{\n"
             + repr_body +
@@ -3272,7 +3247,7 @@ def _emit_reflection_dispatch(self, parts):
             f"static char * _mojo_elem_repr_{sn} (int64_t v) {{\n"
             f"  {sn} *o = ({sn} *)(intptr_t)v;\n"
             f"  if (!o) return strdup(\"None\");\n"
-            + (_repr_shim_tail(f"{_erep} (o)", _erep_owned) if _erep_ok
+            + (f"  return strdup({_erep} (o));\n" if _erep_ok
                else f"  return _mojo_repr_{sn} (o);\n")
             + f"}}\n"
         )
@@ -6634,7 +6609,7 @@ def _async_value_api(self, c_name):
     `<base>_start/_is_done/_value/_destroy`), so anything that takes its
     VALUE must use `<base>_start` instead: calling the value then constructs
     the coroutine frame without running its body, which is what `_start`
-    does. Four registration maps to scan:
+    does. Three registration maps to scan:
       * `_async_api` — top-level async functions (async methods are keyed
         there by bare name too, carrying the same bare-name collision hazard
         every other `_async_api` consumer already carries; a method's own
@@ -6645,16 +6620,7 @@ def _async_value_api(self, c_name):
         into `_async_api` under the bare name is popped again before
         emission runs, so this map is the only record left;
       * `_async_closure_api` — async closures nested in a struct method (or
-        a comptime-bracket top-level function), keyed `(outer_ctx, inner)`;
-      * `_async_gen_api` — top-level async GENERATORS. Their value
-        constructor is the distinct `int64_t <base>_start(...)` (see
-        `_gen_cpp_async_generator_unit`), whose `params` are already
-        `(name, ctype)` pairs — unlike the plain-async maps' bare ctype
-        strings — and which only exists when the generator yields a word
-        (`agen_word`): a non-word async generator has no `<base>_start`
-        symbol at all (its `async for` consumers drive the impl directly),
-        so it deliberately does not match here, exactly as the direct-call
-        and C-extern consumers already gate on `agen_word`.
+        a comptime-bracket top-level function), keyed `(outer_ctx, inner)`.
     Test doubles legitimately carry `_async_api = None`
     (test_gimple_cpp_core_arms), hence the `or {}` guards.
 
@@ -6679,14 +6645,6 @@ def _async_value_api(self, c_name):
                 return _capi
         except Exception:
             continue
-    for _gfn, _gapi in (getattr(self, '_async_gen_api', None) or {}).items():
-        try:
-            # Only a word-yielding async generator HAS a `<base>_start`
-            # value constructor to redirect to (see the docstring).
-            if _gapi.get('agen_word') and self._func_csym(_gfn) == c_name:
-                return _gapi
-        except Exception:
-            continue
     return None
 
 
@@ -6705,43 +6663,11 @@ def _cpp_resolve_fnvalue_word(self, name):
     definition in the same translation unit."""
     _api = _async_value_api(self, self._func_csym(name))
     if _api is None:
-        # A registered async generator that yields no word has no
-        # `<base>_start` value constructor at all (see `_async_value_api`'s
-        # agen arm), so answering its bare csym — the ordinary-function
-        # fallthrough below — named a symbol defined nowhere (the
-        # companion .cpp failed at LINK with undefined `_agen_...`).
-        # Refuse the whole module honestly instead, the same
-        # cannot-compile shape a direct non-word agen call gets, so the
-        # importer falls back to interpreting from source.
-        for _gfn, _gapi in (getattr(self, '_async_gen_api', None) or {}).items():
-            try:
-                if not _gapi.get('agen_word') and self._func_csym(_gfn) == self._func_csym(name):
-                    raise RuntimeError(
-                        f'cannot compile module: async generator {name!r} '
-                        'used as a value has no value constructor (it '
-                        'yields no int64_t word, so no <base>_start '
-                        'exists); falling back to interpreting this '
-                        'module from source instead')
-            except RuntimeError:
-                raise
-            except Exception:
-                continue
         # An ordinary function: its bare csym, with the extern declaration
         # the preamble consumes (added here, not at the emitter, because
         # the emitter cannot yet tell an async name from an ordinary one).
         self._cpp_module_func_refs.add(name)
         return f'@@CSYM:{name}@@'
-    if _api.get('agen_word'):
-        # An async GENERATOR (only its registration carries `agen_word`):
-        # its value constructor is `int64_t <base>_start(...)` over
-        # `(name, ctype)` param pairs, declared by the preamble's
-        # `_cpp_agen_start_refs` block — NOT the plain-async
-        # `MojoAsync *` extern block, whose bare-ctype param spelling
-        # cannot consume those pairs (and whose return type is wrong).
-        _agen_refs = getattr(self, '_cpp_agen_start_refs', None)
-        if _agen_refs is not None:
-            _agen_refs.setdefault(_api['base'], list(_api.get('params') or []))
-        return f"{_api['base']}_start"
     self._cpp_fnvalue_start_refs.setdefault(
         _api['base'], list(_api.get('params') or []))
     return f"{_api['base']}_start"
@@ -7352,36 +7278,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
         for unit in _unit_texts:
             cpp_parts.append(unit)
             cpp_parts.append('')
-        # This unit's string-literal pool, registered with the runtime at
-        # startup. A bare __TEXT literal is "an integer" to
-        # `mojo_boxed_is_str` (sound by provenance: a registered literal or
-        # a live heap block -- see `_reg_str` in fire_runtime.c), so a
-        # literal the bodies emit as a WORD (a yielded value, a dict key, a
-        # signature default, an exception message) that reaches a container
-        # repr or a dict/set kind test printed as its own ADDRESS in decimal
-        # instead of its text -- measured in the linkmode job: a C++-
-        # generator module yielding "SAME"/"DIFF" printed `[4339986208]`
-        # where CPython prints `['SAME']`. The ordinary path registers its
-        # `_slit_N` pool the same way (`_gmp_emit_str_pool_registration`);
-        # this is the companion unit's mirror, recorded at each emission
-        # site by `_cpp_note_str_literal` (cpp_core.py). Identical string
-        # literals merge within one translation unit, so the constructor's
-        # re-emission is the same object that flows. Sorted FORMATTED lines
-        # for byte-identical output across runs, exactly as the pool's own
-        # registration does.
-        if getattr(self, '_cpp_str_literals', None):
-            _reg_lines = [f'    mojo_str_register((char *)"{_esc}");'
-                          for _esc in sorted(self._cpp_str_literals)]
-            cpp_parts.append('/* This unit\'s string literals that are emitted')
-            cpp_parts.append('   as WORDS, registered with the runtime at')
-            cpp_parts.append('   startup so `mojo_boxed_is_str` can tell them')
-            cpp_parts.append('   from bare int64_t words -- see')
-            cpp_parts.append('   `_cpp_note_str_literal` in cpp_core.py. */')
-            cpp_parts.append('__attribute__((constructor)) static void _mojogen_str_pool_reg () {')
-            for _reg_line in _reg_lines:
-                cpp_parts.append(_reg_line)
-            cpp_parts.append('}')
-            cpp_parts.append('')
         self.generated_cpp = '\n'.join(cpp_parts)
         # Resolve the callee-symbol placeholders a generator body emitted
         # (`@@CSYM:name@@`) now that every function's parameter types, and so
@@ -7433,9 +7329,7 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
                     continue
             # A compiled ASYNC function has no ordinary C definition under
             # its bare csym either (see `_async_value_api`), so it is
-            # redirected to `<base>_start` exactly as for a generator above
-            # — a word-yielding async GENERATOR likewise, whose
-            # `int64_t <base>_start` is its value constructor.
+            # redirected to `<base>_start` exactly as for a generator above.
             _aapi = _async_value_api(self, c_name)
             if _aapi is not None:
                 return f"{_aapi['base']}_start"
@@ -18383,19 +18277,17 @@ def gen_module_impl(self, stmts: list):
     self._all_async_fn_names: set[str] = {n.name for n in _async_fns.values()}
     # ...and the subset a coroutine body may name as a bare VALUE. An async
     # METHOD's value is only ever reached as `self.<name>` (a MemberExpr, not
-    # this IdentExpr arm), so methods are excluded; everything else is in,
-    # async GENERATORS included — their `<base>_start`/MojoAgen value word
-    # differs only at RESOLUTION time, where `_cpp_resolve_fnvalue_word`
-    # routes an agen registration to the `_cpp_agen_start_refs` extern
-    # instead of the plain-async one (this early scan cannot yet know
-    # which async generators yield a word and so have a `<base>_start` at
-    # all; `_async_value_api` gates that at assembly). The free functions
-    # (top-level, nested inside an ordinary function, and closures nested
-    # in one, the last two only discoverable by the AST walk this scan is).
-    # Read by `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
+    # this IdentExpr arm), and an async GENERATOR's value word is its own
+    # `<base>_start`/MojoAgen path rather than the plain async `<base>_start`
+    # extern — so both are excluded, leaving the free functions (top-level,
+    # nested inside an ordinary function, and closures nested in one, the
+    # last two only discoverable by the AST walk this scan is). Read by
+    # `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
     self._cpp_async_value_names: set = set()
     for _avn_id, _avn_fn in _async_fns.items():
         if _avn_id in _struct_method_ids:
+            continue
+        if _avn_fn.is_generator:
             continue
         self._cpp_async_value_names.add(_avn_fn.name)
 
@@ -25263,12 +25155,6 @@ def gen_module_impl(self, stmts: list):
             'extern char *  mojo_tagged_str (int64_t, int64_t);',
             'extern int64_t mojo_tagged_list (int64_t, int64_t);',
             'extern double  mojo_tagged_double (int64_t, int64_t);',
-            'extern int64_t mojo_tagged_tuple_unbox (int64_t);',
-            # The producer side's double box (`_tagged_nested_box` stores a
-            # float element's IEEE bits). Declared in fire_coro.h, which the
-            # generated unit does not include, so the extern belongs here
-            # beside the accessors it pairs with.
-            'extern int64_t mojo_double_bits (double);',
             'extern void    __mojo_async_await_sleep (int64_t, double);',
             'extern int64_t __mojo_async_await_sock_recv (int64_t, int64_t);',
             'extern int64_t __mojo_gen_retval (int64_t);',
@@ -26909,17 +26795,6 @@ def gen_module_impl(self, stmts: list):
     # there is no need for a real set or its intersection at all. Plain `in`
     # checks against `_funcptr_builtins_needed` (already a real, working
     # `set[str]`) sidestep the bug entirely.
-    # A word-yielding async GENERATOR has a C-callable value constructor
-    # (`int64_t <base>_start`) a C-side FUNCTION VALUE may name through
-    # the `_funcptr_` table below, so its extern must be emitted even in
-    # a module with NO plain async function at all — the block below
-    # previously keyed only on those, leaving an agen-only module's
-    # `_funcptr_` initializer naming an undeclared symbol.
-    _has_agen_word = False
-    for _agw_api in self._async_gen_api.values():
-        if _agw_api.get('agen_word'):
-            _has_agen_word = True
-            break
     _needs_async_runtime_h = bool(
         len(self._supported_async) or len(self._supported_async_closures)
         or len(self._nested_async_api)
@@ -26942,11 +26817,11 @@ def gen_module_impl(self, stmts: list):
         or 'AsyncRT_DeviceContext_enqueueHostFunction' in self.func_param_types
         or 'AsyncRT_DeviceContext_enqueueHostFunctionRange' in self.func_param_types)
     if _needs_async_runtime_h and not (self._supported_async or self._supported_async_closures
-                                        or self._nested_async_api or _has_agen_word):
+                                        or self._nested_async_api):
         parts.append('typedef struct MojoAsync MojoAsync;')
         parts.append('#include <fire_async_runtime.h>')
         parts.append('')
-    if self._supported_async or self._supported_async_closures or self._nested_async_api or _has_agen_word:
+    if self._supported_async or self._supported_async_closures or self._nested_async_api:
         parts.append('typedef struct MojoAsync MojoAsync;')
         parts.append('#include <fire_async_runtime.h>')
         for _api in list(self._async_api.values()) + list(self._nested_async_api.values()):

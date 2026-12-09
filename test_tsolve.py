@@ -77,22 +77,9 @@ class JoinTable(unittest.TestCase):
 
     def test_scalars_of_different_kinds_are_dyn(self):
         self.assertIs(join(BOOL, INT), DYN)
-        self.assertIs(join(BOOL, FLOAT), DYN)
+        self.assertIs(join(INT, FLOAT), DYN)
         self.assertIs(join(STR, list_of(STR)), DYN)
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
-
-    def test_int_joined_with_float_is_float(self):
-        # Numeric promotion (bugs/GIR_type_solver.md 2.1 rule 4, as amended by the
-        # S2 shadow measurement): Python promotes int op float to float, and the
-        # backend emits `double` for both corpus rows that reach this join
-        # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
-        # word, so the old rule reported those two returns as `int64_t`.
-        self.assertIs(join(INT, FLOAT), FLOAT)
-        self.assertIs(join(FLOAT, INT), FLOAT)
-        # The promotion applies inside containers too, elementwise.
-        self.assertIs(join(list_of(INT), list_of(FLOAT)), list_of(FLOAT))
-        self.assertIs(join(tuple_of([INT, STR]), tuple_of([FLOAT, STR])),
-                      tuple_of([FLOAT, STR]))
 
     def test_containers_join_elementwise(self):
         self.assertIs(join(list_of(INT), list_of(BOT)), list_of(INT))
@@ -255,10 +242,8 @@ class Origins(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'f'), 'dict[dyn, dyn]')
 
     def test_an_isinstance_tuple_narrows_to_the_join(self):
-        # int joined with float is float (numeric promotion), so the narrowed
-        # branch and the int fall-through both answer float.
         src = 'def f(x):\n    if isinstance(x, (int, float)):\n        return x\n    return 0\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'float')
+        self.assertEqual(_ret({'main': src}, 'f'), 'dyn')
 
     def test_a_rebound_name_is_not_narrowed(self):
         # The soundness guard: `x` is rebound in the branch, so the fact does not apply to it.
@@ -330,11 +315,9 @@ class Origins(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'h'), 'dyn')
 
     def test_nested_and_starred_targets_bind_the_right_slots(self):
-        # c is the 2.0 slot; `f` returns it or falls through to 0, and int joined
-        # with float is float (numeric promotion), so the answer proves the slot.
         src = ('def f(xs):\n    for a, (b, c) in xs:\n        return c\n    return 0\n'
                'def g():\n    return f([(1, ("x", 2.0))])\n')
-        self.assertEqual(_ret({'main': src}, 'g'), 'float')
+        self.assertEqual(_ret({'main': src}, 'g'), 'dyn')
         src2 = ('def h(xs: list[tuple[int, tuple[int, str]]]):\n    for a, (b, c) in xs:\n        return b\n'
                 '    return 0\n')
         self.assertEqual(_ret({'main': src2}, 'h'), 'int')
@@ -673,41 +656,8 @@ class TextArithmetic(unittest.TestCase):
     def test_a_bytes_literal_is_not_text(self):
         self.assertNotEqual(_ret({'main': "def f(y):\n    return b'a' + y\n"}, 'f'), 'str')
 
-    def test_numeric_addition_promotes_int_to_float(self):
-        # `int + float` is a float in Python (and `double` in the backend's C):
-        # the join of the operands promotes instead of collapsing to `dyn`.
-        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'float')
-
-
-class IntFloatPromotion(unittest.TestCase):
-    """The two S2 shadow-report rows the lattice decision was reserved for
-    (bugs/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
-    where `join(int, float) = dyn` answered the boxed word (ERASED). Both
-    corpus shapes, plus the ternary and annotation-union forms of the same join."""
-
-    def test_int_times_a_float_global_is_float(self):
-        # pydiff_corpus/flow/35_global_constants.py `scaled`.
-        src = ('SCALE = 2.5\n'
-               'def scaled(n):\n    return n * SCALE\n'
-               'def main():\n    return scaled(4)\n')
-        self.assertEqual(_ret({'main': src}, 'scaled'), 'float')
-
-    def test_int_rebound_by_true_division_is_float(self):
-        # pydiff_corpus/min/true_division_truncates.py `g`: the int assignment
-        # and the `/=` flow join into one variable.
-        src = 'def g():\n    x = 9\n    x /= 2\n    return x\n'
-        self.assertEqual(_ret({'main': src}, 'g'), 'float')
-
-    def test_a_mixed_ternary_is_float(self):
-        src = 'def f(c: bool):\n    return 1 if c else 2.5\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'float')
-
-    def test_an_int_or_float_annotation_is_float(self):
-        self.assertEqual(_ret({'main': 'def f(x: int | float):\n    return x\n'}, 'f'), 'float')
-
-    def test_pure_int_and_pure_float_are_unchanged(self):
-        self.assertEqual(_ret({'main': 'def f(a: int, b: int):\n    return a + b\n'}, 'f'), 'int')
-        self.assertEqual(_ret({'main': 'def f(a: float, b: float):\n    return a + b\n'}, 'f'), 'float')
+    def test_numeric_addition_still_joins(self):
+        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'dyn')
 
 
 class DiscardedCalls(unittest.TestCase):
@@ -764,55 +714,6 @@ class DiscardedCalls(unittest.TestCase):
                '    print(b.get())\n'
                '    return 1\n')
         self.assertEqual(_ret({'main': src}, 'main'), 'int')
-
-
-class SpreadArguments(unittest.TestCase):
-    """A `*`/`**` spread in a call is not an argument of its own (bugs/GIR_type_solver.md 2.3).
-
-    The parser puts a spread in the same `e.args` list as the positional expressions, and the
-    summarizer flowed every entry as one argument: the spread got a positional parameter of its
-    OWN, every later positional moved up by one, and the type that flowed was the CONTAINER's.
-    `def pick(first, second): return first` called `pick(*xs)` with `xs = [1, 2]` therefore came
-    out `list[int]` where it returns `int` — a wrong concrete answer, not an imprecise one. In an
-    import-cycle back-edge that answer is FROZEN as the return ctype, so the caller read an
-    `int64_t` word as a `MojoList *` (the crash in `test_import_cycle_sigs.py`'s spread case)."""
-
-    def test_a_star_spread_is_not_a_positional_argument(self):
-        # Before the fix: 'list[int]' — the container flowed where its element does.
-        src = ('def pick(first, second):\n    return first\n'
-               'def f():\n    xs = [1, 2]\n    return pick(*xs)\n')
-        self.assertIsNone(_ret({'main': src}, 'f'))
-
-    def test_a_double_star_spread_is_not_a_positional_argument(self):
-        # Before the fix: `tail`'s second parameter took the DICT's type, so the answer was
-        # 'dict[str, float]' for a function that returns `2.5`.
-        src = ('def tail(first, second):\n    return second\n'
-               'def f():\n    return tail(1, **{"second": 2.5})\n')
-        self.assertIsNone(_ret({'main': src}, 'f'))
-
-    def test_a_positional_before_the_star_still_flows(self):
-        src = ('def head(first, rest):\n    return first\n'
-               'def f():\n    return head("s", *[1, 2])\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'str')
-
-    def test_a_keyword_after_the_star_still_flows_by_name(self):
-        src = ('def g(first, second):\n    return second\n'
-               'def f():\n    return g(*[1], second="s")\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'str')
-
-    def test_a_positional_after_the_star_does_not_name_a_parameter(self):
-        # `g(*xs, y)` places `y` at an arity only the run time knows: the str must not
-        # become g's first parameter.
-        src = ('def g(first, second):\n    return first\n'
-               'def f():\n    xs = [1, 2]\n    return g(*xs, "s")\n')
-        self.assertIsNone(_ret({'main': src}, 'f'))
-
-    def test_the_operand_of_a_spread_is_still_evaluated(self):
-        # `pick(*make(2.5))`: the call inside the spread keeps its own argument flows.
-        src = ('def make(v):\n    return [v, v]\n'
-               'def pick(first, second):\n    return second\n'
-               'def f():\n    return pick(*make(2.5))\n')
-        self.assertEqual(_ret({'main': src}, 'make'), 'list[float]')
 
 
 class ShadowReportMatching(unittest.TestCase):

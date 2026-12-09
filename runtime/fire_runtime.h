@@ -1057,20 +1057,12 @@ int64_t     mojo_box_word(int64_t v);
 int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
-/* `mojo_unbox_plain` for a word read out of a kind-carrying container
- * (`mojo_list_get_boxed`), except a None box stays the box so a destructured
- * None still reprs `None` instead of the integer 0. */
-int64_t     mojo_unbox_keep_none(int64_t v);
-/* A possibly-boxed operand of a binary operator (`x + 1` on a None received
- * by `x = yield`, or an ordering comparison on a may-be-none word): a None
- * box raises a catchable TypeError, as CPython does, instead of being
- * unwrapped to its word (0) and computed with (or compared as 0). `op` is
- * the operator text ("+", "//", "<", ...); the message wording follows its
- * class -- arithmetic gets CPython's "unsupported operand type(s) for" text,
- * the ordering comparisons (`< <= > >=`) its "'<' not supported between
- * instances of" text. `other` is the type name of the other operand ("int"
- * or "float"); `none_is_left` says which side the None is, for CPython's
- * message order. Any other word is returned unchanged. */
+/* Arithmetic on a possibly-boxed operand (`x + 1` on a None received by
+ * `x = yield`): a None box raises a catchable TypeError, as CPython does,
+ * instead of being unwrapped to its word (0) and computed with. `op` is the
+ * operator text ("+", "//", ...); `other` is the type name of the other
+ * operand ("int" or "float"); `none_is_left` says which side the None is,
+ * for CPython's message order. Any other word is returned unchanged. */
 int64_t     mojo_none_arith_guard(int64_t v, const char *op, const char *other, int none_is_left);
 /* The same check for a coroutine body, which must not longjmp: a None box
  * marks the TypeError pending (mojo_exc_pending_set) and returns; the
@@ -1386,8 +1378,6 @@ MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors); /* 'utf-8
 MojoBytes *mojo_bytes_from_cstr(const char *s);   /* NUL-terminated copy */
 int64_t    mojo_bytes_len(MojoBytes *b);
 int64_t    mojo_bytes_get(MojoBytes *b, int64_t i); /* -> int 0-255, neg idx ok */
-MojoList *mojo_bytes_unpack_list(MojoBytes *b);   /* fresh list of the byte ints */
-int64_t    mojo_unpack_target_word(int64_t w);     /* registered bytes -> its unpack list; else w */
 /* `b[i]` at an explicit subscript: same read, but an out-of-range index
  * RAISES IndexError rather than answering 0. The lenient form above is
  * kept for the iteration loop, which bounds its own index. */
@@ -1418,7 +1408,7 @@ int64_t    mojo_bytes_rfind_from(MojoBytes *hay, MojoBytes *needle, int64_t star
  * made `b'abc'.index(b'z')` answer -1 with exit 0. */
 /* `index`/`rindex`'s failure mode over a BYTES needle: -1 becomes a
  * ValueError, since the search itself is shared with find/rfind. */
-int64_t    mojo_index_or_raise(int64_t at, char *detail);
+int64_t    _mojo_bytes_index_or_raise(int64_t at);
 int64_t    mojo_bytes_find_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
 int64_t    mojo_bytes_rfind_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
 int64_t    mojo_bytes_index_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
@@ -2116,9 +2106,8 @@ void        mojo_raise_key_error(char *key);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
  * mojo_raise_key_error above (typed via the class-name CRC32 tag).
- * `detail` is the bare message (`str(e)`), e.g. "'str' object is not
- * callable" — the class name appears only in the uncaught form.
- * Used by the codegen for a call on a non-callable
+ * `detail` is the text CPython puts after "TypeError: ", e.g. "'str' object
+ * is not callable". Used by the codegen for a call on a non-callable
  * attribute of a type whose attribute namespace it models as closed
  * (struct.Struct's `format`/`size`), which it previously answered with a
  * silent 0. */
@@ -2157,7 +2146,7 @@ void        mojo_raise_lookup_error(char *detail);
 /* Raises a real, catchable NotImplementedError for `detail` — the sixth typed
  * raiser, same mechanism and same tag derivation as the five above. */
 void        mojo_raise_not_implemented(char *detail);
-/* Raises a real, catchable ZeroDivisionError (bare detail "division by
+/* Raises a real, catchable ZeroDivisionError ("ZeroDivisionError: division by
  * zero") — the same mechanism and tag derivation as the raisers above. Reached
  * only through mojo_int_divisor below, which every integer `/`, `%` and `//`
  * lowering routes its divisor through. */
@@ -2266,16 +2255,15 @@ MojoDictIter  *mojo_dict_iter_new(MojoDict *d);
 int            mojo_dict_iter_next(MojoDictIter *it);     /* 1=has entry, 0=done */
 char *mojo_dict_iter_key(MojoDictIter *it);
 int64_t mojo_dict_iter_key_kind(MojoDictIter *it);
-/* The LIST a starless or starred loop TARGET unpacks the current key into: the
- * owned tuple of a tuple key, a FRESH list of the byte ints of a bytes key
- * (`mojo_bytes_unpack_list`), or NULL for every other domain (a str key unpacks
- * into characters on the text path; int/bool/None is a TypeError). A tuple key
- * is filed under the str domain (its `T1...` content key is what `keykind`
- * reports), so this accessor, not the kind, tells a tuple-unpacking target that
- * the item is the tuple. Borrowed for a tuple (the slot owns it); fresh for bytes.
- * Never the MojoBytes itself: a bytes header read as a MojoList is a silent
- * wrong value. */
-MojoList *mojo_dict_iter_unpack_list(MojoDictIter *it);
+/* The current key's OBJECT for a container (tuple) key — the slot's owned
+ * `keyobj` copy — or NULL for every other key domain, INCLUDING bytes (whose
+ * `keyobj` is its `MojoBytes`, not a list; see the definition for why that must
+ * not come out of here). A tuple key is filed
+ * under the str domain (its `T1...` content key is what `keykind` reports),
+ * so this accessor, not the kind, is what tells a tuple-unpacking loop
+ * target (`for a, b in grid`) that the iterable item is the tuple object
+ * rather than the content-key text. Borrowed: the slot owns it. */
+MojoList *mojo_dict_iter_key_obj(MojoDictIter *it);
 char *mojo_dict_slot_key(MojoDict *d, int64_t i);
 /* The key OBJECT of slot `i`, as its repr() — the runtime half of the emitted
  * dict walker, so the emitted C, `.keys()`, `.items()` and the runtime's own
@@ -2412,7 +2400,6 @@ int          mojo_set_iter_next(MojoSetIter *it);      /* 1=has entry, 0=done */
 int64_t      mojo_set_iter_pos(MojoSetIter *it);       /* backing slot idx, or -1 */
 int64_t      mojo_set_iter_val_int(MojoSetIter *it);
 char *mojo_set_iter_val_str(MojoSetIter *it);
-int64_t      mojo_set_iter_val_boxed(MojoSetIter *it);
 void         mojo_set_iter_free(MojoSetIter *it);
 
 void     mojo_set_print(MojoSet *s);

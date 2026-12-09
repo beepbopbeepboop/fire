@@ -1698,6 +1698,20 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_none_type(name):  return 'int', '0'
     if name == 'True':  return 'int', '1'
     if name == 'False': return 'int', '0'
+    # A DYNAMIC local bound to an element of a tagged nested generator tuple
+    # (see emit_stmts' tuple-target branch / gen._tagged_dyn_src): its static
+    # type is genuinely unknown, so read the raw element WORD (an int64_t)
+    # and record the (box, pos) source against a fresh temp — use sites that
+    # need a str/list/double consult `_tagged_dyn_vals` and call the matching
+    # `mojo_tagged_*` accessor (tag dispatch at runtime).
+    _tds = getattr(gen, '_tagged_dyn_src', None)
+    if _tds and name in _tds:
+        box, pos = _tds[name]
+        _w = gen._rt_call('int64_t', 'mojo_tagged_word_dyn', [f"(int64_t){box}", f"{pos}"])
+        if not hasattr(gen, '_tagged_dyn_vals'):
+            gen._tagged_dyn_vals = {}
+        gen._tagged_dyn_vals[_w] = (box, pos)
+        return 'int64_t', _w
     # Flow-sensitive `isinstance` narrowing: inside `if isinstance(name,
     # T):` every read of `name` is a `T *` (see _apply_isinstance_
     # narrowings). The cast temp was already materialised at the guard.
@@ -5990,11 +6004,8 @@ def _numeric_type_name(ctype: str) -> str:
 
 
 def _none_arith_guard(gen, op: str, val: str, other: str, none_is_left: int) -> str:
-    """Emit `mojo_none_arith_guard` for a tagged operand `val` of binary
-    `op` -- arithmetic or an ordering comparison -- whose other operand is an
-    `other` ("int" or "float") value. The runtime picks the TypeError wording
-    from `op`'s class: CPython's arithmetic text for `+ - * ...`, its
-    "'<' not supported between instances of" text for `< <= > >=`. Returns the
+    """Emit `mojo_none_arith_guard` for a tagged operand `val` of arithmetic
+    `op` whose other operand is a `other` ("int" or "float") value. Returns the
     checked word, which is `val` itself for every non-None box. The result
     stays a tagged box (as `val` was), so the operand lowering that follows
     still unwraps it by its kind; a copy that lost that marking would be read
@@ -9752,7 +9763,7 @@ def _lower_compare_chain(gen, node: gimple_ctypes.CompareChain) -> tuple[str, st
         if op in ('in', 'not in'):
             cmp_type, cmp_val = gen._lower_in_dispatch(
                 lt, lv, rt, rv, negate=(op == 'not in'),
-                x_is_none=gmp.is_none_needle(gen, node.operands[i]),
+                x_is_none=is_none_needle(gen, node.operands[i]),
                 x_is_word=ginf.is_box_word_expr(gen, node.operands[i], lv))
         else:
             cmp_type, cmp_val = gen._lower_binary_tail(op, left_node, lt, lv, right_node, rt, rv)
@@ -10613,7 +10624,7 @@ def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str
     elif gimple_ctypes.TypeLattice.ends_in_star(xt) and not gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, xv)):
         xv = gen._cast(xt, xv)
     return gen._lower_in_impl_values(xt, xv, node.right, negate,
-                                     x_is_none=gmp.is_none_needle(gen, node.left),
+                                     x_is_none=is_none_needle(gen, node.left),
                                      x_is_word=ginf.is_box_word_expr(gen, node.left, xv))
 
 
@@ -11712,7 +11723,7 @@ def none_only_locals(gen) -> set:
     needle has to be None on every path, so `default = None` followed by
     `default = parse()` must NOT qualify. A `None` local is the NULL word,
     not the int 0 its int64_t storage spells, which is why its membership
-    needle is answered as None (see `emit_methods.is_none_needle`).
+    needle is answered as None (see `is_none_needle`).
 
     A `match` statement may bind names in patterns this walk does not
     enumerate, so a function containing one has no none-only locals.
@@ -11760,6 +11771,22 @@ def none_only_locals(gen) -> set:
                         out.add(name)
     gen._none_only_names = out
     return out
+
+
+def is_none_needle(gen, e) -> bool:
+    """Is the membership NEEDLE `e` the value `None`? True for a `None`
+    literal, and for a local that holds `None` at join points (flow-sensitive)."""
+    if _is_none_literal(e):
+        return True
+    if isinstance(e, IdentExpr):
+        name = _as_str(_as_ident_node(e).name)
+        try:
+            flow_state = getattr(gen, '_flow_none_state', {}) or {}
+            if flow_state.get(name) is True:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _list_literal_slot_kind(gen, el, et) -> str:
@@ -12386,10 +12413,7 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
         if not gimple_ctypes.TypeLattice.is_word(elem):
             _elem_put(gen, t, elem)
     for el in node.elements:
-        if _is_none_literal(el) or gmp.is_none_needle(gen, el):
-            # A `None` LITERAL or a local that holds `None` (`{n}`): the
-            # tag-3 slot, like `.add(n)`. The local's bare word is 0, which
-            # the int arm below stored as the integer member instead.
+        if _is_none_literal(el):
             ginf.note_set_elem_kind(gen, t, 'n')
             gen._emit_call('void', '', 'mojo_set_add_none', [('MojoSet *', t)])
             continue

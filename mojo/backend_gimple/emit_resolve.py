@@ -2265,21 +2265,6 @@ def _register_link_imports(gen, stmts: list) -> list:
                     # comptime call to it can be evaluated at compile time.
                     if source:
                         gen._imported_fn_sources.setdefault(name, source)
-                    # A struct TYPE from a `.py` provider is not reflectable.
-                    # `reflect._struct_layout_sig` encodes only annotated
-                    # fields, and a Python class's `self.x = ...` fields have
-                    # none, so the dylib's descriptor is `struct Token { }`
-                    # and the importer would register an empty (or, for a
-                    # compiler-root name, the compiler's hardcoded) layout
-                    # for it. Drop the reflected entry and fall through to the
-                    # source classification below, which inlines the module
-                    # and so brings the class's real StructDef -- exactly the
-                    # route a `.py` sibling outside MOJO_PATH already takes.
-                    # Functions from the same module still come from the
-                    # dylib (the `info` of kind 1/2 is untouched).
-                    if (info and info.get('kind') == 3
-                            and source and source.endswith('.py')):
-                        info = None
                     if not info:
                         # Not a concrete export — if this is a bare `from
                         # PKG import SUBMODULE` (module marker, not a
@@ -6251,24 +6236,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # stub on the shimless `--dump`).
         _sr = gen.lower_expr(node.element)
         et = _as_str(_sr[0]); ev = _sr[1]
-        if gimple_ctypes.TypeLattice.is_word(et) and gen._word_is_maybe_none(ev):
-            # The element may be the None box (a comprehension target over a
-            # None-bearing set/list): record the 'n' kind on the RESULT, so
-            # iterating the comprehension's set later takes the boxed read
-            # too instead of spelling its None member as the int 0.
-            # `mojo_set_add_word` below stores the box under tag 3.
-            ginf.note_set_elem_kind(gen, res, 'n')
-        if gimple_ctypes.TypeLattice.is_bytes(et):
-            # A bytes element goes into the set's OWN tag-2 domain, exactly as
-            # the `{b'a', b'b'}` literal does. The else arm below stored its
-            # POINTER bit pattern through `mojo_set_add_int`, so the result was
-            # a set of ints: `{x for x in [b'k', b'z']}` had two elements but
-            # `b'k' in <it>` (mojo_set_contains_bytes, a tag-2 probe) answered
-            # False. Silent, exit 0 — the set is a perfectly valid set of the
-            # wrong values.
-            gen._emit_call('void', '', 'mojo_set_add_bytes',
-                           [('MojoSet *', res), ('MojoBytes *', ev)])
-        elif gimple_ctypes.TypeLattice.is_cstr(et):
+        if gimple_ctypes.TypeLattice.is_cstr(et):
             gen._emit_call('void', '', 'mojo_set_add_str', [('MojoSet *', res), ('char *', ev)])
         elif gimple_ctypes.TypeLattice.is_word(et) and not gen._word_is_int_word(ev):
             # A word of unknown kind: see mojo_set_add_word.

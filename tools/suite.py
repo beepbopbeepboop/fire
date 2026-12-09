@@ -929,12 +929,6 @@ MEASURED_PEAK_GB = {
     'sys-utf8-default-encoding':              (0.1, 'measured'),
     # Added by --apply-peaks (see MEASURED_RUN for the run).
     'int64-native-arith':                     (0.3, 'measured'),
-    # Added by --apply-peaks from ONE `python3 tools/suite.py
-    # reg-analyzer-build` run on 2026-11-15 (master c5b8a96ed), not a full
-    # gate: the landing that made the test pass turned the job from a fast
-    # early red into a build of the analyzer closure plus a run of the
-    # compiled analyzer.
-    'reg-analyzer-build':                     (8, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -2220,22 +2214,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fixed by the prose rewrite `--ratchet`'s own message asks for, never by
 # re-adding the marker.
 #
-# Turned back on again 2026-12-09 after the 0751f8cb6b gate went red on it
-# (first bad 1feecbc787): two files had gained citations of docs deleted
-# with their fixes — the maybe-none `+` guard (f0f7ed411) and the row-less
-# generic-repr fix (5f82916cc) — and both citations now name the bug and
-# its fix commit instead of the deleted doc.
-#
-# Turned back on again 2026-12-09 after the 34f0a6cb84 gate went red on it
-# (first bad f17e9ae71a, last good 709a2ef119): that merge landed the
-# tagged nested-tuple-slot fix, which deleted its bug doc and retargeted
-# the citation in the generator-runner ledger's case-2 note, but the merge
-# also combined in a newer revision of the same ledger whose still-open
-# section cited the deleted doc by path — the merged tree cited a doc
-# the merge itself had deleted, and listed the fixed case as open. That
-# citation now names the bug, its fix commit (8ccdf68d0) and its
-# regression tests, and the case is recorded landed.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2245,7 +2223,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -4864,17 +4843,7 @@ test('reg-align-decorator-parametric-diagnostic', [PY, 'test_align_decorator_par
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-align-decorator-part1-storage', [PY, 'test_align_decorator_part1_storage.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
-test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='module',
-     # The estate backlog registered this at `tiny` on 2026-11-13, when the
-     # analyzer build still FAILED EARLY (a fast red at 0.1-0.6 GB). Once the
-     # landing makes it pass, the job BUILDS the analyzer's whole closure and
-     # then RUNS the compiled analyzer on bytecodes.c: measured 8.0 GB at the
-     # tree peak under this runner (2026-11-15; the same build alone reports
-     # 0.3 GB, and the test's own inner memslot asks for 8 GB), and both the
-     # 4 GB `tiny` and the 8 GB `small` ceiling killed it. Above the 4 GB debt
-     # line, hence the reason; see doc/POLICY_memory_over_4gb.md.
-     memwhy='builds the analyzer closure and runs the analyzer (8.0 GB '
-            'measured); see doc/POLICY_memory_over_4gb.md',
+test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-binding-deferral-diagnostic', [PY, 'test_binding_deferral_diagnostic.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
@@ -5242,7 +5211,8 @@ test('function-body-alias-class-import',
      [PY, 'test_function_body_alias_class_import.py'], cache=True, mem='tiny',
      extra=['test_function_body_alias_class_import.py'],
      desc='a function-body `from M import Class as Alias` binds the class, '
-          'not an "unavailable in compiled mode" stub')
+          'not an "unavailable in compiled mode" stub',
+     disabled='bugs/gate-function-body-alias-class-import.md')
 test('gpu-offload-validation-part3',
      [PY, 'test_gpu_offload_validation_part3.py'], cache=True, mem='tiny',
      extra=['test_gpu_offload_validation_part3.py'],

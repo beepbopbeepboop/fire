@@ -222,7 +222,6 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_set_iter_next':         'int',
     'mojo_set_iter_val_int':      'int64_t',
     'mojo_set_iter_val_str':      'char *',
-    'mojo_set_iter_val_boxed':    'int64_t',
     'mojo_set_iter_free':         'void',
     # string
     'mojo_str_new':               'MojoStr *',
@@ -1230,18 +1229,6 @@ class GimpleGen:
         # generator, concatenated into self.generated_cpp at the end of
         # gen_module once the common preamble is known.
         self._generator_cpp_units: list[str] = []
-        # String literals THIS module's cpp companion units emit as WORDS
-        # (a yielded value, a dict-literal key, a signature default, an
-        # exception message), recorded by `_cpp_note_str_literal`
-        # (cpp_core.py) at each emission site. A bare __TEXT literal is "an
-        # integer" to `mojo_boxed_is_str` -- sound by provenance: a registered
-        # literal or a live heap block -- so one of these literals that reaches
-        # a container repr or a dict/set kind test prints as its own ADDRESS in
-        # decimal instead of its text. `_gmp_emit_generator_cpp_units`
-        # registers the whole set with the runtime at startup
-        # (`_mojogen_str_pool_reg`), the companion unit's mirror of the
-        # ordinary path's `_str_pool` / `__mojo_register_str_pool`.
-        self._cpp_str_literals: set[str] = set()
         # C temp-var name (as returned by _lower_call's `<base>_start ()`
         # construction) -> that generator's _generator_api entry — lets any
         # later consumer of the resulting 'MojoGenerator *' value (a `for`
@@ -3281,13 +3268,6 @@ class GimpleGen:
         # `_char_to_cstr`'s word_ok branch, the one consumer.
         self._fresh_str_tmps: set = set()  # see emit_infra._emit_str_cat
         self._fresh_vals: set = set()  # see emit_infra.is_fresh_container_operand
-        # `current_func_name` -> whether every `return` of that struct's
-        # `__repr__` so far handed back a FRESH string. The repr shim reads it
-        # to decide if the user's result is ours to free (module_gen's
-        # `_repr_shim_tail`). Keyed by the method's own C-side function name;
-        # ANDed by `_gen_stmt_ReturnStmt`, so a single non-fresh path (a
-        # literal, a field, a bare `return`) keeps the whole method unowned.
-        self._repr_returns_fresh: dict = {}
         # TEMP names holding a FRESH CLOSURE a vetted call returned (the
         # caller-side counterpart of `_closure_vals`'s local lambdas): the callee
         # passed returns_fresh_closure, so the local bound to the result may own
@@ -6276,8 +6256,8 @@ class GimpleGen:
         return gca._cpp_struct_ptr_local(self, name)
     def _cpp_is_callable_value_expr(self, node) -> bool:
         return gca._cpp_is_callable_value_expr(self, node)
-    def _cpp_dict_key_access(self, idx_node, idx_cpp: str) -> tuple[str, str]:
-        return gca._cpp_dict_key_access(self, idx_node, idx_cpp)
+    def _cpp_dict_key_expr(self, idx_node, idx_cpp: str) -> str:
+        return gca._cpp_dict_key_expr(self, idx_node, idx_cpp)
     def _cpp_fresh_name(self, prefix: str='_mg_t') -> str:
         return gca._cpp_fresh_name(self, prefix)
     def _cpp_stmt_with_break_flag(self, s, declared: dict, indent: str, brk_var: str) -> list[Instr]:

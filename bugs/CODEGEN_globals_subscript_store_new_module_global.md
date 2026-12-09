@@ -1,98 +1,108 @@
 # CODEGEN: `globals()[name] = value` for a name the module never binds aborts the compiled analyzer
 
-**Status (2026-12-09): partly fixed. The `globals()` store this doc was filed for no
-longer raises; the analyzer's raise was a different bug, now fixed. The acceptance
-test still fails, for a separate reason that has its own doc.**
+**Status: open, unclaimed here — this is the `bug:COMPILE_FAIL_Tools_cases_generator_analyzer`
+area (the compiled analyzer must build and behave like CPython; that claim is held by
+`fix-rescue-compile-fail-tools-cases-generator-analyzer`). Filed by the
+rescue round for the compile-fail tools-cases generator analyzer bug (its doc was retired by 22adbe73a), which hit it while
+running the bug family's own acceptance test and did not fix it (different
+claim).**
 
-What landed on this branch (`work/bug-codegen-globals-subscript-store-new`):
+## What was run
 
-- Hypothesis 1 (dict iteration yields a non-key) is **resolved** by the earlier
-  mixed-key dict work (`84958e04d`, and `4278b1105`). Measured: the real
-  `Tools/cases_generator/lexer.py` built with `fire.py build` runs its
-  `operators = {...}; for op in operators: globals()[op] = op` loop and prints
-  `operators` and `opmap` byte-identical to CPython. The store does not raise.
-- Hypothesis 2 (`globals()` enumerates a name the module never binds) is not the
-  live cause either: the lexer's names all have struct fields.
-- The analyzer's real raise, once the lexer ran, was `check_escaping_calls`:
-  `error: lexer.Token | None = None` set through a `nonlocal error` in a nested
-  `visit` closure. The captured local is a machine-word cell, and the `None` in it
-  was a bare `0`, which `mojo_word_is_none` reads as "not None". So
-  `if error is not None:` was True and the analyzer raised "Escaping call" on
-  every instruction. **Fixed** by `boxed_capture_none_store`
-  (`mojo/backend_gimple/emit_infra.py`, used from `emit_stmts.py`): a literal
-  `None` stored into a heap-boxed word cell is `mojo_box_none()`. Pinned by
-  `test_nonlocal_optional_none.py` (fails at HEAD, passes with the fix; also
-  `int | None` and `str | None` with a nonlocal writer, which failed the same way).
-  `test_nonlocal.py` 18/0 and `test_regression_closure_env_boxed_local.py` pass.
-- With that fix the compiled analyzer builds, runs to the end on `bytecodes.c`,
-  and its output differs from CPython's on 56 lines, all in one field. That is
-  `bugs/CODEGEN_cache_entry_name_garbled_in_analyzer.md`.
-
-## Remaining scope (measured 2026-12-09, planning round)
-
-The symptom in this doc's title is still live for a name the module never binds.
-Reproducer (`.tmp/unbound/prog.py` shape):
-
-    x = 1
-    for name in ["newname"]:
-        globals()[name] = 5
-    print(x)
-    print(newname)
-
-`python3 fire.py build prog.py` succeeds; the binary aborts inside `_toplevel`
-via `mojo_unavailable_callable` (the `lower_module_globals_setitem` `else` arm,
-"creating a new module global at run time is not supported"). CPython prints
-`1` and `5`. The refusal is loud and deliberate, not a silent drop, but it is
-still a wrong result for a valid program.
-
-Why it cannot be a one-line fix: the store key is a run-time string and the
-module namespace is a fixed `_<mod>_globals` C struct, so a name with no field
-has nowhere to live. Decision and plan:
-
-1. **Decision (recommended): an overflow namespace per module.** Give each
-   compiled module a dynamic `mojo_dict` (`_<mod>_globals_extra`, str -> boxed
-   word) that the `else` arm writes to instead of raising. Keep the struct
-   fields as the fast path for every name bound at compile time, so existing
-   codegen does not change for bound names.
-2. **Reads.** A bare-name read of a name with no struct field, and every
-   `globals()` snapshot, must consult the overflow dict after the fields. Without
-   this, `print(newname)` above still fails even if the store succeeds. Locate
-   the unresolved-identifier lowering in `gimple_codegen.py`/`emit_*.py` before
-   choosing the hook.
-3. **Tests.** Add `test_module_globals_compiled.py` cases for the reproducer
-   above (store then read, store then `globals()` enumeration, store of two
-   different value kinds). Each must FAIL at HEAD, which is the check that the
-   refusal really is what they hit.
-4. **Not in scope.** Making `globals()` a live dict view (writes through it,
-   deletions) and the function-scope `globals()` store, which the same dispatch
-   serves but no test covers yet.
-
-Open question for the owner: is a per-module overflow dict acceptable in the
-compiled path, or should a program that creates module globals at run time be
-rejected at compile time (which would need a whole-module scan for
-`globals()[...] =` with a non-constant key, and would refuse the lexer idiom
-that now works)? The plan above assumes the first.
-
-## Done when
-
-`python3 test_analyzer_build.py` exits 0 (the byte-identical comparison and the
-RSS check both pass). That needs the garbled cache name fixed (its own doc). The
-regression for the nonlocal Optional bug is `python3 test_nonlocal_optional_none.py`.
-
-## What was run (original report, master `5d7bf71c1`, 2026-12-08)
+On master `5d7bf71c1` (2026-12-08), in a clean tree:
 
     python3 test_analyzer_build.py
 
-The build passed. The compiled binary exited 1 with
-`NotImplementedError: globals()[name] = value: creating a new module global at run
-time is not supported by the compiled path`, from `_lexer_toplevel`.
+(the acceptance test for the compiled `Tools/cases_generator` analyzer: build
+CPython's analyzer with `fire.py build`, then require its stdout on
+`Python/bytecodes.c` byte-identical to CPython's, plus the 1 GB peak-RSS
+regression).
+
+## What was seen
+
+The BUILD step passes (exit 0, no `error:` line). The compiled BINARY then
+exits 1 at run time:
+
+    Unhandled exception: NotImplementedError: globals()[name] = value:
+    creating a new module global at run time is not supported by the
+    compiled path
+    0  libmojostdlib.arm64.dylib  mojo_raise + 432
+    1  libmojostdlib.arm64.dylib  mojo_unavailable_callable + 0
+    2  analyzer-bin               _lexer_toplevel + 4892
+    3  analyzer-bin               main + 32
+
+The source shape is CPython's `Tools/cases_generator/lexer.py` lines 76-78:
+
+    operators = {op: pattern for op, pattern in globals().items() if op == op.upper()}
+    for op in operators:
+        globals()[op] = op
+
+A module-level loop stores into `globals()` under a run-time key. The guard
+that raises is `mojo/backend_gimple/emit_infra.py`'s globals-subscript-store
+lowering (~line 11039): it writes through the chain of module-global fields
+it knows (`module_globals_bound_names`), and a key matching no bound name
+lands in the `else` arm, which raises "creating a new module global at run
+time is not supported by the compiled path".
+
+## What was expected
+
+The analyzer builds AND runs, with stdout byte-identical to CPython — that
+is the test's contract, and it held before: `6c661dd89` (2026-11-15) landed
+byte-identical compiled output on `Python/bytecodes.c` (and removed the
+analyzer's part3-part2 bug doc with the fix), and `22adbe73a` (2026-11-16)
+records `test_analyzer_build.py` passing on that tree. So this is a
+regression in the window `22adbe73a..master`, NOT the guard's own invention:
+the guard dates from `0c1bcf18a` (2026-11-13, "lower module-scope globals()
+in the compiled path") and the analyzer ran fine while it existed. What
+regressed is either what REACHES the guard or what `module_globals_bound_names`
+/ `globals()` enumerate.
+
+## Two hypotheses, and how to tell them apart
+
+1. **Dict iteration feeds the store a non-key.** `for op in operators`
+   iterates a dict literal. If iteration yields something other than the key
+   (the shape behind the module-globals-compiled gate job, fixed by a60a8f773 — that gate job
+   is red with first-bad `4278b1105f`, "integrate
+   bug-codegen-dict-iteration-yields-key-te-2", 2026-12-08, the same window),
+   the stored key matches no bound name and the guard fires. Distinguishing
+   test: a minimal source — `COMMA = ","` at module level, `ops = {"COMMA":
+   ","}`, `for op in ops: globals()[op] = op`, then read `COMMA` — compiled
+   with `fire.py build`. If the gate red's fix (that doc's own work) lands,
+   re-run this test FIRST: it may already be green.
+2. **`globals()` enumeration grew a name the module never binds.** The
+   comprehension at lexer.py:76 takes every UPPERCASE name in `globals()`;
+   if the compiled module's `globals()` view now includes compiler-injected
+   or provenance-qualified names (recent module-globals work: `5f61b2427`,
+   `bc7b56cc2`) that are not module-level assignments in the source, those
+   keys have no assignable global field and reach the raise. Distinguishing
+   test: print (or lldb-break on `mojo_raise`) the key value that reaches
+   the `else` arm in a minimal build of the lexer.py shape.
+
+## Exact next step
+
+1. Reproduce minimally (the `COMMA`/`ops` source above, `fire.py build`,
+   run) — that isolates the defect from the 5000-line analyzer and says
+   whether hypothesis 1 or 2 is live.
+2. If the key reaching the raise is a real module-level name (COMMA etc.),
+   it is hypothesis 1 (iteration) — coordinate with
+   the module-globals-compiled gate bug (fixed by a60a8f773; same window, same area; if that
+   fix covers this, delete this doc and note it there).
+3. If the key is a compiler-injected name, the fix is on the enumeration or
+   the bound-name census side (`module_globals_bound_names` /
+   `emit_stmts._note_global_slot_kinds` neighbourhood), and the analyzer's
+   own acceptance (`python3 test_analyzer_build.py`) is the proof.
+4. Whatever the cause: `test_analyzer_build.py` must exit 0 with the
+   byte-identical comparison AND the RSS check passing before this doc is
+   deleted.
 
 ## Notes
 
-- The guard that raised is `mojo/backend_gimple/emit_infra.py`'s
-  `lower_module_globals_setitem` `else` arm. It is still there and is still correct:
-  it fires only for a key no bound name matches, and no such key reaches it in the
-  lexer any more.
-- `test_module_globals_compiled.py` covers the `globals()` idiom and passes.
-- A separate, real gap found in the same investigation (membership of a frozen
-  dataclass in a set compares identity): `bugs/CODEGEN_frozen_struct_set_membership_by_identity.md`.
+- Found 2026-12-08 by the rescue round for
+  the compile-fail tools-cases generator rescue doc (that doc was already
+  retired on master by `02b355924`/`22adbe73a`; the rescue's own finding —
+  the dataclass field-dump dunder bypass — is fixed separately in
+  `mojo/backend_gimple/module_gen.py` with the
+  `gimple_dataclass_field_dump_consults_the_field_dunder` pin and the p3p2
+  build driver).
+- The other red the same gate ledger recorded (`int64-native-arith`,
+  `type-string-ratchet`) is unrelated to this shape.

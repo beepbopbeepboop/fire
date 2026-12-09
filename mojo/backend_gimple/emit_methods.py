@@ -27,7 +27,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    _sms_key, _pair_key, _as_str, _as_ident_node, _as_structdef_node, _as_funcdef_node,
+    _sms_key, _pair_key, _as_str, _as_structdef_node, _as_funcdef_node,
 )
 import regex_compile
 import mlir
@@ -8065,17 +8065,6 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
     return 'int64_t', gen._new_val('int64_t', '0')
 
 
-def _index_or_raise(gen, at, detail: str):
-    """`index` = the family's find helper, raising ValueError on a miss.
-
-    `at` is the find helper's result (-1 when absent); `detail` is the C
-    string literal of the ValueError text CPython uses for that family.
-    Every `index` arm (list, str, bytes) goes through here so the raise is
-    one runtime function, mojo_index_or_raise, not three copies."""
-    return gen._call_expr('int64_t', 'mojo_index_or_raise',
-                          [('int64_t', at), ('char *', detail)])
-
-
 def _lower_list_method(gen, ov: str, method: str, args: list,
                        kwargs: list = None) -> tuple:
     """Lower MojoList * method calls."""
@@ -8537,17 +8526,11 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             return gen._void_call('mojo_list_remove_double', [('MojoList *', ov), ('double', av)])
         return gen._void_call('mojo_list_remove_int', [('MojoList *', ov), (at, av)])
     if method == 'index' and args:
-        # Every domain below answers the find helper's -1 on a miss, and
-        # CPython's list.index RAISES ValueError there; _index_or_raise turns
-        # the -1 into that raise (`x not in list`), so a missing needle is an
-        # exception rather than a silent -1.
-        _LIST_MISS = '"list.index(x): x not in list"'
         if _is_none_literal(args[0]):
             # The kinds row names the None slots; the old `_int` call compared
             # the needle's 0 word and found the first int 0 instead
             # (`t.index(None)` over `(0, "", None, "abc")` answered 0).
-            return 'int64_t', _index_or_raise(gen, gen._call_expr(
-                'int64_t', 'mojo_list_index_none', [('MojoList *', ov)]), _LIST_MISS)
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
         # A CONTAINER needle: `index` is `==`, by value for tuples/lists, not
         # the pointer identity `_int` compares (see mojo_list_index_value).
@@ -8555,25 +8538,18 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                 or gimple_ctypes.TypeLattice.is_dict(at)
                 or gimple_ctypes.TypeLattice.is_set(at)):
             _nv = gen._to_int64(at, av)
-            return 'int64_t', _index_or_raise(gen, gen._call_expr(
-                'int64_t', 'mojo_list_index_value',
-                [('MojoList *', ov), ('int64_t', _nv)]), _LIST_MISS)
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_value',
+                                             [('MojoList *', ov), ('int64_t', _nv)])
         if gimple_ctypes.TypeLattice.is_cstr(at):
-            return 'int64_t', _index_or_raise(gen, gen._call_expr(
-                'int64_t', 'mojo_list_index_str',
-                [('MojoList *', ov), ('char *', av)]), _LIST_MISS)
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_str', [('MojoList *', ov), ('char *', av)])
         if gimple_ctypes.TypeLattice.is_double(at) or gimple_ctypes.TypeLattice.is_c_float(at):
             # A float needle keeps its double domain: as an int64_t it was
             # truncated at the call site (`d.index(2.5)` over `[1, 2.5, 3]`
             # searched for the integer 2 and answered -1, and over `[2.5, 2]`
             # it answered 1, the slot of a different value). Same predicate
             # the `remove` arm above uses.
-            return 'int64_t', _index_or_raise(gen, gen._call_expr(
-                'int64_t', 'mojo_list_index_double',
-                [('MojoList *', ov), ('double', av)]), _LIST_MISS)
-        return 'int64_t', _index_or_raise(gen, gen._call_expr(
-            'int64_t', 'mojo_list_index_int',
-            [('MojoList *', ov), ('int64_t', av)]), _LIST_MISS)
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_double', [('MojoList *', ov), ('double', av)])
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_int', [('MojoList *', ov), ('int64_t', av)])
     if method == 'count' and args:
         # `l.count(x)` counts OCCURRENCES; `x in l` only asks whether there
         # is one, and the two share no runtime helper. This case did not
@@ -8680,7 +8656,8 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return 'int', gen._new_val('int', '0')
     if method == 'add' and args:
-        if is_none_needle(gen, args[0]):
+        if (isinstance(args[0], gimple_ctypes.NoneLiteral)
+                or (isinstance(args[0], gimple_ctypes.IdentExpr) and args[0].name == 'None')):
             # None is its own slot domain (tag 3), so it contributes a kind
             # like every other add: `{0, None}` must be known to be MIXED or
             # the materialized list is read through one uniform accessor and
@@ -8721,10 +8698,6 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         av64 = gen._to_int64(at, av)
         return gen._void_call('mojo_set_add_int', [('MojoSet *', ov), ('int64_t', av64)])
     if method == 'discard' and args:
-        if is_none_needle(gen, args[0]):
-            # A None member owns the tag-3 slot: the bare word 0 would discard
-            # the int 0 slot instead. Same predicate as `add` and `remove`.
-            return gen._void_call('mojo_set_discard_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
@@ -8742,7 +8715,9 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         # as `discard` above, with the `_none` domain handled explicitly:
         # `None` lowers to the bare word 0, which the int arm would discard
         # as the integer (a different slot domain).
-        if is_none_needle(gen, args[0]):
+        if (isinstance(args[0], gimple_ctypes.NoneLiteral)
+                or (isinstance(args[0], gimple_ctypes.IdentExpr)
+                    and gimple_ctypes.TypeLattice.is_none_type(args[0].name))):
             return gen._void_call('mojo_set_remove_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
         at, av = _set_str_elem_arg(gen, ov, at, av)
@@ -8792,25 +8767,6 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         gen._rt_void('mojo_set_clear', [ov])
         return 'int', gen._new_val('int', '0')
     return 'int', gen._new_val('int', '0')
-
-
-def is_none_needle(gen, e) -> bool:
-    """Is the set/dict membership or element NEEDLE `e` the value `None`?
-    True for a `None` literal, and for a local that holds `None` at join points
-    (flow-sensitive). The one predicate every `in` / `add` / `discard` /
-    `remove` arm asks: a None needle owns the tag-3 slot, and the bare word
-    0 it would otherwise lower to is the int 0 slot."""
-    if isinstance(e, NoneLiteral) or _is_none_literal(e):
-        return True
-    if isinstance(e, IdentExpr):
-        name = _as_str(_as_ident_node(e).name)
-        try:
-            flow_state = getattr(gen, '_flow_none_state', {}) or {}
-            if flow_state.get(name) is True:
-                return True
-        except Exception:
-            pass
-    return False
 
 
 def _set_str_elem_arg(gen, ov: str, at: str, av: str) -> tuple:
@@ -9449,22 +9405,18 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
                 ('int64_t', st), ('int64_t', sp)])
         return '_Bool', gen._cmp(f"{t}", '!=', '0')
     if method in ('find', 'index', 'rfind', 'rindex', 'count') and arg_vals:
-        # index is find with ValueError instead of -1 on a miss: it shares
-        # find's search helper and wraps the result in mojo_index_or_raise
-        # (see _index_or_raise). rindex still shares rfind's helper and so
-        # still answers -1 on a miss; see its note below.
+        # index/rindex are find/rfind with ValueError instead of -1 on a miss,
+        # which nothing in this tree relies on (see rindex's note below), so
+        # they share the same helper and differ only in that the old separate
+        # arms did.
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
         st, sp, full_window = _str_window(gen, args, kwargs)
         if full_window:
             fn = {'count': 'mojo_str_count',
                   'rfind': 'mojo_str_rfind', 'rindex': 'mojo_str_rfind',
                   'find': 'mojo_str_find', 'index': 'mojo_str_find'}[method]
-            _at = gen._call_expr('int64_t', fn,
-                                 [('char *', cstr_ov), (sep_type, arg_vals[0])])
-            if method == 'index':
-                # CPython's str.index raises on a miss; str.find keeps -1.
-                _at = _index_or_raise(gen, _at, '"substring not found"')
-            return 'int64_t', _at
+            return 'int64_t', gen._call_expr('int64_t', fn,
+                                             [('char *', cstr_ov), (sep_type, arg_vals[0])])
         if method == 'count':
             fn = 'mojo_str_count_from'
         elif method in ('rfind', 'rindex'):
@@ -9490,12 +9442,9 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         else:
             fn = 'mojo_str_find_from'
         ntype, nval = _cstr_needle(gen, sep_type, arg_vals[0])
-        _at = gen._call_expr('int64_t', fn, [
+        return 'int64_t', gen._call_expr('int64_t', fn, [
             ('char *', cstr_ov), (ntype, nval),
             ('int64_t', st), ('int64_t', sp)])
-        if method == 'index':
-            _at = _index_or_raise(gen, _at, '"substring not found"')
-        return 'int64_t', _at
     if method == 'split':
         # No-arg split() (or split(None)) means whitespace-split — was
         # `and arg_vals`-gated, so the no-arg call fell through to the
@@ -10025,7 +9974,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
             # over a byte value, with the same difference in failure: -1 for
             # find/rfind, ValueError for index/rindex. Without this,
             # `b'abc'.index(b'z')` printed -1 with exit 0.
-            return 'int64_t', _index_or_raise(gen, at, '"subsection not found"')
+            return 'int64_t', gen._rt_call('int64_t', '_mojo_bytes_index_or_raise', [at])
         return 'int64_t', at
 
     if method in ('split', 'rsplit'):

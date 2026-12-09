@@ -628,7 +628,6 @@ def _gen_stmt_VarDecl(gen, node):
         ctype = gen._boxed_mut_locals[node.name]
         cname = gen._cname(node.name)
         vtype, v = gen.lower_expr(node.value)
-        vtype, v = ginf.boxed_capture_none_store(gen, node.name, node.value, vtype, v)
         gen._safe_coerce_emit(vtype, ctype, v, f'*{cname}')
         return
     # Tuple VarDecl: parser sets name='a,b' for `a, b = expr`. Lower as individual
@@ -1866,6 +1865,43 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # CPython's unpack raises ValueError on a length mismatch instead of
             # reading past the end / dropping the excess (see _unpack_len_guard).
             _unpack_len_guard(gen, vtype, v, len(targets))
+            # A TAGGED nested generator tuple (`args` from
+            # `for what, args in scan_opcodes(co):`, see
+            # `_emit_generator_tuple_unpack`'s nested-slot path): destructure
+            # each element as a DYNAMIC local reading the tagged box (the
+            # layout is [tag0,word0,tag1,word1,...]), never a raw
+            # `mojo_list_get_int` at the slot position.
+            if v in getattr(gen, '_tagged_gen_tuple_locals', ()):
+                for i, tgt in enumerate(targets):
+                    # For a plain NAME target, the runtime TAG is the only
+                    # reliable source of its type: static inference is wrong
+                    # for Lib/modulefinder's slot 0 (`name`/`fromlist`/`level`
+                    # are str/list/int across sites), and even `--dump` and
+                    # the linked build disagree on what `_infer_local_var_types`
+                    # guesses (int64_t vs MojoList *). Bind every name target
+                    # as a DYNAMIC local whose reads dispatch on the tag; a
+                    # real int/str/list target all work through the same path.
+                    if isinstance(tgt, gimple_ctypes.IdentExpr):
+                        gen._tagged_dyn_src[tgt.name] = (v, i)
+                        # `force=True` when a prior inference already declared
+                        # the name with a pointer type (the linked build seeds
+                        # `nm` as `MojoList *` from _infer_local_var_types):
+                        # a dynamic local MUST be int64_t storage, and
+                        # _declare_var's default first-decl-wins guard would
+                        # otherwise keep the stale pointer decl and the
+                        # tagged read assignment fails to compile.
+                        if tgt.name not in gen.var_types:
+                            gen._declare_var(tgt.name, 'int64_t')
+                        elif (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tgt.name))):
+                            gen._declare_var(tgt.name, 'int64_t', force=True)
+                        continue
+                    # A nested-tuple / subscript target: best-effort int read
+                    # (no static type channel); real consumers of these bind
+                    # a further dynamic local on the next unpack.
+                    gen._assign_target(
+                        tgt, 'int64_t',
+                        gen._rt_call('int64_t', 'mojo_tagged_int', [f"(int64_t){v}", f"{i}"]))
+                return
             _slot_tags = gen._tuple_slot_tagged.get(v)
             if _slot_tags is None and isinstance(node.value, gimple_ctypes.CallExpr) \
                     and isinstance(node.value.func, gimple_ctypes.IdentExpr):
@@ -1967,9 +2003,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # into it is boxed by kind (`ginf.box_mixed_store`). Asked for every
         # simple-name store (cheap: the per-function walks are cached).
         _mixed_box = ginf.mixed_box_name(gen, tname)
-        # A None stored into a heap-boxed capture cell is the shared None box
-        # (see boxed_capture_none_store), not the bare word 0.
-        vtype, v = ginf.boxed_capture_none_store(gen, tname, node.value, vtype, v)
         # Propagate `d[k]` slot-read tracking to the assigned local name so
         # later reads/prints of the name can recover the slot's runtime kind.
         _dsr = getattr(gen, '_dict_slot_reads', None)
@@ -4506,24 +4539,6 @@ def _join_return_slot_types(prev: list, new: list) -> list | None:
     return _joined
 
 
-def _note_repr_return(gen, fresh: bool) -> None:
-    """Record one `return` of the function being generated against its
-    `__repr__` freshness answer (`gen._repr_returns_fresh`, see gimple_codegen).
-
-    A `__repr__` owns the string it returns only when EVERY return hands back
-    a fresh allocation: the repr shim frees the user's result, and a literal,
-    a field, or a bare `return` (`None`) would be a `free` of memory nobody
-    allocated. Only ever ANDed down, so a return the proof cannot see leaves
-    the method unowned, which is the safe direction (the shim then copies and
-    keeps the original, exactly as before). Any other function is not in the
-    table and is untouched.
-    """
-    _rf = gen._repr_returns_fresh
-    _cur = _as_str(getattr(gen, 'current_func_name', None))
-    if _cur in _rf and not fresh:
-        _rf[_cur] = False
-
-
 def _gen_stmt_ReturnStmt(gen, node):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
@@ -4550,7 +4565,6 @@ def _gen_stmt_ReturnStmt(gen, node):
     # its call site (below, in the `if node.value is None` branch) is
     # unaffected and unchanged.
     if node.value is None:
-        _note_repr_return(gen, False)
         ginf.emit_return_frees(gen)
         gmp._cattr_leave(gen)
         # A bare `return` is `return None`, and in a tagged function a None is
@@ -4650,7 +4664,6 @@ def _gen_stmt_ReturnStmt(gen, node):
             if _rk:
                 gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
                                [('MojoList *', _as_str(v)), ('char', "'" + _rk + "'")])
-        _note_repr_return(gen, v in gen._fresh_vals or v in gen._fresh_str_tmps)
         # See this function's own top comment: must run AFTER the value is
         # computed, not before — a candidate can still be legitimately
         # READ from (subscript/member/method) while computing `v` above.
@@ -8043,12 +8056,12 @@ def _raise_unpack_value_error(gen, msg: str) -> None:
     """Raise `ValueError(msg)` with `str(e)` EXACTLY `msg`.
 
     The runtime's `mojo_raise_unpack_error` helper builds the same two texts
-    and likewise stores the bare detail (the "ValueError: " prefix belongs
-    only to the uncaught form, rebuilt from the tag by `mojo_raise`'s
-    printer), so the two spellings agree on `str(e)`. This emits the same
-    sequence a program's own `raise ValueError("...")` lowers to
-    (`_gen_stmt_RaiseStmt`), which is prefix-free and keeps the message
-    owned for the handler."""
+    but prefixes them with "ValueError: " (its message slot is the
+    runtime-convention text), so `print(e)` on the compiled path printed
+    `ValueError: too many values to unpack (expected 2)` where CPython prints
+    `too many values to unpack (expected 2)`. This emits the same sequence a
+    program's own `raise ValueError("...")` lowers to (`_gen_stmt_RaiseStmt`),
+    which is prefix-free and keeps the message owned for the handler."""
     _mv = gen._call_expr('char *', 'mojo_str_dup_registered',
                          [('char *', gen._intern_string(
                              gimple_ctypes._c_escape(msg)))])

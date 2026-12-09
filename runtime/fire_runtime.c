@@ -658,71 +658,10 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
     return (int64_t)(intptr_t)f;
 }
 
-/* Deterministic exception-class tags — the same values
- * GimpleGen._exc_type_id(name) computes (`(zlib.crc32(b"Name") &
- * 0x7fffffff) or 1`), computed once in Python and hardcoded here so the
- * runtime can raise REAL, typed, catchable exceptions (see
- * mojo_open / mojo_raise_file_not_found below). Defined up here, before
- * their first user (`_raise_runtime_error` just below, `mojo_raise`'s
- * uncaught printer), rather than next to each raiser.
- *
- * The stored exception message is the BARE detail — `str(e)` — with no
- * class-name prefix: a compiled `raise TypeError("x")` stores "x", and
- * the runtime raisers store the same shape so the two producers agree.
- * The class name belongs only to the uncaught form ("Unhandled
- * exception: TypeError: x", CPython's traceback last line), which
- * `mojo_raise` rebuilds from the tag through `_mojo_exc_class_name`.
- * That mapping lives in this one place so no raiser can pair a message
- * with the wrong class name. A tag with no entry (a user-defined
- * exception class, whose crc32 tag this runtime cannot name) prints
- * the bare message, the behaviour compiled raises always had. */
-#define _MOJO_EXC_TAG_EXCEPTION 2100825294
-#define _MOJO_EXC_TAG_ATTRIBUTEERROR 1471495998
-#define _MOJO_EXC_TAG_TYPEERROR 348628165
-#define _MOJO_EXC_TAG_VALUEERROR 663468903
-#define _MOJO_EXC_TAG_FILENOTFOUND 1834506930
-#define _MOJO_EXC_TAG_OSERROR 2131477727
-#define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
-#define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
-#define _MOJO_EXC_TAG_KEYERROR 1044929265
-#define _MOJO_EXC_TAG_INDEXERROR 635713773
-#define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
-#define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
-#define _MOJO_EXC_TAG_LOOKUPERROR 1982726532
-#define _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR 108472663
-#define _MOJO_EXC_TAG_STOPITERATION 590612416
-#define _MOJO_EXC_TAG_RUNTIMEERROR 1631794787
-#define _MOJO_EXC_TAG_CANCELLEDERROR 760980751
-
-static const char *_mojo_exc_class_name(int64_t tag)
-{
-    switch (tag) {
-        case _MOJO_EXC_TAG_EXCEPTION:             return "Exception";
-        case _MOJO_EXC_TAG_ATTRIBUTEERROR:        return "AttributeError";
-        case _MOJO_EXC_TAG_TYPEERROR:             return "TypeError";
-        case _MOJO_EXC_TAG_VALUEERROR:            return "ValueError";
-        case _MOJO_EXC_TAG_FILENOTFOUND:          return "FileNotFoundError";
-        case _MOJO_EXC_TAG_OSERROR:               return "OSError";
-        case _MOJO_EXC_TAG_ZERODIVISIONERROR:     return "ZeroDivisionError";
-        case _MOJO_EXC_TAG_OVERFLOWERROR:         return "OverflowError";
-        case _MOJO_EXC_TAG_KEYERROR:              return "KeyError";
-        case _MOJO_EXC_TAG_INDEXERROR:            return "IndexError";
-        case _MOJO_EXC_TAG_UNICODEENCODEERROR:    return "UnicodeEncodeError";
-        case _MOJO_EXC_TAG_UNICODEDECODEERROR:    return "UnicodeDecodeError";
-        case _MOJO_EXC_TAG_LOOKUPERROR:           return "LookupError";
-        case _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR:   return "NotImplementedError";
-        case _MOJO_EXC_TAG_STOPITERATION:         return "StopIteration";
-        case _MOJO_EXC_TAG_RUNTIMEERROR:          return "RuntimeError";
-        case _MOJO_EXC_TAG_CANCELLEDERROR:        return "CancelledError";
-        case MOJO_STRUCT_ERROR_TAG:               return "struct.error";
-        default:                                  return NULL;
-    }
-}
-
 static void _raise_runtime_error(const char *msg)
 {
     char *m = strdup(msg);
-    mojo_exc_type_set(_MOJO_EXC_TAG_RUNTIMEERROR);
+    mojo_exc_type_set(1631794787);
     mojo_exc_msg_set(m);
     mojo_exc_obj_set(m);
     mojo_raise();
@@ -734,15 +673,15 @@ void mojo_frame_clear(int64_t w)
     if (!f) return;
     if (f->gen && _mojo_gen_state_hook) {
         int64_t st = _mojo_gen_state_hook(f->gen);
-        if (st == 2) _raise_runtime_error("cannot clear an executing frame");
-        if (st == 1) _raise_runtime_error("cannot clear an suspended frame");
+        if (st == 2) _raise_runtime_error("RuntimeError: cannot clear an executing frame");
+        if (st == 1) _raise_runtime_error("RuntimeError: cannot clear an suspended frame");
         return;
     }
     int n = _mojo_frame_depth < MOJO_FRAME_MAX ? _mojo_frame_depth : MOJO_FRAME_MAX;
     for (int i = 0; i < n; i++) {
         if (_mojo_frames[i].id == f->id) {
-            char *m = strdup("cannot clear an executing frame");
-            mojo_exc_type_set(_MOJO_EXC_TAG_RUNTIMEERROR);
+            char *m = strdup("RuntimeError: cannot clear an executing frame");
+            mojo_exc_type_set(1631794787);
             mojo_exc_msg_set(m);
             mojo_exc_obj_set(m);
             mojo_raise();
@@ -891,19 +830,7 @@ void mojo_raise(void)
      * previously a silent memory corruption that only crashed much later,
      * far from the real cause. Fail loudly and immediately instead. */
     if (_mojo_exc_top < 0) {
-        /* The uncaught form is CPython's traceback last line: "<Class>:
-         * <detail>", or the class name alone when the detail is empty
-         * (`raise StopIteration`). The stored message is the bare detail
-         * (`str(e)`), so the class name is rebuilt from the tag here —
-         * the one place the uncaught form is printed. */
-        const char *cls = _mojo_exc_class_name(mojo_exc_type_get());
-        const char *msg = mojo_exc_msg_get();
-        if (cls && msg && *msg)
-            fprintf(stderr, "Unhandled exception: %s: %s\n", cls, msg);
-        else if (cls)
-            fprintf(stderr, "Unhandled exception: %s\n", cls);
-        else
-            fprintf(stderr, "Unhandled exception: %s\n", msg);
+        fprintf(stderr, "Unhandled exception: %s\n", mojo_exc_msg_get());
         void *_bt[64];
         int _n = backtrace(_bt, 64);
         backtrace_symbols_fd(_bt, _n, 2);
@@ -985,8 +912,20 @@ MojoList *mojo_exc_args(void *obj) {
  * always running the first handler. 0 means untyped/unknown (e.g. a bare
  * `raise` re-raising whatever is already live). */
 
-/* The deterministic tag defines and the tag->class-name mapping live
- * above `_raise_runtime_error`, before their first user. */
+/* Deterministic exception-class tags — the same values
+ * GimpleGen._exc_type_id(name) computes (`(zlib.crc32(b"Name") &
+ * 0x7fffffff) or 1`), computed once in Python and hardcoded here so the
+ * runtime can raise REAL, typed, catchable exceptions (see
+ * mojo_raise_file_not_found / mojo_open below). Defined up here rather
+ * than next to their users: mojo_open (line ~319) needs them before the
+ * AttributeError section further down. */
+#define _MOJO_EXC_TAG_ATTRIBUTEERROR 1471495998
+#define _MOJO_EXC_TAG_TYPEERROR 348628165
+#define _MOJO_EXC_TAG_VALUEERROR 663468903
+#define _MOJO_EXC_TAG_FILENOTFOUND 1834506930
+#define _MOJO_EXC_TAG_OSERROR 2131477727
+#define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
+#define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
 
 int64_t _mojo_exc_type = 0;
 /* The value a `StopIteration` carries (`raise StopIteration(5)`, a generator's `return 5`, a
@@ -1616,17 +1555,6 @@ static _PtrReg _reg_str;
 void mojo_str_register(char *s) {
     if (!s) return;
     _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
-}
-
-/* A STATIC C literal the runtime hands back as a Mojo `str` (a type name such
- * as "bool", "NoneType"). It is neither a heap block nor codegen-pooled, so
- * `mojo_boxed_is_str` can only recognise it by the registry: register it when
- * it is returned, idempotently. Returns `s` unchanged, so a caller that keeps
- * the pointer keeps the same bytes. */
-static const char *_str_lit(const char *s) {
-    if (!_pr_has(&_reg_str, (uint64_t)(uintptr_t)s))
-        _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
-    return s;
 }
 
 /* The type TAGS of every codegen-emitted struct this process has
@@ -3710,25 +3638,6 @@ int64_t mojo_unbox_plain(int64_t v)
     return v;
 }
 
-/* `mojo_unbox_plain` for a word read out of a container whose slot KIND is a
- * runtime fact (`mojo_list_get_boxed`), except that a None box STAYS a box.
- *
- * The flattening above is right for a plain local (`if x:`, passing `x` to a
- * user function, `x == 0` all want the 0/1 words), but it loses the only
- * representation of None. The `for x in <kinded list>:` binder already keeps
- * the boxed word and lets every consumer dispatch by kind; destructuring
- * (`a, b = row`) goes through the binder that normalises, so a None element
- * came back as the integer 0 and `print(a)` spelled `0` where CPython spells
- * `None`. Keeping exactly the 'n' box (and unboxing every other kind as
- * before) is the smallest rule that makes both spellings agree: a None box is
- * falsy to `mojo_truthy_word`, `mojo_word_is_none` answers it, and
- * `mojo_repr_boxed` spells it `None`. */
-int64_t mojo_unbox_keep_none(int64_t v)
-{
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'n') return v;
-    return mojo_unbox_plain(v);
-}
-
 int mojo_word_is_none(int64_t v)
 {
     if (!mojo_is_boxed(v)) return 0;
@@ -3753,46 +3662,25 @@ int mojo_word_is_bool(int64_t v, int64_t want)
 
 /* Sets the TypeError slots (tag, message, object) for `detail` WITHOUT
  * raising. Both the raising TypeError helpers and the pending-flag guards
- * below share it, so the message and tag have one definition. The stored
- * text is the bare detail (`str(e)`); the uncaught form's class prefix is
- * rebuilt from the tag by `mojo_raise`'s printer. */
+ * below share it, so the message and tag have one definition. */
 static void _mojo_type_error_set(const char *detail)
 {
-    char *heap_msg = strdup(detail ? detail : "?");
+    char msg[256];
+    snprintf(msg, sizeof msg, "TypeError: %s", detail ? detail : "?");
+    char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_TYPEERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
 }
 
-/* CPython's TypeError wording splits by operator class: arithmetic (`+ - *
- * / // % **`) says `unsupported operand type(s) for +: 'NoneType' and
- * 'int'`, while the four ORDERING comparisons (`< <= > >=`) say
- * `'<' not supported between instances of 'NoneType' and 'int'`. The op text
- * is the only thing that tells the classes apart, so the class is read from
- * it here -- one definition of the wording, and no caller can pair an op with
- * the wrong one. `==`/`!=` never reach the guard: CPython answers them for
- * None (False/True) instead of raising. */
-static int _mojo_op_is_ordering(const char *op)
-{
-    if (!op) return 0;
-    return !strcmp(op, "<") || !strcmp(op, "<=")
-        || !strcmp(op, ">") || !strcmp(op, ">=");
-}
-
-/* The None check behind the guards: 1 (with the TypeError slots set) when
- * `v` is the None box, 0 for every other word. The detail names the operator
- * and the two types in CPython's order, in the wording its operator class
- * uses (see _mojo_op_is_ordering). */
+/* The None check behind the arithmetic guards: 1 (with the TypeError slots
+ * set) when `v` is the None box, 0 for every other word. The detail names the
+ * operator and the two types in CPython's order. */
 static int _mojo_none_arith_check(int64_t v, const char *op, const char *other, int none_is_left)
 {
     if (!mojo_word_is_none(v)) return 0;
     char m[128];
-    if (_mojo_op_is_ordering(op)) {
-        if (none_is_left)
-            snprintf(m, sizeof m, "'%s' not supported between instances of 'NoneType' and '%s'", op, other);
-        else
-            snprintf(m, sizeof m, "'%s' not supported between instances of '%s' and 'NoneType'", op, other);
-    } else if (none_is_left)
+    if (none_is_left)
         snprintf(m, sizeof m, "unsupported operand type(s) for %s: 'NoneType' and '%s'", op, other);
     else
         snprintf(m, sizeof m, "unsupported operand type(s) for %s: '%s' and 'NoneType'", op, other);
@@ -3800,10 +3688,9 @@ static int _mojo_none_arith_check(int64_t v, const char *op, const char *other, 
     return 1;
 }
 
-/* See the header. A possibly-boxed operand of a binary operator: a None box
- * has no numeric kind, so CPython raises TypeError where the unwrap would
- * compute with its word (0) or compare against it. Any other word comes back
- * unchanged. */
+/* See the header. Arithmetic on a possibly-boxed operand: a None box has no
+ * numeric kind, so CPython raises TypeError where the unwrap would compute
+ * with its word (0). Any other word comes back unchanged. */
 int64_t mojo_none_arith_guard(int64_t v, const char *op, const char *other, int none_is_left)
 {
     if (_mojo_none_arith_check(v, op, other, none_is_left)) mojo_raise();
@@ -6968,31 +6855,6 @@ int64_t mojo_bytes_get(MojoBytes *b, int64_t i)
     return (int64_t)b->data[i];
 }
 
-/* A bytes value's byte ints as a FRESH list: what a loop TARGET that unpacks
- * a bytes value iterates (CPython: `b"xy"` yields 120, 121). The caller owns
- * the list. The one conversion both unpack sites share — a dict key's
- * (`mojo_dict_iter_unpack_list`) and a list element's
- * (`mojo_unpack_target_word`) — so a bytes value is never read through its
- * MojoBytes header as a MojoList. */
-MojoList *mojo_bytes_unpack_list(MojoBytes *b)
-{
-    MojoList *l = mojo_list_new();
-    for (int64_t i = 0; i < mojo_bytes_len(b); i++)
-        mojo_list_append_int(l, mojo_bytes_get(b, i));
-    return l;
-}
-
-/* The word a starred or starless tuple TARGET unpacks an element through: a
- * registered bytes element becomes its `mojo_bytes_unpack_list`, anything
- * else is the element itself, unchanged. Word in, word out, so the emitted
- * loop reads it exactly like the element it replaces. */
-int64_t mojo_unpack_target_word(int64_t w)
-{
-    if (mojo_is_registered_bytes(w))
-        return (int64_t)(intptr_t)mojo_bytes_unpack_list((MojoBytes *)(intptr_t)w);
-    return w;
-}
-
 /* `b[i]` at an EXPLICIT subscript — the same read, but an out-of-range
  * index RAISES IndexError instead of answering 0. mojo_bytes_get above
  * keeps the lenient form on purpose, because the `for b in <bytes>` loop
@@ -7055,15 +6917,15 @@ int mojo_bytes_cmp(MojoBytes *a, MojoBytes *b)
 
 int mojo_bytes_truthy(MojoBytes *b) { return b != NULL && b->len != 0; }
 
-/* The `index` half of every find family (bytes, str, list): the search itself
- * is the find helper, which answers -1 on a miss, and only the FAILURE differs
- * — CPython's index raises ValueError there, with a family-specific message
- * (`detail`: "subsection not found", "substring not found",
- * "list.index(x): x not in list"). The emitter composes the two, so the find
- * and the index of each family can never drift on where the match is, and
- * `find` itself keeps answering -1. */
-int64_t mojo_index_or_raise(int64_t at, char *detail) {
+/* The `index`/`rindex` half of the find family over a BYTES needle: the
+ * search itself is mojo_bytes_find / _rfind (which answer -1), and only
+ * the FAILURE differs — CPython raises ValueError("subsection not found")
+ * there. Kept as a wrapper rather than a duplicate search so the two can
+ * never drift on where the match is. */
+int64_t _mojo_bytes_index_or_raise(int64_t at) {
     if (at >= 0) return at;
+    char detail[96];
+    snprintf(detail, sizeof detail, "subsection not found");
     mojo_raise_value_error(detail);
     return -1;  /* unreached */
 }
@@ -11383,7 +11245,7 @@ char *mojo_dict_iter_key(MojoDictIter *it)
 /* The current key's DOMAIN (see `_DictSlot.keykind`): 0 = str, 1 = bytes,
    2 = int, 3 = None. A CONTAINER (tuple) key is filed under domain 0 — its
    `T1...` content key is the slot's identity — with the tuple OBJECT kept
-   beside it in `keyobj` (see `mojo_dict_iter_unpack_list` below), so the domain
+   beside it in `keyobj` (see `mojo_dict_iter_key_obj` below), so the domain
    alone cannot distinguish a tuple key from a str key. Used by the
    codegen's starless-dict unpack path to refuse non-str/non-container keys,
    matching CPython's `cannot unpack non-iterable <type> object`. */
@@ -11392,26 +11254,27 @@ int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
     return it->dict->slots[it->order[it->pos]].keykind;
 }
 
-/* The LIST a starless or starred loop TARGET unpacks the current key into.
-   Iterating a dict yields its keys, and a key that is itself iterable unpacks
-   into its items:
-     - a tuple key (keykind 0, `keyobj` is the owned tuple copy): the tuple;
-     - a bytes key (keykind 1, `keyobj` is the `MojoBytes`): CPython iterates
-       b"xy" as 120, 121, so the list of its byte ints (`mojo_bytes_unpack_list`);
-     - anything else (a str key, which unpacks into characters on the text path,
-       an int, bool or None key, which is CPython's TypeError): NULL.
-   A tuple's `keyobj` is borrowed (the slot owns it). The bytes list is FRESH,
-   and the caller owns it, since no slot holds one. Two things must not be
-   read through the MojoBytes header as a MojoList: that is the silent wrong
-   value this accessor exists to prevent (measured: `for a, b in {b'xy': 1}`
-   printed `31096 0`), so a bytes key only ever leaves here converted. */
-MojoList *mojo_dict_iter_unpack_list(MojoDictIter *it)
+/* The current key's CONTAINER object: the tuple a starless loop TARGET over
+   the dict unpacks, since iterating a dict yields its keys and a tuple key is
+   itself iterable. The slot's owned copy (`_DictSlot.keyobj`); borrowed, freed
+   with the slot.
+
+   A BYTES key ALSO keeps its `MojoBytes` in `keyobj` — the views hand that
+   object out, and it is a different object from its text — but a `MojoBytes`
+   is not a `MojoList`, so it must never come out of THIS accessor: the caller
+   reads an arity and a per-slot word out of the answer as if it were a list
+   (`mojo_list_len`, `mojo_list_get_boxed`), and a bytes header read that way
+   is a silent wrong value (measured: `for a, b in {b'xy': 1}` printed
+   `31096 0` instead of refusing). CPython does unpack a bytes key into its
+   integer byte values, so refusing is a gap, not the answer — it is
+   `bugs/CODEGEN_dict_bytes_key_loop_target_refused.md`, whose next step gives
+   this path a bytes arm over `mojo_bytes_len`/`mojo_bytes_get`. Until then a
+   NULL here reaches the caller's existing `keykind` refusal, which is loud. */
+MojoList *mojo_dict_iter_key_obj(MojoDictIter *it)
 {
     _DictSlot *sl = &it->dict->slots[it->order[it->pos]];
-    if (sl->keykind == 0) return (MojoList *)sl->keyobj;
-    if (sl->keykind == 1 && sl->keyobj)
-        return mojo_bytes_unpack_list((MojoBytes *)sl->keyobj);
-    return NULL;
+    if (sl->keykind != 0) return NULL;
+    return (MojoList *)sl->keyobj;
 }
 
 /* The current key as an INTEGER, for a loop over a Dict[Int, V]. An integer
@@ -11804,9 +11667,8 @@ MojoBytes *mojo_set_val_bytes(MojoSet *s, int64_t idx)
 
 /* A `None` member: its own slot tag (3) in the str-keyed domain, with an empty
  * key, so `None in {0}` is False and `None in {None, 0}` is True -- the int 0 and
- * None no longer share a slot. The int/str iteration views read the slot as
- * the int 0 / NULL (the word's views of None); the boxed iteration read
- * (`mojo_set_iter_val_boxed`) and the str/repr views name it. */
+ * None no longer share a slot. Iteration reads the slot as the int 0 (the
+ * word's view of None); the str/repr views name it. */
 static void _set_erase_slot(MojoSet *s, int64_t i);
 
 void mojo_set_add_none(MojoSet *s)
@@ -12059,33 +11921,6 @@ void mojo_set_discard_word(MojoSet *s, int64_t w)
  * `add_int` / `contains_str` mismatch is a codegen element-type inference
  * gap and has to be fixed there, where the static type is known. */
 
-/* Insert one OCCUPIED source slot into `dst` under the DOMAIN (tag) it already
- * carries: 0 int, 1 str, 2 bytes, 3 None. An empty slot (-1) is a no-op, so a
- * caller may walk the whole slot table.
- *
- * Every operation that copies elements from one set into another goes through
- * this, because each used to carry its own hand-written tag branches and each
- * one knew only SOME of the domains and then SILENTLY DROPPED the rest. The
- * `_set_grow` replay had no tag-2 branch and lost every bytes element of a set
- * that grew past four (fixed there, with its own note); the same 0/1(+3)
- * branches in copy / update / union / intersection / difference dropped every
- * bytes element they were handed. A set of bytes has to survive `s.copy()`,
- * `a | b`, and a multi-clause set comprehension, which is lowered as one
- * `mojo_set_update` per outer element. */
-static void _set_add_entry(MojoSet *dst, _SetSlot *e)
-{
-    if (!dst || !e) return;
-    if (e->tag == 0) mojo_set_add_int(dst, e->val_i);
-    else if (e->tag == 1) mojo_set_add_str(dst, e->val_s);
-    else if (e->tag == 2)
-        mojo_set_add_bytes(dst, mojo_bytes_from_cstr(e->val_s ? e->val_s : ""));
-    else if (e->tag == 3) mojo_set_add_none(dst);
-}
-
-/* Forward declaration: the definition sits with the set-method block below,
- * but `intersection` / `difference` (which need the probe) come first. */
-static int _set_contains_entry(MojoSet *s, _SetSlot *e);
-
 void mojo_set_print(MojoSet *s)
 {
     printf("{");
@@ -12117,13 +11952,23 @@ MojoSet *mojo_set_union(MojoSet *a, MojoSet *b) {
      * silently returned an empty set (mojo_set_intersection /
      * mojo_set_difference already handle both). This broke every
      * `used |= _used_idents_node(...)` in the compiler's own closure
-     * capture scan: capturing closures lost their whole env struct.
-     * Every domain now rides in through `_set_add_entry`, so a bytes
-     * element is no longer the next one to go missing. */
-    if (a) for (int64_t i = 0; i < a->cap; i++)
-        _set_add_entry(out, &a->slots[i]);
-    if (b) for (int64_t i = 0; i < b->cap; i++)
-        _set_add_entry(out, &b->slots[i]);
+     * capture scan: capturing closures lost their whole env struct. */
+    if (a) for (int64_t i = 0; i < a->cap; i++) {
+        if (a->slots[i].tag == 0)
+            mojo_set_add_int(out, a->slots[i].val_i);
+        else if (a->slots[i].tag == 1)
+            mojo_set_add_str(out, a->slots[i].val_s);
+        else if (a->slots[i].tag == 3)
+            mojo_set_add_none(out);
+    }
+    if (b) for (int64_t i = 0; i < b->cap; i++) {
+        if (b->slots[i].tag == 0)
+            mojo_set_add_int(out, b->slots[i].val_i);
+        else if (b->slots[i].tag == 1)
+            mojo_set_add_str(out, b->slots[i].val_s);
+        else if (b->slots[i].tag == 3)
+            mojo_set_add_none(out);
+    }
     return out;
 }
 
@@ -12131,9 +11976,10 @@ MojoSet *mojo_set_intersection(MojoSet *a, MojoSet *b) {
     MojoSet *out = mojo_set_new();
     if (!a || !b) return out;
     for (int64_t i = 0; i < a->cap; i++) {
-        if (a->slots[i].tag == -1) continue;
-        if (_set_contains_entry(b, &a->slots[i]))
-            _set_add_entry(out, &a->slots[i]);
+        if (a->slots[i].tag == 0 && mojo_set_contains_int(b, a->slots[i].val_i))
+            mojo_set_add_int(out, a->slots[i].val_i);
+        else if (a->slots[i].tag == 1 && mojo_set_contains_str(b, a->slots[i].val_s))
+            mojo_set_add_str(out, a->slots[i].val_s);
     }
     return out;
 }
@@ -12142,9 +11988,10 @@ MojoSet *mojo_set_difference(MojoSet *a, MojoSet *b) {
     MojoSet *out = mojo_set_new();
     if (!a) return out;
     for (int64_t i = 0; i < a->cap; i++) {
-        if (a->slots[i].tag == -1) continue;
-        if (!_set_contains_entry(b, &a->slots[i]))
-            _set_add_entry(out, &a->slots[i]);
+        if (a->slots[i].tag == 0 && !mojo_set_contains_int(b, a->slots[i].val_i))
+            mojo_set_add_int(out, a->slots[i].val_i);
+        else if (a->slots[i].tag == 1 && !mojo_set_contains_str(b, a->slots[i].val_s))
+            mojo_set_add_str(out, a->slots[i].val_s);
     }
     return out;
 }
@@ -12289,8 +12136,14 @@ MojoSet *mojo_set_difference_iter(MojoSet *a, int64_t v)
 MojoSet *mojo_set_copy(MojoSet *s) {
     MojoSet *out = mojo_set_new();
     if (!s) return out;
-    for (int64_t i = 0; i < s->cap; i++)
-        _set_add_entry(out, &s->slots[i]);
+    for (int64_t i = 0; i < s->cap; i++) {
+        if (s->slots[i].tag == 0)
+            mojo_set_add_int(out, s->slots[i].val_i);
+        else if (s->slots[i].tag == 1)
+            mojo_set_add_str(out, s->slots[i].val_s);
+        else if (s->slots[i].tag == 3)
+            mojo_set_add_none(out);
+    }
     return out;
 }
 
@@ -12308,7 +12161,12 @@ void mojo_set_update(MojoSet *dst, MojoSet *src) {
     int64_t n = order ? src->used : 0;
     for (int64_t oi = 0; oi < n; oi++) {
         _SetSlot *s = &src->slots[order[oi]];
-        _set_add_entry(dst, s);
+        if (s->tag == 0)
+            mojo_set_add_int(dst, s->val_i);
+        else if (s->tag == 1)
+            mojo_set_add_str(dst, s->val_s);
+        else if (s->tag == 3)
+            mojo_set_add_none(dst);
     }
     free(order);
 }
@@ -12395,29 +12253,6 @@ char *mojo_set_iter_val_str(MojoSetIter *it)
     _SetSlot *sl = &it->set->slots[it->order[it->pos]];
     if (sl->tag == 3) return NULL;
     return sl->val_s ? sl->val_s : "";
-}
-
-/* The tag-aware element read (`mojo_set_iter_val_int`'s counterpart for a
- * set that may hold `None`): the set analogue of
- * `mojo_list_get_boxed_tagged`. A tag-3 (`None`) slot hands back the shared
- * None box, so the consumer -- marked boxed/maybe-none by the codegen --
- * prints and compares it as `None`, never as the int 0 its `val_i` spells.
- * A tag-0 int slot is its bare word, except 0, which is boxed ('v') for
- * exactly the reason the list read boxes it: the bare 0 is also the
- * NULL/None word. A tag-1 str slot is its bare `char *` (the unboxed word
- * every str consumer already reads), and a tag-2 bytes slot is its
- * re-materialized MojoBytes in a kind-'s' box, so a later
- * `mojo_set_add_word` re-stores it under the bytes tag. */
-int64_t mojo_set_iter_val_boxed(MojoSetIter *it)
-{
-    if (!it || !it->set || it->pos < 0 || it->pos >= it->n || !it->order) return 0;
-    int64_t idx = it->order[it->pos];
-    _SetSlot *sl = &it->set->slots[idx];
-    if (sl->tag == 3) return mojo_box_none();
-    if (sl->tag == 1) return (int64_t)(uintptr_t)(sl->val_s ? sl->val_s : "");
-    if (sl->tag == 2) return mojo_box_from_bytes(mojo_set_val_bytes(it->set, idx));
-    if (sl->tag == 0 && sl->val_i == 0) return mojo_box_int_value(0);
-    return sl->val_i;
 }
 
 void mojo_set_iter_free(MojoSetIter *it) { free(it->order); free(it); }
@@ -16442,7 +16277,7 @@ void mojo_raise_file_not_found(char *path) {
 
 void mojo_raise_attribute_error(char *attr) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", attr ? attr : "?");
+    snprintf(msg, sizeof msg, "AttributeError: %s", attr ? attr : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_ATTRIBUTEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16452,13 +16287,14 @@ void mojo_raise_attribute_error(char *attr) {
 
 /* Real `KeyError: 'k'` — same typed-exception mechanism as
  * mojo_raise_attribute_error just above (the tag is `(zlib.crc32(b"KeyError")
- * & 0x7fffffff) or 1`, in the tag block above `_raise_runtime_error`).
- * Raised by mojo_str_format_dict on a missing key, matching real Python's
- * dict-keyed %-formatting. */
+ * & 0x7fffffff) or 1`, computed once in Python and hardcoded here for the
+ * same documented stability reason). Raised by mojo_str_format_dict on a
+ * missing key, matching real Python's dict-keyed %-formatting. */
+#define _MOJO_EXC_TAG_KEYERROR 1044929265
 
 void mojo_raise_key_error(char *key) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", key ? key : "?");
+    snprintf(msg, sizeof msg, "KeyError: %s", key ? key : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_KEYERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16486,11 +16322,11 @@ void mojo_raise_type_error(char *detail) {
     mojo_raise();
 }
 
-/* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
- * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
- * below. Same sequence and tag derivation as the siblings here. */
+/* `ZeroDivisionError: division by zero` — the raiser behind mojo_int_divisor
+ * (fire_runtime.h) and the boxed `/ // %` answers below. Same sequence and tag
+ * derivation as the siblings here. */
 void mojo_raise_zero_division(void) {
-    char *heap_msg = strdup("division by zero");
+    char *heap_msg = strdup("ZeroDivisionError: division by zero");
     mojo_exc_type_set(_MOJO_EXC_TAG_ZERODIVISIONERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
@@ -16503,7 +16339,7 @@ void mojo_raise_zero_division(void) {
  * separator is the live caller. */
 void mojo_raise_value_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "ValueError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16520,7 +16356,7 @@ void mojo_raise_value_error(char *detail) {
  * materialize. */
 void mojo_raise_overflow_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "OverflowError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_OVERFLOWERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16545,15 +16381,15 @@ void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
     char msg[256];
     if (mode == 2)
         snprintf(msg, sizeof msg,
-                 "not enough values to unpack (expected at least %lld, got %lld)",
+                 "ValueError: not enough values to unpack (expected at least %lld, got %lld)",
                  (long long)expected, (long long)got);
     else if (got > expected)
         snprintf(msg, sizeof msg,
-                 "too many values to unpack (expected %lld)",
+                 "ValueError: too many values to unpack (expected %lld)",
                  (long long)expected);
     else
         snprintf(msg, sizeof msg,
-                 "not enough values to unpack (expected %lld, got %lld)",
+                 "ValueError: not enough values to unpack (expected %lld, got %lld)",
                  (long long)expected, (long long)got);
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
@@ -16567,9 +16403,11 @@ void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
  * out-of-range read used to answer a VALUE: `b'abc'[10]` and `b''[0]`
  * printed 0 with exit 0, and 0 is a real byte value, so
  * `if b[i] == 0:` on a short buffer silently took the true branch. */
+#define _MOJO_EXC_TAG_INDEXERROR 635713773
+
 void mojo_raise_index_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "IndexError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_INDEXERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16583,9 +16421,13 @@ void mojo_raise_index_error(char *detail) {
  * UnicodeError) and LookupError is its own base, and the compiled except
  * matching reads those ancestors from _BUILTIN_EXC_PARENT in
  * mojo/middle/types.py, so these tags must stay in step with that table. */
+#define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
+#define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
+#define _MOJO_EXC_TAG_LOOKUPERROR 1982726532
+
 void mojo_raise_unicode_encode_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "UnicodeEncodeError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_UNICODEENCODEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16595,7 +16437,7 @@ void mojo_raise_unicode_encode_error(char *detail) {
 
 void mojo_raise_unicode_decode_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "UnicodeDecodeError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_UNICODEDECODEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16605,7 +16447,7 @@ void mojo_raise_unicode_decode_error(char *detail) {
 
 void mojo_raise_lookup_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "LookupError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_LOOKUPERROR);
     mojo_exc_msg_set(heap_msg);
@@ -17568,7 +17410,11 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * only discriminator and a registered bytes fell through to the
      * not-iterable raise; test the bytes registry first. */
     if (mojo_is_registered_bytes(v)) {
-        return mojo_bytes_unpack_list((MojoBytes *)(intptr_t)v);
+        MojoBytes *b = (MojoBytes *)(intptr_t)v;
+        MojoList *l = mojo_list_new();
+        for (int64_t i = 0; i < mojo_bytes_len(b); i++)
+            mojo_list_append_int(l, mojo_bytes_get(b, i));
+        return l;
     }
     if (mojo_boxed_is_str(v))
         return mojo_str_chars((char *)(intptr_t)v);
@@ -17593,9 +17439,11 @@ MojoList *mojo_iter_boxed_list(int64_t v)
  * still say so. Nothing here is a claim that argparse is unimplementable —
  * it is a whole subsystem, the same size class as the pickle engine judged
  * out of scope in dbpickle.md — only that a silent 0 is the wrong answer. */
+#define _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR 108472663
+
 void mojo_raise_not_implemented(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "NotImplementedError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_NOTIMPLEMENTEDERROR);
     mojo_exc_msg_set(heap_msg);
@@ -21479,25 +21327,25 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'n') return _str_lit("NoneType");
-        if (bx->kind == 'b') return _str_lit("bool");
-        if (bx->kind == 'd') return _str_lit("float");
-        if (bx->kind == 'p') return _str_lit("str");
-        if (bx->kind == 's') return _str_lit("bytes");
+        if (bx->kind == 'n') return "NoneType";
+        if (bx->kind == 'b') return "bool";
+        if (bx->kind == 'd') return "float";
+        if (bx->kind == 'p') return "str";
+        if (bx->kind == 's') return "bytes";
         if (bx->kind == 'l') {
             MojoList *l = (MojoList *)(intptr_t)bx->bits;
-            return _str_lit((l && mojo_is_tuple(l)) ? "tuple" : "list");
+            return (l && mojo_is_tuple(l)) ? "tuple" : "list";
         }
-        return _str_lit("int");   /* kind 'i': an id() token, an int in Python */
+        return "int";   /* kind 'i': an id() token, an int in Python */
     }
-    if (w == 0) return _str_lit("NoneType");
+    if (w == 0) return "NoneType";
     if (mojo_is_registered_list(w))
-        return _str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
+        return mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list";
     if (mojo_is_registered_dict(w))
-        return _str_lit(mojo_is_frozen_dict((MojoDict *)(intptr_t)w) ? "frozendict" : "dict");
-    if (mojo_is_registered_set(w)) return _str_lit("set");
-    if (mojo_is_registered_bytes(w)) return _str_lit("bytes");
-    if (mojo_boxed_is_str(w)) return _str_lit("str");
+        return mojo_is_frozen_dict((MojoDict *)(intptr_t)w) ? "frozendict" : "dict";
+    if (mojo_is_registered_set(w)) return "set";
+    if (mojo_is_registered_bytes(w)) return "bytes";
+    if (mojo_boxed_is_str(w)) return "str";
     /* A struct instance (or an erased pointer this compile's tag table can
      * name) is the caller's answer; every other word is an integer. The
      * predicate is the same one `mojo_isinstance_p`'s int arm asks, so the
@@ -23600,23 +23448,23 @@ char *mojo_box_kind_name(int64_t w)
 {
     if (mojo_is_boxed(w)) {
         switch (((MojoBox *)(intptr_t)w)->kind) {
-            case 'n': return (char *)_str_lit("NoneType");
-            case 'b': return (char *)_str_lit("bool");
-            case 'd': return (char *)_str_lit("float");
-            case 'p': return (char *)_str_lit("str");
-            case 's': return (char *)_str_lit("bytes");
-            case 'l': return (char *)_str_lit("list");
+            case 'n': return (char *)"NoneType";
+            case 'b': return (char *)"bool";
+            case 'd': return (char *)"float";
+            case 'p': return (char *)"str";
+            case 's': return (char *)"bytes";
+            case 'l': return (char *)"list";
             default:  break;   /* 'i', 'v', an id() token: integers */
         }
-        return (char *)_str_lit("int");
+        return (char *)"int";
     }
-    if (mojo_is_registered_dict(w)) return (char *)_str_lit("dict");
-    if (mojo_is_registered_set(w)) return (char *)_str_lit("set");
-    if (mojo_is_registered_bytes(w)) return (char *)_str_lit("bytes");
+    if (mojo_is_registered_dict(w)) return (char *)"dict";
+    if (mojo_is_registered_set(w)) return (char *)"set";
+    if (mojo_is_registered_bytes(w)) return (char *)"bytes";
     if (mojo_is_registered_list(w))
-        return (char *)_str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
-    if (mojo_boxed_is_str(w)) return (char *)_str_lit("str");
-    return (char *)_str_lit("int");
+        return mojo_is_tuple((MojoList *)(intptr_t)w) ? (char *)"tuple" : (char *)"list";
+    if (mojo_boxed_is_str(w)) return (char *)"str";
+    return (char *)"int";
 }
 
 /* The return KIND of a first-class callable, keyed by its function pointer
@@ -26172,13 +26020,14 @@ int64_t mojo_gen_handle_value(int64_t w)
  * `next(x)` where `x` is a word of unknown kind: a generator handle the run time has been told
  * about (`mojo_gen_note*`, `mojo_gen_call_with`, a dynamic call) is stepped one value; anything
  * else is not an iterator. StopIteration (or the default) when it is exhausted. */
+#define _MOJO_EXC_TAG_STOPITERATION 590612416
 int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
 {
     if (mojo_is_listiter(w)) {
         MojoListIter *it = (MojoListIter *)(intptr_t)w;
         if (it->pos >= mojo_list_len(it->l)) {
             if (has_default) return dflt;
-            char *m = strdup("");
+            char *m = strdup("StopIteration");
             mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
             mojo_exc_msg_set(m);
             mojo_exc_obj_set(m);
@@ -26196,7 +26045,7 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
     void *h = (void *)(intptr_t)w;
     if (!((bool (*)(void *))sg->resume)(h)) {
         if (has_default) return dflt;
-        char *m = strdup("");
+        char *m = strdup("StopIteration");
         mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
         mojo_exc_msg_set(m);
         mojo_exc_obj_set(m);
