@@ -11,103 +11,107 @@ Parts 3a and 3b provide the prerequisites: `max.gpu.host` module shims and `Devi
 Both checks are **host/elaboration-side** — they run at compile time during offload lowering, before any device codegen. No GPU backend is needed.
 
 ## Acceptance
-- `enqueue_function_device_passable_closure_arg_error.mojo` (or a minimal reproducer) produces the expected type-compatibility diagnostic on both interpreter (`fire.py run`) and compiled (`fire.py <file>`) paths.
-- `enqueue_function_device_passable_closure_arg_layout_error.mojo` (or a minimal reproducer) produces the expected layout-size diagnostic with `host_args=` hint on both paths.
+- `enqueue_function_device_passable_closure_arg_error.mojo` (or a minimal reproducer) produces the expected type-compatibility diagnostic on both interpreter (`fire.py run`) and compiled (`fire.py <file>`) paths. **(Interpreter path done; compiled path open — see Status.)**
+- `enqueue_function_device_passable_closure_arg_layout_error.mojo` (or a minimal reproducer) produces the expected layout-size diagnostic with `host_args=` hint on both paths. **(Interpreter path done; compiled path open.)**
 - The diagnostics match the Modular FileCheck patterns:
   - Type mismatch: `constraint failed: argument #0 … is not encodable as the declared function argument type …`
   - Layout mismatch: `constraint failed: … encodes to 16 bytes but … is 32 bytes` + `host_args=` hint.
 
 ## Done when
-**Quick test (interpreter path)**:
+**Quick test (interpreter path) — PASSES (part 3c landed 2026-12-08):**
 ```
-python3 tools/memslot.py --gb 8 --label gpu-part3c-interp -- python3 fire.py run test_enqueue_type_mismatch.mojo
+python3 tools/memslot.py --gb 8 --label gpu-part3c-interp -- python3 test_gpu_offload_validation_part3c.py
 ```
-exits non-zero with the type-compatibility diagnostic in stderr.
+exits 0. That file holds the minimal reproducers below and asserts that the
+type-mismatch and layout-mismatch programs raise the two diagnostics (directly
+and through `fire.py run`), that a matching argument still launches, and that a
+`DeviceBuffer` is accepted for an `UnsafePointer` parameter.
 
-**Quick test (compiled path)**:
+**Quick test (compiled path) — STILL BLOCKED:**
 ```
-python3 tools/memslot.py --gb 8 --label gpu-part3c-compiled -- python3 fire.py test_enqueue_type_mismatch.mojo
+python3 tools/memslot.py --gb 8 --label gpu-part3c-compiled -- python3 fire.py .tmp/part3c_type_mismatch.mojo
 ```
-exits non-zero with the same diagnostic in stderr.
+must exit non-zero with the same diagnostic in stderr. Today it exits 1 with
+`unable to locate module 'max'` before any argument check can run (measured
+2026-12-08; the `std.gpu.host` spelling exits 1 with `unable to locate module
+'gpu'` too): the compiled path has neither the `max.gpu.host` alias (part 3a's
+remainder) nor a gpu host module the loader can find, and no enqueue argument
+validation is lowered by `gimple_codegen` / `mojo/backend_gimple`.
 
-**Test file**: `test_enqueue_type_mismatch.mojo` (to be added in `.tmp/` or as a test fixture) containing a minimal reproducer:
+**Reproducer** (`test_gpu_offload_validation_part3c.py`'s `TYPE_MISMATCH_SRC`):
 ```mojo
-from max.gpu.host import DeviceContext, DevicePassable
+from max.gpu.host import DeviceContext
 
-struct BadCapture:  # device encoding smaller than host layout
-    var x: Int
-    var y: Int
-    # ... constructed to trigger layout mismatch
 
-@kernel
-def my_kernel(capture: BadCapture):
-    pass
+def int_kernel(capture: Int):
+    print(capture)
 
-fn main():
+
+def main():
     var ctx = DeviceContext()
-    var closure = my_kernel[BadCapture(...)]  # capture with layout mismatch
-    ctx.enqueue_function(closure)  # should emit layout-size diagnostic
+    ctx.enqueue_function[int_kernel](Float32(1.5), grid_dim=1, block_dim=1)
 ```
-## Status (2026-12-08): BLOCKED on part 3b landing — planning round
+The layout reproducer (`LAYOUT_MISMATCH_SRC`) is the same shape with a
+32-byte `DevicePassable` struct declaring `comptime DeviceType =
+SIMD[DType.float32, 4]` (16 bytes).
 
-**Nothing of 3c is on master yet, and the check cannot be written on master.**
-Both validations read `DeviceTypeEncoder.size_of[T]()` and
-`host_layout_size[T]()`, which exist only on `work/bug-gpu-offload-validation-nvidia-part3b`
-(commit `460189bb1`, status `exited-ok`, not integrated). Master has no
-`DevicePassable`, no `DeviceTypeEncoder`, and no `constraint failed` text for
-`enqueue_function`. This worker's claim does not cover 3b's area
-(`myinterpreter.py` ~L5263-5590), so it did not cherry-pick or merge 3b.
+## Status (2026-12-08): interpreter path FIXED; compiled path still blocked
 
-**Measurement (3b branch, via `git archive 460189bb1` into a scratch dir):**
-`fire.py run` on a `struct BadCapture(DevicePassable): var x: Int; var y: Int`
-prints `size_of = 16` and `host_layout_size = 16`, exit 0. So the interpreter
-answers the two size queries; the 3c check has real numbers to compare.
+**Prerequisite landed in this branch.** Part 3b's `DevicePassable` /
+`DeviceTypeEncoder` machinery was not on master (its own branch could not be
+merged because it conflicted with part 3a's landed alias). This branch carries
+it — the part 3b doc is deleted with that fix and the machinery is pinned by
+`test_gpu_offload_validation_part3b.py` — so the 3c check has the one size
+model rather than a second copy.
 
-**Done-when reproducer is not valid Mojo as written.** It uses `@kernel`,
-`my_kernel[BadCapture(...)]` and `...` placeholders, and
-`test_enqueue_type_mismatch.mojo` does not exist. Replace it with a real
-reproducer (below) before the Done-when can be run. The Modular sources are the
-reference for the two cases:
-`enqueue_function_device_passable_closure_arg_error.mojo` and
-`enqueue_function_device_passable_closure_arg_layout_error.mojo`.
+**What part 3c itself landed (interpreter path).** `_mojo_check_enqueue_arguments`
+in `myinterpreter.py`, called at the top of `_MojoEnqueueFunctionCall.__call__`
+(the interpreter's elaboration point for `ctx.enqueue_function[kernel](...)`),
+before the simulated launch loop, so a bad capture never starts a launch:
 
-**Decisions needed (none blocks the plan; defaults given):**
-1. Where the check runs. Default: at enqueue time in
-   `_MojoEnqueueFunctionCall.__call__` (myinterpreter.py ~L4840), before the
-   serial launch loop, since the real check is elaboration-side and a launch
-   must not start on a bad argument. Alternative: a separate elaboration pass.
-   Default chosen.
-2. Interpreter-only first. Default: land the interpreter path first and make
-   the compiled path (`fire.py <file>`) a follow-up, since the compiled path has
-   no enqueue lowering today.
+- **Type check** — each positional capture's DEVICE ENCODING descriptor
+  (scalar kind+size, SIMD dtype+width, pointer, or struct name+size, with a
+  declared `comptime DeviceType` replacing the struct's own description) is
+  compared with the declared parameter type, resolved from the kernel's
+  `param_types` annotation in the function's defining scope. A mismatch
+  raises `constraint failed: argument #N of '<kernel>' of type '<arg>' is not
+  encodable as the declared function argument type '<declared>'`. A user
+  struct that does not conform to `DevicePassable` is refused the same way.
+- **Layout check** — a `DevicePassable` struct argument whose
+  `DeviceTypeEncoder.size_of` differs from its `host_layout_size` raises
+  `constraint failed: argument #N of '<kernel>' ('<T>') encodes to N bytes
+  but the host layout is M bytes; host_args=(...)`.
+- Both are deliberately conservative: an unannotated parameter, an
+  annotation that does not resolve, or a value with no modelled encoding is
+  skipped. That is what keeps the stdlib's own GPU kernels working
+  (`enqueue_function[_kernel](Int64(...))` — `Int` and `Int64` both encode as
+  a signed 64-bit scalar — and a `DeviceBuffer` passed to an `UnsafePointer`
+  parameter, since a buffer's device encoding IS a pointer).
 
-**Implementation plan (once 3b is on master):**
-- File: `myinterpreter.py`. Function: `_MojoEnqueueFunctionCall.__call__`.
-  Before the launch loop, for each positional arg `a` and declared parameter
-  type `P` of `self.kernel` (`MojoFunction.param_types`, L2797):
-  a. Type check: compare `_mojo_device_type_name(a)` with `P`; if the device
-     encoding of `a` (`DeviceTypeEncoder.size_of`) is not the declared type's
-     encoding, raise
-     `constraint failed: argument #<i> … is not encodable as the declared function argument type …`.
-  b. Layout check: for a `DevicePassable` `a`, compare
-     `size_of[type(a)]()` with `host_layout_size[type(a)]()`; on mismatch raise
-     `constraint failed: … encodes to N bytes but … is M bytes` with a
-     `host_args=` hint.
-  Both raised as the interpreter's existing compile-time-style error (see
-  `test_comptime_float_condition_diagnostic.py` for the `constraint failed`
-  shape).
-- Reuse 3b's `DeviceTypeEncoder` instance; do not add a second size model.
+**Measurement (this branch, every command under `tools/memslot.py --gb 8`):**
+- `test_gpu_offload_validation_part3c.py` — 7 tests OK, and the three bad
+  programs exit 0 when the check is disabled (fail-before proven).
+- `test_gpu_offload_validation_part3b.py` — 4 tests OK.
+- `test_regress_gpu_offload_validation_modular_part1.py` — 3 tests OK.
+- `python3 fire.py .tmp/part3c_probe.mojo` — exit 1, `unable to locate module
+  'max'` (the compiled-path blocker below, measured, not assumed).
 
-**Tests to add** (`test_gpu_offload_validation_part3c.py`, next to
-`test_gpu_offload_validation_part3b.py`):
-- Layout mismatch: a struct whose device type is smaller than its host layout
-  raises the `encodes to … bytes but … is … bytes` diagnostic. This must FAIL
-  before the fix (no check on master) and PASS after.
-- Type mismatch: a capture whose device type is not the declared parameter type
-  raises `is not encodable as the declared function argument type`.
-- Matching args launch normally (no false positive).
-- Done-when: the real reproducer via `python3 fire.py run` exits non-zero with
-  the diagnostic, under `python3 tools/memslot.py --gb 8 --label gpu-part3c-interp -- …`.
+**Still missing (compiled path only).** `fire.py <file>` cannot locate
+`max.gpu.host` at all, and the same program spelled `from std.gpu.host import
+DeviceContext` exits 1 with `unable to locate module 'gpu'` (both measured
+2026-12-08). The interpreter's host shim is a builtin namespace, not a module
+source tree the compiled loader can find, so the compiled path needs the
+`max.*` alias part 3a's doc describes AND a `std.gpu.host` module visible to
+`module_loader`/`emit_resolve`. Past that, the compiled backend lowers no
+enqueue argument validation:
+`mojo/backend_gimple/device_select.py`'s `KERNEL_REGISTRARS` only classifies
+the kernel. The check belongs at the enqueue lowering, sharing the part 3b
+size model (`DeviceTypeEncoder`'s `size_of`/`host_layout_size`) rather than
+re-deriving sizes in C emission; the `constraint failed` rendering already
+exists (`mojo/backend_gimple/emit_calls.py`'s comptime-assert arm).
 
-**Next step for whoever picks this up:** integrate `work/bug-gpu-offload-validation-nvidia-part3b`,
-then rebase/recreate this branch on master and implement the plan above.
+**Next step for whoever picks this up:** land part 3a's compiled-path
+`max.gpu.host` alias, then lower the same two checks at
+`enqueue_function[...]` in the compiled backend, answering the size queries
+through the shared part 3b model. The interpreter half is done and pinned; do
+not duplicate it.

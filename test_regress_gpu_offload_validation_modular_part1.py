@@ -7,9 +7,9 @@ the live parts (5-7) are told to look.  This test keeps the matrix from rotting
 and pins the two classifications that are checkable from the tree:
 
 - the `max.gpu`-import cases (bundle order, both enqueue/device-passable
-  closures, the end-to-end thunk) are blocked on module names this tree does
-  not resolve: the interpreter auto-stubs `std.*` but a program importing
-  `max.gpu.host` still fails with `No module named 'max'`;
+  closures, the end-to-end thunk) were blocked on module names this tree did
+  not resolve; part 3a aliases `max.gpu.host` onto the std.gpu.host shim, so
+  the import now resolves (pinned by `test_max_gpu_host_import_resolves_to_device_context`);
 - `simd_bad_size_lowering` is addressed: part 4's interpreter guard rejects
   widths 0/-1/3, and the compiled path now rejects them too (shared rule in
   `mojo/middle/simd_width.py`, pinned by `test_regress_gpu_offload_validation_modular_part4.py`).
@@ -86,17 +86,21 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
                     msg=f"{case} row has no part2/part3/part4/out-of-scope follow-up: {matches[0]}",
                 )
 
-    def test_max_gpu_import_is_still_unresolvable(self):
+    def test_max_gpu_host_import_resolves_to_device_context(self):
+        # Part 3a: `max.gpu.host` is a thin alias of the interpreter's
+        # std.gpu.host shim, so the Modular cases' import now resolves.
         (ROOT / ".tmp").mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(
             "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
         ) as f:
             f.write(
-                "from max.gpu.host import DeviceContext\n"
+                "from max.gpu.host import DeviceContext, DeviceBuffer, GPUInfo\n"
                 "\n"
                 "\n"
                 "def main():\n"
-                "    pass\n"
+                "    ctx = DeviceContext()\n"
+                "    info = GPUInfo.from_name['sm_90']()\n"
+                "    print('ok')\n"
             )
             path = Path(f.name)
         try:
@@ -107,7 +111,7 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
                     "--gb",
                     "8",
                     "--label",
-                    "gpu-part1-max",
+                    "gpu-part3a-max",
                     "--",
                     sys.executable,
                     "fire.py",
@@ -121,17 +125,12 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
             )
         finally:
             path.unlink(missing_ok=True)
-        combined = r.stdout + r.stderr
-        self.assertNotEqual(
+        self.assertEqual(
             r.returncode,
             0,
-            msg=f"expected max.gpu.host to remain unresolved\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+            msg=f"max.gpu.host import should resolve\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
         )
-        self.assertIn(
-            "No module named 'max'",
-            combined,
-            msg=f"expected ModuleNotFoundError for 'max'\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
-        )
+        self.assertIn("ok", r.stdout)
 
     def test_interpreter_simd_width_guard_is_intact(self):
         import myinterpreter

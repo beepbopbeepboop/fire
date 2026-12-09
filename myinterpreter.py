@@ -4844,6 +4844,10 @@ class _MojoEnqueueFunctionCall:
     def __call__(self, *args, grid_dim=1, block_dim=1, **kwargs):
         interpreter = self.interpreter
         kernel = self.kernel
+        # Elaboration-time argument validation (part 3c): the two passable-
+        # capture constraints are checked before the first simulated thread,
+        # so a bad argument never starts a launch.
+        _mojo_check_enqueue_arguments(kernel, args, kwargs)
         grid = _mojo_as_dim3(grid_dim)
         block = _mojo_as_dim3(block_dim)
         thread_idx = interpreter.scope.get('thread_idx')
@@ -5258,6 +5262,633 @@ def _mojo_simd_width_of(t):
     # Not hardware-accurate (real Mojo picks this per-target); 1 is at least
     # a self-consistent value (a "vector" of width 1 is just the scalar).
     return 1
+
+
+# --- DevicePassable / DeviceTypeEncoder (GPU offload validation part 3b) ---
+#
+# The interpreter-side model of real Mojo's `DevicePassable` trait and
+# `DeviceTypeEncoder` (see doc/mojo-manual-gpu.md's table: Int -> Int,
+# SIMD -> SIMD, DeviceBuffer -> a pointer, ...). No GPU backend is needed
+# to answer the two questions the enqueue-time validation in part 3c asks:
+#
+#   * HOST layout size of a type -- scalars at their byte size, pointers
+#     one word, SIMD `dtype_size * lanes`, and a struct as its fields in
+#     declaration order, each aligned up to its own alignment (capped at
+#     one word), the whole rounded up to the largest field alignment.
+#   * DEVICE encoding size -- the size of the type's declared device type
+#     (its `comptime DeviceType` alias) when it has one, else its host
+#     layout (identity encoding, the builtins' rule).
+#
+# A type is device-passable when it is one of those builtins, or a struct
+# that declared the trait (`struct S(DevicePassable):`, transitively).
+# Asking for the encoding size of anything else is a TypeError naming the
+# type, never a guessed number.
+_MOJO_SCALAR_SIZES_BY_NAME = {
+    'Bool': 1, 'Int8': 1, 'UInt8': 1, 'Float8_e3m4': 1,
+    'Int16': 2, 'UInt16': 2, 'Float16': 2, 'BFloat16': 2,
+    'Int32': 4, 'UInt32': 4, 'Float32': 4,
+    'Int': 8, 'UInt': 8, 'Int64': 8, 'UInt64': 8, 'Float64': 8,
+    'Int128': 16, 'UInt128': 16,
+    'Int256': 32, 'UInt256': 32,
+}
+
+_MOJO_POINTER_TYPE_NAMES = (
+    'UnsafePointer', 'MutUnsafePointer', 'ImmutUnsafePointer', 'DeviceBuffer',
+)
+
+
+def _mojo_device_type_name(t):
+    """A diagnostic-friendly name for a type (or instance) `t`."""
+    if isinstance(t, MojoInstance):
+        return t._mojo_class.name
+    if isinstance(t, MojoClass):
+        return t.name
+    if isinstance(t, _MojoSIMDCtor):
+        return 'SIMD[' + _mojo_device_type_name(t.dtype) + ', ' + str(t.width) + ']'
+    if isinstance(t, _MojoSIMD):
+        return 'SIMD[' + _mojo_device_type_name(t.dtype) + ', ' + str(t.width) + ']'
+    if isinstance(t, _MojoScalarType):
+        return t.name
+    if isinstance(t, _MojoIntType):
+        return 'Int'
+    if isinstance(t, _MojoUIntType):
+        return 'UInt'
+    if isinstance(t, _MojoBoolType):
+        return 'Bool'
+    if isinstance(t, (_MojoUnsafePointerType, _MojoPointer)):
+        return 'UnsafePointer'
+    if t is bool:
+        return 'Bool'
+    if t is int:
+        return 'Int'
+    if t is float:
+        return 'Float64'
+    if isinstance(t, bool):
+        return 'Bool'
+    if isinstance(t, int):
+        return 'Int'
+    if isinstance(t, float):
+        return 'Float64'
+    name = getattr(t, 'name', None)
+    if isinstance(name, str):
+        return name
+    return type(t).__name__
+
+
+def _mojo_device_resolve_type(t):
+    """An instance answers size/conformance queries for its type, the way
+    `size_of[SomeType]()` and `size_of(value)` agree in real Mojo."""
+    if isinstance(t, MojoInstance):
+        return t._mojo_class
+    if isinstance(t, _MojoSIMD):
+        return _MojoSIMDCtor(t.dtype, t.width)
+    return t
+
+
+def _mojo_device_passable_bases(cls, seen):
+    """Whether `cls` (a MojoClass) is, or transitively inherits, the
+    `DevicePassable` trait. Name-based, not identity-based: every
+    Interpreter builds its own shim trait object, and a struct defined in
+    a sibling module inherits THAT interpreter's object -- the name is
+    the one stable spelling across both."""
+    if cls.name == 'DevicePassable':
+        return True
+    if id(cls) in seen:
+        return False
+    seen.append(id(cls))
+    for base in cls.bases:
+        if isinstance(base, MojoClass) and _mojo_device_passable_bases(base, seen):
+            return True
+    return False
+
+
+def _mojo_is_device_passable(t):
+    """`DeviceTypeEncoder.is_device_passable[T]()` -- builtins that cross
+    to a device unchanged (the manual's table) and structs that declared
+    `DevicePassable` conformance."""
+    t = _mojo_device_resolve_type(t)
+    if isinstance(t, (_MojoScalarType, _MojoIntType, _MojoUIntType,
+                      _MojoBoolType, _MojoSIMDCtor, _MojoUnsafePointerType,
+                      _MojoPointer)):
+        return True
+    if t is bool or t is int or t is float:
+        return True
+    if isinstance(t, (bool, int, float)):
+        return True
+    if isinstance(t, MojoClass):
+        return _mojo_device_passable_bases(t, [])
+    return False
+
+
+def _mojo_scope_lookup_type(cls, name):
+    """The type object bound to `name` as seen from `cls`'s definition
+    scope, falling back to the interpreter's global (builtin) scope --
+    the same two scopes field defaults resolve in. None when unbound."""
+    scopes = []
+    def_scope = getattr(cls, 'def_scope', None)
+    if def_scope is not None:
+        scopes.append(def_scope)
+    interpreter = getattr(cls, 'interpreter', None)
+    if interpreter is not None:
+        scopes.append(interpreter.scope)
+    for scope in scopes:
+        try:
+            return scope.get(name)
+        except NameError:
+            pass
+    return None
+
+
+def _mojo_annotation_int(text, cls, what):
+    """A comptime count from an annotation (`4`, or a name bound to one)."""
+    text = text.strip()
+    try:
+        return int(text)
+    except ValueError:
+        value = _mojo_scope_lookup_type(cls, text)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    raise TypeError(f"cannot determine {what} from {text!r}: not an integer constant")
+
+
+def _mojo_split_annotation_args(inner):
+    """Split a subscript's argument text on top-level commas (nested
+    brackets stay together, e.g. `SIMD[DType.float32, 4]`)."""
+    args = []
+    depth = 0
+    current = ''
+    for ch in inner:
+        if ch == '[':
+            depth += 1
+        elif ch == ']':
+            depth -= 1
+        if ch == ',' and depth == 0:
+            args.append(current.strip())
+            current = ''
+        else:
+            current += ch
+    if current.strip():
+        args.append(current.strip())
+    return args
+
+
+def _mojo_annotation_layout_size(text, cls, field_name):
+    """Host layout size of one struct field, from its annotation text
+    (`Int`, `SIMD[DType.float32, 4]`, `Pair`, `UnsafePointer[Int]`, ...).
+    Names resolve through the defining class's scope to the very type
+    objects `_setup_builtins` created, so there is one size table (the
+    objects'), not a second copy keyed by spelling -- the name table
+    below is only the fallback for a scalar spelling no scope binds."""
+    if text is None:
+        # An unannotated `var x` field: one word, say so rather than guess
+        # a narrower size the annotation never promised.
+        return 8
+    text = text.strip()
+    bracket = text.find('[')
+    if bracket >= 0 and text.endswith(']'):
+        base = text[:bracket].strip()
+        args = _mojo_split_annotation_args(text[bracket + 1:-1])
+        if base == 'SIMD' and len(args) == 2:
+            return _mojo_annotation_layout_size(args[0], cls, field_name) * _mojo_annotation_int(args[1], cls, 'SIMD width')
+        if base == 'InlineArray' and len(args) == 2:
+            return _mojo_annotation_layout_size(args[0], cls, field_name) * _mojo_annotation_int(args[1], cls, 'InlineArray length')
+        if base == 'Tuple':
+            offset = 0
+            max_align = 1
+            for arg in args:
+                size = _mojo_annotation_layout_size(arg, cls, field_name)
+                align = size if size < 8 else 8
+                if align > max_align:
+                    max_align = align
+                offset = ((offset + align - 1) // align) * align + size
+            return ((offset + max_align - 1) // max_align) * max_align
+        if base in _MOJO_POINTER_TYPE_NAMES:
+            return 8
+        # A generic user type (`Foo[...]`): its layout is Foo's; the
+        # parameters this interpreter does not model cannot widen it here.
+        return _mojo_annotation_layout_size(base, cls, field_name)
+    if '.' in text:
+        head, tail = text.split('.', 1)
+        owner = _mojo_scope_lookup_type(cls, head.strip())
+        if owner is not None:
+            member = getattr(owner, tail.strip(), None)
+            if member is not None:
+                return _mojo_host_layout_size(member)
+    resolved = _mojo_scope_lookup_type(cls, text)
+    if resolved is not None:
+        return _mojo_host_layout_size(resolved)
+    if text in _MOJO_SCALAR_SIZES_BY_NAME:
+        return _MOJO_SCALAR_SIZES_BY_NAME[text]
+    raise TypeError(
+        f"cannot compute host layout size of field {field_name!r} "
+        f"annotated {text!r}: no such type in scope")
+
+
+def _mojo_host_layout_size(t, _seen=None):
+    """Host layout size in bytes (see the part-3b model above). Raises
+    TypeError for a type this interpreter does not size, rather than
+    inventing a number."""
+    t = _mojo_device_resolve_type(t)
+    if t is bool:
+        return 1
+    if t is int:
+        return 8
+    if t is float:
+        return 8
+    if isinstance(t, bool):
+        return 1
+    if isinstance(t, int):
+        return 8
+    if isinstance(t, float):
+        return 8
+    if isinstance(t, _MojoScalarType):
+        return t.size_bytes
+    if isinstance(t, (_MojoIntType, _MojoUIntType)):
+        return 8
+    if isinstance(t, _MojoBoolType):
+        return 1
+    if isinstance(t, _MojoSIMDCtor):
+        return _mojo_host_layout_size(t.dtype) * int(t.width)
+    if isinstance(t, (_MojoUnsafePointerType, _MojoPointer)):
+        return 8
+    if isinstance(t, MojoClass):
+        if _seen is None:
+            _seen = []
+        if id(t) in _seen:
+            raise TypeError(
+                f"cannot compute host layout size of {t.name!r}: "
+                f"recursive field type")
+        _seen = _seen + [id(t)]
+        offset = 0
+        max_align = 1
+        for f in t.fields:
+            if t.interpreter is None or not t.interpreter._is_instance(f, 'VarDecl'):
+                continue
+            size = _mojo_annotation_layout_size(getattr(f, 'type_ann', None), t, f.name)
+            align = size if size < 8 else 8
+            if align < 1:
+                align = 1
+            if align > max_align:
+                max_align = align
+            offset = ((offset + align - 1) // align) * align + size
+        return ((offset + max_align - 1) // max_align) * max_align
+    raise TypeError(
+        f"cannot compute host layout size of "
+        f"{_mojo_device_type_name(t)!r}: unsupported type in this interpreter")
+
+
+def _mojo_device_encoding_size(t, _seen=None):
+    """Device encoding size in bytes: the declared `DeviceType`'s size
+    when a passable type declares one, else the host layout (identity).
+    A type that is not device-passable at all is refused by name."""
+    t = _mojo_device_resolve_type(t)
+    if isinstance(t, MojoClass) and 'DeviceType' in t.comptime_aliases:
+        if _seen is not None and id(t) in _seen:
+            # `comptime DeviceType = Self` (or a cycle): identity encoding.
+            return _mojo_host_layout_size(t)
+        if _seen is None:
+            _seen = []
+        return _mojo_device_encoding_size(
+            t.comptime_aliases['DeviceType'], _seen + [id(t)])
+    if _mojo_is_device_passable(t):
+        return _mojo_host_layout_size(t)
+    raise TypeError(
+        f"{_mojo_device_type_name(t)!r} is not device-passable: declare "
+        f"`DevicePassable` conformance (`struct {_mojo_device_type_name(t)}(DevicePassable)`) "
+        f"and, when the device encoding differs from the host layout, a "
+        f"`comptime DeviceType` alias for the encoded type")
+
+
+class _MojoDeviceSizeQuery:
+    """One encoder query (`size_of`/`host_layout_size`/`is_device_passable`),
+    callable with a type or instance AND subscriptable in the
+    `size_of[T]()` spelling the `size_of` builtin already uses."""
+    def __init__(self, fn):
+        self._fn = fn
+
+    def __getitem__(self, type_arg):
+        return _MojoTypeInfoCall(self._fn, type_arg)
+
+    def __call__(self, type_arg):
+        return self._fn(type_arg)
+
+
+class _MojoDeviceTypeEncoder:
+    """Stand-in for real Mojo's `DeviceTypeEncoder`: the stateless query
+    object behind `std.gpu.host`/`max.gpu.host`'s export. One instance
+    per interpreter (like `DeviceContext`'s constructor binding), shared
+    by both module spellings."""
+    def __init__(self):
+        self.size_of = _MojoDeviceSizeQuery(_mojo_device_encoding_size)
+        self.device_encoding_size = self.size_of
+        self.host_layout_size = _MojoDeviceSizeQuery(_mojo_host_layout_size)
+        self.is_device_passable = _MojoDeviceSizeQuery(_mojo_is_device_passable)
+
+    def __repr__(self):
+        return 'DeviceTypeEncoder'
+
+    __str__ = __repr__
+
+
+# --- enqueue-time argument validation (GPU offload validation part 3c) ---
+#
+# `ctx.enqueue_function[kernel](args...)` ships every argument to the device
+# as a closure capture, so the two elaboration-time constraints Modular's
+# `enqueue_function_device_passable_closure_arg_*` cases exercise are
+# answerable here, from the part-3b `DeviceTypeEncoder` size model above:
+#
+#   1. a capture's DEVICE ENCODING must be the encoding of the declared
+#      parameter type -- a Float32 where the kernel declares Int is not
+#      encodable as that argument type (`..._arg_error.mojo`), and
+#   2. a `DevicePassable` capture whose device encoding differs in size from
+#      its host layout would cross to the device truncated or padded, so the
+#      two sizes must agree (`..._arg_layout_error.mojo`'s "encodes to 16
+#      bytes but ... is 32 bytes", plus the host argument list as a hint).
+#
+# Both checks are deliberately CONSERVATIVE: an unannotated parameter, an
+# annotation this interpreter cannot resolve, or a value with no modelled
+# encoding is skipped rather than guessed at. A false diagnostic on a good
+# program would be worse than a missing one, and it is what keeps the
+# stdlib's own GPU kernels -- `enqueue_function[_kernel](Int64(...))`, a
+# DeviceBuffer passed to an `UnsafePointer` parameter -- launching normally.
+
+
+def _mojo_scalar_encoding_kind(t):
+    """'bool'/'int'/'uint'/'float' for a scalar type or scalar value, else
+    None. The size is compared separately; the kind is what stops a
+    same-width Float32 from being accepted where Int32 is declared."""
+    if t is bool or isinstance(t, bool):
+        return 'bool'
+    if t is int or isinstance(t, int):
+        return 'int'
+    if t is float or isinstance(t, float):
+        return 'float'
+    if isinstance(t, _MojoBoolType):
+        return 'bool'
+    if isinstance(t, _MojoIntType):
+        return 'int'
+    if isinstance(t, _MojoUIntType):
+        return 'uint'
+    if isinstance(t, _MojoScalarType):
+        if t._is_float:
+            return 'float'
+        if t.name == 'Bool':
+            return 'bool'
+        if t.name.startswith('UInt'):
+            return 'uint'
+        return 'int'
+    return None
+
+
+def _mojo_scalar_encoding_size(t):
+    """The byte size of a scalar `_mojo_scalar_encoding_kind` accepted, or
+    None when it is not modelled. A plain Python scalar VALUE carries no
+    width here (`Int8(5)` is just `5`), so its slice is unknown rather than
+    a guessed 8 -- see `_mojo_encoding_compatible`."""
+    if t is bool or isinstance(t, (bool, _MojoBoolType)):
+        return 1
+    if isinstance(t, _MojoScalarType):
+        return t.size_bytes
+    if isinstance(t, _MojoFloat8Value):
+        return 1
+    return None
+
+
+def _mojo_encoding_compatible(actual, expected):
+    """Whether a capture's device encoding `actual` is encodable as the
+    declared type's `expected`. Same kind of thing (scalar/SIMD/pointer/
+    struct) is required, and for a scalar the KIND (int/uint/float/bool) is
+    decisive while a size is required to match only when both sides state
+    one: an argument's plain-Python scalar value has no width to compare,
+    so an `Int8(5)` capture must not be refused because the value looks
+    eight bytes wide."""
+    if actual is None or expected is None:
+        return True
+    if actual[0] != expected[0]:
+        return False
+    if actual[0] == 'scalar':
+        if actual[1] != expected[1]:
+            return False
+        return (actual[2] is None or expected[2] is None
+                or actual[2] == expected[2])
+    return actual == expected
+
+
+def _mojo_device_encoding_descriptor(t, _seen=None):
+    """A comparable description of the bytes `t` crosses to a device as:
+    ('scalar', kind, size), ('simd', kind, element_size, width),
+    ('pointer',), or ('struct', name, size) for an identity-encoded struct.
+    A struct that declares `comptime DeviceType` describes THAT type, which
+    is exactly the encoding a device sees. None when this interpreter cannot
+    model the value at all -- the caller then skips the check.
+
+    `_seen` breaks a `comptime DeviceType = Self` cycle back to the identity
+    encoding, the same fallback `_mojo_device_encoding_size` uses."""
+    t = _mojo_device_resolve_type(t)
+    if isinstance(t, _MojoSIMD):
+        return _mojo_device_encoding_descriptor(_MojoSIMDCtor(t.dtype, t.width))
+    if isinstance(t, _MojoSIMDCtor):
+        kind = _mojo_scalar_encoding_kind(t.dtype)
+        if kind is None:
+            return None
+        return ('simd', kind, _mojo_scalar_encoding_size(t.dtype), int(t.width))
+    if isinstance(t, (_MojoUnsafePointerType, _MojoPointer)):
+        return ('pointer',)
+    kind = _mojo_scalar_encoding_kind(t)
+    if kind is not None:
+        return ('scalar', kind, _mojo_scalar_encoding_size(t))
+    if isinstance(t, MojoClass):
+        if _seen is None:
+            _seen = []
+        if 'DeviceType' in t.comptime_aliases and id(t) not in _seen:
+            return _mojo_device_encoding_descriptor(
+                t.comptime_aliases['DeviceType'], _seen + [id(t)])
+        try:
+            return ('struct', t.name, _mojo_host_layout_size(t))
+        except TypeError:
+            return None
+    return None
+
+
+def _mojo_function_type_scopes(fn):
+    """The scopes an annotation on `fn` resolves against, nearest first:
+    the scope the function was defined in, then the interpreter's globals
+    (where the builtin scalar types live)."""
+    scopes = []
+    closure = getattr(fn, 'closure_scope', None)
+    if closure is not None:
+        scopes.append(closure)
+    interpreter = getattr(fn, '_interp', None)
+    if interpreter is not None:
+        scope = getattr(interpreter, 'scope', None)
+        if scope is not None:
+            scopes.append(scope)
+    return scopes
+
+
+def _mojo_lookup_type_name(name, scopes):
+    """The value `name` is bound to in the first scope that has it, or
+    None. `Scope.get` raises NameError (rather than answering None) for a
+    miss, so an unbound name is caught and the next scope tried."""
+    for scope in scopes:
+        try:
+            return scope.get(name)
+        except NameError:
+            continue
+    return None
+
+
+def _mojo_resolve_annotation_value(text, scopes):
+    """The type object an annotation spells, or None when it cannot be
+    resolved here. Handles a bare name (`Int`, a struct), a dotted member
+    (`DType.float32`), and a bracketed application (`SIMD[DType.float32, 4]`,
+    `UnsafePointer[Int, MutAnyOrigin]`)."""
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    bracket = text.find('[')
+    if bracket >= 0 and text.endswith(']'):
+        owner = _mojo_resolve_annotation_value(text[:bracket], scopes)
+        if owner is None:
+            return None
+        values = []
+        for arg in _mojo_split_annotation_args(text[bracket + 1:-1]):
+            value = _mojo_resolve_annotation_value(arg, scopes)
+            if value is None:
+                # A comptime count/bit-width argument (`4`), not a type.
+                try:
+                    value = int(arg.strip())
+                except ValueError:
+                    value = arg
+            values.append(value)
+        try:
+            if len(values) == 1:
+                return owner[values[0]]
+            return owner[tuple(values)]
+        except (TypeError, KeyError, IndexError, ValueError):
+            return owner
+    if '.' in text:
+        head, tail = text.split('.', 1)
+        owner = _mojo_resolve_annotation_value(head, scopes)
+        if owner is None:
+            return None
+        return getattr(owner, tail.strip(), None)
+    return _mojo_lookup_type_name(text, scopes)
+
+
+def _mojo_annotation_device_encoding(text, scopes):
+    """The device encoding descriptor of an annotation's type, or None when
+    the annotation does not resolve to something this engine can model."""
+    resolved = _mojo_resolve_annotation_value(text, scopes)
+    if resolved is None:
+        return None
+    return _mojo_device_encoding_descriptor(resolved)
+
+
+def _mojo_declared_positional_params(kernel):
+    """`kernel`'s declared positional parameter names, in order, up to the
+    first `*` (a variadic catch-all or a bare keyword-only separator). An
+    argument past that point has no single declared type to compare with."""
+    names = []
+    params = getattr(kernel, 'params', None)
+    if not params:
+        return names
+    for param in params:
+        if not isinstance(param, str) or param.startswith('*'):
+            break
+        names.append(param)
+    return names
+
+
+def _mojo_host_args_hint(args, kwargs):
+    """The `host_args=(...)` list of the enqueue's argument types, the hint
+    the layout diagnostic carries so the offending capture is identifiable
+    when several arguments are passed."""
+    parts = []
+    for value in args:
+        parts.append(_mojo_device_type_name(value))
+    for name in kwargs:
+        parts.append(name + '=' + _mojo_device_type_name(kwargs[name]))
+    if len(parts) == 1:
+        return 'host_args=(' + parts[0] + ',)'
+    return 'host_args=(' + ', '.join(parts) + ')'
+
+
+def _mojo_check_enqueue_layout(value, index, kernel_name, args, kwargs):
+    """The `..._arg_layout_error` constraint: a DevicePassable struct whose
+    DEVICE encoding size differs from its HOST layout size would arrive on
+    the device with bytes missing or invented, so the enqueue is refused
+    before the launch. Scalars, pointers and identity-encoded structs have
+    equal sizes and fall straight through."""
+    t = _mojo_device_resolve_type(value)
+    if not isinstance(t, MojoClass):
+        return
+    if not _mojo_is_device_passable(t):
+        return
+    try:
+        device = _mojo_device_encoding_size(t)
+        host = _mojo_host_layout_size(t)
+    except TypeError:
+        return
+    if device == host:
+        return
+    raise RuntimeError(
+        f"constraint failed: argument #{index} of '{kernel_name}' "
+        f"('{t.name}') encodes to {device} bytes but the host layout is "
+        f"{host} bytes; {_mojo_host_args_hint(args, kwargs)}")
+
+
+def _mojo_check_enqueue_arguments(kernel, args, kwargs):
+    """Validate an `enqueue_function[kernel](...)` call's captures before a
+    single simulated thread runs (the launch must not start on an argument
+    the device cannot accept). Raises the interpreter's `constraint failed`
+    diagnostic for a PROVABLE violation and returns None otherwise; a
+    kernel whose declaration is not visible here (a bound method, a
+    compiled-kernel value) is left unchecked."""
+    if not isinstance(kernel, MojoFunction):
+        return
+    scopes = _mojo_function_type_scopes(kernel)
+    if not scopes:
+        return
+    declared = _mojo_declared_positional_params(kernel)
+    param_types = getattr(kernel, 'param_types', None) or {}
+    kernel_name = getattr(kernel, 'name', None) or '<kernel>'
+    checked = []
+    index = 0
+    while index < len(args) and index < len(declared):
+        checked.append((index, declared[index], args[index]))
+        index += 1
+    for position in range(len(declared)):
+        name = declared[position]
+        if name in kwargs:
+            checked.append((position, name, kwargs[name]))
+    for index, param_name, value in checked:
+        # The layout constraint is a property of the CAPTURE itself (its
+        # device encoding vs its host bytes), so it holds whether or not the
+        # parameter is annotated.
+        _mojo_check_enqueue_layout(value, index, kernel_name, args, kwargs)
+        annotation = param_types.get(param_name)
+        if not annotation:
+            continue
+        expected = _mojo_annotation_device_encoding(annotation, scopes)
+        if expected is None:
+            continue
+        arg_type = _mojo_device_resolve_type(value)
+        if isinstance(arg_type, MojoClass) and not _mojo_is_device_passable(arg_type):
+            raise RuntimeError(
+                f"constraint failed: argument #{index} of '{kernel_name}' "
+                f"('{_mojo_device_type_name(arg_type)}') is not encodable as "
+                f"the declared function argument type '{annotation}': it "
+                f"does not conform to DevicePassable")
+        actual = _mojo_device_encoding_descriptor(arg_type)
+        if actual is None:
+            continue
+        if not _mojo_encoding_compatible(actual, expected):
+            raise RuntimeError(
+                f"constraint failed: argument #{index} of '{kernel_name}' "
+                f"of type '{_mojo_device_type_name(arg_type)}' is not "
+                f"encodable as the declared function argument type "
+                f"'{annotation}'")
 
 
 class _MojoCompilationTarget:
@@ -6771,7 +7402,12 @@ class Interpreter:
             cache[module_name] = namespace
             return namespace
 
-        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id'):
+        # `max.gpu.host` is Modular's public re-export of the same host
+        # surface (DeviceContext, DeviceBuffer, GPUInfo); it aliases the
+        # std.gpu.host shim so the Modular cases import the one
+        # implementation rather than a parallel copy.
+        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id',
+                           'max.gpu.host'):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(
@@ -6780,6 +7416,8 @@ class Interpreter:
                 HostBuffer=self.scope.get('DeviceBuffer'),
                 GPUInfo=self.scope.get('GPUInfo'),
                 AddressSpace=self.scope.get('AddressSpace'),
+                DevicePassable=self.scope.get('DevicePassable'),
+                DeviceTypeEncoder=self.scope.get('DeviceTypeEncoder'),
                 thread_idx=self.scope.get('thread_idx'),
                 block_idx=self.scope.get('block_idx'),
                 block_dim=self.scope.get('block_dim'),
@@ -7243,6 +7881,16 @@ class Interpreter:
         def _mojo_lane_id():
             return 0
         self.scope.define('lane_id', _mojo_lane_id)
+        # `DevicePassable` trait + `DeviceTypeEncoder` (part 3b). The trait
+        # is a fieldless MojoClass exactly like a `trait` definition
+        # (`execute_TraitDef`): `struct S(DevicePassable):` merges its
+        # (absent) fields/methods and records it in `bases`, which is how
+        # `_mojo_is_device_passable` recognises conformance. It declares
+        # no default `device_type` method -- a conforming struct that
+        # encodes differently says so with `comptime DeviceType = ...`,
+        # which is what `DeviceTypeEncoder.size_of` reads.
+        self.scope.define('DevicePassable', MojoClass('DevicePassable', [], {}, self))
+        self.scope.define('DeviceTypeEncoder', _MojoDeviceTypeEncoder())
         self.scope.define('MutUntrackedOrigin', None)
 
         def _origin_of(x, *args, **kwargs):
