@@ -2202,6 +2202,13 @@ MojoDictIter  *mojo_dict_iter_new(MojoDict *d);
 int            mojo_dict_iter_next(MojoDictIter *it);     /* 1=has entry, 0=done */
 char *mojo_dict_iter_key(MojoDictIter *it);
 int64_t mojo_dict_iter_key_kind(MojoDictIter *it);
+/* The current key's OBJECT for a container (tuple) key — the slot's owned
+ * `keyobj` copy — or NULL for every other key domain. A tuple key is filed
+ * under the str domain (its `T1...` content key is what `keykind` reports),
+ * so this accessor, not the kind, is what tells a tuple-unpacking loop
+ * target (`for a, b in grid`) that the iterable item is the tuple object
+ * rather than the content-key text. Borrowed: the slot owns it. */
+MojoList *mojo_dict_iter_key_obj(MojoDictIter *it);
 char *mojo_dict_slot_key(MojoDict *d, int64_t i);
 /* The double twin of that one: the emitted dict repr walks slots by index and
  * a double slot's bits are a pointer-shaped word, so reading one back as an

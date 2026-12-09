@@ -10907,12 +10907,26 @@ char *mojo_dict_iter_key(MojoDictIter *it)
 }
 
 /* The current key's DOMAIN (see `_DictSlot.keykind`): 0 = str, 1 = bytes,
-   2 = int, 3+ = container. Used by the codegen's starless-dict unpack
-   path to refuse non-str keys, matching CPython's
-   `cannot unpack non-iterable <type> object`. */
+   2 = int, 3 = None. A CONTAINER (tuple) key is filed under domain 0 — its
+   `T1...` content key is the slot's identity — with the tuple OBJECT kept
+   beside it in `keyobj` (see `mojo_dict_iter_key_obj` below), so the domain
+   alone cannot distinguish a tuple key from a str key. Used by the
+   codegen's starless-dict unpack path to refuse non-str/non-container keys,
+   matching CPython's `cannot unpack non-iterable <type> object`. */
 int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
 {
     return it->dict->slots[it->order[it->pos]].keykind;
+}
+
+/* The current key's OBJECT when the key is a container (a tuple): the
+   slot's owned copy (`_DictSlot.keyobj`), or NULL for a str/bytes/int/None
+   key. This is the object `mojo_dict_keys`/`mojo_dict_items` hand out for
+   the same slot, and what a tuple loop TARGET over the dict unpacks —
+   iterating a dict yields its keys, and a tuple key is itself iterable.
+   Borrowed: the slot owns the copy and frees it with the slot. */
+MojoList *mojo_dict_iter_key_obj(MojoDictIter *it)
+{
+    return (MojoList *)it->dict->slots[it->order[it->pos]].keyobj;
 }
 
 /* The current key as an INTEGER, for a loop over a Dict[Int, V]. An integer
