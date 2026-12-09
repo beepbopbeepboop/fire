@@ -617,8 +617,44 @@ def _async_gen_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) ->
             return False
     return True
 
+def async_method_key(struct_name: str, method_name: str) -> str:
+    """The `_async_api` key a compiled struct's `async def` METHOD is
+    registered under: `<Struct>.<method>`. A dot cannot occur in a Mojo
+    identifier, so a qualified key can never collide with a top-level
+    function's bare name, and two classes that each define `m` get two
+    keys (and two units, `_mojoasync_<Struct>_<m>`) instead of one slot
+    that the second definition silently overwrites. Written by module_gen's
+    async pass 2, read by `resolve_async_method_api` and cpp_core's await
+    arm -- the one place the spelling lives."""
+    return f"{struct_name}.{method_name}"
+
+
+def resolve_async_method_api(async_api: dict, method_name: str, recv_ctype: str | None) -> dict | None:
+    """The `_async_api` entry an `await <recv>.<method>(...)` dispatches to,
+    or None (the caller refuses the shape, it never guesses).
+
+    - Receiver's static type is a struct pointer (`A *`): only that struct's
+      own `<A>.<method>` entry can answer. A miss is None, NOT the entry of
+      some other class's `async def` of the same name -- that is the
+      wrong-unit dispatch this key scheme exists to prevent. A non-pointer
+      type (an int, a str...) can never be a struct method receiver, and its
+      `<T>.<method>` key cannot be registered, so it misses the same way.
+    - Receiver type unknown (None): answer only when exactly one registered
+      method unit carries that name, however many keys alias it (an
+      inherited method is registered under every subclass's key and is still
+      one unit). Two different units share the name -> None, which the
+      caller reports as an unsupported shape instead of emitting either.
+    """
+    if recv_ctype is not None:
+        if not TypeLattice.ends_in_star(recv_ctype):
+            return None
+        return async_api.get(async_method_key(_base_ctype(recv_ctype), method_name))
+    suffix = '.' + method_name
+    units = {id(v): v for k, v in async_api.items() if k.endswith(suffix)}
+    return next(iter(units.values())) if len(units) == 1 else None
+
 def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict | None=None,
-                      known: dict | None=None) -> str | None:
+                      known: dict | None=None, recv_ctype: str | None=None) -> str | None:
     """Resolves `await <call>`'s contributed scalar type when `<call>` is a
     bare, no-argument call to ANOTHER async function this same module
     compile has already itself lowered to the C++20-coroutine path
@@ -687,10 +723,11 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
         if known is not None and TypeLattice.is_word_or_cstr(known.get(call.func.name)):
             return 'int64_t'
         return None
-    # Step J: `await <recv>.<method>(...)` -- a compiled async METHOD, keyed by
-    # its bare name exactly as _cpx_await_expr's MemberExpr arm resolves it.
+    # Step J: `await <recv>.<method>(...)` -- a compiled async METHOD, resolved
+    # through its receiver's static type exactly as _cpx_await_expr's
+    # MemberExpr arm resolves it (see resolve_async_method_api).
     if isinstance(call.func, MemberExpr) and (async_api is not None):
-        api = async_api.get(call.func.member)
+        api = resolve_async_method_api(async_api, call.func.member, recv_ctype)
         return api.get('value_ctype') if api else None
     if isinstance(call.func, SubscriptExpr) and isinstance(call.func.obj, IdentExpr) and (closure_api is not None):
         api = closure_api.get(call.func.obj.name)
@@ -1408,7 +1445,10 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
             return 'int64_t'
         return 'char *'
     if isinstance(e, AwaitExpr):
-        return _await_call_ctype(e, async_api, closure_api, known)
+        _recv_ct = None
+        if isinstance(e.value, CallExpr) and isinstance(e.value.func, MemberExpr):
+            _recv_ct = _infer_simple_expr_ctype(e.value.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype, module_global_types)
+        return _await_call_ctype(e, async_api, closure_api, known, recv_ctype=_recv_ct)
     return None
 
 def _c_to_cpp_scalar_type(ctype: str) -> str:

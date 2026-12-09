@@ -179,8 +179,9 @@ Not done, and why program 2 (field-held, `async def first(self)`) is still open:
   receiver is typed (`_cpp_gen_self_fields`), with the reason in the message.
   The test pins that refusal.
 - Next step (exact): make async-method units struct-aware. This is the same
-  root as `bugs/CODEGEN_async_method_unit_name_collides_across_classes.md`
-  (methods are registered and named by bare name, with no receiver struct).
+  root as the async-method unit-name collision (methods were registered and
+  named by bare name, with no receiver struct; fixed by the `<Struct>.<method>`
+  key in `exprtypes.async_method_key`).
   Once `_gen_cpp_async_unit` receives the method's struct, seed
   `gen._cpp_gen_self_struct` / `_cpp_gen_self_fields` (as
   `_gen_cpp_generator_unit` does) and type `self` as `<Struct> *`. Then flip
