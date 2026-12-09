@@ -339,7 +339,7 @@ def starred_slot_name(slot: str) -> str:
 
 
 def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
-                            stop: str, slot_elem: str) -> None:
+                            stop: str, slot_elem, boxed: bool = False) -> None:
     """`name = <list_ptr>[start:stop]`, emitted as a real counted loop.
 
     GIMPLE has no slice expression and no variable-length array, so the
@@ -354,6 +354,14 @@ def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
     so the list the body goes on to read has the same element type as the
     row it came from.
 
+    `boxed=True` is the runtime-dispatched source: a container whose slots
+    have no static type of their own (a dict's tuple KEY in a mixed domain).
+    Each element is read BOXED and appended under its own kind
+    (`mojo_list_get_boxed` / `mojo_list_append_word`), so a str element stays
+    a str and an int stays an int, and `slot_elem` is ignored — the list
+    records no element type, and every reader asks the runtime what each
+    element is.
+
     Declares `name` as a `MojoList *` and records its element type: the body
     must be able to print/iterate/len it as the list Python bound, which is
     the whole point of the star. The declaration is NOT forced — each site's
@@ -365,7 +373,7 @@ def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
     _lp = _as_str(list_ptr)
     _nm = _as_str(name)
     gen._declare_var(_nm, 'MojoList *')
-    if slot_elem and not gimple_ctypes.TypeLattice.is_word(slot_elem):
+    if not boxed and slot_elem and not gimple_ctypes.TypeLattice.is_word(slot_elem):
         _elem_put(gen, _nm, slot_elem)
     _dst = gen._cname(_nm)
     _lst = gen._new_temp('MojoList *')
@@ -374,7 +382,10 @@ def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
     _i = gen._new_val('int64_t', _as_str(start))
     _cond = gen._new_bb(); _body = gen._new_bb(); _after = gen._new_bb()
     gen._loop_head(_i, _as_str(stop), _cond, _body, '', _after, False)
-    if gimple_ctypes.TypeLattice.list_suffix(slot_elem) == 'str':
+    if boxed:
+        _rd = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_lp, _i])
+        gen._void_call('mojo_list_append_word', [('MojoList *', _dst), ('int64_t', _rd)])
+    elif gimple_ctypes.TypeLattice.list_suffix(slot_elem) == 'str':
         _rd = gen._rt_call('char *', 'mojo_list_get_str', [_lp, _i])
         gen._void_call('mojo_list_append_str', [('MojoList *', _dst), ('char *', _rd)])
     elif gimple_ctypes.TypeLattice.is_double(gimple_ctypes.TypeLattice.list_suffix(slot_elem)):
@@ -451,7 +462,8 @@ def _single_loop_target_name(target):
     return None
 
 
-def _emit_starred_slot_from_cstr(gen, name: str, cstr: str, start, stop) -> None:
+def _emit_starred_slot_from_cstr(gen, name: str, cstr: str, start, stop,
+                                 dynamic: bool = False) -> None:
     """`name = [cstr[i] for i in range(start, stop)]` — the starred slot of a
     for target whose item is a C STRING, one 1-character string per element.
 
@@ -477,10 +489,17 @@ def _emit_starred_slot_from_cstr(gen, name: str, cstr: str, start, stop) -> None
     `cstr` is the item as a C string. It is `const char *` on the dict-key path
     (`mojo_dict_iter_key`), and `mojo_cstr_slice` takes `char *`, so the
     const is cast away here rather than at the call site.
+
+    `dynamic=True` is the mixed-domain text fallback: the same characters, but
+    the list's element type is left unrecorded, because the other branch of
+    the same loop fills this one name with boxed tuple elements
+    (`_emit_starred_slot_list(boxed=True)`). Each character is appended as a
+    str, which the runtime's kinds row records, so readers dispatch on it.
     """
     _nm = _as_str(name)
     gen._declare_var(_nm, 'MojoList *')
-    _elem_put(gen, _nm, 'char *')
+    if not dynamic:
+        _elem_put(gen, _nm, 'char *')
     _dst = gen._cname(_nm)
     _lst = gen._new_temp('MojoList *')
     gen._rt_into(_lst, 'mojo_list_new', [])
