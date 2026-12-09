@@ -359,6 +359,58 @@ class TestEnqueueValidationCompiledPath(unittest.TestCase):
                       msg=f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}")
         self.assertIn('host_args=(', r.stderr)
 
+    def test_type_mismatch_via_compiled_build(self):
+        # The build form has no interpreter fallback: the diagnostic and
+        # the non-zero exit are the compiled backend's own (its pass
+        # names the capture by its constructor spelling, `Float32`,
+        # where the interpreter's value model would say `Float64`).
+        (ROOT / ".tmp").mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
+        ) as f:
+            f.write(TYPE_MISMATCH_SRC)
+            path = Path(f.name)
+        out_path = ROOT / ".tmp" / "gpu-part3c-built-prog"
+        try:
+            r = subprocess.run(
+                [
+                    sys.executable,
+                    "tools/memslot.py",
+                    "--gb",
+                    "8",
+                    "--label",
+                    "gpu-part3c-build",
+                    "--",
+                    sys.executable,
+                    "fire.py",
+                    "build",
+                    "-o",
+                    str(out_path),
+                    str(path),
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        finally:
+            path.unlink(missing_ok=True)
+            out_path.unlink(missing_ok=True)
+        self.assertNotEqual(
+            r.returncode,
+            0,
+            msg=f"compiled build accepted a mismatched capture\n"
+                f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+        self.assertIn(
+            "constraint failed: argument #0 of 'int_kernel' of type "
+            "'Float32' is not encodable as the declared function "
+            "argument type 'Int'",
+            r.stderr,
+            msg=f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+        self.assertFalse(out_path.exists())
+
     def test_struct_type_mismatch_via_compiled_path(self):
         r = _run_fire_compile(
             STRUCT_TYPE_MISMATCH_SRC, "gpu-part3c-compiled-struct")

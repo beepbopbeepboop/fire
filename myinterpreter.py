@@ -23,6 +23,7 @@ import threading
 from dataclasses import dataclass, Field, MISSING
 import fire_compiler as N
 from mojo.middle.simd_width import is_valid_width as _simd_width_is_valid
+import mojo.middle.device_encoding as _mojo_device_encoding
 from mojo.middle.float8_dtype import FLOAT8_TYPE_NAMES as _FLOAT8_DTYPE_NAMES
 from mojo.middle.float8_dtype import SCALAR_TYPE_SPELLINGS as _SCALAR_DTYPE_SPELLINGS
 from mojo.middle.float8_dtype import conversion_message as _float8_conversion_message
@@ -5283,18 +5284,13 @@ def _mojo_simd_width_of(t):
 # that declared the trait (`struct S(DevicePassable):`, transitively).
 # Asking for the encoding size of anything else is a TypeError naming the
 # type, never a guessed number.
-_MOJO_SCALAR_SIZES_BY_NAME = {
-    'Bool': 1, 'Int8': 1, 'UInt8': 1, 'Float8_e3m4': 1,
-    'Int16': 2, 'UInt16': 2, 'Float16': 2, 'BFloat16': 2,
-    'Int32': 4, 'UInt32': 4, 'Float32': 4,
-    'Int': 8, 'UInt': 8, 'Int64': 8, 'UInt64': 8, 'Float64': 8,
-    'Int128': 16, 'UInt128': 16,
-    'Int256': 32, 'UInt256': 32,
-}
+# The scalar size table and pointer spellings live in the shared leaf
+# (`mojo/middle/device_encoding.py`) so the interpreter and the compiled
+# backend's part-3c validation size a type identically; the names here are
+# kept for the existing call sites below.
+_MOJO_SCALAR_SIZES_BY_NAME = _mojo_device_encoding.SCALAR_SIZES_BY_NAME
 
-_MOJO_POINTER_TYPE_NAMES = (
-    'UnsafePointer', 'MutUnsafePointer', 'ImmutUnsafePointer', 'DeviceBuffer',
-)
+_MOJO_POINTER_TYPE_NAMES = _mojo_device_encoding.POINTER_TYPE_NAMES
 
 
 def _mojo_device_type_name(t):
@@ -5413,23 +5409,10 @@ def _mojo_annotation_int(text, cls, what):
 
 def _mojo_split_annotation_args(inner):
     """Split a subscript's argument text on top-level commas (nested
-    brackets stay together, e.g. `SIMD[DType.float32, 4]`)."""
-    args = []
-    depth = 0
-    current = ''
-    for ch in inner:
-        if ch == '[':
-            depth += 1
-        elif ch == ']':
-            depth -= 1
-        if ch == ',' and depth == 0:
-            args.append(current.strip())
-            current = ''
-        else:
-            current += ch
-    if current.strip():
-        args.append(current.strip())
-    return args
+    brackets stay together, e.g. `SIMD[DType.float32, 4]`). The splitter
+    itself is the shared leaf's (`mojo/middle/device_encoding.py`), so
+    both engines cut an annotation the same way."""
+    return _mojo_device_encoding.split_annotation_args(inner)
 
 
 def _mojo_annotation_layout_size(text, cls, field_name):
@@ -5656,22 +5639,14 @@ def _mojo_scalar_encoding_size(t):
 
 def _mojo_encoding_compatible(actual, expected):
     """Whether a capture's device encoding `actual` is encodable as the
-    declared type's `expected`. Same kind of thing (scalar/SIMD/pointer/
-    struct) is required, and for a scalar the KIND (int/uint/float/bool) is
-    decisive while a size is required to match only when both sides state
-    one: an argument's plain-Python scalar value has no width to compare,
-    so an `Int8(5)` capture must not be refused because the value looks
-    eight bytes wide."""
-    if actual is None or expected is None:
-        return True
-    if actual[0] != expected[0]:
-        return False
-    if actual[0] == 'scalar':
-        if actual[1] != expected[1]:
-            return False
-        return (actual[2] is None or expected[2] is None
-                or actual[2] == expected[2])
-    return actual == expected
+    declared type's `expected`. Delegates to the shared leaf
+    (`mojo/middle/device_encoding.py`) so the interpreter and the compiled
+    backend apply one compatibility rule: same kind of thing is required,
+    and for a scalar the KIND is decisive while a size is required to
+    match only when both sides state one -- an argument's plain-Python
+    scalar value has no width to compare, so an `Int8(5)` capture must
+    not be refused because the value looks eight bytes wide."""
+    return _mojo_device_encoding.encoding_compatible(actual, expected)
 
 
 def _mojo_device_encoding_descriptor(t, _seen=None):
