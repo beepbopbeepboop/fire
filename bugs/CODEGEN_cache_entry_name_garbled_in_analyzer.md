@@ -75,6 +75,8 @@ pointer into a buffer that has since been reused (four bytes of noise, then
   `CPython analyzer.py bytecodes.c` vs the built `analyzer-bin bytecodes.c`.
   The 56 differing lines are all in the CacheEntry name field.
 - A separate defect found in the same investigation (membership of a
-  frozen-dataclass value in a set compares identity, not value) is filed as
-  `bugs/CODEGEN_frozen_struct_set_membership_by_identity.md`. Its effect on this
-  analyzer output was checked by a patched copy and did not explain these lines.
+  frozen-dataclass value in a set compared identity, not value) is FIXED
+  (`test_dataclass_value_eq_set_membership.py`). Its effect on this analyzer
+  output was checked by a patched copy and did not explain these lines; with
+  the fix the analyzer now builds, exits 0 and reaches this byte comparison,
+  which is why this doc's reproducer is `test_analyzer_build.py`.

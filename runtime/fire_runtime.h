@@ -2315,7 +2315,8 @@ void           mojo_dict_iter_free(MojoDictIter *it);
  * live at once for that one shape, and iteration, repr and the set
  * operations read the word back. */
 typedef struct {
-    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None */
+    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None,
+                    * 4 = struct value (val_i is its _SetStructElem *) */
     int32_t seq;   /* insertion order; see mojo_set_order_indices */
     int64_t val_i;
     char   *val_s;
@@ -2388,6 +2389,34 @@ void     mojo_set_remove_word(MojoSet *s, int64_t w);
 void     mojo_set_add_word(MojoSet *s, int64_t w);
 int      mojo_set_contains_word(MojoSet *s, int64_t w);
 void     mojo_set_discard_word(MojoSet *s, int64_t w);
+
+/* ── Struct-valued elements (set tag 4) ────────────────────────────────────
+ * A user struct is a set element by VALUE: two instances are the same member
+ * when the struct's own `__hash__` values agree and its own `__eq__` says
+ * so. The codegen supplies both — `_mojo_struct_eq_<S>` is a typed wrapper
+ * around the concrete `__eq__` symbol, `hash` is that struct's own
+ * `__hash__` result, and `repr` its element-repr shim (NULL for a struct
+ * that gets none). `type` is the struct's NAME and is the element's domain:
+ * a probe only ever calls `eq` across slots of the same type, so one type's
+ * comparator can never read another type's layout.
+ *
+ * The eq/repr parameters are `void *` for the same reason
+ * `mojo_list_set_elem_repr`'s is: the only legal spelling of a function
+ * pointer in this codegen's generated C is the `_funcptr_<name>` static,
+ * which is a `void *`. */
+void     mojo_set_add_struct(MojoSet *s, void *ptr, int64_t hash,
+                             char *type, void *eq, void *repr);
+int      mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
+                                  char *type, void *eq);
+void     mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
+                                 char *type, void *eq);
+void     mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
+                                char *type, void *eq);
+/* The fresh spelling of the struct element in slot `idx` (`{Tok(...)}` via the
+ * element-repr shim, or `<Tok object>` when the struct got no shim). ONE
+ * implementation, read by the emitted `_mojo_repr_set`, the boxed-set arm and
+ * `mojo_set_print`, so a set of struct values never prints an address. */
+char    *mojo_set_struct_slot_repr(MojoSet *s, int64_t idx);
 
 int64_t *mojo_set_order_indices(MojoSet *s);
 

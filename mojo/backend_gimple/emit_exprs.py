@@ -10926,6 +10926,14 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
     elif gimple_ctypes.TypeLattice.is_set(rt):
         # Route through _emit_call so global/_slit_ args are loaded into locals
         # first (GIMPLE: a call argument must be a local, not a global decl).
+        # A STRUCT needle with value equality is a tag-4 member (its own
+        # `__hash__` + `__eq__`), not an int slot holding a pointer: without
+        # this arm `d in calls` compared ADDRESSES, so an equal-but-distinct
+        # dataclass value was reported absent (and the analyzer's
+        # check_escaping_calls saw a false hit for an unequal one).
+        if gimple_ctypes.TypeLattice.ends_in_star(xt) and gmp.struct_set_eq_shim(gen, xt):
+            if ginf.emit_set_probe_struct(gen, 'contains', rv, xt, xv, ti):
+                return _in_question_result(gen, ti, negate)
         if gimple_ctypes.TypeLattice.is_bytes(xt):
             gen._emit_call('int', ti, 'mojo_set_contains_bytes',
                            [('MojoSet *', rv), ('MojoBytes *', xv)])
@@ -12437,6 +12445,16 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
             gen._emit_call('void', '', 'mojo_set_add_none', [('MojoSet *', t)])
             continue
         et, ev = gen.lower_expr(el)
+        # A struct value joins the set under its value equality (tag 4). Must
+        # come before the generic int arm, which stored the pointer bits and
+        # matched by address.
+        if gimple_ctypes.TypeLattice.ends_in_star(et) and ginf.emit_set_add_struct(gen, t, et, ev):
+            # The set's element type is the struct pointer, so iteration
+            # (`for tok in calls:`) reads each element back as that type.
+            if t not in gen._elem_types:
+                _elem_put(gen, t, et)
+            ginf.note_set_elem_kind(gen, t, 'w')
+            continue
         if gimple_ctypes.TypeLattice.is_bytes(et):
             # A bytes element needs its own set slot domain (tag 2), not the
             # int slot that stores raw pointers — otherwise `{b'a'}` and
