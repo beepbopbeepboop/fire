@@ -4629,6 +4629,13 @@ UNREGISTERED = {
     # check wants them named rather than silently unrun.
     'test_filter_forward_consumer_runtime.py': _STANDALONE_TEST_REASON,
     'test_parse_table_consumer_runtime.py': _STANDALONE_TEST_REASON,
+    # The union consumer pin (2026-12-08): one real c-analyzer program that
+    # imports `c_common.scriptutil` (an imported module's coroutine
+    # companion must compile), `c_analyzer.match.filter_forward` and
+    # `c_common.tables`' read_table/parse_table (cross-module generator
+    # routing + the home-registry spelling fix), compared against CPython on
+    # the same source. Run directly; ~30 s, 0.9 GB (measured at landing).
+    'test_c_analyzer_plan_shapes_pinned.py': _STANDALONE_TEST_REASON,
     # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
     # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
     # constructors/accessors and the marker-ordering fix in

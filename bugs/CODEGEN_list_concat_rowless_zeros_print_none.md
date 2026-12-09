@@ -17,6 +17,36 @@ other-side program, so the gate never saw it). Filed per the worker rule
 A positive int in the row-less side survives (`[0, 1] + [None]` keeps the
 `1`); only the `0` slots are lost. That asymmetry is the clue.
 
+## Second manifestation: a listed generator tuple (measured 2026-12-09)
+
+The same regression shows with no `+` at all: a generator yielding integer
+tuples, collected into a list and printed, loses a `0` slot to `None`.
+`test_gimple_generator_runner.py`'s `generator_tuple_of_ints_repr_keeps_parens`
+is red on master because of it — a 5th failing case beyond the four in
+`bugs/SUITE_gimple_generator_runner_4_failing.md`:
+
+    def walk(n):
+        for i in range(2):
+            yield i, i * 2
+    def main():
+        print(list(walk(3)))
+    main()
+
+CPython / expected `[(0, 0), (1, 2)]`, compiled `[(0, None), (1, 2)]`: the
+FIRST tuple's SECOND slot (an int `0` following an int `0`) prints `None`;
+the first slot's `0` survives and the second tuple `(1, 2)` is correct. The
+asymmetry differs from the concat shape (there the uniform prior mislabels
+EVERY `0` on the row-less side; here only the slot after a `0` is lost), so
+whatever desyncs the inner tuple's kind record is a second face of the same
+`w == 0` / row-less-invariant regression. Verify a candidate fix flips this
+case too before closing this doc.
+
+Bisect (single-case driver on pristine `git archive` exports, 2026-12-09):
+`ea081a1c3` (be2d55e0e's parent) PASSES, `be2d55e0e` FAILS — commit-level
+confirmation of this doc's "REGRESSION of be2d55e0e" claim on the
+generator-tuple path as well as the concat path. The case was green at
+`ba32494a6` (2026-12-08), the SUITE ledger's baseline.
+
 ## Mechanism
 
 `mojo_list_concat` (runtime/fire_runtime.c ~6084) builds the result's kinds
@@ -77,7 +107,9 @@ A `tools/pydiff.py` case for `[0] + [None]`, `[0] + ["a"]`, `[0, 1] + [None]`
 prints CPython's answer, AND the full `test_pydiff_ratchet.py` stays 291/0
 AND `test_runtime_diff.py` / `test_ptr_registry.py` stay green (the `_fill`
 and `_slot_kind_derive` paths are shared). Adding the three programs to
-`tools/pydiff_ok.txt` locks them in.
+`tools/pydiff_ok.txt` locks them in. AND
+`test_gimple_generator_runner.py`'s `generator_tuple_of_ints_repr_keeps_parens`
+(the second manifestation above) flips green.
 
 ## Relation to the ratchet fix
 

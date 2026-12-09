@@ -82,8 +82,10 @@ Representative shapes (each is a codegen family, not a one-off):
    Python programs".
 
 Neither direction is a c-analyzer codegen fix.
-`bugs/C_ANALYZER_REMAINING_PLAN.md` carries the c-analyzer-side status and
-the per-part commits; the async-with gap found on the same path (`async with` lowered as a sync
+The c-analyzer-side status lives in its per-part commits and the pinned
+consumer tests (`test_c_analyzer_plan_shapes_pinned.py` plus the two
+per-part pins `test_parse_table_consumer_runtime.py` and
+`test_filter_forward_consumer_runtime.py`); the async-with gap found on the same path (`async with` lowered as a sync
 `with` on the stack-switch backend) is fixed: see `coro.py::_eligible_async_gen`.
 
 ## Re-measure

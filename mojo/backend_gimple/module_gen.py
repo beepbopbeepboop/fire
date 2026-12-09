@@ -112,6 +112,7 @@ import mojo.middle.funcs_shared as funcs_shared
 from mojo.middle.calls_shared import _callable_value_symbol
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
+from mojo.middle.funcs_shared import generator_home_spellings
 from mojo.middle.types import _TUPLE_ANN_BY_NAME, _unpack_target_leaf_names
 from mojo.middle.types import _BUILTIN_SCALAR_RET_CTYPES, _LIBM_FN_RETVALS
 from mojo.middle.types import PRESENCE_WORD, presence_bit, presence_word_count, presence_set_stmt
@@ -22875,7 +22876,11 @@ def gen_module_impl(self, stmts: list):
         }
         _gq = self._func_qualifier(s.name)
         if _gq:
-            self._generator_home_api[_gq + '::' + s.name] = self._generator_api[s.name]
+            # File under every spelling an importer's binding can derive for
+            # this same module, not just the canonical one — see
+            # `funcs_shared.generator_home_spellings`.
+            for _gqs in generator_home_spellings(self, _gq):
+                self._generator_home_api[_gqs + '::' + s.name] = self._generator_api[s.name]
         self.func_param_types[f"{base}_start"] = param_ctypes
         _gen_dflts = getattr(s, 'param_defaults', None) or {}
         if _gen_dflts:

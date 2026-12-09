@@ -1059,6 +1059,54 @@ main()
 """)
 
 
+def run_generator_tuple_unpack_reused_target_tests():
+    # The same reused-name defect as `run_sibling_loop_value_kind_tests`, but
+    # for a tuple-yielding generator: `_emit_generator_tuple_unpack` declared
+    # the target with `_declare_var`, which is first-decl-wins, and then chose
+    # the slot ACCESSOR from the name's EXISTING type (`vt`) instead of the
+    # slot's own static type. So a name an earlier loop had bound to a string
+    # read a boxed-word slot with `mojo_list_get_int` into a `char *` (printed
+    # the list pointer's bytes), and a name an earlier loop had bound to a list
+    # read an int/float/string slot through a `MojoList *` (SIGSEGV, or a
+    # pointer printed as a float). Each generator alone was always right; the
+    # defect needs the sibling loop that owns the stale declaration.
+    #
+    # Every case is oracle-compared against CPython on the same source.
+    for _case, _first, _yield_src in (
+            # An earlier string loop leaves `row` a `char *`; the slot's own
+            # static type is the int64_t default (a list literal at the yield
+            # site), which the generator boxes at run time.
+            ('str_then_word_list_slot', "['a']", "[1, 2]"),
+            # An earlier string loop leaves `row` a `char *`; a double slot
+            # must not be truncated through it.
+            ('str_then_double_slot', "['a']", "1.5"),
+            # An earlier list loop leaves `row` a `MojoList *`; the string and
+            # int slots must not be read through that pointer.
+            ('list_then_str_slot', "[[1]]", "'z'"),
+            ('list_then_int_slot', "[[1]]", "1"),
+            # An earlier int loop leaves `row` an `int64_t`; a double slot must
+            # not be coerced to an int word.
+            ('int_then_double_slot', "[1]", "1.5"),
+            # An earlier double loop leaves `row` a `double`; a string slot
+            # must not be stored as a double.
+            ('double_then_str_slot', "[1.5]", "'z'"),
+    ):
+        src = (
+            "def gen():\n"
+            f"    yield ({_yield_src}, 'f1')\n"
+            "\n"
+            "def main():\n"
+            f"    for row in {_first}:\n"
+            "        pass\n"
+            "    for row, fname in gen():\n"
+            "        print(row, fname)\n"
+            "\n"
+            "main()\n"
+        )
+        test_generator_matches_cpython(
+            'tuple_unpack_target_reused_' + _case, src, src)
+
+
 def run_next_return_position_tests():
     # `next(<generator>)` in a function's RETURN position used to be typed as
     # the scalar BOX, so the enclosing function declared `int64_t h(void)` and
@@ -7480,6 +7528,7 @@ def run_tests():
     run_next_method_tests()
     run_next_return_position_tests()
     run_sibling_loop_value_kind_tests()
+    run_generator_tuple_unpack_reused_target_tests()
     run_unary_minus_received_float_tests()
     run_module_global_generator_tests()
     run_nested_generator_capture_tests()
