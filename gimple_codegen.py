@@ -157,9 +157,11 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_list_set_int':          'void',
     'mojo_list_set_double':       'void',
     'mojo_list_set_str':          'void',
+    'mojo_list_set_word':         'void',
     'mojo_list_insert_int':       'void',
     'mojo_list_insert_double':    'void',
     'mojo_list_insert_str':       'void',
+    'mojo_list_insert_word':      'void',
     'mojo_list_slice':            'MojoList *',
     'mojo_list_concat':           'MojoList *',
     # dict

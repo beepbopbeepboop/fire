@@ -80,10 +80,11 @@ nets (extend is hot in stdlib code paths).
 
 ## Related
 
-`bugs/CODEGEN_list_slot_store_keeps_int_kind.md` is the sibling STORE-path
-bug (a subscript store keeps the list's static kind); its "Related" section
-also names a plain-append kinds-row desync doc that no longer exists on this
-tree (one of the 5 dangling citations `test_suite.py`'s dangling-refs check
-names — cited here by description, not by path, so this doc adds no new
-dangling citation). Distinct code path (extend), same invariant: one kind
-byte per slot, matching the slot's value.
+The sibling STORE-path bug — a subscript store keeping the list's static
+kind (`a[0] = "y"` on an all-int list printing the string's address) — is
+fixed, with its regression cases in `test_regress_list_slot_store_kind.py`;
+that bug's own "Related" section also named a plain-append kinds-row desync
+doc that no longer exists on this tree (one of the 5 dangling citations
+`test_suite.py`'s dangling-refs check names — cited here by description, not
+by path, so this doc adds no new dangling citation). Distinct code path
+(extend), same invariant: one kind byte per slot, matching the slot's value.

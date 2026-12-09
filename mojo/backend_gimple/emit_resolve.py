@@ -3874,6 +3874,22 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
 
 def _cast_for_list(gen, elem_type: str, val: str, suf: str) -> str:
     """Coerce a value to the API's expected type; always returns an lvalue (temp if cast needed)."""
+    if suf == 'word':
+        # `mojo_list_set_word` takes the value as a tagged int64_t word
+        # and stamps the kind the word carries (see `_list_store_suffix`
+        # in emit_stmts). A `_Bool` boxes (the 0/1 word alone cannot say
+        # 'b'); an untyped word passes through RAW — `_to_int64` would
+        # `mojo_box_int`-unwrap a may-be-box word and truncate a boxed
+        # double to its int value before the store could stamp 'd';
+        # anything else (a container/bytes/struct pointer) converts as
+        # the int arm's pointer cast does.
+        if gimple_ctypes.TypeLattice.is_bool(elem_type):
+            iv = gen._to_int64(elem_type, val)
+            return gen._call_expr('int64_t', 'mojo_box_from_bool',
+                                  [('int64_t', iv)])
+        if gimple_ctypes.TypeLattice.is_word(elem_type):
+            return gen._ensure_local('int64_t', val)
+        return gen._to_int64(elem_type, val)
     if gimple_ctypes.TypeLattice.is_c_int(suf):
         return gen._to_int64(elem_type, val)
     if gimple_ctypes.TypeLattice.is_double(suf):

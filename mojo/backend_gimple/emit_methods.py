@@ -8103,19 +8103,19 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         at, av = gen.lower_expr(args[1])
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv_}")
         elem = gen._elem_of(ov)
-        suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, ov))
-        if suf == 'str':
-            _, av_s = gen._char_to_cstr(at, av)
-            gen._emit_call('void', '', 'mojo_list_insert_str',
-                           [('MojoList *', ov), ('int64_t', idx64), ('char *', av_s)])
-        elif gimple_ctypes.TypeLattice.is_double(suf):
-            dv = gen._new_val('double', f"(double){av}" if not gimple_ctypes.TypeLattice.is_double(at) else av)
-            gen._emit_call('void', '', 'mojo_list_insert_double',
-                           [('MojoList *', ov), ('int64_t', idx64), ('double', dv)])
-        else:
-            nv = gen._to_int64(at, av)
-            gen._emit_call('void', '', 'mojo_list_insert_int',
-                           [('MojoList *', ov), ('int64_t', idx64), ('int64_t', nv)])
+        # The insert flavour follows the VALUE's kind, exactly as the
+        # subscript store's does (`_list_store_decision` in emit_stmts):
+        # choosing it from the list's element type truncated a double
+        # inserted into an all-int list to its int part under kind 'i',
+        # and stored a string's pointer as an int word. A value whose
+        # kind only its word carries takes `mojo_list_insert_word`.
+        from mojo.backend_gimple.emit_stmts import _list_store_suffix, _note_list_store_kinds
+        suf = _list_store_suffix(gen, at, elem, av)
+        ev_cast = gen._cast_for_list(at, av, suf)
+        _note_list_store_kinds(gen, ov, elem, at, av, suf)
+        _vt = 'double' if suf == 'double' else 'char *' if suf == 'str' else 'int64_t'
+        gen._emit_call('void', '', f'mojo_list_insert_{suf}',
+                       [('MojoList *', ov), ('int64_t', idx64), (_vt, ev_cast)])
         return 'int', gen._new_val('int', '0')
     if method == 'append' and args:
         at, av = gen.lower_expr(args[0])
