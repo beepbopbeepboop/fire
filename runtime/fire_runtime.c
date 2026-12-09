@@ -20472,30 +20472,32 @@ MojoTStrInterpolation *mojo_interpolation_new(void *value, char *expression, cha
 }
 
 MojoTStrTemplate *mojo_template_new(char **strings, MojoTStrInterpolation **interpolations, int64_t count) {
+    if (count < 0) count = 0;
     MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
-    
     t->count = count;
-    
-    // Allocate and copy strings array (count + 1 strings)
-    t->strings = (char **)malloc((count + 1) * sizeof(char *));
-    if (!t->strings) { free(t); return NULL; }
+    /* calloc: the error paths call mojo_template_free, which walks every slot,
+     * so a half-built template must not carry uninitialized pointers. */
+    t->strings = (char **)calloc((size_t)count + 1, sizeof(char *));
+    t->interpolations = count > 0
+        ? (MojoTStrInterpolation **)calloc((size_t)count,
+                                           sizeof(MojoTStrInterpolation *))
+        : NULL;
+    if (!t->strings || (count > 0 && !t->interpolations)) {
+        mojo_template_free(t);
+        return NULL;
+    }
     for (int64_t i = 0; i <= count; i++) {
-        t->strings[i] = strings[i] ? strdup(strings[i]) : strdup("");
+        const char *s = (strings && strings[i]) ? strings[i] : "";
+        t->strings[i] = strdup(s);
+        if (!t->strings[i]) { mojo_template_free(t); return NULL; }
     }
-    
-    // Allocate and copy interpolations array
-    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
-    if (!t->interpolations) { 
-        for (int64_t i = 0; i <= count; i++) free(t->strings[i]);
-        free(t->strings);
-        free(t); 
-        return NULL; 
-    }
+    /* The Template takes OWNERSHIP of the Interpolation structs (the header
+     * documents that; mojo_template_free releases them). */
     for (int64_t i = 0; i < count; i++) {
-        t->interpolations[i] = interpolations[i];
+        t->interpolations[i] = (interpolations && interpolations[i])
+            ? interpolations[i] : NULL;
     }
-    
     return t;
 }
 
@@ -20534,121 +20536,132 @@ int64_t mojo_template_count(MojoTStrTemplate *t) {
 }
 
 /* ── Simplified Template construction from evaluated parts ──────────────────
- * Builds a Template from a template text with numbered placeholders and
- * evaluated interpolation values. This is easier to call from GIMPLE than
- * the full mojo_template_new which requires pre-built arrays.
- * 
- * template_text: the full template with numbered placeholders like "hello {0} world"
- * count: number of interpolations
- * values: array of evaluated interpolation values (void* boxed words)
- * expressions: array of expression texts (owned, will be strdup'd)
- * conversions: array of conversion chars (or 0 for none)
- * format_specs: array of format spec strings (owned, will be strdup'd)
- * 
- * The function parses template_text to find {0}, {1}, etc. placeholders and
- * builds the strings array and interpolations array accordingly. */
-MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
+ * Builds a Template from the template text the gimple lowering emits and the
+ * evaluated interpolation values it passes alongside it. This is easier to
+ * call from GIMPLE than the full mojo_template_new, which requires the caller
+ * to build the `strings` array itself.
+ *
+ * template_text: literal text with `{N}` markers where each runtime
+ *                interpolation goes, e.g. "hello {0} world"
+ * count: number of interpolations (the arrays below have exactly this length)
+ * values: evaluated interpolation values (void* boxed words)
+ * expressions: expression texts (copied; the caller keeps ownership)
+ * conversions: conversion chars, or 0 for none
+ * format_specs: format-spec strings (copied; may be "")
+ *
+ * CONTRACT: the Nth `{digits}` marker IN TEXT ORDER takes `values[N]`. The
+ * NUMBER INSIDE the marker is decoration, not an array index.
+ *
+ * That distinction is the whole bug this shape used to have. The lowering
+ * folds an interpolation at compile time when it can (`t"a {1 + 1} b {x}"`
+ * becomes the literal "a 2 b {x}"), so the surviving markers keep their
+ * ORIGINAL numbers while the value arrays are compacted to just the runtime
+ * ones: "a 2 b {1} c" arrives with count == 1 and one value at index 0. Using
+ * the marker's number as the array index read `values[1]` (out of bounds) and
+ * skipped creating the interpolation because `1 < 1` was false, leaving the
+ * `interpolations[]` slot uninitialized for mojo_template_free to free as if
+ * it were a real pointer.
+ *
+ * A value with no marker at all is still kept, after the literal text, in
+ * array order (the self-documenting shape `t"x={x=}"` reaches the runtime as
+ * "x=x=" with one value and no marker); dropping it silently is never right.
+ * The interpolation array is therefore always fully initialized, whatever the
+ * text contains.
+ *
+ * The one thing this text encoding cannot express is a LITERAL `{digits}`
+ * sequence in a t-string: it is indistinguishable from a marker (a source
+ * `t"{{0}} {x}"` arrives as "{0} {0}"). The arrays API (mojo_template_new) is
+ * the shape that has no such ambiguity; this builder exists for the current
+ * lowering, which has the ambiguity. */
+MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count,
                                           void **values, char **expressions,
                                           char *conversions, char **format_specs) {
+    if (!template_text) template_text = "";
+    if (count < 0) count = 0;
+
     MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
-    
-    // Parse template_text to extract string parts and placeholder positions
-    // Format: "literal {0} literal {1} literal"
-    // We need to split on {N} patterns
-    
-    // Count placeholders first
-    int64_t placeholder_count = 0;
-    for (char *p = template_text; *p; p++) {
-        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
-            placeholder_count++;
-        }
-    }
-    
-    if (placeholder_count != count) {
-        // Mismatch - fall back to simple split
-        // For now, just treat the whole thing as one string
-        t->count = 0;
-        t->strings = (char **)malloc(sizeof(char *));
-        t->strings[0] = strdup(template_text);
-        t->interpolations = NULL;
-        return t;
-    }
-    
     t->count = count;
-    
-    // Extract string parts between placeholders
-    t->strings = (char **)malloc((count + 1) * sizeof(char *));
-    if (!t->strings) { free(t); return NULL; }
-    
-    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
-    if (!t->interpolations) { free(t->strings); free(t); return NULL; }
-    
+    /* calloc, not malloc: on either error path below `mojo_template_free`
+     * walks every slot, and a half-built template must not contain
+     * uninitialized pointers. */
+    t->strings = (char **)calloc((size_t)count + 1, sizeof(char *));
+    t->interpolations = count > 0
+        ? (MojoTStrInterpolation **)calloc((size_t)count,
+                                           sizeof(MojoTStrInterpolation *))
+        : NULL;
+    if (!t->strings || (count > 0 && !t->interpolations)) {
+        mojo_template_free(t);
+        return NULL;
+    }
+
+    int64_t str_idx = 0;      /* next strings[] slot */
+    int64_t interp_idx = 0;   /* next interpolations[] slot */
     char *p = template_text;
     char *start = p;
-    int64_t str_idx = 0;
-    int64_t interp_idx = 0;
-    
-    while (*p) {
-        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
-            // Found a placeholder
-            int placeholder_num = p[1] - '0';
-            // Check for multi-digit
-            char *p2 = p + 2;
-            while (*p2 >= '0' && *p2 <= '9') {
-                placeholder_num = placeholder_num * 10 + (*p2 - '0');
-                p2++;
-            }
-            if (*p2 == '}') {
-                // Found complete placeholder {N}
-                size_t len = p - start;
-                if (len > 0 || str_idx == 0) {
-                    t->strings[str_idx] = (char *)malloc(len + 1);
-                    memcpy(t->strings[str_idx], start, len);
-                    t->strings[str_idx][len] = '\0';
-                } else {
-                    t->strings[str_idx] = strdup("");
-                }
-                str_idx++;
-                
-                // Create interpolation
-                if (placeholder_num < count) {
-                    MojoTStrInterpolation *interp = (MojoTStrInterpolation *)malloc(sizeof(MojoTStrInterpolation));
-                    if (!interp) { continue; }
-                    
-                    interp->value = values ? values[placeholder_num] : NULL;
-                    interp->expression = expressions ? strdup(expressions[placeholder_num]) : strdup("");
-                    interp->conversion = conversions ? conversions[placeholder_num] : 0;
-                    interp->format_spec = format_specs ? strdup(format_specs[placeholder_num]) : strdup("");
-                    
-                    t->interpolations[interp_idx] = interp;
-                    interp_idx++;
-                }
-                
-                p = p2 + 1;
-                start = p;
-                continue;
-            }
-        }
-        p++;
-    }
-    
-    // Last string part
-    size_t len = p - start;
-    if (len > 0 || str_idx == 0) {
+    while (*p && interp_idx < count) {
+        if (p[0] != '{' || p[1] < '0' || p[1] > '9') { p++; continue; }
+        char *q = p + 1;
+        while (*q >= '0' && *q <= '9') q++;
+        if (*q != '}') { p++; continue; }
+        /* `p..q` is a complete {digits} marker: the literal before it is
+         * strings[str_idx] and the marker is interpolations[interp_idx]. */
+        size_t len = (size_t)(p - start);
         t->strings[str_idx] = (char *)malloc(len + 1);
+        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
         memcpy(t->strings[str_idx], start, len);
         t->strings[str_idx][len] = '\0';
-    } else {
-        t->strings[str_idx] = strdup("");
+        str_idx++;
+
+        /* One construction path: mojo_interpolation_new owns the copies. */
+        MojoTStrInterpolation *interp = mojo_interpolation_new(
+            values ? values[interp_idx] : NULL,
+            (expressions && expressions[interp_idx]) ? expressions[interp_idx] : "",
+            conversions ? conversions[interp_idx] : 0,
+            (format_specs && format_specs[interp_idx]) ? format_specs[interp_idx] : "");
+        if (!interp) { mojo_template_free(t); return NULL; }
+        t->interpolations[interp_idx] = interp;
+        interp_idx++;
+
+        p = q + 1;
+        start = p;
     }
-    
-    // Fill any missing strings
-    while (str_idx <= count) {
-        t->strings[str_idx] = strdup("");
+
+    /* The final literal: everything from the last consumed marker (or the
+     * whole text when there was none) to the END OF THE TEXT. It must be
+     * measured against the end, not against `p`: the marker loop stops as
+     * soon as the last value is consumed, leaving `p` in the middle of the
+     * trailing literal. Writing it at str_idx and THEN padding from str_idx
+     * (rather than str_idx + 1) is what used to overwrite it with "" and drop
+     * every trailing literal ("x={x} tail" lost " tail"). */
+    {
+        size_t len = (size_t)((template_text + strlen(template_text)) - start);
+        t->strings[str_idx] = (char *)malloc(len + 1);
+        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
+        memcpy(t->strings[str_idx], start, len);
+        t->strings[str_idx][len] = '\0';
         str_idx++;
     }
-    
+
+    /* Values the text had no marker for (self-documenting interpolations):
+     * keep them, each followed by an empty literal slot, so the Template
+     * carries every value and every slot is initialized. */
+    while (interp_idx < count) {
+        /* One construction path: mojo_interpolation_new owns the copies. */
+        MojoTStrInterpolation *interp = mojo_interpolation_new(
+            values ? values[interp_idx] : NULL,
+            (expressions && expressions[interp_idx]) ? expressions[interp_idx] : "",
+            conversions ? conversions[interp_idx] : 0,
+            (format_specs && format_specs[interp_idx]) ? format_specs[interp_idx] : "");
+        if (!interp) { mojo_template_free(t); return NULL; }
+        t->interpolations[interp_idx] = interp;
+        interp_idx++;
+
+        t->strings[str_idx] = strdup("");
+        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
+        str_idx++;
+    }
+
     return t;
 }
 

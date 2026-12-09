@@ -4594,6 +4594,14 @@ UNREGISTERED = {
     # check wants them named rather than silently unrun.
     'test_filter_forward_consumer_runtime.py': _STANDALONE_TEST_REASON,
     'test_parse_table_consumer_runtime.py': _STANDALONE_TEST_REASON,
+    # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
+    # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
+    # constructors/accessors and the marker-ordering fix in
+    # mojo_template_build_simple (a trailing literal was dropped and a marker's
+    # number was used as a value-array index). Added next to its fix by a round
+    # told not to register in tools/suite.py; 0.1 GB and a few seconds, so it
+    # wants a bucket beside `runtimere`.
+    'test_runtime_template.py': _STANDALONE_TEST_REASON,
     # The whole-closure typed-IR lint (2026-12-06): it dumps fire.py's own
     # closure (~10 minutes, the same compile `make bootstrap` stage1 runs)
     # before linting it, so it is a hand-run diagnostic rather than a `check`
