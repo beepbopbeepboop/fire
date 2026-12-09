@@ -7,6 +7,35 @@ runs that predate `prooflib`'s first build. Baseline measured: **24 failed / 292
 passed** (`python3 tools/memslot.py --gb 8 --label x -- python3 -m pytest -q
 test_formal_call_proof_gen.py`).
 
+Status (2026-12-09, round 3, LANDED — partial, 3 of 4 entries green): the
+shared root cause is fixed. The proof generator was handed the pre-link object
+bytes; it is now handed the linked image's `__text` slice
+(`formal/build.py::_proof_code_slice`, fed to `generate_proof` only — the
+result's `code` is unchanged for every other consumer). The linker's relocations
+(the overflow trap's `BL`, the string `ADRP`/`ADD`) are applied, so the trap
+`BL` no longer self-targets and `hne : tgt ≠ b_pc` is true. The Mach-O section
+lookup is shared (`formal/macho.py::macho_section_extent`).
+
+Measured after the fix, with `lib/ProofLib.olean` built (under memslot 8 GB):
+`TestEntryArity::test_lean_accepts_the_two_parameter_proof_on_both_backends`,
+`TestStringValueInTheModel::test_the_generated_proofs_typecheck_on_both_machines`
+(all subtests) and
+`TestExternCallTheRunDoesNotReach::test_lean_accepts_both_probes_with_no_sorries`
+— 12 passed, 46 subtests passed. New pin:
+`TestTheProofModelsTheLinkedImage::test_the_generator_is_handed_the_linked_bytes`,
+RED with the old bytes (self-targeted `BL`s `[4294968992, 4294969272]` in the
+proof's slice), GREEN now.
+
+Consequence: the two per-cause docs that this defect had (the "proof code
+slice carries unlinked relocations" doc and the "two-parameter frame-bound
+omega" doc) are DELETED in the same commit as this fix — their named tests
+pass, and both were this one defect.
+
+REMAINING: one entry, one cause —
+`TestANarrowTypedParameterGetsItsRange::test_lean_accepts_the_three_examples`
+(`bugs/FORMAL_narrow_cond_lemma_bv_decide_abstraction.md`). This doc is deleted
+in the commit where that test passes.
+
 Status (2026-12-09, round 2, planning): the three causes were measured one
 more time and the mechanism of the arity-2 one is now pinned down, so the next
 round can start on the fix instead of re-investigating.
@@ -21,9 +50,9 @@ round can start on the fix instead of re-investigating.
   Only the unlinked case has this shape; the trap-stop arm's own `hnone` leaf
   comment ("the `BL`'s target decodes to a real instruction in the code slice")
   is describing this exact case.
-- It is the SAME defect as `FORMAL_proof_code_slice_unlinked_relocations.md`
-  (the slice carries pre-link bytes), not a separate omega problem. The doc
-  `FORMAL_twoparams_frame_bound_omega.md` is updated to say so.
+- It is the SAME defect as the unlinked-relocation defect (the slice carried
+  pre-link bytes), not a separate omega problem. Fixed in round 3 (see above);
+  its doc was deleted with that commit.
 - The arity-1 premise is wrong: `def main(n: Int) -> Int: return n + 1`
   (`prove=True`) emits the same self-target `hgbl_5` (line 3909) and FAILS
   Lean at the same `omega` (measured with `test_formal_call_proof_gen._check_proof`,
@@ -125,25 +154,19 @@ rest are test-side pins that had gone stale under deliberate generator changes:
      float local inside a `while`, measured to still refuse with the
      generator's own sentence and the `--no-prove` fact (3 tests).
 
-## What remains (4 entries, 3 causes — each its own doc now)
+## What remains (4 entries at triage; 1 entry, 1 cause after round 3)
 
-- `bugs/FORMAL_proof_code_slice_unlinked_relocations.md` — the proof's code
-  slice carries pre-link bytes, so every theorem comparing a machine-computed
-  address against a published layout address is FALSE.
-  `TestStringValueInTheModel::test_the_generated_proofs_typecheck_on_both_machines`
-  (3 subtests) and
-  `TestExternCallTheRunDoesNotReach::test_lean_accepts_both_probes_with_no_sorries`
-  (print1).
 - `bugs/FORMAL_narrow_cond_lemma_bv_decide_abstraction.md` — the B.cond
   condition lemma for a narrow typed parameter is not decidable as emitted
   (`bv_decide` abstracts `[3, t8s n]`, kernel rejects).
   `TestANarrowTypedParameterGetsItsRange::test_lean_accepts_the_three_examples`.
-- `bugs/FORMAL_twoparams_frame_bound_omega.md` — the arm64 two-parameter
-  proof's frame-bound obligation is false as emitted (`omega`, x86_64 passes).
-  `TestEntryArity::test_lean_accepts_the_two_parameter_proof_on_both_backends`
-  (arch='arm64').
 
-None of the four is pinned as `expect=` — the previous Status's rule stands:
+The unlinked-relocation cause (`TestStringValueInTheModel`,
+`TestExternCallTheRunDoesNotReach`) and the arm64 two-parameter `omega`
+(`TestEntryArity`) were the same defect and are FIXED in round 3 — see the
+round-3 Status above.
+
+None of the remaining entry is pinned as `expect=` — the previous Status's rule stands:
 a reason per test, or a fix. The suite's own memory-table comment
 (`tools/suite.py`, `formal-call-proofgen` row) quotes one of the fixed failure
 strings ("the fixture generates no `q_compiles_correctly_universal` carrying
@@ -160,16 +183,13 @@ same reason this doc's was.
   `TestCallProofs::test_an_unlinked_bl_in_the_callee_is_out_of_the_image_not_recursion`,
   measured RED under the pre-fix classification (monkeypatched back) and GREEN
   under the consolidated rule.
-- **The remaining four entries** — the three docs' own tests green:
-  `TestStringValueInTheModel::test_the_generated_proofs_typecheck_on_both_machines`,
-  `TestExternCallTheRunDoesNotReach::test_lean_accepts_both_probes_with_no_sorries`,
-  `TestANarrowTypedParameterGetsItsRange::test_lean_accepts_the_three_examples`,
-  `TestEntryArity::test_lean_accepts_the_two_parameter_proof_on_both_backends`
-  — and this doc deleted in the commit where the last of them passes.
+- **The remaining entry** — `TestANarrowTypedParameterGetsItsRange::test_lean_accepts_the_three_examples`
+  green, and this doc deleted in that commit. The three entries fixed in round 3
+  (`TestStringValueInTheModel`, `TestExternCallTheRunDoesNotReach`,
+  `TestEntryArity`'s Lean test) are green now (measured: 12 passed, 46 subtests).
 
 ## Next step
 
-The three docs above own the remaining reds; each carries its measurement and
-exact next step. This doc's triage mission is complete — delete it when the
-last of the three causes lands, or when the swarm prefers the per-cause docs
-as the only index (they are self-contained).
+The narrow-cond doc (`FORMAL_narrow_cond_lemma_bv_decide_abstraction.md`) owns
+the last red; it carries the measurement and the exact next step. This doc is
+deleted when that test passes.

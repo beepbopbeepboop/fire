@@ -5193,6 +5193,63 @@ class TestEntryArity(unittest.TestCase):
                                  f"a trust boundary")
 
 
+class TestTheProofModelsTheLinkedImage(unittest.TestCase):
+    """The proof generator is handed the bytes the image RUNS, not the object.
+
+    The emitter leaves every relocation the system linker resolves as zero in
+    its object: the overflow trap's `BL` is then `BL .+0`, a call whose target
+    is its own address, which the walk cannot follow and which makes the
+    `tgt ≠ b_pc` side condition of its call step FALSE.  The linker writes the
+    real displacement, so the linked `__text` has no such word.  No Lean here:
+    the claim is about which bytes the generator is given, and that is checked
+    on every run.
+    """
+
+    SOURCE = "def main(n: Int, m: Int) -> Int:\n    return n + m\n"
+
+    @staticmethod
+    def _self_targeted_bls(code: bytes, base: int) -> list:
+        out = []
+        for off in range(0, len(code) - 3, 4):
+            w = struct.unpack_from("<I", code, off)[0]
+            if w >> 26 != 0b100101:            # not a BL
+                continue
+            imm = w & 0x3FFFFFF
+            if imm & 0x2000000:
+                imm -= 0x4000000
+            if imm == 0:
+                out.append(base + off)
+        return out
+
+    def test_the_generator_is_handed_the_linked_bytes(self):
+        import formal.arm64_proof_gen as G
+        import formal.build as fb
+        from unittest import mock
+        tmp = tempfile.mkdtemp(prefix="a2-linked-proof-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src = os.path.join(tmp, "twoparams.mojo")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write(self.SOURCE)
+        real = G.generate_arm64_proof
+        with mock.patch.object(G, "generate_arm64_proof",
+                               wraps=real) as gen:
+            r = fb.compile_formal(src, arch="arm64",
+                                  output=os.path.join(tmp, "t.aout"),
+                                  prove=True, check=False)
+        self.assertEqual(gen.call_count, 1)
+        _prog, proof_code, _info = gen.call_args.args
+        base = r["info"]["base_addr"]
+        # The premise: the OBJECT has the unlinked self-target BL (the trap).
+        self.assertTrue(self._self_targeted_bls(r["code"], base),
+                        "the pre-link object should carry an unlinked BL")
+        # The fix: the generator's bytes have none, and they are the linked
+        # image's bytes at the same address.
+        self.assertEqual(self._self_targeted_bls(proof_code, base), [],
+                         "the proof was handed an unlinked self-target BL")
+        self.assertEqual(len(proof_code), len(r["code"]))
+        self.assertNotEqual(proof_code, r["code"])
+
+
 class TestStringValueInTheModel(unittest.TestCase):
     """A string literal's value in the semantic model, on BOTH backends.
 
