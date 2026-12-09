@@ -1057,12 +1057,16 @@ int64_t     mojo_box_word(int64_t v);
 int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
-/* Arithmetic on a possibly-boxed operand (`x + 1` on a None received by
- * `x = yield`): a None box raises a catchable TypeError, as CPython does,
- * instead of being unwrapped to its word (0) and computed with. `op` is the
- * operator text ("+", "//", ...); `other` is the type name of the other
- * operand ("int" or "float"); `none_is_left` says which side the None is,
- * for CPython's message order. Any other word is returned unchanged. */
+/* A possibly-boxed operand of a binary operator (`x + 1` on a None received
+ * by `x = yield`, or an ordering comparison on a may-be-none word): a None
+ * box raises a catchable TypeError, as CPython does, instead of being
+ * unwrapped to its word (0) and computed with (or compared as 0). `op` is
+ * the operator text ("+", "//", "<", ...); the message wording follows its
+ * class -- arithmetic gets CPython's "unsupported operand type(s) for" text,
+ * the ordering comparisons (`< <= > >=`) its "'<' not supported between
+ * instances of" text. `other` is the type name of the other operand ("int"
+ * or "float"); `none_is_left` says which side the None is, for CPython's
+ * message order. Any other word is returned unchanged. */
 int64_t     mojo_none_arith_guard(int64_t v, const char *op, const char *other, int none_is_left);
 /* The same check for a coroutine body, which must not longjmp: a None box
  * marks the TypeError pending (mojo_exc_pending_set) and returns; the

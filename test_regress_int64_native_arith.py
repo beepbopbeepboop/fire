@@ -592,7 +592,14 @@ main()
     # against 0. The first two rows are the same mixed-list shape the
     # int-float case pins (2**53 + 1 vs 2.0**53, exact ordering), and the
     # third pins the equality arm's boxed-double compare against the same
-    # slot read (rounding the int slot answered True).
+    # slot read (rounding the int slot answered True). The two caught rows
+    # pin the MESSAGE, not just the type: CPython's ORDERING wording
+    # ('<' not supported between instances of 'NoneType' and 'int'), in both
+    # operand orders -- the None guard used to answer the arithmetic wording
+    # ("unsupported operand type(s) for <: ...") for these comparisons. The
+    # `TypeError: ` prefix is the compiled runtime's exception-text
+    # convention (the bound `e` is "Type: detail" text, every exception
+    # type alike); the wording pinned here is the detail after it.
     ("maybe_none_slot_ordering", '''\
 def main():
     vals = [9007199254740993, 9007199254740992.0, None]
@@ -601,13 +608,20 @@ def main():
     print(vals[0] == 9007199254740992.0)
     try:
         print(vals[2] < 1)
-    except TypeError:
-        print('TypeError')
+    except TypeError as e:
+        print(str(e))
+    try:
+        print(1 <= vals[2])
+    except TypeError as e:
+        print(str(e))
 
 
 main()
 ''',
-     'True\nTrue\nFalse\nTypeError\n', ['mojo_cmp_ord'], []),
+     "True\nTrue\nFalse\n"
+     "TypeError: '<' not supported between instances of 'NoneType' and 'int'\n"
+     "TypeError: '<=' not supported between instances of 'int' and 'NoneType'\n",
+     ['mojo_cmp_ord'], []),
     # --- single-store constant locals (the 2026-12-07 fix):
     # a local whose ONLY store in the function is its
     # declaration (or first straight-line assign) IS that constant

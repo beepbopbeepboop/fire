@@ -49,5 +49,8 @@ prefix must move to the uncaught printer, not disappear.
    currently checks with `in` precisely because this is open), plus the
    uncaught stderr form in the existing `test_container_ordering.py` parsers.
 
-Related: `CODEGEN_none_ordering_typeerror_wording.md` (the ordering wording,
-which is a separate message-text question).
+Related: the ordering wording for a None operand was a separate message-text
+question -- `<`/`<=`/`>`/`>=` on a None operand answered the arithmetic text
+("unsupported operand type(s) for <: ..."); it is fixed: the None guard now
+spells the ordering comparisons in CPython's comparison wording. What remains
+of it here is only the prefix, which is this doc's subject.
