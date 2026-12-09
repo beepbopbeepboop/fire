@@ -16856,6 +16856,7 @@ def main():
                   test_none_bound_local_is_none_not_zero_in_membership,
                   test_none_member_of_a_set_is_not_the_int_zero,
                   test_none_set_member_survives_discard_algebra_and_growth,
+                  test_none_set_iteration_keeps_the_none_member,
                   test_none_member_of_a_dict_is_not_the_int_zero,
                   test_none_argument_is_none_in_the_callee,
                   test_none_representation_stage5c_rules,
@@ -18551,6 +18552,48 @@ def main():
     k = None
     w.add(k)
     print(len(w), None in w)
+
+main()
+""")
+
+
+def test_none_set_iteration_keeps_the_none_member():
+    """Iterating a set that holds `None` yields the None member, not the
+    int 0 its tag-3 slot spells through the int accessor: `for x in {None}`
+    printed `0` (and `x == None` was False) while `None in s` was True, and
+    a set comprehension over such a set rebuilt it with a 0 member instead
+    of a None member. The iteration target is now the boxed word
+    (`mojo_set_iter_val_boxed`), marked boxed/maybe-none like a kinded
+    list's target. Output is order-insensitive counts: a multi-element
+    set's iteration order is CPython-hash-dependent."""
+    test_gimple_matches_cpython("gimple_set_iteration_keeps_none_member", """\
+def main():
+    for x in {None}:
+        print(x)
+    s = {None}
+    for x in s:
+        print(x == None, x is None)
+    t = {None, 0, 1}
+    n_none = 0
+    n_zero = 0
+    for x in t:
+        if x is None:
+            n_none += 1
+        elif x == 0:
+            n_zero += 1
+    print(n_none, n_zero, len(t))
+    c = {x for x in t}
+    print(len(c), None in c, 0 in c, 1 in c)
+    lst = [x for x in t]
+    print(len(lst), None in lst, 0 in lst)
+    n2 = None
+    w = {n2, 2}
+    print(None in w, 0 in w, len(w))
+    cnt = 0
+    for x in c:
+        if x is None:
+            cnt += 1
+    print(cnt)
 
 main()
 """)

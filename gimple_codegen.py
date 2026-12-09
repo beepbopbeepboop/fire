@@ -222,6 +222,7 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_set_iter_next':         'int',
     'mojo_set_iter_val_int':      'int64_t',
     'mojo_set_iter_val_str':      'char *',
+    'mojo_set_iter_val_boxed':    'int64_t',
     'mojo_set_iter_free':         'void',
     # string
     'mojo_str_new':               'MojoStr *',

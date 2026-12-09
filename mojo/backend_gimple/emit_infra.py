@@ -2897,6 +2897,14 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._taskgroup_var_api[dst] = gen._taskgroup_var_api[src]
     if src in gen._rtobj_kinds and dst not in gen._rtobj_kinds:
         gen._rtobj_kinds[dst] = gen._rtobj_kinds[src]
+    # A set's recorded element kinds travel with the set: `s = {None}` binds
+    # the literal's temp to `s`, and the iteration lowerings ask the BOUND
+    # name whether a `None` member is possible (`set_may_contain_none`). The
+    # list copy shares the row object, so a later `.add()` on either name
+    # keeps one record -- the same aliasing `_elem_types` does not need
+    # because a scalar elem type is replaced whole, never appended to.
+    if src in gen._set_elem_kinds and dst not in gen._set_elem_kinds:
+        gen._set_elem_kinds[dst] = gen._set_elem_kinds[src]
     if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
         gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
     # The KEY half of a dict-items pair list travels with the value half, as
@@ -10683,12 +10691,20 @@ def _compr_set_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     #    was empty), while `for x in g:` was right. Re-materialize the element
     #    through `mojo_set_val_bytes`, the accessor that exists for this tag.
     #  * int (tag 0): the bare word.
+    # A source set that may hold `None` (tag 3) must round-trip its elements
+    # as BOXED words (`mojo_set_iter_val_boxed`): the int read spells a
+    # tag-3 slot as the int 0, so `{x for x in {None, 1}}` built `{0, 1}`
+    # (`set_may_contain_none`). The boxed read answers every other tag with
+    # the word that tag's consumers already read, so it subsumes the str and
+    # bytes arms for a None-bearing set.
     _sv_elem = _as_str(gen._elem_of(_iv))
     _sv_is_str = (gimple_ctypes.TypeLattice.is_cstr(_sv_elem))
     _sv_is_bytes = (gimple_ctypes.TypeLattice.is_bytes(_sv_elem))
+    _sv_may_none = set_may_contain_none(gen, _iv)
     saved_target = _compr_bind_target(gen, _as_str(gen0.target),
-                                    'MojoBytes *' if _sv_is_bytes
-                                    else ('char *' if _sv_is_str else 'int64_t'))
+                                    'int64_t' if _sv_may_none
+                                    else ('MojoBytes *' if _sv_is_bytes
+                                          else ('char *' if _sv_is_str else 'int64_t')))
     iter_t = gen._new_temp('MojoSetIter *')
     more_t = gen._new_temp('int')
     gen._rt_into(iter_t, 'mojo_set_iter_new', [_iv])
@@ -10700,7 +10716,16 @@ def _compr_set_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     cond_t = gen._cmp(more_t, '!=', '0')
     gen._cond_goto(cond_t, bb_body, bb_after)
     gen._emit_label(bb_body)
-    if _sv_is_bytes:
+    if _sv_may_none:
+        # The tag-aware read, marked exactly as `_compr_list_loop` marks its
+        # kinded-list read: boxed (print/str dispatch by the box's kind) and
+        # maybe-none (an `is None` / `== None` on the target asks the box,
+        # `mojo_word_is_none`), deliberately NOT tagged -- a str slot's read
+        # is its bare `char *`, which a tagged mark spelled by its address.
+        gen._rt_into(gen._cname(gen0.target), 'mojo_set_iter_val_boxed', [iter_t])
+        gen._word_mark_boxed(gen._cname(_as_str(gen0.target)))
+        gen._word_mark_maybe_none(gen._cname(_as_str(gen0.target)))
+    elif _sv_is_bytes:
         # `mojo_set_val_bytes` takes the backing SLOT INDEX, not the iterator,
         # and the loop body is the only place that index is still the current
         # one. Same two calls as `_gen_for_set`'s tag-2 arm.
@@ -11101,6 +11126,23 @@ def note_set_elem_kind(gen, set_name: str, kind: str) -> None:
         _ks.append(kind)
     if len(_ks) > 1:
         gen._word_mark_slot_kinds(_nm)
+
+
+def set_may_contain_none(gen, set_name: str) -> bool:
+    """Could iterating `set_name` yield a `None` member (tag 3)? The
+    compile-time evidence is the recorded element kinds: a set that received
+    a `None` element -- a literal, an `.add(None)` / `.add(<None local>)`, a
+    comprehension element that may be the None box -- has 'n' in its kinds
+    (carried onto the bound name by `carry_value_info`). Such a set must
+    iterate through `mojo_set_iter_val_boxed`: the int read spells a tag-3
+    slot as the int 0, which is how `for x in {None}: print(x)` printed `0`.
+    A set with no recorded kinds (a parameter, a call result) answers False
+    and keeps its typed read, exactly as a list with no kinds row does."""
+    for _nm in (_as_str(set_name), _as_str(gen._cname(_as_str(set_name)))):
+        _ks = gen._set_elem_kinds.get(_nm)
+        if _ks and 'n' in _ks:
+            return True
+    return False
 
 
 # ── module-scope `globals()` ────────────────────────────────────────────────

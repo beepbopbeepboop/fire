@@ -6251,6 +6251,13 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # stub on the shimless `--dump`).
         _sr = gen.lower_expr(node.element)
         et = _as_str(_sr[0]); ev = _sr[1]
+        if gimple_ctypes.TypeLattice.is_word(et) and gen._word_is_maybe_none(ev):
+            # The element may be the None box (a comprehension target over a
+            # None-bearing set/list): record the 'n' kind on the RESULT, so
+            # iterating the comprehension's set later takes the boxed read
+            # too instead of spelling its None member as the int 0.
+            # `mojo_set_add_word` below stores the box under tag 3.
+            ginf.note_set_elem_kind(gen, res, 'n')
         if gimple_ctypes.TypeLattice.is_bytes(et):
             # A bytes element goes into the set's OWN tag-2 domain, exactly as
             # the `{b'a', b'b'}` literal does. The else arm below stored its

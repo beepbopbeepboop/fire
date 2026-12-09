@@ -944,6 +944,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_set_iter_new': ['MojoSetIter *', 'MojoSet *'],
     'mojo_set_iter_next': ['int', 'MojoSetIter *'],
     'mojo_set_iter_pos': ['int64_t', 'MojoSetIter *'],
+    'mojo_set_iter_val_boxed': ['int64_t', 'MojoSetIter *'],
     'mojo_set_iter_val_int': ['int64_t', 'MojoSetIter *'],
     'mojo_set_iter_val_str': ['char *', 'MojoSetIter *'],
     'mojo_set_len': ['int64_t', 'MojoSet *'],

@@ -2411,6 +2411,7 @@ int          mojo_set_iter_next(MojoSetIter *it);      /* 1=has entry, 0=done */
 int64_t      mojo_set_iter_pos(MojoSetIter *it);       /* backing slot idx, or -1 */
 int64_t      mojo_set_iter_val_int(MojoSetIter *it);
 char *mojo_set_iter_val_str(MojoSetIter *it);
+int64_t      mojo_set_iter_val_boxed(MojoSetIter *it);
 void         mojo_set_iter_free(MojoSetIter *it);
 
 void     mojo_set_print(MojoSet *s);

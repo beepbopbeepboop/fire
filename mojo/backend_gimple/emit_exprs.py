@@ -12386,7 +12386,10 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
         if not gimple_ctypes.TypeLattice.is_word(elem):
             _elem_put(gen, t, elem)
     for el in node.elements:
-        if _is_none_literal(el):
+        if _is_none_literal(el) or gmp.is_none_needle(gen, el):
+            # A `None` LITERAL or a local that holds `None` (`{n}`): the
+            # tag-3 slot, like `.add(n)`. The local's bare word is 0, which
+            # the int arm below stored as the integer member instead.
             ginf.note_set_elem_kind(gen, t, 'n')
             gen._emit_call('void', '', 'mojo_set_add_none', [('MojoSet *', t)])
             continue
