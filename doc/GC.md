@@ -15,7 +15,7 @@ Code: `runtime/fire_gc.inc` (collector, included by `fire_runtime.c`), redirect 
 `runtime/fire_alloc_census.h`, weak-table registrations in `fire_runtime.c` (`_pr_*`, `_kinds_*`), coroutine
 roots in `fire_coro.c`. Every `malloc/calloc/realloc/free/strdup/strndup` from a C unit goes to a block table
 (address -> size, flags). Collection runs inside an allocation once bytes-since-last reach
-`max(MOJO_GC_MB, live bytes)`.
+`max(MOJO_GC_MB, MOJO_GC_FACTOR x live bytes)` (factor default 2: a collection costs time proportional to the live heap, and on the full self-compile 72% of the wall clock was collecting at factor 1).
 
 ## Roots
 
@@ -44,7 +44,7 @@ The default (ordinary redirected allocation) is safe; weak is an opt-in optimisa
 
 ## Environment
 
-`MOJO_GC=0` off · `MOJO_GC_MB=n` first threshold (default 1024) · `MOJO_GC_STRESS=n` collect every nth
+`MOJO_GC=0` off · `MOJO_GC_MB=n` first threshold (default 1024) · `MOJO_GC_FACTOR=n` (default 2) · `MOJO_GC_STRESS=n` collect every nth
 allocation · `MOJO_GC_STATS=1` per-collection line · `MOJO_GC_DEBUG=1` list every freed block · `MOJO_GC_POISON=1` fill dead blocks with 0xDD and keep them (a premature free faults at its first use, with the user's backtrace) ·
 `-DMOJO_NO_GC` build a unit without the redirect.
 

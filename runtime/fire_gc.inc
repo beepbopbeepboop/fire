@@ -40,7 +40,8 @@
    Environment:
      MOJO_GC=0            disable collection (it is on by default)
      MOJO_GC_MB=n         first threshold in MB (default 1024); afterwards
-                          max(n, live bytes after the last collection)
+                          max(n, MOJO_GC_FACTOR x live bytes after the last collection)
+     MOJO_GC_FACTOR=n     that multiplier (default 2): a bigger heap, fewer collections
      MOJO_GC_STRESS=n     collect on every n-th allocation (test mode)
      MOJO_GC_STATS=1      one stderr line per collection and one at exit
      MOJO_GC_POISON=1     fill every dead block with 0xDD and never free it: a block the program still
@@ -72,6 +73,7 @@ static int       _gc_poison;      /* MOJO_GC_POISON=1: fill dead blocks with 0xD
 static int       _gc_debug;       /* MOJO_GC_DEBUG=1: list every block a collection frees */
 static uint64_t  _gc_stress, _gc_count;
 static uint64_t  _gc_since, _gc_threshold, _gc_min_threshold;
+static unsigned  _gc_factor = 2;  /* MOJO_GC_FACTOR=n: collect again after n x the live bytes are allocated */
 static uint64_t  _gc_live_bytes;
 static uint64_t  _gc_nmarked;      /* blocks marked in the current collection (the weak-table fixpoint reads it) */
 static uint64_t  _gc_ncollect, _gc_freed_objs, _gc_freed_bytes;
@@ -401,7 +403,7 @@ static void _gc_collect(void) {
     _gc_freed_bytes += fb;
     _gc_ncollect++;
     _gc_since = 0;
-    _gc_threshold = live_bytes > _gc_min_threshold ? live_bytes : _gc_min_threshold;
+    _gc_threshold = live_bytes * _gc_factor > _gc_min_threshold ? live_bytes * _gc_factor : _gc_min_threshold;
     _gc_in_gc = 0;
     double dt = _gc_now() - t0;
     _gc_secs += dt;
@@ -431,6 +433,8 @@ static void _gc_init(void) {
     _gc_stats = s && *s && *s != '0';
     const char *poi = getenv("MOJO_GC_POISON");
     _gc_poison = poi && *poi && *poi != '0';
+    const char *fac = getenv("MOJO_GC_FACTOR");
+    if (fac && atoi(fac) > 0) _gc_factor = (unsigned)atoi(fac);
     const char *zer = getenv("MOJO_GC_ZERO");
     if (zer && *zer == '0') _gc_zero = 0;
     const char *dbg = getenv("MOJO_GC_DEBUG");
