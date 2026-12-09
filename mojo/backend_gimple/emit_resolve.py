@@ -1994,7 +1994,14 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
     Still scoped to a LOCAL PROJECT SIBLING, deliberately: a stdlib module
     has a dylib (or module_loader's source-level export table) behind it, and
     inlining it here would emit a second definition of symbols the link
-    already binds to that dylib.
+    already binds to that dylib. A HOST SHIM is the same class as a local
+    sibling, not as a stdlib module, despite its canonical name: it is
+    in-tree source (`module_loader.host_shim_source`) with NO dylib behind
+    it, so the stdlib/test-path skip below must not turn it away either —
+    its file sits under TEST_PATH (`runtime/`), which is exactly how a
+    `import max.gpu.host as mgh` + `mgh.DeviceContext` program used to
+    build cleanly and then refuse at run time with "module
+    'std.gpu.host' is not compiled into this binary".
 
     Records into `gen._link_inline_modules` (or the generic/overload tables);
     returns nothing."""
@@ -2014,8 +2021,13 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
         if not _path:
             continue
         import module_loader as _mlmod_bis
-        if (_path.startswith(_mlmod_bis.STDLIB_PATH)
-                or _path.startswith(_mlmod_bis.TEST_PATH)):
+        # The stdlib/test skip, ONLY for a module that is not a host shim:
+        # a shim's canonical name looks stdlib and its source file sits
+        # under TEST_PATH, but it is in-tree source with no dylib behind
+        # it — the local-sibling class this function exists to inline.
+        if (_mlmod_bis.host_shim_source(_mod) is None
+                and (_path.startswith(_mlmod_bis.STDLIB_PATH)
+                     or _path.startswith(_mlmod_bis.TEST_PATH))):
             continue
         _res = gen._parsed_import(_mod)
         if not _res:
@@ -2182,12 +2194,23 @@ def _register_link_imports(gen, stmts: list) -> list:
                 #    normal machinery already handles. `import a.b as q` is
                 #    left alone — the alias names the submodule directly,
                 #    which is the single-hop spelling `_register_sym`
-                #    already resolves.
+                #    already resolves — EXCEPT a HOST SHIM
+                #    (`module_loader.host_shim_source`): there `_register_sym`
+                #    resolves nothing (no dylib, no export table behind the
+                #    name), so an aliased shim import falls through to the
+                #    same empty-exports inlining as the non-aliased form
+                #    below. Without this arm `import max.gpu.host as mgh`
+                #    built cleanly and then refused `mgh.DeviceContext` at
+                #    run time as an uncompiled module.
                 for _im_pair in ([(stmt.module, stmt.alias)]
                                  + list(getattr(stmt, 'extra', None) or [])):
                     _im_m = gimple_ctypes._as_str(_im_pair[0])
-                    if '.' not in _im_m or gimple_ctypes._as_str(_im_pair[1]):
+                    if '.' not in _im_m:
                         continue
+                    if gimple_ctypes._as_str(_im_pair[1]):
+                        import module_loader as _mlmod_shim
+                        if _mlmod_shim.host_shim_source(_im_m) is None:
+                            continue
                     _exp2, _refl2, _src2 = _exports(_im_m)
                     if _exp2:
                         continue
