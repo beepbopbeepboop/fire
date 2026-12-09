@@ -2886,6 +2886,17 @@ class GimpleGen:
         # (see emit_resolve). Without it such a unit would have to refuse to
         # name a shim at all, which is the wrong answer for an inline import.
         self._elem_repr_hosted: bool = False
+        # The structs a SET OF STRUCT VALUES asked for an
+        # `_mojo_struct_eq_<Struct>` comparator (`gmp.struct_set_eq_shim`
+        # records here when it names one), plus the concrete `__eq__` symbol
+        # each one wraps. Same contract as `_elem_repr_needed`: the name is
+        # written into the generated C at the call site, so the emission is
+        # driven from this set rather than re-deriving "which struct has a
+        # value equality" at preamble time. `_struct_set_hosted` is the
+        # inline-import twin of `_elem_repr_hosted`.
+        self._struct_set_eq_needed: set = set()
+        self._struct_set_eq_csym: dict[str, str] = {}
+        self._struct_set_hosted: bool = False
         self._dict_nested_val_types: dict[str, str] = {}
         self._captures: dict[str, str] = {}
         # Phase 4 (same doc, same pattern): per-top-level-statement
