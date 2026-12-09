@@ -1025,6 +1025,7 @@ def run_tests():
                test_pep765_finally_loop_nesting,
                test_pep765_recovery_does_not_leak_finally_context,
                test_lazy_import_recovery_does_not_leak_blockers,
+               test_recover_resync_skips_the_whole_refused_construct,
                test_comptime_type_constraint_ampersand):
         print(f"\n--- {fn.__name__}")
         fn()
@@ -1257,12 +1258,9 @@ def test_lazy_import_recovery_does_not_leak_blockers():
 
     # A refused nested `def` body leaks neither the inner nor the outer
     # "functions" blocker (both `_parse_funcdef` frames unwind through the
-    # same raise). Retention of the following statement is NOT asserted here:
-    # recovery resynchronizes at top level from inside the outer body, and
-    # that resync's own artifacts (a spurious "Unexpected DEDENT", the
-    # outer `return` reparsed at module level) are pre-existing and
-    # unrelated to the blocker stack — the plain-`def` case below pins
-    # retention where resync reaches the next statement cleanly.
+    # same raise). This test is about the blocker stack only; the resync's
+    # own handling of the refused construct's nesting is pinned by
+    # `test_recover_resync_skips_the_whole_refused_construct` below.
     p, errors, lazy = _recover(
         "def outer():\n"
         "    def inner():\n"
@@ -1293,6 +1291,97 @@ def test_lazy_import_recovery_does_not_leak_blockers():
               lazy == ["sys"], repr(lazy))
         check(f"lazy_recovery_{label}_leaves_blockers_empty",
               p._lazy_import_blockers == [], repr(p._lazy_import_blockers))
+
+
+def test_recover_resync_skips_the_whole_refused_construct():
+    """Recovery must abandon the WHOLE refused construct, not resume at the
+    first token that merely looks top level.
+
+    When the error is raised inside a nested block (a `def` inside a `def`,
+    a statement in a `try` body with handlers following), the first
+    non-layout token after a NEWLINE is still INSIDE the enclosing construct.
+    Resuming there reparsed the block's remaining statements as module-level
+    ones (an invented `ReturnStmt`, or an `ExprStmt`/`VarDecl` built from a
+    handler header), and the block's own DEDENT surfaced as a spurious
+    "Unexpected DEDENT" that swallowed the following legal statement.
+    `_synchronize_top_level` now tracks the INDENT/DEDENT depth of the
+    refused statement and stops only when the nesting is back at that
+    statement's own level, skipping its handler/finally clauses as part of
+    the abandoned construct.
+    """
+    def _recover(src):
+        p = N.Parser(N.py_tokenize(src))
+        stmts = p.parse_module(recover=True)
+        return p, stmts, [str(e) for e in getattr(p, "errors", [])]
+
+    # Nested-`def` repro (filed verbatim, plus a second body statement so
+    # "skip the rest of the outer body" is observable): one real error, no
+    # invented statements, and the following `lazy import` survives.
+    p, stmts, errors = _recover(
+        "def outer():\n"
+        "    def inner():\n"
+        "        lazy import os\n"
+        "    x = 1\n"
+        "    return 1\n"
+        "lazy import sys\n")
+    check("resync_nested_def_records_only_the_real_error",
+          len(errors) == 1
+          and "lazy import not allowed inside functions" in errors[0],
+          repr(errors))
+    check("resync_nested_def_drops_the_whole_construct",
+          [type(s).__name__ for s in stmts] == ["ImportStmt"],
+          repr([type(s).__name__ for s in stmts]))
+    check("resync_nested_def_keeps_following_lazy_import",
+          len(stmts) == 1 and isinstance(stmts[0], N.ImportStmt)
+          and stmts[0].module == "sys" and stmts[0].lazy,
+          repr(stmts))
+    check("resync_nested_def_leaves_blockers_empty",
+          p._lazy_import_blockers == [], repr(p._lazy_import_blockers))
+
+    # Try-body repro: the `except` clause belongs to the refused statement,
+    # so its header and body are skipped rather than reparsed as ordinary
+    # statements (no spurious "Unexpected INDENT", no VarDecl `ValueError`).
+    p, stmts, errors = _recover(
+        "try:\n"
+        "    lazy import os\n"
+        "except ValueError:\n"
+        "    pass\n"
+        "lazy import sys\n")
+    check("resync_try_body_records_only_the_real_error",
+          len(errors) == 1
+          and "lazy import not allowed inside try/except blocks" in errors[0],
+          repr(errors))
+    check("resync_try_body_drops_the_whole_construct",
+          [type(s).__name__ for s in stmts] == ["ImportStmt"],
+          repr([type(s).__name__ for s in stmts]))
+    check("resync_try_body_keeps_following_lazy_import",
+          len(stmts) == 1 and isinstance(stmts[0], N.ImportStmt)
+          and stmts[0].module == "sys" and stmts[0].lazy,
+          repr(stmts))
+    check("resync_try_body_leaves_blockers_empty",
+          p._lazy_import_blockers == [], repr(p._lazy_import_blockers))
+
+    # Several clauses after a refused try body are all one construct: the
+    # second handler, `else` and `finally` must go with it, not become
+    # top-level statements, and recovery must not stall on them.
+    p, stmts, errors = _recover(
+        "try:\n"
+        "    lazy import os\n"
+        "except ValueError:\n"
+        "    pass\n"
+        "except TypeError:\n"
+        "    pass\n"
+        "else:\n"
+        "    pass\n"
+        "finally:\n"
+        "    pass\n"
+        "lazy import sys\n")
+    check("resync_try_all_clauses_records_only_the_real_error",
+          len(errors) == 1, repr(errors))
+    check("resync_try_all_clauses_keeps_following_lazy_import",
+          [type(s).__name__ for s in stmts] == ["ImportStmt"]
+          and stmts[0].module == "sys",
+          repr(stmts))
 
 
 # The ampersand case joins the run list here rather than in __main__, which
