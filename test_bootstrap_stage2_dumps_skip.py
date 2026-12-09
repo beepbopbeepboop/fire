@@ -51,11 +51,15 @@ FANOUT_DOC = 'bugs/gate-bootstrap-stage2-dumps.md'
 # deleted: the item was never the bug — first the disabled producer was,
 # now the disabled fanout above is. Each entry is asserted absent, so a
 # re-filed doc fails here rather than resurrecting the work.
+# CLASSES_DOC went with 09a257631 and EDGE_CASES_DOC with 2ebe6dd74
+# (review a8a3eff1c): the same cascade, one per-item duplicate each.
 CLASSES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_classes.mojo.md'
+EDGE_CASES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_edge_cases.mojo.md'
 
 DELETED_DOCS = [
     'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_expressions.mojo.md',
     CLASSES_DOC,
+    EDGE_CASES_DOC,
 ]
 
 # A land doc is a question ("should this branch land?"); answering DROP deletes
@@ -70,6 +74,13 @@ DELETED_DOCS = [
 DROPPED_LAND_DOCS = [
     # Deliberate citation of a deleted doc: this list pins its absence.
     'bugs/LAND-bootstrap-stage2-dumps-bootstrap-test-classes-mojo.md',  # deleted
+    # Same shape, 2026-12-09: the rescue branch
+    # work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases carries
+    # one commit (e396cfd22) that only appends a Status section to
+    # EDGE_CASES_DOC, which master had already deleted as the producer's
+    # cascade: modify/delete, nothing left to land. The branch's diagnosis is
+    # what the parent fanout doc and the pins in this file already carry.
+    'bugs/LAND-fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases.md',  # deleted
 ]
 
 
