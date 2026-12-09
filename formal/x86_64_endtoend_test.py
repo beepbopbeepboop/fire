@@ -3400,21 +3400,26 @@ def _tracked(root):
     return sorted(regs), sorted(cells), upto
 
 
-def _abs_peel(node, cells):
-    """The `rw`s that take THIS step's store off each tracked cell.
+def _peel_triples(node, cells):
+    """The `(kind, store address, cell)` peels THIS step's store needs.
 
     A store is at `(address, value)` — the abstract machine's own record of it —
     and a cell is one of the addresses `_tracked` says a decision may read. Three
     cases, all from the library and all with a side condition Lean can decide,
     because the address is a LITERAL by the time this runs: the store lands
-    exactly on the cell (`mem_read_bytes_write_same`, which reads the value back
-    and masks it to `lowMask 8`), or it is wholly above the cell
-    (`mem_read_bytes_write_above`), or wholly below (`…_below`). A partial
-    overlap cannot arise: every store on this path is eight bytes wide, so two
-    of them either coincide or are disjoint.
+    exactly on the cell (`same`, `mem_read_bytes_write_same`, which reads the
+    value back and masks it to `lowMask 8`), or it is wholly above the cell
+    (`above`), or wholly below (`below`). A partial overlap cannot arise:
+    every store on this path is eight bytes wide, so two of them either
+    coincide or are disjoint.
 
     Nothing is returned for a step that did not store, which is the common case
     on a path: the cell's value is then the previous fact's, verbatim.
+
+    The triple, not the spelled application, is the unit of identity: the same
+    store address peeling the same cell recurs at step after step on a long
+    path (108 above/below applications for 81 distinct triples on
+    `list_literal_index`), and it is the triple that `_abs_peel` names once.
     """
     if node.write is None:
         return []
@@ -3422,13 +3427,61 @@ def _abs_peel(node, cells):
     out = []
     for c in cells:
         if addr == c:
-            out.append("mem_read_bytes_write_same _ %d _" % c)
+            out.append(("same", addr, c))
         elif addr + 8 <= c:
-            out.append("mem_read_bytes_write_above _ %d _ 8 8 %d (by decide)"
-                       % (addr, c))
+            out.append(("above", addr, c))
         elif c + 8 <= addr:
-            out.append("mem_read_bytes_write_below _ %d _ 8 8 %d (by decide)"
-                       % (addr, c))
+            out.append(("below", addr, c))
+    return out
+
+
+def _peel_fact_line(name, triple):
+    """The ONE quantified fact spelling `triple`, as a `have` line's text.
+
+    The shape is the leaf `key` lemma's (`emit_terminates`' closing read): a
+    `∀ m v` statement over the fixed literal address pair, proved by one
+    application of the library lemma.  The above/below side condition is the
+    single `(by decide)` inside that proof — proved once here instead of at
+    every citing step.  The `same` case keeps its value/mask reading
+    (`v &&& lowMask 8`); only its repetition is removed.
+    """
+    kind, addr, cell = triple
+    if kind == "same":
+        return ("have %s : ∀ (m : Nat → UInt8) (v : UInt64), "
+                "mem_read_bytes (mem_write_bytes m %d v 8) %d 8 "
+                "= v &&& lowMask 8 "
+                ":= fun m v => mem_read_bytes_write_same m %d v 8"
+                % (name, addr, cell, addr))
+    lemma = ("mem_read_bytes_write_above" if kind == "above"
+             else "mem_read_bytes_write_below")
+    return ("have %s : ∀ (m : Nat → UInt8) (v : UInt64), "
+            "mem_read_bytes (mem_write_bytes m %d v 8) %d 8 "
+            "= mem_read_bytes m %d 8 "
+            ":= fun m v => %s m %d v 8 8 %d (by decide)"
+            % (name, addr, cell, cell, lemma, addr, cell))
+
+
+def _abs_peel(node, cells, peel_names):
+    """The `rw` names that take THIS step's store off each tracked cell.
+
+    `peel_names` is the walk's name supply — a `{triple: name}` dict owned by
+    `emit_terminates` — and this is the only place it grows: a triple seen for
+    the first time takes the next `hpeel<j>` name, and every later step that
+    needs the same triple cites that name.  Naming is deliberately by first
+    USE in walk order, so the supply holds exactly the triples the emitted
+    `rw`s cite — no unused facts, no missing ones — and `emit_terminates`
+    splices the corresponding `_peel_fact_line`s in before the walk, where
+    every citing step is in their scope.  Spelling the application inline
+    instead re-elaborates the address pair and re-decides the side condition
+    at every citing step, which is the per-step cost this exists to remove.
+    """
+    out = []
+    for triple in _peel_triples(node, cells):
+        name = peel_names.get(triple)
+        if name is None:
+            name = "hpeel%d" % len(peel_names)
+            peel_names[triple] = name
+        out.append(name)
     return out
 
 
@@ -3971,6 +4024,14 @@ def emit_terminates(path):
     # makes the difference.
     crossed = [False]
 
+    # The walk's peel name supply: `{triple: hpeel<j>}`, filled by `_abs_peel`
+    # in first-use order as `emit_value_facts` runs.  The facts themselves are
+    # spliced into `out` before the walk's lines once the walk has run (see
+    # the foot of this function), so every citing step — on either arm of a
+    # fork — is in their scope, and the supply holds exactly the triples the
+    # emitted `rw`s cite.
+    peel_names = {}
+
     def walk(node, state, ind, cases, rules, hs_in=None, hs_path=(),
              fs_path=(), hmem_path=(), mem_path=(), hval_base=None):
         """Emit one node and, for a branch, both of its children.
@@ -4078,11 +4139,13 @@ def emit_terminates(path):
                 simp.append(hmem_fact)
             emit("  simp [%s]" % ", ".join(dict.fromkeys(simp)))
             # A store at this step is PEELLED off the cells the facts track, with
-            # the library's own disjointness lemma and a side condition Lean can
-            # decide because the address is a literal by then — which is what one
-            # more step of unfolding buys, and what the whole chain would have
-            # cost if it were the chain's job.
-            peel = _abs_peel(node, cells)
+            # the library's own disjointness lemma, named once per distinct
+            # (kind, address, cell) triple (`_abs_peel`'s name supply) so the
+            # side condition is decided in the fact's proof and not again at
+            # every citing step — which is what one more step of unfolding
+            # buys, and what the whole chain would have cost if it were the
+            # chain's job.
+            peel = _abs_peel(node, cells, peel_names)
             if peel:
                 emit("  <;> rw [%s]" % ", ".join(peel))
                 # …and the previous fact AGAIN, because the peel has just
@@ -4461,7 +4524,17 @@ def emit_terminates(path):
         out.append("    simp [i0, X86State.init, x86_get_reg, mem_read_bytes]")
         out.append("    <;> decide")
 
+    # The peel facts are named by the walk as it runs (`peel_names`, above),
+    # so they can only be written once it has: splice them in at the point
+    # the walk's lines begin — after `hval0`, before the first step — where
+    # the theorem's top-level `have`s live and every citing step, on either
+    # arm of a fork, is in their scope.  Dict order is first-use order, which
+    # is the order `_abs_peel` assigned the names in.
+    peel_at = len(out)
     walk(root, "i0", 1, [], [], None, (), (), (), (), 0)
+    if peel_names:
+        out[peel_at:peel_at] = ["  " + _peel_fact_line(name, triple)
+                               for triple, name in peel_names.items()]
     return "\n".join(out) + "\n"
 
 

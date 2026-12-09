@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Pin the generated-text cost shape of the two over-ceiling x86 end-to-end proofs.
 
-Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB (part 1).
+Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB (parts 1-2; part 2 named
+each distinct peel fact once, which is why the peel totals below now equal
+their distinct counts).
 
 `wide_expr` and `list_literal_index` each exceed the 8192 MB ceiling when Lean
 elaborates their generated proofs, and a real peak measurement costs ~25-40
@@ -34,6 +36,11 @@ import formal.x86_64_endtoend_test as E
 STEMS = ("wide_expr", "list_literal_index")
 
 #: Measured 2026-12-08 (text-only emission).  Keys match the helpers below.
+#: Part 2 (named peels, same day): `list_literal_index` chars and `by_decide`
+#: move with the named facts, and each peel total drops to its distinct count
+#: (108 -> 81 above/below, 12 -> 9 same) because each triple is now spelled
+#: once, in its `hpeel<j>` fact's proof; every structural count is unchanged,
+#: and `wide_expr` (no peels) is byte-for-byte the part-1 measurement.
 PINNED = {
     "wide_expr": {
         "chars": 503226,
@@ -54,18 +61,18 @@ PINNED = {
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 297235,
+        "chars": 312371,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
         "hstep": 98,
         "hdec": 9,
         "cells_hval": 940,
-        "peel_above_below_total": 108,
+        "peel_above_below_total": 81,
         "peel_above_below_distinct": 81,
-        "peel_same_total": 12,
+        "peel_same_total": 9,
         "peel_same_distinct": 9,
-        "by_decide": 207,
+        "by_decide": 180,
         "x86_eff_addr": 223,
         "hmem_simp_only_total": 86,
         "hmem_simp_only_distinct": 1,
@@ -106,15 +113,29 @@ def _hval_statements(lines):
     return "\n".join(out)
 
 
-def _peel_items(lines):
-    """Every top-level `mem_read_bytes_write_*` item of a `rw [ … ]` list.
+_PEEL_FACT_APP = re.compile(r":= fun m v => (mem_read_bytes_write_.*)$")
 
-    The peel is emitted as `<;> rw [a, b, c, …]`, one application per item.
-    Splitting on top-level commas (not on every occurrence of the name) keeps
-    a `(by decide)` argument inside its own item.
+
+def _peel_items(lines):
+    """Every spelled `mem_read_bytes_write_*` peel application, wherever it lives.
+
+    Two spellings, one count.  Inline (the pre-part-2 shape): the peel is
+    emitted as `<;> rw [a, b, c, …]`, one application per top-level item, and
+    splitting on top-level commas (not on every occurrence of the name) keeps
+    a `(by decide)` argument inside its own item.  Named (part 2): each
+    distinct triple is spelled once, as the proof application of its
+    `have hpeel<j> : ∀ m v, … := fun m v => mem_read_bytes_write_…` fact, and
+    the `rw` cites the name — so the total drops to the distinct count while
+    the distinct count itself is unchanged.  Counting both spellings keeps
+    the pinned numbers comparable across the change, and a regression to
+    either spelling moves them.
     """
     items = []
     for line in lines:
+        m = _PEEL_FACT_APP.search(line)
+        if m and re.match(r"\s*have hpeel\d+ :", line):
+            items.append(m.group(1).strip())
+            continue
         if "rw [" not in line:
             continue
         s = line[line.index("rw [") + len("rw ["):]
