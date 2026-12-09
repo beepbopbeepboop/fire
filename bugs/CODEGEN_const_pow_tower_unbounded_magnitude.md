@@ -91,6 +91,7 @@ at dump/build time for shapes it could decline.
 Found-by note: the bignum-param collector's docstring named this residual
 class ("a constant past `_pv_const_int`'s caps") — the per-level caps
 exist, the height bound does not; this doc is the height half. The
-verification round that found it is recorded in the Status of
-bugs/CODEGEN_unmarked_param_bignum_cmp.md (deleted there once its named
-test passed).
+verification round that found it (the bignum-param marking fix, branch
+work/bug-codegen-unmarked-param-bignum-cmp-2, 2026-12-08) recorded the
+measurements in that bug's doc Status; the doc was then deleted once its
+named quick test passed, per the tree's fixed-bug convention.
