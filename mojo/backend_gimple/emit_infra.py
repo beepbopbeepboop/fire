@@ -11002,6 +11002,36 @@ def _mg_write_compatible(field_t: str, val_t: str) -> bool:
             or (field_t in _floats and val_t in _floats))
 
 
+def _mg_arm_guard(field_t: str, val_t: str):
+    """How a `globals()[key] = value` arm for a field of type `field_t` is
+    taken for a value of type `val_t`.
+
+    None: the arm is omitted -- the value cannot be stored in that field
+    without a lie (a `char *` into a float field, say).
+    'plain': the arm is taken on the key alone; the types agree.
+    'text-word': `val_t` is an integer word, which is what a loop variable
+    over a mixed-key dict is when the compiler cannot name its kind, and the
+    field is text. The word may be a string: a `char *` slot is read as a
+    kind-'p' box (`mojo_list_get_boxed`), so the arm is taken only when the
+    word IS text (`mojo_word_is_text` accepts a string box and a bare
+    registered string). Before this, such a value matched no arm and the store
+    refused for every module global, although the key named it.
+    'int-word': the same word into an integer field: taken only when the word
+    is NOT text, so a string is never written into an int global as its
+    pointer bits.
+    """
+    field_t = _as_str(field_t)
+    val_t = _as_str(val_t)
+    _ints = gimple_ctypes._SCALAR_INT_TYPES
+    if val_t in _ints and field_t == 'char *':
+        return 'text-word'
+    if val_t in _ints and field_t in _ints:
+        return 'int-word'
+    if _mg_write_compatible(field_t, val_t):
+        return 'plain'
+    return None
+
+
 def lower_module_globals_setitem(gen, node) -> None:
     """`globals()[key] = value` at module scope -> a field dispatch.
 
@@ -11023,11 +11053,22 @@ def lower_module_globals_setitem(gen, node) -> None:
     _arms = []
     for _name in module_globals_bound_names(gen):
         _ft = gen._global_dst_ctype(_name)
-        if not _mg_write_compatible(_ft, _vt):
+        _guard = _mg_arm_guard(_ft, _vt)
+        if _guard is None:
             continue
         _lit = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
         _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_key}", _lit])
         _cond = gen._cmp(_cmp, '==', '0')
+        if _guard != 'plain':
+            # The value is a word of no statically known kind (a loop variable
+            # over a mixed-key dict). Its kind is decided at run time, the way
+            # `_repr_boxed_container` decides one: the arm is taken only for a
+            # word of the field's own kind. The text arm's payload is unwrapped
+            # by the coercion (`mojo_box_word` answers a string box's pointer).
+            _is_text = gen._rt_call('int', 'mojo_word_is_text', [f"{_v}"])
+            if _guard == 'int-word':
+                _is_text = gen._cmp(_is_text, '==', '0')
+            _cond = gen._binop('int', _cond, '&', _is_text)
         _arms.append((_name, _ft, _cond))
     for _i, (_name, _ft, _cond) in enumerate(_arms):
         if _i == 0:
