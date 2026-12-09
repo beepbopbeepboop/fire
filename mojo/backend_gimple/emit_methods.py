@@ -6460,6 +6460,11 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         gen._cast_into(np_cast, ot, ip_cast)
         if ov in gen._dict_val_types:
             gen._dict_val_types[np_cast] = gen._dict_val_types[ov]
+        # The cast is the same module global's value (a global read whose
+        # container type was resolved only here): carry its source so a
+        # refinement of this receiver still reaches the name.
+        if ov in gen._global_read_src:
+            gen._global_read_src[np_cast] = gen._global_read_src[ov]
         ov = np_cast
 
     # Try to resolve the actual type of the receiver by inspecting the
@@ -8119,6 +8124,24 @@ def _index_or_raise(gen, at, detail: str):
                           [('int64_t', at), ('char *', detail)])
 
 
+def _refine_list_elem(gen, ov: str, elem) -> None:
+    """Record `elem` as the element type of list receiver `ov` after an append.
+
+    The ONE writer of an append's element refinement, so the append arms
+    cannot drift. `ov` is a read-back temp when the list is a module global
+    (`_lie_global_window`); the refinement must reach the NAME too, or the
+    next read of the global (e.g. `print(seen)` after `seen.append('a')`)
+    takes the store-time element type (`int64_t`) and prints the string
+    pointers as integers. The name is reached through the temp's recorded
+    source, never by a bare name lookup, so a same-named local is untouched.
+    """
+    _elem_put(gen, ov, elem)
+    # Membership-gated, not `.get`: on the self-hosted path a missing key reads
+    # back as 0, which would be taken for a name.
+    if ov in gen._global_read_src:
+        _elem_put(gen, gen._global_read_src[ov], elem)
+
+
 def _lower_list_method(gen, ov: str, method: str, args: list,
                        kwargs: list = None) -> tuple:
     """Lower MojoList * method calls."""
@@ -8216,7 +8239,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                 ('char', "'p'"), ('char', "'" + _prior + "'")])
             else:
                 gen._emit_call('void', '', 'mojo_list_append_str', [('MojoList *', ov), ('char *', av)])
-            _elem_put(gen, ov, 'char *')
+            _refine_list_elem(gen, ov, 'char *')
             # Propagate _field_elem_types for char * append (was missing
             # — the str path had no propagation, only the int path did).
             if ov in gen._struct_field_owners:
@@ -8282,7 +8305,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                 # starts with: a typed integer element table sends `repr` of
                 # the list to `mojo_repr_list_ints`; `void *` falls to the
                 # generic `_mojo_repr_list`.
-                _elem_put(gen, ov, 'void *')
+                _refine_list_elem(gen, ov, 'void *')
                 # The list's own element repr wins over every slot kind at the
                 # runtime's list walker (`mojo_repr_list_kinds`): without it a
                 # plain slot prints through `mojo_repr_int`, which cannot
@@ -8388,7 +8411,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                              in getattr(gen, '_narrowed_exprs', {}))
             if (not _arg_narrowed) and (gimple_ctypes.TypeLattice.ends_in_star(at) or (gimple_ctypes.TypeLattice.is_word(at) and av in gen._actual_types and gimple_ctypes.TypeLattice.ends_in_star(gen._actual_types[av]))):
                 actual_elem = gen._actual_types.get(_gmm_as_str(av), at)
-                _elem_put(gen, ov, actual_elem)
+                _refine_list_elem(gen, ov, actual_elem)
                 if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
                     gen._nested_elem_types[ov] = gen._elem_types[av]
                 # Propagate to _field_elem_types when ov originated from a

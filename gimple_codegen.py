@@ -2754,6 +2754,10 @@ class GimpleGen:
         self._gimple_mut_ptr: dict[str, str] = {}
         self._boxed_mut_locals: dict[str, str] = {}
         self._elem_types: dict[str, gir_types.Type] = {}
+        # Read-back temp -> the module-global name it was read from
+        # (`_lie_global_window`). A list method refining the temp's element
+        # type also refines the name (emit_methods._refine_list_elem).
+        self._global_read_src: dict[str, str] = {}
         # Unpack-result C value -> per-slot element kind ('int'/'double'/
         # 'bytes'), for a `struct.unpack(...)` tuple. A MojoList carries a
         # single element ctype, but a struct format has one kind PER SLOT
