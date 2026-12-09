@@ -1626,10 +1626,15 @@ static int _mojo_is_struct_word(int64_t v) {
 typedef struct {
     uint64_t addr;    /* the MojoList address; 0 = empty slot */
     char    *kinds;   /* one byte per slot, or NULL */
-    char     owned;   /* 1 iff `kinds` is a private malloc'd buffer this row
-                       * owns (and may realloc/grow); 0 if it is a shared
-                       * string-pool constant handed over by
-                       * mojo_list_set_kinds. */
+    char     owned;   /* How `kinds` may be written:
+                       * 0 = a SHARED pointer (a string-pool constant handed
+                       * over by mojo_list_set_kinds), 1 = a plain malloc'd
+                       * buffer this row owns and may realloc/grow, 2 =
+                       * `_list_word_push`'s growable buffer, whose `kinds`
+                       * points 8 bytes INTO the allocation (the header holds
+                       * its capacity). Never realloc/free a 2 directly: the
+                       * grow path (`_kinds_append`) copies through the
+                       * capacity header instead. */
     void   **boxes;   /* lazily allocated, one entry per list element */
     /* How to REPR one element of this list, or NULL. Same "the information
      * travels with the value" bargain as `kinds`, and for the same reason: the
