@@ -25,9 +25,8 @@ What landed on this branch (`work/bug-codegen-globals-subscript-store-new`):
   `int | None` and `str | None` with a nonlocal writer, which failed the same way).
   `test_nonlocal.py` 18/0 and `test_regression_closure_env_boxed_local.py` pass.
 - With that fix the compiled analyzer builds, runs to the end on `bytecodes.c`,
-  and its output differs from CPython's on 56 lines, all in one field: the
-  `CacheEntry` names, read through the wrong struct layout (fixed by the
-  `<toplevel>` caller-scope change in `module_gen.py`, 2026-12-09).
+  and its output differs from CPython's on 56 lines, all in one field. That is
+  `bugs/CODEGEN_cache_entry_name_garbled_in_analyzer.md`.
 
 ## Remaining scope (measured 2026-12-09, planning round)
 
@@ -54,12 +53,34 @@ has nowhere to live. Decision and plan:
    compiled module a dynamic `mojo_dict` (`_<mod>_globals_extra`, str -> boxed
    word) that the `else` arm writes to instead of raising. Keep the struct
    fields as the fast path for every name bound at compile time, so existing
-   codegen does not change for bound names.
+   codegen does not change for bound names. Declaration site:
+   `mojo/backend_gimple/module_gen.py`, the `_<mod>_globals = {}` emission
+   near line 26587 (the struct is emitted even with no globals); create the
+   dict in module init. The store is the `else` arm of
+   `lower_module_globals_setitem` (`emit_infra.py`, the
+   `mojo_raise_not_implemented` call), which becomes an
+   `emit_dict_int_value_store` into the overflow dict; that helper already
+   handles every value kind (`emit_infra.py`, `emit_dict_int_value_store`).
 2. **Reads.** A bare-name read of a name with no struct field, and every
    `globals()` snapshot, must consult the overflow dict after the fields. Without
-   this, `print(newname)` above still fails even if the store succeeds. Locate
-   the unresolved-identifier lowering in `gimple_codegen.py`/`emit_*.py` before
-   choosing the hook.
+   this, `print(newname)` above still fails even if the store succeeds.
+   Hook, located 2026-12-09:
+   - The read falls through to the placeholder at the end of
+     `_lower_IdentExpr` (`mojo/backend_gimple/emit_exprs.py`, the
+     `# Unknown identifier` block near line 1980, which emits `(int64_t)0`).
+     That is where `print(newname)` lands today, silently yielding 0 if the
+     store were to succeed. The overflow read goes immediately before it, and
+     only when the module has a dynamic-key `globals()[k] = v` store (a new
+     per-module predicate, computed once beside `is_module_globals_call` in
+     `emit_infra.py`). Absent key → raise `NameError` as CPython does, not the
+     placeholder.
+   - `globals()` snapshots: `lower_module_globals_read` (`emit_infra.py`,
+     `module_globals_bound_names` feeds it) must append the overflow entries
+     after the struct fields.
+   - Open for the next round: a read of the overflow dict yields a word of no
+     static kind, and `print` must render it by the slot's recorded kind
+     (`_DictSlot.kind`). Find the existing read lowering for a `d[k]` on a
+     mixed-kind dict and reuse it rather than writing a second one.
 3. **Tests.** Add `test_module_globals_compiled.py` cases for the reproducer
    above (store then read, store then `globals()` enumeration, store of two
    different value kinds). Each must FAIL at HEAD, which is the check that the
@@ -77,11 +98,8 @@ that now works)? The plan above assumes the first.
 ## Done when
 
 `python3 test_analyzer_build.py` exits 0 (the byte-identical comparison and the
-RSS check both pass). That needs the garbled `CacheEntry` names fixed: they were
-read through the wrong struct layout because a call's element type came from a
-module-wide name map (fixed in the `<toplevel>` caller scope of
-`mojo/backend_gimple/module_gen.py`, regression `test_codegen_toplevel_caller_scope.py`).
-The regression for the nonlocal Optional bug is `python3 test_nonlocal_optional_none.py`.
+RSS check both pass). That needs the garbled cache name fixed (its own doc). The
+regression for the nonlocal Optional bug is `python3 test_nonlocal_optional_none.py`.
 
 ## What was run (original report, master `5d7bf71c1`, 2026-12-08)
 
@@ -99,7 +117,4 @@ time is not supported by the compiled path`, from `_lexer_toplevel`.
   lexer any more.
 - `test_module_globals_compiled.py` covers the `globals()` idiom and passes.
 - A separate, real gap found in the same investigation (membership of a frozen
-  dataclass in a set compared identity, not value) is FIXED: the compiled path
-  now synthesizes a `@dataclass`'s `__eq__`/`__hash__` and stores struct values
-  in a set under that value equality. Pinned by
-  `test_dataclass_value_eq_set_membership.py`.
+  dataclass in a set compares identity): `bugs/CODEGEN_frozen_struct_set_membership_by_identity.md`.
