@@ -2750,7 +2750,12 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     gen._loop_head(idx_t, len_t, bb_cond, bb_body, bb_post, bb_after, True)
     if is_tuple:
         elem64 = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_ptr}", idx_t])
-        tuple_ptr = gen._coerce_to_type('int64_t', 'MojoList *', elem64)
+        # A BYTES element unpacks into its byte ints, as CPython does
+        # (`for a, b in [b"xy"]` gives 120, 121): the target reads the list
+        # the element unpacks to. Any other element is its own word, unchanged,
+        # so this is the identity for every shape that is not a bytes value.
+        unpack64 = gen._rt_call('int64_t', 'mojo_unpack_target_word', [elem64])
+        tuple_ptr = gen._coerce_to_type('int64_t', 'MojoList *', unpack64)
         # Pick the accessor PER ELEMENT. The old branch read every slot
         # via mojo_list_get_str, which is right only for all-string pairs
         # — a dict.items() pair is [char* key, BOXED value] (the runtime
@@ -3034,8 +3039,25 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         # item's RUNTIME length (`a, *mid, z` over a 4-item row gives
         # `mid == [2, 3]`), so with a star in the target the length is read
         # once and the trailing slots are counted from its end. No star: the
-        # indices stay the literal slot numbers they always were, so a
-        # starless target's generated C is unchanged.
+        # indices stay the literal slot numbers they always were.
+        # A STARLESS target has an exact arity: CPython raises ValueError
+        # ("too many" / "not enough values to unpack") when the element's
+        # length differs, and the slot reads below would silently bind a
+        # prefix (`for a, b in [(1, 2, 3)]` printed `1 2`) or read past the
+        # end of a short element. The starred arm's bounds are its own
+        # (`n_after`) and are not checked here.
+        if star_idx < 0:
+            _alen = gen._rt_call('int64_t', 'mojo_list_len', [_as_str(tuple_ptr)])
+            _areq = gen._new_val('int64_t', f"{len(var_names)}LL")
+            _am0 = gen._new_val('int64_t', '0')
+            _aeq = gen._cmp(_as_str(_alen), '==', _as_str(_areq))
+            _abok = gen._new_bb(); _abbad = gen._new_bb()
+            gen._cond_goto(_aeq, _abok, _abbad)
+            gen._emit_label(_abbad)
+            gen._rt_void('mojo_raise_unpack_error',
+                         [_as_str(_areq), _as_str(_alen), _as_str(_am0)])
+            gen._goto(_abok)
+            gen._emit_label(_abok)
         item_len = None
         if star_idx >= 0:
             item_len = gen._rt_call('int64_t', 'mojo_list_len', [_as_str(tuple_ptr)])
@@ -3399,7 +3421,7 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     `mixed_keys` is the caller saying the key domain is a RUNTIME fact (the
     `mixed` marker, or a dict no tracked name describes): a tuple target —
     starless or starred — then asks each slot's key OBJECT first
-    (`mojo_dict_iter_key_obj`) and unpacks the tuple when the key is a
+    (`mojo_dict_iter_unpack_list`) and unpacks the tuple when the key is a
     container, because iterating a dict yields its keys and a tuple key is
     itself iterable — the key TEXT is a `T1...` content spelling whose length
     says nothing about the tuple. A starred target's middle is a list of
@@ -3632,7 +3654,7 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 _bb_cont_sd = gen._new_bb()
                 _bb_text_sd = gen._new_bb()
                 _bb_done_sd = gen._new_bb()
-                _obj_sd = gen._rt_call('MojoList *', 'mojo_dict_iter_key_obj', [iter_t])
+                _obj_sd = gen._rt_call('MojoList *', 'mojo_dict_iter_unpack_list', [iter_t])
                 _obj64_sd = gen._to_int64('MojoList *', _obj_sd)
                 _iscont_sd = gen._cmp(_obj64_sd, '!=', '0LL')
                 gen._cond_goto(_iscont_sd, _bb_cont_sd, _bb_text_sd)
@@ -3813,19 +3835,16 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # an int key's decimal text length would otherwise answer this
             # check with a ValueError where CPython raises TypeError. The
             # provably-str domain emits none of this and keeps the text path
-            # exactly as it was. A BYTES key answers no object here on
-            # purpose: its `keyobj` is a `MojoBytes`, not a `MojoList`, and
-            # the container arm below reads one as the other (a silent wrong
-            # value). CPython DOES unpack a bytes key into its byte values, so
-            # this refusal is a gap with its own doc —
-            # `bugs/CODEGEN_dict_bytes_key_loop_target_refused.md` — and the
-            # kind refusal is the loud answer until that arm exists.
+            # exactly as it was. A BYTES key is answered by the same accessor
+            # with the list of its byte ints (`mojo_dict_iter_unpack_list`),
+            # so it takes this container arm too; it never reaches the text
+            # path, and its `MojoBytes` is never read as a `MojoList`.
             _bb_done_dc = None
             if mixed_keys and split_key:
                 _bb_cont_dc = gen._new_bb()
                 _bb_text_dc = gen._new_bb()
                 _bb_done_dc = gen._new_bb()
-                _obj_dc = gen._rt_call('MojoList *', 'mojo_dict_iter_key_obj', [iter_t])
+                _obj_dc = gen._rt_call('MojoList *', 'mojo_dict_iter_unpack_list', [iter_t])
                 _obj64_dc = gen._to_int64('MojoList *', _obj_dc)
                 _iscont_dc = gen._cmp(_obj64_dc, '!=', '0LL')
                 gen._cond_goto(_iscont_dc, _bb_cont_dc, _bb_text_dc)

@@ -6855,6 +6855,31 @@ int64_t mojo_bytes_get(MojoBytes *b, int64_t i)
     return (int64_t)b->data[i];
 }
 
+/* A bytes value's byte ints as a FRESH list: what a loop TARGET that unpacks
+ * a bytes value iterates (CPython: `b"xy"` yields 120, 121). The caller owns
+ * the list. The one conversion both unpack sites share — a dict key's
+ * (`mojo_dict_iter_unpack_list`) and a list element's
+ * (`mojo_unpack_target_word`) — so a bytes value is never read through its
+ * MojoBytes header as a MojoList. */
+MojoList *mojo_bytes_unpack_list(MojoBytes *b)
+{
+    MojoList *l = mojo_list_new();
+    for (int64_t i = 0; i < mojo_bytes_len(b); i++)
+        mojo_list_append_int(l, mojo_bytes_get(b, i));
+    return l;
+}
+
+/* The word a starred or starless tuple TARGET unpacks an element through: a
+ * registered bytes element becomes its `mojo_bytes_unpack_list`, anything
+ * else is the element itself, unchanged. Word in, word out, so the emitted
+ * loop reads it exactly like the element it replaces. */
+int64_t mojo_unpack_target_word(int64_t w)
+{
+    if (mojo_is_registered_bytes(w))
+        return (int64_t)(intptr_t)mojo_bytes_unpack_list((MojoBytes *)(intptr_t)w);
+    return w;
+}
+
 /* `b[i]` at an EXPLICIT subscript — the same read, but an out-of-range
  * index RAISES IndexError instead of answering 0. mojo_bytes_get above
  * keeps the lenient form on purpose, because the `for b in <bytes>` loop
@@ -11245,7 +11270,7 @@ char *mojo_dict_iter_key(MojoDictIter *it)
 /* The current key's DOMAIN (see `_DictSlot.keykind`): 0 = str, 1 = bytes,
    2 = int, 3 = None. A CONTAINER (tuple) key is filed under domain 0 — its
    `T1...` content key is the slot's identity — with the tuple OBJECT kept
-   beside it in `keyobj` (see `mojo_dict_iter_key_obj` below), so the domain
+   beside it in `keyobj` (see `mojo_dict_iter_unpack_list` below), so the domain
    alone cannot distinguish a tuple key from a str key. Used by the
    codegen's starless-dict unpack path to refuse non-str/non-container keys,
    matching CPython's `cannot unpack non-iterable <type> object`. */
@@ -11254,27 +11279,26 @@ int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
     return it->dict->slots[it->order[it->pos]].keykind;
 }
 
-/* The current key's CONTAINER object: the tuple a starless loop TARGET over
-   the dict unpacks, since iterating a dict yields its keys and a tuple key is
-   itself iterable. The slot's owned copy (`_DictSlot.keyobj`); borrowed, freed
-   with the slot.
-
-   A BYTES key ALSO keeps its `MojoBytes` in `keyobj` — the views hand that
-   object out, and it is a different object from its text — but a `MojoBytes`
-   is not a `MojoList`, so it must never come out of THIS accessor: the caller
-   reads an arity and a per-slot word out of the answer as if it were a list
-   (`mojo_list_len`, `mojo_list_get_boxed`), and a bytes header read that way
-   is a silent wrong value (measured: `for a, b in {b'xy': 1}` printed
-   `31096 0` instead of refusing). CPython does unpack a bytes key into its
-   integer byte values, so refusing is a gap, not the answer — it is
-   `bugs/CODEGEN_dict_bytes_key_loop_target_refused.md`, whose next step gives
-   this path a bytes arm over `mojo_bytes_len`/`mojo_bytes_get`. Until then a
-   NULL here reaches the caller's existing `keykind` refusal, which is loud. */
-MojoList *mojo_dict_iter_key_obj(MojoDictIter *it)
+/* The LIST a starless or starred loop TARGET unpacks the current key into.
+   Iterating a dict yields its keys, and a key that is itself iterable unpacks
+   into its items:
+     - a tuple key (keykind 0, `keyobj` is the owned tuple copy): the tuple;
+     - a bytes key (keykind 1, `keyobj` is the `MojoBytes`): CPython iterates
+       b"xy" as 120, 121, so the list of its byte ints (`mojo_bytes_unpack_list`);
+     - anything else (a str key, which unpacks into characters on the text path,
+       an int, bool or None key, which is CPython's TypeError): NULL.
+   A tuple's `keyobj` is borrowed (the slot owns it). The bytes list is FRESH,
+   and the caller owns it, since no slot holds one. Two things must not be
+   read through the MojoBytes header as a MojoList: that is the silent wrong
+   value this accessor exists to prevent (measured: `for a, b in {b'xy': 1}`
+   printed `31096 0`), so a bytes key only ever leaves here converted. */
+MojoList *mojo_dict_iter_unpack_list(MojoDictIter *it)
 {
     _DictSlot *sl = &it->dict->slots[it->order[it->pos]];
-    if (sl->keykind != 0) return NULL;
-    return (MojoList *)sl->keyobj;
+    if (sl->keykind == 0) return (MojoList *)sl->keyobj;
+    if (sl->keykind == 1 && sl->keyobj)
+        return mojo_bytes_unpack_list((MojoBytes *)sl->keyobj);
+    return NULL;
 }
 
 /* The current key as an INTEGER, for a loop over a Dict[Int, V]. An integer
@@ -17410,11 +17434,7 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * only discriminator and a registered bytes fell through to the
      * not-iterable raise; test the bytes registry first. */
     if (mojo_is_registered_bytes(v)) {
-        MojoBytes *b = (MojoBytes *)(intptr_t)v;
-        MojoList *l = mojo_list_new();
-        for (int64_t i = 0; i < mojo_bytes_len(b); i++)
-            mojo_list_append_int(l, mojo_bytes_get(b, i));
-        return l;
+        return mojo_bytes_unpack_list((MojoBytes *)(intptr_t)v);
     }
     if (mojo_boxed_is_str(v))
         return mojo_str_chars((char *)(intptr_t)v);

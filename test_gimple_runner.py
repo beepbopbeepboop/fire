@@ -12159,26 +12159,61 @@ def main():
 main()
 """)
 
-    # The loop-TARGET arm of the same rule, and the reason it has its own
-    # case: once a bytes key keeps its `MojoBytes` in `_DictSlot.keyobj`, the
-    # starless-target path's container test (`keyobj != NULL` -> "the list the
-    # target unpacks") read that bytes header as a MojoList and printed
-    # `31096 0` with exit 0 — a SILENT wrong value, which is the one failure
-    # class this file exists to catch and the 46 dict/bytes/repr cases did not.
-    # CPython unpacks `b"xy"` into its byte ints (120, 121); the compiled path
-    # has no bytes arm yet (bugs/CODEGEN_dict_bytes_key_loop_target_refused.md),
-    # so what is pinned here is the LOUD refusal — the tree's documented answer
-    # for a shape it cannot yet compile — and a return of the misread would be
-    # red here. That doc's next step turns this case into the
-    # `test_gimple_matches_cpython` its rule calls for.
-    test_gimple_runtime_error(
-        "gimple_dict_bytes_key_loop_target_does_not_misread_the_object", """\
-def main():
+    # The loop-TARGET arm for a bytes key. Once a bytes key keeps its
+    # `MojoBytes` in `_DictSlot.keyobj`, the starless target's container test
+    # read that bytes header as a MojoList and printed `31096 0` with exit 0 —
+    # a SILENT wrong value, which is the one failure class this file exists to
+    # catch. The unpack site now reads a bytes key (a dict key, or a list
+    # element, which is what `.keys()` and a saved `list(...keys())` hand out)
+    # through `mojo_bytes_unpack_list`, so CPython's answer — `b"xy"` unpacks
+    # into its byte ints, 120 and 121 — is what this compares against. Each
+    # arity is CPython's own error: too many / not enough.
+    test_gimple_matches_cpython("gimple_dict_bytes_key_loop_target_unpacks_the_bytes", """\
+def unpack() -> Int:
     d = {b"xy": 1}
     for a, b in d:
         print(a, b)
+    for p, q in {b"xy": 1}.keys():
+        print(p, q)
+    saved = list({b"ab": 2}.keys())
+    for r, s in saved:
+        print(r, s)
+    return 0
+
+def too_many() -> Int:
+    try:
+        for a, b in {b"xyz": 1}:
+            print(a, b)
+    except ValueError:
+        print("too many")
+    ks = list({b"xyz": 1}.keys())
+    try:
+        for a, b in ks:
+            print(a, b)
+    except ValueError:
+        print("too many saved")
+    return 0
+
+def not_enough() -> Int:
+    try:
+        for a, b in {b"x": 1}:
+            print(a, b)
+    except ValueError:
+        print("not enough")
+    ks = list({b"x": 1}.keys())
+    try:
+        for a, b in ks:
+            print(a, b)
+    except ValueError:
+        print("not enough saved")
+    return 0
+
+def main():
+    print(unpack())
+    print(too_many())
+    print(not_enough())
 main()
-""", "cannot unpack non-iterable")
+""")
 
     # SIGSEGV on the tree before, printing nothing at all: `i + 1` computed
     # from a large literal, `-1` (a negative word is outside the predicate's
