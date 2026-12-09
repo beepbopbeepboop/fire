@@ -17992,6 +17992,15 @@ def gen_module_impl(self, stmts: list):
     # pre-pass and not a check inside gen_func.
     _device_kinds = _gmi_device_select.classify_functions(stmts)
 
+    # Enqueue-argument validation (GPU offload validation part 3c, compiled
+    # half): refuse a provably-invalid `enqueue_function[kernel](...)`
+    # capture HERE, with the classification pre-pass and before import
+    # resolution below, so the compiled path emits the same
+    # `constraint failed` diagnostics as the interpreter instead of
+    # masking them behind an unrelated module failure. Conservative by
+    # construction (see device_select.validate_enqueue_arguments).
+    _gmi_device_select.validate_enqueue_arguments(stmts)
+
     # Increment 3 (doc/GPU_OFFLOAD_PLAN.html): synthesise a device function
     # for a recognised parallel loop nest, so ordinary Python offloads with
     # no marker. The synthesised FunctionDef is appended to `stmts` and
