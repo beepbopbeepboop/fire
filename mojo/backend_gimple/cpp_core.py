@@ -5495,7 +5495,13 @@ def _cpx_call_ident(gen, e) -> Ex:
                     gen, _sym,
                     f"{_int_struct}_{gimple_ctypes._safe_name('__int__')}",
                     [])
-                return _cpp_call_ex(_sym, [gen._cpp_expr(_int_arg), ', '.join(_int_args)])
+                # The receiver is the FIRST argument and the padded list
+                # (empty for the ordinary `__int__(self)`) follows it. Do
+                # not join the padding into one element and append it: an
+                # empty padding list then renders as a trailing empty
+                # argument (`Value___int__(v, )`), which is not C++.
+                return _cpp_call_ex(_sym,
+                                    [gen._cpp_expr(_int_arg)] + list(_int_args))
         _ict = (gen._cpp_declared.get(_int_arg.name)
                 if gen._cpp_declared is not None
                 and isinstance(_int_arg, gimple_ctypes.IdentExpr) else None)
