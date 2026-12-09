@@ -3819,13 +3819,18 @@ def _ast_field_names(node) -> list:
     tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
     per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
     classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
+    # Not a dataclass instance (a string, an int, None, a list): no fields, and NO cache entry.
+    # Compiled, `type(x)` of such a word is its type TAG, which for a string is read from the
+    # string's own first bytes, so every distinct string was a distinct key and the cache grew
+    # one empty list per string node (3,588 entries for ~100 AST classes).
+    if not dataclasses.is_dataclass(node):
+        return []
     _nc = type(node)
     if _nc in _AST_FIELD_NAMES:
         return _as_list(_AST_FIELD_NAMES[_nc])
     _names: list = []
-    if dataclasses.is_dataclass(node):
-        for _f in dataclasses.fields(node):
-            _names.append(_f.name if hasattr(_f, 'type') else _f)
+    for _f in dataclasses.fields(node):
+        _names.append(_f.name if hasattr(_f, 'type') else _f)
     _AST_FIELD_NAMES[_nc] = _names
     return _names
 
