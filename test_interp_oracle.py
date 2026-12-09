@@ -729,6 +729,61 @@ def main():
     print(frozendict(d))
     print(d == frozendict({"b": 2, "a": 1}))
 ''', '2\n1\n9\nTrue\nFalse\n[\'b\', \'a\']\n[\'b\', \'a\']\n[2, 1]\n[(\'b\', 2), (\'a\', 1)]\n3\nfrozendict()\nfrozendict({\'b\': 2, \'a\': 1})\nTrue\n'),
+    # `==`, `!=`, `in` and set membership ignored a struct's own `__eq__`/
+    # `__hash__` (Python identity fell through), and a `@dataclass` had no
+    # synthesized value equality at all: two equal Tokens were two set members,
+    # and `x in s` answered False. Both now follow CPython's rules.
+    "dataclass_eq_and_set_membership": ('''\
+from dataclasses import dataclass
+
+
+@dataclass(slots=True, frozen=True)
+class Token:
+    kind: str
+    text: str
+    begin: tuple[int, int]
+
+
+@dataclass
+class Box:
+    value: int
+
+
+class Pair:
+    first: int
+    second: int
+
+    def __init__(self, first: int, second: int):
+        self.first = first
+        self.second = second
+
+    def __eq__(self, other):
+        return self.first == other.first
+
+    def __hash__(self):
+        return hash(self.first)
+
+
+def main():
+    a = Token("I", "foo", (1, 2))
+    b = Token("I", "bar", (2, 2))
+    c = Token("I", "foo", (1, 2))
+    print(a == c, a == b, a != b, a != c)
+    calls = {a}
+    print(b in calls, c in calls)
+    print(c in [b, a])
+    print(hash(a) == hash(c))
+    x = Box(3)
+    print(x == Box(3), x == Box(4), x == 3)
+    try:
+        print(hash(x))
+    except TypeError:
+        print("unhashable")
+    p = Pair(1, 9)
+    q = Pair(1, 5)
+    print(p == q, p in {q})
+    print(p != Pair(2, 9))
+''', 'True False True False\nFalse True\nTrue\nTrue\nTrue False False\nunhashable\nTrue True\nTrue\n'),
 }
 
 
