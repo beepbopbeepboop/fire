@@ -1766,7 +1766,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # module-qualified calls resolve (see CODEGEN_selfhost_link_two_unqualified_calls).
     if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
         t = gen._new_temp('int64_t')
-        gen._emit(f"  {t} = (int64_t)0;  /* module marker: {name} */")
+        build.assign(gen, f'{t}', '(int64_t)0', f'  /* module marker: {name} */')
         return 'int64_t', t
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's
@@ -4222,7 +4222,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # the interpolations list carries its element repr so printing it
         # spells `Interpolation(...)` slots. `.values` elements are boxed
         # words of mixed kind, so no element type is recorded for it.
-        if ot == 'MojoTStrTemplate *':
+        if gimple_ctypes.TypeLattice.is_tstr_template(ot):
             _tm = _as_str(node.member)
             if _tm == 'strings':
                 _rv = gen._call_expr('MojoList *', 'mojo_template_strings_list',
@@ -4241,7 +4241,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # so a plain field read prints `0`/`114` where Python prints
         # `None`/`'r'`. Route it through the runtime helper, which answers
         # the one-character string or `None` as a `char *`.
-        if ot == 'MojoTStrInterpolation *' and _as_str(node.member) == 'conversion':
+        if gimple_ctypes.TypeLattice.is_tstr_interpolation(ot) and _as_str(node.member) == 'conversion':
             return 'char *', gen._call_expr(
                 'char *', 'mojo_interpolation_conversion_str',
                 [('MojoTStrInterpolation *', ov)])

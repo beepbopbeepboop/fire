@@ -2659,7 +2659,7 @@ def param_none_test_names(gen, func) -> set:
                         and _as_str(_a.name) in _untyped \
                         and (isinstance(_b, gimple_ctypes.NoneLiteral)
                              or (isinstance(_b, gimple_ctypes.IdentExpr)
-                                 and _as_str(_b.name) == 'None')):
+                                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(_b.name)))):
                     _none_tested.add(_as_str(_a.name))
         elif isinstance(_n, gimple_ctypes.MemberExpr) \
                 and isinstance(_n.obj, gimple_ctypes.IdentExpr) \

@@ -8850,10 +8850,10 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # runtime `Template(...)` / `Interpolation(...)` repr, the same spelling
     # `myinterpreter.MojoTemplate.__str__` gives, so `print(t)`, `str(t)` and
     # an f-string `f'{t}'` all agree with `fire.py run`.
-    if et == 'MojoTStrTemplate *':
+    if gimple_ctypes.TypeLattice.is_tstr_template(et):
         return gen._call_expr('char *', 'mojo_template_repr',
                               [('MojoTStrTemplate *', ev)])
-    if et == 'MojoTStrInterpolation *':
+    if gimple_ctypes.TypeLattice.is_tstr_interpolation(et):
         return gen._call_expr('char *', 'mojo_interpolation_repr',
                               [('MojoTStrInterpolation *', ev)])
     if gimple_ctypes.TypeLattice.is_cstr(et):
@@ -12538,13 +12538,13 @@ def _gen_print(gen, args: list, kwargs: list = None):
         # are answered by their runtime reprs before any kind dispatch.
         # Both helpers return a fresh heap string, released with the other
         # owned reprs after the print.
-        if atype == 'MojoTStrTemplate *':
+        if gimple_ctypes.TypeLattice.is_tstr_template(atype):
             _tr = gen._call_expr('char *', 'mojo_template_repr',
                                  [('MojoTStrTemplate *', aval)])
             _owned_reprs.append(_tr)
             resolved_parts.append(('char *', _tr))
             continue
-        if atype == 'MojoTStrInterpolation *':
+        if gimple_ctypes.TypeLattice.is_tstr_interpolation(atype):
             _ir = gen._call_expr('char *', 'mojo_interpolation_repr',
                                  [('MojoTStrInterpolation *', aval)])
             _owned_reprs.append(_ir)

@@ -628,7 +628,7 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         return ('int', '1')
     if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'False':
         return _null_default_pair(param_ctype)
-    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'None':
+    if isinstance(_dflt, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_dflt.name):
         # A `None` default on a WORD parameter must pad to a boxed None
         # (`mojo_box_none()`), not the integer 0: `mojo_word_is_none(0)` is FALSE,
         # so a callee that tests `if fix is None` (read_table's `_normalize_fix_read`)

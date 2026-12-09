@@ -3622,9 +3622,9 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # answers this; `repr` did not, so `'%r' % None` printed `0`).
     if enode is not None and gen._is_none_literal(enode):
         return gen._new_val('char *', gen._intern_string('None'))
-    if rat == 'MojoTStrTemplate *':
+    if gimple_ctypes.TypeLattice.is_tstr_template(rat):
         return gen._call_expr('char *', 'mojo_template_repr', [('MojoTStrTemplate *', rav)])
-    if rat == 'MojoTStrInterpolation *':
+    if gimple_ctypes.TypeLattice.is_tstr_interpolation(rat):
         return gen._call_expr('char *', 'mojo_interpolation_repr', [('MojoTStrInterpolation *', rav)])
     # `_Bool` FIRST, before every other arm: Python's repr of a bool is
     # `True`/`False`, and with no arm for it a `_Bool` fell all the way to

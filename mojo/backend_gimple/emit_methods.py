@@ -8113,7 +8113,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         suf = _list_store_suffix(gen, at, elem, av)
         ev_cast = gen._cast_for_list(at, av, suf)
         _note_list_store_kinds(gen, ov, elem, at, av, suf)
-        _vt = 'double' if suf == 'double' else 'char *' if suf == 'str' else 'int64_t'
+        _vt = 'double' if gimple_ctypes.TypeLattice.is_double(suf) else 'char *' if suf == 'str' else 'int64_t'
         gen._emit_call('void', '', f'mojo_list_insert_{suf}',
                        [('MojoList *', ov), ('int64_t', idx64), (_vt, ev_cast)])
         return 'int', gen._new_val('int', '0')
