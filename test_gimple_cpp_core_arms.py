@@ -58,16 +58,21 @@ TOOL = os.path.join(ROOT, 'tools', 'extract_arm.py')
 # The expression arms still building C++ text (plan step 4 in the stage 6/7 doc).
 EXPR_ARMS_STILL_TEXT = set()
 PARENTS = [
-    ('_cpp_expr_ex', 'Ex', 101, [
+    ('_cpp_expr_ex', 'Ex', 84, [
         '_cpx_ident_expr', '_cpx_member_expr', '_cpx_lambda_expr',
         '_cpx_unary_op', '_cpx_binary_op', '_cpx_compare_chain',
         '_cpx_walrus', '_cpx_call_expr', '_cpx_slice_expr',
-        '_cpx_subscript_expr', '_cpx_await_expr',
+        '_cpx_subscript_expr', '_cpx_await_expr', '_cpx_ternary_expr',
+        '_cpx_comprehension_expr',
     ]),
-    ('_cpp_stmt', 'list[Instr]', 73, [
+    # The statement dispatch. `_cpp_stmt` itself is a wrapper that keeps the
+    # loop-region marks and calls `gen._cpp_stmt_dispatch`; the arms are called
+    # from the dispatch, which is the parent they are pinned to.
+    ('_cpp_stmt_dispatch', 'list[Instr]', 60, [
         '_cps_expr_stmt', '_cps_assign_stmt', '_cps_var_decl',
         '_cps_aug_assign', '_cps_while_stmt', '_cps_if_stmt',
         '_cps_return_stmt', '_cps_multi_assign_stmt', '_cps_import_stmt',
+        '_cps_comptime_var_stmt',
     ]),
     ('_cpp_with_stmt', 'list[Instr]', 256, [
         '_cpw_async_with',
@@ -263,7 +268,7 @@ def main() -> int:
     # keyword-renamed parameter, a module global and a plain name. Expected strings are HEAD's.
     class _IGen(_StubGen):
         def __init__(self):
-            super().__init__({'x': 'int64_t'})
+            super().__init__({'x': 'int64_t', 'y': 'int64_t'})
             self._cpp_gen_self_struct = None
             self._cpp_mut_capture_names = {'x'}
             self._generator_api = {}
@@ -297,6 +302,9 @@ def main() -> int:
             del self._async_api
     text_cases.append((_C._cpx_ident_expr(_NoAsyncGen(), _N.IdentExpr(name='y')).show(),
                        _C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='y')).show()))
+    # A name declared NOWHERE in the unit reads as the zero word, the GIMPLE path's unknown-identifier
+    # answer (the `(int64_t)0` branch at the end of `_cpx_ident_expr`), not as its own bare spelling.
+    text_cases.append((_C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='undeclared_q')).show(), '(int64_t)0'))
     # The subscript arm, through a stub. Expected strings are HEAD's arm output.
     class _SGen(_StubGen):
         def __init__(self, decl, **kw):
@@ -369,7 +377,11 @@ def main() -> int:
         def _cpp_struct_name_of_expr(self, n):
             return None
 
-    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'int64_t'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(), 'self->f'))
+    # A generator METHOD's `self` is a real struct pointer, so the field read is bare.
+    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'S *'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(), 'self->f'))
+    # An async METHOD's `self` is the int64_t word every call site passes, so the read casts it back.
+    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'int64_t'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(),
+                       '((S *)(intptr_t)(self))->f'))
     text_cases.append((_C._cpx_member_expr(_MGen({'o': 'int64_t'}, ptr=True), _N.MemberExpr(obj=_N.IdentExpr(name='o'), member='f')).show(), 'o->f'))
     text_cases.append((_C._cpx_member_expr(_MGen({'o': 'int64_t'}), _N.MemberExpr(obj=_N.IdentExpr(name='o'), member='f')).show(),
                        'mojo_getattr_any((void *)(intptr_t)(o), (char *)"f")'))
@@ -433,6 +445,7 @@ def main() -> int:
     text_cases.append((_C._cpp_struct_word_lambda('operator char *() const { return (char *)w; }',
         [_C._cpp_instr('decl', 'int64_t _l = 1'), _C._cpp_instr('return', _ex('_W{_l}'))]),
         '[&]() { struct _W { int64_t w; operator int64_t() const { return w; } '
+        'operator void *() const { return (void *)w; } '
         'operator char *() const { return (char *)w; } }; int64_t _l = 1; return _W{_l}; }()'))
     # The shared word-call lambda (a dynamic call through a callable value, and the iterable of a call).
     class _WordGen:
@@ -440,7 +453,8 @@ def main() -> int:
             return 'op'
     text_cases.append((_C._cpp_dyn_word_lambda(_WordGen(), 'F', ['a; ']),
         '[&]() { struct _W { int64_t w; operator int64_t() const { return w; } '
-        'operator char *() const { return (char *)w; } op op op }; '
+        'operator char *() const { return (char *)w; } '
+        'operator void *() const { return (void *)w; } op op op }; '
         'MojoList *_a = mojo_list_new(); MojoDict *_k = mojo_dict_new(); a; '
         'return _W{mojo_dyn_call(F, _a, _k)}; }()'))
     # The finally guard's opening and closing statement lines.
