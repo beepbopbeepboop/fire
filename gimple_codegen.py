@@ -264,6 +264,7 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_bytes_word_eq':         'int',
     'mojo_bytes_truthy':          'int',
     'mojo_bytes_repr':            'char *',
+    'mojo_set_bytes_slot_repr':   'char *',
     'mojo_bytes_concat':          'MojoBytes *',
     'mojo_bytes_repeat':          'MojoBytes *',
     'mojo_bytes_slice':           'MojoBytes *',
