@@ -109,7 +109,7 @@ stdout and exit status); they currently fail with the outputs quoted above.
 
 ## Related
 
-`bugs/CODEGEN_list_kinds_row_desyncs_on_plain_append.md` is the sibling
+The list-kinds row desync on the plain-append path (fixed by 67466c398) is the sibling
 kinds-table bug on the APPEND path (a plain appender does not extend an
 existing row). Distinct root cause and fix site; both break the one invariant
 the kinds row must keep — one byte per slot, matching the slot's value.

@@ -45,7 +45,7 @@ does not pass on either.
 
 ## Relation to other docs
 
-`bugs/CODEGEN_unmarked_param_bignum_cmp.md` is the **parameter** analogue: an
+The unmarked-parameter bignum compare (fixed by b7251c460) is the **parameter** analogue: an
 unannotated parameter that receives a bignum is never marked, so the
 comparison runs on the box pointer. This doc is the **container-read**
 analogue. Check whether the two share a root cause before fixing either.
