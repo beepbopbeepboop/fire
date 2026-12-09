@@ -1406,7 +1406,7 @@ int64_t    mojo_bytes_rfind_from(MojoBytes *hay, MojoBytes *needle, int64_t star
  * made `b'abc'.index(b'z')` answer -1 with exit 0. */
 /* `index`/`rindex`'s failure mode over a BYTES needle: -1 becomes a
  * ValueError, since the search itself is shared with find/rfind. */
-int64_t    _mojo_bytes_index_or_raise(int64_t at);
+int64_t    mojo_index_or_raise(int64_t at, char *detail);
 int64_t    mojo_bytes_find_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
 int64_t    mojo_bytes_rfind_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
 int64_t    mojo_bytes_index_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);

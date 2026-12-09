@@ -414,6 +414,80 @@ CASES = [
         "    var m = [1, 2, 3]",
         "    print(m.count(2.5))",
         "    return 0")),
+    # ── `index` on a MISS raises ValueError; it does not answer -1 ───────────
+    # CPython's list.index / str.index / tuple.index raise ValueError when the
+    # needle is absent. The compiled path answered -1 (every list helper
+    # returns -1 on a miss and nothing turned that into a raise; str.index
+    # was dispatched to the find helper), exit 0, no diagnostic. Each domain
+    # below is a miss wrapped in try/except so the program's own output says
+    # whether the raise happened. `find` keeps answering -1 (the second print
+    # in each case), which is the half of the split that must not move.
+    # (The `index`-on-a-miss gap, with its failing-before record, is the
+    # commit that introduced mojo_index_or_raise.)
+    ("index-miss-int-raises", _p(
+        "def main() -> Int:",
+        "    var m = [1, 2, 3]",
+        "    try:",
+        "        print(m.index(9))",
+        "    except ValueError as e:",
+        "        print('int miss raised')",
+        "    print(m.index(2))",
+        "    return 0")),
+    ("index-miss-str-raises", _p(
+        "def main() -> Int:",
+        "    var m = [\"a\", \"b\"]",
+        "    try:",
+        "        print(m.index(\"z\"))",
+        "    except ValueError as e:",
+        "        print('str miss raised')",
+        "    print(m.index(\"b\"))",
+        "    return 0")),
+    ("index-miss-float-raises", _p(
+        "def main() -> Int:",
+        "    var d = [1, 2.5, 3]",
+        "    try:",
+        "        print(d.index(7.5))",
+        "    except ValueError as e:",
+        "        print('float miss raised')",
+        "    print(d.index(2.5))",
+        "    return 0")),
+    ("index-miss-none-raises", _p(
+        "def main() -> Int:",
+        "    var t = [0, \"\", 3]",
+        "    try:",
+        "        print(t.index(None))",
+        "    except ValueError as e:",
+        "        print('none miss raised')",
+        "    print(t.index(3))",
+        "    return 0")),
+    ("index-miss-container-raises", _p(
+        "def main() -> Int:",
+        "    var e = [(0, \"\"), (1, \"x\")]",
+        "    try:",
+        "        print(e.index((2, \"y\")))",
+        "    except ValueError as ex:",
+        "        print('container miss raised')",
+        "    print(e.index((1, \"x\")))",
+        "    return 0")),
+    ("tuple-index-miss-raises", _p(
+        "def main() -> Int:",
+        "    var t = (1, 2, 3)",
+        "    try:",
+        "        print(t.index(9))",
+        "    except ValueError as e:",
+        "        print('tuple miss raised')",
+        "    print(t.index(3))",
+        "    return 0")),
+    ("str-index-miss-raises", _p(
+        "def main() -> Int:",
+        "    var s = \"abc\"",
+        "    try:",
+        "        print(s.index(\"z\"))",
+        "    except ValueError as e:",
+        "        print('substring miss raised')",
+        "    print(s.find(\"z\"))",
+        "    print(s.index(\"c\"))",
+        "    return 0")),
 ]
 
 
