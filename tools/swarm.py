@@ -430,7 +430,13 @@ def survey_dead_work(st, dry_run=False):
             continue
         if not name.startswith(PREFIXES) or name in BUSY["names"]:
             continue
-        if state in C.TERMINAL or C.verdict(t) == "DONE":
+        # integrated = landed (its branch is on master); DONE belongs to the integrator.
+        # abandoned / superseded are the swarm's own RELEASE markers (a continued round,
+        # a spent restart chain) — they still count: the branch carries the work, and
+        # for a family whose doc is gone nothing else will ever pick it up (the
+        # prelude-sort family: every attempt abandoned, branches holding commits, the
+        # doc never on master). The grouping takes the furthest along.
+        if state == "integrated" or C.verdict(t) == "DONE":
             continue
         branch = t.get("branch") or ""
         claims = [c for c in t.get("claims", []) if c.startswith(("bug:", "gate:"))]
@@ -462,7 +468,14 @@ def survey_dead_work(st, dry_run=False):
         head = branch_head(branch)
         marker = st["rescued"].get(key)
         if marker and marker.get("head") == head:
-            continue                      # a rescue for this exact tip is already queued or handled
+            mtask = marker.get("task") or ""
+            if mtask in reg or os.path.exists(os.path.join(C.qdir(), mtask + ".json")):
+                continue                  # that tip's rescue is queued, running, or landed
+            # A stale marker: the rescue task is GONE (sync's stale-queue pruning ate
+            # one before the rescue exemption existed; a hand-deletion does the same)
+            # and the tip has not moved — re-arm the family instead of suppressing it
+            # forever. A terminal registry entry still counts as handled: a spent
+            # rescue chain is not re-queued by the survey; a person decides.
         is_bug = key.startswith("bug:")
         candidates = T.rename_candidates(base) if is_bug else []
         tests = T.branch_test_files(branch)
@@ -473,7 +486,8 @@ def survey_dead_work(st, dry_run=False):
         rname = C.free_task_name("fix-rescue-" + slug, 60)
         cmd = [sys.executable, os.path.join(HERE, "control.py"), "enqueue", rname,
                *sum((["--claim", c] for c in t.get("claims", []) if c.startswith(("bug:", "gate:"))), []),
-               "--task", text, "--cls", t.get("cls") or "easy", "--base", branch]
+               "--task", text, "--cls", t.get("cls") or "easy", "--base", branch,
+               "--meta", json.dumps({"rescue": name})]
         if dry_run:
             log("rescue(dry): %s -> %s on %s: %d commit(s), %s not on master%s"
                 % (name, rname, branch, ahead, key,

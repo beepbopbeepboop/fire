@@ -711,9 +711,10 @@ def cmd_enqueue(a):
     if os.path.exists(os.path.join(qdir(), a.name + ".json")):
         sys.exit("task %s is already queued; a second enqueue would overwrite it (use free_task_name)" % a.name)
     # a task queued without --pool runs on whichever slot is free first (see refill); --pool only prefers one
+    meta = json.loads(a.meta) if getattr(a, "meta", None) else {}
     item = dict(name=a.name, claims=a.claim, base=a.base, task=task, files=a.file, needs=a.needs or [],
                 added=time.time(), pool=getattr(a, "pool", None), only=bool(getattr(a, "only", False)),
-                cls=getattr(a, "cls", None), meta=getattr(a, "meta", None) or {})
+                cls=getattr(a, "cls", None), meta=meta)
     json.dump(item, open(os.path.join(qdir(), a.name + ".json"), "w"), indent=1)
     print("queued %s (needs: %s)" % (a.name, ", ".join(item["needs"]) or "nothing"))
 
@@ -1932,7 +1933,11 @@ def restart(name, why, model=None):
     instead of round 300 of the same failure. A task whose doc is gone is not continued at all: 197 rounds of
     fix-gate-formal-host-import-shapes ran with no doc behind them (2026-11-10)."""
     t = load()[name]
-    if not doc_exists_for(t.get("claims", [])):
+    if not doc_exists_for(t.get("claims", [])) and not t.get("rescue"):
+        # A rescue task (meta {"rescue": ...} riding into the record top-level at spawn) is doc-less
+        # BY DESIGN — the survey queued it for a family whose doc is gone — so the no-doc refusal
+        # below (the 197-round fix-gate-formal-host-import-shapes incident, 2026-11-10) does not
+        # apply; its budget is MAX_RESTARTS plus the worker's verdict-first off-ramp.
         with registry() as reg:
             reg[name]["state"] = "abandoned"
         print("restart refused: %s has no bug doc for its claims %s; work exists only while its doc does"
@@ -2156,6 +2161,9 @@ def cmd_sync(a):
         else:
             doc_exists = doc_exists_for(it.get("claims", []))
         if not doc_exists:
+            if (it.get("meta") or {}).get("rescue"):
+                continue        # a rescue task is queued FOR a family whose doc is gone — the
+                                # absence is its premise, not staleness (survey_dead_work)
             removed.append(it["name"])
             if not dry:
                 _os.remove(path)
@@ -2320,6 +2328,10 @@ def main():
     s.add_argument("--needs", nargs="*"); s.add_argument("--pool", default=None, help="the pool slot this task prefers")
     s.add_argument("--only", action="store_true", help="the task runs ONLY on its --pool slot (waits for it, never moves)")
     s.add_argument("--cls", choices=CLASSES, default=None, help="the work class: only slots of this class take it")
+    s.add_argument("--meta", default=None,
+                   help='JSON object stored on the queued item; its keys ride into the spawned task '
+                        'top-level. Rescue workers carry {"rescue": <dead task>} so sync/restart know '
+                        'the missing doc IS their premise, not staleness.')
     s.set_defaults(f=cmd_enqueue)
     sub.add_parser("probe-free", help="lift the ban on any daily free tier that answers a one-word prompt").set_defaults(f=cmd_probe_free)
     s = sub.add_parser("refill"); s.add_argument("--target", type=int, default=None, help="default: the pool's total slots")

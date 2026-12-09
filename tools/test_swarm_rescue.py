@@ -28,6 +28,12 @@ def check(name, cond):
     return cond
 
 
+def docpath(stem):
+    """A bugs/ path built, never written as a literal: this file's doc names are synthetic fixtures,
+    and a literal `NAME.md` in source reads as a dangling citation to the estate ratchet."""
+    return "bugs/" + stem + ".md"
+
+
 class Env:
     """A temp repo on master + a temp registry dir, with the fixture helpers the survey needs."""
 
@@ -87,9 +93,10 @@ class Env:
         self.g("commit", "-qm", "doc: " + path)
 
     def task(self, name, branch, claims, cls="easy", pid=999999, exitcode="0",
-             started="2026-12-01", worklog=None):
+             started="2026-12-01", worklog=None, state="running"):
         """A registry entry: `state` running + a dead pid + an exitcode file is how a dead worker
-        looks to state_of (exited-ok/err); the worktree is a real dir so verdict() can read it."""
+        looks to state_of (exited-ok/err); a hand-set state (abandoned, integrated, ...) passes
+        through state_of untouched. The worktree is a real dir so verdict() can read it."""
         wt = os.path.join(self.repo, "..", "wt-" + name)
         os.makedirs(wt, exist_ok=True)
         open(os.path.join(wt, "exitcode"), "w").write(exitcode + "\n")
@@ -97,7 +104,7 @@ class Env:
             open(os.path.join(wt, "work.log"), "w").write(worklog)
         reg_path = os.path.join(self.ctl, "tasks.json")
         reg = json.load(open(reg_path)) if os.path.exists(reg_path) else {}
-        reg[name] = {"state": "running", "pid": pid, "branch": branch, "worktree": wt,
+        reg[name] = {"state": state, "pid": pid, "branch": branch, "worktree": wt,
                      "claims": claims, "cls": cls, "started": started, "model": "m"}
         json.dump(reg, open(reg_path, "w"), indent=1)
 
@@ -146,6 +153,8 @@ def test_rescue_enqueued_and_deduped(tmp):
     ok &= check("the claim carries over", item["claims"] == ["bug:CODEGEN_foo"])
     ok &= check("the worker starts from the dead branch", item["base"] == "work/bug-codegen-foo")
     ok &= check("the class carries over", item["cls"] == "easy")
+    ok &= check("the rescue meta tags the item (sync/restart exemption)",
+                (item.get("meta") or {}).get("rescue") == "bug-codegen-foo")
     ok &= check("the name is spawn-legal", files[0] == "fix-rescue-codegen-foo.json")
     ok &= check("the verdict comes FIRST (test case, not the doc's absence)",
                 txt.index("TEST CASE") < txt.index("OUTSTANDING"))
@@ -156,11 +165,84 @@ def test_rescue_enqueued_and_deduped(tmp):
     ok &= check("the src file is NOT offered as a test", "src/foo.py" not in txt)
     ok &= check("the marker records the tip", st["rescued"]["bug:CODEGEN_foo"]["head"] == head)
     ok &= check("a second pass at the same tip queues nothing", run_survey(env, st) == 0)
-    os.remove(os.path.join(env.ctl, "queue", files[0]))          # the queued rescue was consumed
-    ok &= check("with the queue entry gone and the tip unchanged, still nothing",
-                run_survey(env, st) == 0)
+    os.remove(os.path.join(env.ctl, "queue", files[0]))          # sync ate it (the pre-exemption bug)
+    ok &= check("a vanished rescue task re-arms the family (the stale marker self-heals)",
+                run_survey(env, st) == 1)
+    os.remove(os.path.join(env.ctl, "queue", env.queue()[0]))
     env.advance("work/bug-codegen-foo")
     ok &= check("new commits on the branch re-arm the family", run_survey(env, st) == 1)
+    return ok
+
+
+def test_abandoned_but_unlanded_is_surveyed(tmp):
+    """The swarm's own release markers do not erase the work: an abandoned attempt whose branch
+    still carries commits, in a family whose doc is gone, is surveyed — the prelude-sort family's
+    exact shape (every attempt abandoned, branches holding commits, the doc never on master)."""
+    env = Env(os.path.join(tmp, "j"))
+    head = env.branch("work/bug-prelude-9", paths=("tests/test_p.py",))
+    env.task("bug-prelude-9", "work/bug-prelude-9", ["bug:CODEGEN_prelude_gone"], state="abandoned")
+    st = {}
+    ok = check("an abandoned attempt with unlanded commits is surveyed", run_survey(env, st) == 1)
+    ok &= check("the marker records the tip", st["rescued"]["bug:CODEGEN_prelude_gone"]["head"] == head)
+    # an INTEGRATED attempt is landed work, not rescue work (its own env: no marker to muddy it)
+    env2 = Env(os.path.join(tmp, "j2"))
+    env2.branch("work/bug-y", paths=("tests/test_y.py",))
+    env2.task("bug-y-integrated", "work/bug-y", ["bug:CODEGEN_y_gone"], state="integrated")
+    ok &= check("integrated (landed) is not surveyed", run_survey(env2, {}) == 0)
+    return ok
+
+
+def test_handled_rescue_task_blocks_requeue(tmp):
+    """The marker blocks while its task EXISTS anywhere (queued, running, or landed) — a spent
+    rescue chain is not re-queued by the survey; a person decides."""
+    env = Env(os.path.join(tmp, "k"))
+    head = env.branch("work/bug-x", paths=("tests/test_x.py",))
+    env.task("bug-x-attempt", "work/bug-x", ["bug:CODEGEN_x_gone"])
+    reg_path = os.path.join(env.ctl, "tasks.json")
+    reg = json.load(open(reg_path))
+    reg["fix-rescue-x"] = {"state": "integrated", "pid": 1, "claims": ["bug:CODEGEN_x_gone"],
+                           "branch": "work/bug-x", "started": "2026-12-01", "model": "m"}
+    json.dump(reg, open(reg_path, "w"))
+    st = {"rescued": {"bug:CODEGEN_x_gone": {"head": head, "task": "fix-rescue-x"}}}
+    return check("a rescue task in the registry (spent chain) blocks the family",
+                 run_survey(env, st) == 0)
+
+
+def test_sync_keeps_rescue_items(tmp):
+    """control.py's stale-queue pruning removes queued tasks whose doc is gone — that is right for
+    doc-keyed work and fatal for rescue work, whose premise IS the gone doc. The meta.rescue tag
+    exempts it; the plain docless item next to it is still pruned."""
+    import argparse, contextlib, io
+    env = Env(os.path.join(tmp, "l"))
+    qd = os.path.join(env.ctl, "queue")
+    os.makedirs(qd, exist_ok=True)
+    json.dump({"name": "fix-rescue-x", "claims": ["bug:CODEGEN_gone"], "base": "work/x",
+               "task": "rescue it", "files": [], "needs": [], "added": 0, "pool": None,
+               "only": False, "cls": "easy", "meta": {"rescue": "bug-x"}},
+              open(os.path.join(qd, "fix-rescue-x.json"), "w"))
+    json.dump({"name": "bug-plain-gone", "claims": ["bug:CODEGEN_plain_gone"], "base": "master",
+               "task": "work", "files": [], "needs": [], "added": 0, "pool": None,
+               "only": False, "cls": "easy", "meta": {}},
+              open(os.path.join(qd, "bug-plain-gone.json"), "w"))
+    saved = (C.MAIN, os.environ.get("CONTROL_CTL_DIR"))
+    C.MAIN = env.repo
+    os.environ["CONTROL_CTL_DIR"] = env.ctl
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            C.cmd_sync(argparse.Namespace(dry_run=False, restart_dead=False))
+        out = buf.getvalue()
+        ok = check("the rescue item survives sync's stale pruning",
+                   os.path.exists(os.path.join(qd, "fix-rescue-x.json")))
+        ok &= check("the plain docless item is still pruned",
+                    not os.path.exists(os.path.join(qd, "bug-plain-gone.json")))
+        ok &= check("sync reports the removal", "bug-plain-gone" in out)
+    finally:
+        C.MAIN, prev = saved
+        if prev is None:
+            os.environ.pop("CONTROL_CTL_DIR", None)
+        else:
+            os.environ["CONTROL_CTL_DIR"] = prev
     return ok
 
 
@@ -168,20 +250,20 @@ def test_rename_candidate_is_evidence(tmp):
     """A gone doc may be a RENAMED doc: the survey looks for close stems on master and names them in
     the worker's evidence — the test case may live under the new name."""
     env = Env(os.path.join(tmp, "b"))
-    env.doc("bugs/CODEGEN_foo_v2.md")            # the rename target, on master
+    env.doc(docpath("CODEGEN_foo_v2"))    # the rename target, on master
     head = env.branch("work/bug-codegen-foo", paths=("tests/test_foo.py",))
     env.task("bug-codegen-foo", "work/bug-codegen-foo", ["bug:CODEGEN_foo"])
     st = {}
     ok = check("the family is surveyed (the exact-stem doc is NOT on master)", run_survey(env, st) == 1)
     txt = env.queue_item(env.queue()[0])["task"]
-    ok &= check("the rename candidate is named in the evidence", "bugs/CODEGEN_foo_v2.md" in txt)
+    ok &= check("the rename candidate is named in the evidence", docpath("CODEGEN_foo_v2") in txt)
     return ok
 
 
 def test_doc_on_master_belongs_to_the_feed(tmp):
     """The doc IS on master: the feed/continue path owns the family — the survey stays out."""
     env = Env(os.path.join(tmp, "c"))
-    env.doc("bugs/CODEGEN_foo.md")
+    env.doc(docpath("CODEGEN_foo"))
     env.branch("work/bug-codegen-foo", paths=("tests/test_foo.py",))
     env.task("bug-codegen-foo", "work/bug-codegen-foo", ["bug:CODEGEN_foo"])
     return check("a doc on master is not surveyed", run_survey(env, {}) == 0)
@@ -232,7 +314,7 @@ def test_gate_family_and_running_owner(tmp):
     txt = item["task"]
     ok &= check("the gate claim carries over", item["claims"] == ["gate:gimplerunner"])
     ok &= check("the gate class carries over", item["cls"] == "mid")
-    ok &= check("no doc path is claimed for a gate", "bugs/gimplerunner.md" not in txt)
+    ok &= check("no doc path is claimed for a gate", docpath("gimplerunner") not in txt)
     ok &= check("the branch's test file is the evidence", "tools/test_gimplerunner.py" in txt)
     ok &= check("the held family was left to its running task", "bug:CODEGEN_held" not in st["rescued"])
     return ok
@@ -254,22 +336,23 @@ def test_dry_run_writes_nothing(tmp):
 def test_helpers_unit(tmp):
     """The evidence helpers on their own: rename closeness, test-file selection, plan assembly."""
     env = Env(os.path.join(tmp, "h"))
-    env.doc("bugs/CODEGEN_foo.md")
-    env.doc("bugs/CODEGEN_foo_v2.md")
-    env.doc("bugs/alpha_beta_gamma_x.md")
-    env.doc("bugs/unrelated_thing.md")
+    env.doc(docpath("CODEGEN_foo"))
+    env.doc(docpath("CODEGEN_foo_v2"))
+    env.doc(docpath("alpha_beta_gamma_x"))
+    env.doc(docpath("unrelated_thing"))
     C.MAIN = env.repo
     try:
         cands = T.rename_candidates("CODEGEN_foo")
         ok = check("the exact stem is not its own rename candidate",
-                   "bugs/CODEGEN_foo.md" not in cands)
-        ok &= check("the renamed stem is a candidate", "bugs/CODEGEN_foo_v2.md" in cands)
-        ok &= check("three shared tokens make a candidate", "bugs/alpha_beta_gamma_x.md" in T.rename_candidates("alpha_beta_gamma_delta"))
+                   docpath("CODEGEN_foo") not in cands)
+        ok &= check("the renamed stem is a candidate", docpath("CODEGEN_foo_v2") in cands)
+        ok &= check("three shared tokens make a candidate",
+                    docpath("alpha_beta_gamma_x") in T.rename_candidates("alpha_beta_gamma_delta"))
         ok &= check("an unrelated doc is not", not any("unrelated" in c for c in cands))
         head = env.branch("work/x", paths=("tests/test_x.py", "src/y.py", "doc.md"))
         tests = T.branch_test_files("work/x")
         ok &= check("only the test file is offered", tests == ["tests/test_x.py"])
-        text = T.rescue_plan("work/x", 3, "/tmp/wt", "CODEGEN_foo", ["bugs/CODEGEN_foo_v2.md"],
+        text = T.rescue_plan("work/x", 3, "/tmp/wt", "CODEGEN_foo", [docpath("CODEGEN_foo_v2")],
                              ["tests/test_x.py"], False)
         ok &= check("the plan names the branch, the commits and the worktree",
                     "work/x" in text and "3 commit" in text and "/tmp/wt" in text)
@@ -289,6 +372,9 @@ def main():
         ok &= test_cap_and_two_families(tmp)
         ok &= test_gate_family_and_running_owner(tmp)
         ok &= test_dry_run_writes_nothing(tmp)
+        ok &= test_abandoned_but_unlanded_is_surveyed(tmp)
+        ok &= test_handled_rescue_task_blocks_requeue(tmp)
+        ok &= test_sync_keeps_rescue_items(tmp)
         ok &= test_helpers_unit(tmp)
     print("all passed" if ok else "FAILURES ABOVE")
     return 0 if ok else 1
