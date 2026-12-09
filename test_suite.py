@@ -1721,41 +1721,6 @@ def test_a_make_recipe_never_asks_for_more_than_its_job_reserved():
           f'no registered job runs: {orphans}')
 
 
-def test_a_make_recipe_wrapper_names_its_time_limit():
-    """Every `$(call memslot,...)` recipe carries a per-class wall-clock limit.
-
-    memcap's default is 20 minutes and cannot be disabled, so a recipe that
-    passed only `--gb` (`suite.py --prefix`) was killed at 20 minutes with
-    exit 124 — a whole-closure `make mojoc` on a loaded machine is the case
-    that goes over. The limit lives next to MEMCLASS in `tools/suite.py`, and
-    the prefix must carry it, for both wrappers, so the Makefile never restates
-    a number.
-    """
-    failures = []
-    for cls in sorted(suite.MEMCLASS):
-        want = suite.MEMCLASS_MINUTES.get(cls)
-        if want is None:
-            failures.append(f'{cls}: no MEMCLASS_MINUTES entry')
-            continue
-        for which, flag in (('memslot', '--minutes'),
-                            ('memcap', '--time-limit-min')):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = suite.print_wrapper_prefix(which, 'lbl', cls)
-            text = buf.getvalue()
-            if rc != 0:
-                failures.append(f'{which} {cls}: rc={rc}')
-            elif suite.memlimit(cls) <= 0:
-                if text.strip():
-                    failures.append(f'{which} {cls}: MEMLIMIT_GB=0 must print '
-                                    f'nothing, printed {text.strip()!r}')
-            elif f' {flag} {want:g} ' not in f' {text.strip()} ':
-                failures.append(f'{which} {cls}: expected "{flag} {want:g}" in '
-                                f'{text.strip()!r}')
-    check('recipe time limit: every class has a limit and the prefix carries it',
-          not failures, '; '.join(failures))
-
-
 # ── admission: memory is allocated to a job BEFORE it starts ─────────────────
 # A ceiling bounds one process tree and says nothing about how many may run at
 # once, which is not a bound on the machine: on 2026-09-29 the
@@ -2319,24 +2284,11 @@ STALE_PER_CHILD_BUDGETS = {
     'test_gimple_class_method_import_inlined.py': 2,
     'test_gimple_imported_container_global.py': 3,
     'test_gimple_set_op_boxed_container_local.py': 3,
-    # Arrived with the dump-regression / where-alias diagnostics work: one real
-    # child budget each (the ast walk's count), not converted to exec_budget.
-    'test_helper_dump_regression.py': 1,
     # tools/ pin, 2026-11-20: four subprocess timeouts on a compile/run.
     'tools/test_orchestrator_wedge.py': 4,
-    # 2026-12-06: one `subprocess.run(..., timeout=N)` in the closure-lint
-    # pin's compiler invocation (the ast walk's count). A real child budget.
-    'test_closure_lint.py': 1,
     'formal/x86_64_endtoend_test.py': 1,
     'formal/x86_64_model_test.py': 1,
     'scripts/bootstrap_full_test.py': 1,
-    # 2026-11-23: four `subprocess.run(..., timeout=N)` literals in regression
-    # pins added since the census was last synced. Each is a real child budget
-    # (a dump or a compile+run of one fixture); the count is the ast walk's.
-    'test_helper_dump_regression.py': 1,        # subprocess.run, timeout=60
-    'test_measure_proof_peaks.py': 1,           # subprocess.run, timeout=60
-    'test_t_func_dump_regression.py': 1,        # subprocess.run, timeout=60
-    'test_where_alias_diagnostic.py': 1,        # subprocess.run, timeout=120
     # `test_formal_admitted.py`'s row (5, 2026-10-26's c20bdf09e "5 remain as
     # data-table examples") is dropped 2026-10-27: the conversion landed, and
     # the walk now finds 0 real literals — the "data-table examples" are
@@ -2374,6 +2326,7 @@ STALE_PER_CHILD_BUDGETS = {
     'test_ptr_registry.py': 2,
     'test_python315_frozendict.py': 1,
     'test_python315_sentinel.py': 1,
+    'test_regress_gpu_offload_validation_modular_part1.py': 1,
     'test_regress_gpu_offload_validation_modular_part4.py': 1,
     # Four regression pins gained a literal `timeout=` on 2026-11-15 (a
     # subprocess of the compiler under test). Recorded rather than converted:
@@ -2422,15 +2375,12 @@ STALE_PER_CHILD_BUDGETS = {
     'test_invalid_downcast_build.py': 1,
     'test_overload_diagnostic.py': 1,
     'test_predicate_where_diagnostic.py': 1,
-    'test_measure_proof_peaks.py': 1,
     'test_srcless_package_diagnostics.py': 1,
     'test_static_call_diagnostics.py': 5,
-    'test_t_func_dump_regression.py': 1,
     'test_trait_comptime_member_untyped.py': 1,
     'test_trait_imported_diagnostic.py': 1,
     'test_trait_members_diagnostic.py': 1,
     'test_trait_requirements_diagnostic.py': 1,
-    'test_where_alias_diagnostic.py': 1,
     'test_where_clause_diagnostic.py': 1,
 }
 
@@ -3045,7 +2995,16 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # instance whose comptime `FPUtils[dtype]` references erased to `float`,
     # fixed by 244efdbef and pinned by test_stdlib_dylib_degraded_module.py,
     # so the job is back on and its doc is gone.
-    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
+    expected_disabled = [
+        'bootstrap-stage1-transitive',
+        'bootstrap-stage2-cc',
+        'codegen-container-param-unknown-arg',
+        'gimple',
+        'gimplerunner',
+        'stdlib-dylib',
+        'stdlib-syntax',
+        'suite-self-test',
+    ]
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
           f'{sorted(real)} — a disabled job in the registry must be named in '
@@ -3254,7 +3213,16 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # its census was already synced and the job passes) and `stdlib-dylib`
     # left it (its monomorphized `_ldexp_impl` skip is fixed by
     # 244efdbef, pinned by test_stdlib_dylib_degraded_module.py).
-    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
+    expected_disabled = [
+        'bootstrap-stage1-transitive',
+        'bootstrap-stage2-cc',
+        'codegen-container-param-unknown-arg',
+        'gimple',
+        'gimplerunner',
+        'stdlib-dylib',
+        'stdlib-syntax',
+        'suite-self-test',
+    ]
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
           sorted(real) == sorted(expected_disabled),
@@ -4522,6 +4490,14 @@ _STANDALONE_TEST_REASON = (
     'directly (`python3 <file>`); the subject is named in the file\'s own '
     'docstring. Unregistered so far: a cheap one wants a bucket.')
 
+_OPEN_PROBE_HARNESS_REASON = (
+    'The per-part Done-when probes of the still-open parts of '
+    'CODEGEN_simd_and_array_values_erase_to_int64: red until each part lands, '
+    'so not a registered job. Each is run by its own bug doc\'s command '
+    '(`python3 test_codegen_erased_container_values.py <prefix>`); the landed '
+    'pins are the registered `reg-codegen-erased-container-values` job in '
+    'test_codegen_erased_container_values_pins.py.')
+
 _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     'The per-part Done-when probes of the still-open parts of '
     'CODEGEN_stdlib_dylib_lazy_undefined_refs: red until each part lands, '
@@ -4530,28 +4506,14 @@ _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     'part 1 landed 2026-11-14 and parts 2 and 3 are still open.')
 
 UNREGISTERED = {
-    # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
-    # file). Its coexistence half needs `.lake/`, a Lake fetch and the Mathlib
-    # cache (`make mathlib`, several GB), and without `.lake/` its own
-    # `__main__` prints SKIP and exits 0. A registered job would turn that
-    # unrun check into a silent green on every machine that has not fetched
-    # Mathlib, so it is not registered until the owner decides whether the
-    # gate should require the fetch. Run it by hand: `python3
-    # test_mathlib_integration.py` after `make mathlib`.
-    'test_mathlib_integration.py': (
-        'Needs `make mathlib` (.lake/ and the Mathlib cache, several GB). '
-        'Without .lake/ its coexistence check prints SKIP and exits 0, which a '
-        'registered job would report as a pass; run by hand after `make '
-        'mathlib`.'),
-    # The same per-file compile's UNANNOTATED scalar-global export (2026-11-23:
-    # a bare `from helper import CONST` read 0 for `CONST = 41`). Added with
-    # its fix and run directly (`python3 tools/memslot.py --gb 8 --label
-    # imported-global-unannotated -- python3
-    # test_codegen_imported_global_unannotated_scalar.py`, 0.2 GB); the
-    # landing was told not to register in tools/suite.py, and it is a
-    # build-and-RUN case that wants a bucket when one is next touched.
-    'test_codegen_imported_global_unannotated_scalar.py':
-        _STANDALONE_TEST_REASON,
+    'test_codegen_erased_container_values.py': _OPEN_PROBE_HARNESS_REASON,
+    # The `_as_comptimevar_node` stage2 `AttributeError` pin (2026-11-21): the
+    # per-file (`do_imports=False`) compile's module-alias function VALUE.
+    # Added with its fix and run directly (`python3
+    # test_codegen_module_alias_function_value.py`); the landing was told not
+    # to register in tools/suite.py, and this is a build-and-RUN case that
+    # wants a bucket beside `linkmode` when one is next touched.
+    'test_codegen_module_alias_function_value.py': _STANDALONE_TEST_REASON,
     # The cases-generator analyzer landing (2026-11-17) left these regression
     # pins next to their fixes without registering them. Each runs directly;
     # the `*_build.py` siblings compile one small source with `fire.py build`
@@ -4622,36 +4584,6 @@ UNREGISTERED = {
     # Pins that `--dump-full` reports a weak/unavailable stub present in the
     # .ci it just wrote (so a reject= job can see it on stdout); runs directly.
     'test_dump_full_reports_closure_stubs.py': _STANDALONE_TEST_REASON,
-    # The two cross-module generator consumer pins (2026-12-06): each builds
-    # and runs one c-analyzer consumer path (`match_filter_forward`,
-    # `parse_table`) through the compiled generator routing, naming its cause in
-    # its own docstring. Run directly (`python3 <file>`); cheap, so the estate
-    # check wants them named rather than silently unrun.
-    'test_filter_forward_consumer_runtime.py': _STANDALONE_TEST_REASON,
-    'test_parse_table_consumer_runtime.py': _STANDALONE_TEST_REASON,
-    # The union consumer pin (2026-12-08): one real c-analyzer program that
-    # imports `c_common.scriptutil` (an imported module's coroutine
-    # companion must compile), `c_analyzer.match.filter_forward` and
-    # `c_common.tables`' read_table/parse_table (cross-module generator
-    # routing + the home-registry spelling fix), compared against CPython on
-    # the same source. Run directly; ~30 s, 0.9 GB (measured at landing).
-    'test_c_analyzer_plan_shapes_pinned.py': _STANDALONE_TEST_REASON,
-    # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
-    # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
-    # constructors/accessors and the marker-ordering fix in
-    # mojo_template_build_simple (a trailing literal was dropped and a marker's
-    # number was used as a value-array index). Added next to its fix by a round
-    # told not to register in tools/suite.py; 0.1 GB and a few seconds, so it
-    # wants a bucket beside `runtimere`.
-    'test_runtime_template.py': _STANDALONE_TEST_REASON,
-    # The whole-closure typed-IR lint (2026-12-06): it dumps fire.py's own
-    # closure (~10 minutes, the same compile `make bootstrap` stage1 runs)
-    # before linting it, so it is a hand-run diagnostic rather than a `check`
-    # job. `make gate`'s bootstrap steps exercise the same closure.
-    'test_closure_lint.py': (
-        'Dumps the whole fire.py closure (~10 minutes) before linting it; run '
-        'by hand (`python3 test_closure_lint.py`). The bootstrap bucket '
-        'compiles that same closure in `make gate`.'),
     'test_gimple_block_shadow.py': _STANDALONE_TEST_REASON,
     # tools/ pins, 2026-11-20; each runs directly (`python3 <file>`) and
     # names its cause in its own docstring. (`test_integrate_probe_loop.py`
@@ -4723,7 +4655,7 @@ UNREGISTERED = {
         'self-host sibling branch. Run directly inside a checkout; not registered.',
     'test_stdlib_syntax_owned_pointer_asyncrt.py':
         'Standalone pin: owned_pointer.mojo and _asyncrt.mojo must keep '
-        'compiling. Run directly; not registered.',
+        'transpiling. Run directly; not registered.',
     'test_unknown_decl_check.py':
         'Unit tests for the unknown-decl check/compiler-provided builtins '
         'helper module. Run directly; not registered.',
@@ -5255,6 +5187,15 @@ UNREGISTERED = {
         'it diagnosed nothing; RAISE stays informational. Not gated: it reads '
         'generator bug docs, which are few now, and a CFAIL is a real codegen '
         'defect tracked in its own bug doc.',
+    'test_closure_capture_shadows_function.py': 'The scoping rule behind a '
+        'closure capture: a free name the ENCLOSING function also binds is a '
+        'capture even when another module of the same compile defines a '
+        'function of that name — the rule, plus the four cases that must keep '
+        'behaving (a statement-level local, an enclosing parameter, a genuine '
+        'global that must NOT be captured, and an inner-declared name). Pure '
+        'AST analysis through Parser + discover_closures, no compile and no '
+        'gcc, so it costs about a tenth of a second; it wants a `check`-bucket '
+        'entry with `extra` naming this file.',
     'test_async_execution.py': 'Interpreter async/await execution, milestone '
         '3b. The compiled half of async is the `coro` bucket; this is the half '
         'that decides what the compiled half should agree with.',
@@ -5401,7 +5342,7 @@ UNREGISTERED = {
         'the tree kill and memcap\'s printed verdict, tested directly.',
     'test_zip_loop_target_rebind_regress.py': _BATCH_REGRESSION_REASON,
 
-    # The GIR builder / `Instr` body landing (GIR stages 2b and 3c) ran
+    # The GIR builder / `Instr` body landing (doc/GIR.md stages 2b and 3c) ran
     # under a task that says not to register anything. Cheap (one small
     # compile, ~0.4 s, no build), so it wants a bucket; listed here so the
     # estate check can see the tree. It pins what a corpus diff cannot see:
@@ -6011,7 +5952,7 @@ def test_the_arms_extracted_pin_runs_in_check():
     """The arms-of-the-giant-functions pin is RUN by a gate, not just present.
 
     `test_gimple_arms_extracted.py` pins that the eight giant lowering
-    functions of the GIR stage 6 round have no movable `if` arms left. It sat in
+    functions of GIR.md "Stage 6" have no movable `if` arms left. It sat in
     `UNREGISTERED` (excused as "run directly"), so no gate ran it: it went
     6/8 on 2026-11-21 and nothing said so. The excuse was the defect, so this
     pin states the decision the way the orchestrator pins above do: the file
@@ -7587,7 +7528,6 @@ def main():
                test_an_expect_marker_count_is_checked_against_the_run,
                test_a_doc_that_states_a_tests_status_agrees_with_the_registry,
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
-               test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it):
         fn()
     print()

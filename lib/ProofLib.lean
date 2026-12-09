@@ -269,7 +269,7 @@ theorem optionalOrElse_absent (x d n : Nat) (h : x = n) : optionalOrElse x d n =
     present, and this target has no representation for "absent" to trap on. -/
 theorem optionalPayloadIsTheWord (x : Nat) : x = x := rfl
 
-theorem nat_sub_add_of_le (m n : Nat) (h : n ≤ m) : n + (m - n) = m := by omega
+theorem sub_add (m n : Nat) (h : n ≤ m) : n + (m - n) = m := by omega
 
 /-- Collapse a pushed byte-window term to a single compound window decide. -/
 theorem winfix (v i k : Nat) :
@@ -279,7 +279,7 @@ theorem winfix (v i k : Nat) :
   · have t1 : decide (i ≥ k) = true := decide_eq_true hc.1
     have t2 : decide (i - k < 8) = true := decide_eq_true (by omega)
     have t3 : decide (k ≤ i ∧ i < k + 8) = true := decide_eq_true hc
-    rw [t1, t2, t3, nat_sub_add_of_le i k hc.1]
+    rw [t1, t2, t3, sub_add i k hc.1]
     try simp
   · rcases Nat.lt_or_ge i k with hl | hg
     · have e1 : decide (i ≥ k) = false := decide_eq_false (by omega)
@@ -943,142 +943,6 @@ def getByte (bytes : List UInt8) (i : Nat) : UInt8 :=
   | [] => 0
   | b :: bs => if i = 0 then b else getByte bs (i - 1)
 
-/-- Conversion specifier for template strings (PEP 750). -/
-inductive Conversion where
-  | none
-  | repr   -- !r
-  | str    -- !s
-  | ascii  -- !a
-  deriving DecidableEq, Repr
-
-/-- Interpolation in a template string (PEP 750 t-string).
-  
-  An interpolation represents a single `{expr}` placeholder in a template string,
-  carrying the evaluated value, the source text of the expression, the optional
-  conversion, and the optional format specifier. -/
-structure Interpolation where
-  value : UInt64
-  expression : String
-  conversion : Conversion
-  format_spec : String
-  deriving Repr
-
-/-- Template string object (PEP 750).
-  
-  A template string consists of an array of literal string parts and an array of
-  interpolations. The number of strings is always interpolations.length + 1.
-  
-  This mirrors Python 3.16's `string.templatelib.Template`/`Interpolation`. -/
-structure Template where
-  strings : List String
-  interpolations : List Interpolation
-  deriving Repr
-
-/-- `mojo_interpolation_new`: the runtime constructor
-(`runtime/fire_runtime.c::mojo_interpolation_new`) as a pure Lean
-function — the spec a proof model term for one `{expr}` part cites.
-
-An `Interpolation` here is the four fields the C struct holds: the
-evaluated value (a word, since `Interpolation.value : UInt64`; boxing a
-non-word value into it is a later acceptance question, not this one's),
-the source text of the expression, the conversion and the format spec.
-The C constructor `strdup`s the two strings and coerces a null
-conversion to `0`; the model has no null strings and `Conversion.none`
-is that `0`, so the function is the structure's own constructor under
-the runtime's name. The field lemmas are definitional (`rfl`): there is
-no computation between the call and the fields for a proof to get
-wrong, and stating them is what lets a later Template theorem rewrite
-by name instead of by unfolding. -/
-def mojo_interpolation_new (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) : Interpolation :=
-  ⟨value, expression, conversion, format_spec⟩
-
-theorem mojo_interpolation_new_value (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).value
-      = value := rfl
-
-theorem mojo_interpolation_new_expression (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).expression
-      = expression := rfl
-
-theorem mojo_interpolation_new_conversion (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).conversion
-      = conversion := rfl
-
-theorem mojo_interpolation_new_format_spec (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).format_spec
-      = format_spec := rfl
-
-/-- `mojo_template_new`: the runtime constructor
-(`runtime/fire_runtime.c::mojo_template_new`) as a pure Lean function.
-
-The C constructor takes the two arrays and a `count`, and copies
-`count + 1` strings — the invariant `strings.length =
-interpolations.length + 1` above. This form takes the lists themselves,
-so the invariant is a hypothesis at the use site rather than a field:
-`mojo_template_new_length_relation` is that hypothesis restated as the
-constructed Template's own length relation, which is the form a
-Template theorem consumes. -/
-def mojo_template_new (strings : List String)
-    (interpolations : List Interpolation) : Template :=
-  ⟨strings, interpolations⟩
-
-theorem mojo_template_new_strings (strings : List String)
-    (interpolations : List Interpolation) :
-    (mojo_template_new strings interpolations).strings = strings := rfl
-
-theorem mojo_template_new_interpolations (strings : List String)
-    (interpolations : List Interpolation) :
-    (mojo_template_new strings interpolations).interpolations
-      = interpolations := rfl
-
-theorem mojo_template_new_length_relation (strings : List String)
-    (interpolations : List Interpolation)
-    (h : strings.length = interpolations.length + 1) :
-    (mojo_template_new strings interpolations).strings.length
-      = (mojo_template_new strings interpolations).interpolations.length + 1 :=
-  h
-
-/-- Every Template is the one its own parts construct: the constructor
-loses nothing, so a model term built by `mojo_template_new` from a real
-Template's fields is that Template. -/
-theorem mojo_template_new_round_trip (t : Template) :
-    mojo_template_new t.strings t.interpolations = t := by
-  obtain ⟨strings, interpolations⟩ := t
-  rfl
-
-/-- The runtime's conversion CHARACTER (`'r'`/`'s'`/`'a'`, and `0` for
-none) read as a `Conversion`.
-
-The parser keeps a t-string part's conversion as its spelling (`""`,
-`"r"`, `"s"`, `"a"`), the C struct stores one byte, and this is the one
-place a character becomes the inductive — so the proof model's term and
-the machine struct's byte cannot drift apart in meaning. Any other
-character is `none`, matching the C constructor's coercion of an
-unrecognised byte to `0`. -/
-def conversionOfChar (c : Char) : Conversion :=
-  if c = 'r' then Conversion.repr
-  else if c = 's' then Conversion.str
-  else if c = 'a' then Conversion.ascii
-  else Conversion.none
-
-theorem conversionOfChar_r : conversionOfChar 'r' = Conversion.repr := by
-  decide
-
-theorem conversionOfChar_s : conversionOfChar 's' = Conversion.str := by
-  decide
-
-theorem conversionOfChar_a : conversionOfChar 'a' = Conversion.ascii := by
-  decide
-
-theorem conversionOfChar_other (c : Char) (h : c ≠ 'r' ∧ c ≠ 's' ∧ c ≠ 'a') :
-    conversionOfChar c = Conversion.none := by
-  simp [conversionOfChar, h.1, h.2.1, h.2.2]
-
 /-- AST types (source language) -/
 inductive MojoExpr where
   | int (v : UInt64)
@@ -1291,69 +1155,6 @@ the generator and an `if` decided by the model be the *same term*, so `simp`
 closes the bridge instead of leaving a signed/unsigned pair to be noticed by
 `bv_decide` as a "spurious counterexample". -/
 def sKey (x : UInt64) : UInt64 := x ^^^ 0x8000000000000000
-
-/-- `sKey q > sKey 0` is the SIGNED comparison `q > 0`: it holds exactly when
-    `q` is a positive signed 64-bit value.  This is what the source's `>`
-    becomes in `evalExpr`, and it is the missing bridge between the bit-level
-    `sKey` and the `m % 2^64` arithmetic the loop proofs reason in.  Proved by
-    `bv_decide` because it is a bitvector fact (core Lean has no `omega` over
-    `UInt64`). -/
-theorem sKey_gt_sKey_zero_iff (q : UInt64) :
-    sKey q > sKey 0 ↔ (q ≠ 0 ∧ q < 0x8000000000000000) := by
-  unfold sKey
-  bv_decide
-
-/-- The `>=` counterpart: `sKey q ≥ sKey 1` is the signed comparison `q ≥ 1`,
-    which over the signed integers is the same "positive nonzero" predicate as
-    `q > 0`. -/
-theorem sKey_ge_sKey_one_iff (q : UInt64) :
-    sKey q ≥ sKey 1 ↔ (q ≠ 0 ∧ q < 0x8000000000000000) := by
-  unfold sKey
-  bv_decide
-
-/-- The signed `≤ 0` exit test (`b.le`) is `q = 0` OR `q` negative.  The
-    bounded loop contract supplies `q.toNat < 2^63`, which removes the second
-    disjunct, and that is what makes the countdown exit lemma stateable. -/
-theorem sKey_le_sKey_zero_iff (q : UInt64) :
-    sKey q ≤ sKey 0 ↔ (q = 0 ∨ 0x8000000000000000 ≤ q) := by
-  unfold sKey
-  bv_decide
-
-/-- The signed `< 1` exit test (`b.lt`), the `while n >= 1` form of the same
-    "counter reached zero" condition. -/
-theorem sKey_lt_sKey_one_iff (q : UInt64) :
-    sKey q < sKey 1 ↔ (q = 0 ∨ 0x8000000000000000 ≤ q) := by
-  unfold sKey
-  bv_decide
-
-/-- The loop-exit consequence the value-flow walk needs: if the signed test
-    `q > 0` is FALSE and `q` fits the bounded contract's positive range, then
-    the counter is zero.  This is the `walk-terminal` leaf's residual goal for
-    a signed `while n > 0` exit path, where the loop body was never run. -/
-theorem eq_zero_of_not_sKey_gt_zero_of_toNat_lt (q : UInt64)
-    (h : ¬ (sKey q > sKey 0)) (hlt : q.toNat < 9223372036854775808) : q = 0 := by
-  by_cases hq : q = 0
-  · exact hq
-  · exfalso
-    apply h
-    rw [sKey_gt_sKey_zero_iff]
-    exact ⟨hq, by
-      rw [UInt64.lt_iff_toNat_lt]
-      simpa [show (0x8000000000000000 : UInt64).toNat = 9223372036854775808 from by decide]
-        using hlt⟩
-
-/-- The `n >= 1` spelling of `eq_zero_of_not_sKey_gt_zero_of_toNat_lt`. -/
-theorem eq_zero_of_not_sKey_ge_one_of_toNat_lt (q : UInt64)
-    (h : ¬ (sKey q ≥ sKey 1)) (hlt : q.toNat < 9223372036854775808) : q = 0 := by
-  by_cases hq : q = 0
-  · exact hq
-  · exfalso
-    apply h
-    rw [sKey_ge_sKey_one_iff]
-    exact ⟨hq, by
-      rw [UInt64.lt_iff_toNat_lt]
-      simpa [show (0x8000000000000000 : UInt64).toNat = 9223372036854775808 from by decide]
-        using hlt⟩
 
 mutual
 
@@ -1997,198 +1798,6 @@ def arm64_set_reg_d (i : Nat) (s : Arm64State) (val : UInt64) : Arm64State :=
   | 3 => { s with d3 := val } | 4 => { s with d4 := val } | 5 => { s with d5 := val }
   | 6 => { s with d6 := val } | 7 => { s with d7 := val } | _ => s
 
-/-- A state-level `if` is read field by field.  `simp`'s own `apply_ite` cannot
-    do this (the projection is not a higher-order pattern it can match), and the
-    compositional universal walk merges the two arms of an `if` into ONE state,
-    `if c then sA else sB`, so every later block reads its registers out of that
-    term.  Deliberately NOT `@[simp]`: only a proof that merges arms asks for them. -/
-theorem arm64_ite_x0 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x0 = if c then a.x0 else b.x0 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x1 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x1 = if c then a.x1 else b.x1 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x2 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x2 = if c then a.x2 else b.x2 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x3 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x3 = if c then a.x3 else b.x3 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x4 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x4 = if c then a.x4 else b.x4 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x5 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x5 = if c then a.x5 else b.x5 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x6 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x6 = if c then a.x6 else b.x6 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x7 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x7 = if c then a.x7 else b.x7 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x8 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x8 = if c then a.x8 else b.x8 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x9 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x9 = if c then a.x9 else b.x9 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x10 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x10 = if c then a.x10 else b.x10 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x11 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x11 = if c then a.x11 else b.x11 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x12 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x12 = if c then a.x12 else b.x12 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x13 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x13 = if c then a.x13 else b.x13 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x14 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x14 = if c then a.x14 else b.x14 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x15 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x15 = if c then a.x15 else b.x15 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x16 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x16 = if c then a.x16 else b.x16 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x17 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x17 = if c then a.x17 else b.x17 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x18 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x18 = if c then a.x18 else b.x18 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x19 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x19 = if c then a.x19 else b.x19 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x20 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x20 = if c then a.x20 else b.x20 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x21 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x21 = if c then a.x21 else b.x21 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x22 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x22 = if c then a.x22 else b.x22 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x23 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x23 = if c then a.x23 else b.x23 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x24 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x24 = if c then a.x24 else b.x24 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x25 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x25 = if c then a.x25 else b.x25 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x26 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x26 = if c then a.x26 else b.x26 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x27 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x27 = if c then a.x27 else b.x27 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x28 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x28 = if c then a.x28 else b.x28 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x29 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x29 = if c then a.x29 else b.x29 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_x30 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).x30 = if c then a.x30 else b.x30 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_sp (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).sp = if c then a.sp else b.sp := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d0 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d0 = if c then a.d0 else b.d0 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d1 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d1 = if c then a.d1 else b.d1 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d2 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d2 = if c then a.d2 else b.d2 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d3 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d3 = if c then a.d3 else b.d3 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d4 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d4 = if c then a.d4 else b.d4 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d5 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d5 = if c then a.d5 else b.d5 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d6 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d6 = if c then a.d6 else b.d6 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_d7 (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).d7 = if c then a.d7 else b.d7 := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_pc (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).pc = if c then a.pc else b.pc := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_nzcv (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).nzcv = if c then a.nzcv else b.nzcv := by
-  by_cases h : c <;> simp [h]
-
-theorem arm64_ite_mem (c : Prop) [Decidable c] (a b : Arm64State) :
-    (if c then a else b).mem = if c then a.mem else b.mem := by
-  by_cases h : c <;> simp [h]
-
-theorem mem_read_u64_ite (c : Prop) [Decidable c] (m1 m2 : Nat → UInt8) (addr : Nat) :
-    mem_read_u64 (if c then m1 else m2) addr
-      = if c then mem_read_u64 m1 addr else mem_read_u64 m2 addr := by
-  by_cases h : c <;> simp [h]
-
-/-- Two arms that write the same address merge into ONE write of an `if` value
-    over an `if` base.  Without it the merged memory keeps both arms' whole write
-    chains, which doubles at every `if` in a row; with it the chains line up
-    write by write and `ite_self` removes the common base. -/
-theorem mem_write_u64_ite (c : Prop) [Decidable c] (X Y : Nat → UInt8) (a : Nat)
-    (v w : UInt64) :
-    (if c then mem_write_u64 X a v else mem_write_u64 Y a w)
-      = mem_write_u64 (if c then X else Y) a (if c then v else w) := by
-  by_cases h : c <;> simp [h]
-
 /-- Register projection is unaffected by non-register field updates. -/
 @[simp] theorem arm64_reg_pc (j : Nat) (s : Arm64State) (p : Nat) :
     arm64_reg j { s with pc := p } = arm64_reg j s := by
@@ -2240,14 +1849,10 @@ word, which is why reading `Rn` as SP there modelled `-x` as `sp - x`.
 **Coverage note (UXTX extended-register class).**  The SP encoding for `Rn`
 in the add/subtract extended-register class is modelled for the UXTX option
 (`option=011`, `imm3 <= 4`) by `arm64_step` branches 86-88
-(`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`), and for the
-unsigned options UXTB/UXTH/UXTW (`option=000/001/010`, `imm3 <= 4`) by branches
-89-91 (mask `0xffe08000`), so words such as `add x0, sp, x16`, `sub x0, sp, x16`,
-`cmp sp, x16`, and `add x0, sp, w16, uxtw` are decoded and stepped with `Rn`
-read as SP.  The SIGNED options (SXTB/SXTH/SXTW/SXTX) are modelled by
-branches 92-94 (mask 0xffe08000, option bit 15 = 1) alongside the unsigned
-options; only the 32-bit forms in that class remain outside the model and are
-refused rather than mis-read;
+(`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`), so words such as
+`add x0, sp, x16`, `sub x0, sp, x16`, and `cmp sp, x16` are decoded and
+stepped with `Rn` read as SP.  Other extend options (e.g. UXTW/SXTW/SXTX) in
+that class remain outside the model and are refused rather than mis-read;
 `bugs/hard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
 
 The 7 spellings this replaces were `if rn = 31 then s.sp else arm64_reg rn s`
@@ -2257,15 +1862,6 @@ produce, and all of which had to be written out again by every form after them.
 -/
 def arm64_reg_or_sp (i : Nat) (s : Arm64State) : UInt64 :=
   if i = 31 then s.sp else arm64_reg i s
-
-/-- The extended-register operand for the UNSIGNED options of the add/subtract
-extended-register class: option 000 (UXTB), 001 (UXTH), 010 (UXTW) zero-extend
-`Rm`'s low 8, 16 or 32 bits to 64.  Only those three are modelled (rows 89-91);
-the shift by imm3 is applied by the caller. -/
-def arm64_ext_unsigned (i opt : Nat) (s : Arm64State) : UInt64 :=
-  let v := arm64_reg i s
-  if opt = 0 then v &&& 0xff else if opt = 1 then v &&& 0xffff else v &&& 0xffffffff
-
 
 /-- The 31 case, which is the definition: `arm64_reg_or_sp 31 s` IS `s.sp`. -/
 @[simp] theorem arm64_reg_or_sp_31 (s : Arm64State) :
@@ -2487,15 +2083,6 @@ def t16s (x : UInt64) : UInt64 :=
 def t32s (x : UInt64) : UInt64 :=
   let b := x &&& 0xffffffff
   if (b >>> 31) = 1 then b ||| (0xffffffff00000000 : UInt64) else b
-
-/-- The extended-register operand for the SIGNED options of the add/subtract
-extended-register class: option 100 (SXTB), 101 (SXTH), 110 (SXTW) sign-extend
-`Rm`'s low 8, 16 or 32 bits to 64, and 111 (SXTX) is the full 64-bit value.
-Only those four are modelled (rows 92-94); the shift by imm3 is applied by the
-caller. -/
-def arm64_ext_signed (i opt : Nat) (s : Arm64State) : UInt64 :=
-  let v := arm64_reg i s
-  if opt = 0 then t8s v else if opt = 1 then t16s v else if opt = 2 then t32s v else v
 /-- SXTW after SXTB/SXTH is a no-op: the narrower sign-extension already
     yields a fully sign-extended 64-bit value. -/
 theorem t32s_t8s (x : UInt64) : t32s (t8s x) = t8s x := by
@@ -3537,74 +3124,6 @@ def arm64_step (s : Arm64State) (code : Nat → UInt8) : Option Arm64State :=
     let imm3 := ((insn >>> 10) &&& 0x7).toNat
     let a := arm64_reg_or_sp rn s
     let b := arm64_reg rm s <<< UInt64.ofNat imm3
-    some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
-  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, UXTB|UXTH|UXTW #imm3 (rows 89-91, 64-bit):
-  -- mask 0xffe08000 fixes option bit 15 to 0, so options 000/001/010 are
-  -- claimed here, and option 011 (UXTX) is claimed by the three branches above,
-  -- which come first. `Rm`'s low 8/16/32 bits are zero-extended, then shifted by
-  -- imm3; imm3 > 4 is an unallocated encoding and is refused (`none`), the same
-  -- refusal `_step_branch_index` makes on the Python side.
-  else if (insn &&& 0xffe08000) = 0x8b200000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s + (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xcb200000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s - (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xeb200000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let a := arm64_reg_or_sp rn s
-    let b := arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3
-    some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
-  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, SXTB|SXTH|SXTW|SXTX #imm3 (rows 92-94,
-  -- 64-bit): mask 0xffe08000 fixes option bit 15 to 1, so options 100-111 are
-  -- claimed here, and 000-011 / 011 are claimed by 89-91 / 86-88 first.
-  -- `Rm`'s low 8/16/32 bits are sign-extended, then shifted by imm3; imm3 > 4
-  -- is an unallocated encoding and is refused (`none`), matching
-  -- `_step_branch_index` on the Python side.
-  else if (insn &&& 0xffe08000) = 0x8b208000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s + (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xcb208000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s - (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xeb208000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let a := arm64_reg_or_sp rn s
-    let b := arm64_ext_signed rm opt s <<< UInt64.ofNat imm3
     some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
   else
     none
@@ -5460,7 +4979,7 @@ theorem while_dec_exit_contract_lt
       ∀ u, u < me → ∀ su, arm64_runs code u st = some su → su.pc ≠ exit)
     (hexPc : ∀ st, st.pc = exitBpc → P st → (ex st).pc = exit)
     (hexX0 : ∀ st, st.pc = exitBpc → st.x19 = 0 → (ex st).x0 = done st.x19)
-    (hcondDone : ∀ st, st.pc = checkPc → st.x19.toNat < B → q (cond st) = true →
+    (hcondDone : ∀ st, st.pc = checkPc → q (cond st) = true →
       (ex { cond st with pc := exitBpc } : Arm64State).x0 = done st.x19)
     (hmojo : ∀ (a : UInt64), a ≠ 0 → a.toNat < B → done (a - 1) = done a)
     (hcbzExit : cbzPc ≠ exit) (hExitBpc : exitBpc ≠ cbzPc) (hBodyPc : bodyPc ≠ cbzPc) :
@@ -5505,7 +5024,7 @@ theorem while_dec_exit_contract_lt
       have hexpc : (ex { cond st with pc := exitBpc }).pc = exit := hexPc _ (by rfl) hPe
       rw [arm64_go_exit_hit _ code exit (fuel - mc - 1 - me) (by omega) hexpc]
       exact ⟨ex { cond st with pc := exitBpc }, rfl,
-        hcondDone st hpc (by omega) (hcondZero st hpc hx19_0)⟩
+        hcondDone st hpc (hcondZero st hpc hx19_0)⟩
     | succ k ih =>
       intro hkB st hpc hk hPst fuel hfuel
       rw [Nat.mul_succ] at hfuel
@@ -5539,7 +5058,7 @@ theorem while_dec_exit_contract_lt
         rw [hglue3]
         have hexpc : (ex { cond st with pc := exitBpc }).pc = exit := hexPc _ (by rfl) hPe
         rw [arm64_go_exit_hit _ code exit (fuel - mc - 1 - me) (by omega) hexpc]
-        exact ⟨ex { cond st with pc := exitBpc }, rfl, hcondDone st hpc (by omega) hq⟩
+        exact ⟨ex { cond st with pc := exitBpc }, rfl, hcondDone st hpc hq⟩
       · have hflag : q (cond st) = false := by
           cases hb : q (cond st)
           · rfl

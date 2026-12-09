@@ -1,7 +1,7 @@
 """The per-function facts about WORDS: which `int64_t` values are not plain ints.
 
 An `int64_t` in this backend is an int, a pointer, a boxed float, a tagged
-None/str, or an erased struct pointer, all at once (GIR stage 5b). ONE
+None/str, or an erased struct pointer, all at once (doc/GIR.md stage 5b). ONE
 `ValueInfo` record per temp says which of those it is:
 
     kind    Int | Erased(T) | DynWord | Box | Plain
@@ -57,27 +57,6 @@ FLAG_BOXED_CONTAINER = 4  # a call result holding a container of unknown kind
 # `carry` deliberately does not move it -- see the module docstring and
 # `carry`'s own.
 FLAG_BIND_BOX = 8
-# A word read from a MIXED struct field (stage 5c, `emit_infra.mixed_field_names`):
-# the slot holds a scalar beside `None`, and `None` is the shared box. Orthogonal
-# to the kind (the read is a Box); `carry` does not move it, so only the field
-# read itself answers an identity test by the box's kind.
-FLAG_MIXED_FIELD = 16
-# A word read from a REFS-ONLY slot (stage 5c rule 1: its non-None values are
-# all references, so the bare 0 IS None). Unlike the mixed field above the word
-# keeps its integer C type; only the SPELLING differs (`print`/`str` must say
-# `None` for 0). `carry` moves it — every copy of the value is the same word.
-FLAG_REFS_NONE = 32
-# A word read from a KINDED CONTAINER SLOT (a comprehension/for target over a
-# list that describes its own slots): the value may be the shared None box.
-# Narrower than Tagged: only the `is None`/`== None` question may ask the box
-# (`mojo_word_is_none`); the word is NOT a box for print/stringify/arithmetic
-# (a container's str slot yields its bare char *). `carry` moves it.
-FLAG_MAYBE_NONE = 64
-FLAG_STRUCT_UNION = 128   # a word holding a RAW struct pointer of one of
-                          # several unrelated struct types (a function whose
-                          # returns mix `Node *` and `Leaf *`): not an
-                          # integer, not a box -- a consumer must dispatch on
-                          # the object's own type tag (`_mojo_dispatch_repr`)
 
 
 class ValueInfo:
@@ -85,7 +64,7 @@ class ValueInfo:
 
     `erased_type` is the C type of the pointer an `Erased` word holds. No
     writer sets it yet: the first one is stage 5c's `None`-in-a-pointer
-    decision (`the GIR plan`), which needs exactly this split — a plain
+    decision (`doc/GIR.md`), which needs exactly this split — a plain
     `int64_t` parameter may be an INT (its None is not representable) or an
     ERASED pointer (its None is NULL), and only the kind can say which."""
 
@@ -239,14 +218,6 @@ class WordFacts:
             _d.flags = _d.flags | FLAG_SLOT_KINDS
         if (_s.flags & FLAG_BOXED_CONTAINER) != 0:
             _d.flags = _d.flags | FLAG_BOXED_CONTAINER
-        if (_s.flags & FLAG_REFS_NONE) != 0:
-            _d.flags = _d.flags | FLAG_REFS_NONE
-        if (_s.flags & FLAG_MAYBE_NONE) != 0:
-            _d.flags = _d.flags | FLAG_MAYBE_NONE
-        if (_s.flags & FLAG_STRUCT_UNION) != 0:
-            _d.flags = _d.flags | FLAG_STRUCT_UNION
-            if _d.kind == KIND_PLAIN or _d.kind == KIND_ERASED:
-                _d.kind = KIND_DYN
 
     # ── save / restore across a nested body ──────────────────────────────
     def snapshot(self) -> dict:
@@ -306,10 +277,6 @@ class WordFacts:
             return ''
         return _rec.erased_type
 
-    def is_struct_union(self, name: str) -> bool:
-        _rec = self._info(name, False)
-        return _rec is not None and (_rec.flags & FLAG_STRUCT_UNION) != 0
-
     def has_slot_kinds(self, name: str) -> bool:
         _rec = self._info(name, False)
         return _rec is not None and (_rec.flags & FLAG_SLOT_KINDS) != 0
@@ -326,11 +293,6 @@ class WordFacts:
     def bind_box(self, name: str) -> bool:
         _rec = self._info(name, False)
         return _rec is not None and (_rec.flags & FLAG_BIND_BOX) != 0
-
-    def is_mixed_field(self, name: str) -> bool:
-        _rec = self._info(name, False)
-        return (_rec is not None and _rec.kind == KIND_BOX
-                and (_rec.flags & FLAG_MIXED_FIELD) != 0)
 
     def bind_tagged(self, name: str) -> bool:
         """The tagged-word bind: this word is a TAGGED box AND it is one a
@@ -359,27 +321,6 @@ class WordFacts:
         _rec.kind = KIND_BOX
         _rec.flags = _rec.flags | FLAG_BIND_BOX
 
-    def mark_mixed_field(self, name: str) -> None:
-        _rec = self._info(name, True)
-        _rec.kind = KIND_BOX
-        _rec.flags = _rec.flags | FLAG_MIXED_FIELD
-
-    def mark_refs_none(self, name: str) -> None:
-        _rec = self._info(name, True)
-        _rec.flags = _rec.flags | FLAG_REFS_NONE
-
-    def is_refs_none(self, name: str) -> bool:
-        _rec = self._info(name, False)
-        return _rec is not None and (_rec.flags & FLAG_REFS_NONE) != 0
-
-    def mark_maybe_none(self, name: str) -> None:
-        _rec = self._info(name, True)
-        _rec.flags = _rec.flags | FLAG_MAYBE_NONE
-
-    def is_maybe_none(self, name: str) -> bool:
-        _rec = self._info(name, False)
-        return _rec is not None and (_rec.flags & FLAG_MAYBE_NONE) != 0
-
     def mark_tagged(self, name: str) -> None:
         _rec = self._info(name, True)
         _rec.kind = KIND_BOX
@@ -399,12 +340,6 @@ class WordFacts:
         _rec = self._info(name, False)
         if _rec is not None and _rec.kind == KIND_INT:
             _rec.kind = KIND_PLAIN
-
-    def mark_struct_union(self, name: str) -> None:
-        _rec = self._info(name, True)
-        if _rec.kind != KIND_BOX:
-            _rec.kind = KIND_DYN
-        _rec.flags = _rec.flags | FLAG_STRUCT_UNION
 
     def mark_slot_kinds(self, name: str) -> None:
         _rec = self._info(name, True)

@@ -38,7 +38,7 @@ from fire_compiler import (
     IdentExpr, BinaryOp, CallExpr, MemberExpr, SubscriptExpr, TernaryExpr,
     AssignStmt, ExprStmt, IntLiteral, FloatLiteral, StringLiteral, UnaryOp,
     StructDef, FunctionDef, ForStmt, Generator, Parser, py_tokenize,
-    BoolLiteral, VarDecl, ReturnStmt, RaiseStmt,
+    BoolLiteral, VarDecl,
     _as_str, _as_list, _as_dict,
 )
 
@@ -184,21 +184,12 @@ class P:
 
 # ─── Rules ─────────────────────────────────────────────────────────────────
 
-def _no_guard(bindings):
-    """The default guard: every match passes. A guard is always a real
-    function, never None. `rule.guard is not None` on a dynamically typed
-    getattr result is compared as an erased pointer (0 == None), but a stored
-    None is the shared None box, which is non-zero, so the self-hosted
-    compile called the box as a function (SIGBUS in try_rewrite)."""
-    return True
-
-
 class RewriteRule:
-    def __init__(self, name, pattern, build, guard=_no_guard):
+    def __init__(self, name, pattern, build, guard=None):
         self.name = name
         self.pattern = pattern
         self.build = build          # bindings(dict) -> replacement AST node
-        self.guard = guard          # bindings(dict) -> bool
+        self.guard = guard          # optional bindings(dict) -> bool
 
 
 # ─── Structural match (full verification of a candidate rule) ────────────
@@ -442,15 +433,8 @@ class TrieNode:
         # once self-hosted (os.environ.get(...), sys.stdin.read(), ...).
         self.edges: dict[str, object] = {}      # str key -> TrieNode (see _edge_key)
         self.edge_paths: dict[str, object] = {} # str key -> path (list of field names), to re-check against a term
-        self.gpath: dict[str, object] = {}      # '.'-joined path -> path, one entry per DISTINCT path of this node's edges
         self.wild = None     # TrieNode, if any rule has a wildcard at this position
         self.rules = []
-        # Root only, set by build_trie: True when every edge is a node-TYPE test on the term itself
-        # (`|TYPE:<code>`) and there is no wildcard and no rule at the root, so a term whose type
-        # code is not in `type_codes` can match nothing and candidate_rules may answer without
-        # building a discriminator for it.
-        self.type_only = False
-        self.type_codes: list[int] = []
 
 
 def _path_str(path):
@@ -506,23 +490,6 @@ def _collect_discriminators(pat, path, out):
         out.append((path, 'LIT', str(pat)))
 
 
-# The shared result of `_term_discriminator` (see its docstring) and the text of each node type code.
-_TD_BUF: list[str] = ['', '']
-_TYPE_CODE_TEXT: list[str] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
-
-
-def _td_result(kind: str, value: str) -> list:
-    _TD_BUF[0] = kind
-    _TD_BUF[1] = value
-    return _TD_BUF
-
-
-def _type_code_str(code) -> str:
-    if code >= 0 and code < len(_TYPE_CODE_TEXT):
-        return _TYPE_CODE_TEXT[code]
-    return str(code)
-
-
 def _term_discriminator(term, path) -> list:
     """The same-shaped [kind, value] for a concrete AST node at an absolute
     field path from the match root (every path a rule indexes on is fixed at
@@ -539,12 +506,7 @@ def _term_discriminator(term, path) -> list:
     self-hosted, permanently disabling every registered rewrite rule
     (os.environ.get(...), sys.stdin.read(), subprocess.run(...), ...).
     A list return, like this codebase's other `_as_X`-cast fixes for
-    multi-return-path functions, keeps element types intact.
-
-    The list is ONE shared two-element buffer (`_TD_BUF`), overwritten by each call: the
-    self-hosted binary never frees, and a fresh list per probe (a probe is made for every distinct
-    path of every trie node reached, for every AST node visited) was a permanent allocation each.
-    Read both elements before the next call; the only caller (`candidate_rules`) does."""
+    multi-return-path functions, keeps element types intact."""
     # The walk holds NODES; the final hop's value -- a node, or a leaf
     # string/int -- gets its OWN local (`leaf`). One local for both used to
     # make the compiled `node` a `char *` (an `_as_str` assignment joined
@@ -557,21 +519,21 @@ def _term_discriminator(term, path) -> list:
     for _pi in range(len(path)):
         fname = path[_pi]
         if not dataclasses.is_dataclass(node):
-            return _td_result('MISS', '')
+            return ['MISS', '']
         if not hasattr(node, fname):
-            return _td_result('MISS', '')
+            return ['MISS', '']
         if _pi == _last_i:
             leaf = getattr(node, fname)
             if dataclasses.is_dataclass(leaf):
-                return _td_result('TYPE', _type_code_str(_node_type_code(leaf)))
+                return ['TYPE', str(_node_type_code(leaf))]
             # `str()` of an untyped attribute read is the runtime's own
             # string-or-int answer in the compiled compiler, and `str` of a
             # str is itself under CPython.
-            return _td_result('LIT', str(leaf))
+            return ['LIT', str(leaf)]
         node = getattr(node, fname)
     if dataclasses.is_dataclass(node):
-        return _td_result('TYPE', _type_code_str(_node_type_code(node)))
-    return _td_result('LIT', str(node))
+        return ['TYPE', str(_node_type_code(node))]
+    return ['LIT', str(node)]
 
 
 def build_trie(rules: list):
@@ -636,27 +598,12 @@ def build_trie(rules: list):
                 # needed here at all, just the same `_as_str` re-assert
                 # on the extracted element `kind` gets above.
                 key = _as_str(_path_str(path) + '|' + kind + ':' + value)
-                _gp = _as_str(_path_str(path))
-                if _gp not in node.gpath:
-                    node.gpath[_gp] = path
                 if key not in node.edges:
                     node.edges[key] = TrieNode()
                     node.edge_paths[key] = path
                 node = node.edges[key]
         node.rules.append(rule)
-    _only = root.wild is None and len(root.rules) == 0 and len(root.edges) > 0
-    _codes: list[int] = []
-    for _ek in root.edges:
-        if _ek.startswith('|TYPE:'):
-            _codes.append(int(_ek[6:]))
-        else:
-            _only = False
-    root.type_only = _only
-    root.type_codes = _codes
     return root
-
-
-_NO_CANDIDATES: list = []
 
 
 def candidate_rules(term, trie):
@@ -664,67 +611,38 @@ def candidate_rules(term, trie):
     every literal edge whose path/token the term actually satisfies, plus the
     wildcard edge unconditionally. Cost is bounded by the trie's shape, not
     by how many rules were registered."""
-    if trie.type_only:
-        # Nearly every AST node is of a type no rule begins with. The general walk below builds a
-        # discriminator list, two strings and a joined key for each one, none of which a compiled
-        # run ever frees; the root's answer for such a term is known from its type code alone
-        # (`_term_discriminator(term, [])` is `['TYPE', str(code)]` for a node, `['LIT', ...]` for
-        # anything else, and every root edge is a `TYPE` edge).
-        # `type_only` means the root holds no rules, so the answer is the empty list, shared: its only
-        # caller (`try_rewrite`) iterates and never mutates it, and a fresh list per term was an
-        # allocation (plus a registry row) per AST node visited, never freed once compiled.
-        if _node_type_code(term) not in trie.type_codes:
-            return _NO_CANDIDATES
-    # `found` starts as `trie.rules` ITSELF and is only ever REPLACED by a longer list, never edited,
-    # so a term that reaches no rule returns the trie's own list (its one caller only iterates).
-    found = trie.rules
     frontier = [trie]
+    found = list(trie.rules)
     while len(frontier) > 0:
         nxt = []
         for node in frontier:
-            # An edge's key is "<path>|<kind>:<value>", kind/value read off the TERM at that path,
-            # and a node's edges share few distinct paths (the root's hundred-odd edges share ONE).
-            # So probe once per distinct path (a dict lookup of the key that path gives this term)
-            # instead of building a key for every edge: that was ~8 short-lived allocations per
-            # edge per AST node visited, none ever freed in the compiled compiler.
-            _nhit = 0
-            _hit_key = ''
-            for _gp in node.gpath:
-                path = node.gpath[_gp]
-                # Index, don't unpack: `kind, value = _term_discriminator(...)` boxes both
-                # elements to int64_t on the self-hosted path (see build_trie) -- a mistyped
-                # `kind`/`value` made `candidate_rules` match zero rules once self-hosted.
+            for key in node.edges:
+                path = node.edge_paths[key]
+                child = node.edges[key]
+                # Index, don't unpack: `kind, value = _term_discriminator(...)`
+                # boxes both elements to int64_t on the self-hosted path even
+                # though `_term_discriminator` itself is a plain 2-tuple
+                # return (the same class of erasure this codebase works
+                # around everywhere else for list/dict element unpacking,
+                # apparently also hitting a direct function-return tuple
+                # unpack here) — a mistyped `kind`/`value` made `_edge_key`
+                # build garbage keys, so `candidate_rules` matched zero
+                # rules for every real term once self-hosted.
                 _td = _term_discriminator(term, path)
                 kind = _as_str(_td[0])
                 value = _as_str(_td[1])
-                _computed = _as_str(_as_str(_gp) + '|' + kind + ':' + value)
-                if _computed in node.edges:
-                    _nhit = _nhit + 1
-                    _hit_key = _computed
-            if _nhit == 1:
-                child = node.edges[_hit_key]
-                nxt.append(child)
-                if len(child.rules) > 0:
+                # Inlined, not a call to `_edge_key` — see the identical
+                # inlining + comment in build_trie above. `value` is
+                # always a real string here too (_term_discriminator's
+                # own docstring) — no str(value)/isinstance recovery
+                # needed.
+                _computed = _as_str(_path_str(path) + '|' + kind + ':' + value)
+                if _computed == key:
+                    nxt.append(child)
                     found = found + child.rules
-            elif _nhit > 1:
-                # Several edges match this term: the rules must come out in EDGE order (the first
-                # fully matching rule wins), which the per-path probe above does not preserve, so
-                # take the original per-edge walk for this node.
-                for key in node.edges:
-                    path = node.edge_paths[key]
-                    child = node.edges[key]
-                    _td = _term_discriminator(term, path)
-                    kind = _as_str(_td[0])
-                    value = _as_str(_td[1])
-                    _computed = _as_str(_path_str(path) + '|' + kind + ':' + value)
-                    if _computed == key:
-                        nxt.append(child)
-                        if len(child.rules) > 0:
-                            found = found + child.rules
             if node.wild is not None:
                 nxt.append(node.wild)
-                if len(node.wild.rules) > 0:
-                    found = found + node.wild.rules
+                found = found + node.wild.rules
         frontier = nxt
     return found
 
@@ -740,7 +658,7 @@ def try_rewrite(term, trie):
         bindings = match_pattern(rule.pattern, term, {})
         if bindings is None:
             continue
-        if not rule.guard(bindings):
+        if rule.guard is not None and not rule.guard(bindings):
             continue
         return rule.build(bindings)
     return None
@@ -1273,230 +1191,6 @@ def dataclass_noninit_names(node):
     return v
 
 
-# ── @dataclass value equality (compiled path) ─────────────────────────────
-# A `@dataclass` is a plain Python class in the SOURCE, so the compiled path
-# used to get no `__eq__`/`__hash__` at all: `a == b` fell through to the
-# struct-pointer comparison, and every set/dict lookup keyed by pointer. The
-# interpreter has its own answer (myinterpreter's `_DATACLASS_EQ_SPECS`,
-# `MojoInstance.__eq__`/`__hash__`); it does not run this module, so this is
-# the compiled path's single implementation, not a second one.
-#
-# Field collection is CPython's: the class's fields in declaration order. The
-# merge in `_merge_struct_inheritance` has already folded dataclass bases in
-# (base fields first), and that is the only point where a CROSS-MODULE base's
-# fields are visible, which is why this runs after the merge rather than in
-# the pre-codegen rewrite. `own_method_ids` says which method nodes the class
-# itself declared before the merge, so an inherited `__eq__`/`__hash__` is
-# not mistaken for the user's own.
-
-def _decorator_name(d):
-    """The name a decorator node spells, or ''.
-
-    A bare `@dataclass` reaches the AST as the plain STRING `'dataclass'`
-    (`_struct_is_dataclass` reads it the same way); a parameterised one is a
-    `CallExpr` whose `func` is an `IdentExpr`/`MemberExpr`."""
-    if isinstance(d, CallExpr):
-        d = d.func
-    if isinstance(d, str):
-        return d.lstrip('@')
-    if isinstance(d, IdentExpr):
-        return _as_str(d.name)
-    if isinstance(d, MemberExpr):
-        return _as_str(d.member)
-    return ''
-
-
-def _dataclass_options(sd):
-    """The dataclass decorator's keyword options, or None when `sd` is not a
-    `@dataclass`. Only the booleans this synthesis reads are returned."""
-    dec = None
-    for d in (getattr(sd, 'decorators', None) or []):
-        if _decorator_name(d) == 'dataclass':
-            dec = d
-            break
-    if dec is None:
-        return None
-    opts = {}
-    if isinstance(dec, CallExpr):
-        for kw_name, kw_val in (dec.kwargs or []):
-            if isinstance(kw_val, BoolLiteral):
-                opts[_as_str(kw_name)] = bool(_as_boollit_value(kw_val))
-    return opts
-
-
-def _dc_field_names(sd):
-    """`sd`'s field names in declaration order (the merged layout)."""
-    names = []
-    for fd in (sd.fields or []):
-        fn = _field_decl_name(fd)
-        if fn and fn not in names:
-            names.append(fn)
-    return names
-
-
-def _dc_member(owner, field):
-    return MemberExpr(obj=IdentExpr(name=owner), member=field)
-
-
-def _dc_addr(node, line):
-    """`a and b and c` from a list of comparison nodes (True when empty)."""
-    if not node:
-        return BoolLiteral(value=True, line=line, col=0)
-    out = node[0]
-    for nxt in node[1:]:
-        out = BinaryOp(op='and', left=out, right=nxt, line=line, col=0)
-    return out
-
-
-def _dc_eq_method(sd_name, fields, line):
-    """`def __eq__(self, other: S) -> bool:` comparing every field in order."""
-    cmps = [BinaryOp(op='==',
-                     left=_dc_member('self', f),
-                     right=_dc_member('other', f),
-                     line=line, col=0)
-            for f in fields]
-    body = [ReturnStmt(value=_dc_addr(cmps, line), line=line, col=0)]
-    return FunctionDef(name='__eq__',
-                       params=[('self', None), ('other', sd_name)],
-                       return_type='bool', body=body, line=line, col=0)
-
-
-def _dc_hash_method(fields, line):
-    """`def __hash__(self) -> int: return hash(self.a) ^ hash(self.b) ...`.
-
-    Each field is hashed by its OWN static type, which is what makes a field
-    that is itself a `@dataclass` (a struct pointer) hash by its value: the
-    codegen's `hash(x)` dispatches to that struct's synthesized `__hash__`.
-    Routing the fields through one `hash((self.a, ...))` instead would leave
-    a nested struct as a bare pointer word in the tuple, whose content hash
-    the runtime cannot recover. XOR is a legal combining function here — the
-    set/dict comparison always checks `__eq__` after the hash matches, so a
-    collision only costs a comparison, while a hash that is constant for
-    equal values is the requirement that must hold."""
-    acc = None
-    for f in fields:
-        call = CallExpr(func=IdentExpr(name='hash'),
-                        args=[_dc_member('self', f)], kwargs=[],
-                        line=line, col=0)
-        # Plain if/else, not a conditional expression: the self-hosted
-        # compiler pins a local's type at its first binding, and a ternary
-        # returning AST nodes from one arm and None from the other is the
-        # shape that has bitten this file before.
-        if acc is None:
-            acc = call
-        else:
-            acc = BinaryOp(op='^', left=acc, right=call, line=line, col=0)
-    if acc is None:
-        acc = IntLiteral(value=0, line=line, col=0)
-    body = [ReturnStmt(value=acc, line=line, col=0)]
-    return FunctionDef(name='__hash__', params=[('self', None)],
-                       return_type='int', body=body, line=line, col=0)
-
-
-def _dc_unhashable_method(sd_name, line):
-    """CPython's `__hash__ = None` for a mutable eq=True dataclass, spelled as
-    the raise it means so `hash(x)` and a set insert behave the same way."""
-    msg = "unhashable type: '" + sd_name + "'"
-    call = CallExpr(func=IdentExpr(name='TypeError'),
-                    args=[StringLiteral(value=msg)], kwargs=[],
-                    line=line, col=0)
-    return FunctionDef(name='__hash__', params=[('self', None)],
-                       return_type='int',
-                       body=[RaiseStmt(value=call, line=line, col=0)],
-                       line=line, col=0)
-
-
-def add_dataclass_eq_methods(struct_defs, own_method_ids):
-    """Give every `@dataclass` in `struct_defs` CPython's synthesized
-    `__eq__`/`__hash__`, unless the class itself defines that dunder.
-
-    Run AFTER `_merge_struct_inheritance`, so `sd.fields` is the merged
-    base-first layout (a cross-module dataclass base's fields are only
-    visible at that point). An inherited copy of a dunder this synthesis is
-    about to (re)define is dropped first: the merge injects base method
-    nodes into `sd.methods`, and leaving both would emit two definitions of
-    the same symbol. A class that declares the dunder ITSELF keeps it —
-    `own_method_ids` records the pre-merge node identities for exactly that
-    question.
-
-    Exact CPython rules: `eq=False` synthesizes nothing; `__hash__` is the
-    field-value hash when `eq and (frozen or unsafe_hash)`, is
-    `None`-equivalent (a TypeError) for a mutable eq=True class, and is left
-    alone (object identity) otherwise.
-    """
-    for sd in struct_defs:
-        if not isinstance(sd, StructDef):
-            continue
-        if getattr(sd, '_dataclass_eq_synth', False):
-            continue
-        opts = _dataclass_options(sd)
-        if opts is None:
-            continue
-        sd._dataclass_eq_synth = True
-        sd_name = _as_str(sd.name)
-        line = getattr(sd, 'line', 0) or 0
-        own_ids = own_method_ids.get(id(sd), ()) if own_method_ids else ()
-        own_eq = False
-        own_hash = False
-        for m in (sd.methods or []):
-            if id(m) not in own_ids:
-                continue
-            mn = _as_str(getattr(m, 'name', ''))
-            if mn == '__eq__':
-                own_eq = True
-            elif mn == '__hash__':
-                own_hash = True
-        eq = opts.get('eq', True)
-        frozen = opts.get('frozen', False)
-        unsafe = opts.get('unsafe_hash', False)
-        add_eq = eq and not own_eq
-        add_hash = False
-        unhashable = False
-        if own_eq and not own_hash:
-            # Python puts `__hash__ = None` in a class's own dict when the
-            # class defines `__eq__` without one, so the dataclass decorator
-            # sees an explicit hash and leaves the type unhashable.
-            unhashable = True
-        elif not own_hash:
-            if eq and (frozen or unsafe):
-                add_hash = True
-            elif (eq and not frozen) or (unsafe and not eq and not frozen):
-                # CPython 3.11+ `_hash_action`'s `_hash_set_none` rows.
-                unhashable = True
-        # Drop the inherited copies of the dunders this class now defines.
-        if add_eq or add_hash or unhashable:
-            redefined = set()
-            if add_eq:
-                redefined.add('__eq__')
-            if add_hash or unhashable:
-                redefined.add('__hash__')
-            kept = []
-            for m in (sd.methods or []):
-                mn = _as_str(getattr(m, 'name', ''))
-                if mn in redefined and id(m) not in own_ids:
-                    continue
-                kept.append(m)
-            sd.methods = kept
-        fields = _dc_field_names(sd)
-        new_methods = []
-        if add_eq:
-            new_methods.append(_dc_eq_method(sd_name, fields, line))
-        if add_hash:
-            new_methods.append(_dc_hash_method(fields, line))
-        elif unhashable:
-            new_methods.append(_dc_unhashable_method(sd_name, line))
-        if new_methods:
-            sd.methods = list(sd.methods or []) + new_methods
-            # An in-place mutation of a node `_walk_ast` memoises by identity
-            # (the merge invalidates the same way for the same reason).
-            try:
-                from gimple_codegen import _walk_ast_invalidate
-                _walk_ast_invalidate(sd)
-            except Exception:
-                pass
-    return struct_defs
-
-
 def desugar_field_defaults(stmts: list) -> list:
     """Make a dataclass `field(...)` default mean what it says.
 
@@ -1661,26 +1355,6 @@ def _desugar_one_enum(sd, members):
                 st.methods.append(m)
             st.decorators = list(sd.decorators or [])
             break
-    # ...and bind every member AND the member list as CLASS ATTRIBUTES of the
-    # class itself. A module that IMPORTS this enum reads `mod.KIND.TYPEDEF`
-    # and `for k in mod.KIND` through the class-as-value lowering, which
-    # reaches the runtime class table, not this module's globals: without
-    # these bindings an imported member read was an AttributeError and an
-    # imported iteration was the class's type-tag word ("object is not
-    # iterable"). The `__members__` name is what `mojo_class_members` answers,
-    # which is the runtime half of that iteration (see `mojo_iter_boxed_list`
-    # and emit_loops' word-loop probe). Local references are still rewritten
-    # to the faster globals below; these are for the cross-module reader.
-    #
-    # The marker keeps `_rewrite_enum_node` from rewriting the TARGET of these
-    # same statements back to the globals (it would see `KIND.TYPEDEF` and
-    # turn it into `KIND__TYPEDEF = KIND__TYPEDEF`).
-    binds = Parser(py_tokenize('\n'.join(
-        ['%s.%s = %s__%s' % (cls, n, cls, n) for n in names]
-        + ['%s.__members__ = %s__members' % (cls, cls)]) + '\n')).parse_module()
-    for st in binds:
-        st._enum_classattr_binding = True
-    stmts.extend(binds)
     return stmts, names
 
 
@@ -1693,11 +1367,6 @@ def _iter_enum_name(node, enums):
 
 def _rewrite_enum_node(node, enums):
     if not dataclasses.is_dataclass(node):
-        return node
-    # `KIND.TYPEDEF = KIND__TYPEDEF` / `KIND.__members__ = KIND__members`, the
-    # class-attribute bindings `_desugar_one_enum` adds for cross-module
-    # readers: the TARGET must stay a member expression, so do not descend.
-    if getattr(node, '_enum_classattr_binding', False):
         return node
     for f in dataclasses.fields(node):
         if f.name in _SKIP_FIELDS:
@@ -1749,15 +1418,9 @@ def desugar_enums(stmts: list) -> list:
         if members is None:
             out.append(st)
             continue
-        # Index the pair: a tuple-unpack of an untyped call result gives erased
-        # slots in the compiled compiler, and `extend` of an erased word appends
-        # it as ONE element, leaving a non-node in the module's statement list.
-        _one = _desugar_one_enum(st, members)
-        new_stmts: list = _one[0]
-        names: list = _one[1]
+        new_stmts, names = _desugar_one_enum(st, members)
         enums[_as_str(st.name)] = set(names)
-        for _ns in new_stmts:
-            out.append(_ns)
+        out.extend(new_stmts)
     if not enums:
         return stmts
     for i in range(len(out)):

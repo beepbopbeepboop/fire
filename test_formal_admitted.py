@@ -1248,9 +1248,7 @@ LIBRARY_TRUST = {
     # Updated for callFunc2 threading API change required by the admitted contract fix.
     # 2026-11-06: the `work_step_*` lemmas moved to the `ProofLibSteps<k>` shards
     # (parallel build), so this row dropped from 2910 to the 31 sites that stayed.
-    # 2026-11-28: 35 — ProofLib grew by 4 bv_decide sites in the ProofLib proof
-    # commits since 31 (619b2cce9 signed bridges, 06b35f103 ite-state lemmas).
-    "ProofLib": (0, 0, 35, 35),
+    "ProofLib": (0, 0, 31, 31),
     "ProofLibSteps": (0, 0, 0, 0),
     "ProofLibSteps1": (0, 0, 323, 323),
     "ProofLibSteps2": (0, 0, 333, 333),
@@ -1307,23 +1305,21 @@ LIBRARY_TRUST = {
     # real `#print axioms` run over all 55 declarations.
     "Extern": (0, 0, 1, 1),
     "Specs": (0, 0, 0, 0),
-    "Scaffold": (0, 0, 0, 0),
+    "Scaffold": (0, 1, 0, 0),
 }
 
 #: What the CLOSURE census measured, per module: how many theorems were asked,
 #: how many reached a decide axiom, and the two disagreements with the text
 #: census. Read out of a real `#print axioms` run over all of `lib/` through
 #: `formal/admitted.py::theorem_axiom_census`, and pinned because the number §7
-#: publishes is this one and there was nothing measuring it. **All 796 asked
-#: answered** (774 at the 2026-11-29 pin, +22 with the 2026-12-09 re-pin below) —
-#: the two `private theorem`s in `ProofLib` (`ifUpdate_congr` at
-#: `lib/ProofLib.lean:7766`, `congrAux` at `:7781`), whose names Lean mangles and
-#: which carry no tactic site (checked, not assumed), are not askable and are
-#: reported as dropped instead — and the four columns partition each module
+#: publishes is this one and there was nothing measuring it. **All 520 answered**
+#: but one — `ProofLib.ifUpdate_congr`, the `private theorem` at
+#: `lib/ProofLib.lean:7364`, whose name Lean mangles and which carries no tactic
+#: site (checked, not assumed) — and the four columns partition each module
 #: exactly, which is asserted rather than hoped for: an unanswered theorem is
 #: counted in none of them.
 #:
-#: `reaches` is the honest fact: of the theorems in `lib/`, **104** rest on a
+#: `reaches` is the honest fact: of the theorems in `lib/`, **81** rest on a
 #: decide axiom and the rest are kernel-checked. `text_only` are theorems whose
 #: source names one of the tactics and whose closure has none — a losing tactic
 #: alternative is still text, so the site census overcounts, and each row is a
@@ -1371,37 +1367,10 @@ LIBRARY_TRUST = {
 AXIOM_CLOSURE = {
     #            asked  reaches  clean  text_only  closure_only  ofReduceBool
     "Contracts": (9, 0, 9, 0, 0, 0),
-    # 2026-12-09: re-measured by `#print axioms` after the PEP 750 t-string
-    # merge (e3a1c653bf) added 10 theorems here (`conversionByte_*`,
-    # `conversionOfChar_byteToChar`, `interpolation_at_agrees`,
-    # `template_at_count_agrees`, `interpolation_new_returns`,
-    # `template_new_returns`). All 10 are kernel-checked (`rfl`/`decide`/
-    # projections): asked and clean +10, reaches unchanged, and no new decide
-    # site, so this table's site-side sibling `LIBRARY_TRUST` does not move.
-    # The PEP 750 branch landed without re-pinning this row, which is what
-    # turned `formal-sweep-truth` red at e3a1c653bf (first bad) after
-    # 915b1c89d3 (last green): the census measured 26 answered where the pin
-    # said 16.
-    # 2026-12-09: `cstring_bytes_unique` and `template_at_agrees` added (the
-    # content-pinning half of the PEP 750 Template predicate); both depend only
-    # on propext and Quot.sound, measured by `#print axioms`. asked and clean
-    # +2; reaches unchanged.
-    "Extern": (28, 1, 27, 0, 0, 0),
+    "Extern": (16, 1, 15, 0, 0, 0),
     "IEEE754": (26, 19, 7, 0, 0, 0),
     "Peephole": (43, 4, 31, 0, 8, 0),
-    # 2026-11-28: re-measured after the ProofLib proof commits since 273 (06b35f103
-    # ite-state lemmas, 619b2cce9 decrement-while signed bridges with two bv_decide
-    # reaches). Not Mathlib: Mathlib adds no ProofLib declarations.
-    # 2026-11-29: re-measured on HEAD (f69a4a9c2 and later) by `#print axioms`.
-    # 326 text theorems, 2 `private` (not asked), so 324 asked. The 2 extra
-    # reaches and 2 extra closure_only rows are the bridges landed since the
-    # 2026-11-28 pin, which 1eab6faca recorded as deliberately not yet pinned.
-    # 2026-12-09: re-measured by `#print axioms` after e3a1c653bf added 12
-    # theorems here (`mojo_interpolation_new_*` x4, `mojo_template_new_*` x4,
-    # `conversionOfChar_{r,s,a,other}`), all kernel-checked (`rfl`/`decide`/
-    # `simp`): asked and clean +12, reaches and closure_only unchanged, no new
-    # decide site. 338 declared, the same 2 `private` not asked, so 336 asked.
-    "ProofLib": (336, 21, 307, 0, 8, 0),
+    "ProofLib": (273, 17, 250, 0, 6, 0),
     "ProofLibSteps": (0, 0, 0, 0, 0, 0),
     "ProofLibSteps1": (22, 20, 2, 0, 0, 0),
     "ProofLibSteps2": (11, 9, 0, 0, 2, 0),
@@ -1412,7 +1381,7 @@ AXIOM_CLOSURE = {
     "ProofLibSteps7": (6, 6, 0, 0, 0, 0),
     "ProofLibSteps8": (6, 5, 0, 0, 1, 0),
     "Refine": (32, 0, 32, 0, 0, 0),
-    "Scaffold": (0, 0, 0, 0, 0, 0),
+    "Scaffold": (1, 0, 1, 0, 0, 0),
     "Specs": (67, 0, 67, 0, 0, 0),
     "X86": (175, 2, 172, 0, 1, 0),
     "work": (20, 0, 18, 0, 2, 0),
@@ -2196,7 +2165,7 @@ def test_the_census_is_attributed_to_theorems_not_only_to_lines(tmpdir=None):
 # not caught up with.  `test_the_census_is_attributed_to_theorems_not_only_to_lines`
 # prints their names; ten are the `arm64_flag_*` family and 19 are IEEE754's
 # arithmetic, which `NATIVE_DECIDE_ALLOWED` justifies by declaration.
-ONE_SITE_THEOREMS = 42  # 2026-11-28: re-measured; the 5 new are ProofLib/IEEE754 one-site sites
+ONE_SITE_THEOREMS = 37
 
 # How many theorems may carry exactly one site AND that site be a `native_decide`
 # that `NATIVE_DECIDE_ALLOWED` does not already name with a reason.  This is

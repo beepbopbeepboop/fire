@@ -930,6 +930,7 @@ def test_a_module_body_is_a_load_time_initializer(tmpdir, shared):
     """
     from formal import elf
     from formal.build import compile_formal_dylib
+    from formal.macho_linker import TEXT_BASE
     from formal.model import MODULE_BODY_NAME
 
     src = os.path.join(tmpdir, "x86body.mojo")
@@ -959,25 +960,12 @@ def test_a_module_body_is_a_load_time_initializer(tmpdir, shared):
     check(offset + size <= len(data),
           f"__init_offsets runs to {offset + size}, past the image's "
           f"{len(data)} bytes")
-    # The offsets are from the mach_header, and the header is the first byte of
-    # `__TEXT` in the FILE, which is where the image maps its header — read from
-    # the image, not assumed. The system linker (`clang -dynamiclib`, the path
-    # `compile_formal_dylib` ships) links a dylib at `__TEXT` vmaddr 0, so the
-    # header is at 0 and the offset IS the address; the manual writer's
-    # `TEXT_BASE` (0x100000000) is the base of a different linker's image and
-    # must not be subtracted here.
-    text_segs = [s for s in segs if s[0] == "__TEXT"]
-    check(len(text_segs) == 1 and text_segs[0][3] == 0,
-          "the library's __TEXT segment is not at file offset 0, so the "
-          "mach_header is not at the start of the file the offsets are "
-          "measured from")
-    header = text_segs[0][1]
     for i, want in enumerate(addrs):
         got = struct.unpack_from("<I", data, offset + i * 4)[0]
-        check(got == want - header,
+        check(got == want - TEXT_BASE,
               f"initializer {i} is the offset {got:#x} and the emitted "
-              f"function is at {want:#x}, which is {want - header:#x} from "
-              f"the mach_header at {header:#x}")
+              f"function is at {want:#x}, which is {want - TEXT_BASE:#x} from "
+              f"the mach_header at {TEXT_BASE:#x}")
     text_addr, text_size, _ = section(segs, "__text")
     check(text_addr <= addrs[0] < text_addr + text_size,
           f"the initializer points at {addrs[0]:#x}, which is outside "

@@ -651,7 +651,7 @@ _UNRESOLVED_MARK = "not a stdlib or sibling module"
 # tree — said apart from `_HOST_MARK`'s on purpose, because the two differ in
 # something a reader acts on: a name in `host_module_tier`'s `modelled` or
 # `admitted` tier has an owner and a next step, and a name in NO tier has
-# neither (the stdlib module-name classification note (deleted in 21d3363c5) is the queue;
+# neither (`bugs/FORMAL_stdlib_module_names_are_not_classified.md` is the queue;
 # `formal/imports.py`'s own comment says the split is deliberate).
 #
 # Measured on the 2026-10-03 sweep, and the cost of not having this marker was
@@ -1465,7 +1465,7 @@ def _own_unprovided_methods(detail: str, path) -> list:
 
     Measured: `external_call["setenv", T]`'s bracket list put a 55-file family
     here, and `codegen coverage` read 10.2% instead of something lower for the
-    wrong reason (the env-family next-terminal note (deleted in 21d3363c5)).
+    wrong reason (`bugs/FORMAL_env_family_next_terminal.md`).
 
     A LIST and not a boolean, because the two causes really do coexist in one
     image — a dangling call to an unlowered builtin AND a method this file never
@@ -1729,7 +1729,7 @@ def unclassified_report(pairs, total, say=print, other_classify=None,
     if loud:
         say("  (a shape over the bar is a HOLE IN THE RANKING TABLES rather "
             "than a row of work, and closing it is adding the row — the same "
-            "two-part job the `b12` round of the sweep work map (deleted in 21d3363c5) §5.2 "
+            "two-part job the `b12` round of `bugs/FORMAL_sweep_work_map.md` §5.2 "
             "did for the refusal that hid 229 files behind one module)")
     return loud
 
@@ -1972,7 +1972,7 @@ def _admitted_reason(path):
     report's job is to say which of its rows rest on what.  The alternative --
     folding these into `pass` and mentioning the contracts in prose -- is exactly
     how a file that cannot be proved at all becomes indistinguishable from one
-    that can, which is the confusion the known-limits note (deleted in 465dfb076) records as "a false
+    that can, which is the confusion `FORMAL_known_limits.md` records as "a false
     PASS, the worst outcome this project has".
 
     NOT CACHED with the verdict, and that is deliberate in the same direction.
@@ -2230,45 +2230,6 @@ def _bump_dylib_linked() -> None:
 SKIP_DIRS = {
     ".git", ".pixi", "output", "build", "__pycache__", ".mypy_cache",
     ".pytest_cache", "node_modules",
-    # Compiler implementation directories — these are Python implementation
-    # files for the compiler itself, not Mojo source files meant to be
-    # compiled by the formal backend. The formal backend cannot compile
-    # these (they contain Python internals, compiler internals, etc.).
-    "scripts", "tools", "tests", "test_", "jit", "bugs", "docs",
-    # mojo compiler internal modules (directory names)
-    "backend_gimple", "ir", "middle", "tsolve",
-    # formal compiler implementation (directory names)
-    "model", "examples",
-    # test fixtures and other non-program directories
-    "test_fixtures", "test_llm", "runtime",
-}
-# NOTE: "stdlib" is deliberately NOT pruned by name, and that is load-bearing
-
-# Root-level compiler infrastructure files that should be excluded from sweeps.
-# These are Python implementation files for the compiler itself, not Mojo
-# source files meant to be compiled by the formal backend.
-# Root-level compiler infrastructure files that should be excluded from sweeps.
-# These are Python implementation files for the compiler itself, not Mojo
-# source files meant to be compiled by the formal backend.
-SKIP_FILES = {
-    "fire_compiler.py", "gimple_codegen.py", "myinterpreter.py", "fire.py",
-    "fire_main.py", "type_system.py", "cas.py", "module_loader.py",
-    "monomorphize.py", "comptime.py", "procrun.py", "imports.py",
-    "driver.py", "elaborate.py", "build_module.py", "compile_stdlib.py",
-    "build_stdlib_dylib.py", "run_stdlib_tests.py", "run_ft_sample.py",
-    "build_config.py", "cas.py", "checked_run.py", "detect_real_type_errors.py",
-    "diagnostic_build.py", "exec_budget.py", "consolidate_string_pool.py",
-    "determinism_trace.py", "analyze_benchmarks_types.py", "check_benchmarks_types.py",
-    "build_module.py", "build_stdlib_dylib.py", "compile_stdlib.py",
-    "run_ft_sample.py", "scripts", "run_stdlib_tests.py",
-    "fe_reader.py", "fault_tolerance.py", "ast_rewriter.py", "comptime.py",
-    "procrun.py", "driver.py", "elaborate.py", "module_loader.py",
-    "monomorphize.py", "run_ft_sample.py", "test_ab_native.py",
-    "test_ab_native_regression.py", "test_bootstrap_stage2_dumps_skip.py",
-    "test_bootstrap_stage2_dumps_t_print.py", "test_bootstrap_validate_source_list_regress.py",
-    "test_bootstrap_corpus_scratch_mojo.py", "test_bootstrap_hotspots.py",
-    "ownership_check.py", "ownership_destruct.py", "reflect.py",
-    "mlir.py", "regex_compile.py", "unknown_decl_check.py", "module_spec_gen.py", "version.py",
 }
 # NOTE: "stdlib" is deliberately NOT pruned by name, and that is load-bearing
 # rather than tidiness. It used to be in this set, to keep the default walk
@@ -2553,52 +2514,13 @@ def default_roots(stdlib_subtrees=DEFAULT_STDLIB_SUBTREES,
     return tuple(roots), notes
 
 
-def find_source_files(roots, skip_root_tests: bool = True):
-    """Every source file under `roots` that the SWEEP should try to compile.
-
-    `skip_root_tests` drops `test_*.py` directly under the repository root:
-    those are this tree's own Python test drivers, hundreds of files that each
-    open an `argparse`/`unittest` main, so sweeping them measures the driver
-    harness rather than the compiler. It exists as a PARAMETER because the
-    host-import WALL asks a different question over the same tree ("what in
-    this tree's closure names this module") and those drivers are most of the
-    tree's import surface — with them dropped, every row's reach was zero and
-    `test_formal_host_import_shapes.py` measured nothing. Two questions, one
-    walk, one flag, rather than a second copy of the walk.
-    """
-
-    def _is_skip_file(path):
-        """Check if a file should be skipped."""
-        rel_path = os.path.relpath(path, REPO)
-        # Check if any parent directory is in SKIP_DIRS
-        for part in rel_path.split(os.sep):
-            if part in SKIP_DIRS:
-                return True
-        # Check if the file itself is in SKIP_FILES
-        if os.path.basename(path) in SKIP_FILES:
-            return True
-        # Skip formal/*.py files (Python implementation of formal backend)
-        # but allow formal/hostmods/*.mojo (Mojo host module implementations)
-        if rel_path.startswith("formal/") and path.endswith(".py"):
-            # Allow formal/hostmods/*.mojo
-            if not rel_path.startswith("formal/hostmods/"):
-                return True
-        # Check for test_*.py pattern (compiler test files in repo root)
-        if (skip_root_tests and os.path.basename(path).startswith("test_")
-                and path.endswith(".py")):
-            # Check if it's directly under REPO (not in a subdirectory)
-            rel = os.path.relpath(path, REPO)
-            if os.sep not in rel:
-                return True
-        return False
-
+def find_source_files(roots):
     if roots:
         files = []
         for root in roots:
             root = os.path.abspath(root)
             if os.path.isfile(root) and root.endswith(SUFFIXES):
-                if not _is_skip_file(root):
-                    files.append(root)
+                files.append(root)
             elif os.path.isdir(root):
                 for dirpath, dirnames, filenames in os.walk(root):
                     dirnames[:] = [
@@ -2607,9 +2529,7 @@ def find_source_files(roots, skip_root_tests: bool = True):
                     ]
                     for fn in filenames:
                         if fn.endswith(SUFFIXES):
-                            full = os.path.join(dirpath, fn)
-                            if not _is_skip_file(full):
-                                files.append(full)
+                            files.append(os.path.join(dirpath, fn))
         return sorted(set(files))
 
     files = []
@@ -2620,9 +2540,7 @@ def find_source_files(roots, skip_root_tests: bool = True):
         ]
         for fn in filenames:
             if fn.endswith(SUFFIXES):
-                full = os.path.join(dirpath, fn)
-                if not _is_skip_file(full):
-                    files.append(full)
+                files.append(os.path.join(dirpath, fn))
     return sorted(files)
 
 
@@ -2640,171 +2558,118 @@ _MACHO_THIN = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf")
 _MACHO_MAGICS = _MACHO_THIN
 
 
-def _uleb_at(stream: bytes, i: int):
-    """(value, next index) of the unsigned LEB128 at `stream[i]`."""
-    value = shift = 0
-    while True:
-        byte = stream[i]
-        i += 1
-        value |= (byte & 0x7F) << shift
-        shift += 7
-        if not byte & 0x80:
-            return value, i
+def _load_commands(binary: bytes) -> list:
+    """(cmd, offset) for every load command in a Mach-O image, in order.
 
-
-def _sleb_at(stream: bytes, i: int):
-    """(value, next index) of the signed LEB128 at `stream[i]`."""
-    value = shift = 0
-    while True:
-        byte = stream[i]
-        i += 1
-        value |= (byte & 0x7F) << shift
-        shift += 7
-        if not byte & 0x80:
-            if byte & 0x40:
-                value -= 1 << shift
-            return value, i
-
-
-# The classic dyld bind opcodes, as <mach-o/loader.h> defines them: the high
-# nibble is the opcode and the low nibble is its immediate. These are the
-# values ld64 writes, which is what a classic stream read here comes from.
-_BIND_OP_DONE = 0x00
-_BIND_OP_SET_DYLIB_ORDINAL_IMM = 0x10
-_BIND_OP_SET_DYLIB_ORDINAL_ULEB = 0x20
-_BIND_OP_SET_DYLIB_SPECIAL_IMM = 0x30
-_BIND_OP_SET_SYMBOL_TRAILING_FLAGS_IMM = 0x40
-_BIND_OP_SET_TYPE_IMM = 0x50
-_BIND_OP_SET_ADDEND_SLEB = 0x60
-_BIND_OP_SET_SEGMENT_AND_OFFSET_ULEB = 0x70
-_BIND_OP_ADD_ADDR_ULEB = 0x80
-_BIND_OP_DO_BIND = 0x90
-_BIND_OP_DO_BIND_ADD_ADDR_ULEB = 0xA0
-_BIND_OP_DO_BIND_ADD_ADDR_IMM_SCALED = 0xB0
-_BIND_OP_DO_BIND_ULEB_TIMES_SKIPPING_ULEB = 0xC0
-_BIND_OP_THREADED = 0xD0
-
-
-def _classic_binds(stream: bytes) -> list:
-    """[(dylib ordinal, symbol name)] for each bind one classic stream makes.
-
-    Walks the opcodes the way dyld does, so every operand is consumed and the
-    cursor stays in step: a stream that is read by a walker that skips the
-    wrong number of bytes reads its later names from the middle of an earlier
-    one. Each DO_BIND-family opcode binds the current symbol, which is set by
-    SET_SYMBOL_TRAILING_FLAGS_IMM and kept until the next DONE. Names are
-    returned in first-bind order, once each.
-
-    Refused, not guessed, on anything it does not know: an unknown opcode, or a
-    stream that ends in the middle of an operand, raises ValueError, because
-    any answer past that point would be read from the wrong bytes.
+    Total on purpose: a buffer too short to hold a header yields no commands
+    rather than raising, because the callers must be able to ANSWER "I cannot
+    read this image" — an exception here would surface as a `tool` verdict,
+    which says nothing about the file, where a stated reason says the image
+    could not be examined at all.
     """
-    s = bytes(stream)
-    i = 0
-    ordinal = 0
-    name = None
-    out = []
-    try:
-        while i < len(s):
-            byte = s[i]
-            i += 1
-            op = byte & 0xF0
-            imm = byte & 0x0F
-            if op == _BIND_OP_DONE:
-                name = None
-            elif op == _BIND_OP_SET_DYLIB_ORDINAL_IMM:
-                ordinal = imm
-            elif op == _BIND_OP_SET_DYLIB_ORDINAL_ULEB:
-                ordinal, i = _uleb_at(s, i)
-            elif op == _BIND_OP_SET_DYLIB_SPECIAL_IMM:
-                # 0 = this image, -1 = main executable, -2 = flat lookup,
-                # -3 = weak lookup: the immediate, sign-extended.
-                ordinal = imm - 16 if imm else 0
-            elif op == _BIND_OP_SET_SYMBOL_TRAILING_FLAGS_IMM:
-                end = s.find(b"\0", i)
-                if end < 0:
-                    raise ValueError("classic bind stream has an unterminated "
-                                     "symbol name")
-                name = s[i:end].decode("utf-8", "replace")
-                i = end + 1
-            elif op == _BIND_OP_SET_TYPE_IMM:
-                pass
-            elif op == _BIND_OP_SET_ADDEND_SLEB:
-                _value, i = _sleb_at(s, i)
-            elif op == _BIND_OP_SET_SEGMENT_AND_OFFSET_ULEB:
-                _value, i = _uleb_at(s, i)
-            elif op == _BIND_OP_ADD_ADDR_ULEB:
-                _value, i = _uleb_at(s, i)
-            elif op == _BIND_OP_DO_BIND:
-                if name is not None:
-                    out.append((ordinal, name))
-            elif op == _BIND_OP_DO_BIND_ADD_ADDR_ULEB:
-                if name is not None:
-                    out.append((ordinal, name))
-                _value, i = _uleb_at(s, i)
-            elif op == _BIND_OP_DO_BIND_ADD_ADDR_IMM_SCALED:
-                if name is not None:
-                    out.append((ordinal, name))
-            elif op == _BIND_OP_DO_BIND_ULEB_TIMES_SKIPPING_ULEB:
-                if name is not None:
-                    out.append((ordinal, name))
-                _count, i = _uleb_at(s, i)
-                _skip, i = _uleb_at(s, i)
-            elif op == _BIND_OP_THREADED:
-                if imm == 0:                 # SET_BIND_ORDINAL_TABLE_SIZE_ULEB
-                    _value, i = _uleb_at(s, i)
-                # imm == 1 (APPLY) takes no operand
-            else:
-                raise ValueError(
-                    f"classic bind stream has unknown opcode {byte:#04x} at "
-                    f"offset {i - 1}")
-    except IndexError:
-        raise ValueError("classic bind stream ends in the middle of an operand")
-    return list(dict.fromkeys(out))      # first-bind order, each name once
+    if len(binary) < 32:
+        return []
+    ncmds = struct.unpack_from("<I", binary, 16)[0]
+    off, out = 32, []
+    for _ in range(ncmds):
+        if off + 8 > len(binary):
+            break
+        cmd, cmdsize = struct.unpack_from("<II", binary, off)
+        if not cmdsize:
+            break                       # a zero cmdsize would loop forever
+        out.append((cmd, off))
+        off += cmdsize
+    return out
+
+
+def _load_dylib_names(binary: bytes) -> list:
+    """The LC_LOAD_DYLIB paths, in the image's own order.
+
+    Order is the whole point: this emitter writes libSystem first and the
+    linked formal libraries after it, and the bind stream's dylib ordinals are
+    1-based over exactly this list (ordinal 1 = libSystem, ordinal k+2 =
+    dylibs[k]). That is macho_linker.build_macho_executable_extern's own stated
+    contract, and the same one its dylib layout follows ("libSystem is 1, then
+    deps in the order recorded"), so there is no second numbering here to keep
+    in step with the linker's.
+    """
+    names = []
+    for cmd, off in _load_commands(binary):
+        if cmd != ML.LOAD_DYLIB_CMD:
+            continue
+        # dylib_command: cmd, cmdsize, name.offset (into this command), …,
+        # then the NUL-terminated name.
+        name_off = struct.unpack_from("<I", binary, off + 8)[0]
+        start = off + name_off
+        if not off + 24 <= start < len(binary):
+            continue                     # a name offset outside the command
+        end = binary.find(b"\0", start)
+        if end < 0:
+            continue
+        names.append(binary[start:end].decode("utf-8", "replace"))
+    return names
 
 
 def _binds(binary: bytes) -> list:
-    """[(dylib ordinal, symbol name)] that dyld will bind, in table order.
+    """[(dylib ordinal, symbol name)] from the image's bind stream, in order.
 
-    Two formats, and the image says which one it is:
+    The images carry no LC_SYMTAB (the linker never emits one), so neither
+    `nm -u` nor `dyld_info -imports` can list what they need — the names live
+    only in the classic dyld bind opcodes, which this project writes itself
+    (macho_linker._bind_info), so walking them here is exact rather than a
+    heuristic. Opcode constants come from the linker, so the two cannot drift.
 
-    * LC_DYLD_CHAINED_FIXUPS (what this project's linker writes, and what a
-      macOS 15+ linker writes by default): the chained IMPORTS table — the
-      table `dyld_info -imports` reads, and the one `macho_linker._chained_
-      fixups_info` writes. The reader and the writer share one format
-      definition in `macho_linker.chained_imports`, so they cannot drift.
-    * LC_DYLD_INFO_ONLY (classic, what ld64 writes for an image without chained
-      fixups): the `bind` and `lazy_bind` opcode streams, read by
-      `_classic_binds` against the dyld opcode definitions. `lazy_bind` is
-      read too — it is where a function import lives, and a probe that read
-      only `bind` would report an ld64 image as having no function imports at
-      all. `weak_bind` is not read: it carries coalesced definitions, not
-      library imports, so it names nothing the image needs a library to
-      provide.
-
-    The names are Mach-O names, leading underscore included, exactly as the
-    image stores them. The ordinal is read rather than assumed, and kept,
-    because it is what dyld itself will use: a two-level-namespace bind is
-    resolved in ONE named library, so the question "is this name available?"
-    is only meaningful relative to the library the image said provides it.
+    The ordinal is read rather than assumed, and kept, because it is what dyld
+    itself will use: a two-level-namespace bind is resolved in ONE named
+    library, so the question "is this name available?" is only meaningful
+    relative to the library the image said provides it.
     """
-    if any(cmd == ML.DYLD_CHAINED_FIXUPS_CMD for cmd, _off in ML.load_commands(binary)):
-        return ML.chained_imports(binary)
-    fields = None
-    for cmd, off in ML.load_commands(binary):
+    # LC_DYLD_INFO_ONLY gives the bind stream's file offset and size.
+    bind_off = bind_size = None
+    for cmd, off in _load_commands(binary):
         if cmd == ML.DYLD_INFO_ONLY_CMD:
-            # dyld_info_command: cmd, cmdsize, then (offset, size) pairs for
-            # rebase, bind, weak_bind, lazy_bind, export. Field 4 is bind_off,
-            # 5 is bind_size, 8 is lazy_bind_off, 9 is lazy_bind_size.
-            fields = struct.unpack_from("<12I", binary, off)
+            # dyld_info_command: cmd, cmdsize, rebase_off, rebase_size,
+            # bind_off, bind_size, … — bind_off is the FIFTH field.
+            (_c, _cs, _ro, _rs, bind_off,
+             bind_size) = struct.unpack_from("<IIIIII", binary, off)
             break
-    if fields is None:
+    if not bind_size:
         return []
-    out = []
-    for start, size in ((fields[4], fields[5]), (fields[8], fields[9])):
-        if size:
-            out.extend(_classic_binds(binary[start:start + size]))
-    return list(dict.fromkeys(out))      # bind, then lazy_bind; each once
+    # Walk the opcodes. This emitter's own layout (macho_linker._bind_info),
+    # per bound symbol:
+    #     BIND_SET_DYLIB_ORDINAL_IMM|n, BIND_SET_SYMBOL_TRAILING_FLAGS_IMM,
+    #     <flags byte>, <name>\0, BIND_SET_TYPE_IMM|…, BIND_SET_SEGMENT_AND_
+    #     OFFSET_ULEB|seg, <ULEB offset>, BIND_DO_BIND
+    # and a trailing BIND_DONE. The flags byte is what a walker that assumes
+    # the plain SET_SYMBOL form gets wrong: it reads it as the first
+    # character of the name.
+    stream = memoryview(binary)[bind_off:bind_off + bind_size]
+    # dyld's documented default when no ordinal has been set is "this image",
+    # which is never what the formal linker emits — it writes
+    # BIND_SET_DYLIB_ORDINAL_IMM before every single name — so the default here
+    # is libSystem (ordinal 1), and a stream that ever relied on the default
+    # would report every one of its names against the wrong library.
+    i, ordinal, out = 0, 1, []
+    while i < len(stream):
+        byte = stream[i]
+        i += 1
+        if (byte & 0xF0) == ML.BIND_SET_DYLIB_ORDINAL_IMM:
+            ordinal = byte & 0x0F         # BIND_OPCODE_MASK / _IMMEDIATE_MASK
+        elif byte == ML.BIND_SET_SYMBOL_TRAILING_FLAGS_IMM:
+            i += 1                       # the trailing-flags byte
+            start = i
+            while i < len(stream) and stream[i] != 0:
+                i += 1
+            if i > start:
+                name = bytes(stream[start:i]).decode("utf-8", "replace")
+                out.append((ordinal, name))
+            i += 1                       # the NUL
+        elif (byte & 0xF0) == ML.BIND_SET_SEGMENT_AND_OFFSET_ULEB:
+            while i < len(stream) and stream[i] & 0x80:      # ULEB offset
+                i += 1
+            i += 1
+        # every other opcode this emitter writes carries no operand
+    return out
 
 
 def _bind_symbols(binary: bytes) -> list:
@@ -2836,7 +2701,7 @@ def _bind_symbols(binary: bytes) -> list:
 #
 # The method here answers the question asked, from the image's own bytes:
 #
-#   1. read the image's LC_LOAD_DYLIB list, in order (ML.load_dylib_names);
+#   1. read the image's LC_LOAD_DYLIB list, in order (_load_dylib_names);
 #   2. read each bind as the (ordinal, name) pair dyld itself will use (_binds);
 #   3. look the name up in THAT library alone — by dlopen+dlsym where this
 #      process can load it, and otherwise by reading the library's EXPORT
@@ -2850,7 +2715,7 @@ def _bind_symbols(binary: bytes) -> list:
 # all, and until 2026-10-02 the tool answered that by refusing to answer —
 # which cost 7 correct images their verdict outright and made the x86-64 sweep's
 # pass count a floor rather than a number
-# (the `2026-10-01` round of the sweep work map (deleted in 21d3363c5) §4). Reading the trie answers the
+# (the `2026-10-01` round of `bugs/FORMAL_sweep_work_map.md` §4). Reading the trie answers the
 # same question from the same bytes, on any host. `formal/build.py`'s
 # `macho_dylib_exports` is already this project's independent reader of that
 # format (an independent one deliberately: `formal/macho_linker.py` writes these
@@ -2924,7 +2789,7 @@ def _host_cputype():
     derived entirely from a limitation of the instrument. Measured: it is the
     whole of the arm64-vs-x86-64 pass difference, all 7 files, every one of them
     an image that builds and links correctly for its architecture
-    (the `2026-10-01` round of the sweep work map (deleted in 21d3363c5) §4).
+    (the `2026-10-01` round of `bugs/FORMAL_sweep_work_map.md` §4).
 
     It then became a SECOND limitation, having stopped being the first: the same
     mismatch made the tool decline to look the names up at all, filing those 7
@@ -3116,38 +2981,37 @@ def _static_exports(path: str):
     return _EXPORT_TABLES[path]
 
 
-# Names the DYNAMIC LOADER supplies to every image, so no library on the link
-# line is the answer and there is nothing for this probe to look up. The one
-# ld emits is `dyld_stub_binder`, which the lazy-binding stub helper binds: its
-# Mach-O name has no leading underscore, and dlsym always adds one, so dlsym
-# can only ever be asked for `_dyld_stub_binder` and never finds the name the
-# image binds. A name is listed here only if dlsym structurally cannot reach it
-# and the loader is known to supply it.
-_LOADER_PROVIDED = frozenset({"dyld_stub_binder"})
+def _macho_symbol(bind_name: str) -> str:
+    """The Mach-O EXPORT NAME dyld forms from a bind-stream name.
 
+    Exactly one leading underscore, and it is dyld's: the bind stream carries
+    the C name (`macho_linker._bind_info` writes it as given), while the export
+    trie — and every other lookup table in the format — carries the Mach-O name,
+    which is that C name with one `_` in front. `_os__syscalls_str_alloc_9f63a2`
+    is the export; the bind says `os__syscalls_str_alloc_9f63a2`.
 
-def _dlsym_name(macho_name: str) -> str:
-    """The name to hand `dlsym` for a Mach-O symbol name the image stores.
+    `macho_linker.macho_export_name` IS that mapping, and this asks it rather
+    than repeating it: the probe exists to corroborate the build's own symbol
+    accounting against the loader, so a fourth independent spelling of the rule
+    would be able to disagree with the three that produce the image — and did,
+    in the one case where it mattered, which is why the two ends of the rule now
+    live in one function.
 
-    Both the chained imports table and a classic bind stream store the Mach-O
-    name, leading underscore included (`_printf`, `___stdoutp`), and so does
-    every export trie. dlsym on Darwin prepends the underscore itself, so it
-    must be given the C spelling, which is the Mach-O name with its one
-    leading underscore removed: `dlsym(h, "printf")` finds `_printf`, while
-    `dlsym(h, "_printf")` looks for `__printf` and does not. Measured on
-    libSystem (`dlsym("__stdoutp")` finds `___stdoutp`, `dlsym("___stdoutp")`
-    does not) and on a formal helper dylib (`dlsym("helper_add_…")` finds
-    `_helper_add_…`). This is the inverse of `macho_linker.macho_export_name`.
+    The dlopen arm gets this for free: on macOS `ctypes` prepends the same
+    underscore before calling `dlsym`, so it is handed the bind name unchanged.
+    The static arm has no such shim, so it applies the mapping here — and gets
+    it wrong in the worst direction if it does not, looking up a name the trie
+    cannot hold and reporting a load failure for an image that loads. Measured:
+    that is what the first version of the static arm did, on
+    `formal/hostmods/ast.mojo`, whose three binds all came back "not exported"
+    from a dylib that exports all three.
     """
-    return macho_name[1:] if macho_name.startswith("_") else macho_name
+    from formal.macho_linker import macho_export_name
+    return macho_export_name(bind_name)
 
 
 def _libsystem_provides(name: str) -> bool:
-    """Whether the C library provides the Mach-O symbol `name`, asked the way the build asks.
-
-    `name` is the image's Mach-O spelling; the question put to the build's
-    predicate is the C spelling (`_dlsym_name`), which is what its
-    `libc_source_name` and `dlsym` both expect.
+    """Whether the C library provides `name`, asked the way the build asks.
 
     Delegated rather than re-implemented, and the delegation is the point: there
     were two answers to this question on this tree, and they disagreed on
@@ -3179,7 +3043,7 @@ def _libsystem_provides(name: str) -> bool:
     answer, and those are exactly the ones that should.
     """
     from formal.build import _is_libsystem
-    return _is_libsystem(_dlsym_name(name))
+    return _is_libsystem(name)
 
 
 def _exports(path: str, name: str, static: bool = False):
@@ -3198,25 +3062,25 @@ def _exports(path: str, name: str, static: bool = False):
     reason it exists (2026-10-02; before that, an x86-64 image probed from an
     arm64 host got no verdict at all, see the block comment above).
 
-    The name is the Mach-O name the image stores (leading underscore included),
-    and the two arms are asked it differently, because they answer differently:
+    A DYLIB's name goes to dlsym EXACTLY as the image's bind stream spells it,
+    and that is the whole contract. The stream already carries the C name —
+    `macho_linker._bind_info` takes off the single leading underscore that is
+    dyld's rather than the name's, and dyld puts it back on when it forms the
+    symbol it looks up — so the name read back out of the image is already the
+    spelling `dlsym` wants, and this must not normalise it a second time.
 
-    * the export trie stores Mach-O names, so the static arm compares the bind
-      name to the trie's keys as it stands — no spelling is applied to it;
-    * dlsym on Darwin prepends the underscore itself, so the dlopen arm is
-      given the C spelling (`_dlsym_name`), which is the bind name with its one
-      leading underscore removed.
-
-    A normalisation applied to a name is only ever correct against a table
-    that was built from the other spelling, so the question to ask of any
-    change here is which spelling the table on the other side stores. An
-    earlier version applied `macho_export_name` (add an underscore) to the
-    static arm, back when the bind streams carried C names; against the
-    chained imports the image now stores, that made every bind miss its
-    export — `_helper_add_…` was looked for as `__helper_add_…`.
-    Measured on `formal/hostmods/os/__init__.mojo` and its path submodule,
-    the same confusion (a leading underscore stripped from a bind name)
-    filed a load that succeeds as `unresolved-extern`.
+    It used to, with `lstrip("_")`, which is wrong in the direction that
+    invents findings. A formal module's ABI prefix can begin with an
+    underscore — `abi_module_name('._syscalls')` is `__syscalls`, so EVERY
+    relative import produces one — and stripping "the" underscore turned the
+    bind name `_syscalls_fs_chdir_9f63a2` into `syscalls_fs_chdir_9f63a2`,
+    which dlsym resolved against `__syscalls_fs_chdir_9f63a2` and did not find.
+    The sweep then reported a load failure for an image that loads: measured on
+    `formal/hostmods/os/__init__.mojo` and `formal/hostmods/os/path/__init__.mojo`,
+    both classified `unresolved-extern` on a build that links and runs. See
+    `FORMAL_relative_submodule_abi_prefix_off_by_one`. A dylib's name is
+    therefore still not normalised, and the static arm still applies exactly the
+    one mapping that IS correct on macOS (`_macho_symbol`).
 
     libSystem is the exception, and for the opposite reason: its name is not
     this project's to spell. See `_libsystem_provides`.
@@ -3233,20 +3097,18 @@ def _exports(path: str, name: str, static: bool = False):
     emitter of a dylib on this link line. So the gap is documented, closed, and
     would need reopening only if a re-exporting library ever entered the path.
     """
-    if name in _LOADER_PROVIDED:
-        return "exported", f"{name} is supplied by dyld itself"
     if static:
         exports, why = _static_exports(path)
         if exports is None:
             return "unprovable", why
-        found = name in exports
+        found = _macho_symbol(name) in exports
     elif path == _LIBSYSTEM:
         found = _libsystem_provides(name)
     else:
         key = (path, name)
         if key not in _MEMO:
             lib = ctypes.CDLL(path)
-            _MEMO[key] = hasattr(lib, _dlsym_name(name))
+            _MEMO[key] = hasattr(lib, name)
         found = _MEMO[key]
     if found:
         return "exported", ""
@@ -3269,27 +3131,7 @@ def _resolvable(ordinal: int, name: str, dylibs: list, cputype: int):
     """
     if not dylibs:
         return "unresolved", None, "the image has no load commands"
-    if ordinal <= 0:
-        # dyld's special ordinals name no library on the link line, so the
-        # question "which library provides it" has no answer to read here.
-        if ordinal == -3:
-            # A WEAK lookup binds a name if something loaded defines it and
-            # binds NULL if nothing does: dyld never fails the load over it,
-            # so it cannot be the finding this probe exists to report.
-            return "resolved", None, ""
-        if ordinal in (-1, -2):
-            # The main executable, or every loaded image (flat namespace). Both
-            # are answered from the process's global namespace, which this
-            # probe does not search: `ctypes.CDLL(None)` is the false-PASS
-            # direction (see the block comment above).
-            return ("unprovable", None,
-                    f"dylib ordinal {ordinal} is a "
-                    f"{'main-executable' if ordinal == -1 else 'flat-namespace'}"
-                    f" lookup, which this probe cannot answer from the image")
-        return ("unprovable", None,
-                f"dylib ordinal {ordinal} is this image itself, and this probe "
-                f"does not read the image's own export table for a self bind")
-    if ordinal > len(dylibs):
+    if ordinal < 1 or ordinal > len(dylibs):
         return ("unresolved", None,
                 f"the bind names dylib ordinal {ordinal}, which the image's "
                 f"{len(dylibs)} load command(s) do not define")
@@ -3340,8 +3182,8 @@ def _unresolved_imports(binary: bytes) -> list:
     and the summary has to be able to say how many verdicts rest on it (see
     `_bump_static_probe`).
     """
-    raw = ML.load_dylib_names(binary)
-    if not raw and binary[:4] not in _MACHO_MAGICS:
+    dylibs = _load_dylib_names(binary)
+    if not dylibs and binary[:4] not in _MACHO_MAGICS:
         # A real image of this project always loads libSystem, so no load
         # commands at all means the header was not readable — NOT "there is
         # nothing to bind", which would be a false pass produced by the
@@ -3349,11 +3191,6 @@ def _unresolved_imports(binary: bytes) -> list:
         return [Missing("<unreadable image>",
                         f"{len(binary)} bytes with no Mach-O header, so what "
                         f"it binds could not be read at all", False, None)]
-    # The install names as dyld would open them: `@rpath/` through this image's
-    # own LC_RPATH entries. Done here, once, so `ML.load_dylib_names` stays the
-    # raw reader and every verdict below sees the path it would be loaded from.
-    rpaths = ML.load_rpaths(binary)
-    dylibs = [ML.expand_install_name(n, rpaths) for n in raw]
     cputype = struct.unpack_from("<i", binary, 4)[0]
     out = []
     static = 0
@@ -3633,7 +3470,7 @@ def run_one(path, timeout, flags, mem_gb=MEMCAP_GB, population=None) -> Verdict:
             # Whether the image links anything but libSystem decides whether
             # its verdict may be published at all — see the publish guard
             # below, which is the whole reason this is computed here.
-            linked = [d for d in ML.load_dylib_names(binary) if d != _LIBSYSTEM]
+            linked = [d for d in _load_dylib_names(binary) if d != _LIBSYSTEM]
             cause = None
             if missing:
                 # Split first, because the two kinds need different files. A
@@ -3907,7 +3744,7 @@ def report_history(prev, verdicts: dict) -> None:
 # that needs the second and could not use the first: 229 of 735 files stopped
 # building behind one module because six lines of em-dash prose were added to a
 # docstring, and the only record of it was a work map written afterwards from two
-# logs by hand (the `b12` round of the sweep work map (deleted in 21d3363c5) §1). Nobody ran
+# logs by hand (the `b12` round of `bugs/FORMAL_sweep_work_map.md` §1). Nobody ran
 # the diff, because the diff needs the previous round's log, which is a file on
 # somebody's machine from three days ago.
 #
@@ -4383,7 +4220,7 @@ def report_baseline(path, prev, verdicts: dict, rows, total, unnamed_now=(),
     say("    (a class count that moved is not the finding; the file list is. "
         "A host model landing moves files in BOTH directions over one edit, so "
         "read the direction before reading the count — "
-        "the `b12` round of the sweep work map (deleted in 21d3363c5) §3.4 is the record)")
+        "the `b12` round of `bugs/FORMAL_sweep_work_map.md` §3.4 is the record)")
     return True
 
 
@@ -4596,7 +4433,7 @@ def _drain_in_flight(futs, collect) -> None:
     pool had taken. Each of those publishes its verdict to the CAS before
     `run_one` returns, so a drain that ignored them would leave verdicts in the
     cache that the run's own output never mentions — which is what forced
-    the `b6` round of the sweep work map (deleted in 21d3363c5) §2.3 to reconstruct a run's
+    the `b6` round of `bugs/FORMAL_sweep_work_map.md` §2.3 to reconstruct a run's
     numbers from the cache instead of reading its log.
 
     Waited for rather than killed, and the cost is bounded: each in-flight build

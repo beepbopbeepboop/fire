@@ -82,13 +82,6 @@ ABI_VERSION = "2"
 _COMPILER_SOURCES = [
     'mlir.py', 'module_loader.py', 'stdlib_path.py', 'ast_rewriter.py',
     'generated_dispatch.py', 'fire_compiler.py',
-    # The public-spelling -> canonical-module table the PARSER applies
-    # (`max.gpu.host` -> `std.gpu.host`, part 3a). A change here changes which
-    # module a compiled program imports, so it is part of the compiler's own
-    # fingerprint; the import walk from fire.py reaches it through
-    # fire_compiler.py, so leaving it out is the silent-stale-cache class this
-    # list exists to prevent.
-    'module_aliases.py',
     'elaborate.py', 'monomorphize.py', 'comptime.py',
     'imports.py', 'reflect.py', 'build_stdlib_dylib.py',
     'version.py', 'build_config.py',
@@ -180,15 +173,6 @@ _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_runtime.c'),
     os.path.join('runtime', 'fire_metal.h'),
     os.path.join('runtime', 'fire_metal.m'),
-    # Textually included into fire_runtime.c / every emitted unit, so an edit changes the object
-    # whose key names only fire_runtime.c: the redirect header, the collector, the regex engine,
-    # and the coroutine units that include the redirect header.
-    os.path.join('runtime', 'fire_alloc_census.h'),
-    os.path.join('runtime', 'fire_gc.inc'),
-    os.path.join('runtime', 'fire_re_engine.inc'),
-    os.path.join('runtime', 'fire_coro.c'),
-    os.path.join('runtime', 'fire_coro_gen.c'),
-    os.path.join('runtime', 'fire_async_sched.c'),
 ]
 
 # In-process hit/miss instrumentation (and reset for tests).
@@ -314,10 +298,6 @@ _SELFHOST_EXTRA = [
     # closure check reported it as the one file the walk reaches that the key
     # does not hash.
     'formal/__init__.py',
-    # Reached from fire.py's formal sweep path (added 2026-12-06): the walk
-    # finds it imported by the formal driver, and a module the closure touches
-    # must be in the key.
-    'tools/formal_sweep.py',
 ]
 
 _selfhost_fp_cache = None
@@ -694,7 +674,7 @@ def formal_fingerprint() -> str:
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
 def compile_key(source: str, do_imports: bool, filename: str = "",
-                deps_digest: str = "", auto_gpu: bool = True, gpu_target: str = "metal") -> str:
+                deps_digest: str = "", auto_gpu: bool = True) -> str:
     """Key (`compile/<hash>`) for caching compile_to_gimple output (.ci).
 
     Folds in the entry source, do_imports mode, filename, ABI_VERSION, the
@@ -721,7 +701,6 @@ def compile_key(source: str, do_imports: bool, filename: str = "",
         'mojo-compile-v1', ABI_VERSION, compiler_fingerprint(),
         stdlib_fingerprint(), source, 't' if do_imports else 'f',
         filename, deps_digest, 'gpu' if auto_gpu else 'nogpu',
-        'gt:' + gpu_target,
         'minel:' + os.environ.get('MOJO_OFFLOAD_MIN_ELEMENTS', ''),
     )
 

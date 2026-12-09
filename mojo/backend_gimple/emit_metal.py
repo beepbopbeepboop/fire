@@ -30,14 +30,7 @@ from fire_compiler import (
     WhileStmt, _as_str,
 )
 import mojo.middle.metal_ops as mops
-from mojo.backend_gimple.device_float8 import Float8DeviceRefusals
 import gimple_codegen as gimple_ctypes
-
-# MSL (Metal Shading Language) scalar spellings. Not C types: they name the
-# GPU source language's types, so the type-string ratchet's C spellings do not
-# apply and they are listed once here.
-_MSL_INT_SPELLINGS = ('uint', 'int', 'long')
-_MSL_FLOAT_SPELLINGS = ('float', 'half')
 
 
 class MetalUnsupported(Exception):
@@ -50,7 +43,7 @@ _UNSUPPORTED_TYPES = frozenset({'MojoList *', 'MojoDict *', 'MojoSet *',
                                 'MojoBytes *', 'MojoStr *'})
 
 
-class MetalEmitter(Float8DeviceRefusals):
+class MetalEmitter:
     """Emit MSL for one function body.
 
     Not a `gen` method: it needs none of the C backend's state (no
@@ -60,14 +53,10 @@ class MetalEmitter(Float8DeviceRefusals):
     ``mlir.py`` and ``metal_ops.py`` are pure.
     """
 
-    _f8_backend = 'MSL'
-    _f8_refusal = MetalUnsupported
-
     def __init__(self, name: str, params, kernel: bool = True):
         self.name = name
         self.params = list(params or [])
         self.kernel = kernel
-        self._f8_init()
         self.lines: list[str] = []
         self._ind = 1 if kernel else 0
         # param name -> MSL type, so a body's identifiers can be typed
@@ -134,8 +123,8 @@ class MetalEmitter(Float8DeviceRefusals):
                 pt = self._ptypes.get(_as_str(base.name))
                 if pt and pt.endswith('*'):
                     elem = pt[:-1].strip().split()[-1]
-                    em = mops.msl_type('int64_t' if elem in _MSL_INT_SPELLINGS else elem)
-                    if em in _MSL_FLOAT_SPELLINGS:
+                    em = mops.msl_type('int64_t' if elem in ('int', 'uint') else elem)
+                    if em in ('float', 'half'):
                         return em
                     if em:
                         return em
@@ -164,7 +153,7 @@ class MetalEmitter(Float8DeviceRefusals):
             # A generated index parameter is a `uint`, which is an INTEGER;
             # defaulting it to float would put the 2^24 precision cliff on
             # every global index.
-            if nm in self._ptypes and self._ptypes[nm] in _MSL_INT_SPELLINGS:
+            if nm in self._ptypes and self._ptypes[nm] in ('uint', 'int', 'long'):
                 return 'int'
             return self._ltypes.get(nm, 'float')
         if isinstance(node, MemberExpr):
@@ -207,7 +196,6 @@ class MetalEmitter(Float8DeviceRefusals):
                 self._stmt(st)
         finally:
             self.lines = saved
-        self._f8_finish()
         self.lines = []
         self._ind = 0
         for pline in self.PREAMBLE.rstrip('\n').split('\n'):
@@ -297,11 +285,6 @@ class MetalEmitter(Float8DeviceRefusals):
             return 'float'
         ann = _as_str(ptype)
         c_type = gimple_ctypes._mojo_type(ann)
-        if self._f8_note_param(pname, ann, c_type):
-            # A float8 value has no MSL type. Refused where it is used, with
-            # the use's own message (see device_float8); emit_function refuses
-            # the kernel if no use does. The placeholder is never emitted.
-            return 'float'
         # Checked on the RESOLVED type, not the annotation: `List[Float32]`
         # and `MojoList *` are the same thing to this backend, and only one
         # of them is what a user writes. Testing the annotation would let
@@ -342,7 +325,6 @@ class MetalEmitter(Float8DeviceRefusals):
             self._emit('return;')
         elif isinstance(st, AssignStmt):
             tgt, val = st.target, st.value
-            self._f8_check_store(self._f8_target_ctype(tgt), val)
             if isinstance(tgt, SubscriptExpr):
                 obj = self._expr(tgt.obj)
                 idx = self._expr(tgt.index)
@@ -355,7 +337,6 @@ class MetalEmitter(Float8DeviceRefusals):
         elif isinstance(st, AugAssignStmt):
             cur = self._expr(st.target)
             op = _as_str(st.op)
-            self._f8_check_operation(st.target, st.value)
             if op not in mops.DEVICE_BINOPS:
                 raise MetalUnsupported(
                     f'kernel {self.name}: augmented {op!r} has no MSL form.')
@@ -554,7 +535,6 @@ class MetalEmitter(Float8DeviceRefusals):
             return f'({self._expr(node.left)} {op} {self._expr(node.right)})'
         if op not in mops.DEVICE_BINOPS:
             raise MetalUnsupported(f'kernel {self.name}: binary {op!r} has no MSL form.')
-        self._f8_check_operation(node.left, node.right)
         return f'({self._expr(node.left)} {op} {self._expr(node.right)})'
 
     def _compare(self, node: CompareChain) -> str:

@@ -13,7 +13,7 @@ codegen uses, so the declared signature matches the emitted symbol exactly.
 import re
 
 import hashlib
-from fire_compiler import py_tokenize, Parser, FunctionDef, StructDef, VarDecl, IdentExpr, _ann_absent
+from fire_compiler import py_tokenize, Parser, FunctionDef, StructDef, VarDecl, IdentExpr
 from gimple_codegen import _mojo_type, _safe_name, GimpleGen
 from mojo.backend_gimple.emit_funcs import dup_def_signature_key
 from mojo.middle.types import (_c_field_name, is_bare_string_param_annotation,
@@ -175,7 +175,7 @@ def _struct_layout_sig(s, struct_names) -> str:
     for f in getattr(s, 'fields', []):
         ann = getattr(f, 'type_ann', None)
         name = _struct_field_declared_name(f)
-        if _ann_absent(ann) or not name:
+        if ann is None or not name:
             continue
         fields.append(f"{_mt(ann, struct_names)} {name};")
     return f"struct {s.name} {{ {' '.join(fields)} }}"
@@ -376,7 +376,7 @@ def collect_exports(stmts, module_prefix: str = '', known_structs=None) -> list:
 # C stdlib symbols that may appear in Mojo modules but are already available
 # via dlsym from the system dylibs — no need to advertise them.
 _CLIB_SYMS = frozenset({
-    'abort', 'puts', 'printf', 'fprintf', 'sprintf', 'snprintf',
+    'exit', 'abort', 'puts', 'printf', 'fprintf', 'sprintf', 'snprintf',
     'malloc', 'free', 'calloc', 'realloc', 'memcpy', 'memset', 'memmove',
     'strlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat', 'strncat',
     'strdup', 'strtol', 'strtod', 'atoi', 'atof', 'rand', 'srand', 'time',

@@ -219,11 +219,7 @@ def group_census():
     # `mojo_sqlite3_step` as wrongly listed, because §6 phase 2 mentions it by
     # name in an entirely different argument -- which is what a substring test
     # over a 1400-line document means by "mentioned".
-    # The heading's count is NOT pinned: how many exceptions exist is what
-    # `runtime_abi()` decides, and this file's first rule is that the document
-    # is the single copy. Pinning "six" made the section unfixable when the
-    # word rule changed and the real answer became two.
-    block = re.search(r'\*\*The [\w-]+ exceptions.*?(?=\n`runtime/fire_python)',
+    block = re.search(r'\*\*The six exceptions.*?(?=\n`runtime/fire_python)',
                       text, re.S)
     check(block is not None,
           'FORMAL.md §2.2 still has a block naming the sqlite exceptions')
@@ -310,13 +306,13 @@ def group_constants():
           f'Lean runs with -j {L.LEAN_THREADS}, FORMAL.md §12 publishes -j 4')
 
     # §7 row 7: the CFG leaves that admit. Named in the document, and the
-    # document says eighteen; the generator stamps each name into the Lean, so a
+    # document says seventeen; the generator stamps each name into the Lean, so a
     # site added here is a site a reader is told about.
-    check(len(AP.CFG_LEAF_SITES) == 18,
+    check(len(AP.CFG_LEAF_SITES) == 17,
           f'CFG_LEAF_SITES has {len(AP.CFG_LEAF_SITES)} sites, FORMAL.md §7 row 7 '
-          f'publishes eighteen')
-    check('**eighteen named sites**' in text,
-          "FORMAL.md §7 row 7 states the CFG_LEAF_SITES count as 'eighteen'")
+          f'publishes seventeen')
+    check('**seventeen named sites**' in text,
+          "FORMAL.md §7 row 7 states the CFG_LEAF_SITES count as 'seventeen'")
 
     # §1: the runtime translation unit's size, which is the one figure in the
     # thesis paragraph and was 299 KB when written.
@@ -496,7 +492,7 @@ CITATIONS = [
     ('FORMAL.md', 'emit_extern_bl', 'formal/arm64.py'),
     ('FORMAL.md', 'resolve_extern', 'formal/arm64.py'),
     ('FORMAL.md', 'LIBSYSTEM_PATH', 'formal/macho_linker.py'),
-    ('FORMAL.md', '_chained_fixups_info', 'formal/macho_linker.py'),
+    ('FORMAL.md', '_bind_info', 'formal/macho_linker.py'),
     ('FORMAL.md', 'build_macho_executable_extern', 'formal/macho_linker.py'),
     ('FORMAL.md', 'load_dylib_manifests', 'formal/build.py'),
     # §2.2 / §2.5 / §3.2 -- the ABI table and the refusal
@@ -591,20 +587,18 @@ CITATION_LINES = [
     ('FORMAL.md', 'runtime/fire_python.c:7', 'runtime/fire_python.c', 'USE_PYTHON'),
     ('FORMAL.md', 'runtime/fire_sqlite3.c:156-157', 'runtime/fire_sqlite3.c',
      'int64_t'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:622', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:565', 'runtime/fire_runtime.h',
      'setjmp is emitted directly'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:623', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:566', 'runtime/fire_runtime.h',
      'no setjmp, safe to wrap'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:630', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:573', 'runtime/fire_runtime.h',
      'void mojo_raise'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:643-644', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:584-587', 'runtime/fire_runtime.h',
      'mojo_exc_type_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:745-747', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:688-690', 'runtime/fire_runtime.h',
      'mojo_exc_pending_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:745-747', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:688-690', 'runtime/fire_runtime.h',
      '_mojo_exc_pending'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:719-745', 'runtime/fire_runtime.h',
-     'mojo_exc_pending_set'),
 ]
 
 

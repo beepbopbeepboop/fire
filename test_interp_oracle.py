@@ -443,7 +443,26 @@ def main():
     except TypeError as e:
         print(e)
 ''',
-    
+    # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
+    # The interpreter must expose it and preserve CPython's behavior/repr.
+    "frozendict_builtin_basic": '''\
+def main():
+    d = frozendict({"b": 2, "a": 1})
+    print(len(d))
+    print(d["a"])
+    print(d.get("c", 9))
+    print("a" in d)
+    print("z" in d)
+    print(list(d))
+    print(list(d.keys()))
+    print(list(d.values()))
+    print(list(d.items()))
+    e = frozendict(a=3)
+    print(e["a"])
+    print(frozendict())
+    print(frozendict(d))
+    print(d == frozendict({"b": 2, "a": 1}))
+''',
     # A class's own `__str__` / `__repr__` must be called by `str()`, `print()`
     # and `repr()`. The interpreter's MojoInstance only consulted Mojo's
     # `write_to` / `write_repr_to`, so these printed `<Item instance>`.
@@ -472,74 +491,6 @@ def main():
     print(repr(Item(2)))
     print(str(OnlyRepr(3)))
     print(repr(OnlyRepr(4)))
-''',
-    # INTEGER OVERFLOW rows — the interpreter int64-wrap divergence, fixed
-    # 2026-12-06 (pinned by test_runtime_diff's `int_overflow_unbounded`
-    # row): the interpreter used to WRAP `+ - * ** & | ^ <<` (and unary
-    # `- ~`) to signed int64 — `2 ** 100` printed 0, `3 ** 40` printed the
-    # wrapped residue, `1 << 63` printed INT64_MIN — while `//`, `%` and
-    # `>>` beside them stayed bare Python. Integer arithmetic is unbounded
-    # here (CPython semantics); these rows pin the interpreter against the
-    # oracle. They live HERE rather than in test_runtime_diff because the
-    # COMPILED path used to be wrong on the shift and INT64_MIN//-1 rows —
-    # that gap landed 2026-12-06 (kind-dispatched shift helpers + the
-    # -1-divisor guards), and the same shapes now also run three-engine in
-    # test_runtime_diff's int_overflow_unbounded. The `~(2 ** 40)` row
-    # stays interpreter-only: it was parked here while the compiled path
-    # was wrong on `~` of a bignum (fixed 2026-12-07, f0556ffb3 — the
-    # kind-dispatched helpers; the compiled path answers `~(2 ** 40)` and
-    # `~(2 ** 100)` exactly now, and the three-engine int_overflow_unbounded
-    # row already pins the `~` family). Per this file's
-    # own guidance, a shape the compiled path does not (yet) handle belongs
-    # here; promote rows to runtime_diff as those bugs land. The `+ - * **`
-    # rows, where both engines were already right, are pinned there instead
-    # (int_overflow_unbounded).
-    "int_overflow_unbounded_shifts_and_div_m1": '''\
-def main():
-    print(1 << 63)
-    print(1 << 64)
-    print((-9223372036854775807 - 1) // -1)
-    print((-9223372036854775807 - 1) % -1)
-    print(2 ** 100)
-    print(3 ** 40)
-    x = 1
-    for _ in range(40):
-        x = x * 3
-    print(x)
-    print(-(2 ** 63))
-    print(~(2 ** 40))
-''',
-    # `index` on a MISS raises ValueError in CPython; the compiled path used to
-    # answer -1 with exit 0; the fix is mojo_index_or_raise.
-    # The interpreter always raised, so this is the case where the two engines
-    # disagreed and the compiled one was wrong. `find` keeps answering -1 in
-    # the same program, so the split between the two is pinned too.
-    "index_miss_raises_and_find_answers_minus_one": '''\
-def main():
-    lst = [1, 2, 3]
-    try:
-        print(lst.index(9))
-    except ValueError:
-        print("list miss raised")
-    s = "abc"
-    try:
-        print(s.index("z"))
-    except ValueError:
-        print("str miss raised")
-    print(s.find("z"))
-    print(lst.index(2))
-''',
-    # `rindex` on a MISS raises ValueError in CPython, as `index` does; the
-    # compiled path answered -1 (it shared rfind's helper). `rfind` keeps -1.
-    "rindex_miss_raises_and_rfind_answers_minus_one": '''\
-def main():
-    s = "abcabc"
-    try:
-        print(s.rindex("z"))
-    except ValueError:
-        print("str rindex miss raised")
-    print(s.rfind("z"))
-    print(s.rindex("b"))
 ''',
 }
 
@@ -739,83 +690,6 @@ def main():
     print(widen[3](5, 7))
     print(call_it(widen[3], 5, 7))
 ''', '510\n510\n'),
-    # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
-    # The interpreter must expose it and preserve CPython's behavior/repr.
-    # (The empty one repr's as `frozendict()` on 3.15.2 -- the old
-    # `frozendict({})` snapshot predates the host frozendict.)
-    "frozendict_builtin_basic": ('''\
-def main():
-    d = frozendict({"b": 2, "a": 1})
-    print(len(d))
-    print(d["a"])
-    print(d.get("c", 9))
-    print("a" in d)
-    print("z" in d)
-    print(list(d))
-    print(list(d.keys()))
-    print(list(d.values()))
-    print(list(d.items()))
-    e = frozendict(a=3)
-    print(e["a"])
-    print(frozendict())
-    print(frozendict(d))
-    print(d == frozendict({"b": 2, "a": 1}))
-''', '2\n1\n9\nTrue\nFalse\n[\'b\', \'a\']\n[\'b\', \'a\']\n[2, 1]\n[(\'b\', 2), (\'a\', 1)]\n3\nfrozendict()\nfrozendict({\'b\': 2, \'a\': 1})\nTrue\n'),
-    # `==`, `!=`, `in` and set membership ignored a struct's own `__eq__`/
-    # `__hash__` (Python identity fell through), and a `@dataclass` had no
-    # synthesized value equality at all: two equal Tokens were two set members,
-    # and `x in s` answered False. Both now follow CPython's rules.
-    "dataclass_eq_and_set_membership": ('''\
-from dataclasses import dataclass
-
-
-@dataclass(slots=True, frozen=True)
-class Token:
-    kind: str
-    text: str
-    begin: tuple[int, int]
-
-
-@dataclass
-class Box:
-    value: int
-
-
-class Pair:
-    first: int
-    second: int
-
-    def __init__(self, first: int, second: int):
-        self.first = first
-        self.second = second
-
-    def __eq__(self, other):
-        return self.first == other.first
-
-    def __hash__(self):
-        return hash(self.first)
-
-
-def main():
-    a = Token("I", "foo", (1, 2))
-    b = Token("I", "bar", (2, 2))
-    c = Token("I", "foo", (1, 2))
-    print(a == c, a == b, a != b, a != c)
-    calls = {a}
-    print(b in calls, c in calls)
-    print(c in [b, a])
-    print(hash(a) == hash(c))
-    x = Box(3)
-    print(x == Box(3), x == Box(4), x == 3)
-    try:
-        print(hash(x))
-    except TypeError:
-        print("unhashable")
-    p = Pair(1, 9)
-    q = Pair(1, 5)
-    print(p == q, p in {q})
-    print(p != Pair(2, 9))
-''', 'True False True False\nFalse True\nTrue\nTrue\nTrue False False\nunhashable\nTrue True\nTrue\n'),
 }
 
 

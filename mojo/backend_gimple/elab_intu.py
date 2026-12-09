@@ -260,14 +260,14 @@ def _literal_type(node) -> str:
         if isinstance(node, cls):
             return name
     if isinstance(node, IdentExpr):
-        if gimple_ctypes.TypeLattice.is_none_type(node.name):
+        if node.name == 'None':
             return 'NoneType'
         if node.name in ('True', 'False'):
             return 'Bool'
     return ''
 
 
-def _literal_args(node: CallExpr) -> list:
+def _literal_args(node) -> list:
     """Mojo type arguments for `node`'s arguments when EVERY one of them is a
     literal this pass knows; otherwise None (the caller then refuses)."""
     if not node.args:
@@ -370,7 +370,7 @@ def _scope_names(scope) -> frozenset:
     """Every name the enclosing function binds: its runtime and bracketed
     parameters, and its locals (`comptime` values included). Empty at module
     level, where nothing is a parameter."""
-    if not scope:
+    if scope is None:
         return frozenset()
     _name, func_node, locals_map = scope
     names = set(locals_map)
@@ -810,19 +810,8 @@ def _d2_ctor_args(work, base, node):
 # pointer), so materializing one as a real struct would disagree with every
 # other site that reads the word. `test_optional`'s `a[]` is the measured
 # casualty (`Optional_..___getitem__` called with the wrong arity).
-#
-# ONE table, two readers: this module's in-TU route below and
-# `emit_resolve._materialize_generic_struct_mentions` (the `.o` route's
-# annotation hook) must decline the same bases, or the two materialization
-# routes disagree about what a mention means. The second reader was added when
-# the 2-argument `Pointer[T, origin]` bracket started binding (part 2 of
-# CODEGEN_prelude_sort_is_not_resolved): `std/memory/pointer.mojo`'s own
-# `Pointer[Bool, MutOrigin]` annotation then materialized a REAL struct
-# (`_mlir_value` a struct field) in an instance TU where every other site reads
-# the erased word, and the instance died on `int64_t _Bool * _t3 = _t4;`
-# ("non-trivial conversion in 'var_decl'") — compile_stdlib's one unexpected
-# failure.
-_ERASED_WORD_STRUCTS = gimple_ctypes.ERASED_WORD_STRUCTS
+_ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
+                                 'UnsafePointer'))
 
 
 def _positional_bracket_ctor_args(work, base, node):
@@ -1534,7 +1523,7 @@ def _find_fn_def(name, scope, stmts: list):
     identifier a kind-None return (`_MapIterator[function]`) passes must
     resolve to one of these, so a bare TYPE arg can never bind the function
     slot (the kw arm predates this gate and cannot spell a type arg)."""
-    if scope:
+    if scope is not None:
         _fn_name, func_node, _locals = scope
         for s in (getattr(func_node, 'body', None) or []):
             if isinstance(s, FunctionDef) and getattr(s, 'name', None) == name:
@@ -1622,7 +1611,7 @@ def _fn_value_name(fn_name, scope):
       bound-method VALUE (env pointer + code pointer), not a callable by
       name, and the spliced body can only call a plain function.
     """
-    if not scope:
+    if scope is None:
         return fn_name, None
     _func_name, func_node, locals_map = scope
     body = getattr(func_node, 'body', None) or []
@@ -1683,7 +1672,7 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     args = getattr(node, 'args', None) or []
     home = _factory_home(gen, import_map, base)
     if not home:
@@ -2126,7 +2115,7 @@ def _seed_multi_factory(gen, work, mm, base, node, scope, stmts: list, import_ma
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     args = getattr(node, 'args', None) or []
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # Part 5 (2026-10-22): the struct-fn container kind (a local function
@@ -2340,7 +2329,7 @@ def _seed_out_res_factory(gen, work, mm, base, node, scope, stmts: list, import_
     args = getattr(node, 'args', None) or []
     if not args:
         return None   # zero-arg out-res: no measured lifting shape
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # The module's OWN top-level structs: the user-iterator constructor
     # argument (`zip(TestIter(2, {2}), ...)` — part 4) resolves against
@@ -2744,7 +2733,7 @@ def _seed_direct_ctor(gen, work, mm, base, node, fsrc, home, scope, stmts: list,
         work.refuse(f'{base}(...): {len(args_nodes)} value args for '
                     f'{len(tparams)} type parameters')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     struct_names = {st.name for st in (stmts or ())
                     if type(st).__name__ == 'StructDef'}
     targs = []
@@ -2859,7 +2848,7 @@ _SITER_RETURN = {
 }
 _SITER_C = {
     '_SIterBytes': [
-        'static inline _SIterBytes * _alloc__SIterBytes (char *s)',
+        '_SIterBytes * _alloc__SIterBytes (char *s)',
         '{',
         '  _SIterBytes *p = (_SIterBytes *)malloc (sizeof (_SIterBytes));',
         '  p->__mojo_type_id = 0;',
@@ -2874,7 +2863,7 @@ _SITER_C = {
         f'idom every in-TU raise-exhaustion wrapper spells (the tag is the '
         f'crc32 of the class name, the runtime hardcodes it for the builtin '
         f'exceptions). */',
-        'static inline int64_t _SIterBytes___next__ (_SIterBytes *self)',
+        'int64_t _SIterBytes___next__ (_SIterBytes *self)',
         '{',
         '  if (self->index >= self->len) {',
         f'    mojo_exc_type_set ({_SITER_STOPITER_ID});',
@@ -2891,7 +2880,7 @@ _SITER_C = {
         'payload word (measured: the Optional(2) ctor answers the payload '
         'word, None is 0), so slot 1 is the same count. Free len(<local>) '
         'reads slot 1 through this (the emit_calls bounds branch). */',
-        'static inline MojoList * _SIterBytes_bounds (_SIterBytes *self)',
+        'MojoList * _SIterBytes_bounds (_SIterBytes *self)',
         '{',
         '  int64_t rem = self->len - self->index;',
         '  MojoList *t = mojo_list_new ();',
@@ -2903,7 +2892,7 @@ _SITER_C = {
         '}',
     ],
     '_SIterCodepoints': [
-        'static inline _SIterCodepoints * _alloc__SIterCodepoints (char *s)',
+        '_SIterCodepoints * _alloc__SIterCodepoints (char *s)',
         '{',
         '  _SIterCodepoints *p = (_SIterCodepoints *)malloc (sizeof (_SIterCodepoints));',
         '  p->__mojo_type_id = 0;',
@@ -2915,7 +2904,7 @@ _SITER_C = {
         '/* family S: the UTF-8 decoder the CodepointsIter pins (1-/2-/3-/'
         '4-byte sequences; the test string "a\\u0301" answers 97 then 0x0301 '
         'and "߷കൈ\\U0001f30d!" answers its 6 codepoints). */',
-        'static inline int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
+        'static int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
         '{',
         '  int64_t c0 = u[i];',
         '  int64_t cp;',
@@ -2928,14 +2917,14 @@ _SITER_C = {
         '  for (k = 1; k < n; k++) { cp = (cp << 6) | (u[i + k] & 0x3F); }',
         '  return cp;',
         '}',
-        'static inline int64_t _SIC_cp_len (int64_t c0)',
+        'static int64_t _SIC_cp_len (int64_t c0)',
         '{',
         '  if (c0 < 0x80) { return 1; }',
         '  if (c0 < 0xE0) { return 2; }',
         '  if (c0 < 0xF0) { return 3; }',
         '  return 4;',
         '}',
-        'static inline int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2962,7 +2951,7 @@ _SITER_C = {
         'exhaustion answers 0 and a codepoint answers its ordinal, which '
         'never collides (the tests never read codepoint 0 through next()). '
         'peek_next does not advance. */',
-        'static inline int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2977,7 +2966,7 @@ _SITER_C = {
         '  self->len = self->len - w;',
         '  return cp;',
         '}',
-        'static inline int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
         '{',
         '  if (self->len <= 0) { return (int64_t)0; }',
         '  return _SIC_cp_at ((unsigned char *)(self->_slice), 0);',
@@ -2991,7 +2980,7 @@ _SITER_C = {
         's3_iter._slice.byte_length() answers the REMAINING bytes '
         '(13 -> 11 -> 8 -> 5 -> 1 -> 0 across test_chars_iter) and len is '
         'the remaining byte count. */',
-        'static inline int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t i = 0;',

@@ -39,26 +39,14 @@ at its timeout has reported nothing, so forgiving it would be a way to not run a
 test and call the run green), and a job that exceeds the suite timeout is still
 a red run.
 
-A wall budget is a claim about the MACHINE as well as the program, and "far
-above the healthy case so load cannot reach it" turned out to be unkeepable:
-on 2026-12-09 a `runner` case that executes in 0.15 s reached a 120 s wall
-budget in the full gate and passed 17/17 alone. For a compiled IMAGE the honest
-wedge detector is CPU time, which load does not inflate; `run_program` below
-bounds a run that way, with the wall clock kept only as a backstop for a child
-that consumes no CPU at all. `runner` uses it, and it is the model for any
-suite still sizing a run with `RUN_TIMEOUT_S`.
-
 ## Using these
 
     from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
-    from exec_budget import run_program, BudgetExceeded
 
 Prefer these over a literal. A literal is how this defect spread across 29
 files in the first place, and a reader has no way to tell a deliberate 5-second
 budget from a stale one.
 """
-import collections
-import tempfile
 
 # A single `gcc -fgimple` over one module, or the link of the result. Measured
 # individually in the tens of seconds when several run at once; 600 s is ~50x the
@@ -70,18 +58,8 @@ COMPILE_TIMEOUT_S = 600
 LINK_TIMEOUT_S = 600
 
 # Running a compiled program. These are snippets that execute in milliseconds;
-# 120 s is four orders of magnitude above the healthy case.
-#
-# It is NOT, however, a bound load cannot reach, and 2026-12-09 is the
-# measurement: `runner`'s `test_simple.mojo`, a program that executes in 0.15 s,
-# was reported `timed out after 120 seconds` in the full gate at `8676ef1bd6`
-# while the same job passed 17/17 alone in 102 s. A wall budget is a claim about
-# the MACHINE, and this box's gate holds its whole 96 GB budget with 18
-# whole-closure compiles at once. `runner`'s children are therefore bounded by
-# CPU time, not this constant: see `RUN_CPU_BUDGET_S` and `run_program` below,
-# and the gate red at `8676ef1bd6` for the case that forced it. A suite still
-# on this wall budget should consider the same move; the CPU bound cannot be
-# reached by a starved child at any system load.
+# 120 s is four orders of magnitude above the healthy case, so nothing short of a
+# genuine wedge gets near it.
 RUN_TIMEOUT_S = 120
 
 # Building the stdlib, or any other whole-tree sweep that compiles hundreds of
@@ -203,175 +181,3 @@ def child_exit_reason(rc: int, stderr: str = "", tail: int = 300,
         return (f"{subject} did not finish within its budget "
                 f"({TIMEOUT_RC}){tail_text}")
     return f"{subject} exited {rc}{tail_text}"
-
-
-# ── the RUN bound that load cannot reach: CPU time, not wall clock ─────────
-#
-# A wall-clock budget for a child says two things at once: "this program cannot
-# legitimately take this long" (a claim about the program) and "not even a
-# loaded machine can take this long to run it" (a claim about the machine). The
-# second was false on 2026-12-09. `runner`'s `test_simple.mojo` -- a program
-# that executes in 0.15 s -- was reported `timed out after 120 seconds` in the
-# full gate at `8676ef1bd6`, while the same job passed 17/17 alone in 102 s.
-# The gate held every byte of its 96 GB budget and ran 18 whole-closure compiles
-# at once; on that box a runnable child can wait minutes for a time slice. No
-# wall number chosen from healthy-machine measurements is a bound on how bad
-# the load can get, only a guess at it, and a bigger guess is still a guess.
-#
-# CPU time is the axis system load does not move, and the two states it
-# separates are exactly the two a harness has to tell apart:
-#
-#   * STARVED -- alive, but not getting scheduled. It accumulates CPU time in
-#     proportion to the service it receives, so its CPU bound is nowhere near
-#     being reached no matter how long the wall clock runs. This is a fact about
-#     the machine, not a verdict on the compiled image, and it must not be
-#     reported as one.
-#   * WEDGED -- spinning. It burns CPU as fast as the scheduler lets it, so it
-#     reaches the CPU bound whatever the load. This IS a verdict on the image.
-#
-# The meter is the kernel's, `RLIMIT_CPU`: it charges every thread of the
-# process, it cannot miss a spike between two `ps` samples, and at the soft
-# limit it sends SIGXCPU (then SIGKILL at the hard limit, so a child that
-# catches SIGXCPU is still stopped). `formal/lean.py` bounds a proof the same
-# way, for the same reason -- a Lean proof can burn every core while its wall
-# clock looks ordinary -- and this is the same mechanism applied to a compiled
-# test image.
-#
-# The wall clock is kept, but only as a BACKSTOP for the third state: a child
-# that is neither running nor finishing (blocked on I/O, stopped by the OS, or
-# a machine that has gone away) consumes no CPU and so would never trip the CPU
-# bound. That case must not hold a job open for ever, but it is not a wedge and
-# the message says so.
-
-# A compiled test image's healthy CPU time, measured 2026-12-09: every case in
-# `test_runner.py` executes in 0.01-0.15 s wall, so 10 CPU seconds is more than
-# 100x the slowest of them. A starved child cannot reach it (see above); a
-# spinning one reaches it in 10 s of CPU instead of a minute of wall.
-RUN_CPU_BUDGET_S = 10
-
-# The wall backstop, and deliberately NOT a wedge detector. 1500 s is 12x the
-# worst child stall the 2026-12-09 gate showed (its `runner` job took 726 s
-# against 102 s healthy) and still well inside `DEFAULT_JOB_TIMEOUT_S` (3600),
-# so a blocked child is reaped before the job is, and the job keeps the results
-# it already collected.
-RUN_WALL_BACKSTOP_S = 1500.0
-
-# Past SIGXCPU the kernel sends SIGKILL at the hard limit, so a child that
-# catches or ignores SIGXCPU is still stopped. The same allowance
-# `formal/lean.py` makes, for the same reason.
-_CPU_HARD_GRACE_S = 30.0
-
-
-def _cpu_budget(cpu_s: float):
-    """A `preexec_fn` that puts `RLIMIT_CPU` on the child.
-
-    Clamped to whatever hard limit we inherited, because raising one is a
-    privilege this process does not have and `setrlimit` fails outright rather
-    than clamping -- which would lose the bound entirely on a machine started
-    under a tight `ulimit -t`.
-    """
-    def install():
-        import resource
-        try:
-            _soft_now, hard_now = resource.getrlimit(resource.RLIMIT_CPU)
-            soft = max(1, int(cpu_s))
-            hard = soft + int(_CPU_HARD_GRACE_S)
-            if hard_now != resource.RLIM_INFINITY:
-                hard = min(hard, hard_now)
-                soft = min(soft, hard)
-            resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))
-        except (OSError, ValueError, ImportError):
-            # A platform without RLIMIT_CPU keeps the wall backstop, which is a
-            # weaker bound rather than no bound. Silently, because a launcher
-            # that refuses to run is worse than one with one bound.
-            pass
-    return install
-
-
-class BudgetExceeded(RuntimeError):
-    """A bounded run that did not finish, naming WHICH bound it hit.
-
-    `kind` is `'cpu'` (the image is wedged -- look at the image) or `'wall'`
-    (the image was alive but made no CPU progress -- look at the machine).
-    `rc` is None for a wall kill (there is no exit status to report) and the
-    signal status for a CPU kill.
-    """
-
-    def __init__(self, kind: str, message: str, rc=None, stdout=b'', stderr=b''):
-        super().__init__(message)
-        self.kind = kind
-        self.rc = rc
-        self.stdout = stdout
-        self.stderr = stderr
-
-
-#: What `run_program` returns for a child that finished: its exit status and
-#: its two streams, undecoded so each caller keeps its own error policy.
-RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
-
-
-def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
-                wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
-                on_start=None, subject: str = 'the program'):
-    """Run one child program under a CPU wedge bound and a wall backstop.
-
-    Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
-    otherwise. The child gets its own process group and its whole tree is
-    killed on a breach, so a program that spawns a helper cannot leave it
-    running (the kill is `tools.procrun.kill_group`, the tree kill the suite
-    uses everywhere).
-
-    `on_start(pid)` is called with the live pid, which is what lets a test put
-    the child into a state the bound must tolerate (a stopped process is the
-    starved case made deterministic). `stdin` is `/dev/null`: a test image must
-    not wait on a terminal.
-    """
-    import signal
-    import subprocess
-    from tools import procrun
-
-    with tempfile.TemporaryFile(mode='w+b') as out, \
-            tempfile.TemporaryFile(mode='w+b') as err:
-        proc = subprocess.Popen(
-            [str(a) for a in argv], cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-            start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
-        if on_start:
-            on_start(proc.pid)
-        try:
-            rc = proc.wait(timeout=wall_s)
-            # The rlimit fires INSIDE the child, so a wedge can arrive here as
-            # a clean exit carrying a signal status and no exception at all.
-            if rc is not None and rc < 0 and -rc == signal.SIGXCPU:
-                procrun.kill_group(proc)   # anything the wedge started
-                out.seek(0)
-                err.seek(0)
-                stderr = err.read()
-                raise BudgetExceeded(
-                    'cpu',
-                    f'{subject} burned {cpu_s:g}s of CPU without finishing '
-                    f'(wait status {rc}) -- that is a wedge, not load, and it '
-                    f'was killed at its CPU budget'
-                    + (f', stderr: {_stderr_tail(stderr)}' if stderr.strip()
-                       else ''),
-                    rc=rc, stdout=out.read(), stderr=stderr)
-        except subprocess.TimeoutExpired:
-            procrun.kill_group(proc)
-            out.seek(0)
-            err.seek(0)
-            raise BudgetExceeded(
-                'wall',
-                f'{subject} was still alive after {wall_s:g}s of wall clock '
-                f'and its CPU time never reached the {cpu_s:g}s wedge bound: '
-                f'it was starved or blocked, not wedged. Killed by the wall '
-                f'backstop, which is a fact about the machine, not a verdict '
-                f'on the image',
-                stdout=out.read(), stderr=err.read())
-        out.seek(0)
-        err.seek(0)
-        return RunResult(rc, out.read(), err.read())
-
-
-def _stderr_tail(stderr, limit: int = 300) -> str:
-    text = (stderr or b'').decode('utf-8', 'replace').strip()
-    return text[-limit:]

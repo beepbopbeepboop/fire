@@ -107,15 +107,3 @@ def dispatch_table_global_ctype(name) -> str | None:
     `set(<tuple>)` derived view of the table does not either, so neither this
     function nor its callers may be "simplified" into either."""
     return _DISPATCH_TABLE_GLOBAL_CTYPES.get(name)
-
-
-def _DISPATCH_TABLE_GLOBAL_CTYPES_get(name) -> str | None:
-    """Accessor for `_DISPATCH_TABLE_GLOBAL_CTYPES.get(...)`.
-
-    A module-level METHOD call on a module global is not lowered on the formal
-    path: `_DISPATCH_TABLE_GLOBAL_CTYPES.get(...)` has no receiver in a frame
-    and no symbol in any library, so the call would be emitted against a symbol
-    spelled `_DISPATCH_TABLE_GLOBAL_CTYPES.get`. This accessor reaches the slot
-    the ordinary way and the call reaches code, which is what a caller can bind.
-    """
-    return _DISPATCH_TABLE_GLOBAL_CTYPES.get(name)

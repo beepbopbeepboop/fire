@@ -33,10 +33,12 @@ honestly bound.
 BASELINE = {
     'OPUS.md': 2,
     'bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md': 1,
+    'bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__.md': 2,
     'build_stdlib_dylib.py': 1,
     'consolidate_string_pool.py': 1,
     'doc/ABI.md': 7,
     'docs/imported-decorators-plan.md': 1,
+    'docs/tagged_generator_mixed_type-box.md': 1,
     'elaborate.py': 1,
     'fire.py': 2,
     'fire_compiler.py': 1,
@@ -75,16 +77,7 @@ BASELINE = {
     # the deleted filename is the property under test, like the negative
     # controls above. Raised with --write-baseline and the why restored by hand
     # because regeneration also drops `test_integrate_probe_loop.py`'s comment.
-    # 2026-12-09: +1 for the second DROP of the same shape — the edge-cases
-    # rescue branch's only commit edited the item doc master had deleted
-    # (2ebe6dd74); its land doc is pinned absent in DROPPED_LAND_DOCS too.
-    # Measured: 2 (the two LAND- paths; the colon-bearing item docs are not
-    # matched by REF). Applied by hand for the same comment-preservation reason.
-    # 2026-12-09: +1 for the third DROP of the same shape — the validate
-    # rescue branch's only commit (6941eb4e8) edited the item doc master had
-    # deleted (8d5b63bb1, DROPped by c274bbb3e); its land doc is pinned
-    # absent in DROPPED_LAND_DOCS too. Measured: 3 (the three LAND- paths).
-    'test_bootstrap_stage2_dumps_skip.py': 3,
+    'test_bootstrap_stage2_dumps_skip.py': 1,
     'test_dataclasses_formal.py': 1,
     'test_doc_refs_ratchet_regress.py': 2,
     'test_dunder_repr_pinned.py': 1,
@@ -130,6 +123,7 @@ BASELINE = {
     'test_formal_short_circuit_cond.py': 4,
     'test_formal_small_hosts.py': 1,
     'test_formal_specialization.py': 2,
+    'test_formal_sweep.py': 3,
     'test_formal_sweep_truth.py': 1,
     'test_formal_sys.py': 2,
     'test_formal_textwrap.py': 1,
@@ -165,6 +159,7 @@ BASELINE = {
     'tools/formal_proof_shape.py': 2,
     'tools/formal_returnless_census.py': 2,
     'tools/formal_stdlib_reach.py': 2,
+    'tools/formal_sweep.py': 8,
     'tools/formal_sweep_causes.py': 9,
     'tools/formal_sweep_parity.py': 1,
     'tools/formal_template_call_census.py': 5,

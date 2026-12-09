@@ -65,11 +65,8 @@ def _comptime_sig_params(src: str, fn_name: str) -> list:
 
 def _build_dylib(src: str, fn_name: str, gcc: str) -> str:
     """Compile src to a CAS-cached dylib exporting fn_name. Returns its path."""
-    import platform
-    ext = '.dylib' if platform.system() == 'Darwin' else '.so'
-    lib_flag = '-dynamiclib' if platform.system() == 'Darwin' else '-shared'
-
     key = cas.comptime_key(src, fn_name, gcc, _OBJ_FLAGS)
+    ext = '.dylib'
 
     def build():
         # The function is dlsym'd by its exact name, so don't overload-mangle it.
@@ -85,7 +82,7 @@ def _build_dylib(src: str, fn_name: str, gcc: str) -> str:
         subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', ofile, cfile], check=True)
         subprocess.run([gcc, '-fPIC', f'-I{RUNTIME}', '-c', '-o', rt_o,
                         os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
-        subprocess.run([gcc, lib_flag, '-o', dy, ofile, rt_o], check=True)
+        subprocess.run([gcc, '-dynamiclib', '-o', dy, ofile, rt_o], check=True)
         with open(dy, 'rb') as f:
             return f.read()
 

@@ -22,230 +22,12 @@ import os
 import re
 import sys
 import dataclasses
-from fire_compiler import split_top_level_commas, target_slots, for_target_is_tuple, for_target_names, for_target_single_name, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, DottedLiteral, NoneLiteral, CastExpr, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, Generator, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, MatchCase, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, py_tokenize, Parser, _as_str, _as_int, _as_intlit_node, _as_boollit_node, _as_floatlit_node, _float_c_literal, _signed_int64, _signed_int64_c_literal, decode_c_escapes, _ptr_slot_in_range
+from fire_compiler import split_top_level_commas, target_slots, for_target_is_tuple, for_target_names, for_target_single_name, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, DottedLiteral, NoneLiteral, CastExpr, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, Generator, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, MatchCase, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, py_tokenize, Parser, _as_str, _as_int, _as_intlit_node, _as_boollit_node, _as_floatlit_node, _float_c_literal, _signed_int64, _signed_int64_c_literal, decode_c_escapes
 from module_loader import load_module, get_symbol_type
 import ast_rewriter
 import mlir
 import regex_compile
 from generated_dispatch import _SIGNED as _GD_SIGNED, _UNSIGNED as _GD_UNSIGNED, _FLOAT as _GD_FLOAT, _BIN_OPS as _GD_BIN_OPS, _CMP_OPS as _GD_CMP_OPS, _STMT_DISPATCH, _EXPR_DISPATCH
-import mojo.ir.types as gir_types
-
-
-def _as_type(t):
-    """A `Type` passes through; everything else is a C-type spelling.
-
-    Stage 4's bridge: predicates accept either form, so a table already
-    migrated to `Type` stops round-tripping through `.name` while the rest
-    of the backend still passes strings. Text goes through `spelled()`, so
-    no predicate's answer changes for a string input.
-    """
-    if isinstance(t, gir_types.Type):
-        return t
-    return gir_types.spelled(t)
-
-
-def _elem_stored(gen, name: str):
-    """The stored element-type value for `name`, or `None` when nothing usable
-    is recorded (GIR stage 4).
-
-    Bridges the table's three shapes: a `Type` is returned as is; `None` and
-    the self-hosted erased-slot sentinel are "nothing recorded"; a spelling is
-    returned as `_as_str` (so `''`/`'unknown'` survive as the sentinels the
-    readers understand). The range guard is the self-hosted one documented in
-    `_elem_of`: a metadata slot whose dict value type unified to `int64_t`
-    hands back a tiny integer as `char *`, and `_declare_var`'s `mojo_str_cat`
-    would `strlen()` it.
-    """
-    if name not in gen._elem_types:
-        return None
-    v = gen._elem_types[name]
-    if isinstance(v, gir_types.Type):
-        return v
-    if v is None:
-        return None
-    if not _ptr_slot_in_range(v):
-        return None
-    return _as_str(v)
-
-
-def _elem_type_of(gen, name: str):
-    """The element type for `name` as a `Type` (GIR stage 4, L3 steps 1-3).
-
-    `_elem_of` (backend) answers the C SPELLING for the many consumers that
-    feed C-type contexts (`_declare_var`'s ctype, `_cast`, `_actual_types`,
-    a subscript's result type). The consumers that want the type itself —
-    the `TypeLattice` predicates, `list_suffix`/`slot_kind_byte` and the kind
-    maps — accept either form through `_as_type`, and this hands them the
-    `Type`. Absence and the two sentinels answer `int64_t`, exactly
-    `_elem_of`'s arithmetic default.
-
-    Lives here, not in `emit_infra`, so the middle tier
-    (`loops_shared`/`stmts_shared`/`itcursor`) can reach it without importing
-    the backend.
-    """
-    v = _elem_stored(gen, name)
-    if isinstance(v, gir_types.Type):
-        return v
-    if not v or v == 'unknown':
-        return gir_types.type_named('int64_t')
-    return gir_types.type_named(_as_str(v))
-
-
-def _var_put(gen, name: str, value) -> None:
-    """The ONE writer of `gen.var_types` (GIR stage 4, step 3, landing W0).
-
-    `var_types` maps a value name to its C type, stored as the `Type` object
-    (W2; W0 installed the chokepoint with the spelling).
-
-    The spelling is no longer stored: canonicalising it as TEXT was measured
-    unsafe (the codegen's `'char * *'` normalises to `'char **'`, and the
-    consumers that slice it — `ot[:-2]`, `rstrip(' *')` — misparsed it, which
-    broke 5 stdlib files). Storing the interned `Type` and reading the
-    spelling only at a text edge (`.name` / `_elem_name`) makes the
-    representation explicit; `_var_of` is the Type accessor.
-
-    `None` is not an entry — absence is how "not declared" is said, and every
-    membership test (`name in gen.var_types`) means declared — so a `None`
-    write removes the key instead of storing a sentinel a reader would treat
-    as a C type.
-    """
-    if value is None:
-        gen.var_types.pop(name, None)
-        return
-    if isinstance(value, gir_types.Type):
-        gen.var_types[name] = value
-        return
-    if isinstance(value, str):
-        if not value:
-            gen.var_types[name] = value
-            return
-        gen.var_types[name] = gir_types.type_named(value)
-        return
-    gen.var_types[name] = value
-
-def _var_of(gen, name: str, default=None):
-    """The C type `gen.var_types` records for `name`, as a `Type` (stage 4
-    step 3, landing W1).
-
-    `var_types` stores the `Type` object (W2); a spelling can still arrive
-    from a caller's `default`, so this answers the `Type` for either form and
-    the `TypeLattice` predicates never depend on which one they were handed.
-    A missing name answers `default` — which may itself be a spelling — so the
-    absent-key semantics callers rely on (`is_word_or_none(...)` answering
-    False for an undeclared name) are preserved exactly: `None` stays `None`.
-    """
-    v = gen.var_types.get(name, default)
-    if v is None or isinstance(v, gir_types.Type):
-        return v
-    if isinstance(v, str):
-        if not v:
-            return v
-        return gir_types.type_named(v)
-    return v
-
-
-def _var_update(gen, mapping) -> None:
-    """Merge `mapping` into `gen.var_types` through `_var_put`.
-
-    The dict-merge writers (a closure's `outer_scope`, the scratch table's
-    `func_return_types`) used `.update(...)`/`.setdefault(...)` and bypassed
-    the chokepoint, so they stored the raw spelling while every other entry
-    held the `Type`. Readers tolerate both through `_elem_name`, but "the
-    table holds the type" is a one-representation claim, so the merges go
-    through here too.
-    """
-    for k, v in (mapping or {}).items():
-        _var_put(gen, k, v)
-
-
-def _var_setdefault(gen, name, value) -> None:
-    """`var_types.setdefault` with the chokepoint's normalisation: write only
-    when the name has no entry at all, so an existing declaration wins."""
-    if name not in gen.var_types:
-        _var_put(gen, name, value)
-
-
-def _base_ctype(t) -> str:
-    """The type with EVERY trailing pointer star (and the spaces before them)
-    removed: `Span *` -> `Span`, `char **` -> `char`, `char * *` -> `char`.
-
-    The base-name view the struct-method/symbol composers want. The callers
-    used `spelling[:-2]`, which assumed the one `' *'` shape; stage 4's
-    `Type` -> `.name` view produces the canonical `char **`, where `[:-2]`
-    leaves `'char '` (and eats a character of `char*`). A `Type` input is
-    answered by its `.name`; the trailing-star strip is a loop so any depth
-    and any spacing agrees."""
-    s = _elem_name(t)
-    while s and (s[-1] == '*' or s[-1] == ' '):
-        s = s[:-1]
-    return s.strip()
-
-
-def captures_dict(captures: list) -> dict:
-    """`dict(ci.captures)` for a list of `(name, type)` pairs, as an explicit typed loop.
-
-    `dict(x)` on an untyped `x` is lowered by the compiled compiler as a copy of a DICT, and `ci.captures`
-    is a LIST of pairs: `mojo_dict_copy` then walked list cells as key objects and segfaulted in
-    `_dict_key_object_copy` (bootstrap-stage2-dumps:fire_compiler.py). Index, not unpack: a tuple
-    unpack re-boxes the slots."""
-    out: dict = {}
-    for _cap in captures:
-        out[_as_str(_cap[0])] = _cap[1]
-    return out
-
-
-def _elem_name(elem) -> str:
-    """The C spelling of a value that may be a `Type` or a string.
-
-    The stage-4 tables now store the interned `Type` (`_elem_put`,
-    `_var_put`); a string can still arrive from a caller's default, a
-    spelling-defaulted scope merge, or a `Type`-unaware AST literal. `.name`
-    is the exact inverse of `type_named` for the spellings the tables hold,
-    so every text edge takes this rather than guessing."""
-    if isinstance(elem, gir_types.Type):
-        # Typed view: `elem.name` on the untyped parameter is a dynamic getattr, which hands back the
-        # field's BOX in the compiled compiler -- the box pointer read as this `str` was garbage
-        # ("Z\x03(") and `_actual_types[t] = elem` then lost a list element's struct type.
-        _et: gir_types.Type = elem
-        return _as_str(_et.name)
-    return _as_str(elem)
-
-
-def _elem_put(gen, name: str, value) -> None:
-    """The ONE writer of `gen._elem_types` (GIR stage 4, step 2, L3 step 4).
-
-    `_elem_types` maps a value name to its ELEMENT C type, stored as an
-    interned `Type` (`mojo.ir.types`) — the table's final representation.
-    Every spelling consumer reads the SPELLING through `_elem_of` (a `.name`
-    view over `_elem_type_of`), and every type consumer takes the `Type`, so
-    no reader needs the table's raw value as text.
-
-    * `None` means "no element type": the key is REMOVED, because absence is
-      how this table says it (`_declare_var`'s `elem is None` arm pops it);
-    * `''` and `'unknown'` are stored as the strings they are: both are
-      sentinels the predicates answer for, and `type_named` would invent a
-      spelling for them;
-    * a `str` becomes `type_named(str)` (interned);
-    * a `Type` is stored as is; anything else is stored unchanged, so an
-      unexpected value stays visible instead of being silently turned into a
-      name.
-    """
-    if value is None:
-        gen._elem_types.pop(name, None)
-        return
-    if isinstance(value, gir_types.Type):
-        gen._elem_types[name] = value
-        return
-    if isinstance(value, str):
-        if value == '' or value == 'unknown':
-            gen._elem_types[name] = value
-            return
-        gen._elem_types[name] = gir_types.type_named(value)
-        return
-    gen._elem_types[name] = value
-
-
-import mojo.ir.build as _ir_build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
 from mojo.middle.global_ctypes import dispatch_table_global_ctype  # the table lives in a leaf module, see global_ctypes.py
@@ -293,7 +75,7 @@ def _params_have_vararg(params: list) -> bool:
     GCC then rejects outright as undeclared C identifiers (`'pn'
     undeclared`) — a hard compile failure, not just a silently-wrong
     value, first exposed when an unrelated edit forced this file's
-    CAS-cached object to be recompiled from scratch. This single
+    CAS-cached object to be retranspiled from scratch. This single
     helper replaces ~8 duplicated copies of the same broken idiom across
     gimple_module_gen.py.
     """
@@ -344,12 +126,12 @@ class TypeLattice:
       - If both are unsigned ints, wider wins.
       - If mixed signed/unsigned: if unsigned rank >= signed rank → unsigned; else signed.
     """
-    # No class-level aliases of the generated rank tables: nothing reads
-    # `TypeLattice._SIGNED` and an alias of a `dict` global was the one class
-    # attribute whose C slot (`int64_t`) disagreed with the owner's `MojoDict *`.
+    _SIGNED = _GD_SIGNED
+    _UNSIGNED = _GD_UNSIGNED
+    _FLOAT = _GD_FLOAT
 
     @classmethod
-    def is_float(cls, t) -> bool:
+    def is_float(cls, t: str) -> bool:
         # `if not t` first: the compiled path can hand these predicates a
         # NULL/empty type string where the reference never does, and
         # `None in <dict>`/`'*' in None` lower to a runtime `in` whose
@@ -358,184 +140,146 @@ class TypeLattice:
         # `join(t1=NULL, ...)`.
         if not t:
             return False
-        return _as_type(t).is_ranked_float()
+        return t in _TYPE_FLOAT
 
     @classmethod
-    def is_signed(cls, t) -> bool:
+    def is_signed(cls, t: str) -> bool:
         if not t:
             return False
-        return _as_type(t).is_ranked_signed()
+        return t in _TYPE_SIGNED
 
     @classmethod
-    def is_unsigned(cls, t) -> bool:
+    def is_unsigned(cls, t: str) -> bool:
         if not t:
             return False
-        return _as_type(t).is_ranked_unsigned()
+        return t in _TYPE_UNSIGNED
 
     @classmethod
-    def is_int(cls, t) -> bool:
+    def is_int(cls, t: str) -> bool:
         if not t:
             return False
-        return _as_type(t).is_ranked_int()
+        return t in _TYPE_SIGNED or t in _TYPE_UNSIGNED
 
     @classmethod
     def is_numeric(cls, t: str) -> bool:
         return cls.is_float(t) or cls.is_int(t)
 
     @classmethod
-    def is_pointer(cls, t) -> bool:
+    def is_pointer(cls, t: str) -> bool:
         if not t:
             return False
-        if isinstance(t, gir_types.Type):
-            return t.is_pointer()
-        # Keep the structural test on raw text: `spelled()` normalises
-        # `char*` to `char *` and answers OPAQUE, which would change this
-        # predicate's answer for a spelling it used to accept.
         return '*' in t
 
     @classmethod
-    def is_cstr(cls, t) -> bool:
+    def is_cstr(cls, t: str) -> bool:
         """`t` is the C spelling of a string value (`char *`). The one place
-        that spells the test, so stage 4 (the GIR plan) can change what a string
+        that spells the test, so stage 4 (doc/GIR.md) can change what a string
         type IS without touching its callers."""
-        if not t:
-            return False
-        return _as_type(t).is_cstr()
+        return t == 'char *'
 
     @classmethod
-    def is_str(cls, t) -> bool:
+    def is_str(cls, t: str) -> bool:
         """`t` is the C spelling of a lazy `MojoStr` string VALUE
         (`MojoStr *`). Distinct from `is_cstr`, which is the EAGER C string
         (`char *`): the two are different representations, so a test that wants
         "either string" asks both."""
-        if not t:
-            return False
-        return _as_type(t).is_mojo_str()
+        return t == 'MojoStr *'
 
     @classmethod
-    def is_span(cls, t) -> bool:
+    def is_span(cls, t: str) -> bool:
         """`t` is the C spelling of a Mojo `Span` (`Span *`). Its element type
         is erased from the C type, so a consumer that needs it must prove the
         Mojo type elsewhere (`emit_resolve`'s span proof)."""
-        if not t:
-            return False
-        return _as_type(t).is_mojo_span()
+        return t == 'Span *'
 
     @classmethod
-    def ends_in_star(cls, t) -> bool:
+    def ends_in_star(cls, t: str) -> bool:
         """`t` is spelled as a pointer to something (`... *`): a struct, list,
         string or other handle. Narrower than `is_pointer`, which also accepts
         function-pointer spellings that merely contain a `*`."""
         if not t:
             return False
-        if isinstance(t, gir_types.Type):
-            return t.ends_in_star()
-        # One definition, shared with `Type.ends_in_star`: a trailing `*` is a
-        # pointer however it is spaced. The old `endswith(' *')` rejected the
-        # canonical pointer-to-pointer spelling `char **` (and `char*`), which
-        # stage 4's `Type` -> name view now produces for a table that used to
-        # hold `char * *`.
-        return gir_types.ends_in_star_spelling(t)
+        return t.endswith(' *')
 
     @classmethod
-    def is_list(cls, t) -> bool:
+    def is_list(cls, t: str) -> bool:
         """`t` is the C spelling of a list/tuple value (`MojoList *`)."""
-        if not t:
-            return False
-        return _as_type(t).is_mojo_list()
+        return t == 'MojoList *'
 
     @classmethod
-    def is_dict(cls, t) -> bool:
+    def is_dict(cls, t: str) -> bool:
         """`t` is the C spelling of a dict value (`MojoDict *`)."""
-        if not t:
-            return False
-        return _as_type(t).is_mojo_dict()
+        return t == 'MojoDict *'
 
     @classmethod
-    def is_set(cls, t) -> bool:
+    def is_set(cls, t: str) -> bool:
         """`t` is the C spelling of a set value (`MojoSet *`)."""
-        if not t:
-            return False
-        return _as_type(t).is_mojo_set()
+        return t == 'MojoSet *'
 
     @classmethod
-    def is_bytes(cls, t) -> bool:
+    def is_bytes(cls, t: str) -> bool:
         """`t` is the C spelling of a bytes value (`MojoBytes *`)."""
-        if not t:
-            return False
-        return _as_type(t).is_mojo_bytes()
+        return t == 'MojoBytes *'
 
-    # Tuple-membership predicates (GIR stage 4). Each one answers
+    # Tuple-membership predicates (doc/GIR.md stage 4). Each one answers
     # exactly what the tuple test it replaces answered, `None` included where
     # the tuple lists it; `tools/type_string_codemod.py` maps each tuple to it.
     @classmethod
-    def is_int_word_or_bool(cls, t) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in ('int', 'int64_t', '_Bool')`."""
+    def is_int_word_or_bool(cls, t: str) -> bool:
+        """`t in ('int', 'int64_t', '_Bool')`."""
         if not t:
             return False
-        ty = _as_type(t)
-        return ty.is_int_word() or ty.is_c_bool()
+        return t == 'int' or t == 'int64_t' or t == '_Bool'
 
     @classmethod
     def is_int_word_or_voidp(cls, t: str) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in ('int', 'int64_t', 'void *')`."""
+        """`t in ('int', 'int64_t', 'void *')`."""
         return cls.is_int_word(t) or cls.is_voidp(t)
 
     @classmethod
-    def is_py_scalar(cls, t) -> bool:
+    def is_py_scalar(cls, t: str) -> bool:
         """`t in ('int64_t', 'double', '_Bool', 'char *')`: the C spellings of
         Python's int, float, bool and str."""
         if not t:
             return False
-        ty = _as_type(t)
-        return ty.is_word() or ty.is_double() or ty.is_c_bool() or ty.is_cstr()
+        return t == 'int64_t' or t == 'double' or t == '_Bool' or t == 'char *'
 
     @classmethod
-    def is_word_or_cstr(cls, t) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in ('int64_t', 'char *')`."""
+    def is_word_or_cstr(cls, t: str) -> bool:
+        """`t in ('int64_t', 'char *')`."""
         if not t:
             return False
-        ty = _as_type(t)
-        return ty.is_word() or ty.is_cstr()
+        return t == 'int64_t' or t == 'char *'
 
     @classmethod
-    def is_int_word_or_none(cls, t) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in (None, 'int', 'int64_t')`: also True for a missing type."""
+    def is_int_word_or_none(cls, t: str) -> bool:
+        """`t in (None, 'int', 'int64_t')`: also True for a missing type."""
         if t is None:
             return True
-        return _as_type(t).is_int_word()
+        return t == 'int' or t == 'int64_t'
 
     @classmethod
-    def is_word_or_none(cls, t) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in (None, 'int64_t')`: also True for a missing type."""
+    def is_word_or_none(cls, t: str) -> bool:
+        """`t in (None, 'int64_t')`: also True for a missing type."""
         if t is None:
             return True
-        return _as_type(t).is_word()
+        return t == 'int64_t'
 
     @classmethod
-    def is_word_or_bytes(cls, t) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in ('int64_t', 'MojoBytes *')`."""
+    def is_word_or_bytes(cls, t: str) -> bool:
+        """`t in ('int64_t', 'MojoBytes *')`."""
         if not t:
             return False
-        ty = _as_type(t)
-        return ty.is_word() or ty.is_mojo_bytes()
+        return t == 'int64_t' or t == 'MojoBytes *'
 
     @classmethod
-    def is_word_or_list(cls, t) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in ('int64_t', 'MojoList *')`."""
+    def is_word_or_list(cls, t: str) -> bool:
+        """`t in ('int64_t', 'MojoList *')`."""
         if not t:
             return False
-        ty = _as_type(t)
-        return ty.is_word() or ty.is_mojo_list()
+        return t == 'int64_t' or t == 'MojoList *'
 
-    # The UNSOLVED marker (GIR stage 4 tail). `''` and `'unknown'` are
+    # The UNSOLVED marker (doc/GIR.md stage 4 tail). `''` and `'unknown'` are
     # the two spellings the inference leaves behind when it has no answer, and
     # callers that want "no answer" must ask this rather than re-spell one of
     # them — one of them was already written beside the other in a single
@@ -552,24 +296,13 @@ class TypeLattice:
         return t == '' or t == 'unknown'
 
     @classmethod
-    def is_no_type(cls, t: str) -> bool:
-        """`t` is the empty "no type" marker `''`, and only that. `is_unsolved`
-        also takes `'unknown'`; a tuple that names only `''` asks this, so the
-        `'unknown'` it would add is not accepted by accident."""
-        if t is None:
-            return False
-        return t == ''
-
-    @classmethod
     def is_word_or_unsolved(cls, t: str) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        The word, or no type at all: `t in ('int64_t', '', 'unknown')`."""
+        """The word, or no type at all: `t in ('int64_t', '', 'unknown')`."""
         return cls.is_word(t) or cls.is_unsolved(t)
 
     @classmethod
     def is_int_word_or_unsolved(cls, t: str) -> bool:
-        """frozen: no new callers; compose class predicates instead.
-        `t in ('int', 'int64_t', '', 'unknown')`."""
+        """`t in ('int', 'int64_t', '', 'unknown')`."""
         return cls.is_int_word(t) or cls.is_unsolved(t)
 
     # The representation CLASSES below compose the single-type predicates
@@ -613,295 +346,81 @@ class TypeLattice:
         return cls.is_int_word(t) or cls.is_double(t) or cls.is_bool(t)
 
     @classmethod
-    def is_int_word(cls, t) -> bool:
+    def is_int_word(cls, t: str) -> bool:
         """`t` is the C spelling of a plain int or the untyped word: exactly
         `int` or `int64_t`, the pair the lowering tests with `in ('int', 'int64_t')`."""
         if not t:
             return False
-        return _as_type(t).is_int_word()
+        return t == 'int' or t == 'int64_t'
 
     @classmethod
-    def is_word(cls, t) -> bool:
+    def is_word(cls, t: str) -> bool:
         """`t` is the untyped 64-bit word (`int64_t`). The one place that spells
-        the test (stage 4, the GIR plan)."""
-        if not t:
-            return False
-        return _as_type(t).is_word()
+        the test (stage 4, doc/GIR.md)."""
+        return t == 'int64_t'
 
     @classmethod
-    def is_uword(cls, t) -> bool:
+    def is_uword(cls, t: str) -> bool:
         """`t` is the UNSIGNED machine word (`uint64_t`) — `is_word`'s unsigned
         twin, for a value that is a count or an index and may have been tagged
         unsigned (the bswap/bit-length paths and the list/bytes repeat counts)."""
-        if not t:
-            return False
-        return _as_type(t).is_uword()
-
-    # The handle and pointer spellings the backend names directly. Each is a
-    # plain equality (like `is_c_int`), so it answers EXACTLY its own spelling:
-    # `is_generator` does not take a subclass, an erased word, or a missing
-    # type. They exist so the stage-4 ratchet's remaining `== '<Handle> *'`
-    # tests have one spelling to ask instead of re-spelling the handle.
-    @classmethod
-    def is_generator(cls, t: str) -> bool:
-        """`t` is exactly `MojoGenerator *`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'MojoGenerator *'
+        return t == 'uint64_t'
 
     @classmethod
-    def is_async(cls, t: str) -> bool:
-        """`t` is exactly `MojoAsync *` (the coroutine handle, distinct from
-        `MojoGenerator *`: a generator yields, an async runs)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'MojoAsync *'
-
-    @classmethod
-    def is_bound_method(cls, t: str) -> bool:
-        """`t` is exactly `MojoBoundMethod *`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'MojoBoundMethod *'
-
-    @classmethod
-    def is_memoryview(cls, t: str) -> bool:
-        """`t` is exactly `MojoMemoryView *`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'MojoMemoryView *'
-
-    @classmethod
-    def is_struct_fmt(cls, t: str) -> bool:
-        """`t` is exactly `MojoStructFmt *` (the `struct` module's handle)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'MojoStructFmt *'
-
-    @classmethod
-    def is_siter_bytes(cls, t: str) -> bool:
-        """`t` is exactly `_SIterBytes *` (the bytes iterator handle)."""
-        if not t:
-            return False
-        return _elem_name(t) == '_SIterBytes *'
-
-    @classmethod
-    def is_module_loader(cls, t: str) -> bool:
-        """`t` is exactly `ModuleLoader *`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'ModuleLoader *'
-
-    @classmethod
-    def is_tstr_template(cls, t: str) -> bool:
-        """`t` is exactly `MojoTStrTemplate *` (a PEP 750 Template handle)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'MojoTStrTemplate *'
-
-    @classmethod
-    def is_tstr_interpolation(cls, t: str) -> bool:
-        """`t` is exactly `MojoTStrInterpolation *` (a PEP 750 Interpolation handle)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'MojoTStrInterpolation *'
-
-    @classmethod
-    def is_word_ptr(cls, t: str) -> bool:
-        """`t` is exactly `int64_t *` — a POINTER TO a word, not the word
-        itself (`is_word`) and not any other pointer (`is_pointer`)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'int64_t *'
-
-    @classmethod
-    def is_const_cstr(cls, t: str) -> bool:
-        """`t` is exactly `const char *`, the read-only C string a runtime
-        signature declares. Distinct from `is_cstr`'s mutable `char *`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'const char *'
-
-    @classmethod
-    def is_short(cls, t: str) -> bool:
-        """`t` is exactly `short` (the C short spelling, not `int16_t`)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'short'
-
-    @classmethod
-    def is_ushort(cls, t: str) -> bool:
-        """`t` is exactly `unsigned short` (not `uint16_t`)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'unsigned short'
-
-    @classmethod
-    def is_unsigned_int(cls, t: str) -> bool:
-        """`t` is exactly `unsigned int` (not `uint32_t`)."""
-        if not t:
-            return False
-        return _elem_name(t) == 'unsigned int'
-
-    @classmethod
-    def is_fp16(cls, t: str) -> bool:
-        """`t` is exactly `__fp16`, the half-precision C spelling. `is_float`
-        is the whole float class (`double`, `float`, `__fp16`)."""
-        if not t:
-            return False
-        return _elem_name(t) == '__fp16'
-
-    @classmethod
-    def is_none_type(cls, t: str) -> bool:
-        """`t` is exactly `None` — the Mojo `None` TYPE annotation as it
-        reaches the backend's string vocabulary. Distinct from the absent
-        table entry (`None` itself) and from `is_void`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'None'
-
-    @classmethod
-    def ends_with_star(cls, t: str) -> bool:
-        """`t` ends in a `*` with or without the space (`char *`, `char*`).
-        Narrower than `is_pointer` (which accepts a `*` anywhere, including a
-        function-pointer spelling) and wider than `ends_in_star` (which
-        requires the canonical `... *` spelling). Safe on a non-string: the
-        call sites this replaced were guarded by `isinstance(t, str)`."""
-        if not isinstance(t, str):
-            return False
-        return t.endswith('*')
-
-    @classmethod
-    def is_char(cls, t) -> bool:
+    def is_char(cls, t: str) -> bool:
         """`t` is the single-byte character scalar (`char`, not `char *`).
         Distinct from `is_int_word`: a `char` is narrower than the word and
         needs widening before it is appended, cast or compared as an int."""
-        if not t:
-            return False
-        return _as_type(t).is_char()
+        return t == 'char'
 
     @classmethod
-    def is_u8(cls, t) -> bool:
+    def is_u8(cls, t: str) -> bool:
         """`t` is the unsigned byte scalar (`uint8_t`). Distinct from `is_char`
         (a signed C `char`): both are one byte but only `char` is the string
         byte the indexing paths produce."""
-        if not t:
-            return False
-        return _as_type(t).is_u8()
-
-    # The remaining single C integer spellings (GIR stage 4, the exact
-    # rewrites). Each one is a plain equality, so it answers exactly its own
-    # spelling: a tuple test that named several integer widths is an `or` of
-    # these, and `is_int` (the whole integer table, `unsigned int` included)
-    # is not a substitute for it.
-    @classmethod
-    def is_c_int(cls, t: str) -> bool:
-        """`t` is exactly `int` (the 4-byte C int). `is_int_word` also takes `int64_t`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'int'
+        return t == 'uint8_t'
 
     @classmethod
-    def is_i8(cls, t: str) -> bool:
-        """`t` is exactly `int8_t`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'int8_t'
-
-    @classmethod
-    def is_i16(cls, t: str) -> bool:
-        """`t` is exactly `int16_t`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'int16_t'
-
-    @classmethod
-    def is_i32(cls, t: str) -> bool:
-        """`t` is exactly `int32_t`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'int32_t'
-
-    @classmethod
-    def is_u16(cls, t: str) -> bool:
-        """`t` is exactly `uint16_t`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'uint16_t'
-
-    @classmethod
-    def is_u32(cls, t: str) -> bool:
-        """`t` is exactly `uint32_t`."""
-        if not t:
-            return False
-        return _elem_name(t) == 'uint32_t'
-
-    @classmethod
-    def is_c_long(cls, t) -> bool:
+    def is_c_long(cls, t: str) -> bool:
         """`t` is the bare C `long` spelling — the declared return type of a
         runtime call such as `sysconf` (`gimple_codegen._KNOWN_SIGS`). It is
         deliberately not in the promotion lattice (`_TYPE_SIGNED`): a `long` is
         formatted and cast as a scalar, but it must not be promoted as a Mojo
         integer width."""
-        if not t:
-            return False
-        return _as_type(t).is_c_long()
+        return t == 'long'
 
     @classmethod
-    def is_type_param(cls, t) -> bool:
-        """`t` is the C spelling of a compile-time type parameter carried as a
-        value (`DType *`, `DType`, or any `*DType` spelling)."""
-        if not t:
-            return False
-        return t in ('DType *', 'DType') or t.endswith('DType')
-
-    @classmethod
-    def is_void(cls, t) -> bool:
+    def is_void(cls, t: str) -> bool:
         """`t` is exactly `void` (no value), as opposed to `is_voidp`'s
         untyped pointer (`void *`) or a missing/unsolved type."""
-        if not t:
-            return False
-        return _as_type(t).is_void()
+        return t == 'void'
 
     @classmethod
-    def is_voidp(cls, t) -> bool:
+    def is_voidp(cls, t: str) -> bool:
         """`t` is the untyped pointer (`void *`) — the C spelling of `None` and
         of an opaque handle whose real type the body cannot name."""
-        if not t:
-            return False
-        return _as_type(t).is_void_ptr()
+        return t == 'void *'
 
     @classmethod
-    def is_double(cls, t) -> bool:
+    def is_double(cls, t: str) -> bool:
         """`t` is exactly `double` (not `float`; see `is_float` for both)."""
-        if not t:
-            return False
-        return _as_type(t).is_double()
+        return t == 'double'
 
     @classmethod
-    def is_c_float(cls, t: str) -> bool:
-        """`t` is exactly `float` (not `double`, and not `__fp16`: `is_float` takes all three)."""
+    def is_bool(cls, t: str) -> bool:
         if not t:
             return False
-        return _elem_name(t) == 'float'
+        return t == '_Bool'
 
     @classmethod
-    def is_bool(cls, t) -> bool:
-        if not t:
-            return False
-        return _as_type(t).is_c_bool()
-
-    @classmethod
-    def is_cpp_bool(cls, t) -> bool:
+    def is_cpp_bool(cls, t: str) -> bool:
         """`t` is the C++ spelling of a bool (`bool`, where C spells it
         `_Bool`). The main backend's vocabulary is `_Bool` — `_TYPE_MAP` and
         `_c_to_cpp_scalar_type` translate on the way into `.cpp` text — so
         `is_bool` deliberately stays the C question (200+ call sites depend on
         that); this is the C++ emitter's twin. A `bool`-annotated MOJO field is
         not this: `_TYPE_MAP` lowers that one to `int`."""
-        if not t:
-            return False
-        return _as_type(t).is_cpp_bool()
+        return t == 'bool'
 
     @classmethod
     def is_cpp_int_scalar(cls, t: str) -> bool:
@@ -916,17 +435,17 @@ class TypeLattice:
         """LUB for binary arithmetic result type."""
         if t1 == t2:
             return t1
-        if cls.is_bool(t1):
+        if t1 == '_Bool':
             t1 = 'int'
-        if cls.is_bool(t2):
+        if t2 == '_Bool':
             t2 = 'int'
         if t1 == t2:
             return t1
         if cls.is_pointer(t1) or cls.is_pointer(t2):
             if cls.is_pointer(t1) and cls.is_pointer(t2):
-                if cls.is_voidp(t1) or cls.is_voidp(t2):
+                if t1 == 'void *' or t2 == 'void *':
                     return 'void *'
-                if cls.is_cstr(t1) or cls.is_cstr(t2):
+                if t1 == 'char *' or t2 == 'char *':
                     return 'char *'
                 return 'int64_t'
             return t1 if cls.is_pointer(t1) else t2
@@ -959,9 +478,9 @@ class TypeLattice:
             return 'void'
         result = types[0]
         for t in types[1:]:
-            if cls.is_void(result):
+            if result == 'void':
                 result = t
-            elif not cls.is_void(t):
+            elif t != 'void':
                 result = cls.join(result, t)
         return result
 
@@ -974,44 +493,37 @@ class TypeLattice:
         """
         if src == dst:
             return val
-        if ((cls.is_int_word(src) or cls.is_bool(src))
-                and (cls.is_int_word(dst) or cls.is_bool(dst))):
+        if src in ('int', 'int64_t', '_Bool') and dst in ('int', 'int64_t', '_Bool'):
             if src == dst:
                 return val
             return f'({dst}){val}'
-        if cls.is_bool(src):
-            if cls.is_c_int(dst):
+        if src == '_Bool':
+            if dst == 'int':
                 return f'(int){val}'
             return f'({dst}){val}'
-        if cls.is_bool(dst):
+        if dst == '_Bool':
             return f'(_Bool){val}'
-        if cls.ends_in_star(src) and cls.is_word(dst):
-            if cls.is_voidp(src):
+        if src.endswith(' *') and dst == 'int64_t':
+            if src == 'void *':
                 return f'(int64_t){val}'
             return f'(int64_t)(void *){val}'
-        if cls.is_word(src) and cls.ends_in_star(dst):
-            if cls.is_voidp(dst):
+        if src == 'int64_t' and dst.endswith(' *'):
+            if dst == 'void *':
                 return f'(void *){val}'
             raise TypeError(f'UNSAFE CAST: int64_t → {dst} requires type validation in _actual_types. Call must verify via _actual_types[{val}] before casting. Use (void *){val} as intermediate if truly generic.')
         return f'({dst}){val}'
 
     @classmethod
-    def list_suffix(cls, elem) -> str:
-        """Select 'int'/'double'/'str' API suffix based on element C type.
-
-        `elem` may be a spelling string or a `Type` (stage 4 step 2: the
-        element-type table stores `Type`s). `_TYPE_FLOAT` is a set of
-        SPELLINGS, so the membership test reads `.name`; the predicates take
-        either form through `_as_type`."""
-        _elem = _as_type(elem)
-        if _elem.name in _TYPE_FLOAT:
+    def list_suffix(cls, elem: str) -> str:
+        """Select 'int'/'double'/'str' API suffix based on element C type."""
+        if elem in _TYPE_FLOAT:
             return 'double'
-        if cls.is_cstr(_elem):
+        if elem == 'char *':
             return 'str'
         return 'int'
 
     @classmethod
-    def slot_kind_byte(cls, elem) -> str:
+    def slot_kind_byte(cls, elem: str) -> str:
         """The one byte per list slot of `mojo_list_set_kinds`' alphabet that
         an element of C type `elem` holds — see that function's docstring in
         runtime/fire_runtime.c for the alphabet and the MOJO_KIND_* names.
@@ -1024,27 +536,14 @@ class TypeLattice:
 
         `None` is NOT decided here — it is indistinguishable from 0 once
         lowered, so a caller that can still see the expression (a list
-        literal) detects it there, as _list_literal_slot_kind does.
-
-        `elem` may be a spelling string or a `Type` (stage 4 step 2), so the
-        `_TYPE_FLOAT` membership reads `.name` and the predicates take
-        either form."""
-        _elem = _as_type(elem)
-        if _elem.name in _TYPE_FLOAT:
+        literal) detects it there, as _list_literal_slot_kind does."""
+        if elem in _TYPE_FLOAT:
             return 'd'
-        if cls.is_cstr(_elem) or cls.is_str(_elem):
+        if elem in ('char *', 'MojoStr *'):
             return 'p'
-        if cls.is_bytes(_elem):
+        if elem == 'MojoBytes *':
             return 's'
-        # A SET and a DICT have no letter of their own, and 'l' is the
-        # nested-LIST arm: the repr walks a 'l' slot as a MojoList, so a set or
-        # dict pointer under it printed garbage / its address (`({'q'}, 'f1')`
-        # in a tuple). 'o' is the runtime's "kind unknown, dispatch on the
-        # value" slot, and the value dispatch (mojo_repr_word ->
-        # mojo_repr_boxed) renders a registered set or dict from its contents.
-        if cls.is_set(_elem) or cls.is_dict(_elem):
-            return 'o'
-        if cls.is_list(_elem):
+        if elem in ('MojoList *', 'MojoDict *', 'MojoSet *'):
             return 'l'
         return 'i'
 
@@ -1053,7 +552,7 @@ class TypeLattice:
     # bare `'p'`. The header is the one definition of the letters; this is the
     # one definition of their names.
     SLOT_KIND_CONST = {'i': 'INT', 'd': 'DOUBLE', 's': 'BYTES',
-                       'p': 'STR', 'l': 'LIST', 'n': 'NONE', 'o': 'OBJ'}
+                       'p': 'STR', 'l': 'LIST', 'n': 'NONE'}
 
     @classmethod
     def slot_kind_const(cls, b: str) -> str:
@@ -1062,43 +561,22 @@ class TypeLattice:
         a class-attribute dict's VALUE is a word of unknown kind in the
         self-hosted compiler, and the f-string printed the name's address
         (`MOJO_KIND_4321104256`)."""
-        # An explicit chain, not `cls.SLOT_KIND_CONST[b]`: a class-attribute dict
-        # literal is not populated in the compiled compiler (the lookup raised
-        # `KeyError: i` on the first `list.sort()`/`reverse()` it lowered).
-        # `SLOT_KIND_CONST` above stays the documented table; the two agree.
-        name: str = ''
-        if b == 'i':
-            name = 'INT'
-        elif b == 'd':
-            name = 'DOUBLE'
-        elif b == 's':
-            name = 'BYTES'
-        elif b == 'p':
-            name = 'STR'
-        elif b == 'l':
-            name = 'LIST'
-        elif b == 'n':
-            name = 'NONE'
-        elif b == 'o':
-            name = 'OBJ'
-        else:
-            raise KeyError(b)
+        name: str = _as_str(cls.SLOT_KIND_CONST[b])
         return 'MOJO_KIND_' + name
 
     @classmethod
     def printf_fmt(cls, ctype: str) -> str:
-        if cls.is_double(ctype) or cls.is_c_float(ctype) or cls.is_fp16(ctype):
+        if ctype in ('double', 'float', '__fp16'):
             return '%g'
-        if cls.is_cstr(ctype):
+        if ctype == 'char *':
             return '%s'
-        if cls.is_char(ctype):
+        if ctype == 'char':
             return '%c'
-        if cls.is_word(ctype):
+        if ctype == 'int64_t':
             return '%ld'
-        if cls.is_uword(ctype):
+        if ctype == 'uint64_t':
             return '%lu'
-        if (cls.is_unsigned_int(ctype) or cls.is_u32(ctype)
-                or cls.is_u16(ctype) or cls.is_u8(ctype)):
+        if ctype in ('unsigned int', 'uint32_t', 'uint16_t', 'uint8_t'):
             return '%u'
         return '%d'
 _TYPE_MAP: dict[str | None, str] = {'Int': 'int64_t', 'Int8': 'int8_t', 'Int16': 'int16_t', 'Int32': 'int32_t', 'Int64': 'int64_t', 'UInt': 'uint64_t', 'UInt8': 'uint8_t', 'UInt16': 'uint16_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t', 'Float16': '__fp16', 'Float32': 'float', 'Float64': 'double', 'float': 'double', 'Bool': '_Bool', 'bool': '_Bool', 'String': 'char *', 'str': 'char *', 'List': 'MojoList *', 'list': 'MojoList *', 'Dict': 'MojoDict *', 'dict': 'MojoDict *', 'Set': 'MojoSet *', 'set': 'MojoSet *', 'Str': 'MojoStr *', 'bytes': 'MojoBytes *', 'bytearray': 'MojoBytes *', 'memoryview': 'MojoMemoryView *', 'None': 'void', 'object': 'int64_t'}
@@ -1190,28 +668,6 @@ _BUILTIN_SCALAR_RET_CTYPES = {
 }
 
 _SCALAR_INT_TYPES =frozenset({'int', 'char', '_Bool', 'int8_t', 'int16_t', 'int32_t', 'int64_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'})
-# Structs this codegen models as an ERASED tagged word EVERYWHERE (`Optional[Int]`
-# is a raw int64 slot, 0 = None; a `Pointer` is a bare pointer), so materializing
-# one as a real struct would disagree with every other site that reads the word:
-# `test_optional`'s `a[]` is the measured casualty (`Optional_..___getitem__`
-# called with the wrong arity). ONE table with two readers — the in-TU route
-# (`elab_intu._positional_bracket_ctor_args` and friends) and the `.o` route's
-# annotation materializer (`emit_resolve._materialize_generic_struct_mentions`) —
-# because the two routes must decline the same bases: when the 2-argument
-# `Pointer[T, origin]` bracket started binding, the annotation hook materialized
-# `Pointer[Bool, MutOrigin]` as a real struct in `std/memory/pointer.mojo`'s
-# instance TU and the instance died on `int64_t _Bool * _t3 = _t4;`.
-ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
-                                 'UnsafePointer'))
-# The FAT-POINTER structs this codegen erases to one `Span *` C type: std's
-# `Span` and the stdlib's own aliases of it with the origin mutability fixed
-# (`ImmSpan`/`MutSpan`, and `StringSlice`). Their fields are `_data`/`_len`
-# (module_gen seeds exactly that layout) and every mention is a `Span *`, so a
-# materialized instance's methods CAN take a receiver of the erased type — which
-# is why this is the one family `emit_resolve._register_generic_struct` will
-# register per method instead of refusing when a method name is overloaded.
-# ONE table, two readers (the `_mojo_type` erasure below and the registration).
-ERASED_SPAN_STRUCTS = frozenset(('Span', 'ImmSpan', 'MutSpan', 'StringSlice'))
 # The plain SIGNED subset: the operand types for which `a / b` is true division
 # (Float64). One definition, read by the plain tail (emit_exprs.py), the
 # coroutine emitter (cpp_core.py) and the static result-type inference
@@ -1260,24 +716,6 @@ def _true_div_cotype(op, lt, rt):
     return None
 
 
-def augmented_result_ctype(base_op, target_ctype, value_ctype) -> str:
-    """The C type `target OP= value` binds the target to, for a `base_op`
-    such as `'/'` (the augmented operator without its `=`).
-
-    The one rule every answer to "what does an augmented assignment do to its
-    target's type" goes through: `resolve_shared._aug_assign_value_type` (the
-    local-type pre-pass and the module-global widening pass) and
-    `module_loader`'s export scan for a `.py` global, which has no AST and
-    types the same rebinding from the literal RHS it can read. True division
-    answers `double` (`_true_div_cotype`); anything else is the lattice join of
-    the target and the value. The caller joins the result back against the
-    target, as `_phase17_apply_augmented_global_types` does."""
-    td = _true_div_cotype(base_op, target_ctype, value_ctype)
-    if td is not None:
-        return td
-    return TypeLattice.join(target_ctype, value_ctype)
-
-
 def _seedable_local_ctype(t) -> bool:
     """True when `_infer_local_var_types`' answer for a local is real
     EVIDENCE and may therefore be seeded into `var_types` so a
@@ -1309,7 +747,7 @@ def _seedable_local_ctype(t) -> bool:
     `module_gen` imports `emit_funcs` (either of those as a home would be a
     circular import)."""
     _ts = _as_str(t)
-    return TypeLattice.ends_in_star(_ts)
+    return bool(_ts) and _ts.endswith(' *')
 
 
 def container_kind(ctype: str) -> str | None:
@@ -1783,76 +1221,6 @@ def source_declares(text: str, keywords: list, name: str, openers: str) -> bool:
     return len(source_decl_ends(text, keywords, name, openers)) > 0
 
 
-def source_declares_global(text: str, name: str) -> bool:
-    """True if `text` binds `name` as a module-level DATA global at
-    column 0 whose C type is decidable from the binding's own text:
-    `NAME: ANN = ...` / bare `NAME: ANN` (the annotation names the
-    type, struct or scalar), or `NAME = <literal>` (number, string,
-    list/set/dict display, `True`/`False`/`None`, signed number).
-    The column-0 line grammar is module_loader's `_ml_scalar_global`
-    (`NAME[: ANN] = RHS`, a plain `=`, not `==`), spelled here as a
-    whole-text scan beside `source_declares`: the link-mode import
-    classifier asks this about a sibling module's source it has not
-    parsed, and this module is the shared scan vocabulary both the
-    interpreted and self-hosted compilers run. Routing only, so it
-    over-approximates like the other decl scans (a `NAME = ...` line
-    inside a triple-quoted literal counts; inlining a sibling module
-    that needed no inlining is harmless, missing one is a link error).
-
-    Deliberately excluded: an unannotated CALL (or bare-name) RHS --
-    `g = _mk()`. Its value's kind is not in the text (the sibling scan
-    withholds exactly these, `_ml_py_global_ctype` answering ''), and
-    the factory-returned-function shape is pinned to the loud
-    dispatch refusal in test_link_mode's
-    `nested_def_is_not_a_module_level_fn_export`: inlining for it
-    would compile the module in and change that refusal's mechanism
-    without making the read work. An augmented-only binding
-    (`NAME += ...`) likewise does not count: CPython refuses it as
-    unbound, so a plain binding of the same name exists above it."""
-    n = len(text)
-    nl = len(name)
-    if nl == 0:
-        return False
-    pos = text.find(name)
-    while pos >= 0:
-        if pos == 0 or text[pos - 1:pos] == '\n':
-            j = pos + nl
-            # The name must END the identifier (`BOX` must not match the
-            # head of `BOXES = ...`).
-            if j >= n or not _decl_scan_word_char(text[j]):
-                while j < n and (text[j] == ' ' or text[j] == '\t'):
-                    j += 1
-                if j < n and text[j] == ':':
-                    # Annotated decl: an annotation opens with an
-                    # identifier (or a quoted forward reference); a `:`
-                    # opening anything else binds nothing.
-                    k = j + 1
-                    while k < n and (text[k] == ' ' or text[k] == '\t'):
-                        k += 1
-                    if k < n and (text[k].isalpha() or text[k] == '_'
-                                  or text[k] == '"' or text[k] == '['):
-                        return True
-                elif j < n and text[j] == '=' and (j + 1 >= n or text[j + 1] != '='):
-                    # Unannotated binding: only a literal RHS decides
-                    # the global's kind from the text (see docstring).
-                    k = j + 1
-                    while k < n and (text[k] == ' ' or text[k] == '\t'):
-                        k += 1
-                    if k < n:
-                        c = text[k]
-                        if (('0' <= c and c <= '9') or c == '"' or c == "'"
-                                or c == '[' or c == '{' or c == '-' or c == '+'
-                                or c == '.'):
-                            return True
-                        for _kw in ('True', 'False', 'None'):
-                            if text.startswith(_kw, k):
-                                _e = k + len(_kw)
-                                if _e >= n or not _decl_scan_word_char(text[_e]):
-                                    return True
-        pos = text.find(name, pos + 1)
-    return False
-
-
 def regex_prog_for(gen, pattern: str) -> dict:
     """Compile `pattern` into `gen`'s emitted regex-program tables, reusing the
     one already built for that exact pattern text.
@@ -2303,7 +1671,7 @@ def _mojo_type(ann: str | type | None) -> str:
         # origin mutability fixed (std/collections/span.mojo); left out, a
         # parameter `digits: ImmSpan[Byte, _]` was an untyped word and
         # `for b in digits` lowered to a runtime dict walk.
-        if base in ERASED_SPAN_STRUCTS:
+        if base in ('Span', 'ImmSpan', 'MutSpan', 'StringSlice'):
             return 'Span *'
         if base == 'Optional':
             return _mojo_type(_split_top_level_commas(inner)[0].strip())
@@ -2425,16 +1793,12 @@ def is_scalar_annotation(ann: str) -> bool:
     if ann not in _TYPE_MAP:
         return False
     _ct = _as_str(_TYPE_MAP[ann])
-    return _ct in _PTR_OUT_PARAM_SCALAR_ELEMS or TypeLattice.is_char(_ct)
+    return _ct in _PTR_OUT_PARAM_SCALAR_ELEMS or _ct == 'char'
 
 def _elem_type(ptr_type: str) -> str:
-    """Strip one level of pointer to get element type.
-
-    Drops the trailing `*` and the spaces before it, not a fixed `[:-2]`:
-    with `ends_in_star` accepting the canonical `char **`/`char*` spellings,
-    `[:-2]` would leave `char ` (or eat a real character of `char*`)."""
-    if TypeLattice.ends_in_star(ptr_type):
-        return ptr_type[:-1].rstrip()
+    """Strip one level of pointer to get element type."""
+    if ptr_type.endswith(' *'):
+        return ptr_type[:-2]
     if '*' in ptr_type:
         return ptr_type.replace('*', '').strip()
     return 'int64_t'
@@ -2728,27 +2092,23 @@ def _safe_field(name: str) -> str:
 PRESENCE_WORD = '__mojo_present'
 
 
-def presence_bit(sdef: StructDef, member: str):
+def presence_bit(sdef, member):
     """(word index, bit index) of `member`'s presence bit in `sdef`, or None
-    when `member` is not a presence-tracked (minted) field of `sdef`.
-
-    `sdef` is ANNOTATED: unannotated, the self-hosted compile read `sdef.presence_fields`
-    as a dynamic getattr on a boxed word and the compiler died on its first compile with
-    `AttributeError: presence_fields`."""
+    when `member` is not a presence-tracked (minted) field of `sdef`."""
     if sdef is None or member not in sdef.presence_fields:
         return None
     k = sdef.presence_fields.index(member)
     return (k // 64, k % 64)
 
 
-def presence_word_count(sdef: StructDef) -> int:
+def presence_word_count(sdef) -> int:
     """Number of 64-bit presence words `sdef`'s C struct carries (0: none)."""
     if sdef is None:
         return 0
     return (len(sdef.presence_fields) + 63) // 64
 
 
-def presence_set_stmt(sdef: StructDef, member: str, obj_c: str, op: str) -> str:
+def presence_set_stmt(sdef, member, obj_c, op) -> str:
     """C text (not GIMPLE) that marks `member` present on `obj_c`, or '' when
     the member is not presence-tracked. For the plain-C and C++ emitters.
     `op` is '->' for a pointer receiver and '.' for a value receiver."""
@@ -2758,35 +2118,22 @@ def presence_set_stmt(sdef: StructDef, member: str, obj_c: str, op: str) -> str:
     return f"{obj_c}{op}{PRESENCE_WORD}[{bit[0]}] |= (uint64_t)1 << {bit[1]};"
 
 
-def presence_set_emit(gen, sdef: StructDef, member, obj_c, op) -> None:
+def presence_set_emit(gen, sdef, member, obj_c, op) -> None:
     """Emit the GIMPLE for marking `member` present on `obj_c` (no-op when the
     member is not presence-tracked). GIMPLE strict mode rejects a compound
     `|=` on a component reference, so the read-modify-write goes through
-    typed temps, the same way the codegen's other component stores do.
-
-    `sdef` is ANNOTATED, like `presence_bit`'s: its callers pass an untyped
-    `gen._struct_name_owner.get(...)`, and compiled a miss there is a boxed None
-    that `sdef is not None` accepts, so `sdef.name` below raised
-    `AttributeError: name` and dropped the whole module being compiled."""
+    typed temps, the same way the codegen's other component stores do."""
     bit = presence_bit(sdef, member)
     if bit is None:
-        # A store emitted with no bit. If the field is minted LATER (a module
-        # compiled after this one, in an import cycle, is where the struct is
-        # defined and its phantom fields are found), reads emitted from then on
-        # would be guarded by a bit this store never sets: `AttributeError` on
-        # a field that was assigned. `_mark_presence_field` refuses to mint a
-        # field recorded here.
-        if sdef is not None:
-            gen._stores_without_presence.add(_as_str(sdef.name) + '\x1f' + _as_str(member))
         return
     cur = gen._new_temp('uint64_t')
-    _ir_build.assign(gen, cur, f"{obj_c}{op}{PRESENCE_WORD}[{bit[0]}]")
+    gen._emit(f"  {cur} = {obj_c}{op}{PRESENCE_WORD}[{bit[0]}];")
     nxt = gen._new_temp('uint64_t')
     gen._binop_into(nxt, f"{cur}", '|', f"{1 << bit[1]}ULL")
-    _ir_build.assign(gen, f"{obj_c}{op}{PRESENCE_WORD}[{bit[0]}]", nxt)
+    gen._emit(f"  {obj_c}{op}{PRESENCE_WORD}[{bit[0]}] = {nxt};")
 
 
-def presence_check_emit(gen, sdef: StructDef, member, obj_c, op, class_name) -> None:
+def presence_check_emit(gen, sdef, member, obj_c, op, class_name) -> None:
     """Emit the GIMPLE guard for a DIRECT read of `member` on `obj_c`: raise
     AttributeError when this instance's presence bit is clear, as CPython does
     for a minted attribute the instance never received. No-op when `member`
@@ -2797,7 +2144,7 @@ def presence_check_emit(gen, sdef: StructDef, member, obj_c, op, class_name) -> 
     if bit is None:
         return
     cur = gen._new_temp('uint64_t')
-    _ir_build.assign(gen, cur, f"{obj_c}{op}{PRESENCE_WORD}[{bit[0]}]")
+    gen._emit(f"  {cur} = {obj_c}{op}{PRESENCE_WORD}[{bit[0]}];")
     got = gen._new_temp('uint64_t')
     gen._binop_into(got, f"{cur}", '&', f"{1 << bit[1]}ULL")
     msg = f"'{class_name}' object has no attribute '{member}'"
@@ -2820,7 +2167,7 @@ def presence_copy_emit(gen, sdef, dst_c, src_c, op) -> None:
     assignment is not a legal GIMPLE store."""
     _n = presence_word_count(sdef)
     if _n:
-        _ir_build.call_void(gen, 'memcpy', [f"{dst_c}{op}{PRESENCE_WORD}", f"{src_c}{op}{PRESENCE_WORD}", str(8 * _n)], tight=True)
+        gen._emit(f"  memcpy({dst_c}{op}{PRESENCE_WORD}, {src_c}{op}{PRESENCE_WORD}, {8 * _n});")
 _C_RESERVED_FUNCS = frozenset({'exit', 'abort', 'write', 'read', 'close', 'malloc', 'calloc', 'realloc', 'free', 'printf', 'fprintf', 'snprintf', 'sprintf', 'dprintf', 'puts', 'putchar', 'memcpy', 'memmove', 'memset', 'memcmp', 'memchr', 'strlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat', 'strncat', 'strchr', 'strrchr', 'strstr', 'strtok', 'strerror', 'atoi', 'atol', 'atoll', 'atof', 'strtol', 'strtoll', 'strtod', 'strtof', 'setvbuf', 'setbuf', 'remainderf', 'remainderl', 'posix_spawn', 'posix_spawnp', 'index', 'rindex', 'cos', 'cosf', 'sin', 'sinf', 'tan', 'tanf', 'acos', 'acosf', 'asin', 'asinf', 'atan', 'atanf', 'atan2', 'atan2f', 'ceil', 'ceilf', 'floor', 'floorf', 'round', 'roundf', 'trunc', 'truncf', 'sqrt', 'sqrtf', 'cbrt', 'cbrtf', 'pow', 'powf', 'exp', 'expf', 'exp2', 'exp2f', 'log', 'logf', 'log2', 'log2f', 'log10', 'log10f', 'fabs', 'fabsf', 'fmod', 'fmodf', 'erf', 'erff', 'erfc', 'erfcf', 'tgamma', 'lgamma', 'ldexp', 'ldexpf', 'frexp', 'frexpf', 'modf', 'modff', 'sinh', 'sinhf', 'cosh', 'coshf', 'tanh', 'tanhf', 'asinh', 'acosh', 'atanh', 'asinhf', 'acoshf', 'atanhf', 'nextafter', 'nextafterf', 'copysign', 'copysignf', 'nan', 'nanf', 'hypot', 'hypotf', 'fma', 'fmaf', 'remainder', 'expm1', 'expm1f', 'log1p', 'log1pf', 'scalb', 'scalbf', 'scalbn', 'scalbnf', 'logb', 'logbf', 'j0', 'j1', 'y0', 'y1', 'getenv', 'setenv', 'unsetenv', 'putenv', 'realpath', 'open', 'fopen', 'fclose', 'fread', 'fwrite', 'fseek', 'ftell', 'rewind', 'fflush', 'getline', 'getdelim', 'fgets', 'fputs', 'feof', 'ferror', 'clearerr', 'vprintf', 'vfprintf', 'vsnprintf', 'vsprintf', 'fdopen', 'popen', 'pclose', 'remove', 'rename', 'rand', 'srand', 'random', 'srandom', 'getuid', 'getgid', 'getpid', 'getppid', 'waitpid', 'fork', 'execv', 'symlink', 'readlink', 'link', 'mkdir', 'chmod', 'chown', 'unlink', 'rmdir', 'ioctl', 'fcntl', 'dup', 'dup2', 'pipe', 'dlopen', 'dlsym', 'dlclose', 'dlerror', 'access', 'stat', 'lstat', 'fstat', 'qsort', 'bsearch', 'abs', 'labs', 'llabs', 'fabsf', 'fmodf', 'sqrtf', 'powf', 'ceilf', 'floorf', 'roundf', 'truncf', 'isfinite', 'isinf', 'isnan', 'isnormal', 'signbit', 'fpclassify', 'isalpha', 'isdigit', 'isalnum', 'isspace', 'isupper', 'islower', 'toupper', 'tolower', 'strdup', 'strndup', 'strtok_r', # `clock_gettime` is deliberately NOT here: it takes a `struct timespec*`,
 # and a struct is a frame blob that cannot cross the Mojo/C boundary --
 # the same reason formal/hostmods/time.mojo omits localtime/gmtime/mktime.
@@ -3052,33 +2399,6 @@ def _fromimport_names(node) -> list:
     for _pair in getattr(node, 'names', None) or []:
         out.append((_as_str(_pair[0]), _as_str(_pair[1])))
     return out
-
-def _absolutize_import_module(importer_module: str, module: str) -> str:
-    """Resolve a RELATIVE import spelling against the importing module's own
-    dotted name; an absolute spelling is returned unchanged.
-
-    Used where a bound module's GLOBALS STRUCT is looked up: `from . import
-    info` binds `.info`, and two packages can both spell their `info.py` that
-    way, while each module's `_module_globals` entry is keyed by the name the
-    module was compiled under (often the package-qualified spelling). Only
-    the lookup key is canonicalized here; symbol qualifiers keep their own
-    (stricter, bootstrap-verified) spelling."""
-    if not module or not module.startswith('.') or not importer_module:
-        return module
-    suffix = module.lstrip('.')
-    level = len(module) - len(suffix)
-    parts = importer_module.split('.')
-    # Relative imports resolve against the importing module's PACKAGE: for
-    # `pkg/mod.py` that is `pkg`; for `pkg/__init__.py` it is `pkg` itself.
-    if parts and parts[-1] != '__init__':
-        parts = parts[:-1]
-    up = level - 1
-    if up > 0:
-        parts = parts[:-up] if up < len(parts) else []
-    if suffix:
-        parts = parts + suffix.split('.')
-    return '.'.join(parts)
-
 
 def _join_import_member(mod: str, name: str) -> str:
     """Canonical dotted string naming what `from mod import name` binds —
@@ -3709,7 +3029,7 @@ def _declared_vars_body(stmts: list) -> set[str]:
 def _c_type_to_cpp(t: str) -> str:
     """Normalize a pythonic ctype name for C++ emission: the bare `'int'`
     and a missing (None) type both mean `int64_t`."""
-    if TypeLattice.is_c_int(t):
+    if t == 'int':
         t = 'int64_t'
     if t is None:
         return 'int64_t'
@@ -3726,7 +3046,7 @@ def callable_ctype(params, ret='int64_t', ret_ctype=None, param_ctypes=None):
     `param_ctypes` supplies precomputed ctypes when `params` is an empty
     list (both call conventions the closure factory and the foreign
     callable table use)."""
-    if ret_ctype is not None and TypeLattice.is_word(ret):
+    if ret_ctype is not None and ret == 'int64_t':
         ret = ret_ctype
     # Support both calling conventions for flexibility
     if param_ctypes is not None and params == []:

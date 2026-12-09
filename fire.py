@@ -296,168 +296,6 @@ def _extract_gpu_flags(args: list):
     return auto_gpu, remaining
 
 
-_ACCELERATOR_NVIDIA_RE = re.compile(r'(?:nvidia:)?sm_\d+[a-z]*')
-
-
-def _accelerator_gpu_target(value: str) -> str:
-    """Map a Modular `--target-accelerator` value onto a `--gpu-target` name.
-
-    `nvidia:sm_<n>[a-z]*` and the bare `sm_<n>[a-z]*` spelling both select the
-    NVIDIA path. The architecture number is validated but does not yet reach
-    the PTX `.target` line (the emitter fixes it); that is part 4-5 scope.
-    Anything else is refused by name: AMDGPU has no codegen here, and silently
-    falling back to Metal would be a different program than the one asked for.
-    """
-    if _ACCELERATOR_NVIDIA_RE.fullmatch(value):
-        return 'nvidia'
-    if value.startswith(('amdgpu:', 'gfx')):
-        print(f"error: --target-accelerator '{value}': AMDGPU codegen is not "
-              f"implemented (only nvidia:sm_<n>)", file=sys.stderr)
-    else:
-        print(f"error: unknown --target-accelerator '{value}' "
-              f"(expected nvidia:sm_<n>[a-z]* or sm_<n>[a-z]*)", file=sys.stderr)
-    sys.exit(2)
-
-
-def _extract_gpu_target(args: list):
-    """Pull the GPU target out of an argument list.
-
-    Accepts `--gpu-target <name>` / `--gpu-target=<name>` (metal|nvidia) and the
-    Modular spelling `--target-accelerator <v>` / `--target-accelerator=<v>`,
-    wherever it appears relative to the input file. Both spellings are one
-    pass, so the last occurrence wins across them.
-
-    Returns (gpu_target, accelerator_given, remaining_args). 'metal' is the
-    default; 'nvidia' selects the NVIDIA PTX codegen path. `accelerator_given`
-    records that the Modular spelling was used, so a mode that cannot honour a
-    target (`run`, `dump`) can refuse it rather than quietly ignore it.
-    """
-    gpu_target = 'metal'
-    accelerator_given = False
-    remaining = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a in ('--gpu-target', '--target-accelerator') and i + 1 < len(args):
-            value = args[i + 1]
-            i += 2
-        elif a.startswith(('--gpu-target=', '--target-accelerator=')):
-            value = a.split('=', 1)[1]
-            i += 1
-        else:
-            remaining.append(a)
-            i += 1
-            continue
-        if a.startswith('--target-accelerator'):
-            accelerator_given = True
-            gpu_target = _accelerator_gpu_target(value)
-        else:
-            gpu_target = value
-    if gpu_target not in ('metal', 'nvidia'):
-        print(f"error: unknown gpu-target '{gpu_target}' "
-              f"(expected metal|nvidia)", file=sys.stderr)
-        sys.exit(2)
-    return gpu_target, accelerator_given, remaining
-
-
-_EMIT_KINDS = ('asm',)
-
-
-def _extract_emit(args: list):
-    """Pull `--emit <kind>` / `--emit=<kind>` out of an argument list.
-
-    Returns (emit_kind_or_None, remaining_args). `asm` is the only kind: the
-    NVIDIA PTX text, written to stdout by `build`. Any other kind is refused by
-    name, never mapped onto a host binary.
-    """
-    emit = None
-    remaining = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == '--emit' and i + 1 < len(args):
-            emit = args[i + 1]
-            i += 2
-            continue
-        if a.startswith('--emit='):
-            emit = a.split('=', 1)[1]
-            i += 1
-            continue
-        remaining.append(a)
-        i += 1
-    if emit is not None and emit not in _EMIT_KINDS:
-        print(f"error: unknown --emit '{emit}' (expected one of: "
-              f"{', '.join(_EMIT_KINDS)})", file=sys.stderr)
-        sys.exit(2)
-    return emit, remaining
-
-
-def _emit_nvidia_asm(src: str, input_file: str, auto_gpu: bool) -> None:
-    """Write the PTX for every device kernel in `input_file` to stdout.
-
-    Uses the NVIDIA emitter (`emit_nvidia.emit_kernel`) over the same
-    classification the module pipeline uses (`device_select.classify_functions`).
-    The program is parsed, never run, and no binary is produced. Exits 2 when
-    the file has no device kernels or a kernel has no PTX lowering.
-    """
-    from fire_compiler import py_tokenize_named, Parser
-    from fire_compiler import FunctionDef
-    from mojo.backend_gimple import device_select, emit_nvidia
-    stmts = Parser(py_tokenize_named(src, input_file)).with_filename(input_file).parse_module()
-    kinds = device_select.classify_functions(stmts)
-    kernels = [s for s in stmts
-               if isinstance(s, FunctionDef)
-               and kinds.get(str(s.name)) == device_select.DEVICE]
-    if not kernels:
-        print(f"error: --emit asm: {input_file} has no GPU kernels to emit",
-              file=sys.stderr)
-        sys.exit(2)
-    try:
-        ptx = [emit_nvidia.emit_kernel(k, kernel=True) for k in kernels]
-    except emit_nvidia.NvidiaUnsupported as e:
-        print(f"error: --emit asm: {e}", file=sys.stderr)
-        sys.exit(2)
-    sys.stdout.write('\n\n'.join(ptx) + '\n')
-
-
-# The only sanitizer `--sanitize` names. Anything else is refused by name.
-_SANITIZERS = ('address',)
-
-
-def _extract_sanitize(args: list):
-    """Pull `--sanitize <v>` (or `--sanitize=<v>`) out of an argument list.
-
-    Returns (sanitize, remaining_args); sanitize is None when the flag is
-    absent. A missing or unrecognised value is an error here, exit 2, naming
-    the value: this flag must never be taken as an input filename (it used to
-    be, and the failure was `Error reading --sanitize`) or silently ignored."""
-    sanitize = None
-    remaining = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == '--sanitize':
-            if i + 1 >= len(args) or args[i + 1].startswith('-'):
-                print(f"error: --sanitize needs a value "
-                      f"(one of: {', '.join(_SANITIZERS)})", file=sys.stderr)
-                sys.exit(2)
-            sanitize = args[i + 1]
-            i += 2
-            continue
-        if a.startswith('--sanitize='):
-            sanitize = a.split('=', 1)[1]
-            i += 1
-            continue
-        remaining.append(a)
-        i += 1
-    if sanitize is not None and sanitize not in _SANITIZERS:
-        print(f"error: unknown --sanitize '{sanitize}' "
-              f"(the only sanitizer supported is: {', '.join(_SANITIZERS)})",
-              file=sys.stderr)
-        sys.exit(2)
-    return sanitize, remaining
-
-
 def _extract_formal_flags(args: list):
     """`--formal`, `--no-prove`, `--check-contracts`, `--loop-invariants`,
     `--opt`, and the rest.
@@ -956,16 +794,6 @@ def _format_error_message(e):
     return msg
 
 
-def _is_build_failure(exc):
-    """True for driver.BuildFailed: a step of the link-mode build itself failed
-    (its final link, or an optional runtime unit). Such a failure is the answer
-    for `build` and `run`; falling back to another pipeline would replace it.
-    `sys.modules` rather than `import driver`: this is only asked about an
-    exception raised from driver, so the module is already loaded."""
-    driver_mod = sys.modules.get('driver')
-    return driver_mod is not None and isinstance(exc, driver_mod.BuildFailed)
-
-
 def _is_user_diagnostic(exc):
     """True for an exception that IS the program's compile error (a
     RuntimeError whose text is a modular-style `error: ...` diagnostic, with or
@@ -1075,27 +903,11 @@ def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format=
             # An unknown declaration in Mojo source is a diagnostic, not a
             # crash: print the modular-format block (file:line:col, the
             # source line, the caret) and no Python traceback.
-            from myinterpreter import mojo_diagnostic
             diag = mojo_diagnostic(e, filename, src_code, diagnostic_format)
             if diag is not None:
                 print(diag, file=sys.stderr)
                 exit_code.append(1)
                 return
-            # CPython 3.11+'s traceback module generates AttributeError suggestions
-            # from the exception's `name` and `obj` attributes. We set these in
-            # _tag_attribute_error for our own suggestion logic, but we don't
-            # want the traceback module to use them (we print our own suggestion
-            # in the "Error:" line). So we temporarily remove them before printing
-            # the traceback.
-            _saved_name = getattr(e, 'name', None)
-            _saved_obj = getattr(e, 'obj', None)
-            _saved_self_obj = getattr(e, 'self_obj', None)
-            if _saved_name is not None:
-                delattr(e, 'name')
-            if _saved_obj is not None:
-                delattr(e, 'obj')
-            if _saved_self_obj is not None:
-                delattr(e, 'self_obj')
             if msg != base_msg:
                 # A 3.15 suggestion was appended — CPython prints it on the
                 # exception's own final line, so the traceback's last line
@@ -1275,17 +1087,14 @@ def link_executable(objs, exe_file, extra_ldflags=None, cxx=False):
     unaffected — only the final link driver choice changes. Defaults to
     cxx=False (gcc), so build_executable's ordinary all-C link is unchanged."""
     driver = _GXX_BIN if cxx else _GCC_BIN
-    # fire_runtime.c uses math functions (pow, rint, nearbyint, floor, fmod, etc.)
-    # so -lm is always needed when linking with the Mojo runtime.
-    ldflags = ['-lm'] + list(extra_ldflags or [])
-    link_cmd = [driver, "-o", exe_file] + list(objs) + ldflags
+    link_cmd = [driver, "-o", exe_file] + list(objs) + list(extra_ldflags or [])
     return subprocess.run(link_cmd, capture_output=True, text=True)
 
 
 def build_executable(input_file: str, src: str, output: str = None,
                      opt_flag: str = None, debug_flag: str = None,
                      quiet: bool = False,
-                     auto_gpu: bool = True, gpu_target: str = "metal") -> bool:
+                     auto_gpu: bool = True) -> bool:
     """Compile Mojo source to executable using GIMPLE codegen.
 
     **Every intermediate goes in a scratch directory this call OWNS, beside the
@@ -1373,10 +1182,10 @@ def build_executable(input_file: str, src: str, output: str = None,
         if gimple_codegen.module_may_have_supported_generator(src, filename=input_file):
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=input_file,
-                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu)
         else:
             c_code = gimple_codegen.compile_to_gimple_cached(
-                src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                src, do_imports=True, filename=input_file, auto_gpu=auto_gpu)
         ci_file = basename + ".ci"
         with open(ci_file, "w") as f:
             f.write(c_code)
@@ -1519,7 +1328,7 @@ def build_executable(input_file: str, src: str, output: str = None,
                     lib_dir = os.path.dirname(lib_dir)
             py_lib = matches[0] if matches else ""
 
-            py_ldflags = [f"-L{configdir}", "-ldl", py_lib, "-lm"]
+            py_ldflags = [f"-L{configdir}", "-ldl", py_lib]
             if _IS_DARWIN:
                 py_ldflags.append("-framework")
                 py_ldflags.append("CoreFoundation")
@@ -1630,9 +1439,6 @@ def main():
     # flags, so it is stripped from argv before `program_args = sys.argv[2:]`
     # and never reaches the executed program as an argument of its own.
     auto_gpu, rest = _extract_gpu_flags(rest)
-    gpu_target, accelerator_given, rest = _extract_gpu_target(rest)
-    emit, rest = _extract_emit(rest)
-    sanitize, rest = _extract_sanitize(rest)
     diagnostic_format, rest = _extract_diagnostic_format(rest)
     rest = _extract_use_mlir_diagnostics(rest, diagnostic_format)
     werror, rest = _extract_werror(rest)
@@ -1641,39 +1447,10 @@ def main():
         # --backend wins: `build --formal --backend=x86_64` is how the x86-64
         # path is asked for, and it must not be silently rewritten here.
         backend = 'arm64'
-    if sanitize is not None and backend in ('arm64', 'x86_64'):
-        # The formal backends do not run through driver.compile_program at
-        # all, so the flag would do nothing. Refuse by name rather than
-        # silently produce an unsanitized image.
-        print(f"error: --sanitize {sanitize} is supported only by the gimple "
-              f"backend; the {backend} backend has no sanitizer instrumentation",
-              file=sys.stderr)
-        sys.exit(2)
     sys.argv = [sys.argv[0]] + rest
-
-    # --target-accelerator and --emit choose what `build` produces. Every other
-    # mode runs or dumps on the host and would silently ignore them, which is
-    # the quiet host run these spellings exist to replace, so refuse them.
-    if (accelerator_given or emit is not None) and sys.argv[1:2] != ['build']:
-        print(f"{_tool_name()}: --target-accelerator and --emit apply to `build` "
-              "only; other modes run on the host", file=sys.stderr)
-        sys.exit(2)
-
-    # `--emit asm` writes PTX text and never a binary, so a sanitizer on the
-    # same line would instrument nothing: refuse the combination instead of
-    # answering an ASan request with an unsanitized artifact.
-    if sanitize is not None and emit is not None:
-        print(f"error: --sanitize {sanitize} cannot be combined with "
-              f"--emit {emit}: --emit produces no binary to instrument",
-              file=sys.stderr)
-        sys.exit(2)
 
     # No arguments: run REPL
     if len(sys.argv) < 2:
-        if sanitize is not None:
-            print(f"error: --sanitize {sanitize} applies to a compiled build; "
-                  "the REPL has no AddressSanitizer", file=sys.stderr)
-            sys.exit(2)
         run_repl()
         return
 
@@ -1692,10 +1469,6 @@ def main():
 
     # Check for repl command
     if sys.argv[1] == 'repl':
-        if sanitize is not None:
-            print(f"error: --sanitize {sanitize} applies to a compiled build; "
-                  "the REPL has no AddressSanitizer", file=sys.stderr)
-            sys.exit(2)
         # Check if --jit flag is present for JIT REPL
         if '--jit' in sys.argv:
             sys.argv.remove('--jit')
@@ -1710,11 +1483,6 @@ def main():
         sys.argv.remove('--jit')
         # If --jit is the only argument, run JIT REPL
         if len(sys.argv) < 2:
-            if sanitize is not None:
-                print(f"error: --sanitize {sanitize} applies to a compiled "
-                      "build; the REPL has no AddressSanitizer",
-                      file=sys.stderr)
-                sys.exit(2)
             run_jit_repl(opt_flag, debug_flag)
             return
 
@@ -1729,15 +1497,6 @@ def main():
     if sys.argv[1] == 'run':
         run_interp = True
         sys.argv.pop(1)
-
-    if sanitize is not None and (run_interp or jit):
-        # Both select a path with no compiled client at all (the interpreter,
-        # and the JIT's own in-process compile), so instrumenting either is
-        # not what this flag does. Refuse rather than silently ignore it.
-        where = '`run` uses the interpreter' if run_interp else '--jit compiles in-process'
-        print(f"error: --sanitize {sanitize} instruments a compiled build; "
-              f"{where}, which has no AddressSanitizer", file=sys.stderr)
-        sys.exit(2)
 
     # Check for build command
     build = False
@@ -1761,17 +1520,6 @@ def main():
                 sys.exit(2)
             build_link_dylibs.append(sys.argv[i + 1])
             del sys.argv[i:i + 2]
-
-    # --sanitize is carried into driver.compile_program, which serves `build`
-    # and the bare compile-and-run. Every other compile command below
-    # (dylib/precompile) or a --dump-full pass would drop it silently.
-    if sanitize is not None and not build:
-        _cmd = sys.argv[1] if len(sys.argv) > 1 else ''
-        if _cmd in ('precompile', 'dylib') or '--dump-full' in sys.argv:
-            print(f"error: --sanitize {sanitize} applies to `build` or a bare "
-                  f"compile-and-run, not `{_cmd or '--dump-full'}`; no "
-                  "sanitized artifact was produced", file=sys.stderr)
-            sys.exit(2)
 
     # -n is the formal backend's entry-argument flag (the X0 value the startup
     # stub hands the entry function). Take it from the CLI's own portion of the
@@ -1976,19 +1724,6 @@ def main():
     # formal.build (no driver, no gimple); 'gimple' uses the module-cache system
     # (link mode + per-import dylibs + CAS + reflection) with inline fallback.
     if build:
-        if backend != 'gimple' and (accelerator_given or emit is not None):
-            print(f"{_tool_name()} build: --target-accelerator and --emit need the "
-                  f"gimple backend, not --backend={backend}", file=sys.stderr)
-            sys.exit(2)
-        if emit is not None:
-            # `--emit asm`: the device kernels' PTX on stdout. Never a binary,
-            # and never a run: the program is parsed and its kernels emitted.
-            if gpu_target != 'nvidia':
-                print(f"{_tool_name()} build: --emit asm needs an NVIDIA target "
-                      "(--target-accelerator nvidia:sm_<n>)", file=sys.stderr)
-                sys.exit(2)
-            _emit_nvidia_asm(src, input_file, auto_gpu)
-            sys.exit(0)
         if backend in ('arm64', 'x86_64'):
             sys.exit(_formal_executable(
                 input_file, build_output,
@@ -2003,36 +1738,16 @@ def main():
             import driver
             rc = driver.compile_program(
                 input_file, src, output=build_output, run=False,
-                opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu,
-                gpu_target=gpu_target, sanitize=sanitize)
+                opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu)
         except Exception as e:
-            if _is_build_failure(e):
-                # The link-mode build ran and its own step failed (a link, or
-                # an optional runtime unit). That is the build's answer. A
-                # second pipeline linking the same output path would be a
-                # different binary reported as success.
-                print(e, file=sys.stderr)
-                sys.exit(1)
             if _is_user_diagnostic(e):
                 print(f"Error building: {e}", file=sys.stderr)
                 sys.exit(1)
-            # An internal driver exception (not a build step's failure): the
-            # inline pipeline may still build the program. Say so, with the
-            # primary failure, so the fallback's `Built:` is not the only news.
-            print(f"warning: link-mode build raised {type(e).__name__}: {e}; "
-                  "trying the inline pipeline", file=sys.stderr)
             rc = None
         if rc is None:
-            if sanitize is not None:
-                # build_executable is a DIFFERENT pipeline with no sanitizer
-                # support; falling back would answer an ASan request with a
-                # plain binary, which is the silent-wrong-answer shape.
-                print(f"error: --sanitize {sanitize} build failed; refusing "
-                      "to fall back to an unsanitized build", file=sys.stderr)
-                sys.exit(1)
             success = build_executable(input_file, src, output=build_output,
                                        opt_flag=opt_flag, debug_flag=debug_flag,
-                                       auto_gpu=auto_gpu, gpu_target=gpu_target)
+                                       auto_gpu=auto_gpu)
             rc = 0 if success else 1
         sys.exit(rc)
 
@@ -2053,7 +1768,7 @@ def main():
             return
         import gimple_codegen
         c_code = gimple_codegen.compile_to_gimple_parallel_frozen(
-            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu)
         f_out = open(basename + ".ci", "w")
         f_out.write(c_code)
         f_out.close()
@@ -2138,7 +1853,7 @@ def main():
                 try:
                     c_code = gimple_codegen.compile_to_gimple(
                         src, do_imports=False, filename=input_file,
-                        auto_gpu=auto_gpu, gpu_target=gpu_target)
+                        auto_gpu=auto_gpu)
                 except Exception as e:
                     print("compile_to_gimple failed: " + str(e), file=sys.stderr)
                     import traceback; traceback.print_exc(file=sys.stderr)
@@ -2204,27 +1919,15 @@ def main():
             rc = driver.compile_program(
                 input_file, src, run=True, opt_flag=opt_flag,
                 debug_flag=debug_flag, program_args=program_args,
-                auto_gpu=auto_gpu, sanitize=sanitize)
+                auto_gpu=auto_gpu)
         except Exception as e:
-            if _is_build_failure(e):
-                print(e, file=sys.stderr)
-                sys.exit(1)
             if _is_user_diagnostic(e):
-                print(f"Error: {e}", file=sys.stderr)
-                sys.exit(1)
-            if sanitize is not None:
-                # Interpreting instead would answer an ASan run request with
-                # an uninstrumented execution.
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
             print(f"driver error, interpreting instead: {e}", file=sys.stderr)
             rc = None
         if rc is not None:
             sys.exit(rc)
-        if sanitize is not None:
-            print(f"error: --sanitize {sanitize} build failed; refusing to "
-                  "interpret instead", file=sys.stderr)
-            sys.exit(1)
 
     # Otherwise interpret as Mojo
     interpret_and_execute(src, filename=input_file, argv=[input_file] + program_args,

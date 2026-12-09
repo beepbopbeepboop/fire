@@ -1109,28 +1109,6 @@ def call_lowers_as_framed_construction(callee: str, structs: dict, nargs: int,
     return type_constructor_kind(callee) is None
 
 
-def call_lowers_as_heap_container(callee: str, structs: dict) -> bool:
-    """Whether a call to `callee` produces a heap-allocated container.
-
-    This is the build-pass mirror of the emitter's decision to lower a list/
-    tuple/dict construction as a heap-allocated container. The emitters will
-    allocate the container on the heap and return a pointer to it.
-
-    A call lowers as a heap container when:
-      - The callee is a builtin container type: List, Tuple, Dict, Set
-      - OR the callee is a list/tuple/dict display (handled in the emitter)
-    
-    This is asked by `_frame_return_status` to decide if a function's return
-    value should be a heap-allocated container rather than a frame address.
-    """
-    # Builtin container types that produce heap containers
-    if callee in ("List", "list", "Tuple", "tuple", "Dict", "dict", "Set", "set"):
-        return True
-    # List/tuple/dict displays are not CallExprs - they're ListExpr/TupleExpr/DictExpr
-    # so they don't reach here. The emitter handles them separately.
-    return False
-
-
 def type_constructor_prefers_local_struct(callee_name: str, structs: dict,
                                           nargs: int) -> bool:
     """Whether THIS MODULE's own `struct N` beats `N`'s place in

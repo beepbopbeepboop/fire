@@ -2351,27 +2351,6 @@ def string_binary_refusal(op: str, left_kind, right_kind,
     a string nor a number, and putting it last would have it pre-empted by a
     `string_concat_refusal` that does not apply to it.
     """
-    if left_kind == TEMPLATE_KIND or right_kind == TEMPLATE_KIND:
-        # A Template's word is a struct address, so every operator that
-        # is not IDENTITY reaches this table holding an address where a
-        # value was meant — `t + 1` is address arithmetic, `t < u` is a
-        # heap-layout comparison, `t in x` walks a struct as a blob.
-        # CPython's Template defines no arithmetic, ordering or
-        # containment either (it raises TypeError), so the refusal is
-        # the language's answer, not a missing lowering. `==`/`!=`/`is`
-        # are allowed through: Template equality IS identity in
-        # CPython, and a word compare is exactly that.
-        if op in ("==", "!=", "is", "is not"):
-            return None
-        return (
-            f"the operator `{spelled_op or op}` on a Template value "
-            f"(a PEP 750 t-string) is refused: a Template defines no "
-            f"arithmetic, ordering or containment in CPython (it raises "
-            f"`TypeError`), and on this path its one word is the address "
-            f"of its runtime struct, so the operator would run on a heap "
-            f"address and answer with a number describing the layout "
-            f"rather than the program. Identity (`==`, `!=`, `is`) is "
-            f"the one comparison a Template has, and it is lowered")
     if (left is not None and right is not None and fn is not None
             and untyped_callee is not None):
         word = string_compare_word_refusal(
@@ -2921,20 +2900,6 @@ def string_unary_refusal(op: str, kind, spelled_operand: str) -> str | None:
     """
     if op not in STRING_ARITHMETIC_UNARY_OPS:
         return None
-    if kind == TEMPLATE_KIND:
-        # `-t`/`~t` on a struct address: negation/complement of a heap
-        # pointer, a number describing the layout. `not t` is NOT here
-        # (it is not in STRING_ARITHMETIC_UNARY_OPS): a Template is
-        # always truthy in CPython and the truthiness row answers it
-        # correctly by identity, so only the arithmetic ops refuse.
-        return (
-            f"unary {op!r} is refused on a Template value (a PEP 750 "
-            f"t-string). A Template defines no negation or complement in "
-            f"CPython, and on this path its word is the address of its "
-            f"runtime struct, so {op!r} would complement/negate a heap "
-            f"address and return a number the source never wrote. "
-            f"`not <template>` is not refused: it is the identity test, "
-            f"and a Template is always truthy")
     if not string_operand_is_string(kind):
         return None
     return (
@@ -3137,8 +3102,6 @@ BYTE_BLOB_CTORS = frozenset({"bytearray"})
 # the element width of what the first builds.
 BLOB_TYPE_CTORS = frozenset({
     "List", "list", "Tuple", "tuple", "Set", "set", "Dict", "dict",
-    "HeapList", "heap_list",  # heap-allocated list
-    "Closure", "closure",  # closure/function pointer
 }) | BYTE_BLOB_CTORS
 
 
@@ -4591,46 +4554,3 @@ def pointer_bounded_method(method: str):
     """The lowering name of a pointer-bounded string method, or None."""
     entry = POINTER_BOUNDED_METHODS.get(method)
     return entry[0] if entry else None
-
-
-# ── Closure support ──────────────────────────────────────────────────────────
-
-def make_closure(code_ptr: int, env_ptr: int) -> int:
-    """Create a closure value from code pointer and environment pointer.
-    
-    On the formal backend, a closure is a heap-allocated struct with layout:
-    [code_ptr: Pointer[UInt8]][env_ptr: Pointer[UInt8]]
-    
-    This function returns the heap address of the closure struct.
-    The actual allocation is handled by the backend via admitted contracts.
-    """
-    # This is a placeholder - the actual implementation is in the backend
-    # via admitted contracts. The value model just recognizes the kind.
-    return 0  # placeholder
-
-
-def call_closure(closure_ptr: int, args: list) -> int:
-    """Call a closure with the given arguments.
-    
-    The closure is a heap pointer to a struct [code_ptr, env_ptr].
-    The call sequence is:
-    1. Load code_ptr = [closure_ptr]
-    2. Load env_ptr = [closure_ptr + 8]
-    3. Pass env_ptr as implicit first argument
-    3. Call code_ptr with (env_ptr, args...)
-    
-    The actual implementation is in the backend via admitted contracts.
-    """
-    # This is a placeholder - the actual implementation is in the backend
-    # via admitted contracts.
-    return 0  # placeholder
-
-
-def closure_kind() -> str:
-    """Return the closure kind identifier."""
-    return CLOSURE_KIND
-
-
-def is_closure_kind(kind: str) -> bool:
-    """Check if a kind is a closure kind."""
-    return kind == CLOSURE_KIND

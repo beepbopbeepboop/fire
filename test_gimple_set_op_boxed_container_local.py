@@ -90,7 +90,7 @@ def main():
             exe = os.path.join(td, 'set_op.exe')
             link = subprocess.run(
                 [build_config.find_gcc(), '-fgimple', f'-I{RUNTIME_INC}',
-                 '-o', exe, c_file, os.path.join(RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                 '-o', exe, c_file, os.path.join(RUNTIME_INC, 'fire_runtime.c')],
                 capture_output=True, text=True, timeout=180)
             if link.returncode != 0:
                 failures.append('gcc link failed: ' + link.stderr.strip()[:800])

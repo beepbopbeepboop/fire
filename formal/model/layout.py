@@ -2988,12 +2988,6 @@ def external_call_return_kind(text):
     """
     if not text:
         return None
-    
-    # Handle "void *" return type directly (not a valid identifier for annotation_base_name)
-    text_stripped = text.strip()
-    if text_stripped in ("void *", "void*", "None", "NoneType"):
-        return EXTERN_RETURN_WORD
-    
     base = annotation_base_name(text)
     if base is None:
         return None
@@ -3642,10 +3636,6 @@ def external_call_result_value_kind(call):
         representation, the same `%s` and `strcmp`, with a truthiness that is
         the pointer's own NULL test rather than a `strlen` (`POINTER_KIND`'s own
         comment carries the measured SIGSEGV that separates the two);
-      * a declared `void *` return is an OPAQUE HANDLE — a C struct pointer we
-        cannot inspect, so `OPAQUE_HANDLE_KIND`. Its truthiness is NULL-check,
-        and it can be passed to other C functions or stored, but NO string or
-        container operations are valid;
       * every other declaration (a wider pointee, an integer, a struct this path
         cannot word) is None, which leaves the caller's existing answer exactly
         where it was.
@@ -3673,12 +3663,6 @@ def external_call_result_value_kind(call):
     text = type_expr_text(items[1])
     if text is None:
         return None
-    
-    # Handle "void *" return type directly (not a valid identifier for annotation_base_name)
-    text_stripped = text.strip()
-    if text_stripped in ("void *", "void*", "None", "NoneType"):
-        return OPAQUE_HANDLE_KIND
-    
     base = annotation_base_name(text)
     if base is None:
         return None
@@ -3687,14 +3671,7 @@ def external_call_result_value_kind(call):
     if base in POINTER_TYPE_CTORS:
         if annotation_type_arg_base(text, 0) in BYTE_POINTER_ELEMENTS:
             return POINTER_KIND
-        # Check for void* (opaque handle) - base is "Pointer" and arg is "void" or "NoneType"
-        arg_base = annotation_type_arg_base(text, 0)
-        if arg_base in ("void", "NoneType", "None"):
-            return OPAQUE_HANDLE_KIND
         return None
-    # Handle direct "void" return type (not wrapped in Pointer[...])
-    if base in ("void", "NoneType", "None"):
-        return OPAQUE_HANDLE_KIND
     return None
 
 
@@ -4065,29 +4042,27 @@ def division_needs_zero_guard(denominator) -> bool:
     instructions. Its taken arm is the divide-by-zero EXIT, and on arm64
     `_emit_exit` begins with a `bl fflush` — an extern call, which
     `arm64_proof_gen.py::_unfollowable_calls` classifies as `opaque` because the
-    target is outside the image, and the universal theorem HALTS at the first
-    such call on the entry's range. A guard that cannot fire still costs the
-    image the trap block, and a trap's call sits BELOW the program's own calls:
-    the theorem's halt would be a stop on a guarded path rather than the
-    program's call (a refusal when the stop is behind a source condition, a
-    theorem about the trap when it is not).
-
-    The historical measurement that made this a hard requirement is worth
-    keeping because it is the shape of the mistake: before the bounded-stop
-    exclusion and the halt-at-first rule, two divisions meant two opaque calls
-    and the universal theorem stopped generating, by name —
+    target is outside the image. **The walk discharges ONE such call by halting
+    at it**, so a function containing TWO divisions carried two unfollowable
+    calls and the universal theorem stopped generating, by name:
 
         universal theorem: 2 calls this walk cannot follow
         (0x10000046c -> 0x100000508 (opaque), 0x1000004d8 -> 0x100000508
         (opaque)), and ONE halt address cannot discharge them
 
-    — and `n // 7 + n % 7` was a red row for nothing about a floor correction.
-    Re-measured 2026-12-09 with the current generator, `n // 7 + n % 7` and
-    `n // d + n % d` both generate (the flush BLs are bounded stops and are
-    excluded by `_is_svc_exit`, and the count no longer refuses).  The guard is
-    still not emitted for a denominator that cannot be zero, because dead trap
-    code is a cost with no claim behind it and the halt-address argument above
-    is what a future change to the trap emission would have to re-earn.
+    Measured, and the shape is not about division at all — it is the same
+    refusal a two-`print` program gets, because it is the same two-calls rule.
+    `n // 7` alone generates a proof; `n // 7 + n % 7` and `n // 7 + n % 3` do
+    not. `formal/examples/floordiv.mojo` and `udivmod.mojo` were red in
+    `test_formal.py` for exactly this and for nothing about a floor correction.
+
+    So the fix available without the `lib/ProofLib.lean` change asked for by
+    the deleted FORMAL doc on discharging a call on a conditional path is to
+    stop emitting a guard that cannot fire: for `// 7` there is
+    no zero to trap, and the `bl fflush` that made the theorem unprovable goes
+    with it. **What this does NOT do is fix a two-call program whose calls are
+    real** — that document's own precondition, unchanged, and it is a library
+    change rather than an emitter one.
     """
     return not (isinstance(denominator, int) and denominator != 0)
 
@@ -4120,14 +4095,11 @@ def division_needs_overflow_precheck(numerator, denominator) -> bool:
     zero. `test_formal_call_proof_gen.py`'s
     `TestTheZeroDivisorGuardIsAFalseGoal` measures it for the sibling row: a
     `// 4` image must carry no out-of-image call, and a sentinel whose divisor
-    half is dead by a literal re-adds the trap's flush. The count of such calls
-    is no longer a refusal (the theorem halts at the first real call), but the
-    flush is still a halt address sitting below the program's own calls whenever
-    the stop is the first one on the entry's range, which is the cost this
-    avoids. The decision is the WHOLE pair's deadness rather than per half,
-    because the emission is one block: a `// -1` program's dividend is still
-    unknown, so the check goes, and a `// 4` program's whole sentinel is dead,
-    so it does not.
+    half is dead by a literal re-adds the trap's flush and puts the universal
+    theorem back behind the two-calls rule. The decision is the WHOLE pair's
+    deadness rather than per half, because the emission is one block: a
+    `// -1` program's dividend is still unknown, so the check goes, and a
+    `// 4` program's whole sentinel is dead, so it does not.
     """
     if isinstance(denominator, int) and denominator != -1:
         return False

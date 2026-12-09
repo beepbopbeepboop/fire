@@ -7,7 +7,7 @@ body is the same syntax tree.  It refuses an arm that reads a name its parent
 has not bound on every path, binds a name the parent reads later, or calls a
 nested function; a remaining `NO` arm is the tool's own verdict, not a todo.
 
-This pins the stage-7 SHAPE step for `mojo/backend_gimple/cpp_core.py` (the GIR stage-7 notes,
+This pins the stage-7 SHAPE step for `mojo/backend_gimple/cpp_core.py` (GIR.md,
 "Stage 7. Other printers"): the C++ coroutine lowering's five dispatch
 functions are split along their `isinstance` arms, which is exactly the unit a
 later step makes return an IR expression instead of C++ text.  It is the same
@@ -58,29 +58,24 @@ TOOL = os.path.join(ROOT, 'tools', 'extract_arm.py')
 # The expression arms still building C++ text (plan step 4 in the stage 6/7 doc).
 EXPR_ARMS_STILL_TEXT = set()
 PARENTS = [
-    ('_cpp_expr_ex', 'Ex', 84, [
+    ('_cpp_expr_ex', 'Ex', 101, [
         '_cpx_ident_expr', '_cpx_member_expr', '_cpx_lambda_expr',
         '_cpx_unary_op', '_cpx_binary_op', '_cpx_compare_chain',
         '_cpx_walrus', '_cpx_call_expr', '_cpx_slice_expr',
-        '_cpx_subscript_expr', '_cpx_await_expr', '_cpx_ternary_expr',
-        '_cpx_comprehension_expr',
+        '_cpx_subscript_expr', '_cpx_await_expr',
     ]),
-    # The statement dispatch. `_cpp_stmt` itself is a wrapper that keeps the
-    # loop-region marks and calls `gen._cpp_stmt_dispatch`; the arms are called
-    # from the dispatch, which is the parent they are pinned to.
-    ('_cpp_stmt_dispatch', 'list[Instr]', 60, [
+    ('_cpp_stmt', 'list[str]', 73, [
         '_cps_expr_stmt', '_cps_assign_stmt', '_cps_var_decl',
         '_cps_aug_assign', '_cps_while_stmt', '_cps_if_stmt',
         '_cps_return_stmt', '_cps_multi_assign_stmt', '_cps_import_stmt',
-        '_cps_comptime_var_stmt',
     ]),
-    ('_cpp_with_stmt', 'list[Instr]', 256, [
+    ('_cpp_with_stmt', 'list[str]', 256, [
         '_cpw_async_with',
     ]),
-    ('_cpp_yield_from', 'list[Instr]', 595, [
+    ('_cpp_yield_from', 'list[str]', 595, [
         '_cpy_handle_local', '_cpy_unsupported_shape',
     ]),
-    ('_cpp_for_stmt', 'list[Instr]', 456, [
+    ('_cpp_for_stmt', 'list[str]', 456, [
         '_cpf_word_iterable', '_cpf_param_call', '_cpf_generator_handle',
         '_cpf_simple_target_call_iterable', '_cpf_call_iterable',
         '_cpf_list_iter_cursor', '_cpf_named_target',
@@ -187,7 +182,7 @@ def main() -> int:
     # arm, so each helper is pinned here with text operands directly.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from mojo.backend_gimple import cpp_core as _C
-    from mojo.ir.instr import ex_text as _ex, Instr as _Instr
+    from mojo.ir.instr import ex_text as _ex
     text_cases = [
         (_C._cpp_assign_line('x', '1', '  '), '  x = 1;'),
         (_C._cpp_assign_line(_ex('x'), _ex('y'), ''), 'x = y;'),
@@ -253,7 +248,7 @@ def main() -> int:
         def _cpp_struct_ptr_local(self, name):
             return False
         def _cpp_in_link(self, a, an, b, bn, negate=False):
-            return _C.ex_text(f"in({a.show()},{b.show()})")
+            return f"in({a},{b})"
 
     _iv = lambda v: _N.IntLiteral(value=v)
     _walrus_name = _N.BinaryOp(op=':=', left=_N.IdentExpr(name='q'), right=_iv(3))
@@ -268,11 +263,10 @@ def main() -> int:
     # keyword-renamed parameter, a module global and a plain name. Expected strings are HEAD's.
     class _IGen(_StubGen):
         def __init__(self):
-            super().__init__({'x': 'int64_t', 'y': 'int64_t'})
+            super().__init__({'x': 'int64_t'})
             self._cpp_gen_self_struct = None
             self._cpp_mut_capture_names = {'x'}
             self._generator_api = {}
-            self._async_api = None
             self._supported_generators = ()
             self._global_var_types = {'zz': 'int64_t'}
             self._cpp_early_global_names = set()
@@ -292,19 +286,6 @@ def main() -> int:
     for _nm, _want in (('None', '0'), ('True', 'true'), ('False', 'false'), ('x', '(*x)'),
                        ('default', 'default_'), ('y', 'y'), ('zz', '_mm_globals.zz')):
         text_cases.append((_C._cpx_ident_expr(_IGen(), _N.IdentExpr(name=_nm)).show(), _want))
-    # The bare-name arm must not depend on the stub declaring `_async_api`. Production
-    # GimpleGen always defines it, but the sibling arms read it through getattr, and this
-    # arm must do the same: a stub without the attribute used to die here with
-    # AttributeError. Its answer must equal the `_async_api = None` stub's answer.
-    class _NoAsyncGen(_IGen):
-        def __init__(self):
-            super().__init__()
-            del self._async_api
-    text_cases.append((_C._cpx_ident_expr(_NoAsyncGen(), _N.IdentExpr(name='y')).show(),
-                       _C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='y')).show()))
-    # A name declared NOWHERE in the unit reads as the zero word, the GIMPLE path's unknown-identifier
-    # answer (the `(int64_t)0` branch at the end of `_cpx_ident_expr`), not as its own bare spelling.
-    text_cases.append((_C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='undeclared_q')).show(), '(int64_t)0'))
     # The subscript arm, through a stub. Expected strings are HEAD's arm output.
     class _SGen(_StubGen):
         def __init__(self, decl, **kw):
@@ -325,8 +306,8 @@ def main() -> int:
             pass
         def _cpp_struct_ptr_local(self, n):
             return False
-        def _cpp_dict_key_access(self, idx_node, idx):
-            return '', f'"{idx}"'
+        def _cpp_dict_key_expr(self, idx_node, idx):
+            return f'"{idx}"'
 
     _sub = lambda decl, **kw: _C._cpx_subscript_expr(_SGen(decl, **kw), _N.SubscriptExpr(obj=_N.IdentExpr(name='xs'), index=_N.IntLiteral(value=1))).show()
     text_cases.append((_sub({'xs': 'MojoList *'}), 'mojo_list_get_int((MojoList *)(xs), (int64_t)(1))'))
@@ -377,11 +358,7 @@ def main() -> int:
         def _cpp_struct_name_of_expr(self, n):
             return None
 
-    # A generator METHOD's `self` is a real struct pointer, so the field read is bare.
-    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'S *'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(), 'self->f'))
-    # An async METHOD's `self` is the int64_t word every call site passes, so the read casts it back.
-    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'int64_t'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(),
-                       '((S *)(intptr_t)(self))->f'))
+    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'int64_t'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(), 'self->f'))
     text_cases.append((_C._cpx_member_expr(_MGen({'o': 'int64_t'}, ptr=True), _N.MemberExpr(obj=_N.IdentExpr(name='o'), member='f')).show(), 'o->f'))
     text_cases.append((_C._cpx_member_expr(_MGen({'o': 'int64_t'}), _N.MemberExpr(obj=_N.IdentExpr(name='o'), member='f')).show(),
                        'mojo_getattr_any((void *)(intptr_t)(o), (char *)"f")'))
@@ -433,52 +410,6 @@ def main() -> int:
     text_cases.append((_p.show(), '(a + b)'))
     _u = _Ex('un'); _u.op = '!'; _u.a = _ex('x')
     text_cases.append((_u.show(), '!x'))
-    # A lambda value (the sorted() comparator) and the stable_sort call that takes it.
-    from mojo.ir.instr import Ex as _Ex2
-    _cl = _Ex2('closure'); _cl.name = 'int64_t _mg_a, int64_t _mg_b'
-    _cl.body = [_C._cpp_instr('return', _ex('_mg_a < _mg_b'))]
-    text_cases.append((_cl, '[&](int64_t _mg_a, int64_t _mg_b) { return _mg_a < _mg_b; }'))
-    text_cases.append((_C._cpp_call_ex('std::stable_sort', ['_mg_v.begin()', '_mg_v.end()', _cl]),
-        'std::stable_sort(_mg_v.begin(), _mg_v.end(), [&](int64_t _mg_a, int64_t _mg_b) { return _mg_a < _mg_b; })'))
-    # The int64 thunk and the word-holding struct lambda used by the expression printers.
-    text_cases.append((_C._cpp_int64_thunk('f', ['self']), '[&]() -> int64_t { return f(self); }'))
-    text_cases.append((_C._cpp_struct_word_lambda('operator char *() const { return (char *)w; }',
-        [_C._cpp_instr('decl', 'int64_t _l = 1'), _C._cpp_instr('return', _ex('_W{_l}'))]),
-        '[&]() { struct _W { int64_t w; operator int64_t() const { return w; } '
-        'operator void *() const { return (void *)w; } '
-        'operator char *() const { return (char *)w; } }; int64_t _l = 1; return _W{_l}; }()'))
-    # The shared word-call lambda (a dynamic call through a callable value, and the iterable of a call).
-    class _WordGen:
-        def _cpp_word_container_operator(self, kind, flag):
-            return 'op'
-    text_cases.append((_C._cpp_dyn_word_lambda(_WordGen(), 'F', ['a; ']),
-        '[&]() { struct _W { int64_t w; operator int64_t() const { return w; } '
-        'operator char *() const { return (char *)w; } '
-        'operator void *() const { return (void *)w; } op op op }; '
-        'MojoList *_a = mojo_list_new(); MojoDict *_k = mojo_dict_new(); a; '
-        'return _W{mojo_dyn_call(F, _a, _k)}; }()'))
-    # The finally guard's opening and closing statement lines.
-    text_cases.append((_C._cpp_ir_line('    ', 'scope_open', '__mojofin3'), '    _MojoScopeExit __mojofin3([&]() {'))
-    text_cases.append((_C._cpp_ir_line('    ', 'scope_close'), '    });'))
-    # The identifier and member leaves ported to shapes: a dereference, an address, a field, a call.
-    text_cases.append((_C._paren_ex(_C._cpp_unary_ex('deref', _ex('x'))), '(*x)'))
-    text_cases.append((_C._cpp_cast_ex('int64_t', _C._cpp_unary_ex('addr', _ex('f_csym'))), '(int64_t)&f_csym'))
-    text_cases.append((_C._field_ex(_C._paren_ex(_C._cpp_cast_ex('Foo *', _C._paren_ex(_ex('self->a')))), 'b', True),
-        '((Foo *)(self->a))->b'))
-    text_cases.append((_C._cpp_call_ex('mojo_class_getattr', ['T LL', '"m"']), 'mojo_class_getattr(T LL, "m")'))
-    # Cast spellings: a name the type table canonicalises (intptr_t is int64_t there) must keep its own spelling.
-    text_cases.append((_C._cpp_cast_ex('intptr_t', _ex('x')), '(intptr_t)x'))
-    text_cases.append((_C._cpp_cast_ex('char *', _ex('x')), '(char *)x'))
-    text_cases.append((_C._cpp_cast_ex('int64_t', _ex('x')), '(int64_t)x'))
-    # A lambda with no return type, and an empty statement in a lambda body, which takes no separator.
-    from mojo.ir.instr import Instr as _Instr
-    _nol = _Ex('lambda'); _nol.body = [_Instr('decl')]
-    _nol.body[0].rhs = _ex('const int64_t v = 1')
-    _ret = _Instr('return'); _ret.rhs = _ex('v')
-    _nol.body.append(_ret)
-    _blank = _Instr('opaque'); _blank.text = ''
-    _nol.body.insert(1, _blank)
-    text_cases.append((_nol, '[&]() { const int64_t v = 1; return v; }()'))
     # The rethrow-pending lambda of a runtime raiser: the text it printed before it was an `Ex`.
     text_cases.append((_C._cpp_rethrow_pending('int64_t', 'mojo_none_unary_guard_pending((int64_t)(w), "-")'),
         '[&]() -> int64_t { int64_t _pr = mojo_none_unary_guard_pending((int64_t)(w), "-"); '
@@ -507,9 +438,6 @@ def main() -> int:
         # An arm returns its `Ex`; the C text it renders to is what these cases pin.
         if isinstance(got, _Ex):
             got = got.show()
-        # A statement helper returns its `Instr`; the line it prints is `.line()`.
-        elif isinstance(got, _Instr):
-            got = got.line()
         if got != want:
             failures.append(f'IR helper text: got {got!r}, want {want!r}')
 

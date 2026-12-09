@@ -200,7 +200,7 @@ FOREIGN_ABI_BUILTINS = frozenset({"abs", "pow", "round"})
 LOWERED_CALL_SHAPED_BUILTINS = frozenset({"float"})
 
 
-def builtin_binding_refusal(name: str, extra: str = ""):
+def builtin_binding_refusal(name: str):
     """Why a bare-name call to `name` must not bind to a C symbol, or None.
 
     The one question `FOREIGN_ABI_BUILTINS` exists to be asked at, and it is
@@ -211,56 +211,35 @@ def builtin_binding_refusal(name: str, extra: str = ""):
     `FRAME_VARIADIC_BUILTIN_CALLS` came to disagree with the emitters about
     `debug_assert`.
     """
-    # First check FOREIGN_ABI_BUILTINS (abs, pow, round) which have C library
-    # namesakes that would be incorrectly bound
-    if name in FOREIGN_ABI_BUILTINS:
-        table = {
-            "abs": "`int abs(int)` — a 32-BIT argument, so it sees the low half of "
-                   "the 64-bit word this path passes and answers a different "
-                   "number: `abs(n)` with n = 2**40+5 returned 5 where CPython "
-                   "returns 1099511627781, on both architectures. A compare "
-                   "against zero and a select of the operand or its negation is "
-                   "the whole of what CPython's `abs` is, and both emitters "
-                   "already have the select",
-            "pow": "`double pow(double, double)` — two doubles in and one double "
-                   "out, and this path's ABI reads an integer result out of the "
-                   "return register, so `pow(n, 2)` with n = 10 answered 0 where "
-                   "CPython answers 100 (both architectures). CPython's `pow` on "
-                   "two integers is INTEGER exponentiation, which is a loop",
-            "round": "`double round(double)` — a double in and a double out, read "
-                     "here as an integer, so `round(n)` with n = 7 answered 7 on "
-                     "arm64 and 0 on x86-64 where CPython answers 7: the two "
-                     "architectures did not even agree with each other. On an "
-                     "integer operand CPython's `round` is the identity",
-        }
-        return (
-            f"{name}(...) is refused on this path rather than bound to the C "
-            f"library's function of that name: {table[name]}."
-            f"{extra}"
-            f" Write the operation "
-            f"out, or reach a library that provides it — that is the same advice "
-            f"the bind audit gives for a name nothing provides, and the reason it "
-            f"is the same advice is that the outcome is the same class of thing: "
-            f"an answer about a program this path did not compile."
-        )
-
-    # Also handle NOT_LOWERED_BUILTINS (sorted, list, enumerate, sum, etc.)
-    # which are builtins that the formal backend cannot lower at all
-    if name in NOT_LOWERED_BUILTINS:
-        # If the caller provided a custom message (extra), use it as-is.
-        # Otherwise, use the reason from NOT_LOWERED_BUILTINS.
-        if extra:
-            reason = extra
-        else:
-            reason = NOT_LOWERED_BUILTINS[name]
-        return (
-            f"{name}(...) is refused on this path: {reason}."
-        )
-
-    # For any other name, it might be a user-defined function or a builtin
-    # that this module does compile. Return None to let the normal call
-    # lowering handle it.
-    return None
+    if name not in FOREIGN_ABI_BUILTINS:
+        return None
+    table = {
+        "abs": "`int abs(int)` — a 32-BIT argument, so it sees the low half of "
+               "the 64-bit word this path passes and answers a different "
+               "number: `abs(n)` with n = 2**40+5 returned 5 where CPython "
+               "returns 1099511627781, on both architectures. A compare "
+               "against zero and a select of the operand or its negation is "
+               "the whole of what CPython's `abs` is, and both emitters "
+               "already have the select",
+        "pow": "`double pow(double, double)` — two doubles in and one double "
+               "out, and this path's ABI reads an integer result out of the "
+               "return register, so `pow(n, 2)` with n = 10 answered 0 where "
+               "CPython answers 100 (both architectures). CPython's `pow` on "
+               "two integers is INTEGER exponentiation, which is a loop",
+        "round": "`double round(double)` — a double in and a double out, read "
+                 "here as an integer, so `round(n)` with n = 7 answered 7 on "
+                 "arm64 and 0 on x86-64 where CPython answers 7: the two "
+                 "architectures did not even agree with each other. On an "
+                 "integer operand CPython's `round` is the identity",
+    }
+    return (
+        f"{name}(...) is refused on this path rather than bound to the C "
+        f"library's function of that name: {table[name]}. Write the operation "
+        f"out, or reach a library that provides it — that is the same advice "
+        f"the bind audit gives for a name nothing provides, and the reason it "
+        f"is the same advice is that the outcome is the same class of thing: "
+        f"an answer about a program this path did not compile."
+    )
 
 
 def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
@@ -2057,7 +2036,7 @@ GIMPLE_RUNTIME_PREFIX = "mojo_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1161 entry
+# a list that rots, and the shape answers the same question for all 1002 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2239,7 +2218,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1161 entry points for that reason looks
+    scalar — and a rule that refuses all 1002 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -2367,18 +2346,13 @@ def _ctype_is_word(base: str, depth: int, in_return: bool) -> bool:
     anything non-`void` at depth 1 was admitted because its base type happened
     to be a word. That admitted 3 entry points whose first act inside the
     callee is to scribble over a word the caller believes is a pointer.
-
-    For RETURN types: `char *` (string) and `void *` (opaque handle) are both
-    valid 64-bit words — the caller receives an address it can pass around,
-    compare for NULL, and pass to other C functions. The value model will
-    classify `char *` as POINTER_KIND and `void *` as OPAQUE_HANDLE_KIND.
     """
     if depth == 0:
         return base in _WORD_SCALARS
     if in_return:
-        # The caller is handed this address and may read it. Both string (char*)
-        # and opaque handle (void*) are valid 64-bit words the caller can use.
-        return depth == 1 and base in ('char', 'void')
+        # The caller is handed this address and may read it. Only a string is
+        # something this path has a value for.
+        return depth == 1 and base == 'char'
     # An argument: the callee may read it, so the pointee has to be something
     # both sides agree on — a string, which is a value here because it is an
     # interned `char *` with no header, or `void`, an opaque handle handed
@@ -2459,18 +2433,12 @@ def gimple_runtime_callable(name: str, provided: bool = False) -> bool:
     library and the compiler's own shims rather than the runtime's ABI, and
     refusing those would be this rule refusing code it never claimed to cover.
     """
-    import sys
-    print(f"DEBUG gimple_runtime_callable: name={name}, provided={provided}", file=sys.stderr)
     if not isinstance(name, str) or not name.startswith(GIMPLE_RUNTIME_PREFIX):
-        print(f"DEBUG gimple_runtime_callable: not mojo_ prefix, returning True", file=sys.stderr)
         return True
     entry = runtime_abi_entry(name)
     if entry is None:
-        print(f"DEBUG gimple_runtime_callable: no entry, returning False", file=sys.stderr)
         return False        # no declaration anywhere: no shape, so not callable
-    result = entry['word'] and provided
-    print(f"DEBUG gimple_runtime_callable: entry={entry}, result={result}", file=sys.stderr)
-    return result
+    return entry['word'] and provided
 
 
 def gimple_runtime_void_result_refusal(name: str, signature: str = "") -> str:
@@ -4567,13 +4535,6 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                 "b" + bytes_repr_body(lit.value))))
             continue
         kind = kind_of(a) if kind_of else None
-        if kind == TEMPLATE_KIND:
-            # Asked before the string arm and it is not a string: a
-            # Template's repr is a walk of its parts this spelling does
-            # not do (see `template_print_refusal`), and the generic
-            # refusal below would be false about it — the source DOES
-            # say what this operand holds.
-            raise CodegenError(template_print_refusal(a))
         if string_operand_is_string(kind):
             parts.append(("value", "%s", a))
             n_values += 1
@@ -4727,14 +4688,13 @@ def is_container_kind(kind) -> bool:
     three comparisons at the call site: a list, a dict, a set and a `bytearray`
     are all `LIST_PREFIX` or `LIST_PREFIX + ":" + element` (the byte blob is
     `list_kind(BYTE_BLOB_ELEM_KIND)`, so the prefix covers it), and a frame
-    address is `FRAME_KIND`.  A heap-allocated container is `HEAP_KIND`.
-    `print_call_spelling` asks the question once, so a new blob kind joins by
-    being named in `formal/type_vocab.py`.
+    address is `FRAME_KIND`.  `print_call_spelling` asks the question once, so
+    a new blob kind joins by being named in `formal/type_vocab.py`.
     """
     if not isinstance(kind, str):
         return False
     return (kind == LIST_PREFIX or kind.startswith(LIST_PREFIX + ":")
-            or kind == FRAME_KIND or kind == HEAP_KIND)
+            or kind == FRAME_KIND)
 
 
 
@@ -5341,14 +5301,6 @@ def container_literal_elem_kind(node) -> str | None:
 
 def _kind_of_simple(e) -> str | None:
     """The kind of an expression that needs nothing but itself to classify."""
-    if isinstance(e, F.TstringLiteral):
-        # A t-string's value is a Template, not text: classifying it
-        # `STR_KIND` (the shape its sibling f-string literal takes) is
-        # the placeholder defect's kind-level form — every string
-        # question (`%s`, `len`, `+`, a method receiver) would answer
-        # from the struct's bytes. `TEMPLATE_KIND` is what makes each of
-        # those rows name the value instead.
-        return TEMPLATE_KIND
     if isinstance(e, F.StringLiteral):
         return STR_KIND
     if isinstance(e, F.FloatLiteral):

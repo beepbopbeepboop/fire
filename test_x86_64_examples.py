@@ -154,7 +154,7 @@ def _fill_bodiless_defs(source: str) -> str:
     Mojo lets a function body be absent (the implicit `None` return);
     CPython's grammar does not. The inserted statement is unreachable in a
     program that has one, so this cannot change an answer — and it is why
-    `wide_recv`'s `def set_x(self, v: Int):` is a row here rather than a
+    `wide_recv`'s `fn set_x(self, v: Int):` is a row here rather than a
     `NO-ORACLE`.
     """
     out, lines = [], source.split("\n")

@@ -712,152 +712,7 @@ def test_every_declaration_is_seen():
     #       live rule: the receiver is a named container type, so box
     #       539 -> 543 and word stays 459; total 998 -> 1002. `--fix` wrote
     #       this rung and every quoted figure from the same scan.
-    # 892 -> 896 (2026-11-27, landing the stage 5c container store fix): FOUR
-    # names, the box-holding-word dict stores. A mixed struct field's read (a
-    # scalar beside `None`) is an `int64_t` word whose kind is the box's, so
-    # the store has to ask the box instead of assuming an integer:
-    #   +1  `mojo_dict_set_word` (`MojoDict *`, `char *`, `int64_t` in, void
-    #       out) — the str-key store: the slot's `_DictSlot.kind` comes from
-    #       the box (`_dict_box_slot_kind`, the inverse of `_dict_slot_boxed`),
-    #       so `{'k': c.s}` says None where the int store said `0`.
-    #   +1  `mojo_dict_set_word_kw` (`MojoDict *`, two `int64_t` in) — its
-    #       integer/content-key twin, with the same three-arm `_kw_kind`
-    #       dispatch every other setter has.
-    #   +1  `mojo_dict_set_bytes_word` (`MojoDict *`, `MojoBytes *`,
-    #       `int64_t` in) — the bytes-key twin.
-    #   +1  `mojo_dict_set_none_key_word` (`MojoDict *`, `int64_t` in) — the
-    #       `d[None] = c.s` store, whose kind travels the same way.
-    # All four are BOX-shaped by the live rule (the receiver is a named
-    # container type), so box 543 -> 547 and word stays 459; total
-    # 1002 -> 1006. `--fix` wrote this rung's figure and every quoted one
-    # from the same scan.
-    # 896 -> 897 (2026-11-27, landing the stage 5c list-slot read fix): ONE
-    # name, `mojo_list_pop_at_boxed` (`MojoList *`, `int64_t` in, `int64_t`
-    # out) — `lst.pop(i)` on a list that describes its own slots answers the
-    # popped value as the tagged word its kind calls for, so a None/bool
-    # element stops reading as the integer its payload shares bits with. Box
-    # 547 -> 548, word stays 459; total 1006 -> 1007. `--fix` wrote this
-    # rung's figure and every quoted one from the same scan.
-    # 897 -> 898 (2026-11-27, the stage 5c equality read): ONE name,
-    # `mojo_box_eq` (`int64_t`, `int64_t` in, `int` out) — `==` where a side is
-    # a tagged word (`None == 0` False, `0.0 == 0` True, a str box by
-    # content). Box 548 -> 549, word stays 459; total 1007 -> 1008. `--fix`
-    # wrote this rung's figure and every quoted one from the same scan.
-    # 898 -> 899 (2026-11-28, H2 refs-only print): ONE name,
-    # `mojo_word_str_or_none` (`int64_t` in, `char *` out) — a refs-only word's
-    # `print` where the bare 0 IS None (stage 5c rule 1). Both the parameter
-    # and the pointer RETURN are one 64-bit word by the live rule, so word
-    # 460 -> 461, box stays 548; total 1008 -> 1009. `--fix` wrote the quoted
-    # figures (FORMAL.md, formal/build.py, formal/model/builtins.py) from this
-    # scan.
-    # 899 -> 901 (2026-11-28, zip pair kinds): TWO names, both box-shaped by
-    # the live rule (the receiver is a `void *` the callee walks):
-    #   +1 `mojo_zip2_kinds` (`void *`, `void *`, `char`, `char` in) — `zip(a,b)`
-    #      builds each pair under the two inputs' element kinds, so an integer
-    #      0 slot renders `0`, not the generic walker's None;
-    #   +1 `mojo_zip1_kinds` (`void *`, `char` in) — the one-input `zip(a)`
-    #      one-slot tuples the generic 2-arg chain silently made empty.
-    # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
-    # quoted figures from this scan.
-    # 1006 -> live (2026-12-08, `bug-land-codegen-dict-key-slot-loses-key`,
-    # the dict key OBJECT/domain fix). Measured by the branch on a 998 base, so
-    # its +5 names below are relative to that base; the figure `--fix` writes on
-    # the merged tree is master's 1006 plus this landing's net, not 1009.
-    # FIVE names for the dict key OBJECT/domain fix, all read off the call
-    # (four are `MojoDict *`/`MojoList *` receivers, which the live rule calls
-    # box-shaped, and `mojo_dict_slot_key_repr` returns `char *`):
-    #   +1 `mojo_bool_str_transient` — the transient decimal spelling of a BOOL
-    #      dict key, pooled apart from the integer one so its "this key is
-    #      True/False" mark cannot be inherited by a later integer key.
-    #   +1 `mojo_dict_key_word` — the DICT-KEY spelling of a word (a bool box
-    #      keys as integer 1 but still PRINTs `True`, so print and key cannot
-    #      share `mojo_cstr_or_int_str`).
-    #   +1 `mojo_dict_slot_key_repr` — the one key-object renderer, so the
-    #      emitted dict walker, `.keys()` and `.items()` cannot disagree.
-    #   +2 `mojo_list_append_kinded_bool` / `_bytes` — the kinded appenders the
-    #      key views use for the two domains whose object is not their word.
-    # NOTE the base was already 998, not the 993 this ladder said: FIVE
-    # pre-existing unledgered landing(s) are included in the 1003 (the same
-    # drift this check exists to catch), and `--fix` wrote every quoted figure
-    # above from the live scan.
-    for header, want in (('fire_runtime.h', 1041),   # --fix writes the live figure
-    # 1025 -> 1026 (2026-12-09, the empty-message exception raise): ONE name,
-    # `mojo_exc_set_empty` (`int64_t` in, void out -- word-shaped), the type tag
-    # plus the empty message and object every message-less StopIteration/raise
-    # now sets. The word figure moved 557 -> 558 and the total 1145 -> 1146;
-    # `--fix` wrote every quoted figure from the scan.
-    # 1026 -> 1041 (landing the mixed-struct generator yield work): FIFTEEN
-    # names over the 1026 figure, in two groups read off the live header.
-    #   +12  landed on master after the 1026 rung without one -- the drift
-    #        this job was disabled for carrying: `mojo_exc_free`,
-    #        `mojo_raise_name_error` and `mojo_str_own` are word-shaped
-    #        (word 558 -> 561); the nine box-shaped are the `in`-membership
-    #        pair (`mojo_list_contains_int_in_double_list`,
-    #        `mojo_list_contains_double_in_double_list`), the globals-overflow
-    #        pair (`mojo_globals_overflow_get_boxed`,
-    #        `mojo_globals_overflow_merge`) and the five `mojo_set_*_struct`
-    #        entry points (box 588 -> 597).
-    #   +3   this landing: `mojo_box_from_ptr` and `mojo_box_ptr_word`
-    #        (`int64_t` in, `int64_t` out) and `mojo_str_word` (`void *` in,
-    #        `char *` out) -- all word-shaped (word 561 -> 564, total
-    #        1146 -> 1161).
-    # `--fix` wrote every quoted figure from this scan, and the rthdrscan
-    # job's `disabled=` marker comes off in the same commit: the scan is
-    # green again, so there is nothing left for the switch-off to declare.
-    # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
-    # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
-    # `double` in -- word-shaped by the live rule, the exact `int(float)`
-    # conversion) and `mojo_raise_overflow_error` (`char *` argument --
-    # box-shaped, the OverflowError twin of `mojo_raise_value_error`). The
-    # other TEN are pre-existing unledgered drift from master's own commits
-    # (live 1004 on master against this rung's 993) and are not this
-    # landing's; `--fix` wrote the rung and every quoted figure from the
-    # same scan.
-    # 986 -> 987 (2026-12-05): ONE name, `mojo_os_path_getmtime` (a3f31789e,
-    # "compiled os.path.getmtime: runtime mojo_os_path_getmtime + lowering"),
-    # which landed without a rung — the drift this check exists to catch. It
-    # is box-shaped (a `double` return crosses the boundary), so the box figure
-    # moved 566 -> 567 and the total 1102 -> 1103; `--fix` wrote every quoted
-    # figure from this scan.
-    # 976 -> 986 (2026-12-05, landing BUG-2026-032): TEN names, read off the
-    # call. THREE are this landing's — the `_kw` twins of the readers of a
-    # RECORDED dict slot read, all receiver-`MojoDict *` (box-shaped by the
-    # live rule): `mojo_dict_repr_slot_kw` / `mojo_dict_str_slot_kw` (`char *`
-    # out) and `mojo_dict_subscript_tagged_kw` (`int64_t` out). The codegen's
-    # (dict, key, kind) record now carries a word key under a 'word' kind, and
-    # each twin runs `_kw_kind`'s three-arm dispatch where the char* spelling
-    # cast the word to a C string pointer and dereferenced it — the escaping
-    # read's SIGSEGV. The other SEVEN are pre-existing unledgered drift this
-    # landing's `--fix` repaired: the six `mojo_template_*` t-string entries
-    # (0578c9397, PEP 750) and `mojo_interpolation_new` (6159f08cc) merged
-    # without a rung, so the ladder said 976 while the live header read 983 —
-    # rthdrscan was red on the count alone before this landing.
-    # 920 -> 923 (2026-12-02, the funcs class): `mojo_list_append_list_key` (a tuple sort key
-    # ordered elementwise) and `mojo_min_kinded` / `mojo_max_kinded` (min/max by element kind).
-    # 918 -> 920 (2026-12-02, stage 5c E2): the word-key twins `mojo_dict_get_int_or_kw`
-    # and `mojo_dict_get_or_tagged_kw` of the two defaulted getters.
-    # 916 -> 918 (2026-12-02, stage 5c E2): `mojo_dict_subscript_tagged` (every kind boxed
-    # for an identity or truth test on a dict entry) and `mojo_dict_get_int_or` /
-    # `mojo_dict_get_or_tagged` (d.get(key, default) in one lookup, int and mixed domains).
-    # 915 -> 916 (2026-12-01, stage 5c E1): ONE name, `mojo_word_is_bool`, the
-    # identity test for `x is True` / `x is False` on a tagged word.
-    # 914 -> 915 (2026-12-01, the None test on a dict entry): ONE name,
-    # `mojo_dict_subscript_tagged`, the dict read with every kind boxed.
-    # 913 -> 914 (2026-12-01, the None-keeping untyped element read for `== None`
-    # against a box): ONE name, `mojo_list_get_untyped_keep_none`, the twin of
-    # `mojo_list_get_untyped` that keeps a None element as its box.
-    # 909 -> 913 (2026-12-01, the self-hosted codegen fixes b148273ce, fbe410968,
-    # 61a69d2ee): FOUR names, read off the header by diffing the scan at
-    # c75e75fbf^ (908) against HEAD (913), none removed:
-    #   +1  `mojo_register_struct_repr` (b148273ce) — the cross-module struct
-    #       repr hook, `fn(word)` -> the struct's repr text or NULL.
-    #   +1  `mojo_repr_box` (b148273ce) — repr() of a tagged box word, NULL
-    #       when the word is not a box.
-    #   +1  `mojo_repr_struct_word` (fbe410968, "struct values in a dict print
-    #       as structs") — no header comment; the commit subject is the record.
-    #   +1  `mojo_dict_str_slot` (61a69d2ee, "dict str() of a slot: its own text,
-    #       not its repr") — no header comment; the commit subject is the record.
-    # The prose figures were rewritten from this scan by `--fix`.
+    for header, want in (('fire_runtime.h', 892),   # --fix writes the live figure
     # 622 -> 623 (2026-10-30, merging master in): ONE name, read off the call
     # on the MERGED header, which is the whole delta — the two sides of this
     # merge share the other 622, and the branch's 616 -> 622 rung above already
@@ -1103,19 +958,6 @@ CENSUS_QUOTES = (
     ('FORMAL.md',
      r'\| `fire_runtime\.h` (\d+), `fire_sqlite3\.h`',
      ('fire_runtime_h',)),
-    # The per-header breakdown's OTHER moved figure. `fire_runtime_h` above
-    # was the only per-header count in this table, so when
-    # `fire_async_runtime.h` grew 16 -> 19 (the dyn-async registry,
-    # 8bb30c2fe) `--fix` could not write it and `formal-doc-truth` stayed red
-    # on a figure no tool owned: master's own recount (1125 / 550 / 1006,
-    # landed 2026-12-09) moved every figure --fix DOES own and left this one
-    # at 16, the exact gap this row closes. The three new names:
-    # `mojo_dyn_async_register` (the ops struct crosses in) and
-    # `mojo_dyn_async_lookup` (it crosses out as the return) are box-shaped,
-    # `mojo_dyn_async_unregister` (`void *` in, void out) is word-shaped.
-    ('FORMAL.md',
-     r'`fire_async_runtime\.h` (\d+)',
-     ('fire_async_runtime_h',)),
     ('FORMAL.md',
      r'\| \*\*word in, word out\*\* \| \*\*(\d+)\*\* \|',
      ('word',)),
@@ -1266,8 +1108,6 @@ def live_census():
         'sqlite_total': len(sqlite),
         'fire_runtime_h': len(reflect.collect_runtime_exports_h(
             os.path.join(hdr_dir, 'fire_runtime.h'))),
-        'fire_async_runtime_h': len(reflect.collect_runtime_exports_h(
-            os.path.join(hdr_dir, 'fire_async_runtime.h'))),
     }
 
 

@@ -50,7 +50,6 @@ import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_exprs as gex
 import mojo.backend_gimple.cpp_core as gcc_
-from mojo.ir.instr import Instr, render_lines
 import mojo.middle.coro as gimple_gen_coro
 def _cpp_declared_type(gen, node) -> str | None:
     """C++ type of a node for `in`/`not in` dispatch, when it is a plain
@@ -150,36 +149,34 @@ def _cpp_is_callable_value_expr(gen, node) -> bool:
     return False
 
 
-def _cpp_dict_key_access(gen, idx_node, idx_cpp: str) -> tuple[str, str]:
-    """The (suffix, key) pair a coroutine-body dict access (the SubscriptExpr
-    read/write branches and the `.get()` arm of _cpp_expr/_cpp_stmt) passes to
-    the runtime. Append `suffix` to the dict helper's base name and pass `key`:
-
-    * a str index (or a `(char *)` spelling, e.g. a range-for over a
-      string-literal tuple, which binds `const char *`) -> ``('', '(char *)(k)')``,
-      the plain `char *` helpers;
-    * anything else -- an Int, a bool, a tuple/container -> ``('_kw',
-      '(int64_t)(k)')``, the `_kw` twin taking the raw key word.
-
-    The second arm is load-bearing. An integer key lives in the runtime's
-    integer domain, which `_dict_lookup` reaches only through a key the
-    integer-text conversion registered (`mojo_int_str_transient`). A fresh
-    `mojo_str_from_int(k)` is an unregistered content string, so it NEVER
-    matches a slot the plain path stored: `cls._value_map.get(k)` inside a
-    compiled generator missed every entry and yielded NULL. The `_kw` twins
-    (`_kw_kind`) classify the word the same way the plain path's
-    `mojo_dict_get_boxed_kw` does, so the two paths read one slot.
-
-    This is a fresh, self-contained helper rather than _char_to_cstr: that
-    method is stateful (it emits GIMPLE lines into the PLAIN path's buffer),
-    incompatible with this emitter's text-line-based .cpp translation.
+def _cpp_dict_key_expr(gen, idx_node, idx_cpp: str) -> str:
+    """Coerce a coroutine-body subscript INDEX expression to a real
+    MojoDict* key (always char *), for the SubscriptExpr read/write
+    branches of _cpp_expr/_cpp_stmt. Mirrors the plain (non-generator)
+    GIMPLE path's own _char_to_cstr convention -- a string index is
+    used directly, an int index is stringified via mojo_str_from_int
+    (a real Int dict key, e.g. `Dict[Int, V]`'s `d[k]`) -- but is a
+    fresh, self-contained implementation rather than calling
+    _char_to_cstr itself: that method is stateful (emits GIMPLE lines
+    via self._new_val/self._emit into the PLAIN path's own emission
+    buffer/temp-numbering), incompatible with this coroutine emitter's
+    separate text-line-list-based .cpp translation (_cpp_expr/_cpp_stmt
+    return plain strings, no shared emission state) -- reusing it here
+    would silently interleave two different emitters' internal state.
+    `mojo_str_from_int` itself is a pure runtime call, safe to use
+    inline in a C++ expression position unlike _char_to_cstr's
+    SSA-temp-based emission style.
     """
     self_fields = getattr(gen, '_cpp_gen_self_fields', None)
     ictype = gimple_exprtypes._infer_simple_expr_ctype(
         idx_node, gen._cpp_declared, self_fields, gen._async_api)
     if gimple_ctypes.TypeLattice.is_cstr(ictype):
-        return "", f"(char *)({idx_cpp})"
-    return "_kw", f"(int64_t)({idx_cpp})"
+        # An explicit (char *) cast: a range-for over a string-literal
+        # tuple (`for k in ("a", "b"):`) binds its target to
+        # `const char *` (C++ braced-init-list element type), and the
+        # runtime dict helpers take plain `char *` keys.
+        return f"(char *)({idx_cpp})"
+    return f"mojo_str_from_int((int64_t)({idx_cpp}))"
 
 def _cpp_fresh_name(gen, prefix: str = "_mg_t") -> str:
     """Generate a unique C++ variable name for the generator body."""
@@ -188,11 +185,11 @@ def _cpp_fresh_name(gen, prefix: str = "_mg_t") -> str:
 
 
 def _cpp_stmt_with_break_flag(gen, s, declared: dict, indent: str,
-                               brk_var: str) -> list[Instr]:
+                               brk_var: str) -> list[str]:
     """Like _cpp_stmt but intercepts BreakStmt to set brk_var = true before
     breaking, so while/else can detect whether the loop exited via break."""
     if isinstance(s, gimple_ctypes.BreakStmt):
-        return [gcc_._cpp_assign_line(brk_var, 'true', indent), gcc_._cpp_ir_line(indent, 'break')]
+        return [f"{indent}{brk_var} = true;", f"{indent}break;"]
     return gen._cpp_stmt(s, declared, indent)
 
 
@@ -277,84 +274,7 @@ def _cpp_iterable_is_delegatable_generator_call(gen, iterable) -> bool:
     return False
 
 
-def _cpp_match_struct_tagged(gen, s, declared: dict, indent: str, names) -> list[Instr]:
-    """`match <name>:` where `<name>` is a STRUCT-tagged word (a `for` loop over a
-    generator that yields instances of several structs). Each `case C():` tests
-    the box's type tag and narrows `<name>` to `C *` for its body; `case _:` is
-    the wildcard. Only attribute reads of the narrowed name are compiled (see
-    cpp_core._cpx_member_expr); any other use of the name in the body is refused,
-    because the word is not a pointer until a class pattern has said which struct."""
-    name = s.subject.name
-    lines = []
-    for match_case in s.cases:
-        is_wildcard = not match_case.patterns or any(
-            isinstance(p, gimple_ctypes.IdentExpr) and p.name == '_' for p in match_case.patterns)
-        cls = None
-        if is_wildcard:
-            lines.append(gcc_._cpp_ir_line(indent, 'else'))
-        else:
-            p = match_case.patterns[0] if len(match_case.patterns) == 1 else None
-            if not (isinstance(p, gimple_ctypes.CallExpr) and isinstance(p.func, gimple_ctypes.IdentExpr)
-                    and not p.args and p.func.name in names):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"`match {name}:` over a value that holds instances of several "
-                    f"structs ({', '.join(sorted(names))}): only `case <Struct>():` "
-                    "for one of those structs, and `case _:`, are compiled")
-            cls = p.func.name
-            lines.append(gcc_._cpp_ir_line(
-                indent, 'if',
-                f"mojo_read_type_tag(mojo_box_ptr_word({name})) == "
-                f"(int64_t){gimple_exprtypes._struct_type_id(cls)}"))
-        if cls is not None:
-            _check_struct_tag_body(match_case.body, name)
-        prev_narrow = gen._cpp_struct_narrow.get(name)
-        prev_decl = declared.get(name)
-        if cls is not None:
-            # The body's own type inference sees `C *`, so `item.title` types as
-            # the field it is; the C name itself is still the word (see
-            # cpp_core._cpx_member_expr for the unboxing read).
-            gen._cpp_struct_narrow[name] = cls
-            declared[name] = f"{cls} *"
-        try:
-            for st in match_case.body:
-                lines.extend(gen._cpp_stmt(st, declared, indent + '    '))
-        finally:
-            if prev_narrow is None:
-                gen._cpp_struct_narrow.pop(name, None)
-            else:
-                gen._cpp_struct_narrow[name] = prev_narrow
-            if prev_decl is None:
-                declared.pop(name, None)
-            else:
-                declared[name] = prev_decl
-        lines.append(gcc_._cpp_ir_line(indent, 'end'))
-    return lines
-
-
-def _check_struct_tag_body(body, name: str) -> None:
-    """Refuse a `case C():` body that uses the struct-tagged `name` other than as
-    the object of an attribute read: a bare read, a method call on it, or passing it
-    on would read the box where a struct pointer is meant."""
-    nodes = [n for st in body for n in coro_mod._walk(st)]
-    field_objs = set()
-    method_objs = set()
-    for n in nodes:
-        if isinstance(n, gimple_ctypes.MemberExpr) and isinstance(n.obj, gimple_ctypes.IdentExpr) \
-                and n.obj.name == name:
-            field_objs.add(id(n.obj))
-        if (isinstance(n, gimple_ctypes.CallExpr) and isinstance(n.func, gimple_ctypes.MemberExpr)
-                and isinstance(n.func.obj, gimple_ctypes.IdentExpr) and n.func.obj.name == name):
-            method_objs.add(id(n.func.obj))
-    for n in nodes:
-        if isinstance(n, gimple_ctypes.IdentExpr) and n.name == name and (
-                id(n) not in field_objs or id(n) in method_objs):
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"`{name}` is read other than as `{name}.<field>` inside its "
-                "`case` body (a method call, or the whole value); only fields of the "
-                "matched struct are compiled")
-
-
-def _cpp_match_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
+def _cpp_match_stmt(gen, s, declared: dict, indent: str) -> list[str]:
     """`match subject: case p: ... case _: ...` inside a generator body.
     Lowers to a chain of if/else comparisons (switch-style equality),
     mirroring _gen_stmt_MatchStmt's dispatch: each case's patterns are
@@ -363,45 +283,36 @@ def _cpp_match_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     (parsed as CallExpr) is approximated as a truthy-subject check with
     `x` bound to the subject — good enough for dataclasses._get_slots's
     `case None:` / `case str(slot):` idiom."""
-    if (isinstance(s.subject, gimple_ctypes.IdentExpr)
-            and s.subject.name in gen._cpp_struct_tagged_names):
-        return _cpp_match_struct_tagged(
-            gen, s, declared, indent, gen._cpp_struct_tagged_names[s.subject.name])
     subj = gen._cpp_expr(s.subject)
     lines = []
     for i, match_case in enumerate(s.cases):
         is_wildcard = not match_case.patterns or any(
             isinstance(p, gimple_ctypes.IdentExpr) and p.name == '_' for p in match_case.patterns)
         if is_wildcard:
-            lines.append(gcc_._cpp_ir_line(indent, 'else'))
+            lines.append(f"{indent}else {{")
         else:
             conds = []
             for p in match_case.patterns:
-                if isinstance(p, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(p.name):
+                if isinstance(p, gimple_ctypes.IdentExpr) and p.name == 'None':
                     conds.append(f"({subj} == 0)")
                 elif isinstance(p, gimple_ctypes.CallExpr) and isinstance(p.func, gimple_ctypes.IdentExpr):
-                    # class pattern `case C(x)`: bind the capture, and test the
-                    # type exactly as `isinstance(subject, C)` does. The class
-                    # pattern IS a type test; a truthiness check on the subject
-                    # answered "is non-null", so every value matched every case.
+                    # class pattern `case str(x)`: bind the capture, match if truthy
                     if p.args and isinstance(p.args[0], gimple_ctypes.IdentExpr):
                         declared[p.args[0].name] = 'int64_t'
-                        lines.append(gcc_._cpp_assign_line(p.args[0].name, subj, indent))
-                    conds.append(gen._cpp_expr(gimple_ctypes.CallExpr(
-                        func=gimple_ctypes.IdentExpr('isinstance'),
-                        args=[s.subject, gimple_ctypes.IdentExpr(p.func.name)])))
+                        lines.append(f"{indent}{p.args[0].name} = {subj};")
+                    conds.append(f"({subj} != 0)")
                 else:
                     conds.append(f"({subj} == {gen._cpp_expr(p)})")
             cond = ' || '.join(conds)
-            lines.append(gcc_._cpp_ir_line(indent, 'if', cond))
+            lines.append(f"{indent}if ({cond}) {{")
         for st in match_case.body:
             lines.extend(gen._cpp_stmt(st, declared, indent + '    '))
-        lines.append(gcc_._cpp_ir_line(indent, 'end'))
+        lines.append(f"{indent}}}")
     return lines
 
 
 def _cpp_except_handler_body(gen, handler, caught_var: str, declared: dict,
-                              indent: str) -> list[Instr]:
+                              indent: str) -> list[str]:
     """Emit one `except ...:` handler's binding + body as C++ lines,
     nested inside the dispatch `if`/`else if` this handler's caller
     (_cpp_try_stmt) already built OUTSIDE the actual `catch` clause (see
@@ -423,7 +334,7 @@ def _cpp_except_handler_body(gen, handler, caught_var: str, declared: dict,
         # _cpp_raise_stmt), so bind as char * — there is no struct-typed
         # exception payload in this scalar-only generator-body model.
         declared[handler.name] = 'char *'
-        lines.append(gcc_._cpp_ir_line(indent, 'decl', f"char *{handler.name} = {caught_var}.msg"))
+        lines.append(f"{indent}char *{handler.name} = {caught_var}.msg;")
     gen._cpp_reraise_stack.append(caught_var)
     try:
         for st in handler.body:
@@ -478,31 +389,6 @@ def _cpp_tag_yield_sites(body_lines: list, tagged_bases=()):
     if len(kinds) < 2 or kinds == {'int64_t', '_Bool'}:
         return None
     return out
-
-
-def _cpp_tag_struct_yield_sites(body_lines: list):
-    """The body lines with every `co_yield /*Y:obj:<Struct>*/ (<expr>);` site boxed
-    as a STRUCT word (`mojo_box_from_ptr`, a kind-'o' box that carries the instance
-    pointer), for a generator whose yields are instances of two or more different
-    structs. Returns `(lines, sorted struct names)`, or None when the sites are not
-    all struct-instance sites or fewer than two struct names occur (a single struct
-    keeps its own `Struct *` promise and never reaches here)."""
-    names = set()
-    out = []
-    for ln in body_lines:
-        if 'co_yield' not in ln:
-            out.append(ln)
-            continue
-        m = _Y_SITE.search(ln.strip())
-        if m is None or not m.group(2).strip().startswith('obj:'):
-            return None
-        names.add(m.group(2).strip()[len('obj:'):])
-        indent = ln[:len(ln) - len(ln.lstrip())]
-        out.append(f"{indent}{m.group(1)}co_yield mojo_box_from_ptr("
-                   f"(int64_t)(intptr_t)({m.group(3)}));")
-    if len(names) < 2:
-        return None
-    return out, sorted(names)
 
 
 def _delegates_only_to_tagged(gen, fn) -> bool:
@@ -933,7 +819,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         # table: an unstamped node has no evidence of its own, and the
         # table's entry belongs to whichever module ran last.
         _ptr_ev = getattr(fn, '_ptr_evidence', ())
-        if ((gimple_ctypes.TypeLattice.is_cstr(ctype) or (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_dict(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)))
+        if ((gimple_ctypes.TypeLattice.is_cstr(ctype) or ctype in ('MojoList *', 'MojoDict *', 'MojoSet *'))
                 and (pt is None or pt == '')
                 and pn in _ptr_ev
                 and any(isinstance(_n, gimple_ctypes.CallExpr)
@@ -1121,12 +1007,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_gen_self_struct = struct_name
     gen._cpp_gen_self_fields = self_fields
     gen._cpp_declared = declared
-    # Names this unit declared with C++ `auto` (a self-recursive
-    # generator's loop target): they have no ctype in `declared`, but a
-    # READ of one must emit the identifier, not the unknown-name zero
-    # fallback. See `_cpx_ident_expr` and the self-recursive arm beside
-    # `_cp_gen_for_generator`'s `auto {target}` line.
-    gen._cpp_auto_locals = set()
     # Self-recursion context for `yield from <this-same-function>(...)`
     # (_cpp_yield_from) and this function's own value-type inference
     # (_generator_yield_ctype/_yield_from_delegate_ctype, called just
@@ -1282,11 +1162,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # Locals of this unit that hold a TAGGED word (a generator's boxed slot
     # bound by a for loop or `x = next(g)`); see cpp_core._cpp_is_tagged_word_expr.
     gen._cpp_tagged_word_names = set()
-    # Locals of this unit that hold a STRUCT-tagged word (name -> struct names of
-    # its boxes), and the narrowing a `case C():` match puts in force for its body
-    # (name -> C). See cpp_core._cpp_mark_struct_tagged_word / cpp_async._cpp_match_stmt.
-    gen._cpp_struct_tagged_names = {}
-    gen._cpp_struct_narrow = {}
     gen._cpp_param_names = set(gimple_ctypes._as_str(_p[0]) for _p in (fn.params or []))
     # Include captured/extra parameters too (e.g. lifted async closures that
     # capture free function values from enclosing scopes), so that `_cpp_dyn_call_expr`
@@ -1342,7 +1217,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # is skipped, its call stays unresolved, and the whole generator falls
     # back to the honest refusal exactly as before.
     gen._cpp_nested_helper_syms = {}
-    gen._cpp_nested_helper_defaults = {}
     gen._cpp_closure_factory_names = set()
     nested_helper_lines: list[str] = _cpp_compile_nested_sync_helpers(
         gen, fn, base, declared, self_fields, struct_name)
@@ -1355,7 +1229,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     try:
         body_lines: list[str] = []
         for s in fn.body:
-            body_lines.extend(render_lines(gen._cpp_stmt(s, declared, '    ')))
+            body_lines.extend(gen._cpp_stmt(s, declared, '    '))
         # Struct-pointer-yield support: `known_structs` (every struct
         # this compile has a real layout for) validates a "T *" ctype
         # actually names one; `_dict_val_types` maps `self.<field>` (for
@@ -1501,23 +1375,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         # only sites that are each a marked yield or such a delegate.
         _has_tagged_delegate = any(f"co_yield {_tb}_value(" in _bl
                                    for _bl in body_lines for _tb in _tagged_bases)
-        # A generator whose yields are instances of two or more DIFFERENT structs
-        # (the join in `_generator_yield_ctype` made its promise the int64_t word):
-        # box each site by its struct. The for-only consumer rule is checked last,
-        # because it walks the whole module.
-        _struct_tagged = (_cpp_tag_struct_yield_sites(body_lines)
-                          if value_ctype == 'int64_t' and not has_tuple_yield else None)
-        if (_struct_tagged is not None
-                and not coro_mod._struct_tagged_consumers_ok(fn.name)):
-            _struct_tagged = None
-        _struct_tag_names = None
-        if _struct_tagged is not None:
-            body_lines = _struct_tagged[0]
-            value_ctype = 'int64_t'
-            gen._cpp_last_mixed_slots = True
-            _tagged_yield = True
-            _struct_tag_names = _struct_tagged[1]
-        elif ((value_ctype is None
+        if ((value_ctype is None
                 or (gimple_ctypes.TypeLattice.is_cstr(value_ctype)
                     and any('/*Y:bytes*/' in _bl for _bl in body_lines))
                 or any('/*Y:none*/' in _bl for _bl in body_lines)
@@ -1603,7 +1461,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         # must render it as a box (see cpp_core._cpp_is_tagged_word_expr),
         # and the api dict is the only record that crosses modules.
         gen._cpp_last_tagged_yield = _tagged_yield
-        gen._cpp_last_struct_tags = _struct_tag_names
         func_decls = list(gen._cpp_func_scope_decls)
         self_recursed = gen._cpp_gen_self_recursed
         fwd_delegates = list(gen._cpp_fwd_gen_delegates)
@@ -1620,7 +1477,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_str_word_locals = set()
         gen._cpp_module_global_ctypes = None
         gen._cpp_nested_helper_syms = {}
-        gen._cpp_nested_helper_defaults = {}
         gen._cpp_closure_factory_names = set()
         gen._cpp_gen_self_name = None
         gen._cpp_gen_self_base = None
@@ -1633,17 +1489,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_tuple_guarded_yields = None
         gen._cpp_gen_self_recursed = None
         gen._cpp_fwd_gen_delegates = None
-    # A STRUCT yield (`/*Y:obj:..*/`) can only sit in the int64_t word slot through
-    # the struct-tagged path above. If that path declined (a consumer outside a
-    # `for` loop), the promise is still int64_t and the unboxed struct pointer
-    # would not convert to it: refuse here rather than emit that C.
-    if (value_ctype == 'int64_t' and _struct_tag_names is None
-            and any('/*Y:obj:' in _bl for _bl in body_lines)):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            f"{fn.name}: yields instances of two different structs, which is "
-            "only compiled when every consumer is a `for` loop over this "
-            "generator (a `list()`, `next()`, comprehension or `yield from` "
-            "would read the struct's box as a plain word)")
     # The cpp typer types a yield it cannot resolve as int64_t, and that
     # silently truncates a float or prints a bool as 1. The stack-switch
     # kind analysis knows the real kind, so the fallback refuses any yield
@@ -1676,7 +1521,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
             "values must agree on one scalar type (int64_t/double/_Bool) "
             "— they disagree, or one of them's value kind could not be "
             "resolved at all")
-    if (gimple_ctypes.TypeLattice.ends_in_star(value_ctype) and not (gimple_ctypes.TypeLattice.is_set(value_ctype) or gimple_ctypes.TypeLattice.is_dict(value_ctype) or gimple_ctypes.TypeLattice.is_list(value_ctype))
+    if (gimple_ctypes.TypeLattice.ends_in_star(value_ctype) and value_ctype not in ('MojoList *', 'MojoDict *', 'MojoSet *')
             and value_ctype[:-2] in gen.struct_field_types):
         gen._cpp_value_struct_names.add(value_ctype[:-2])
 
@@ -1714,11 +1559,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     for _cpn, _cpt in param_ctypes:
         _call_arg_parts.append(_sig_pn(_cpn))
     call_args = ', '.join(_call_arg_parts)
-    # The `_step` template below emits this fixed message as a `char *`
-    # word (`mojo_exc_msg_set`), so it joins the unit's literal pool like
-    # every other literal that can become a word (_cpp_note_str_literal).
-    gcc_._cpp_note_str_literal(
-        gen, "can't send non-None value to a just-started generator")
     lines = [
         f"struct {promise};",
         f"using {handle_t} = std::coroutine_handle<{promise}>;",
@@ -1909,7 +1749,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     _ret_cts = []
     for _rpn, _rct in param_ctypes:
         _ret_cts.append(_rct)
-    return '\n'.join(render_lines(lines)), value_ctype, base, _ret_cts
+    return '\n'.join(lines), value_ctype, base, _ret_cts
 
 
 _SIG_WORD_CTYPES = frozenset({'int64_t', '_Bool', 'int', 'char *',
@@ -1947,19 +1787,14 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
         if (_api is not None and dv.name in getattr(gen, '_supported_generators', ())
                 and not gimple_ctypes._as_str(_api['base']).startswith('__mgco_')):
             return f"(int64_t)(intptr_t)(void *){_api['base']}_start"
-        # A module FUNCTION named as a default (`_f=upper`, or a compiled
-        # async function `_f=known_cb`): its word cannot be spelled yet. An
-        # async function's bare csym is defined nowhere (its only bodies are
-        # the companion `_mojoasync_*` units), and the async maps are EMPTY
-        # while generator units are generated — so the choice between the
-        # bare csym and `<base>_start` is deferred to assembly, where
-        # `module_gen._cpp_resolve_fnvalue_placeholders` answers it from the
-        # final registrations (the same answer the C-side `_funcptr_` table
-        # gives for that name).
+        # An ORDINARY module function named as a default (`_f=upper`): its C
+        # symbol, resolved at assembly (the overload suffix is final only
+        # then), with the extern declaration registered for the preamble.
         if (_api is None and dv.name in getattr(gen, 'func_param_types', {})
                 and dv.name not in getattr(gen, '_global_var_types', {})
                 and dv.name not in getattr(gen, 'struct_field_types', {})):
-            return f"(int64_t)(intptr_t)(void *)@@FNVALUE:{dv.name}@@"
+            gen._cpp_module_func_refs.add(dv.name)
+            return f"(int64_t)(intptr_t)(void *)@@CSYM:{dv.name}@@"
         # A builtin with a runtime-callable-word implementation: `_open=open`
         # is Tools/c-analyzer's `read_table` default. One unspellable default
         # drops the generator's whole signature (see `_cpp_generator_sig_lines`),
@@ -1972,9 +1807,7 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
     if isinstance(dv, gimple_ctypes.IntLiteral):
         return str(dv.value)
     if isinstance(dv, gimple_ctypes.StringLiteral) and not getattr(dv, 'is_bytes', False):
-        _desc = gimple_ctypes._c_escape(dv.value)
-        gcc_._cpp_note_str_literal(gen, _desc)
-        return f'(int64_t)(intptr_t)"{_desc}"'
+        return f'(int64_t)(intptr_t)"{gimple_ctypes._c_escape(dv.value)}"'
     if (isinstance(dv, gimple_ctypes.MemberExpr)
             and isinstance(dv.obj, gimple_ctypes.IdentExpr)):
         _fv = _RUNTIME_CALLABLE_WORDS.get(f'{dv.obj.name}.{dv.member}')
@@ -1999,7 +1832,7 @@ _BUILTIN_DEFAULT_WORDS = {
 }
 
 
-def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value_ctype,
+def _cpp_generator_sig_lines(gen, fn, base, param_ctypes, cpp_value_ctype,
                              extra_captures, struct_name) -> list:
     """The constructor that registers a free generator's runtime signature
     (parameter names, where the keyword-only ones start, defaults as words, how
@@ -2016,7 +1849,7 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
         return []
     _vk = {'int64_t': 0, '_Bool': 1, 'double': 2, 'char *': 3}.get(cpp_value_ctype)
     if _vk is None:
-        if (gimple_ctypes.TypeLattice.is_set(cpp_value_ctype) or gimple_ctypes.TypeLattice.is_dict(cpp_value_ctype) or gimple_ctypes.TypeLattice.is_list(cpp_value_ctype)):
+        if cpp_value_ctype in ('MojoList *', 'MojoDict *', 'MojoSet *'):
             _vk = 4
         else:
             return []
@@ -2281,7 +2114,6 @@ def _compile_nested_generator_closures(gen, outer_fn: gimple_ctypes.FunctionDef,
             'params': param_ctypes, 'captures': caps,
             'nested_name': inner.name,
             'tagged': gen._cpp_last_tagged_yield,
-            'struct_tags': getattr(gen, '_cpp_last_struct_tags', None),
             'tuple_slot_ctypes': getattr(gen, '_cpp_last_tuple_slot_ctypes', None),
             'mixed_slots': bool(getattr(gen, '_cpp_last_mixed_slots', False)),
         }
@@ -2420,14 +2252,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
     _self_ctype = f"{struct_name} *" if struct_name else None
     _trusted = gcc_._cpp_trusted_fn_return_types(gen)
 
-    def _helper_param_defaults(d: gimple_ctypes.FunctionDef, params: list) -> list:
-        """`[(param name, default AST node or None)]` for every parameter of
-        helper `d`, in signature order. The C signature has no default
-        arguments, so a call site that omits a slot needs the declared default
-        to pad it (`cpp_core._cpp_nested_helper_call_args`)."""
-        _dflts = getattr(d, 'param_defaults', None) or {}
-        return [(pn, _dflts.get(pn)) for pn, _ in params]
-
     def _infer_helper_param_ctypes(d: gimple_ctypes.FunctionDef):
         """Per-parameter ctype for nested helper `d`: its annotation when
         that resolves to a supported scalar/string/container ctype, else
@@ -2454,7 +2278,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             usage = {}
         for i, (pn, pt) in enumerate(d.params or []):
             ann = gen._param_ctype(pn, pt, d) if pt is not None else None
-            if gimple_ctypes.TypeLattice.is_c_int(ann):
+            if ann == 'int':
                 ann = 'int64_t'
             if pt is not None and ann in _HELPER_SCALAR_CTYPES:
                 out.append((pn, ann))
@@ -2468,7 +2292,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                     cargs[i], kmap, self_fields, gen._async_api, None,
                     _known_structs, None, gen.func_return_types, _trusted,
                     self_struct_ctype=_self_ctype)
-                if gimple_ctypes.TypeLattice.is_c_int(t):
+                if t == 'int':
                     t = 'int64_t'
                 seen.add(t if t in _HELPER_SCALAR_CTYPES else None)
             if len(seen) == 1 and None not in seen:
@@ -2482,7 +2306,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             # the same signal `_param_ctype` consults for module-level
             # unannotated params.
             u = usage.get(pn)
-            u = 'int64_t' if gimple_ctypes.TypeLattice.is_c_int(u) else u
+            u = 'int64_t' if u == 'int' else u
             if u in _HELPER_SCALAR_CTYPES:
                 out.append((pn, u))
             else:
@@ -2508,7 +2332,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                 r.value, hdecl, self_fields, gen._async_api, None,
                 _known_structs, None, gen.func_return_types, _trusted,
                 self_struct_ctype=_self_ctype)
-            if gimple_ctypes.TypeLattice.is_c_int(t):
+            if t == 'int':
                 t = 'int64_t'
             if t not in _HELPER_SCALAR_CTYPES:
                 return None
@@ -2534,7 +2358,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         sv_mod_globals = getattr(gen, '_cpp_module_global_ctypes', None)
         sv_kw = dict(gen._cpp_kw_param_renames or {})
         gen._cpp_declared = hdecl
-        gen._cpp_auto_locals = set()
         gen._cpp_emit_kind = 'helper'
         gen._cpp_func_scope_decls = []
         gen._cpp_gen_self_struct = struct_name
@@ -2548,7 +2371,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         try:
             lines = []
             for st in body:
-                lines.extend(render_lines(gen._cpp_stmt(st, hdecl, '    ')))
+                lines.extend(gen._cpp_stmt(st, hdecl, '    '))
             hoist = list(gen._cpp_func_scope_decls)
         except gimple_exprtypes._UnsupportedGeneratorShape:
             # Covers _UnsupportedAsyncShape too (subclass).
@@ -2595,12 +2418,12 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         # pointer-shaped (str/list/dict/struct pointers) in addition to int64.
         if len(params_C) > 4:
             return False
-        if any(gimple_ctypes.TypeLattice.is_void(ct) or ct is None for _, ct in params_C):
+        if any(ct == 'void' or ct is None for _, ct in params_C):
             return False
         # For now, allow int64_t and pointer types
         for _, ct in params_C:
-            ct_n = 'int64_t' if gimple_ctypes.TypeLattice.is_c_int(ct) else ct
-            if not gimple_ctypes.TypeLattice.is_word(ct_n) and not (isinstance(ct_n, str) and gimple_ctypes.TypeLattice.ends_with_star(ct_n)):
+            ct_n = 'int64_t' if ct == 'int' else ct
+            if not gimple_ctypes.TypeLattice.is_word(ct_n) and not (isinstance(ct_n, str) and ct_n.endswith('*')):
                 return False
         if any(isinstance(x, gimple_ctypes.NonlocalStmt)
                for x in gimple_exprtypes._walk_own_body(C.body)):
@@ -2623,13 +2446,13 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         if f_emit is None:
             return False
         hC = dict(hF)
-        hC.update({pn: (ct if not gimple_ctypes.TypeLattice.is_c_int(ct) else 'int64_t') for pn, ct in params_C})
+        hC.update({pn: (ct if ct != 'int' else 'int64_t') for pn, ct in params_C})
         c_ret = _helper_return_ctype(C.body, hC)
         if c_ret is None:
             return False
-        c_ret_n = 'int64_t' if gimple_ctypes.TypeLattice.is_c_int(c_ret) else c_ret
+        c_ret_n = 'int64_t' if c_ret == 'int' else c_ret
         # Allow int64_t and pointer types as returns
-        if not gimple_ctypes.TypeLattice.is_void(c_ret_n) and not gimple_ctypes.TypeLattice.is_word(c_ret_n) and not (isinstance(c_ret_n, str) and gimple_ctypes.TypeLattice.ends_with_star(c_ret_n)):
+        if c_ret_n != 'void' and not gimple_ctypes.TypeLattice.is_word(c_ret_n) and not (isinstance(c_ret_n, str) and c_ret_n.endswith('*')):
             return False
         c_kw = _helper_kw_renames(params_C)
         c_emit = _emit_helper_body(C.body, hC, c_kw)
@@ -2637,8 +2460,8 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             return False
         # Build typed callable
         try:
-            c_param_list = [(ct if not gimple_ctypes.TypeLattice.is_c_int(ct) else 'int64_t') for _, ct in params_C]
-            callable_ct = gimple_ctypes.callable_ctype(c_param_list, c_ret_n if not gimple_ctypes.TypeLattice.is_void(c_ret_n) else 'int64_t')
+            c_param_list = [(ct if ct != 'int' else 'int64_t') for _, ct in params_C]
+            callable_ct = gimple_ctypes.callable_ctype(c_param_list, c_ret_n if c_ret_n != 'void' else 'int64_t')
         except Exception:
             callable_ct = (gimple_ctypes._CPP_CALLABLE_CTYPE_1ARG if params_C
                            else gimple_ctypes._CPP_CALLABLE_CTYPE)
@@ -2650,7 +2473,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         # Pass through as-is for pointers, int64_t for ints
         sig_C_list = []
         for pn, ct in params_C:
-            pct = ct if not gimple_ctypes.TypeLattice.is_c_int(ct) else 'int64_t'
+            pct = ct if ct != 'int' else 'int64_t'
             pct_cpp = gimple_exprtypes._c_to_cpp_scalar_type(pct)
             sig_C_list.append(f"{pct_cpp} {c_kw.get(pn, pn)}")
         sig_C = ', '.join(sig_C_list)
@@ -2661,11 +2484,11 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                    f"return (*({callable_ct} *)env)({call_args}); }}")
         block = [f"static int64_t {csym} ({sig_F}) {{"]
         block += [f"    {x}" for x in f_emit[0] + f_emit[1]]
-        cpp_ret_c = gimple_exprtypes._c_to_cpp_scalar_type(c_ret_n) if not gimple_ctypes.TypeLattice.is_void(c_ret_n) else 'int64_t'
+        cpp_ret_c = gimple_exprtypes._c_to_cpp_scalar_type(c_ret_n) if c_ret_n != 'void' else 'int64_t'
         block.append(f"    {callable_ct} *_clo = new {callable_ct}([=]({sig_C}) mutable -> {cpp_ret_c} {{")
         block += [f"        {x}" for x in c_emit[0] + c_emit[1]]
-        if not gimple_ctypes.TypeLattice.is_void(cpp_ret_c):
-            dflt = 'nullptr' if gimple_ctypes.TypeLattice.ends_with_star(cpp_ret_c) else '0'
+        if cpp_ret_c != 'void':
+            dflt = 'nullptr' if cpp_ret_c.endswith('*') else '0'
             block.append(f"        return ({cpp_ret_c}){dflt};  /* fallthrough guard */")
         else:
             pass  # void case shouldn't happen if we require returns, but handle
@@ -2674,7 +2497,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         block.append("}")
         defs.extend(block)
         gen._cpp_nested_helper_syms[F.name] = csym
-        gen._cpp_nested_helper_defaults[F.name] = _helper_param_defaults(F, params_F)
         gen._cpp_closure_factory_names.add(F.name)
         reg_rettypes[F.name] = 'int64_t'
         return True
@@ -2729,7 +2551,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             return False
         hoist, hbody = emitted
         csym = f"{base}_h_{gimple_ctypes._safe_name(d.name)}"
-        cpp_ret = ('void' if gimple_ctypes.TypeLattice.is_void(ret_ct)
+        cpp_ret = ('void' if ret_ct == 'void'
                    else gimple_exprtypes._c_to_cpp_scalar_type(ret_ct))
         sig = ', '.join(
             f"{gimple_exprtypes._c_to_cpp_scalar_type(ct)} {kw_renames.get(pn, pn)}"
@@ -2738,14 +2560,13 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         block = [f"static {cpp_ret} {csym} ({sig}) {{"]
         block += [f"    {x}" for x in hoist]
         block += hbody
-        if not gimple_ctypes.TypeLattice.is_void(cpp_ret):
-            _dflt = 'nullptr' if gimple_ctypes.TypeLattice.ends_with_star(cpp_ret) else '0'
+        if cpp_ret != 'void':
+            _dflt = 'nullptr' if cpp_ret.endswith('*') else '0'
             block.append(f"    return ({cpp_ret}){_dflt};  /* fallthrough guard */")
         block.append("}")
         defs.extend(block)
         gen._cpp_nested_helper_syms[d.name] = csym
-        gen._cpp_nested_helper_defaults[d.name] = _helper_param_defaults(d, params)
-        reg_rettypes[d.name] = ret_ct if not gimple_ctypes.TypeLattice.is_void(ret_ct) else 'int64_t'
+        reg_rettypes[d.name] = ret_ct if ret_ct != 'void' else 'int64_t'
         return True
 
     for d in targets:
@@ -2785,33 +2606,7 @@ def _compute_nested_closure_captures(gen, inner: gimple_ctypes.FunctionDef, oute
         inner_params.add(_pn.lstrip('*'))
     declared_vars = gimple_codegen._declared_vars_body(inner.body)
     free = used - inner_params - declared_vars
-    # An enclosing function/method's `*args`/`**kwds` parameters are keyed
-    # in `outer_scope` WITH their asterisks (`*args`, `**kwds`), while a
-    # nested closure that reads them spells the bare name (`args`, `kwds`).
-    # Without this normalization the lookup below silently DROPS them, so a
-    # nested `async def _exit_wrapper(...): await callback(*args, **kwds)`
-    # (contextlib's AsyncExitStack._create_async_cb_wrapper) compiled to
-    # `mojo_dyn_call` over an UNDECLARED `args`, a hard g++ error. Keep the
-    # original asterisked entries too, so a capture name that genuinely is
-    # `*args` still resolves.
-    _lookup = {}
-    for _lk, _lv in outer_scope.items():
-        _lookup[_lk] = _lv
-        # A `*args` / `**kwds` enclosing parameter's packed container type
-        # is the capture's real type, not whatever scalar `_resolve_type`
-        # answered for its (absent) annotation: the nested unit reads
-        # `args` as a `MojoList *` (dyn-call spreads) and `kwds` as a
-        # `MojoDict *`, and every consumer of the capture list (the
-        # `_start` signature, the value-closure env, the C-side
-        # `_make_closure` prototype) must agree with the enclosing
-        # function's own packed parameter types.
-        if _lk.startswith('**'):
-            _lookup[_lk.lstrip('*')] = 'MojoDict *'
-        elif _lk.startswith('*'):
-            _lookup[_lk.lstrip('*')] = 'MojoList *'
-        else:
-            _lookup[_lk.lstrip('*')] = _lv
-    return [(v, _lookup[v]) for v in sorted(free) if v in _lookup]
+    return [(v, outer_scope[v]) for v in sorted(free) if v in outer_scope]
 
 
 def _enclosing_scope_with_locals(gen, outer_fn: gimple_ctypes.FunctionDef) -> dict:
@@ -2885,21 +2680,6 @@ def _enclosing_scope_with_locals(gen, outer_fn: gimple_ctypes.FunctionDef) -> di
          disagreeing with the real one again."""
     scope: dict = {}
     for pname, ptype in (outer_fn.params or []):
-        # A `*args` / `**kwds` parameter keeps its asterisked key and its
-        # PACKED container type here, exactly as the module_gen closure
-        # passes key it: stripping the asterisks first (as this loop did)
-        # made `_param_ctype` answer the scalar box for the bare name, so
-        # a nested def capturing `args`/`kwds` was threaded an `int64_t`
-        # capture while the enclosing parameter (and every consumer of
-        # the capture list) is a `MojoList *` / `MojoDict *`.
-        # `_compute_nested_closure_captures` normalizes the asterisked
-        # key to the bare name the nested body reads.
-        if pname.startswith('**'):
-            scope[pname] = 'MojoDict *'
-            continue
-        if pname.startswith('*'):
-            scope[pname] = 'MojoList *'
-            continue
         pname = pname.lstrip('*')
         # THE SAME resolver the enclosing function's own C signature uses
         # (_gen_cpp_generator_unit's own param loop calls it per param):
@@ -2959,8 +2739,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
                         base_name_override: str | None = None,
                         scope_prefix: str | None = None,
                         enclosing_scope: str | None = None,
-                        mut_capture_names: frozenset = frozenset(),
-                        struct_name: str | None = None) -> tuple[str, str, str, list]:
+                        mut_capture_names: frozenset = frozenset()) -> tuple[str, str, str, list]:
     """Step B of the compiled-path async/await codegen project (the
     async-function sibling of _gen_cpp_generator_unit, which Step B's
     planning deliberately decided should be a SEPARATE method/promise
@@ -3174,21 +2953,8 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
             declared[_pn] = _pct[:-2]
         else:
             declared[_pn] = _pct
-    # An async METHOD (gen_module's pass-2 loop supplies `struct_name`
-    # for one) gets the same self-struct context a generator method
-    # gets (see `_gen_cpp_generator_unit`): `self.<field>` reads then
-    # resolve against the owning struct's registered field types
-    # instead of falling through to the dynamic `mojo_getattr_any`
-    # word read -- which cannot see a compiled struct's fields (its
-    # per-unit dispatcher only answers dynamic attributes) and raised
-    # AttributeError for a field a sync `__init__` had just stored.
-    # The `self` PARAMETER keeps its existing word ctype (int64_t) in
-    # the signature -- every caller already passes the receiver as a
-    # word -- so `_cpx_member_expr` casts it back to the struct
-    # pointer for the field read itself. Free functions keep None.
-    gen._cpp_gen_self_struct = struct_name
-    gen._cpp_gen_self_fields = (gen.struct_field_types.get(struct_name)
-                                if struct_name else None)
+    gen._cpp_gen_self_struct = None
+    gen._cpp_gen_self_fields = None
     gen._cpp_emit_kind = 'async'
     # See _cpp_expr's IdentExpr case / _cpp_stmt's AssignStmt/
     # AugAssignStmt cases: every read/write of a name in this set is
@@ -3211,17 +2977,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # emitter path never sets (unlike ordinary gen_func/gen_stmt
     # compiles) -- see that AwaitExpr case's own comment.
     gen._cpp_async_enclosing_scope = enclosing_scope
-    # The name of the function whose body this unit emits (`fn` itself, not
-    # its enclosing scope). `_cpx_await_expr` keys a nested `async def` that
-    # this body awaits by `<this name>::<nested>` in `_nested_async_api`.
-    gen._cpp_async_unit_name = fn.name
     gen._cpp_declared = declared
-    # Names this unit declared with C++ `auto` (a self-recursive
-    # generator's loop target): they have no ctype in `declared`, but a
-    # READ of one must emit the identifier, not the unknown-name zero
-    # fallback. See `_cpx_ident_expr` and the self-recursive arm beside
-    # `_cp_gen_for_generator`'s `auto {target}` line.
-    gen._cpp_auto_locals = set()
     func_decls: list[str] = []
     gen._cpp_func_scope_decls = []
     # The async unit's twin of the generator unit's own map, seeded before
@@ -3232,7 +2988,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     try:
         body_lines: list[str] = []
         for s in fn.body:
-            body_lines.extend(render_lines(gen._cpp_stmt(s, declared, '    ')))
+            body_lines.extend(gen._cpp_stmt(s, declared, '    '))
         # The single scalar type every `return <expr>` in fn's own body
         # must agree on -- reuses _generator_yield_ctype's exact same
         # walk-and-unify logic (it only ever looks at ReturnStmt/
@@ -3266,28 +3022,17 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
                     _closure_api_scoped[_cak[1]] = _cav
         # Struct-pointer-return support (mirrors _gen_cpp_generator_
         # unit's identical widening — see that call site's own comment
-        # and _infer_simple_expr_ctype's docstring): a free async
-        # function has no `self_fields`; an async METHOD passes its
-        # owning struct's fields (see the `struct_name` setup above),
-        # so `return self.<field>` infers the field's real type the
-        # same way a generator method's does. (`dict_val_types` still
-        # has nothing to key from here.) `self_struct_ctype` mirrors
-        # the generator unit's identical argument (cpp_async.py's
-        # `_gen_cpp_generator_unit` passes `f"{struct_name} *"`) so a
-        # bare `return self` — Lib/contextlib.py's `__aenter__` shape —
-        # resolves to the receiver's struct pointer instead of None.
-        # The EMISSION side casts the word-typed `self` parameter back
-        # to that pointer at the `co_return` site (see
-        # `_cps_return_stmt_no_finally`'s async arm): the signature
-        # keeps `self` as the word every caller already passes.
+        # and _infer_simple_expr_ctype's docstring): an async function
+        # has no `self_fields` (never struct-scoped here), so only the
+        # struct-typed-PARAMETER + struct-method-call-chain shape
+        # applies (`known_structs`/`method_return_types`); no
+        # `dict_val_types` (nothing to key it from with self_fields=
+        # None).
         value_ctype = gimple_exprtypes._generator_yield_ctype(
-            fn, declared, generator_api=None,
-            self_fields=(gen.struct_field_types.get(struct_name)
-                         if struct_name else None),
+            fn, declared, generator_api=None, self_fields=None,
             async_api=gen._async_api, closure_api=_closure_api_scoped,
             known_structs=frozenset(gen.struct_field_types.keys()),
             method_return_types=gen.func_return_types,
-            self_struct_ctype=(f"{struct_name} *" if struct_name else None),
             module_global_types=getattr(gen, '_cpp_module_global_ctypes', None),
             **_home_generator_context(gen))
         # Step I: an async function whose body NEVER reaches an
@@ -3314,7 +3059,6 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         gen._cpp_gen_self_struct = None
         gen._cpp_gen_self_fields = None
         gen._cpp_async_enclosing_scope = None
-        gen._cpp_async_unit_name = None
         gen._cpp_declared = None
         gen._cpp_func_scope_decls = None
         gen._cpp_list_local_elem_types = {}
@@ -3370,8 +3114,9 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # MojoList*/MojoDict*/MojoSet*/MojoBytes*, char *, struct pointers,
     # etc.) are stored in the coroutine promise's result slot and read back
     # unchanged by awaiters/consumers.
-    if (not gimple_ctypes.TypeLattice.is_void(value_ctype) and gimple_ctypes.TypeLattice.ends_in_star(value_ctype)
-            and not (gimple_ctypes.TypeLattice.is_bytes(value_ctype) or gimple_ctypes.TypeLattice.is_voidp(value_ctype) or gimple_ctypes.TypeLattice.is_list(value_ctype) or gimple_ctypes.TypeLattice.is_cstr(value_ctype) or gimple_ctypes.TypeLattice.is_dict(value_ctype) or gimple_ctypes.TypeLattice.is_set(value_ctype))
+    if (value_ctype != 'void' and gimple_ctypes.TypeLattice.ends_in_star(value_ctype)
+            and value_ctype not in ('MojoList *', 'MojoDict *', 'MojoSet *',
+                                    'MojoBytes *', 'char *', 'void *')
             and value_ctype[:-2] in gen.struct_field_types):
         gen._cpp_value_struct_names.add(value_ctype[:-2])
 
@@ -3379,28 +3124,6 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"{base}_promise", f"{base}_handle", f"{base}_Task", f"{base}_impl")
     final_awaiter, awaiter = f"{base}_FinalAwaiter", f"{base}_Awaiter"
     cpp_value_ctype = gimple_exprtypes._c_to_cpp_scalar_type(value_ctype)
-    # Dynamic-await value word (see the `{base}_dyn_ops` record emitted
-    # beside `{base}_start` below): the erased awaiter returns ONE
-    # int64_t word, so a pointer result travels as its bits (the same
-    # `_mj_w` convention stored handles use), a floating result as its
-    # bit pattern, void as 0, and any other scalar by numeric cast.
-    if gimple_ctypes.TypeLattice.is_void(value_ctype):
-        _dyn_value_lines = ["        return 0;"]
-    elif (gimple_ctypes.TypeLattice.is_double(value_ctype)
-            or gimple_ctypes.TypeLattice.is_c_float(value_ctype)
-            or gimple_ctypes.TypeLattice.is_fp16(value_ctype)):
-        _dyn_value_lines = [
-            f"        {cpp_value_ctype} _v = h.promise().result;",
-            "        int64_t _w = 0;",
-            "        memcpy(&_w, &_v, sizeof(_v) < sizeof(_w) ? sizeof(_v) : sizeof(_w));",
-            "        return _w;",
-        ]
-    elif gimple_ctypes.TypeLattice.ends_in_star(value_ctype):
-        _dyn_value_lines = [
-            "        return (int64_t)(intptr_t)(h.promise().result);"]
-    else:
-        _dyn_value_lines = [
-            "        return (int64_t)(h.promise().result);"]
     # Step H: parameter signature text, shared verbatim between the
     # `impl` coroutine function and the extern "C" `_start` wrapper --
     # mirrors _gen_cpp_generator_unit's identical `cpp_sig`/`call_args`
@@ -3473,7 +3196,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"    void await_resume() noexcept {{}}",
         f"}};",
         f"struct {promise} {{",
-        (f"    {cpp_value_ctype} result{{}};" if not gimple_ctypes.TypeLattice.is_void(value_ctype)
+        (f"    {cpp_value_ctype} result{{}};" if value_ctype != 'void'
          else "    /* void: no stored return value */"),
         # Step E (exceptions): an exception that escapes this
         # coroutine's own body uncaught is NOT translated straight into
@@ -3564,7 +3287,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"        }}",
         f"    }}",
         (f"    void return_value({cpp_value_ctype} v) {{ result = v; }}"
-         if not gimple_ctypes.TypeLattice.is_void(value_ctype) else "    void return_void() noexcept {}"),
+         if value_ctype != 'void' else "    void return_void() noexcept {}"),
         f"}};",
         f"inline std::coroutine_handle<> {final_awaiter}::await_suspend({handle_t} h) noexcept {{",
         f"    std::coroutine_handle<> cont = h.promise().continuation;",
@@ -3592,55 +3315,9 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         # NOT dead is exactly the one this fixes.
         f"    co_return ({cpp_value_ctype})0;",
         f"}}",
-        # Dynamic await of a STORED handle (`await c` / `await self.c`,
-        # where the handle word was produced earlier by `{base}_start`
-        # and the await site can no longer name this promise type):
-        # `{base}_start` below registers this record of type-erased
-        # operations on the new handle in the async runtime's registry
-        # (runtime/fire_async_runtime.h's `mojo_dyn_async_ops_t`), and
-        # the one generic `_mojoasync_DynAwaiter` in the module preamble
-        # drives the stored handle through it -- setting THIS promise's
-        # continuation exactly as `{awaiter}`::await_suspend does for a
-        # direct composition call, reading the result as one word, and
-        # rethrowing a staged exception into the awaiting body exactly
-        # as `{awaiter}`::await_resume does. Defined here, between
-        # `{impl}` and `{base}_start`, because `{base}_start` is the one
-        # creation point every stored-handle path (an ordinary
-        # value-consumed call, `create_task`, an `asyncio.run` bridge)
-        # goes through; the direct `{impl}().h` composition paths never
-        # store the handle as a word and keep using `{awaiter}`.
-        f"static bool {base}_dyn_is_done (void *g) {{",
-        f"    {handle_t} h = {handle_t}::from_address(g);",
-        f"    return h.done();",
-        f"}}",
-        f"static int64_t {base}_dyn_value_word (void *g) {{",
-        f"    {handle_t} h = {handle_t}::from_address(g);",
-        *_dyn_value_lines,
-        f"}}",
-        f"static void {base}_dyn_destroy (void *g) {{",
-        f"    {handle_t} h = {handle_t}::from_address(g);",
-        f"    if (h) h.destroy();",
-        f"}}",
-        f"static void {base}_dyn_set_continuation (void *g, void *cont) {{",
-        f"    {handle_t} h = {handle_t}::from_address(g);",
-        f"    h.promise().continuation = std::coroutine_handle<>::from_address(cont);",
-        f"}}",
-        f"static bool {base}_dyn_take_exc (void *g, int64_t *tid, char **msg, void **obj) {{",
-        f"    {handle_t} h = {handle_t}::from_address(g);",
-        f"    if (!h.promise().exc_pending) return false;",
-        f"    *tid = h.promise().exc.type_id;",
-        f"    *msg = h.promise().exc.msg;",
-        f"    *obj = h.promise().exc.obj;",
-        f"    return true;",
-        f"}}",
-        f"static const mojo_dyn_async_ops_t {base}_dyn_ops = {{",
-        f"    &{base}_dyn_is_done, &{base}_dyn_value_word, &{base}_dyn_destroy,",
-        f"    &{base}_dyn_set_continuation, &{base}_dyn_take_exc }};",
         f'extern "C" MojoAsync *{base}_start ({cpp_sig}) {{',
         f"    {task} __task = {impl} ({call_args});",
-        f"    MojoAsync *__h = reinterpret_cast<MojoAsync *>(__task.h.address());",
-        f"    mojo_dyn_async_register((void *)__h, &{base}_dyn_ops);",
-        f"    return __h;",
+        f"    return reinterpret_cast<MojoAsync *>(__task.h.address());",
         f"}}",
         # 'bool' (not '_Bool' -- see _c_to_cpp_scalar_type's docstring:
         # '_Bool' is valid C99 but not a valid C++ type spelling). The
@@ -3654,7 +3331,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"}}",
         f'extern "C" {cpp_value_ctype} {base}_value (MojoAsync *g) {{',
         f"    {handle_t} h = {handle_t}::from_address(reinterpret_cast<void *>(g));",
-        ("    (void)h;" if gimple_ctypes.TypeLattice.is_void(value_ctype) else "    return h.promise().result;"),
+        ("    (void)h;" if value_ctype == 'void' else "    return h.promise().result;"),
         f"}}",
         f'extern "C" void {base}_destroy (MojoAsync *g) {{',
         f"    {handle_t} h = {handle_t}::from_address(reinterpret_cast<void *>(g));",
@@ -3765,73 +3442,13 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"            throw __e;",
         f"        }}",
         (f"        {cpp_value_ctype} v = callee_h.promise().result;"
-         if not gimple_ctypes.TypeLattice.is_void(value_ctype) else "        callee_h.destroy();"),
-        ("        callee_h.destroy();" if not gimple_ctypes.TypeLattice.is_void(value_ctype) else ""),
-        ("        return v;" if not gimple_ctypes.TypeLattice.is_void(value_ctype) else "        return;"),
+         if value_ctype != 'void' else "        callee_h.destroy();"),
+        ("        callee_h.destroy();" if value_ctype != 'void' else ""),
+        ("        return v;" if value_ctype != 'void' else "        return;"),
         f"    }}",
         f"}};",
     ]
-    # A nested async def that captures enclosing values and is returned
-    # AS A VALUE (`return _exit_wrapper` in the enclosing sync factory):
-    # its bare `<base>_start` takes the captures as trailing arguments a
-    # call through the value cannot supply, so the value form is a
-    # heap-boxed closure instead -- an env struct holding the captures
-    # plus a trampoline with the bound-method shape
-    # `fn(env, own...)` that re-supplies them, wrapped by
-    # `mojo_bound_method_new`. `{base}_make_closure(captures...)` is the
-    # constructor the value-reference site calls with the capture names
-    # read in the enclosing scope (see `_callable_value_symbol`); the
-    # runtime's bound-method dispatch (`mojo_fnptr_call_N` /
-    # `mojo_dyn_call`) already calls `fn(self, args...)`, so no runtime
-    # change is needed. Mutating captures (threaded by pointer) and a
-    # variadic own signature (the arity the dispatcher would use is
-    # the call site's, not the packed pair `_start` takes) keep the
-    # bare `_start` value -- both already refuse/misbehave there today
-    # and neither is widened here.
-    _own_n = len(param_ctypes) - len(extra_captures or [])
-    _own_variadic = False
-    for _opn, _oct in param_ctypes[:_own_n]:
-        if gimple_ctypes._as_str(_opn).startswith('*'):
-            _own_variadic = True
-    if extra_captures and not mut_capture_names and not _own_variadic:
-        _env_t = f"{base}_closure_env"
-        _cap_sig_parts = []
-        _env_field_lines = []
-        _cap_assign_lines = []
-        for _capn, _capct in param_ctypes[_own_n:]:
-            _cpp_ct = gimple_exprtypes._c_to_cpp_scalar_type(_capct)
-            _cap_sig_parts.append(f"{_cpp_ct} {_sig_pn(_capn)}")
-            _env_field_lines.append(f"    {_cpp_ct} {_sig_pn(_capn)};")
-            _cap_assign_lines.append(f"    _e->{_sig_pn(_capn)} = {_sig_pn(_capn)};")
-        _tramp_sig_parts = ["void *_env"]
-        _tramp_arg_parts = []
-        _tramp_conv_lines = []
-        for _oi in range(_own_n):
-            _opn2, _oct2 = param_ctypes[_oi]
-            _tramp_sig_parts.append(f"int64_t _a{_oi}")
-            if gimple_ctypes.TypeLattice.is_double(_oct2):
-                _tramp_conv_lines.append(f"    double _d{_oi}; memcpy(&_d{_oi}, &_a{_oi}, sizeof(_d{_oi}));")
-                _tramp_arg_parts.append(f"_d{_oi}")
-            else:
-                _tramp_arg_parts.append(
-                    f"({gimple_exprtypes._c_to_cpp_scalar_type(_oct2)})(intptr_t)_a{_oi}")
-        _tramp_call_parts = list(_tramp_arg_parts)
-        for _capn2, _capct2 in param_ctypes[_own_n:]:
-            _tramp_call_parts.append(f"_e->{_sig_pn(_capn2)}")
-        lines.append(f"struct {_env_t} {{")
-        lines.extend(_env_field_lines)
-        lines.append("};")
-        lines.append(f"static int64_t {base}_tramp ({', '.join(_tramp_sig_parts)}) {{")
-        lines.append(f"    {_env_t} *_e = ({_env_t} *)_env;")
-        lines.extend(_tramp_conv_lines)
-        lines.append(f"    return (int64_t)(intptr_t){base}_start ({', '.join(_tramp_call_parts)});")
-        lines.append("}")
-        lines.append(f'extern "C" void *{base}_make_closure ({", ".join(_cap_sig_parts)}) {{')
-        lines.append(f"    {_env_t} *_e = new {_env_t};")
-        lines.extend(_cap_assign_lines)
-        lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
-        lines.append("}")
-    return '\n'.join(render_lines(lines)), value_ctype, base, [ct for _, ct in param_ctypes]
+    return '\n'.join(lines), value_ctype, base, [ct for _, ct in param_ctypes]
 
 
 def _resolve_and_start_task(gen, inner) -> tuple[str, dict] | None:
@@ -4319,25 +3936,6 @@ def _compile_nested_async_functions(gen, outer_fn: gimple_ctypes.FunctionDef,
         _captures = gen._compute_nested_closure_captures(n, outer_scope)
         _mut_names = gen._mutated_free_names(n, {_cn for _cn, _ in _captures})
         eligible = gimple_exprtypes._async_quick_eligible(n, frozenset(gen._async_api.keys()))
-        # An enclosing parameter/local the scope resolver could not type (a
-        # `char *` parameter, say) is not threaded as a capture. Without
-        # refusing here the nested body would read that name as an unbound
-        # C identifier that silently evaluates to 0. Refuse this nested def
-        # honestly instead; it then stays unhandled and the module-wide
-        # unhandled-async net reports it.
-        _enclosing_names = ({_pn.lstrip('*') for _pn, _ in (outer_fn.params or [])}
-                            | gimple_codegen._declared_vars_body(outer_fn.body))
-        _own_names = ({_pn.lstrip('*') for _pn, _ in (n.params or [])}
-                      | gimple_codegen._declared_vars_body(n.body))
-        _captured = {_cn for _cn, _ in _captures}
-        _unthreaded = sorted(
-            ((gimple_exprtypes._used_idents_deep(n.body) - _own_names) & _enclosing_names) - _captured)
-        if _unthreaded and eligible:
-            gen._cpp_refusal_reasons.setdefault(n.name, (
-                f"nested async function {n.name!r} reads enclosing name(s) "
-                f"{_unthreaded} that the closure-capture resolver cannot thread "
-                "into its coroutine unit yet"))
-            eligible = False
         if eligible:
             try:
                 cpp_text, value_ctype, base, param_ctypes = \
@@ -4389,14 +3987,8 @@ def _compile_nested_async_functions(gen, outer_fn: gimple_ctypes.FunctionDef,
             if len(refs) == 1 and len(task_refs) == 1:
                 async_fns.pop(id(n), None)
             continue
-        _apnames = []
-        for _pn2, _pt2 in (n.params or []):
-            _apnames.append(_pn2)
-        for _cn2, _ct2 in _captures:
-            _apnames.append(_cn2)
         gen._nested_async_api[qualified] = {
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
-            'param_names': _apnames,
             'nested_name': n.name, 'captures': _captures,
             'mut_capture_names': _mut_names,
         }
@@ -4553,25 +4145,10 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # body reads `<module marker>.<name>` the same way a plain generator's
     # does.
     gen._cpp_module_global_ctypes = gcc_._cpp_module_global_ctypes(gen)
-    # The per-unit declaration context the plain-async and generator
-    # emitters both establish (`_gen_cpp_async_unit`/
-    # `_gen_cpp_generator_unit`): `_cpp_declared` is the SAME dict
-    # `_cpp_stmt` threads through the body, and `_cpx_ident_expr`/
-    # `_cps_assign_stmt` read declaration state back through it. Without
-    # it every `_cpp_declared is not None` arm (module globals, the
-    # `@@FNVALUE` function-as-value arm above, ordinary function values,
-    # the unknown-name fallback) silently fell through to the bare
-    # identifier — an agen body emitted `f = agen;`/`x = G + y;` — and
-    # `_cpp_func_scope_decls` staying None dropped every local's hoisted
-    # declaration, so the assignment named a never-declared variable.
-    gen._cpp_declared = declared
-    gen._cpp_auto_locals = set()
-    func_decls: list[str] = []
-    gen._cpp_func_scope_decls = []
     try:
         body_lines: list[str] = []
         for s in fn.body:
-            body_lines.extend(render_lines(gen._cpp_stmt(s, declared, '    ')))
+            body_lines.extend(gen._cpp_stmt(s, declared, '    '))
         # Struct-pointer-yield support — mirrors _gen_cpp_generator_
         # unit's/_gen_cpp_async_unit's identical widening (see their own
         # comments): async generator methods aren't struct-scoped here
@@ -4599,27 +4176,23 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         gen._cpp_last_tuple_slot_ctypes = tuple_slot_ctypes if has_tuple_yield else None
         body_lines = _cpp_adapt_word_iter_yields(body_lines, value_ctype)
         gen._cpp_last_mixed_slots = bool(getattr(gen, '_cpp_mixed_list_params', None) or getattr(gen, '_cpp_word_iter_locals', None))
-        func_decls = list(gen._cpp_func_scope_decls)
     finally:
         gen._cpp_emit_kind = 'generator'
         gen._cpp_gen_self_struct = None
         gen._cpp_gen_self_fields = None
-        gen._cpp_declared = None
-        gen._cpp_func_scope_decls = None
         gen._cpp_module_global_ctypes = None
     if value_ctype is None:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             f"{fn.name}: every `yield <value>` must carry a scalar "
             "value (int64_t/double/_Bool), and all of them must agree "
             "on one consistent type")
-    if (gimple_ctypes.TypeLattice.ends_in_star(value_ctype) and not (gimple_ctypes.TypeLattice.is_set(value_ctype) or gimple_ctypes.TypeLattice.is_dict(value_ctype) or gimple_ctypes.TypeLattice.is_list(value_ctype))
+    if (gimple_ctypes.TypeLattice.ends_in_star(value_ctype) and value_ctype not in ('MojoList *', 'MojoDict *', 'MojoSet *')
             and value_ctype[:-2] in gen.struct_field_types):
         gen._cpp_value_struct_names.add(value_ctype[:-2])
 
     promise, handle_t, task, impl = (
         f"{base}_promise", f"{base}_handle", f"{base}_Task", f"{base}_impl")
     wake_awaiter, anext_awaiter = f"{base}_WakeAwaiter", f"{base}_AnextAwaiter"
-    yield_awaiter = f"{base}_YieldAwaiter"
     cpp_value_ctype = gimple_exprtypes._c_to_cpp_scalar_type(value_ctype)
     # Plain unpack loop, NOT `', '.join(f'...' for pn, ct in
     # param_ctypes)` — a genexpr's tuple-unpack target joined into a
@@ -4647,25 +4220,11 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         f"    std::coroutine_handle<> await_suspend({handle_t} h) noexcept;",
         f"    void await_resume() noexcept {{}}",
         f"}};",
-        # A yield's own awaiter: the same wake, but its `await_resume` may
-        # throw. `aclose()` resumes a suspended yield with GeneratorExit staged
-        # (see `{base}_vt_arm_close`), and that throw is what runs the body's
-        # `except GeneratorExit` / `finally`. final_suspend keeps the noexcept
-        # `{wake_awaiter}` because a finished frame is never resumed.
-        f"struct {yield_awaiter} {{",
-        f"    {handle_t} h_{{}};",
-        f"    bool await_ready() noexcept {{ return false; }}",
-        f"    std::coroutine_handle<> await_suspend({handle_t} h) noexcept;",
-        f"    void await_resume();",
-        f"}};",
         f"struct {promise} {{",
         f"    {cpp_value_ctype} current_value{{}};",
         f"    _MojoCppExc exc{{}};",
         f"    bool exc_pending{{}};",
         f"    bool started{{}};",
-        # Set once the generator is closed (aclose, or closed before it ever
-        # ran): it never runs again, and `anext` raises StopAsyncIteration.
-        f"    bool closed{{}};",
         f"    std::coroutine_handle<> continuation{{}};",
         f"    {task} get_return_object() {{ return {task}{{ {handle_t}::from_promise(*this) }}; }}",
         f"    std::suspend_always initial_suspend() noexcept {{ return {{}}; }}",
@@ -4678,7 +4237,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         f"            exc_pending = true;",
         f"        }}",
         f"    }}",
-        f"    {yield_awaiter} yield_value({cpp_value_ctype} v) {{ current_value = v; return {{}}; }}",
+        f"    {wake_awaiter} yield_value({cpp_value_ctype} v) {{ current_value = v; return {{}}; }}",
         f"    void return_void() {{}}",
         f"}};",
         f"inline std::coroutine_handle<> {wake_awaiter}::await_suspend({handle_t} h) noexcept {{",
@@ -4686,16 +4245,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         f"    if (cont) mojo_async_schedule_ready(cont.address());",
         f"    return std::noop_coroutine();",
         f"}}",
-        f"inline std::coroutine_handle<> {yield_awaiter}::await_suspend({handle_t} h) noexcept {{",
-        f"    h_ = h;",
-        f"    return {wake_awaiter}{{}}.await_suspend(h);",
-        f"}}",
-        f"inline void {yield_awaiter}::await_resume() {{",
-        f"    {promise} &__p = h_.promise();",
-        f"    if (__p.exc_pending) {{ __p.exc_pending = false; _MojoCppExc __e = __p.exc; throw __e; }}",
-        f"}}",
         f"static {task} {impl} ({_gen_sig_params_str}) {{",
-        *(f"    {d}" for d in func_decls),
         *body_lines,
         f"    co_return;",
         f"}}",
@@ -4729,135 +4279,4 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         f"    }}",
         f"}};",
     ]
-    # The VALUE protocol (see runtime/fire_async_runtime.h's MojoAgenVt): a
-    # generator value is a word, advanced by `await anext(g)` through a
-    # type-erased thunk table. Only an int64_t-yielding generator has one:
-    # the word the thunks hand back IS the yielded value, so any other yield
-    # type would be silently truncated. Its absence leaves `g = f()` honestly
-    # refused rather than handing out a value that cannot be advanced.
-    gen._cpp_last_agen_word = gimple_ctypes.TypeLattice.is_word(cpp_value_ctype)
-    if gen._cpp_last_agen_word:
-        # Plain loop, not a genexpr with a tuple-unpack target joined into a
-        # string (the self-hosted trap noted at _gen_sig_params_str above).
-        _agen_arg_names = []
-        for _agn, _agc in param_ctypes:
-            _agen_arg_names.append(_agn)
-        _agen_args = ', '.join(_agen_arg_names)
-        # The aclose template below throws this fixed message as a `char *`
-        # word, so it joins the unit's literal pool like every other literal
-        # that can become a word (_cpp_note_str_literal).
-        gcc_._cpp_note_str_literal(gen, "async generator ignored GeneratorExit")
-        lines += [
-            # `arm`: resume the frame (or, if it has finished, resume the
-            # awaiter so it sees the exhaustion) with `caller` as continuation.
-            f"static void {base}_vt_arm (void *__fp, void *__caller) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.closed || __h.done()) {{ mojo_async_schedule_ready(__caller); return; }}",
-            f"    __p.started = true;",
-            f"    __p.continuation = std::coroutine_handle<>::from_address(__caller);",
-            f"    mojo_async_schedule_ready(__fp);",
-            f"}}",
-            # `anext_result`: the step's value, or the exception it staged. A
-            # generator that is exhausted (finished, or failed earlier) raises
-            # StopAsyncIteration, which the consumer's `try` catches by tag.
-            f"static int64_t {base}_vt_result (void *__fp) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.exc_pending) {{ __p.exc_pending = false; throw __p.exc; }}",
-            f"    if (__p.closed || __h.done()) {{ throw _MojoCppExc{{ (int64_t){gen._exc_type_id('StopAsyncIteration')}, nullptr, nullptr }}; }}",
-            f"    return (int64_t)__p.current_value;",
-            f"}}",
-            f"static void {base}_vt_destroy (void *__fp) {{ {handle_t}::from_address(__fp).destroy(); }}",
-            # `aclose`, first half: GeneratorExit staged on the promise's own
-            # exc/exc_pending channel and the frame resumed, so the throw
-            # happens at its suspension point (`{wake_awaiter}::await_resume`)
-            # and the body's own `except GeneratorExit` / `finally` run. A
-            # closed frame, a finished one, or one never started has no body
-            # left to run: it is marked closed and the closer is woken.
-            # Never-started frames are NOT destroyed -- `closed` is what stops
-            # them, so the frame stays valid for the box's later readers.
-            f"static void {base}_vt_arm_close (void *__fp, void *__caller) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.closed || __h.done() || !__p.started) {{",
-            f"        __p.closed = true;",
-            f"        mojo_async_schedule_ready(__caller);",
-            f"        return;",
-            f"    }}",
-            f"    __p.exc = _MojoCppExc{{ (int64_t){gen._exc_type_id('GeneratorExit')}, nullptr, nullptr }};",
-            f"    __p.exc_pending = true;",
-            f"    __p.continuation = std::coroutine_handle<>::from_address(__caller);",
-            f"    mojo_async_schedule_ready(__fp);",
-            f"}}",
-            # `aclose`, second half: the outcome. GeneratorExit escaping the
-            # body (or the body finishing) is a clean close; any other
-            # exception its cleanup raised propagates; a body that yielded
-            # instead of finishing is RuntimeError, as in Python.
-            f"static void {base}_vt_close_result (void *__fp) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.exc_pending) {{",
-            f"        __p.exc_pending = false;",
-            f"        _MojoCppExc __e = __p.exc;",
-            f"        __p.closed = true;",
-            f"        if (__e.type_id == (int64_t){gen._exc_type_id('GeneratorExit')}) return;",
-            f"        throw __e;",
-            f"    }}",
-            f"    if (!__p.closed && !__h.done()) {{",
-            f"        throw _MojoCppExc{{ (int64_t){gen._exc_type_id('RuntimeError')}, (char *)\"async generator ignored GeneratorExit\", nullptr }};",
-            f"    }}",
-            f"    __p.closed = true;",
-            f"}}",
-            # `athrow`, first half: the caller's exception staged on the
-            # promise's own exc/exc_pending channel and the frame resumed, so
-            # the throw happens at its suspension point
-            # (`{yield_awaiter}::await_resume`) and a matching `except` in the
-            # body catches it exactly like `aclose`'s GeneratorExit. A frame
-            # that never started has no suspension point to throw at: it is
-            # closed without running its body and the staged exception is
-            # rethrown to the caller by `athrow_result` (CPython's behaviour
-            # for `athrow` on a pristine async generator). A finished or
-            # closed frame is not resumed; the caller is woken so
-            # `athrow_result` reports StopAsyncIteration.
-            f"static void {base}_vt_arm_throw (void *__fp, void *__caller, int64_t __type_id, char *__msg, void *__obj) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.closed || __h.done()) {{ mojo_async_schedule_ready(__caller); return; }}",
-            f"    __p.exc = _MojoCppExc{{ __type_id, __msg, __obj }};",
-            f"    __p.exc_pending = true;",
-            f"    if (!__p.started) {{",
-            f"        __p.closed = true;",
-            f"        mojo_async_schedule_ready(__caller);",
-            f"        return;",
-            f"    }}",
-            f"    __p.continuation = std::coroutine_handle<>::from_address(__caller);",
-            f"    mojo_async_schedule_ready(__fp);",
-            f"}}",
-            # `athrow`, second half: the outcome, read off the same promise
-            # fields `anext_result` uses. A staged exception here is one the
-            # generator let escape its body (the injected one, or one its
-            # handler raised) -- `unhandled_exception` staged it -- so it is
-            # rethrown into the awaiting body. No staged exception and a done
-            # frame means the generator caught the throw and returned (or was
-            # already finished): StopAsyncIteration, as `anext` raises on
-            # exhaustion. Otherwise it yielded from its handler and the
-            # yielded word is the result.
-            f"static int64_t {base}_vt_athrow_result (void *__fp) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.exc_pending) {{ __p.exc_pending = false; throw __p.exc; }}",
-            f"    if (__p.closed || __h.done()) {{ throw _MojoCppExc{{ (int64_t){gen._exc_type_id('StopAsyncIteration')}, nullptr, nullptr }}; }}",
-            f"    return (int64_t)__p.current_value;",
-            f"}}",
-            f"static const MojoAgenVt {base}_vt = {{ &{base}_vt_arm, &{base}_vt_result, &{base}_vt_destroy, &{base}_vt_arm_close, &{base}_vt_close_result, &{base}_vt_arm_throw, &{base}_vt_athrow_result }};",
-            # `{base}_start`: the value constructor, C-ABI so a consumer in
-            # any translation unit (or the C side of this one) can call it.
-            # The coroutine is created suspended (initial_suspend), so nothing
-            # of the body runs until the first `anext`.
-            f'extern "C" int64_t {base}_start ({_gen_sig_params_str}) {{',
-            f"    {task} __t = {impl} ({_agen_args});",
-            f"    return (int64_t)(intptr_t)mojo_agen_new(&{base}_vt, __t.h.address());",
-            f"}}",
-        ]
-    return '\n'.join(render_lines(lines)), value_ctype, base, param_ctypes
+    return '\n'.join(lines), value_ctype, base, param_ctypes

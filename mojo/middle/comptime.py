@@ -64,7 +64,6 @@ BoolLiteral = _fc.BoolLiteral
 IntLiteral = _fc.IntLiteral
 FloatLiteral = _fc.FloatLiteral
 StringLiteral = _fc.StringLiteral
-TstringLiteral = _fc.TstringLiteral
 IdentExpr = _fc.IdentExpr
 MemberExpr = _fc.MemberExpr
 UnaryOp = _fc.UnaryOp
@@ -1122,51 +1121,10 @@ def _eval_interpolated_string(node, bindings: dict, platform=None, conforms_to_p
         return None
 
 
-def _eval_tstring_literal(node, bindings: dict, platform=None, conforms_to_pred=None):
-    """Evaluate a TstringLiteral (PEP 750 t-string) into a plain string, or
-    None if any interpolation expression cannot be comptime-folded. Used for
-    compile-time diagnostic messages (comptime assert / constrained), where the
-    message is a `t"..."` literal with comptime interpolations."""
-    try:
-        from fire_compiler import Parser, py_tokenize
-        out = []
-        for part in (getattr(node, 'parts', None) or []):
-            if not isinstance(part, (list, tuple)) or len(part) < 2:
-                continue
-            kind = part[0]
-            text = part[1]
-            if kind == 'lit':
-                out.append(text if isinstance(text, str) else str(text))
-            elif kind == 'expr':
-                expr_src = text if isinstance(text, str) else str(text)
-                if not expr_src.strip():
-                    return None
-                try:
-                    expr_node = Parser(py_tokenize(expr_src))._parse_expr(0)
-                except Exception:
-                    return None
-                v = eval_const(expr_node, bindings, platform, conforms_to_pred)
-                if v is None:
-                    return None
-                if isinstance(v, bool):
-                    out.append('True' if v else 'False')
-                else:
-                    out.append(str(v))
-            else:
-                out.append(str(text) if text is not None else '')
-        return ''.join(out)
-    except Exception:
-        return None
-
-
 
 _HOST_IS_MACOS = (sys.platform == 'darwin')
 _HOST_IS_LINUX = sys.platform.startswith('linux')
-# `platform` is imported at the top of this module, so there is no fallback to guard:
-# the compiled compiler lowers a direct `platform.machine()` to `mojo_platform_machine`,
-# but read the old `'platform' in globals() ... __import__` ternary as an attribute read
-# on a module object (`AttributeError: machine` before the first statement ran).
-_HOST_MACHINE = (platform.machine() or '').lower()
+_HOST_MACHINE = (platform.machine() or '').lower() if 'platform' in globals() and platform is not None else __import__('platform').machine().lower()
 _HOST_IS_X86 = _HOST_MACHINE in ('x86_64', 'amd64', 'x86')
 _HOST_IS_ARM = _HOST_MACHINE in ('arm64', 'aarch64', 'armv8')
 _HOST_IS_32BIT = sys.maxsize <= 2**32
@@ -1226,64 +1184,6 @@ def _eval_compilation_target_pred(node):
         return sys.byteorder == 'little'
     if m == 'is_big_endian':
         return sys.byteorder == 'big'
-    return None
-
-
-# `sys` attributes whose value is a property of the HOST this compiler is
-# building FOR, not of the program: they are fixed when the binary is built,
-# so a `if sys.X ...` decides at compile time exactly as it would at run time.
-# ONE spelling of that set — `eval_const` (the value), `_const_foldable` (the
-# shape) and the module-level prefold that records
-# `_names = sys.builtin_module_names` (`module_shared._gmi_prefold_host_const_
-# assigns`) all route through `sys_host_const_member`, because three copies of
-# "which `sys` members are host constants" is how the value and the fold came
-# to disagree for `sys.byteorder` (see `eval_const`'s arm).
-HOST_CONST_SYS_MEMBERS = ('platform', 'byteorder', 'builtin_module_names')
-
-
-def sys_host_const_member(node):
-    """The `sys` host-constant attribute `node` names — `'platform'`,
-    `'byteorder'`, `'builtin_module_names'` — or None when it names none.
-
-    Shape-only: whether this host's `sys` can actually answer the value is
-    `host_const_value`'s question (the self-hosted compiler's own `sys`
-    exposes neither `byteorder` nor `builtin_module_names`)."""
-    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
-            and node.obj.name == 'sys'
-            and node.member in HOST_CONST_SYS_MEMBERS):
-        return node.member
-    return None
-
-
-def host_const_value(node):
-    """The value a `sys.<host constant>` member expression names, read from
-    the COMPILING process, or None when `node` is not one of those or this
-    host's `sys` cannot answer it.
-
-    The attribute guards are load-bearing, exactly as `eval_const`'s
-    `sys.byteorder` arm says: once this file is compiled by mojoc, `sys` is
-    the compiled stdlib's, which exposes no `byteorder` and no
-    `builtin_module_names`. The fold must then DECLINE (None), not answer a
-    wrong value — a fold that answers wrongly deletes the live branch of a
-    platform `if`.
-
-    `sys.platform` is not read here on purpose: `eval_const` answers that one
-    from its own `platform` parameter, which a cross-compiler sets to the
-    TARGET's platform rather than this host's.
-    """
-    _member = sys_host_const_member(node)
-    if _member is None:
-        return None
-    try:
-        if _member == 'byteorder':
-            return sys.byteorder
-        if _member == 'builtin_module_names':
-            # A tuple, so the membership tests CPython's own stdlib uses
-            # (`if 'posix' in _names:` / `elif 'nt' in _names:`, os.py's head)
-            # evaluate to a real True/False instead of CONST_UNKNOWN.
-            return tuple(sys.builtin_module_names)
-    except AttributeError:
-        return None
     return None
 
 
@@ -1366,10 +1266,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             v = _eval_interpolated_string(node, bindings, platform, conforms_to_pred)
             return v if v is not None else node.value
         return node.value
-    
-    if isinstance(node, TstringLiteral):
-        v = _eval_tstring_literal(node, bindings, platform, conforms_to_pred)
-        return v
     _ct = _fold_conforms_to_call(node, conforms_to_pred, bindings)
     if _ct is not None:
         return bool(_ct)
@@ -1533,11 +1429,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             _dv = _eval_dtype_predicate(_dn, _dm)
             if _dv is not None:
                 return _dv
-    # CompilationTarget predicate methods: `CompilationTarget.has_sse4()`, etc.
-    # These fold to host constants for the current build host.
-    _ct_pred = _eval_compilation_target_pred(node)
-    if _ct_pred is not None:
-        return _ct_pred
     # The same predicate reached through a chained dot-value: `.float64.is_unsigned()`.
     # Without this the condition reads CONST_UNKNOWN, BOTH arms are emitted, and
     # `max_finite[.float64]` put `~Scalar[.float64](0)` -- a bit-complement on a
@@ -1705,75 +1596,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         # messages like `"got " + String(x)` when both sides are known.
         if op == '+' and isinstance(l, str) and isinstance(r, str):
             return l + r
-        # CONTAINER OPERATORS — the shapes `_const_foldable` admits BY
-        # CONSTRUCTION (a list/tuple/dict literal of foldable elements, and a
-        # BinaryOp over two of them). Without these the fold answered None,
-        # `eval_const_bool_state` read the decline as CONST_FALSE and deleted
-        # the then-arm: `[1] + [2]` printed ELSE where CPython prints THEN
-        # (the module-level container-condition table pinned by
-        # `test_gimple_runner.py::gimple_module_constant_operator_fold_declined_condition`).
-        # The
-        # builders are loops and `.append`/`d[k] = v`, the constructs this
-        # file already uses to construct a literal's value (`ListExpr`'s own
-        # arm above), NOT the list-concat operator — `l + r` on `MojoList`
-        # is not a shape this module's self-host notes vouch for.
-        if op == '+' and isinstance(l, list) and isinstance(r, list):
-            _out = []
-            for _e in l:
-                _out.append(_e)
-            for _e in r:
-                _out.append(_e)
-            return _out
-        if op == '+' and isinstance(l, tuple) and isinstance(r, tuple):
-            _out = []
-            for _e in l:
-                _out.append(_e)
-            for _e in r:
-                _out.append(_e)
-            return tuple(_out)
-        # Sequence repetition materialises its result, so it declines past
-        # CONST_SEQ_MAX_LEN elements instead of allocating `[0] * 2**40`.
-        if op == '*' and isinstance(r, (list, tuple)) \
-                and isinstance(l, int) and not isinstance(l, bool):
-            if l * len(r) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = []
-            for _i in range(l):
-                for _e in r:
-                    _out.append(_e)
-            return tuple(_out) if isinstance(r, tuple) else _out
-        if op == '*' and isinstance(l, (list, tuple)) \
-                and isinstance(r, int) and not isinstance(r, bool):
-            if r * len(l) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = []
-            for _i in range(r):
-                for _e in l:
-                    _out.append(_e)
-            return tuple(_out) if isinstance(l, tuple) else _out
-        if op == '*' and isinstance(l, str) and isinstance(r, int) \
-                and not isinstance(r, bool):
-            if r * len(l) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = ''
-            for _i in range(r):
-                _out += l
-            return _out
-        if op == '*' and isinstance(r, str) and isinstance(l, int) \
-                and not isinstance(l, bool):
-            if l * len(r) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = ''
-            for _i in range(l):
-                _out += r
-            return _out
-        if op == '|' and isinstance(l, dict) and isinstance(r, dict):
-            _out = {}
-            for _k in l:
-                _out[_k] = l[_k]
-            for _k in r:
-                _out[_k] = r[_k]
-            return _out
         # Comparisons fold for text as well as numbers, through the same helper
         # the CompareChain branch uses. Arithmetic on text deliberately does
         # NOT fold: `'a' + 'b'` is a pointer add in every statically compiled
@@ -1795,33 +1617,34 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     # (matching CPython's own sys.platform, which is the platform the
     # `if sys.platform == 'X': def f(): ...` conditional-toplevel-def idiom is
     # really being resolved for).
-    _sys_const = sys_host_const_member(node)
-    if _sys_const is not None:
-        if _sys_const == 'platform':
+    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
+            and node.obj.name == 'sys'):
+        if node.member == 'platform':
             return platform
-        # `byteorder` / `builtin_module_names`: the host value, or None when
-        # the self-hosted compiler's own `sys` cannot answer (see
-        # `host_const_value`) — declining keeps the pre-fold behaviour for the
-        # branches that read it.
-        #
-        # `sys.byteorder`'s measured need (row 10, ctypes/_endian): its
-        # `if sys.byteorder == "little":` / `elif "big"` conditional-toplevel
-        # shape unfolded to BOTH branches, and the dead branch's plain
-        # `BigEndianStructure = Structure` assignment references a module
-        # global the live branch's `class BigEndianStructure` never registers
-        # as a lookable member — `struct _ctypes__endian_toplev has no member
-        # named 'BigEndianStructure'; did you mean 'Little...'` at _endian.py
-        # :63:27 and :70:27. Folding picks the host's branch exactly as the
-        # runtime would, and removes the other one.
-        #
-        # `sys.builtin_module_names`' measured need: os.py:33
-        # `_names = sys.builtin_module_names`, then `if 'posix' in _names:` /
-        # `elif 'nt' in _names: import nt`. Unfolded, the `elif` arm was
-        # emitted and its `import nt` had no provider; folded, only the
-        # host's own arm exists. `imports.is_platform_only` already keeps the
-        # diagnostic quiet for the OTHER platform's name — the fold is what
-        # keeps the dead arm out of the emitted program.
-        return host_const_value(node)
+        if node.member == 'byteorder':
+            # `sys.byteorder` is a host constant in exactly the sense the
+            # `sys.platform` fold above is one: CPython's value is fixed for
+            # the machine the binary runs on, and this path resolves with no
+            # target attached, so the plain-`import sys` fallback is the same
+            # (the unaliased import must stay unaliased — see this
+            # function's docstring). Measured need (row 10, ctypes/_endian):
+            # its `if sys.byteorder == "little":` / `elif "big":`
+            # conditional-toplevel shape unfolded to BOTH branches, and the
+            # dead branch's plain `BigEndianStructure = Structure` assignment
+            # references a module global the live branch's `class
+            # BigEndianStructure` never registers as a lookable member —
+            # `struct _ctypes__endian_toplev has no member named
+            # 'BigEndianStructure'; did you mean 'Little...'` at _endian.py
+            # :63:27 and :70:27. Folding picks the host's branch exactly as
+            # the runtime would, and removes the other one. The
+            # AttributeError guard keeps the self-host route byte-identical
+            # to the pre-fold behavior: there the unaliased `import sys`
+            # binds the compiled stdlib's sys, which exposes no byteorder,
+            # so the fold declines and both branches emit, as before.
+            try:
+                return sys.byteorder
+            except AttributeError:
+                return None
     # `CompilationTarget.<predicate>()` is a compile-time constant for the
     # host this compiler is building for, the same way `sys.platform` is: a
     # `comptime if CompilationTarget.is_macos(): ... elif
@@ -1833,59 +1656,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     _ctv = _eval_compilation_target_pred(node)
     if _ctv is not None:
         return _ctv
-    return None
-
-
-# Magnitude policy for compile-time evaluation. ONE bound, applied by ONE
-# helper (`const_int_op`) at every site that can grow a value without limit:
-# `eval_const_int`'s `*` and `**`, and `_pv_const_int`'s `*`, `**`, `<<`
-# (emit_infra.py). A fold past this many bits answers None — "no fold / no
-# evidence", which every caller already routes to the ordinary runtime
-# lowering. The bound clears every constant the repo writes by an order of
-# magnitude (`2 ** 300` is the largest power in the stdlib and the tests; the
-# collector's own exponent cap admits `2 ** 2048`). Nesting is what made the
-# unbounded version exhaust memory: `(2**1000)**1000` is 2**1e6 bits and one
-# more level 2**1e9 (the compiler exhausted memory on a four-level tower).
-CONST_INT_MAX_BITS = 4096
-# The same policy for sequence repetition in `eval_const` (`[0] * n`,
-# `'ab' * n`): the element count, not bits.
-CONST_SEQ_MAX_LEN = 1 << 20
-
-
-def const_int_op(op: str, left: int, right: int):
-    """`left op right` for `*`, `**` and `<<` — the operators whose result can
-    grow without bound — or None when the result would exceed
-    CONST_INT_MAX_BITS, or is not an int (`**` with a negative exponent is a
-    float in Python's semantics; the caller declines it).
-
-    The bound is checked from the operands' bit lengths BEFORE the arithmetic,
-    so a declined value is never computed: a post-hoc size check would already
-    have paid for the expensive level. Every result this returns is within the
-    bound, and every operand it is given is too, so nesting cannot compound
-    past it."""
-    if op == '*':
-        if left.bit_length() + right.bit_length() > CONST_INT_MAX_BITS:
-            return None
-        return left * right
-    if op == '**':
-        if right < 0:
-            return None
-        if abs(left) <= 1:
-            # 0, 1 and -1 stay that size whatever the exponent.
-            return left ** right
-        # |left| <= 2**c with c = (|left| - 1).bit_length(), so
-        # |left ** right| <= 2**(c * right) and has at most c * right + 1 bits.
-        if (abs(left) - 1).bit_length() * right + 1 > CONST_INT_MAX_BITS:
-            return None
-        return left ** right
-    if op == '<<':
-        if right < 0:
-            return None
-        if left == 0:
-            return 0
-        if left.bit_length() + right > CONST_INT_MAX_BITS:
-            return None
-        return left << right
     return None
 
 
@@ -1924,18 +1694,10 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
         if l is None or r is None: return None
         if op == '+': return l + r
         if op == '-': return l - r
-        if op == '*': return const_int_op('*', l, r)
+        if op == '*': return l * r
         if op == '//': return l // r if r else None
         if op == '%': return l % r if r else None
-        if op == '**':
-            # `const_int_op` declines a NEGATIVE exponent: `l ** r` is a FLOAT
-            # there (`2 ** -1` is 0.5), and this function's contract is an
-            # int. Returning the float folded the whole expression to 0 at the
-            # int64_t coercion (flow/19's `2 ** -1` printed 0 instead of 0.5);
-            # declining instead lets the ordinary lowering emit the real-valued
-            # `pow`, which is what Python's `**` with a negative exponent IS.
-            # It also declines a value past CONST_INT_MAX_BITS.
-            return const_int_op('**', l, r)
+        if op == '**': return l ** r
         if op == '==': return int(l == r)
         if op == '!=': return int(l != r)
         if op == '<': return int(l < r)
@@ -2077,15 +1839,15 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
         _ch = _chained_dot_predicate(node.func)
         if _ch is not None and dtype_predicate_for_spelling(*_ch) is not None:
             return True
-    _sys_const = sys_host_const_member(node)
-    if _sys_const == 'platform':
+    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
+            and node.obj.name == 'sys' and node.member == 'platform'):
         return True
-    if _sys_const is not None:
-        # `byteorder`/`builtin_module_names` are foldable only where
-        # `eval_const` really can read the host value: in the self-hosted
-        # binary `sys` binds the compiled stdlib's, which exposes neither, the
-        # fold declines, and a shape-only "yes" would then read as
-        # CONST_FALSE and drop the live branch.
+    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
+            and node.obj.name == 'sys' and node.member == 'byteorder'):
+        # Foldable only where `eval_const` really can read the host value:
+        # in the self-hosted binary `sys` binds the compiled stdlib's, which
+        # exposes no byteorder, the fold declines, and a shape-only "yes"
+        # would then read as CONST_FALSE and drop the live branch.
         return eval_const(node, bindings) is not None
     # CompilationTarget host predicates fold to constants for this host.
     if _eval_compilation_target_pred(node) is not None:
@@ -2231,94 +1993,6 @@ def eval_const_bool_state(node, bindings: dict, call_hook=None,
     if isinstance(result, (bool, int)):
         return CONST_TRUE if result else CONST_FALSE
     return CONST_UNKNOWN
-
-
-def branch_condition_state(condition, bindings: dict) -> int:
-    """`CONST_TRUE`/`CONST_FALSE`/`CONST_UNKNOWN` for a branch condition, folded
-    against a plain binding table — NO `gen`, so the import-closure walkers
-    (which run before a module's body is generated and have no backend object)
-    can ask the same question the lowering asks.
-
-    A fold that RAISES answers `CONST_UNKNOWN`, never `CONST_FALSE`: a broken
-    fold must not delete a live branch's imports (same rule as
-    `emit_resolve._import_scan_cond_state`)."""
-    try:
-        return eval_const_bool_state(condition, bindings)
-    except Exception:
-        return CONST_UNKNOWN
-
-
-#: Exception types whose handler catches a failed `import`. A missing module
-#: under a `try` whose handler names one of these is a handled condition, the
-#: same way CPython treats it, not a compile error.
-IMPORT_GUARD_EXCEPTIONS = frozenset(
-    ('ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'))
-
-
-def try_guards_import(handlers) -> bool:
-    """True when one of a `try` statement's handlers catches a failed import.
-
-    `handlers` is `TryStmt.handlers`. `ExceptHandler.exc_type` is `None` for a
-    bare `except:` (which catches everything), a dotted-name string for
-    `except X:`, a list of names for `except (X, Y):`, or an expression node.
-    A handler that catches a failed import makes an import in that `try`'s
-    body a guarded import: the compiler must not refuse the closure for it
-    (`import X` / `except ImportError:` is how CPython code tests for an
-    optional module). The name stays unresolved, and a call through it raises
-    the run-time "not compiled into this binary" marker, never a silent value.
-    """
-    for _h in handlers or []:
-        _types = _h.exc_type
-        if _types is None:
-            return True
-        if not isinstance(_types, list):
-            _types = [_types]
-        for _t in _types:
-            _tn = _t if isinstance(_t, str) else getattr(_t, 'name', None)
-            if _tn in IMPORT_GUARD_EXCEPTIONS:
-                return True
-    return False
-
-
-def live_branch_bodies(bodies: list, states: list, else_body) -> list:
-    """The arms of an `if`/`elif`/`else` chain that can execute.
-
-    `bodies[i]` is arm i's statement list and `states[i]` is
-    `CONST_TRUE`/`CONST_FALSE`/`CONST_UNKNOWN` for arm i's CONDITION, in source
-    order (`if` first, then each `elif`); `else_body` may be None.
-
-    - a `CONST_FALSE` arm is dropped (the lowering drops it too, so it is not
-      an import site);
-    - `CONST_UNKNOWN` arms are KEPT — an unfoldable condition means "could
-      run", and skipping one would hide a real missing module;
-    - arms after a `CONST_TRUE` one are unreachable and dropped.
-
-    The conditions are folded by the CALLER and handed in as plain ints, not
-    folded here: the two walkers that need this rule fold with different
-    evaluators — `emit_resolve._register_link_imports` has a `gen` and uses the
-    lowering's own `gen._eval_const_bool_state` (host folds, the comptime call
-    hook), while `module_shared._collect_import_modules_rec` has only a
-    bindings dict (`branch_condition_state`). The RULE is the part that must
-    not be duplicated; which folder answers is the caller's business, and
-    keeping it there keeps a fold that only one path can do from being lost.
-
-    Pure and hoisted: both callers are on the self-hosted compiler's own
-    closure (`module_shared`, `emit_resolve`), so no closure captures and no
-    default arguments."""
-    _out = []
-    _taken = False
-    _i = 0
-    for _state in states:
-        if _taken:
-            break
-        if _state != CONST_FALSE:
-            _out.append(bodies[_i])
-        if _state == CONST_TRUE:
-            _taken = True
-        _i += 1
-    if not _taken and else_body:
-        _out.append(else_body)
-    return _out
 
 
 # ── The STATEMENT-level comptime rules ────────────────────────────────────

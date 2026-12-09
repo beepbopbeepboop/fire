@@ -377,136 +377,6 @@ def deleted_on_a_branch(base):
     return bool(r.stdout.strip())
 
 
-RESCUE_CAP = 2   # rescue tasks per pass: they are judgement work, and a flood would clog the easy queue
-
-
-def _doc_deleted_on_master(base):
-    """Whether master's history shows a bugs/ doc with this stem deleted (the class dirs, exact stem) —
-    the survey's evidence for 'someone closed it outside the swarm; verify with the test case'."""
-    r = subprocess.run(["git", "log", "master", "--diff-filter=D", "--oneline", "--",
-                        "bugs/%s.md" % base, "bugs/mid/%s.md" % base, "bugs/hard/%s.md" % base],
-                       capture_output=True, text=True, cwd=C.MAIN)
-    return bool(r.stdout.strip())
-
-
-def survey_dead_work(st, dry_run=False):
-    """Dead attempts with unlanded commits whose origin doc is NOT on master — the families nothing
-    else will ever pick up.
-
-    The feeder globs bugs/ on master, so a doc that is gone (RENAMED — class moves and human renames
-    keep most of the stem — deleted as fixed by work outside the swarm, or never landed from a branch
-    at all) is invisible to it; continue_partial abandons those attempts with "no bug doc left: it is
-    fixed", an assumption that is wrong in all three cases and leaves the work rotting in its
-    worktree (cmd_cleanup refuses unmerged trees by design). This pass gathers the cheap evidence —
-    rename candidates, the branch's own test files, whether master's history shows the doc deleted —
-    and queues ONE rescue worker per claim family (the furthest-along attempt leads, the way
-    task_text.start_from continues a doc), capped per pass.
-
-    The worker's first job is the TEST-CASE verdict against current master: the doc's absence decides
-    nothing. A passing test means the work is landed and the tree resets for cleanup; a failing one
-    means the work is outstanding, and it moves to the CURRENT master tip — rebased, conflicts and
-    all — before it lands. De-duplication: one marker per claim family keyed by the branch head, so
-    a queued or handled rescue at the same tip is never repeated, and new commits on the branch
-    (new work) re-arm it."""
-    st.setdefault("rescued", {})
-    reg = C.load()
-    aheads = {}
-
-    def _ahead(name, t):
-        if name not in aheads:
-            aheads[name] = C.ahead(t)
-        return aheads[name]
-
-    # Phase 1 — eligible dead attempts, grouped by their first bug:/gate: claim; the furthest-along
-    # attempt (most commits, ties to the newer) leads each family.
-    groups = {}
-    running_claims, running_branches = set(), set()
-    for name, t in reg.items():
-        state = C.state_of(t)
-        if state == "running":
-            running_claims.update(t.get("claims", []))
-            if t.get("branch"):
-                running_branches.add(t["branch"])
-            continue
-        if not name.startswith(PREFIXES) or name in BUSY["names"]:
-            continue
-        # integrated = landed (its branch is on master); DONE belongs to the integrator.
-        # abandoned / superseded are the swarm's own RELEASE markers (a continued round,
-        # a spent restart chain) — they still count: the branch carries the work, and
-        # for a family whose doc is gone nothing else will ever pick it up (the
-        # prelude-sort family: every attempt abandoned, branches holding commits, the
-        # doc never on master). The grouping takes the furthest along.
-        if state == "integrated" or C.verdict(t) == "DONE":
-            continue
-        branch = t.get("branch") or ""
-        claims = [c for c in t.get("claims", []) if c.startswith(("bug:", "gate:"))]
-        if not branch or not claims or _ahead(name, t) <= 0:
-            continue                      # retire_dead owns the no-commit ones; DONE belongs to the integrator
-        key = claims[0]
-        cur = groups.get(key)
-        if cur is None or (_ahead(name, t), t.get("started", "")) > (cur[1][0], cur[1][1].get("started", "")):
-            groups[key] = (name, (_ahead(name, t), t))
-    # Phase 2 — one rescue per family, capped. A family is spoken for by a RUNNING task's claim or
-    # branch, or by any QUEUED task naming it (the queue files' raw text — the same cheap scan
-    # classify_retirable_branches uses).
-    qtext = ""
-    for f in sorted(os.listdir(C.qdir())):
-        if f.endswith(".json"):
-            qtext += open(os.path.join(C.qdir(), f), errors="replace").read()
-    n = 0
-    for key in sorted(groups):
-        if n >= RESCUE_CAP:
-            log("rescue: cap %d per pass reached; %d famil(y/ies) wait for the next" % (RESCUE_CAP, len(groups) - n))
-            break
-        name, (ahead, t) = groups[key]
-        branch = t["branch"]
-        base = key.split(":", 1)[1]
-        if key in running_claims or branch in running_branches or ('"%s"' % key) in qtext:
-            continue
-        if key.startswith("bug:") and bug_docs(base):
-            continue                      # the doc IS on master: the feed/continue path owns it
-        head = branch_head(branch)
-        marker = st["rescued"].get(key)
-        if marker and marker.get("head") == head:
-            mtask = marker.get("task") or ""
-            if mtask in reg or os.path.exists(os.path.join(C.qdir(), mtask + ".json")):
-                continue                  # that tip's rescue is queued, running, or landed
-            # A stale marker: the rescue task is GONE (sync's stale-queue pruning ate
-            # one before the rescue exemption existed; a hand-deletion does the same)
-            # and the tip has not moved — re-arm the family instead of suppressing it
-            # forever. A terminal registry entry still counts as handled: a spent
-            # rescue chain is not re-queued by the survey; a person decides.
-        is_bug = key.startswith("bug:")
-        candidates = T.rename_candidates(base) if is_bug else []
-        tests = T.branch_test_files(branch)
-        deleted = _doc_deleted_on_master(base) if is_bug else False
-        text = T.rescue_plan(branch, ahead, t.get("worktree"), base, candidates, tests, deleted,
-                             is_bug=is_bug)
-        slug = re.sub(r"[^a-z0-9-]+", "-", base.lower()).strip("-")
-        rname = C.free_task_name("fix-rescue-" + slug, 60)
-        cmd = [sys.executable, os.path.join(HERE, "control.py"), "enqueue", rname,
-               *sum((["--claim", c] for c in t.get("claims", []) if c.startswith(("bug:", "gate:"))), []),
-               "--task", text, "--cls", t.get("cls") or "easy", "--base", branch,
-               "--meta", json.dumps({"rescue": name})]
-        if dry_run:
-            log("rescue(dry): %s -> %s on %s: %d commit(s), %s not on master%s"
-                % (name, rname, branch, ahead, key,
-                   ("; renamed-doc candidates: " + ", ".join(candidates)) if candidates else ""))
-            n += 1
-            continue
-        if subprocess.run(cmd, capture_output=True, text=True, cwd=C.MAIN).returncode != 0:
-            log("rescue: FAILED to queue %s for family %s" % (rname, key))
-            continue
-        st["rescued"][key] = {"head": head, "task": rname, "when": time.time()}
-        log("rescue: queued %s for %s's dead attempt on %s (%d commit(s)); doc not on master — the "
-            "worker's first job is the test-case verdict, and outstanding work rebases to the master tip"
-            % (rname, name, branch, ahead))
-        n += 1
-    if not dry_run:
-        json.dump(st, open(state_path(), "w"), indent=1)
-    return n
-
-
 def landable(base):
     """The tasks whose landing would resolve BASE: a DONE verdict, commits master lacks, and not
     already handed to a fixer. Cheap on purpose — only the tasks that name this doc, so `why` stays
@@ -880,38 +750,8 @@ def move_busy_bases():
     return {c[4:] for c in BUSY["claims"] if c.startswith("bug:")}
 
 
-HARD_INDEX = "bugs/hard/README.md"   # the hand-maintained index `test_dangling_doc_refs.HardIndexIsTrue` checks
-
-
-def _sync_hard_index(body, moves):
-    """`body` (bugs/hard/README.md) updated for `moves` [(base, old, new)]: a doc moving INTO bugs/hard/ gains its
-    index row, a doc moving OUT loses it. This is the one keeper of the invariant the move itself breaks: a reclass
-    commits only the doc's move (and its path citations), so a doc landing in bugs/hard/ arrived unindexed and
-    `doc-refs-stale-verdicts` went red on master (f26e815e52 moved LAND-codegen-bignum-coercion-site-gaps.md into
-    bugs/hard/ with no row; the same class of breakage, hand-fixed four times before). Rows are the table's own
-    first-cell spelling, `| `<base>.md` | see doc | workers |`, appended at the end as the hand fixes did."""
-    lines = body.splitlines()
-
-    def row_for(base):
-        return "| `%s.md` | see doc | workers |" % base
-
-    def has_row(base):
-        return any(l.lstrip().startswith("|") and ("`%s.md`" % base) in l for l in lines)
-
-    for base, old, new in moves:
-        was_hard = old.startswith("bugs/hard/")
-        is_hard = new.startswith("bugs/hard/")
-        if is_hard and not was_hard and not has_row(base):
-            lines.append(row_for(base))
-        elif was_hard and not is_hard:
-            lines = [l for l in lines
-                     if not (l.lstrip().startswith("|") and ("`%s.md`" % base) in l)]
-    return "\n".join(lines) + "\n"
-
-
 def apply_moves(st):
-    """Move each doc due a class into its class's directory (git mv), rewrite the path citations to it, keep
-    bugs/hard/README.md's index in step for docs crossing into or out of bugs/hard/ (_sync_hard_index), and commit the
+    """Move each doc due a class into its class's directory (git mv), rewrite the path citations to it, and commit the
     move to master as one docs-only commit. A doc waits (and is retried next pass) while a worker holds it, while a branch
     with unlanded commits touches it, while the integrator runs, or while anything it would commit is dirty in the main
     checkout. The commit names only the paths it moves, so the user's uncommitted edits are never swept in."""
@@ -949,17 +789,8 @@ def apply_moves(st):
                 plan.append((base, old, new, _move_citations(old, new)))
             if not plan:
                 return
-            # The hard index is part of the move when a doc crosses into or out of bugs/hard/ (see
-            # _sync_hard_index): previewed here so a dirty index waits like any other touched file instead of
-            # being swept into the reclass commit, and skipped where the tree keeps no index to sync.
-            index_path = os.path.join(C.MAIN, HARD_INDEX)
-            index_body = open(index_path, encoding="utf-8").read() if os.path.exists(index_path) else None
-            index_moves = [(b, o, n) for b, o, n, _cited in plan]
-            index_preview = _sync_hard_index(index_body, index_moves) if index_body is not None else None
             dirty = {l[3:] for l in _git("status", "--porcelain", "--untracked-files=no")[1].splitlines()}
             touched = {p for _, o, n, cited in plan for p in [o, n] + cited}
-            if index_preview is not None and index_preview != index_body:
-                touched.add(HARD_INDEX)
             hit = sorted(touched & dirty)
             if hit:
                 log("reclass waits: uncommitted edits to %s" % ", ".join(hit[:3]))
@@ -972,11 +803,6 @@ def apply_moves(st):
                 for f in cited:
                     text.setdefault(f, open(os.path.join(C.MAIN, f), encoding="utf-8").read())
                     text[f] = text[f].replace(old, new)
-            if index_body is not None:   # sync against the citation-rewritten body when the index cites a moved doc
-                current = text.get(HARD_INDEX, index_body)
-                synced = _sync_hard_index(current, index_moves)
-                if synced != current:
-                    text[HARD_INDEX] = synced
             originals = {f: open(os.path.join(C.MAIN, f), encoding="utf-8").read() for f in text}
             done = []
             try:
@@ -1391,12 +1217,6 @@ def main():
     ap.add_argument("--why", metavar="DOC", default=None,
                     help="print why a bug doc is not being fed (a bugs/ path or a base name), and exit")
     ap.add_argument("--feed", action="store_true", help="show, grouped by reason, every doc the feed considers and why it waits")
-    ap.add_argument("--survey-dead", action="store_true",
-                    help="run only the dead-work survey and exit: queue rescue tasks for dead attempts "
-                         "whose origin doc is not on master (renamed / closed outside the swarm / never "
-                         "landed), each worker's first job being the test-case verdict against current master")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="with --survey-dead: log what would be queued, queue nothing, write no state")
     a = ap.parse_args()
     if a.feed:
         sys.exit(feed_view())
@@ -1422,10 +1242,6 @@ def main():
     for _sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(_sig, lambda n, f: (log("stopped: pid %d got %s (ppid %d)" % (os.getpid(), signal.Signals(n).name, os.getppid())),
                                           sys.exit(128 + n)))
-    if a.survey_dead:
-        n = survey_dead_work(load_state(), dry_run=a.dry_run)
-        log("survey-dead: %d rescue task(s) %s" % (n, "would be queued (dry run)" if a.dry_run else "queued"))
-        return
     _CODE_HASH = code_hash()   # the code this process runs; a change means re-exec (stale_code)
     while True:
         try:
@@ -1445,7 +1261,7 @@ def main():
             for line in (cr.stdout or "").splitlines():
                 if line.strip() and ("removed" in line.lower() or "deleted" in line.lower() or "worktree" in line.lower()):
                     log("cleanup: " + line.strip())
-            fed = cont = retired = rescued = 0
+            fed = cont = retired = 0
             if guard_ok:
                 unserved = unserved_classes(warn_only=True)
                 if unserved:
@@ -1458,11 +1274,9 @@ def main():
                 fed = feed()
                 cont = continue_partial(load_state())
                 retired = retire_dead()
-                rescued = survey_dead_work(load_state())
             probe_free()
             drop_queued_busy()
-            log("feed +%d, continued %d, abandoned %d, rescued %d; %s" % (fed, cont, retired, rescued,
-                                                                          refill(a.target if a.target is not None else C.pool_total())))
+            log("feed +%d, continued %d, abandoned %d; %s" % (fed, cont, retired, refill(a.target if a.target is not None else C.pool_total())))
             ctl_script("cpu_cap.py", ["ratchet"])
             if guard_ok and land():
                 verify_async()

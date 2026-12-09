@@ -2,7 +2,7 @@
 # `str` / `repr`, iteration, `Color(v)` lookup, aliases, methods and a ValueError on a bad value,
 # and every program must print exactly what CPython prints. Before the desugar a member was the
 # bare int, so `.name` / `.value` / iteration failed and `print(Color.RED)` printed `1`.
-import os, shutil, subprocess, sys, tempfile
+import os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from build_config import find_gcc
@@ -85,7 +85,7 @@ def _run_compiled(src):
         with open(cfile, "w") as f:
             f.write(compile_to_gimple(src))
         r = subprocess.run([find_gcc(), "-fgimple", "-I" + RUNTIME, "-o", exe, cfile,
-                            os.path.join(RUNTIME, "fire_runtime.c"), "-lm"], capture_output=True, text=True)
+                            os.path.join(RUNTIME, "fire_runtime.c")], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr[-500:]
         return subprocess.run([exe], capture_output=True, text=True)
     finally:
@@ -102,141 +102,6 @@ def test_plain_enums_match_cpython():
         assert p.stdout == want, f"{name}: got {p.stdout!r}, CPython {want!r}"
 
 
-# A module whose enum is ITERATED AT MODULE LEVEL and imported by the entry
-# file. This is the shape `Tools/c-analyzer/c_parser/info.py` has, and the one
-# a single-file test cannot reach: an imported module's source goes through
-# `mojo.middle.module_parse.parse_module_source`, not through
-# `_run_pipeline`, so the enum desugar used to be skipped there and `for m in
-# Kind` iterated the class AS A VALUE — its struct type id word — raising
-# `TypeError: object is not iterable` while the program was still starting up.
-# The dict update is CPython's "iterable of pairs" form: its argument is a
-# generator expression, which the old dict.update lowering handed to
-# `mojo_dict_update(MojoDict *)` and read the generator's allocation as a dict
-# header (one garbage entry).
-CLOSURE_MODULE = '''
-import enum
-
-@enum.unique
-class Kind(enum.Enum):
-    TYPE = 'typedef'
-    DECL = 'decl'
-    OTHER = 'other'
-
-    def upper(self):
-        return self.name.upper()
-
-    @classmethod
-    def group_name(cls, m):
-        return 'type' if m in cls.TYPES else m.value
-
-MEMBER_VALUES = [m.value for m in Kind]
-MEMBER_LABELS = [m.upper() for m in Kind]
-TYPE_GROUP = frozenset([Kind.TYPE])
-Kind.TYPES = TYPE_GROUP
-Kind.EXTRA = 'extra'
-Kind._GROUPS = {'type': TYPE_GROUP}
-Kind._GROUPS.update((m.value, {m}) for m in Kind)
-GROUP_COUNT = len(Kind._GROUPS)
-# `class Base: kind = Kind.TYPE` — a CLASS-BODY attribute whose value is an
-# enum member (a `Kind *` module global after the desugar). It is stored by
-# the class statement's top-level store and read back through the run-time
-# class table from a class OBJECT in a list, which is c_parser/info.py's
-# `KIND_CLASSES = {cls.kind: cls for cls in [Variable, Function, ...]}`.
-class Base:
-    kind = Kind.TYPE
-
-class Child(Base):
-    pass
-
-GROUPED = [c.kind.value for c in [Base, Child]]
-'''
-
-CLOSURE_ENTRY = '''
-import enum_closure_mod
-from enum_closure_mod import Kind as _KIND
-
-print(enum_closure_mod.MEMBER_VALUES)
-print(enum_closure_mod.MEMBER_LABELS)
-print(enum_closure_mod.GROUP_COUNT)
-# A CONSUMER module: the enum class is imported, so its member references and
-# its iteration are NOT rewritten by the desugar (which only models the
-# defining module). These are the `Tools/c-analyzer` shapes:
-#   c_parser/match.py: `for k in _KIND` / `_KIND.TYPEDEF`
-#   c_parser/__main__.py: `kind is KIND.FUNCTION`
-print(_KIND.TYPE.value, _KIND.DECL.name)
-# A post-hoc class attribute installed in the DEFINING module
-# (`KIND._TYPE_DECLS = [...]` in c_parser/info.py, read by c_parser/match.py).
-print(_KIND.EXTRA, len(_KIND.TYPES))
-print(_KIND.group_name(_KIND.DECL), _KIND.group_name(_KIND.TYPE))
-_imported = []
-for _m in _KIND:
-    _imported.append(_m.value)
-print(_imported)
-print([m.value for m in _KIND])
-# `_KIND = _info.KIND` — the enum class reached through a MODULE and aliased
-# to a module-level name, exactly c_parser/match.py's `_KIND = _info.KIND`.
-# Its reads and classmethod calls resolve through the alias.
-import enum_closure_mod as _em
-_ALIAS = _em.Kind
-print(_ALIAS.TYPE.value, _ALIAS.DECL.name)
-print(_ALIAS.group_name(_ALIAS.DECL), _ALIAS.group_name(_ALIAS.TYPE))
-print(len(_ALIAS.TYPES))
-print({m.name: m.value for m in _ALIAS})
-print(enum_closure_mod.GROUPED)
-'''
-
-
-def _run_compiled_closure(files):
-    """Compile `files` (name -> text) with imports inlined, then run it.
-
-    The entry is `__main__.py`; `compile_to_gimple(do_imports=True)` is the
-    whole-closure path `fire.py build` uses, and the only one that exercises
-    an imported module's own enum lowering."""
-    tmp = tempfile.mkdtemp(dir=HERE)
-    try:
-        for name, text in files.items():
-            with open(os.path.join(tmp, name), "w") as f:
-                f.write(text)
-        cfile, exe = os.path.join(tmp, "t.c"), os.path.join(tmp, "t")
-        c_src = compile_to_gimple(
-            files["__main__.py"], do_imports=True,
-            filename=os.path.join(tmp, "__main__.py"))
-        with open(cfile, "w") as f:
-            f.write(c_src)
-        sources = [cfile, os.path.join(RUNTIME, "fire_runtime.c")]
-        # A generator expression becomes a real coroutine: link its runtime
-        # exactly as test_dict_tuple_key.run_compiled does.
-        import platform
-        arch = ("fire_coro_ctx_aarch64.S"
-                if platform.machine().lower() in ("arm64", "aarch64")
-                else "fire_coro_ctx_generic.c")
-        sources += [os.path.join(RUNTIME, x) for x in
-                    ("fire_coro_gen.c", "fire_coro.c", "fire_async_sched.c", arch)]
-        r = subprocess.run([find_gcc(), "-fgimple", "-I" + RUNTIME, "-o", exe, *sources, "-lm"],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr[-800:]
-        return subprocess.run([exe], capture_output=True, text=True)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def test_imported_module_enum_iterates_like_cpython():
-    files = {"enum_closure_mod.py": CLOSURE_MODULE, "__main__.py": CLOSURE_ENTRY}
-    p = _run_compiled_closure(files)
-    tmp = tempfile.mkdtemp(dir=HERE)
-    try:
-        for name, text in files.items():
-            with open(os.path.join(tmp, name), "w") as f:
-                f.write(text)
-        want = subprocess.run([sys.executable, "__main__.py"], cwd=tmp,
-                              capture_output=True, text=True).stdout
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    assert p.returncode == 0, f"imported enum: exit {p.returncode}: {p.stderr[-300:]}"
-    assert p.stdout == want, f"imported enum: got {p.stdout!r}, CPython {want!r}"
-
-
 if __name__ == "__main__":
     test_plain_enums_match_cpython()
-    test_imported_module_enum_iterates_like_cpython()
     print("PASS")
