@@ -65,27 +65,32 @@ def main() -> int:
                   f'{len(errors)} error line(s); first: {errors[:1]}')
             return 1
 
+        # Bytes, not text: a wrong-output build can print non-UTF-8 bytes
+        # (CODEGEN_cache_entry_name_garbled_in_analyzer), and that must surface
+        # as the FAIL below, not as a UnicodeDecodeError in this harness.
         compiled = subprocess.run(['/usr/bin/time', '-l', exe, BYTECODES],
-                                  capture_output=True, text=True,
-                                  timeout=RUN_TIMEOUT)
+                                  capture_output=True, timeout=RUN_TIMEOUT)
+        compiled_err = compiled.stderr.decode('utf-8', errors='replace')
         if compiled.returncode != 0:
             print(f'FAIL  test_analyzer_build  compiled analyzer exit '
-                  f'{compiled.returncode}: {compiled.stderr[:500]}')
+                  f'{compiled.returncode}: {compiled_err[:500]}')
             return 1
 
         ref = subprocess.run([sys.executable, 'analyzer.py', BYTECODES],
-                             capture_output=True, text=True, cwd=work, timeout=RUN_TIMEOUT)
+                             capture_output=True, cwd=work, timeout=RUN_TIMEOUT)
         if ref.returncode != 0:
             print(f'FAIL  test_analyzer_build  CPython analyzer exit {ref.returncode}: '
-                  f'{ref.stderr[:500]}')
+                  f'{ref.stderr[:500].decode("utf-8", errors="replace")}')
             return 1
         if compiled.stdout != ref.stdout:
+            first = next((i for i, (a, b) in enumerate(zip(compiled.stdout, ref.stdout))
+                          if a != b), min(len(compiled.stdout), len(ref.stdout)))
             print(f'FAIL  test_analyzer_build  compiled output differs from CPython '
-                  f'({len(compiled.stdout.splitlines())} vs '
-                  f'{len(ref.stdout.splitlines())} lines)')
+                  f'(first difference at byte {first}; '
+                  f'{compiled.stdout.count(b"\n")} vs {ref.stdout.count(b"\n")} lines)')
             return 1
 
-        rss = _max_rss_bytes(compiled.stderr)
+        rss = _max_rss_bytes(compiled_err)
         if rss is None:
             print('FAIL  test_analyzer_build  could not read maximum resident set size')
             return 1
