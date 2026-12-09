@@ -11967,6 +11967,33 @@ void mojo_set_discard_word(MojoSet *s, int64_t w)
  * `add_int` / `contains_str` mismatch is a codegen element-type inference
  * gap and has to be fixed there, where the static type is known. */
 
+/* Insert one OCCUPIED source slot into `dst` under the DOMAIN (tag) it already
+ * carries: 0 int, 1 str, 2 bytes, 3 None. An empty slot (-1) is a no-op, so a
+ * caller may walk the whole slot table.
+ *
+ * Every operation that copies elements from one set into another goes through
+ * this, because each used to carry its own hand-written tag branches and each
+ * one knew only SOME of the domains and then SILENTLY DROPPED the rest. The
+ * `_set_grow` replay had no tag-2 branch and lost every bytes element of a set
+ * that grew past four (fixed there, with its own note); the same 0/1(+3)
+ * branches in copy / update / union / intersection / difference dropped every
+ * bytes element they were handed. A set of bytes has to survive `s.copy()`,
+ * `a | b`, and a multi-clause set comprehension, which is lowered as one
+ * `mojo_set_update` per outer element. */
+static void _set_add_entry(MojoSet *dst, _SetSlot *e)
+{
+    if (!dst || !e) return;
+    if (e->tag == 0) mojo_set_add_int(dst, e->val_i);
+    else if (e->tag == 1) mojo_set_add_str(dst, e->val_s);
+    else if (e->tag == 2)
+        mojo_set_add_bytes(dst, mojo_bytes_from_cstr(e->val_s ? e->val_s : ""));
+    else if (e->tag == 3) mojo_set_add_none(dst);
+}
+
+/* Forward declaration: the definition sits with the set-method block below,
+ * but `intersection` / `difference` (which need the probe) come first. */
+static int _set_contains_entry(MojoSet *s, _SetSlot *e);
+
 void mojo_set_print(MojoSet *s)
 {
     printf("{");
@@ -11998,23 +12025,13 @@ MojoSet *mojo_set_union(MojoSet *a, MojoSet *b) {
      * silently returned an empty set (mojo_set_intersection /
      * mojo_set_difference already handle both). This broke every
      * `used |= _used_idents_node(...)` in the compiler's own closure
-     * capture scan: capturing closures lost their whole env struct. */
-    if (a) for (int64_t i = 0; i < a->cap; i++) {
-        if (a->slots[i].tag == 0)
-            mojo_set_add_int(out, a->slots[i].val_i);
-        else if (a->slots[i].tag == 1)
-            mojo_set_add_str(out, a->slots[i].val_s);
-        else if (a->slots[i].tag == 3)
-            mojo_set_add_none(out);
-    }
-    if (b) for (int64_t i = 0; i < b->cap; i++) {
-        if (b->slots[i].tag == 0)
-            mojo_set_add_int(out, b->slots[i].val_i);
-        else if (b->slots[i].tag == 1)
-            mojo_set_add_str(out, b->slots[i].val_s);
-        else if (b->slots[i].tag == 3)
-            mojo_set_add_none(out);
-    }
+     * capture scan: capturing closures lost their whole env struct.
+     * Every domain now rides in through `_set_add_entry`, so a bytes
+     * element is no longer the next one to go missing. */
+    if (a) for (int64_t i = 0; i < a->cap; i++)
+        _set_add_entry(out, &a->slots[i]);
+    if (b) for (int64_t i = 0; i < b->cap; i++)
+        _set_add_entry(out, &b->slots[i]);
     return out;
 }
 
@@ -12022,10 +12039,9 @@ MojoSet *mojo_set_intersection(MojoSet *a, MojoSet *b) {
     MojoSet *out = mojo_set_new();
     if (!a || !b) return out;
     for (int64_t i = 0; i < a->cap; i++) {
-        if (a->slots[i].tag == 0 && mojo_set_contains_int(b, a->slots[i].val_i))
-            mojo_set_add_int(out, a->slots[i].val_i);
-        else if (a->slots[i].tag == 1 && mojo_set_contains_str(b, a->slots[i].val_s))
-            mojo_set_add_str(out, a->slots[i].val_s);
+        if (a->slots[i].tag == -1) continue;
+        if (_set_contains_entry(b, &a->slots[i]))
+            _set_add_entry(out, &a->slots[i]);
     }
     return out;
 }
@@ -12034,10 +12050,9 @@ MojoSet *mojo_set_difference(MojoSet *a, MojoSet *b) {
     MojoSet *out = mojo_set_new();
     if (!a) return out;
     for (int64_t i = 0; i < a->cap; i++) {
-        if (a->slots[i].tag == 0 && !mojo_set_contains_int(b, a->slots[i].val_i))
-            mojo_set_add_int(out, a->slots[i].val_i);
-        else if (a->slots[i].tag == 1 && !mojo_set_contains_str(b, a->slots[i].val_s))
-            mojo_set_add_str(out, a->slots[i].val_s);
+        if (a->slots[i].tag == -1) continue;
+        if (!_set_contains_entry(b, &a->slots[i]))
+            _set_add_entry(out, &a->slots[i]);
     }
     return out;
 }
@@ -12182,14 +12197,8 @@ MojoSet *mojo_set_difference_iter(MojoSet *a, int64_t v)
 MojoSet *mojo_set_copy(MojoSet *s) {
     MojoSet *out = mojo_set_new();
     if (!s) return out;
-    for (int64_t i = 0; i < s->cap; i++) {
-        if (s->slots[i].tag == 0)
-            mojo_set_add_int(out, s->slots[i].val_i);
-        else if (s->slots[i].tag == 1)
-            mojo_set_add_str(out, s->slots[i].val_s);
-        else if (s->slots[i].tag == 3)
-            mojo_set_add_none(out);
-    }
+    for (int64_t i = 0; i < s->cap; i++)
+        _set_add_entry(out, &s->slots[i]);
     return out;
 }
 
@@ -12207,12 +12216,7 @@ void mojo_set_update(MojoSet *dst, MojoSet *src) {
     int64_t n = order ? src->used : 0;
     for (int64_t oi = 0; oi < n; oi++) {
         _SetSlot *s = &src->slots[order[oi]];
-        if (s->tag == 0)
-            mojo_set_add_int(dst, s->val_i);
-        else if (s->tag == 1)
-            mojo_set_add_str(dst, s->val_s);
-        else if (s->tag == 3)
-            mojo_set_add_none(dst);
+        _set_add_entry(dst, s);
     }
     free(order);
 }

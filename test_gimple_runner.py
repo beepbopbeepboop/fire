@@ -5524,6 +5524,81 @@ for i in range(30):
 print(len(s), b'k0' in s, b'k29' in s)
 """, "30 True True\n")
 
+    # ── A set COMPREHENSION over bytes lost every element ────────────────
+    # Same tag-2 (bytes) domain as the rehash case above, but on the two
+    # codegen paths a comprehension owns — and both were wrong in a way that
+    # is only visible once you look at what the result CONTAINS:
+    #
+    #   1. `_compr_set_loop` chose the loop-variable read by asking only
+    #      "is this a str set?" and otherwise took `mojo_set_iter_val_int`,
+    #      which has no bytes arm and returns a tag-2 slot's `val_i` — 0 by
+    #      construction. Every bytes element was read as the int 0.
+    #   2. `_gen_compr_append`'s set arm had str / unknown-word / else, so a
+    #      bytes element fell through to `mojo_set_add_int` with its POINTER
+    #      bits: `{x for x in [b'k', b'z']}` was a valid two-element set OF
+    #      INTS, and `b'k' in <it>` then answered False.
+    #
+    # Measured before the fix (compiled path; the interpreter was right):
+    # the `{b'k', b'z'}` probe printed `0 1 0` where CPython prints `1 2 1`,
+    # and a 21-element add-built bytes set reported `b'k7' in g` True while
+    # `{x for x in g if x == b'k7'}` was EMPTY. Both halves are asserted,
+    # plus the multi-clause form, which merges through `mojo_set_update`
+    # (the runtime's tag branches had the identical omission).
+    #
+    # Only single-element or length/membership output: a multi-element set's
+    # ITERATION order is CPython-hash-dependent, so printing it whole would
+    # pin CPython's hash seed rather than the compiler's answer.
+    test_gimple_matches_cpython("gimple_bytes_set_comprehension_keeps_its_elements", """\
+def main():
+    g = {b'k', b'z'}
+    keep = {x for x in g if x == b'k'}
+    print(len(keep))
+    for x in keep:
+        print(x)
+    every = {x for x in g}
+    print(len(every), b'k' in every, b'z' in every, b'q' in every)
+    lst = [b'a', b'b', b'a']
+    from_list = {x for x in lst}
+    print(len(from_list), b'a' in from_list, b'b' in from_list, b'c' in from_list)
+    multi = {x for x in g for y in [1, 2]}
+    print(len(multi), b'k' in multi, b'z' in multi)
+    big = set()
+    for i in range(21):
+        big.add(b'k' + str(i).encode())
+    hit = {x for x in big if x == b'k7'}
+    print(len(hit))
+    for x in hit:
+        print(x)
+main()
+""")
+
+    # The runtime half of the same domain: every operation that copies
+    # elements out of one set into another had its own hand-written tag
+    # branches and knew only 0/1 (+3 after None got its tag), so a bytes
+    # element was silently DROPPED. `s.copy()` and `a | b` returned sets
+    # missing them; `a & b` / `a - b` could not report a bytes element that
+    # was present. One shared `_set_add_entry` now carries every domain, and
+    # `mojo_set_update` (which the multi-clause comprehension above uses, and
+    # `|=` too) goes through it as well. The multi-element repr is deliberately
+    # not printed here for the iteration-order reason above.
+    test_gimple_matches_cpython("gimple_bytes_set_ops_keep_their_elements", """\
+def main():
+    a = {b'k', b'z'}
+    b = {b'z', b'q'}
+    c = a.copy()
+    print(len(c), b'k' in c, b'z' in c, b'q' in c)
+    u = a | b
+    print(len(u), b'k' in u, b'z' in u, b'q' in u, b'n' in u)
+    i = a & b
+    print(len(i), b'k' in i, b'z' in i, b'q' in i)
+    d = a - b
+    print(len(d), b'k' in d, b'z' in d, b'q' in d)
+    e = set()
+    e |= a
+    print(len(e), b'k' in e, b'z' in e)
+main()
+""")
+
     # `c in ["a", "c"]` for a one-character `char *` taken from a string: a
     # list-of-strings literal deliberately carries NO per-slot kinds row
     # (`_literal_needs_kinds` -- the generic walker already names those

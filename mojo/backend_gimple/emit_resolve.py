@@ -6236,7 +6236,17 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # stub on the shimless `--dump`).
         _sr = gen.lower_expr(node.element)
         et = _as_str(_sr[0]); ev = _sr[1]
-        if gimple_ctypes.TypeLattice.is_cstr(et):
+        if gimple_ctypes.TypeLattice.is_bytes(et):
+            # A bytes element goes into the set's OWN tag-2 domain, exactly as
+            # the `{b'a', b'b'}` literal does. The else arm below stored its
+            # POINTER bit pattern through `mojo_set_add_int`, so the result was
+            # a set of ints: `{x for x in [b'k', b'z']}` had two elements but
+            # `b'k' in <it>` (mojo_set_contains_bytes, a tag-2 probe) answered
+            # False. Silent, exit 0 — the set is a perfectly valid set of the
+            # wrong values.
+            gen._emit_call('void', '', 'mojo_set_add_bytes',
+                           [('MojoSet *', res), ('MojoBytes *', ev)])
+        elif gimple_ctypes.TypeLattice.is_cstr(et):
             gen._emit_call('void', '', 'mojo_set_add_str', [('MojoSet *', res), ('char *', ev)])
         elif gimple_ctypes.TypeLattice.is_word(et) and not gen._word_is_int_word(ev):
             # A word of unknown kind: see mojo_set_add_word.
