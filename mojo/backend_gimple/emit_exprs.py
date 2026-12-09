@@ -6004,8 +6004,11 @@ def _numeric_type_name(ctype: str) -> str:
 
 
 def _none_arith_guard(gen, op: str, val: str, other: str, none_is_left: int) -> str:
-    """Emit `mojo_none_arith_guard` for a tagged operand `val` of arithmetic
-    `op` whose other operand is a `other` ("int" or "float") value. Returns the
+    """Emit `mojo_none_arith_guard` for a tagged operand `val` of binary
+    `op` -- arithmetic or an ordering comparison -- whose other operand is an
+    `other` ("int" or "float") value. The runtime picks the TypeError wording
+    from `op`'s class: CPython's arithmetic text for `+ - * ...`, its
+    "'<' not supported between instances of" text for `< <= > >=`. Returns the
     checked word, which is `val` itself for every non-None box. The result
     stays a tagged box (as `val` was), so the operand lowering that follows
     still unwraps it by its kind; a copy that lost that marking would be read

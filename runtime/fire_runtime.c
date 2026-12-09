@@ -3673,14 +3673,35 @@ static void _mojo_type_error_set(const char *detail)
     mojo_exc_obj_set(heap_msg);
 }
 
-/* The None check behind the arithmetic guards: 1 (with the TypeError slots
- * set) when `v` is the None box, 0 for every other word. The detail names the
- * operator and the two types in CPython's order. */
+/* CPython's TypeError wording splits by operator class: arithmetic (`+ - *
+ * / // % **`) says `unsupported operand type(s) for +: 'NoneType' and
+ * 'int'`, while the four ORDERING comparisons (`< <= > >=`) say
+ * `'<' not supported between instances of 'NoneType' and 'int'`. The op text
+ * is the only thing that tells the classes apart, so the class is read from
+ * it here -- one definition of the wording, and no caller can pair an op with
+ * the wrong one. `==`/`!=` never reach the guard: CPython answers them for
+ * None (False/True) instead of raising. */
+static int _mojo_op_is_ordering(const char *op)
+{
+    if (!op) return 0;
+    return !strcmp(op, "<") || !strcmp(op, "<=")
+        || !strcmp(op, ">") || !strcmp(op, ">=");
+}
+
+/* The None check behind the guards: 1 (with the TypeError slots set) when
+ * `v` is the None box, 0 for every other word. The detail names the operator
+ * and the two types in CPython's order, in the wording its operator class
+ * uses (see _mojo_op_is_ordering). */
 static int _mojo_none_arith_check(int64_t v, const char *op, const char *other, int none_is_left)
 {
     if (!mojo_word_is_none(v)) return 0;
     char m[128];
-    if (none_is_left)
+    if (_mojo_op_is_ordering(op)) {
+        if (none_is_left)
+            snprintf(m, sizeof m, "'%s' not supported between instances of 'NoneType' and '%s'", op, other);
+        else
+            snprintf(m, sizeof m, "'%s' not supported between instances of '%s' and 'NoneType'", op, other);
+    } else if (none_is_left)
         snprintf(m, sizeof m, "unsupported operand type(s) for %s: 'NoneType' and '%s'", op, other);
     else
         snprintf(m, sizeof m, "unsupported operand type(s) for %s: '%s' and 'NoneType'", op, other);
@@ -3688,9 +3709,10 @@ static int _mojo_none_arith_check(int64_t v, const char *op, const char *other, 
     return 1;
 }
 
-/* See the header. Arithmetic on a possibly-boxed operand: a None box has no
- * numeric kind, so CPython raises TypeError where the unwrap would compute
- * with its word (0). Any other word comes back unchanged. */
+/* See the header. A possibly-boxed operand of a binary operator: a None box
+ * has no numeric kind, so CPython raises TypeError where the unwrap would
+ * compute with its word (0) or compare against it. Any other word comes back
+ * unchanged. */
 int64_t mojo_none_arith_guard(int64_t v, const char *op, const char *other, int none_is_left)
 {
     if (_mojo_none_arith_check(v, op, other, none_is_left)) mojo_raise();
