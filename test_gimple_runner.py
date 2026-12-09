@@ -13064,6 +13064,53 @@ def main():
 main()
 """, "True\nTrue\nTrue\nTrue\nTrue\n")
 
+    # A @dataclass FIELD dump spells a struct-typed field with that field's
+    # OWN repr: CPython's dataclass repr is `!r` on every field, so a field
+    # whose class has a user `__repr__` prints the dunder's answer, not the
+    # field's own dump. This is the analyzer's `EscapingCall(call=Token)`
+    # shape -- p3p2 regression (a), whose build driver compares the whole
+    # source against CPython end-to-end
+    # (test_casesgen_analyzer_p3p2_regressions_build.py). Pre-10009eb4f the
+    # field dump reached `_mojo_repr_Token`, which IS the dunder; 10009eb4f
+    # routed it through a reflective-only `_mojo_field_repr_*` instead, on
+    # the strength of a PLAIN class's field dump -- a rendering the
+    # 2026-12-03 owner decision (52d1c172d) then removed from plain classes
+    # entirely (they print CPython's `<module.Name object at 0x...>`),
+    # leaving the dunder bypass wrong for the only callers it had left:
+    # dataclass field dumps. This row is the runner-level pin, in the shape
+    # this pipeline carries: the field's type comes from a no-arg
+    # constructor call in `__init__` (the pattern
+    # `gimple_printed_struct_repr_does_not_grow` uses), and the instance is
+    # rendered through a container, whose element walker dispatches to the
+    # struct's own dumper.
+    test_gimple_matches_cpython("gimple_dataclass_field_dump_consults_the_field_dunder", """\
+from dataclasses import dataclass
+
+@dataclass
+class Token:
+    kind: str
+    text: str
+
+    def __init__(self):
+        self.kind = "IDENTIFIER"
+        self.text = "x"
+
+    def __repr__(self):
+        return self.kind + "(" + repr(self.text) + ")"
+
+@dataclass
+class EscapingCall:
+    call: Token
+
+    def __init__(self):
+        self.call = Token()
+
+def main():
+    e = EscapingCall()
+    print([e])
+main()
+""")
+
     # The DICT half of the same question, which the list fix above left open:
     # `print({'k': p})` printed the generated field dump `P(x='a')` where
     # CPython prints the object's own `__repr__`. The dict's slots already
