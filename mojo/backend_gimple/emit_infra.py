@@ -6146,13 +6146,17 @@ def _pv_const_int(node, depth) -> int | None:
     """The exact integer `node` evaluates to when it is built only from
     integer literals by `+ - * ** << >> // %` and unary `+`/`-`, else None.
 
-    The MAGNITUDE is capped by construction, never by comparing against a
+    Each level's exponent/shift is capped rather than compared against a
     huge constant: `**` refuses an exponent above 2048 (or below 0, a float
-    in Python's semantics), `<<` a shift above 65536, `>>` above 1048576, and
-    every operand is itself the output of this same capped evaluation, so no
-    intermediate can grow past a few thousand bits however the expression is
-    nested. A shape past a cap answers None — no evidence, the residual the
-    collector's docstring names — never a wrong answer."""
+    in Python's semantics), `<<` a shift above 65536, `>>` above 1048576.
+    The caps are NOT a total resource bound: nesting compounds, `(2**2048)
+    ** 2048` is ~4.2M bits and one more level ~1 GB, so a deeply nested
+    power tower exhausts memory here exactly as it does the constant-fold
+    path (`eval_const_int`, uncapped at every level) — measured 2026-12-08,
+    bugs/CODEGEN_const_pow_tower_unbounded_magnitude.md carries the repro
+    and the magnitude-policy fix plan. A shape past a cap answers None —
+    no evidence, the residual the collector's docstring names — never a
+    wrong answer."""
     if node is None or depth > 64:
         return None
     if isinstance(node, gimple_ctypes.IntLiteral):
