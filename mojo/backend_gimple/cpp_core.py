@@ -14168,7 +14168,7 @@ def _cpp_athrow_exc_parts(gen, arg):
         return (f"(int64_t){gen._exc_type_id(arg.func.name)}", _msg)
     if isinstance(arg, gimple_ctypes.IdentExpr) and gen._is_exc_class_name(arg.name):
         return (f"(int64_t){gen._exc_type_id(arg.name)}", _as_ex('nullptr'))
-    return ("(int64_t)0", _as_ex(gen._cpp_expr(arg)))
+    return ("(int64_t)0", _cpp_exc_msg_cpp(gen, arg))
 
 
 def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:

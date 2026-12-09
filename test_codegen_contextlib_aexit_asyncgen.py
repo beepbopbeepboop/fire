@@ -1,7 +1,8 @@
 """Regression: a contextlib-shaped `_AsyncGeneratorContextManager.__aexit__`
 body compiles and runs end to end through the compiled `async with` protocol.
 
-Covers bugs/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator-part6.md.
+Covers the contextlib `__aexit__` shape of CODEGEN_contextlib_aexit_dynamic_await_on_async_generator
+(part 6: held exception value fed to `athrow`, the `_cpp_athrow_exc_parts` fallback).
 The class is the __aexit__ body verbatim: `await anext(self.gen)` on the
 no-exception path, `await self.gen.athrow(value)` on the exception path, and
 `await self.gen.aclose()` inside `finally:`. The generator lives in the field
