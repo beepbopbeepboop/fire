@@ -1118,6 +1118,133 @@ def upto[T](seed: T) -> Int:
     print("PASS  module_comptime_constant_resolves_in_an_isolated_instance")
 
 
+def test_module_comptime_chain_resolves_in_an_isolated_instance():
+    """A module `comptime` constant defined FROM another one resolves in an
+    isolated generic instance, together with its dependency.
+
+    `LIMIT2 = LIMIT + 1` folds in an ordinary module because the top-level
+    pre-fold has already recorded `LIMIT`. `_module_comptime_lines` used to
+    fold each declaration against `{}`, so `LIMIT2` never folded and was
+    never spliced; the instance read it as the undeclared-name zero and the
+    counting loop ran zero times. Splicing `LIMIT2` alone would not fix it
+    either: the unit's own pre-fold needs `LIMIT`'s declaration ahead of it,
+    so the dependency must travel with it (in source order).
+    """
+    import elaborate
+    problems = []
+    module_src = '''\
+comptime LIMIT = 3
+
+comptime LIMIT2 = LIMIT + 1
+
+
+def upto[T](seed: T) -> Int:
+    var n = 0
+    while n < LIMIT2:
+        n += 1
+    return n
+'''
+    lines = elaborate._module_comptime_lines(module_src, 'while n < LIMIT2:')
+    texts = [line.strip() for line in lines]
+    if texts != ['comptime LIMIT = 3', 'comptime LIMIT2 = LIMIT + 1']:
+        problems.append(f'the chained declarations were not both spliced, in '
+                        f'source order: {texts!r}')
+    info = elaborate.Elaborator().elaborate_generic_call(
+        module_src, 'upto', ['Int64'])
+    if not info or not info.get('object'):
+        problems.append(f'the instance did not elaborate: {info!r}')
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            c_file = os.path.join(td, 'driver.c')
+            with open(c_file, 'w') as fh:
+                fh.write('extern long long %s (long long);\n'
+                         '#include <stdio.h>\n'
+                         'int main(void){ printf("%%lld\\n", %s(0)); return 0; }\n'
+                         % (info['symbol'], info['symbol']))
+            exe = os.path.join(td, 'driver')
+            cc = subprocess.run(
+                [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+                 info['object'], '-lm'],
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            if cc.returncode != 0:
+                problems.append('the instance did not link: '
+                                + cc.stderr[-400:])
+            else:
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
+                if run.stdout != '4\n':
+                    problems.append(f'the instance printed {run.stdout!r}; '
+                                    f'want "4\\n" (LIMIT2 erased to 0)')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  module_comptime_chain_resolves_in_an_isolated_instance")
+
+
+def test_module_comptime_constant_resolves_in_an_isolated_overload_instance():
+    """The same hole in the OTHER isolated-unit producer: an overload instance
+    (`elaborate_overload_call` -> `monomorphize.compile_fn`).
+
+    `compile_fn` compiled the extracted overload body alone, so a module-level
+    `comptime` constant it reads was undeclared there and erased to 0:
+    `pick(2)` with `comptime BIAS = 3` printed `2`. The overload unit now
+    takes the same comptime preamble a generic instance takes
+    (`elaborate._instance_comptime_text`), folded into its CAS key only when
+    non-empty, so an overload whose module supplies no constant keeps its
+    exact key and cached object. Only the comptime half is passed: this path
+    has never carried the home module's imports, and this does not change its
+    import resolution.
+    """
+    import elaborate
+    problems = []
+    module_src = '''\
+comptime BIAS = 3
+
+
+def pick(x: Int64) -> Int64:
+    return x + BIAS
+
+
+def pick(x: Int32) -> Int64:
+    return 1
+'''
+    if 'comptime BIAS = 3' not in elaborate._instance_comptime_text(
+            module_src, 'return x + BIAS'):
+        problems.append('the overload preamble does not carry '
+                        '`comptime BIAS = 3`')
+    info = elaborate.Elaborator().elaborate_overload_call(
+        module_src, 'pick', ['int64_t'])
+    if not info or not info.get('object'):
+        problems.append(f'the overload instance did not elaborate: {info!r}')
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            c_file = os.path.join(td, 'driver.c')
+            with open(c_file, 'w') as fh:
+                fh.write('extern long long %s (long long);\n'
+                         '#include <stdio.h>\n'
+                         'int main(void){ printf("%%lld\\n", %s(2)); return 0; }\n'
+                         % (info['symbol'], info['symbol']))
+            exe = os.path.join(td, 'driver')
+            cc = subprocess.run(
+                [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+                 info['object'], '-lm'],
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            if cc.returncode != 0:
+                problems.append('the overload instance did not link: '
+                                + cc.stderr[-400:])
+            else:
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
+                if run.stdout != '5\n':
+                    problems.append(f'the overload instance printed '
+                                    f'{run.stdout!r}; want "5\\n" (BIAS '
+                                    f'erased to 0: 2 + 0)')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  module_comptime_constant_resolves_in_an_isolated_overload_instance")
+
+
 def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
     """A `Span *` parameter given a BOXED `int64_t` argument gets a
     `(Span *)` cast at the call site, but ONLY when the caller proved that
@@ -17492,6 +17619,10 @@ main()
                   'keyword_label_in_brackets_is_not_a_value_shadow')
     _run_isolated(test_module_comptime_constant_resolves_in_an_isolated_instance,
                   'module_comptime_constant_resolves_in_an_isolated_instance')
+    _run_isolated(test_module_comptime_chain_resolves_in_an_isolated_instance,
+                  'module_comptime_chain_resolves_in_an_isolated_instance')
+    _run_isolated(test_module_comptime_constant_resolves_in_an_isolated_overload_instance,
+                  'module_comptime_constant_resolves_in_an_isolated_overload_instance')
     _run_isolated(test_span_instance_folds_its_type_alias,
                   'span_instance_folds_its_type_alias')
     _run_isolated(test_span_instance_registers_its_unambiguous_methods,
