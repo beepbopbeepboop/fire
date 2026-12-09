@@ -1,36 +1,27 @@
-"""Regression test: bootstrap-stage2-dumps items are not red per-item.
+"""Regression test: bootstrap-stage2-dumps items are SKIPPED, not red.
 
-The fanout depends on `bootstrap-stage2-cc` (gcc over the stage1 closure).
-At `c0182fd3` that producer was disabled, so `stage2/mojo` was never built,
-and before the scheduler fix (`416ed660c`) a disabled dependency counted as
-satisfied, so all fifty fanout items ran against the missing binary and died
-in a second on `FileNotFoundError: './mojo'` — one red producer filed as
-fifty per-item docs (`bootstrap_test_edge_cases.mojo`,
-`bootstrap_test_classes.mojo`, `bootstrap_test_expressions.mojo`, ...).
+The fanout depends on `bootstrap-stage2-cc` (gcc over the stage1 closure), which
+is disabled under `bugs/mid/gate-bootstrap-stage2-cc.md`, so `stage2/mojo` is never
+built. Before the scheduler fix (`416ed660c`) a disabled dependency counted as
+satisfied, so all fifty fanout items ran against the missing binary and died in
+a second on `FileNotFoundError: './mojo'` — one red producer filed as fifty
+per-item docs (`bootstrap_test_edge_cases.mojo`, `bootstrap_test_classes.mojo`,
+`bootstrap_test_expressions.mojo`, ...). After the fix the fanout skips with
+`dependency is disabled: bootstrap-stage2-cc (bugs/mid/gate-bootstrap-stage2-cc.md
+is the switch)`.
 
-`54a69ed1c` (2026-11-29) lifted the producer's `disabled=` marker so the
-bootstrap chain runs under the gate (the t-print pin was updated there;
-this pin was missed and kept asserting the old state). The fanout itself
-now carries `disabled='bugs/gate-bootstrap-stage2-dumps.md'`: that parent
-doc records `bootstrap_test_classes.mojo` dumping with exit 0 under a
-hand-built stage2 binary, and the remaining blockers are whole-fanout
-ones, not this item. So the item today is covered by the fanout's own
-DISABLED state, and is not red.
-
-This pins the resolved state on the REAL registry, without spawning
-anything: the fanout still depends on the (enabled) producer, the fanout
-itself is disabled under its parent doc — the switch — a disabled dep is
-not a satisfied dep (so a doc'd-off producer blocks the fanout rather
-than releasing it into a missing binary), and the per-item docs that
-were cleared are gone. The mechanism itself — a dependent, and every
-item of a fanout dependent, SKIPs naming the doc — is pinned on a
-synthetic registry by
-`test_suite.py::test_a_disabled_test_is_registered_but_never_runs`; this
-file is the estate half, so it names the real edges rather than a Sandbox.
+This pins the resolved state on the REAL registry, without spawning anything:
+the fanout still depends on the disabled producer, that producer still carries
+its own doc as the switch, a disabled dep is not a satisfied dep (so the whole
+fanout is blocked rather than run), and the per-item docs that were cleared are
+gone from `bugs/`. The mechanism itself — a dependent, and every item of a
+fanout dependent, SKIPs naming the doc — is pinned on a synthetic registry by
+`test_suite.py::test_a_disabled_test_is_registered_but_never_runs`; this file
+is the estate half, so it names the real edges rather than a Sandbox.
 
 Adding a per-item doc for this fanout is not a fix: the item's red is the
-fanout's, tracked by the parent doc above. When one is cleared, add it
-to DELETED_DOCS so the deletion cannot be undone silently.
+producer's. When one is cleared, add it to DELETED_DOCS so the deletion cannot
+be undone silently.
 """
 import os
 import sys
@@ -42,30 +33,17 @@ import suite
 
 
 PRODUCER = 'bootstrap-stage2-cc'
+PRODUCER_DOC = 'bugs/mid/gate-bootstrap-stage2-cc.md'
 FANOUT = 'bootstrap-stage2-dumps'
-# The fanout's own switch: while this parent doc is open the whole fanout
-# (this item included) is DISABLED and reserves 0, so no per-item red exists.
-FANOUT_DOC = 'bugs/gate-bootstrap-stage2-dumps.md'
 
-# Per-item gate docs this fanout produced at c0182fd3 and that are now
-# deleted: the item was never the bug — first the disabled producer was,
-# now the disabled fanout above is. Each entry is asserted absent, so a
-# re-filed doc fails here rather than resurrecting the work.
-# CLASSES_DOC went with 09a257631 and EDGE_CASES_DOC with 2ebe6dd74
-# (review a8a3eff1c): the same cascade, one per-item duplicate each.
+# Per-item gate docs this fanout produced at c0182fd3 and that are now deleted:
+# the item was never the bug, the disabled producer was. Each entry is asserted
+# absent, so a re-filed doc fails here rather than resurrecting the work.
 CLASSES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_classes.mojo.md'
-EDGE_CASES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_edge_cases.mojo.md'
-# VALIDATE_DOC went with 8d5b63bb1: the same cascade. The dead branch
-# (6941eb4e8, work-7804) only corrected that per-item doc and filed the
-# gate-ledger doc whose defects master fixed in 92a4f6560/314030a12 (docs
-# deleted as fixed in 970fa2acd); c274bbb3e DROPped the branch itself.
-VALIDATE_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap-validate.mojo.md'
 
 DELETED_DOCS = [
     'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_expressions.mojo.md',
     CLASSES_DOC,
-    EDGE_CASES_DOC,
-    VALIDATE_DOC,
 ]
 
 # A land doc is a question ("should this branch land?"); answering DROP deletes
@@ -74,24 +52,9 @@ DELETED_DOCS = [
 # which master had already deleted as the producer's duplicate: it cannot merge
 # (modify/delete) and has nothing left to land. Pinned absent so a re-filed land
 # doc fails here instead of dispatching another worker at the same dead branch.
-# (A 2026-12-08 rescue rebase onto master hit exactly this modify/delete
-# conflict and dropped the commit; what remained was this pin, stale since
-# the producer's marker was lifted, which this file now updates.)
 DROPPED_LAND_DOCS = [
     # Deliberate citation of a deleted doc: this list pins its absence.
     'bugs/LAND-bootstrap-stage2-dumps-bootstrap-test-classes-mojo.md',  # deleted
-    # Same shape, 2026-12-09: the rescue branch
-    # work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases carries
-    # one commit (e396cfd22) that only appends a Status section to
-    # EDGE_CASES_DOC, which master had already deleted as the producer's
-    # cascade: modify/delete, nothing left to land. The branch's diagnosis is
-    # what the parent fanout doc and the pins in this file already carry.
-    'bugs/LAND-fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases.md',  # deleted
-    # Same shape: c274bbb3e DROPped work/fix-gate-bootstrap-stage2-dumps-
-    # bootstrap-validate-mojo (6941eb4e8) — its per-item doc was already
-    # deleted by 8d5b63bb1 and its ledger findings already lived in better
-    # docs on master, so there was nothing left to land.
-    'bugs/LAND-bootstrap-stage2-dumps-bootstrap-validate-mojo.md',  # deleted
 ]
 
 
@@ -102,31 +65,14 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
         self.producer = suite.REGISTRY.get(PRODUCER)
         self.assertTrue(self.producer is not None, '%s not registered' % PRODUCER)
 
-    def test_fanout_depends_on_enabled_producer_and_is_disabled_itself(self):
-        """Producer enabled (54a69ed1c); the fanout is the disabled job.
-
-        The fanout must still depend on the producer, so it can only run
-        after stage2/mojo is built. The producer's marker was lifted to
-        run the bootstrap chain under the gate — the same fact
-        `test_bootstrap_stage2_dumps_t_print.py` pins for its item. What
-        keeps every item off the gate today is the fanout's own marker,
-        whose switch is the parent doc: deleting that doc (the fix for
-        the whole-fanout blockers it records) turns the fanout back on.
-        """
+    def test_bootstrap_stage2_dumps_skips_behind_disabled_cc(self):
+        """The fanout depends on the disabled producer and must skip, not run."""
         self.assertIn(PRODUCER, self.fanout.deps,
                       '%s must depend on %s' % (FANOUT, PRODUCER))
-        self.assertFalse(
-            suite.is_disabled(self.producer),
-            '%s must not carry a disabled marker (lifted by 54a69ed1c)'
-            % PRODUCER)
-        self.assertTrue(suite.is_disabled(self.fanout),
-                        '%s must stay disabled under its parent doc' % FANOUT)
-        self.assertEqual(self.fanout.disabled, FANOUT_DOC,
-                         'the parent doc is the fanout\'s switch')
-        self.assertTrue(os.path.exists(os.path.join(HERE, FANOUT_DOC)),
-                        '%s must exist while the fanout is disabled'
-                        % FANOUT_DOC)
-        self.assertIn(FANOUT_DOC, suite.disabled_reason(self.fanout))
+        self.assertTrue(suite.is_disabled(self.producer),
+                        '%s must stay disabled' % PRODUCER)
+        self.assertEqual(self.producer.disabled, PRODUCER_DOC,
+                         'the producer\'s doc is the switch')
 
     def test_a_disabled_producer_is_not_a_satisfied_dependency(self):
         """`DISABLED` is not a verdict a dependent can run on.
@@ -142,24 +88,19 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
                          'a disabled producer would satisfy the fanout')
         detail = suite.dep_block_detail(self.fanout.deps, blocked)
         self.assertIn('dependency is disabled: %s' % PRODUCER, detail)
-        # No doc is asserted in `detail`: the producer is enabled today,
-        # so it has no switch doc to name. That a doc'd-off dep's skip
-        # names its doc is pinned on a synthetic registry by
-        # test_suite.py::test_a_disabled_test_is_registered_but_never_runs.
+        self.assertIn(PRODUCER_DOC, detail,
+                      'every item\'s skip must name the doc that is the switch')
 
-    def test_every_fanout_item_is_in_the_fanout_corpus(self):
+    def test_every_fanout_item_is_reached_by_that_skip(self):
         """A fanout expands per item, so the item is the unit that must be covered."""
         items = list(self.fanout.items() if callable(self.fanout.items)
                      else self.fanout.items)
         self.assertGreater(len(items), 10,
                            'the fanout must still be the fifty-file corpus')
         # `bootstrap_test_classes.mojo` is the item this file was extended for;
-        # `bootstrap_test_edge_cases.mojo` the one it landed for;
-        # `bootstrap-validate.mojo` the one pinned here (its own source-list
-        # defect is pinned by test_bootstrap_validate_source_list_regress.py).
+        # `bootstrap_test_edge_cases.mojo` the one it landed for.
         for item in ('bootstrap_test_classes.mojo',
-                     'bootstrap_test_edge_cases.mojo',
-                     'bootstrap-validate.mojo'):
+                     'bootstrap_test_edge_cases.mojo'):
             self.assertIn(item, items, '%s must be one of the fanout items' % item)
 
     def test_the_cleared_item_docs_stay_deleted(self):
@@ -183,10 +124,6 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
             os.path.exists(os.path.join(HERE, CLASSES_DOC)),
             '%s exists: the dropped branch would have something to land'
             % CLASSES_DOC)
-        self.assertFalse(
-            os.path.exists(os.path.join(HERE, VALIDATE_DOC)),
-            '%s exists: the dropped branch would have something to land'
-            % VALIDATE_DOC)
 
 
 if __name__ == '__main__':

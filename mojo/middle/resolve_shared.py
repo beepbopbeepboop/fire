@@ -351,12 +351,6 @@ def _quick_type_raw(gen, node) -> str:
     if isinstance(node, gimple_ctypes.BoolLiteral):   return '_Bool'
     if isinstance(node, gimple_ctypes.StringLiteral):
         return 'MojoBytes *' if getattr(node, 'is_bytes', False) else 'char *'
-    if isinstance(node, gimple_ctypes.TstringLiteral):
-        # A t-string lowers to a Template object, never a plain string:
-        # without this arm the estimator defaulted it to int64_t, so a
-        # `t.strings` read was typed as a word and a container holding one
-        # appended the pointer bits as an integer.
-        return 'MojoTStrTemplate *'
     if isinstance(node, gimple_ctypes.IdentExpr):
         if node.name in gen.var_types:
             # `var_types` holds the `Type` (stage 4 W2); a string can still be

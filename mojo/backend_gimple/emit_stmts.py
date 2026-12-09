@@ -92,128 +92,37 @@ from mojo.middle.loops_shared import (ZipLongestFillRefusal, desugar_loop_else,
 _ENUM_BASES = {'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'}
 
 
-def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
-    """`(suffix, kind_byte)` for a slot write of a VALUE whose lowered C
-    type is `vtype` (the temp `vname`), into a list that records `elem`
-    as its element type. `kind_byte` is the kinds-alphabet byte the
-    chosen setter stamps for this value ('i'/'d'/'p'/'b'/'s'/'l'), or ''
-    when only the runtime can see it (a may-be-box word, an opaque
-    `void *`): `_note_list_store_kinds` compares it against the element
-    type's byte to learn whether the list has become kind-mixed.
+def _list_store_suffix(gen, vtype: str, elem: str, vname: str = '') -> str:
+    """The `mojo_list_set_<suf>` accessor for a slot write of a VALUE whose
+    lowered C type is `vtype` (the temp `vname`), into a list that records
+    `elem` as its element type.
 
-    The setter is chosen from the VALUE, never from `elem` (kept in the
-    signature for the callers that pass it): a slot's kind byte must
-    describe what the slot now HOLDS, and each typed setter stamps its
-    own kind. Choosing from the list's element type was the bug —
-    `a = [1, 2, 3]; a[0] = "y"` emitted `mojo_list_set_int`, so the
-    string's bits landed under kind 'i' and printed as a decimal
-    address; `a[0] = 2.5` truncated the double to 2; `5` into a double
-    list became a `5.0` slot; `"y"` into a double list and `2.5` into a
-    str list did not compile at all. A value whose kind is statically
-    known takes its typed setter (`int`/`double`/`str` — byte-identical
-    to the old emission whenever the kinds match, so the fast paths do
-    not move). Everything else takes `'word'`: `mojo_list_set_word`
-    stamps the kind the stored word itself carries, the same
-    classification `mojo_list_append_word` applies on the append path.
-
-    A CONTAINER or BYTES value is a pointer WORD whose kind only its
-    registry knows (a list of 2-tuples is exactly that: the compiled
-    compiler's `arg_pairs[i] = (ctype, value)` stores a `MojoList *`
-    into a list whose tracked element type a heterogeneous literal
-    promoted to `char *` — `set_str` then took the tuple's address as a
-    C string, the whole-closure gcc error `passing argument 3 of
-    'mojo_list_set_str' from incompatible pointer type`). `vname` covers
-    the case the LOWERED type does not: a tuple expression reports
-    whatever the JOINED type of its elements is (a `(str, str)` pair
+    A CONTAINER value is a pointer WORD, and the list's tracked element type
+    may have been promoted to `char *` by a heterogeneous literal (a list of
+    2-tuples is exactly that: the compiled compiler's `arg_pairs[i] =
+    (ctype, value)` stores a `MojoList *`). `set_str` then took the tuple's
+    address as a C string — the whole-closure gcc error `passing argument 3 of
+    'mojo_list_set_str' from incompatible pointer type`. When the VALUE is a
+    container, its own type is the exact answer: the slot is an int word.
+    `vname` covers the case the LOWERED type does not: a tuple expression
+    reports whatever the JOINED type of its elements is (a `(str, str)` pair
     reports `char *`) while its temp is declared `MojoList *`, and the
-    declaration is what the C compiler sees. So the declaration — and
-    the `_actual_types` record, which is where a word var's boxed
-    `char *` / raw `char` byte is written down — are consulted whenever
-    they are known, not only for a word-typed value."""
-    _TL = gimple_ctypes.TypeLattice
-    _decl = ''
-    _actual = ''
+    declaration is what the C compiler sees. So the declaration is consulted
+    whenever it is known, not only for a word-typed value. Elsewhere the
+    list's recorded element type decides, as before."""
+    if (gimple_ctypes.TypeLattice.is_list(vtype)
+            or gimple_ctypes.TypeLattice.is_dict(vtype)
+            or gimple_ctypes.TypeLattice.is_set(vtype)
+            or gimple_ctypes.TypeLattice.is_bytes(vtype)):
+        return 'int'
     if vname:
         _decl = _as_str(_elem_name(gen.var_types.get(_as_str(vname))) or '')
-        _actual = _as_str(gen._actual_types.get(_as_str(vname)) or '')
-    for _t in (vtype, _decl, _actual):
-        if _t and _TL.is_bytes(_t):
-            return 'word', 's'
-        if (_t and (_TL.is_list(_t) or _TL.is_dict(_t) or _TL.is_set(_t))):
-            return 'word', 'l'
-    # A string value: a `char *` by lowered, declared or actual type
-    # alike, or a raw `char` byte (only string indexing produces that
-    # C type, and `_cast_for_list`'s str arm turns the byte back into
-    # the 1-character string it came from).
-    if (_TL.is_cstr(vtype) or _TL.is_cstr(_decl) or _TL.is_cstr(_actual)
-            or _TL.is_char(vtype) or _TL.is_char(_actual)):
-        return 'str', 'p'
-    # A bool is the 0/1 word an int is; only its `_Bool` type separates
-    # them, so it takes the word path and `_cast_for_list` boxes it for
-    # `mojo_list_set_word` to stamp 'b'.
-    if _TL.is_bool(vtype) or _TL.is_bool(_decl) or _TL.is_bool(_actual):
-        return 'word', 'b'
-    if _TL.is_float(vtype) or _TL.is_float(_decl) or _TL.is_float(_actual):
-        return 'double', 'd'
-    if _TL.is_int(vtype) or _TL.is_int(_decl) or _TL.is_int(_actual):
-        # The untyped word (`int64_t`) is an int only when nothing says
-        # it may carry a box: a may-be-box word (a generator's loop
-        # variable, a heterogeneous slot read) holds its kind in the
-        # box, and the int cast would truncate a boxed double before
-        # the store could stamp 'd'. Those take the raw word instead.
-        _vn = _as_str(vname)
-        if (_TL.is_word(vtype) and _vn and gen._word_may_be_box(_vn)
-                and not gen._word_is_int_word(_vn)):
-            return 'word', ''
-        return 'int', 'i'
-    # No static kind proves this value (an opaque pointer, a word of
-    # unknown provenance, an empty type): the runtime decides from the
-    # word itself. A CONCRETE pointer type (a struct pointer) is the
-    # one exception: `_word_slot_store` classifies it 'i' (no registry
-    # owns it), so its byte is known even though its setter is 'word'.
-    for _t in (vtype, _decl, _actual):
-        if _t and _TL.ends_in_star(_t) and not _TL.is_voidp(_t):
-            return 'word', 'i'
-    return 'word', ''
-
-
-def _list_store_suffix(gen, vtype: str, elem: str, vname: str = '') -> str:
-    """The `mojo_list_set_<suf>` accessor for a slot write — see
-    `_list_store_decision`, which also answers the kind byte the setter
-    stamps."""
-    return _list_store_decision(gen, vtype, elem, vname)[0]
-
-
-def _note_list_store_kinds(gen, lst: str, elem: str, vtype: str,
-                           vname: str, suf: str, field=None) -> None:
-    """Record, at compile time, that the list named `lst` may now hold a
-    slot whose kind differs from its recorded element type — the fact
-    `_ls_list` reads to route a later subscript read through
-    `mojo_list_get_boxed` (which asks the runtime kinds row) instead of
-    the uniform element accessor.
-
-    The store side of this bug was only half of it: `a[0] = 2.5` stored
-    the double's bits under kind 'd' correctly, but `print(a[0])` still
-    read the slot through `mojo_list_get_int_checked` — the accessor
-    the list's `int64_t` element type names — and printed the bits as
-    an integer. `print(a)` was right only because the uniform repr
-    walkers defer to the kinds row at RUN time. A same-kind store
-    (byte equal to `slot_kind_byte(elem)`, the fast paths) records
-    nothing and its reads do not move; a store whose kind only the
-    word carries (byte '') always records, because the runtime row it
-    stamps may disagree with every static answer. `field`, when given,
-    is the `(struct_name, field_name)` behind a backing-field list
-    whose reads arrive by fresh member temps. The append path records
-    the same fact at its own sites (`emit_methods`); this is its
-    subscript-store twin, and the two must agree."""
-    _name = _as_str(lst)
-    if not _name:
-        return
-    _byte = _list_store_decision(gen, vtype, elem, vname)[1]
-    if _byte and _byte == gimple_ctypes.TypeLattice.slot_kind_byte(elem):
-        return
-    gen._word_mark_slot_kinds(_name)
-    ginf.note_field_slot_kinds(gen, _name, field)
+        if (_decl and (gimple_ctypes.TypeLattice.is_list(_decl)
+                       or gimple_ctypes.TypeLattice.is_dict(_decl)
+                       or gimple_ctypes.TypeLattice.is_set(_decl)
+                       or gimple_ctypes.TypeLattice.is_bytes(_decl))):
+            return 'int'
+    return gimple_ctypes.TypeLattice.list_suffix(elem)
 
 
 def _is_enum_class_def(node):
@@ -628,7 +537,6 @@ def _gen_stmt_VarDecl(gen, node):
         ctype = gen._boxed_mut_locals[node.name]
         cname = gen._cname(node.name)
         vtype, v = gen.lower_expr(node.value)
-        vtype, v = ginf.boxed_capture_none_store(gen, node.name, node.value, vtype, v)
         gen._safe_coerce_emit(vtype, ctype, v, f'*{cname}')
         return
     # Tuple VarDecl: parser sets name='a,b' for `a, b = expr`. Lower as individual
@@ -1595,12 +1503,11 @@ def _ost_opaque_list_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
     elem = elem or 'int64_t'
     suf = _list_store_suffix(gen, vtype, elem, v)
     ev_cast = gen._cast_for_list(vtype, v, suf)
-    _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
     gen._rt_void(f"mojo_list_set_{suf}", [f"{lp}", f"{idx64}", ev_cast])
 
 
 def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
-                           it: str, value_node, target_obj, key_node=None) -> None:
+                           it: str, value_node, target_obj) -> None:
     """`<opaque word>[k] = v` as a MojoDict value store.
 
     The ONE store the statically-typed dict arm also uses
@@ -1608,15 +1515,11 @@ def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
     here. It also records the module-global store's value type — a
     module-scope dict is boxed as int64_t, so its store comes through THIS
     shape and not the typed one, and without the record a later read of the
-    same global prints the stored double's bits.
-
-    `key_node` is the key EXPRESSION, passed on to `_char_to_cstr` so a bool
-    key records its OBJECT (`_DictSlot.keybool`) — the word is an integer 1 at
-    this point and nothing else can tell."""
+    same global prints the stored double's bits."""
     ip = gen._new_temp('int64_t')
     gen._cast_into(ip, 'int64_t', f"{obj_v}")
     dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
-    _, key_tmp = gen._char_to_cstr(it, idx_v, True, True, key_node)
+    _, key_tmp = gen._char_to_cstr(it, idx_v, True, True)
     gen._emit_dict_int_value_store(dp, 'char *', key_tmp, vtype, v, value_node)
     if isinstance(target_obj, IdentExpr) and msh.bare_global_read_plan(gen, target_obj.name)[0]:
         _gjoined = _join_dict_store(gen, _as_str(target_obj.name), value_node, vtype)
@@ -1866,6 +1769,43 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # CPython's unpack raises ValueError on a length mismatch instead of
             # reading past the end / dropping the excess (see _unpack_len_guard).
             _unpack_len_guard(gen, vtype, v, len(targets))
+            # A TAGGED nested generator tuple (`args` from
+            # `for what, args in scan_opcodes(co):`, see
+            # `_emit_generator_tuple_unpack`'s nested-slot path): destructure
+            # each element as a DYNAMIC local reading the tagged box (the
+            # layout is [tag0,word0,tag1,word1,...]), never a raw
+            # `mojo_list_get_int` at the slot position.
+            if v in getattr(gen, '_tagged_gen_tuple_locals', ()):
+                for i, tgt in enumerate(targets):
+                    # For a plain NAME target, the runtime TAG is the only
+                    # reliable source of its type: static inference is wrong
+                    # for Lib/modulefinder's slot 0 (`name`/`fromlist`/`level`
+                    # are str/list/int across sites), and even `--dump` and
+                    # the linked build disagree on what `_infer_local_var_types`
+                    # guesses (int64_t vs MojoList *). Bind every name target
+                    # as a DYNAMIC local whose reads dispatch on the tag; a
+                    # real int/str/list target all work through the same path.
+                    if isinstance(tgt, gimple_ctypes.IdentExpr):
+                        gen._tagged_dyn_src[tgt.name] = (v, i)
+                        # `force=True` when a prior inference already declared
+                        # the name with a pointer type (the linked build seeds
+                        # `nm` as `MojoList *` from _infer_local_var_types):
+                        # a dynamic local MUST be int64_t storage, and
+                        # _declare_var's default first-decl-wins guard would
+                        # otherwise keep the stale pointer decl and the
+                        # tagged read assignment fails to compile.
+                        if tgt.name not in gen.var_types:
+                            gen._declare_var(tgt.name, 'int64_t')
+                        elif (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tgt.name))):
+                            gen._declare_var(tgt.name, 'int64_t', force=True)
+                        continue
+                    # A nested-tuple / subscript target: best-effort int read
+                    # (no static type channel); real consumers of these bind
+                    # a further dynamic local on the next unpack.
+                    gen._assign_target(
+                        tgt, 'int64_t',
+                        gen._rt_call('int64_t', 'mojo_tagged_int', [f"(int64_t){v}", f"{i}"]))
+                return
             _slot_tags = gen._tuple_slot_tagged.get(v)
             if _slot_tags is None and isinstance(node.value, gimple_ctypes.CallExpr) \
                     and isinstance(node.value.func, gimple_ctypes.IdentExpr):
@@ -1967,9 +1907,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # into it is boxed by kind (`ginf.box_mixed_store`). Asked for every
         # simple-name store (cheap: the per-function walks are cached).
         _mixed_box = ginf.mixed_box_name(gen, tname)
-        # A None stored into a heap-boxed capture cell is the shared None box
-        # (see boxed_capture_none_store), not the bare word 0.
-        vtype, v = ginf.boxed_capture_none_store(gen, tname, node.value, vtype, v)
         # Propagate `d[k]` slot-read tracking to the assigned local name so
         # later reads/prints of the name can recover the slot's runtime kind.
         _dsr = getattr(gen, '_dict_slot_reads', None)
@@ -3065,21 +3002,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 v, vtype = ginf.box_word_value(gen, node.value, vtype, v)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
-            # BUG CODEGEN_fw_provenance_struct_fields: the field-store hook —
-            # the `_write_dest` central-discard reasoning applied to fields.
-            # A store whose value is not provably a plain int64 word (a bignum
-            # box, a call result, a dynamic expression) demotes the field, so
-            # every later source-7 read of it keeps the overflow-checked helper
-            # and answers the stored bignum instead of going native on a box
-            # pointer. The pre-lowering census is the COMPLETE answer (it saw
-            # this store before any body was lowered); this hook is the
-            # defense-in-depth twin for store shapes the census's static check
-            # cannot model, and it only ever ADDS demotions (a plain store
-            # never re-asserts — the census may have demoted the field on a
-            # store this site cannot see).
-            from mojo.backend_gimple import emit_exprs as _gex_fw
-            _gex_fw._fw_note_field_store(gen, struct_name, node.target.member,
-                                         node.value, v)
             # PART 6 (2026-10-22, family C): the tagged-Optional side-band
             # store — the word store above is the payload; the adjacent
             # `_Bool <f>_is_some` records Some/None so a Some(0) payload is
@@ -3213,7 +3135,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             suf  = _list_store_suffix(gen, vtype, elem, v)
             idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
             ev_cast = gen._cast_for_list(vtype, v, suf)
-            _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
             gen._rt_void(f"mojo_list_set_{suf}", [f"{obj_v}", f"{idx64}", ev_cast])
         elif gimple_ctypes.TypeLattice.is_bytes(ot):
             # `ba[i] = v` — bytearray element store (bytes is immutable in
@@ -3268,7 +3189,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                                 vtype, v, node.value)
                 key_tmp = None
             else:
-                _, key_tmp = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
+                _, key_tmp = gen._char_to_cstr(it, idx_v, True, True)
             if key_tmp is not None:
                 # THE store, for every value kind — `emit_dict_int_value_store`
                 # (whose docstring is this arm's spec: a `char *` through the
@@ -3321,8 +3242,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _is_dict = _static_dict or (_idx_is_str and not _static_other)
                 if _static_dict:
                     _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
-                                           node.value, node.target.obj,
-                                           node.target.index)
+                                           node.value, node.target.obj)
                 elif _static_other:
                     _ost_opaque_list_store(gen, obj_v, idx_v, vtype, v, it)
                 else:
@@ -3348,8 +3268,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     gen._cond_goto(isd, bb_dict, bb_not_dict)
                     gen._emit_label(bb_dict)
                     _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
-                                           node.value, node.target.obj,
-                                           node.target.index)
+                                           node.value, node.target.obj)
                     gen._goto(bb_after)
                     gen._emit_label(bb_not_dict)
                     isl = gen._call_expr('int', 'mojo_is_registered_list', [('int64_t', ip)])
@@ -3370,8 +3289,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     # pre-existing heuristic answer for such a word.
                     if _is_dict:
                         _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
-                                               node.value, node.target.obj,
-                                               node.target.index)
+                                               node.value, node.target.obj)
                     else:
                         _ost_opaque_list_store(gen, obj_v, idx_v, vtype, v, it)
                     gen._goto(bb_after)
@@ -3380,7 +3298,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # `d[k] = v` on a builtin-`dict` subclass with no
                 # `__setitem__` override: store into the backing MojoDict.
                 _dsw_dp = gen._new_val('MojoDict *', f"{obj_v}->_data")
-                _dsw_kt, _dsw_kv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
+                _dsw_kt, _dsw_kv = gen._char_to_cstr(it, idx_v, True, True)
                 # The ONE store, like the two arms above (this one had its own
                 # `char *` line and its own `mojo_dict_set_int` for everything
                 # else, so a float here stored the integer 1 and a bool value
@@ -3398,7 +3316,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             _bft = sft_c[_bf]
                             if isinstance(_bft, str) and gimple_ctypes.TypeLattice.is_dict(_bft):
                                 _bdp = gen._new_val('MojoDict *', f"{obj_v}->{gimple_ctypes._safe_field(_bf)}")
-                                _, _bkv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
+                                _, _bkv = gen._char_to_cstr(it, idx_v, True, True)
                                 gen._emit_dict_int_value_store(_bdp, 'char *', _bkv, vtype, v, node.value)
                                 _backed = True
                                 break
@@ -3408,7 +3326,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                 suf_b = _list_store_suffix(gen, vtype, elem_b, v)
                                 idx64_b = gen._cast('int64_t', idx_v)
                                 ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
-                                _note_list_store_kinds(gen, _blist, elem_b, vtype, v, suf_b, (_sn_cand, _bf))
                                 gen._rt_void(f"mojo_list_set_{suf_b}", [_blist, f"{idx64_b}", ev_cast_b])
                                 _backed = True
                                 break
@@ -3418,7 +3335,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             if isinstance(_bft, str):
                                 if gimple_ctypes.TypeLattice.is_dict(_bft):
                                     _bdp = gen._new_val('MojoDict *', f"{obj_v}->{gimple_ctypes._safe_field(_bf)}")
-                                    _, _bkv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
+                                    _, _bkv = gen._char_to_cstr(it, idx_v, True, True)
                                     gen._emit_dict_int_value_store(_bdp, 'char *', _bkv, vtype, v, node.value)
                                     _backed = True
                                     break
@@ -3428,7 +3345,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                     suf_b = _list_store_suffix(gen, vtype, elem_b, v)
                                     idx64_b = gen._cast('int64_t', idx_v)
                                     ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
-                                    _note_list_store_kinds(gen, _blist, elem_b, vtype, v, suf_b, (_sn_cand, _bf))
                                     gen._rt_void(f"mojo_list_set_{suf_b}", [_blist, f"{idx64_b}", ev_cast_b])
                                     _backed = True
                                     break
@@ -3980,36 +3896,6 @@ def _gen_stmt_AugAssignStmt(gen, node):
             field_type = gen.struct_field_types.get(struct_name, {}).get(node.target.member, vtype)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
-            # BUG CODEGEN_fw_provenance_struct_fields: the AugAssign field-
-            # store hook — op-aware, because the stored value is `f op RHS`,
-            # not the RHS alone. For the ops the native fw arm covers, the
-            # result is plain exactly when the RHS is (the field's own read is
-            # evidenced by source 7 while it is undemoted; a demoted field's
-            # read keeps the helper, which preserves the box — so the RHS check
-            # is the whole question). `//`/`%` go native ONLY with a literal
-            # divisor (`_fw_lit_divmod`); a non-literal divisor routes through
-            # the checked helper, whose INT64_MIN // -1 answer is a bignum, so
-            # anything but a literal divisor demotes. Every other op (`/` is a
-            # double, `**` a bignum producer) demotes unconditionally.
-            from mojo.backend_gimple import emit_exprs as _gex_fw
-            # `node.op` is the FULL augmented token (`'+='`); the base
-            # operator is it without the trailing `=` (the `node.op[:-1]`
-            # emit_stmts' own AugAssign handler uses).
-            _fw_aug_op = _as_str(node.op)
-            if _fw_aug_op.endswith('='):
-                _fw_aug_op = _fw_aug_op[:-1]
-            if _fw_aug_op in ('+', '-', '*', '&', '|', '^', '<<', '>>'):
-                _gex_fw._fw_note_field_store(gen, struct_name,
-                                             node.target.member, node.value, v)
-            else:
-                _fw_cv = _gex_fw._eval_const_int_fold(gen, node.value)
-                _fw_ldm = (_fw_cv is not None and isinstance(_fw_cv, int)
-                           and not isinstance(_fw_cv, bool)
-                           and _fw_cv not in (0, -1)
-                           and -0x8000000000000000 <= _fw_cv <= 0x7FFFFFFFFFFFFFFF)
-                if not (_fw_aug_op in ('//', '%') and _fw_ldm):
-                    _gex_fw._fw_note_field_store_force(gen, struct_name,
-                                                       node.target.member)
     elif isinstance(node.target, gimple_ctypes.SubscriptExpr):
         # Fixed-size-array struct field write: `obj.field[idx] = ...` /
         # `obj.field[idx] += ...` (whole-element assignment, e.g. a
@@ -4067,13 +3953,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             elem = gen._elem_of(obj_v)
             suf  = _list_store_suffix(gen, vtype, elem, v)
             idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
-            # The cast the AssignStmt arm applies: the suffix now follows
-            # the VALUE's kind, so a raw result temp of another C type
-            # (a double result into an int list, a word result) must
-            # convert — passing it raw is a GIMPLE type error there.
-            ev_cast = gen._cast_for_list(vtype, v, suf)
-            _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
-            gen._rt_void(f"mojo_list_set_{suf}", [f"{obj_v}", idx64, ev_cast])
+            gen._rt_void(f"mojo_list_set_{suf}", [f"{obj_v}", idx64, f"{v}"])
         elif gimple_ctypes.TypeLattice.is_dict(ot):
             # `d[k] += val` etc. — mirrors _gen_stmt_AssignStmt's MojoDict*
             # branch (this one had no dict case at all: any dict-subscript
@@ -4082,7 +3962,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             # on a dict pointer — invalid GIMPLE, "non-register as LHS of
             # unary operation". Found via mojolib BUG-2026-031: a closure
             # capturing an outer dict and doing `counts[key] += 1` inside it.
-            _, key_tmp = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
+            _, key_tmp = gen._char_to_cstr(it, idx_v, True, True)
             if gimple_ctypes.TypeLattice.is_cstr(vtype):
                 gen._emit_call('void', '', 'mojo_dict_set_str',
                                 [('MojoDict *', obj_v), ('char *', key_tmp), ('char *', v)])
@@ -4116,7 +3996,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 ip = gen._new_temp('int64_t')
                 gen._cast_into(ip, 'int64_t', f"{obj_v}")
                 dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
-                _, key_tmp2 = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
+                _, key_tmp2 = gen._char_to_cstr(it, idx_v, True, True)
                 if gimple_ctypes.TypeLattice.is_cstr(vtype):
                     gen._emit_call('void', '', 'mojo_dict_set_str',
                                     [('MojoDict *', dp), ('char *', key_tmp2), ('char *', v)])
@@ -4129,9 +4009,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 elem = gen._elem_of(obj_v)
                 suf = _list_store_suffix(gen, vtype, elem, v)
                 idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
-                ev_cast = gen._cast_for_list(vtype, v, suf)
-                _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
-                gen._rt_void(f"mojo_list_set_{suf}", [lp, idx64, ev_cast])
+                gen._rt_void(f"mojo_list_set_{suf}", [lp, idx64, f"{v}"])
         elif (isinstance(ot, str)
               and ot in gimple_ctypes._DTYPE_SCALAR_CTYPES
               and not gimple_ctypes.TypeLattice.is_word(ot)):
@@ -4152,7 +4030,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             # through the backing MojoDict (the read half already went
             # through _lower_subscript's dict-subclass branch).
             _dsa_dp = gen._new_val('MojoDict *', f"{obj_v}->_data")
-            _dsa_kt, _dsa_kv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
+            _dsa_kt, _dsa_kv = gen._char_to_cstr(it, idx_v, True, True)
             if gimple_ctypes.TypeLattice.is_cstr(vtype):
                 gen._emit_call('void', '', 'mojo_dict_set_str',
                                 [('MojoDict *', _dsa_dp), ('char *', _dsa_kv),
@@ -4506,24 +4384,6 @@ def _join_return_slot_types(prev: list, new: list) -> list | None:
     return _joined
 
 
-def _note_repr_return(gen, fresh: bool) -> None:
-    """Record one `return` of the function being generated against its
-    `__repr__` freshness answer (`gen._repr_returns_fresh`, see gimple_codegen).
-
-    A `__repr__` owns the string it returns only when EVERY return hands back
-    a fresh allocation: the repr shim frees the user's result, and a literal,
-    a field, or a bare `return` (`None`) would be a `free` of memory nobody
-    allocated. Only ever ANDed down, so a return the proof cannot see leaves
-    the method unowned, which is the safe direction (the shim then copies and
-    keeps the original, exactly as before). Any other function is not in the
-    table and is untouched.
-    """
-    _rf = gen._repr_returns_fresh
-    _cur = _as_str(getattr(gen, 'current_func_name', None))
-    if _cur in _rf and not fresh:
-        _rf[_cur] = False
-
-
 def _gen_stmt_ReturnStmt(gen, node):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
@@ -4550,7 +4410,6 @@ def _gen_stmt_ReturnStmt(gen, node):
     # its call site (below, in the `if node.value is None` branch) is
     # unaffected and unchanged.
     if node.value is None:
-        _note_repr_return(gen, False)
         ginf.emit_return_frees(gen)
         gmp._cattr_leave(gen)
         # A bare `return` is `return None`, and in a tagged function a None is
@@ -4650,7 +4509,6 @@ def _gen_stmt_ReturnStmt(gen, node):
             if _rk:
                 gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
                                [('MojoList *', _as_str(v)), ('char', "'" + _rk + "'")])
-        _note_repr_return(gen, v in gen._fresh_vals or v in gen._fresh_str_tmps)
         # See this function's own top comment: must run AFTER the value is
         # computed, not before — a candidate can still be legitimately
         # READ from (subscript/member/method) while computing `v` above.
@@ -6170,10 +6028,6 @@ def _gen_stmt_MatchStmt(gen, node):
                 cv = gen._ensure_bool_cond(ict, icv)
                 args = getattr(pattern, 'args', []) or []
                 if args:
-                    _dup = formal_model.class_pattern_duplicate_capture(pattern)
-                    if _dup is not None:
-                        raise formal_model.CodegenError(
-                            f"multiple assignments to name '{_dup}' in pattern")
                     # Only bind when the isinstance guard holds: bail to fail_bb
                     # otherwise, so the attribute read never runs on a non-instance.
                     build.cond_br(gen, f'!{cv}', fail_bb)
@@ -6454,7 +6308,6 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 suf  = _list_store_suffix(gen, vtype, elem, v)
                 idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
                 ev_cast = gen._cast_for_list(vtype, v, suf)
-                _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
                 gen._rt_void(f"mojo_list_set_{suf}", [obj_v, f"{idx64}", ev_cast])
             elif gimple_ctypes.TypeLattice.is_dict(ot):
                 _, key_tmp = gen._char_to_cstr(it2, idx_v, True, True)
@@ -6478,7 +6331,6 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                     elem = gen._elem_of(obj_v) or 'int64_t'
                     suf = _list_store_suffix(gen, vtype, elem, v)
                     ev_cast = gen._cast_for_list(vtype, v, suf)
-                    _note_list_store_kinds(gen, obj_v, elem, vtype, v, suf)
                     gen._rt_void(f"mojo_list_set_{suf}", [lp, f"{idx64}", ev_cast])
                 else:
                     ip = gen._new_temp('int64_t')
@@ -6741,27 +6593,6 @@ def _gen_stmt_ContinueStmt(gen, node):
         pass
 
 
-def _free_discarded_call_result(gen, call_node, lowered):
-    """Free what a bare, value-discarding statement call returned, when the
-    lowering PROVED the result is a value nothing else can reference.
-
-    `lowered` is the `(ctype, value)` pair the call lowering returned. The
-    guard is mandatory, not defensive: `owned_free_fn_for` answers for a C
-    TYPE (`char *` -> `free`, a list type -> `mojo_list_free`), not for this
-    value, so asking it directly would free a BORROWED result — a parameter,
-    a container a name already owns, a string literal's pool entry. Every
-    statement-call route that produces a value temp lowers through this
-    (the fresh-returning bare call, the `next`/`list`/`tuple`/builtin arms,
-    and the method-call fall-through), and each would otherwise repeat the
-    test. A `void` result lowers to `('void', '')`, which the guard declines.
-    `free_fresh_container` forgets the value, so a later consumer cannot free
-    it a second time.
-    """
-    _ctype, _val = lowered
-    if ginf.is_fresh_container_operand(gen, call_node, _val):
-        ginf.free_fresh_container(gen, _val, _ctype)
-
-
 def _gen_stmt_ExprStmt(gen, node):
     if isinstance(node.value, gimple_ctypes.CallExpr) and isinstance(node.value.func, gimple_ctypes.IdentExpr):
         raw_name = gen._ident_call_name(node.value.func)
@@ -6784,22 +6615,6 @@ def _gen_stmt_ExprStmt(gen, node):
         # compile-time checker before any other statement lowering.
         _constrained_res = ggc._try_lower_constrained(gen, node.value)
         if _constrained_res:
-            return
-        # A bare, value-discarding call to a function this module's own
-        # ownership analysis proved returns a BRAND-NEW container/string
-        # (`make()` where `make` builds and returns a list). The general
-        # path at the bottom of this function hands `_emit_call` an EMPTY
-        # result slot, so the result was not even named, let alone freed —
-        # `make ();`, a per-call leak of everything such a function built.
-        # The value path binds the result and records it in `gen._fresh_vals`
-        # (`gimple_codegen._lower_call`), so route there and release what it
-        # produced. The guard is `_lower_call`'s own local-shadow test, for
-        # the same reason: a local/parameter named like the module function
-        # is a different value (a function pointer), whose result the
-        # analysis says nothing about.
-        if raw_name in gen._fresh_returning and raw_name not in gen.var_types:
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
             return
         # A bare call to a GENERIC function with inferred parameters
         # (`invalid(Foo())`, no bracket): the instantiation is decided by
@@ -6960,8 +6775,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # form worked and hid the gap).
         if (raw_name == 'next' and 1 <= len(node.value.args) <= 2
                 and not gen._locally_binds_name('next')):
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
+            gen._lower_call(node.value)
             return
         # A bare, value-discarding `list(x)` / `tuple(x)` statement
         # (e.g. `tuple(g())` used to force/drain a generator for its
@@ -6978,8 +6792,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # iterable-conversion lowering; reuse it here and simply discard
         # its result, mirroring the identical `len` fix just above.
         if raw_name in ('list', 'tuple') and len(node.value.args) <= 1:
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_builtin_list(node.value))
+            gen._lower_builtin_list(node.value)
             return
         # A bare call to a Python builtin is value-discarding, but the builtin's
         # dispatch lives in the value form (`_lower_call` -> `_lower_named_call`):
@@ -6990,8 +6803,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # the one value-form builtin path and discard the result; the call is still
         # emitted (every call lowers to a temp). `print` returned above.
         if raw_name in ggc._PY_BUILTIN_NAMES and not gen._locally_binds_name(raw_name):
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
+            gen._lower_call(node.value)
             return
         # A statement `setattr(obj, name, v)` / `delattr(obj, name)`: the same
         # lowering the expression form gets in `_lower_call`, which stores
@@ -7442,8 +7254,7 @@ def _gen_stmt_ExprStmt(gen, node):
                                if len(node.value.args) == len(arg_pairs) else None)
             gen._emit_call(ret_type, '', fname, arg_pairs, _stmt_arg_nodes)
     else:
-        _free_discarded_call_result(gen, node.value,
-                                    gen.lower_expr(node.value))
+        gen.lower_expr(node.value)
 
 
 def _comptime_assert_fail(gen, node, msg):
@@ -8043,12 +7854,12 @@ def _raise_unpack_value_error(gen, msg: str) -> None:
     """Raise `ValueError(msg)` with `str(e)` EXACTLY `msg`.
 
     The runtime's `mojo_raise_unpack_error` helper builds the same two texts
-    and likewise stores the bare detail (the "ValueError: " prefix belongs
-    only to the uncaught form, rebuilt from the tag by `mojo_raise`'s
-    printer), so the two spellings agree on `str(e)`. This emits the same
-    sequence a program's own `raise ValueError("...")` lowers to
-    (`_gen_stmt_RaiseStmt`), which is prefix-free and keeps the message
-    owned for the handler."""
+    but prefixes them with "ValueError: " (its message slot is the
+    runtime-convention text), so `print(e)` on the compiled path printed
+    `ValueError: too many values to unpack (expected 2)` where CPython prints
+    `too many values to unpack (expected 2)`. This emits the same sequence a
+    program's own `raise ValueError("...")` lowers to (`_gen_stmt_RaiseStmt`),
+    which is prefix-free and keeps the message owned for the handler."""
     _mv = gen._call_expr('char *', 'mojo_str_dup_registered',
                          [('char *', gen._intern_string(
                              gimple_ctypes._c_escape(msg)))])

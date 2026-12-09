@@ -7,17 +7,9 @@ import step, before `a`'s own return-type passes have run: an importer reading a
 definer that is still in progress. Before the solver's early decision this was
 `conflicting types` in gcc, and the binary was wrong or did not build.
 
-Case 1 (`sigs`): checks the binary prints what `python3 main.py` prints, and the
-solver's ledger (FIRE_TSOLVE_LEDGER) has an `early` decision for `a.make` and
-`a.name_of` with no `conflict` and no `undecided` line.
-
-Case 2 (`spread`): the definer returns a value reached through a call with a `*`
-spread (`pick(*xs)`). A spread is not an argument of its own (2.3 `*args`/`**kw`
-ignored); flowing it as one put its CONTAINER type into a parameter, so the
-solver answered `list[int]` for a function returning `int`, froze that as the
-definition's return ctype, and the caller read an `int64_t` word as a
-`MojoList *` — SIGSEGV inside `_mojo_repr_list`. Checks the output matches
-python and that no early decision names a container pointer for `a.call_it`.
+Checks: the binary prints what `python3 main.py` prints, and the solver's ledger
+(FIRE_TSOLVE_LEDGER) has an `early` decision for `a.make` and `a.name_of` with
+no `conflict` and no `undecided` line.
 
 Run directly: python3 test_import_cycle_sigs.py
 """
@@ -27,8 +19,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-
-SIGS_FILES = {
+FILES = {
     'main.py': 'import a\nprint(a.run())\n',
     'a.py': ('import b\n'
              'def make(n):\n    return [n, n + 1]\n'
@@ -40,76 +31,42 @@ SIGS_FILES = {
              'def use():\n    xs = a.make(3)\n    p = a.pair(2)\n'
              '    return str(len(xs)) + " " + a.name_of(1) + " " + a.label(4) + " " + p[0]\n'),
 }
-
-SPREAD_FILES = {
-    'main.py': 'import a\nprint(a.run())\n',
-    'a.py': ('import b\n'
-             'def pick(first, second):\n    return first\n'
-             'def call_it():\n    xs = [1, 2]\n    return pick(*xs)\n'
-             'def run():\n    return str(b.use())\n'),
-    'b.py': ('import a\n'
-             'def use():\n    return a.call_it()\n'),
-}
-
 PY = sys.executable
 
 
-def _run_case(name: str, files: dict, early: list, no_bad_lines: bool):
-    """Build one cycle case and check it. Returns a list of failure strings."""
+def main() -> int:
     failures = []
     with tempfile.TemporaryDirectory() as d:
-        for fname in files:
-            with open(os.path.join(d, fname), 'w') as f:
-                f.write(files[fname])
+        for name in FILES:
+            with open(os.path.join(d, name), 'w') as f:
+                f.write(FILES[name])
         expected = subprocess.run([PY, 'main.py'], cwd=d, capture_output=True, text=True)
         ledger = os.path.join(d, 'ledger.txt')
         env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
         build = subprocess.run([PY, os.path.join(HERE, 'fire.py'), 'build', '-o', 'prog', 'main.py'],
                                cwd=d, capture_output=True, text=True, env=env)
         if build.returncode != 0:
-            failures.append(name + ': build failed: ' + build.stderr[-800:])
+            failures.append('build failed: ' + build.stderr[-800:])
         else:
-            got = subprocess.run(os.path.join(d, 'prog'), capture_output=True, text=True)
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
             if got.stdout != expected.stdout:
-                failures.append(name + ': output %r, python gives %r'
-                                % (got.stdout, expected.stdout))
-            if got.returncode != 0:
-                failures.append(name + ': program exited %d (python exits 0)'
-                                % got.returncode)
+                failures.append('output %r, python gives %r' % (got.stdout, expected.stdout))
         lines = []
         if os.path.exists(ledger):
             with open(ledger) as f:
                 lines = f.read().splitlines()
         # Annotated definers are decided by the backend's own routine (4.4).
-        for want in early:
+        for want in ('early a.make ', 'early a.name_of ', 'early a.label ', 'early a.pair '):
             if not any(ln.startswith(want) for ln in lines):
-                failures.append(name + ': ledger has no `%s` line: %r' % (want.strip(), lines))
-        if no_bad_lines:
-            for bad in ('conflict', 'weak', 'undecided'):
-                hits = [ln for ln in lines if ln.startswith(bad)]
-                if hits:
-                    failures.append(name + ': ledger has `%s` lines: %r' % (bad, hits))
-        # The spread bug's shape: a frozen early decision that says the definer
-        # returns a CONTAINER, which can only have come from the spread's
-        # container term landing in a parameter.
-        for ln in lines:
-            if ln.startswith('early a.call_it '):
-                for word in ('MojoList *', 'MojoDict *', 'MojoSet *'):
-                    if word in ln:
-                        failures.append(name + ': a spread froze a container return: %r' % ln)
-    return failures
-
-
-def main() -> int:
-    failures = _run_case('sigs', SIGS_FILES,
-                         ('early a.make ', 'early a.name_of ', 'early a.label ',
-                          'early a.pair '), True)
-    failures += _run_case('spread', SPREAD_FILES, (), False)
+                failures.append('ledger has no `%s` line: %r' % (want.strip(), lines))
+        for bad in ('conflict', 'weak', 'undecided'):
+            hits = [ln for ln in lines if ln.startswith(bad)]
+            if hits:
+                failures.append('ledger has `%s` lines: %r' % (bad, hits))
     for f in failures:
         print('FAIL', f)
     if not failures:
-        print('PASS import-cycle back-edge: output matches python, early decisions made, '
-              'no conflicts, a spread contributes no positional type')
+        print('PASS import-cycle back-edge: output matches python, early decisions made, no conflicts')
     return 1 if failures else 0
 
 

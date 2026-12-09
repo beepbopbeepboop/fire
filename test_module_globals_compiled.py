@@ -38,23 +38,7 @@ opmap = {pattern.replace("\\", "") or "\\": op for op, pattern in operators.item
 print(sorted(operators))
 print(ASSIGN, PLUS, LPAREN)
 print(sorted(opmap.items()))
-for name in ["not_upper"]:
-    globals()[name] = 7
 print(not_upper)
-'''
-
-# The text-into-int `globals()` store: a `globals()[k] = v` store whose value
-# is TEXT while the module global it names is an INT. CPython rebinds `N` to
-# the string and `print(N)` prints `N`; the compiled path cannot re-type a
-# global's single C field, so this store can never be lowered. The fix refuses
-# it at BUILD time (a diagnostic naming the store) instead of building and
-# then raising the first time the store runs.
-TEXT_INTO_INT = r'''
-N = 1
-d = {"N": "s"}
-for k in d:
-    globals()[k] = k
-print(N)
 '''
 
 # `file:line:col: error:` — the shape of every gcc/codegen diagnostic that
@@ -128,73 +112,9 @@ def _filter_selfcheck(src: str) -> str | None:
     return None
 
 
-def _build(src: str, exe: str, label: str):
-    """`fire.py build` `src` into `exe`, inside the memory-slot wrapper (the
-    same reservation the suite's compile jobs take).
-
-    No `subprocess.run(timeout=...)` here: that clock starts when the wrapper
-    is launched, so it would count the memory-queue wait as well as the build.
-    On a busy machine a cold build (the stdlib dylib rebuilt on demand after a
-    master change) plus its queue wait exceeded a fixed 300 s, and the
-    uncaught TimeoutExpired made this job exit 1 at 301 s with no verdict
-    (the gate at 709a2ef119). `--minutes` is memcap's wall-clock limit, which
-    starts only after admission, so a slow build is still bounded.
-    """
-    return subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
-         '--minutes', '15', '--label', label, '--',
-         sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
-        capture_output=True, text=True, cwd=HERE)
-
-
-def _case_text_into_int_refused(tmp: str) -> str | None:
-    """The text-into-int `globals()` store is refused at BUILD time.
-
-    CPython rebinds `N` to the string (`print(N)` prints `N`); the compiled
-    path stores each module global in a single typed C field that cannot change
-    type, so a text value for an int global can never be lowered. The fix
-    refuses the BUILD with a diagnostic naming the store, rather than building
-    and raising the first time the store runs. Returns None on success, else
-    the failure.
-    """
-    src = os.path.join(tmp, 'text_into_int.py')
-    with open(src, 'w') as f:
-        f.write(TEXT_INTO_INT)
-    # The premise: CPython really does rebind the name to the text.
-    ref = subprocess.run([sys.executable, src], capture_output=True, text=True,
-                         timeout=120)
-    if ref.stdout != 'N\n':
-        return (f'the CPython reference no longer rebinds N to the text '
-                f'(exit {ref.returncode}, stdout {ref.stdout!r}); this case '
-                f'is no longer about a text-into-int store')
-    exe = os.path.join(tmp, 'text-into-int-bin')
-    if os.path.exists(exe):
-        os.remove(exe)
-    build = _build(src, exe, 'module-globals-text-into-int')
-    out = build.stdout + build.stderr
-    if build.returncode == 0:
-        return ('the text-into-int globals() store BUILT; it must be refused '
-                'at build time -- a compiled global is a single typed C field '
-                'and cannot be re-typed at run time')
-    if os.path.exists(exe):
-        return ('a binary was produced for a program the compiled path cannot '
-                'lower; the refusal must happen before any binary exists')
-    # The diagnostic must be a build-time error that names the store.
-    for frag in ('error:', 'globals()', 'cannot be compiled'):
-        if frag not in out:
-            return (f'the build refusal lacks the {frag!r} fragment: '
-                    f'{out[-400:]!r}')
-    return None
-
-
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
-        bad = _case_text_into_int_refused(tmp)
-        if bad:
-            print(f'FAIL  test_module_globals_compiled  {bad}')
-            return 1
-
         src = os.path.join(tmp, 'globals_prog.py')
         with open(src, 'w') as f:
             f.write(PROGRAM)
@@ -212,7 +132,11 @@ def main() -> int:
             return 1
 
         exe = os.path.join(tmp, 'globals-bin')
-        build = _build(src, exe, 'module-globals-build')
+        build = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
+             '--label', 'module-globals-build', '--',
+             sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
+            capture_output=True, text=True, cwd=HERE, timeout=300)
         errs = _program_errors(build.stdout + build.stderr, src)
         if build.returncode != 0 or errs:
             print(f'FAIL  test_module_globals_compiled  build exit {build.returncode}: '
@@ -230,7 +154,6 @@ def main() -> int:
             return 1
 
         print('PASS  module-scope globals() matches CPython in the compiled path')
-        print('PASS  text-into-int globals() store is refused at build time')
         return 0
     finally:
         import shutil

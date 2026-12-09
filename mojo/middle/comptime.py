@@ -1731,12 +1731,8 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             for _e in r:
                 _out.append(_e)
             return tuple(_out)
-        # Sequence repetition materialises its result, so it declines past
-        # CONST_SEQ_MAX_LEN elements instead of allocating `[0] * 2**40`.
         if op == '*' and isinstance(r, (list, tuple)) \
                 and isinstance(l, int) and not isinstance(l, bool):
-            if l * len(r) > CONST_SEQ_MAX_LEN:
-                return None
             _out = []
             for _i in range(l):
                 for _e in r:
@@ -1744,8 +1740,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             return tuple(_out) if isinstance(r, tuple) else _out
         if op == '*' and isinstance(l, (list, tuple)) \
                 and isinstance(r, int) and not isinstance(r, bool):
-            if r * len(l) > CONST_SEQ_MAX_LEN:
-                return None
             _out = []
             for _i in range(r):
                 for _e in l:
@@ -1753,16 +1747,12 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             return tuple(_out) if isinstance(l, tuple) else _out
         if op == '*' and isinstance(l, str) and isinstance(r, int) \
                 and not isinstance(r, bool):
-            if r * len(l) > CONST_SEQ_MAX_LEN:
-                return None
             _out = ''
             for _i in range(r):
                 _out += l
             return _out
         if op == '*' and isinstance(r, str) and isinstance(l, int) \
                 and not isinstance(l, bool):
-            if l * len(r) > CONST_SEQ_MAX_LEN:
-                return None
             _out = ''
             for _i in range(l):
                 _out += r
@@ -1836,59 +1826,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     return None
 
 
-# Magnitude policy for compile-time evaluation. ONE bound, applied by ONE
-# helper (`const_int_op`) at every site that can grow a value without limit:
-# `eval_const_int`'s `*` and `**`, and `_pv_const_int`'s `*`, `**`, `<<`
-# (emit_infra.py). A fold past this many bits answers None — "no fold / no
-# evidence", which every caller already routes to the ordinary runtime
-# lowering. The bound clears every constant the repo writes by an order of
-# magnitude (`2 ** 300` is the largest power in the stdlib and the tests; the
-# collector's own exponent cap admits `2 ** 2048`). Nesting is what made the
-# unbounded version exhaust memory: `(2**1000)**1000` is 2**1e6 bits and one
-# more level 2**1e9 (the compiler exhausted memory on a four-level tower).
-CONST_INT_MAX_BITS = 4096
-# The same policy for sequence repetition in `eval_const` (`[0] * n`,
-# `'ab' * n`): the element count, not bits.
-CONST_SEQ_MAX_LEN = 1 << 20
-
-
-def const_int_op(op: str, left: int, right: int):
-    """`left op right` for `*`, `**` and `<<` — the operators whose result can
-    grow without bound — or None when the result would exceed
-    CONST_INT_MAX_BITS, or is not an int (`**` with a negative exponent is a
-    float in Python's semantics; the caller declines it).
-
-    The bound is checked from the operands' bit lengths BEFORE the arithmetic,
-    so a declined value is never computed: a post-hoc size check would already
-    have paid for the expensive level. Every result this returns is within the
-    bound, and every operand it is given is too, so nesting cannot compound
-    past it."""
-    if op == '*':
-        if left.bit_length() + right.bit_length() > CONST_INT_MAX_BITS:
-            return None
-        return left * right
-    if op == '**':
-        if right < 0:
-            return None
-        if abs(left) <= 1:
-            # 0, 1 and -1 stay that size whatever the exponent.
-            return left ** right
-        # |left| <= 2**c with c = (|left| - 1).bit_length(), so
-        # |left ** right| <= 2**(c * right) and has at most c * right + 1 bits.
-        if (abs(left) - 1).bit_length() * right + 1 > CONST_INT_MAX_BITS:
-            return None
-        return left ** right
-    if op == '<<':
-        if right < 0:
-            return None
-        if left == 0:
-            return 0
-        if left.bit_length() + right > CONST_INT_MAX_BITS:
-            return None
-        return left << right
-    return None
-
-
 def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
     """Evaluate `node` as a compile-time int, or None.
 
@@ -1924,18 +1861,18 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
         if l is None or r is None: return None
         if op == '+': return l + r
         if op == '-': return l - r
-        if op == '*': return const_int_op('*', l, r)
+        if op == '*': return l * r
         if op == '//': return l // r if r else None
         if op == '%': return l % r if r else None
         if op == '**':
-            # `const_int_op` declines a NEGATIVE exponent: `l ** r` is a FLOAT
-            # there (`2 ** -1` is 0.5), and this function's contract is an
-            # int. Returning the float folded the whole expression to 0 at the
-            # int64_t coercion (flow/19's `2 ** -1` printed 0 instead of 0.5);
-            # declining instead lets the ordinary lowering emit the real-valued
-            # `pow`, which is what Python's `**` with a negative exponent IS.
-            # It also declines a value past CONST_INT_MAX_BITS.
-            return const_int_op('**', l, r)
+            # `l ** r` is a FLOAT when r is negative (`2 ** -1` is 0.5), and
+            # this function's contract is an int. Returning the float folded
+            # the whole expression to 0 at the int64_t coercion (flow/19's
+            # `2 ** -1` printed 0 instead of 0.5); declining instead lets the
+            # ordinary lowering emit the real-valued `pow`, which is what
+            # Python's `**` with a negative exponent IS.
+            _pw = l ** r
+            return _pw if isinstance(_pw, int) else None
         if op == '==': return int(l == r)
         if op == '!=': return int(l != r)
         if op == '<': return int(l < r)
