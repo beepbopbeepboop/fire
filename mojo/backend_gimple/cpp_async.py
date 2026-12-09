@@ -3068,7 +3068,15 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         # owning struct's fields (see the `struct_name` setup above),
         # so `return self.<field>` infers the field's real type the
         # same way a generator method's does. (`dict_val_types` still
-        # has nothing to key from here.)
+        # has nothing to key from here.) `self_struct_ctype` mirrors
+        # the generator unit's identical argument (cpp_async.py's
+        # `_gen_cpp_generator_unit` passes `f"{struct_name} *"`) so a
+        # bare `return self` — Lib/contextlib.py's `__aenter__` shape —
+        # resolves to the receiver's struct pointer instead of None.
+        # The EMISSION side casts the word-typed `self` parameter back
+        # to that pointer at the `co_return` site (see
+        # `_cps_return_stmt_no_finally`'s async arm): the signature
+        # keeps `self` as the word every caller already passes.
         value_ctype = gimple_exprtypes._generator_yield_ctype(
             fn, declared, generator_api=None,
             self_fields=(gen.struct_field_types.get(struct_name)
@@ -3076,6 +3084,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
             async_api=gen._async_api, closure_api=_closure_api_scoped,
             known_structs=frozenset(gen.struct_field_types.keys()),
             method_return_types=gen.func_return_types,
+            self_struct_ctype=(f"{struct_name} *" if struct_name else None),
             module_global_types=getattr(gen, '_cpp_module_global_ctypes', None),
             **_home_generator_context(gen))
         # Step I: an async function whose body NEVER reaches an
