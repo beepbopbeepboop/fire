@@ -9752,7 +9752,7 @@ def _lower_compare_chain(gen, node: gimple_ctypes.CompareChain) -> tuple[str, st
         if op in ('in', 'not in'):
             cmp_type, cmp_val = gen._lower_in_dispatch(
                 lt, lv, rt, rv, negate=(op == 'not in'),
-                x_is_none=is_none_needle(gen, node.operands[i]),
+                x_is_none=gmp.is_none_needle(gen, node.operands[i]),
                 x_is_word=ginf.is_box_word_expr(gen, node.operands[i], lv))
         else:
             cmp_type, cmp_val = gen._lower_binary_tail(op, left_node, lt, lv, right_node, rt, rv)
@@ -10613,7 +10613,7 @@ def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str
     elif gimple_ctypes.TypeLattice.ends_in_star(xt) and not gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, xv)):
         xv = gen._cast(xt, xv)
     return gen._lower_in_impl_values(xt, xv, node.right, negate,
-                                     x_is_none=is_none_needle(gen, node.left),
+                                     x_is_none=gmp.is_none_needle(gen, node.left),
                                      x_is_word=ginf.is_box_word_expr(gen, node.left, xv))
 
 
@@ -11712,7 +11712,7 @@ def none_only_locals(gen) -> set:
     needle has to be None on every path, so `default = None` followed by
     `default = parse()` must NOT qualify. A `None` local is the NULL word,
     not the int 0 its int64_t storage spells, which is why its membership
-    needle is answered as None (see `is_none_needle`).
+    needle is answered as None (see `emit_methods.is_none_needle`).
 
     A `match` statement may bind names in patterns this walk does not
     enumerate, so a function containing one has no none-only locals.
@@ -11760,22 +11760,6 @@ def none_only_locals(gen) -> set:
                         out.add(name)
     gen._none_only_names = out
     return out
-
-
-def is_none_needle(gen, e) -> bool:
-    """Is the membership NEEDLE `e` the value `None`? True for a `None`
-    literal, and for a local that holds `None` at join points (flow-sensitive)."""
-    if _is_none_literal(e):
-        return True
-    if isinstance(e, IdentExpr):
-        name = _as_str(_as_ident_node(e).name)
-        try:
-            flow_state = getattr(gen, '_flow_none_state', {}) or {}
-            if flow_state.get(name) is True:
-                return True
-        except Exception:
-            pass
-    return False
 
 
 def _list_literal_slot_kind(gen, el, et) -> str:

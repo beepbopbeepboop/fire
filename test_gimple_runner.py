@@ -16855,6 +16855,8 @@ def main():
                   test_namedtuple_shaped_class_runs_regression,
                   test_none_bound_local_is_none_not_zero_in_membership,
                   test_none_member_of_a_set_is_not_the_int_zero,
+                  test_none_set_member_survives_discard_algebra_and_growth,
+                  test_none_member_of_a_dict_is_not_the_int_zero,
                   test_none_argument_is_none_in_the_callee,
                   test_none_representation_stage5c_rules,
                   test_list_remove_absent_value_raises,
@@ -18509,6 +18511,46 @@ def main():
     print(n in t)
     u = {None: 0}
     print(None in u, 0 in u, len(u))
+
+main()
+""")
+
+
+def test_none_set_member_survives_discard_algebra_and_growth():
+    """A set's `None` member (tag 3) is removed only by `.discard(None)`, and
+    survives the set algebra and a table that has grown past its first
+    capacity. `.discard(None)` used to lower to the bare word 0 and discard
+    the int 0 slot instead, and `&` / `-` dropped the None member outright
+    (the operator forms in mojo_set_intersection/mojo_set_difference had no
+    tag-3 arm; union did)."""
+    test_gimple_matches_cpython("gimple_none_set_member_discard_algebra", """\
+def main():
+    s = {None, 1}
+    s.add(None)
+    s.discard(None)
+    print(None in s, len(s), 1 in s)
+    t = {0, 1}
+    t.discard(None)
+    print(0 in t, None in t, len(t))
+    big = {i for i in range(20)}
+    big.add(None)
+    print(None in big, 0 in big, 19 in big, len(big))
+    print(None in (big | {5}), None in (big & {5}), None in (big - {5}))
+    print(None in big.copy(), 0 in big.copy())
+    big.discard(None)
+    print(None in big, 0 in big, len(big))
+    n = None
+    s2 = {None, 0, 1}
+    s2.discard(n)
+    print(None in s2, 0 in s2, len(s2))
+    m = None
+    u = {None, 2}
+    u.remove(m)
+    print(None in u, len(u))
+    w = {None, 3}
+    k = None
+    w.add(k)
+    print(len(w), None in w)
 
 main()
 """)

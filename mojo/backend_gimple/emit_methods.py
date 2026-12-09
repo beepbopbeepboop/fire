@@ -27,7 +27,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    _sms_key, _pair_key, _as_str, _as_structdef_node, _as_funcdef_node,
+    _sms_key, _pair_key, _as_str, _as_ident_node, _as_structdef_node, _as_funcdef_node,
 )
 import regex_compile
 import mlir
@@ -8680,8 +8680,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return 'int', gen._new_val('int', '0')
     if method == 'add' and args:
-        if (isinstance(args[0], gimple_ctypes.NoneLiteral)
-                or (isinstance(args[0], gimple_ctypes.IdentExpr) and args[0].name == 'None')):
+        if is_none_needle(gen, args[0]):
             # None is its own slot domain (tag 3), so it contributes a kind
             # like every other add: `{0, None}` must be known to be MIXED or
             # the materialized list is read through one uniform accessor and
@@ -8722,6 +8721,10 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         av64 = gen._to_int64(at, av)
         return gen._void_call('mojo_set_add_int', [('MojoSet *', ov), ('int64_t', av64)])
     if method == 'discard' and args:
+        if is_none_needle(gen, args[0]):
+            # A None member owns the tag-3 slot: the bare word 0 would discard
+            # the int 0 slot instead. Same predicate as `add` and `remove`.
+            return gen._void_call('mojo_set_discard_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
@@ -8739,9 +8742,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         # as `discard` above, with the `_none` domain handled explicitly:
         # `None` lowers to the bare word 0, which the int arm would discard
         # as the integer (a different slot domain).
-        if (isinstance(args[0], gimple_ctypes.NoneLiteral)
-                or (isinstance(args[0], gimple_ctypes.IdentExpr)
-                    and gimple_ctypes.TypeLattice.is_none_type(args[0].name))):
+        if is_none_needle(gen, args[0]):
             return gen._void_call('mojo_set_remove_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
         at, av = _set_str_elem_arg(gen, ov, at, av)
@@ -8791,6 +8792,25 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         gen._rt_void('mojo_set_clear', [ov])
         return 'int', gen._new_val('int', '0')
     return 'int', gen._new_val('int', '0')
+
+
+def is_none_needle(gen, e) -> bool:
+    """Is the set/dict membership or element NEEDLE `e` the value `None`?
+    True for a `None` literal, and for a local that holds `None` at join points
+    (flow-sensitive). The one predicate every `in` / `add` / `discard` /
+    `remove` arm asks: a None needle owns the tag-3 slot, and the bare word
+    0 it would otherwise lower to is the int 0 slot."""
+    if isinstance(e, NoneLiteral) or _is_none_literal(e):
+        return True
+    if isinstance(e, IdentExpr):
+        name = _as_str(_as_ident_node(e).name)
+        try:
+            flow_state = getattr(gen, '_flow_none_state', {}) or {}
+            if flow_state.get(name) is True:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _set_str_elem_arg(gen, ov: str, at: str, av: str) -> tuple:
