@@ -2970,6 +2970,22 @@ INT_KIND = "int"
 STR_KIND = "str"
 LIST_PREFIX = "list"
 
+# A TEMPLATE, as a kind rather than as prose: the value of a PEP 750
+# t-string literal, whose one word is the address of a
+# `MojoTStrTemplate` struct (`strings`/`interpolations`/`count`, built by
+# the runtime constructors `mojo_template_new`/`mojo_interpolation_new`).
+# It is a kind because it answers the string questions WRONGLY if it is
+# classified as one: `len(t)` is not a `strlen` over struct bytes, `%s`
+# must not walk the struct as text, `t + 1` is not an address arithmetic,
+# and reading offset 0 of the struct gives its STRINGS ARRAY POINTER, not
+# a count. Classified as a template, each of those rows names the value
+# it was asked about; classified as `str`/int/`None`, each would silently
+# answer from the struct's bytes. Its truthiness, by contrast, IS the
+# identity test (a Template has neither `__len__` nor `__bool__`, so it
+# is always truthy — see `truthy_lowering`'s default row, which this kind
+# deliberately does not override).
+TEMPLATE_KIND = "template"
+
 # A FRAME ADDRESS, as a kind rather than as prose.  It is the kind of a slot
 # whose agreed declared type is a struct of this module whose receiver is the
 # address of a frame of 8-byte slots (`struct_is_framed`), and it is a kind
@@ -4646,6 +4662,24 @@ def len_refusal(kind, spelled: str, slot_ann: str = None,
             f"purpose, ask for it as bytes: `os.str_len({spelled})` is the "
             f"`strlen` this path would otherwise have emitted, spelled so that "
             f"the reader knows it is bytes")
+    if kind == TEMPLATE_KIND:
+        # A Template has no `__len__` in CPython (`len(t)` raises
+        # TypeError there), and its struct's offset 0 is the strings
+        # ARRAY POINTER — reading it as a count is the plausible wrong
+        # number this table refuses everywhere else, here with the
+        # additional lie that the number would be an address.
+        return (
+            f"len({spelled}) is len() of a Template — a PEP 750 t-string "
+            f"value — and a Template has no length: CPython raises "
+            f"`TypeError: object of type 'string.templatelib.Template' "
+            f"has no len()`. On this path the Template's word is the "
+            f"address of its runtime struct, whose first field is the "
+            f"strings array pointer, so neither a `strlen` nor a blob "
+            f"count field answers the question. The counts a Template "
+            f"does carry are `len(...strings)` and "
+            f"`len(...interpolations)` in the source language; member "
+            f"access on a Template is refused by name on this path for "
+            f"now (see `template_member_refusal`)")
     if kind == TYPE_KIND:
         # Its own row rather than the `None` one above, and this is the whole of
         # what the TYPE_KIND kind is for. The source DOES say what the operand

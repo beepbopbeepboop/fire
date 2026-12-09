@@ -586,16 +586,23 @@ class TestGeneratorSource(unittest.TestCase):
     def test_a_tstring_is_refused_not_modelled_as_its_placeholder_address(self):
         """A t-string's value is a Template, so the model must refuse it.
 
-        The formal codegen refuses t-strings outright
-        (`model.refuse_interpolated_literals` in the shared build pipeline),
-        so this guard is the generator-level half of that refusal, for a
-        caller that reaches the generator without the pipeline. Before it,
-        `_expr_go` answered `(UInt64.ofNat <address of "n={k}">)` and
-        `_known_string_length` answered `len("n={k}")` — the address/length
-        of the placeholder text the emitters then interned — and a Python
-        t-string is not that string. The same table lookup that makes a
-        plain string's address honest is what made this one look honest,
-        which is why it is refused by name here.
+        The formal codegen now BUILDS a Template (both emitters call
+        `mojo_template_new`/`mojo_interpolation_new`), but the proof
+        model is a `UInt64 -> UInt64` flow that cannot step those extern
+        calls or name the Template they return, so every renderer of the
+        expression refuses by name: `_expr_go`, its typed twin
+        `_expr_go_t` (whose fallthrough used to answer `(0 : UInt64)` —
+        a fabricated zero) and the AST bridge `_expr_ast` (whose
+        fallthrough used to answer `MojoExpr.int 0`). Before the
+        `_expr_go` guard, the model answered
+        `(UInt64.ofNat <address of "n={k}">)` and
+        `_known_string_length` answered `len("n={k}")` — the
+        address/length of the placeholder text the emitters then
+        interned — and a Python t-string is not that string. The same
+        table lookup that makes a plain string's address honest is what
+        made this one look honest, which is why it is refused by name
+        here. Replacing this test is the bug doc's Done-when, once the
+        model can cite the constructors.
         """
         import formal.arm64_proof_gen as G
         import fire_compiler as F
@@ -608,6 +615,10 @@ class TestGeneratorSource(unittest.TestCase):
         with self.assertRaises(NotImplementedError) as caught:
             G._expr_go(tstr, "n", {"n": "n"}, scope=scope)
         self.assertIn("Template", str(caught.exception))
+        with self.assertRaises(NotImplementedError):
+            G._expr_go_t(tstr, "n", {"n": "n"}, {}, {}, scope)
+        with self.assertRaises(NotImplementedError):
+            G._expr_ast(tstr, scope)
         self.assertIsNone(G._known_string_length(tstr, scope))
         # Control: a plain string with the same text still gets its address,
         # so the refusal is the t-string's, not the table's.

@@ -179,6 +179,107 @@ importing them now refuse at build instead of building with placeholder
 semantics; a formal-sweep ratchet keyed on build-vs-refuse counts may need
 its baseline moved for exactly those files.
 
+### 2026-12-09 (third round): both emitters BUILD a real Template — proof model still refuses
+
+Step 1 of the renumbered work above is landed on Mach-O, both architectures:
+a t-string in value position now builds the `MojoTStrTemplate` the runtime
+ships, instead of refusing at the pipeline or interning placeholder text as
+a `char *`.
+
+Landed:
+- `formal/model/strings.py`: `tstring_template_parts` normalises the
+  parser's `parts` into PEP 750's split (empty strings inserted so
+  `len(strings) == len(interpolations) + 1`; the self-documenting `=` folded
+  into the preceding literal chunk with conversion `r`, as CPython folds
+  it); `tstring_build_refusal` refuses the one unbuildable shape — a nested
+  field inside a format spec (`t"{n:>{w}}"`, whose substituted text the
+  constructors cannot be handed as written) and an undefined conversion
+  character. `refuse_interpolated_literals` now refuses only those, so a
+  Template in value position reaches the emitters.
+- `formal/arm64_codegen.py` / `formal/x86_64_codegen.py`: `_emit_tstring`
+  reserves the strings/interpolations arrays in the frame blob area BEFORE
+  evaluating any field (the `_emit_list` discipline, so the arrays survive
+  the extern calls), evaluates each field left-to-right, calls
+  `mojo_interpolation_new(value, expression_text, conversion_byte, spec)`
+  per field and `mojo_template_new(strings, interps, count)` once. The
+  result word is the Template pointer. Direct constructors, not
+  `mojo_template_build_simple`, so a literal chunk containing `{0}` text
+  cannot be misread as a placeholder.
+- `formal/build.py::_runtime_word_calls`: a `TstringLiteral` contributes
+  `mojo_template_new` (+ `mojo_interpolation_new` when it has fields) via
+  `model.tstring_runtime_helpers`. Without this the scan under-approximated
+  (no source `CallExpr` names either symbol) and both architectures died at
+  the bind audit — measured before the arm landed: "the image would bind 2
+  symbol(s) that nothing provides". The `word` filter is deliberately not
+  applied: these calls are made by the emitter itself over words it placed
+  in registers, which is the printf-helpers' case.
+- A distinct kind, `TEMPLATE_KIND` (`formal/model/cfg.py`), so a Template is
+  never classified as `str`/int/`None`: `len(t)` refuses as a Template
+  (CPython raises `TypeError`), `%s`/`%d` of a Template refuse by name,
+  arithmetic/ordering/containment binary ops refuse (identity `==`/`!=`/`is`
+  and truthiness still lower — the identity test is the word compare), unary
+  `-`/`~` refuse, `print(t)` refuses (its repr walks the struct). Member
+  access (`t.strings`, `t.interpolations[i].value`) and subscript refuse by
+  name in both emitters and in the literal-base pass
+  (`formal/model/module.py`, which grouped `TstringLiteral` with
+  `StringLiteral` and called `.strings` a bound string method);
+  `formal/diagnostics.py::spelled` now spells a t-string literal as written
+  instead of naming its node type.
+- Proof generator (`formal/arm64_proof_gen.py`): the refusal remains, now
+  truthful about why — the codegen builds a Template, but the `UInt64`
+  model cannot step the extern constructors. The two fabrication holes
+  beside `_expr_go` are closed the same way: `_expr_go_t` no longer falls
+  through to `(0 : UInt64)` and `_expr_ast` no longer falls through to
+  `MojoExpr.int 0` for a `TstringLiteral`.
+
+Measured (both architectures, Mach-O, `prove=False` unless stated):
+`t = t"n={n}"` bound, aliased (`u = t`), passed as an argument, returned
+from a helper, and self-documenting `t"{n=}"` all build and run;
+`t"{n:>{w}}"` refuses at build on both; alias printf `%s`, `len(u)`,
+`u.strings`, `u + t` refuse by name on both while `u == t` builds and runs.
+Tests: `test_formal_run.py` t-string rows PASS (118 pass / 0 fail in the
+filtered run, including the new `tstring_used_as_a_value_builds_and_
+evaluates_its_field` — the field's side effect runs and the Template is
+truthy — `tstring_with_no_field_builds`, and the number/member/len/literal-
+member refusal rows; the four pre-existing `%s`-position rows now expect the
+Template-words refusal), and
+`test_formal_call_proof_gen.py::test_a_tstring_is_refused_not_modelled_as_
+its_placeholder_address` PASS (now also asserting `_expr_go_t`/`_expr_ast`
+refuse). The whole `test_formal_call_proof_gen.py` file was not run to
+completion: under the 8 GB memslot ceiling it breaches on an unrelated Lean
+test (`TestUnsignedOffsetAccess`), a resource verdict, not a failure.
+
+ELF, measured: `fmt="elf"` builds refuse at the bind audit on both
+architectures with the constructors dangling. That is the pre-existing
+container gap, not this change: there is no ELF build of `runtime/`
+(`formal/build.py::runtime_library` returns `None` for `fmt != "macho"`),
+so EVERY `mojo_*` word-shaped call is unprovided on ELF today, the printf
+runtime helpers included. Building an ELF runtime is a container program
+of its own; until it exists an ELF t-string refuses honestly at audit
+rather than placeholder-building, which is the failure direction this
+backend prefers.
+
+Not done (renumbered):
+1. Proof model: extern contracts for `mojo_template_new` /
+   `mojo_interpolation_new` in `lib/Extern.lean` (as hypotheses — the
+   machine model cannot step a `BL` out of the image), a Template-valued
+   term in the `UInt64` model (or a model extension that can name one),
+   then remove the three proof-gen refusals and replace
+   `test_a_tstring_is_refused_not_modelled_as_its_placeholder_address`
+   with the Done-when proof-level test.
+2. Template member/`len`/`print` semantics: a lowering for
+   `.strings` / `.interpolations[i].value` / `.expression` / `.conversion`
+   / `.format_spec` (heap arrays → frame blobs, or direct struct loads with
+   the runtime layout stated), and `print`'s repr walk.
+3. ELF runtime container (above) — blocks the constructors on ELF, and
+   every other runtime word call with them.
+
+Integrator note, updated: the 24 stdlib files with t-strings (59 literals,
+census above) now BUILD on Mach-O where the t-string is used as a value, and
+REFUSE only at the text/member/len/print positions named above — the
+build-vs-refuse baseline moves the other way from the second round, for
+exactly those files.
+
 ## Done when
 
 A `def main(n) -> Int` program with `t"n={n}"` used as a value gets a proof

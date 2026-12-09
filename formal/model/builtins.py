@@ -4567,6 +4567,13 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
                 "b" + bytes_repr_body(lit.value))))
             continue
         kind = kind_of(a) if kind_of else None
+        if kind == TEMPLATE_KIND:
+            # Asked before the string arm and it is not a string: a
+            # Template's repr is a walk of its parts this spelling does
+            # not do (see `template_print_refusal`), and the generic
+            # refusal below would be false about it — the source DOES
+            # say what this operand holds.
+            raise CodegenError(template_print_refusal(a))
         if string_operand_is_string(kind):
             parts.append(("value", "%s", a))
             n_values += 1
@@ -5334,6 +5341,14 @@ def container_literal_elem_kind(node) -> str | None:
 
 def _kind_of_simple(e) -> str | None:
     """The kind of an expression that needs nothing but itself to classify."""
+    if isinstance(e, F.TstringLiteral):
+        # A t-string's value is a Template, not text: classifying it
+        # `STR_KIND` (the shape its sibling f-string literal takes) is
+        # the placeholder defect's kind-level form — every string
+        # question (`%s`, `len`, `+`, a method receiver) would answer
+        # from the struct's bytes. `TEMPLATE_KIND` is what makes each of
+        # those rows name the value instead.
+        return TEMPLATE_KIND
     if isinstance(e, F.StringLiteral):
         return STR_KIND
     if isinstance(e, F.FloatLiteral):

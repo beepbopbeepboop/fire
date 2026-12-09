@@ -2614,6 +2614,18 @@ def printf_arg_text_evidence(expr, vk, is_text=None, one_word_text=None,
         return ("a CONTAINER — its one word is the address of its blob, and the "
                 "blob's first word is its count, so it is not a `char *` for "
                 "`%s` to walk")
+    # **A TEMPLATE is positive evidence of the same shape, one step
+    # further out.** Its word is the address of a `MojoTStrTemplate`
+    # struct whose first field is a POINTER (the strings array), so
+    # `%s` walking it dumps struct bytes until a zero byte happens by —
+    # output that depends on a heap layout, from a green build. Asked
+    # beside the container arm, from the KIND, because a literal and a
+    # name bound to one are one answer; an unannotated parameter still
+    # classifies as an integer and is untouched.
+    if vk is not None and vk.kind_of(arg) == TEMPLATE_KIND:
+        return ("a Template value (a PEP 750 t-string) — its one word is "
+                "the address of a `MojoTStrTemplate` struct, not a "
+                "`char *` for `%s` to walk")
     if isinstance(arg, F.IdentExpr):
         if vk is not None and vk.own_shape_kind(arg.name) == INT_KIND:
             return ("a value this function bound to an integer on that "
@@ -2979,6 +2991,25 @@ def printf_container_conversion_refusal(callee: str, fmt_text, args: list,
         if j >= len(args) or conv == "s":
             continue
         kind = kind_of(args[j])
+        if kind == TEMPLATE_KIND:
+            # The container arm's twin, for a value that is neither a
+            # container nor a number: every non-`s` conversion reads the
+            # word as a number/text/float, and a Template's word is a
+            # struct ADDRESS, so `%d` of a Template prints that address
+            # as a decimal — the same defect this function names for a
+            # blob, with a struct behind it. `%s` never reaches here:
+            # `printf_text_conversion_refusal` owns it, ahead of this
+            # function in `printf_format_refusal`'s order.
+            return (
+                f"the `%{conv}` conversion in {callee}'s format string reads "
+                f"`{spelled(args[j])}` as a number, and `{spelled(args[j])}` "
+                f"is a Template (a PEP 750 t-string) — its one word is the "
+                f"address of its runtime struct, so the C library renders "
+                f"the heap address rather than a value. Refused rather than "
+                f"emitted, because an address is not the number the source "
+                f"asked for: pass one of its interpolation values, or a "
+                f"literal chunk, instead"
+            )
         if kind is None or not is_list_kind(kind):
             continue
         return (
@@ -3906,6 +3937,220 @@ def is_tstring_literal(node) -> bool:
     return isinstance(node, F.TstringLiteral)
 
 
+def tstring_template_parts(node):
+    """`(strings, interpolations)` for a `TstringLiteral` — PEP 750's own split.
+
+    `strings` is the literal text BETWEEN the fields (`len(strings)` is
+    always `len(interpolations) + 1`, the invariant the runtime struct
+    and `lib/ProofLib.lean`'s `Template` both carry), and each
+    interpolation is `(expression_text, format_spec, conversion)` with
+    the conversion as the SOURCE character (`""`, `"r"`, `"s"` or `"a"`).
+
+    THE one normaliser both backends and the proof generator ask, because
+    the parser's `parts` are not in this shape: it emits a `lit` part only
+    where text was written, so `t"{n}"` arrives as ONE `expr` part with
+    no leading or trailing empty literal, and a reader that took `parts`
+    at face value would build a Template with `strings == []` for it —
+    violating the `+1` invariant the C constructor copies `count + 1`
+    strings under. The self-documenting `=` conversion (`t"{n=}"`) is
+    folded HERE, the way CPython folds it: the expression's own text plus
+    `=` joins the PRECEDING literal chunk and the conversion becomes
+    `r` (`{n=}` means `n=` as literal text and `repr(n)` as the value).
+
+    A nested replacement field inside a format spec (`t"{n:>{w}}"`) is
+    NOT normalised away: `tstring_build_refusal` refuses it, because
+    CPython EVALUATES the spec's own fields and the runtime struct holds
+    only the resulting string.
+    """
+    strings = []
+    interpolations = []
+    pending = ""
+    for kind, text, spec, conv in (getattr(node, "parts", None) or []):
+        if kind == "lit":
+            pending += text
+            continue
+        if conv == "=":
+            pending += text + "="
+            conv = "r"
+        strings.append(pending)
+        pending = ""
+        interpolations.append((text, spec, conv))
+    strings.append(pending)
+    return strings, interpolations
+
+
+def tstring_build_refusal(node) -> str | None:
+    """Why a `TstringLiteral` cannot be BUILT as a Template here, or None.
+
+    Asked by the shared pipeline (`refuse_interpolated_literals`) and by
+    each emitter's own arm, so a t-string is refused in the same words
+    whichever route reached it — the same one-message discipline as
+    `interpolated_literal_refusal` for its f-string sibling.
+
+    The one shape refused today is a format spec carrying its own nested
+    replacement field (`t"{n:>{w}}"`): CPython substitutes `w` into the
+    spec BEFORE the Interpolation is constructed, so the spec the struct
+    would hold is a run-time string this lowering cannot spell as the
+    source text — storing the raw `>{w}` would build a Template whose
+    `format_spec` field is not the one the source means. A conversion
+    character outside the language's set is refused the same way rather
+    than passed to the C constructor, whose coercion to `0` (none) would
+    silently change the field's meaning.
+    """
+    _strings, interpolations = tstring_template_parts(node)
+    for expr_text, spec, conv in interpolations:
+        if "{" in (spec or "") or "}" in (spec or ""):
+            return (
+                f"a t-string literal carries a FORMAT SPEC with its own "
+                f"nested field (`{{{expr_text}:{spec}}}`), and a nested "
+                f"field is EVALUATED by CPython before the Interpolation "
+                f"is built — the spec the Template holds is the "
+                f"substituted text, not the source spelling. This path "
+                f"builds a Template by calling the runtime constructors "
+                f"with the parts as written (`mojo_template_new` / "
+                f"`mojo_interpolation_new`), which has nowhere to put "
+                f"the substitution, so storing the raw spec would build "
+                f"a Template whose `format_spec` is not the one the "
+                f"source means. Bind the width to a name and use it "
+                f"outside the spec, or compute the spec into a variable "
+                f"the field reads")
+        if conv not in ("", "r", "s", "a"):
+            return (
+                f"a t-string literal carries the conversion `!{conv}` on "
+                f"`{{{expr_text}}}`, which is not a conversion the "
+                f"language defines (`!r`, `!s`, `!a`, and the "
+                f"self-documenting `=`). The runtime constructor coerces "
+                f"an unrecognised conversion byte to none, which would "
+                f"build a Template whose conversion field is not the "
+                f"one the source wrote, so it is refused rather than "
+                f"coerced")
+    return None
+
+
+# The runtime entry points a t-string build calls, named once here so the
+# link-line scan (`formal/build.py::_runtime_word_calls`) and both emitters
+# cannot disagree about which symbols a Template needs. A field-less
+# t-string calls only the template constructor; `mojo_interpolation_new`
+# is per-field.
+TSTRING_TEMPLATE_HELPER = "mojo_template_new"
+TSTRING_INTERPOLATION_HELPER = "mojo_interpolation_new"
+
+
+def tstring_runtime_helpers(node) -> tuple:
+    """The runtime symbols building THIS t-string literal calls.
+
+    Asked by `_runtime_word_calls`, the pre-pass that puts the runtime
+    library on a formal image's link line: the calls these names spell
+    are invented by the emitters (no `CallExpr` in the source names
+    them), exactly like `PRINTF_RUNTIME_WIDTH_HELPERS`, so the scan has
+    to know about the construct that invents them or the image links
+    with two dangling symbols and the audit refuses it — measured: a
+    program binding `t = t"n={n}"` with the scan unaware built on both
+    architectures and died with "the image would bind 2 symbol(s) that
+    nothing provides"."""
+    _strings, interpolations = tstring_template_parts(node)
+    if interpolations:
+        return (TSTRING_INTERPOLATION_HELPER, TSTRING_TEMPLATE_HELPER)
+    return (TSTRING_TEMPLATE_HELPER,)
+
+
+def tstring_expr_node(expr_text: str, node=None):
+    """The AST of one interpolation's expression text.
+
+    `TstringLiteral.parts` carries the field as TEXT (the parser's
+    split, the same shape an f-string's segments keep), so building the
+    Template means parsing that text back into the expression the
+    emitters evaluate — `Parser(py_tokenize(...))._parse_expr(0)`, the
+    one reader the gimple lowering also uses
+    (`mojo/backend_gimple/emit_exprs.py::_lower_TstringLiteral`). A text
+    that does not parse is a `CodegenError` naming the t-string: the
+    alternative, evaluating an invented identifier, would build a
+    Template holding a value the source never wrote.
+    """
+    from fire_compiler import Parser, py_tokenize
+    try:
+        return Parser(py_tokenize(expr_text))._parse_expr(0)
+    except Exception:
+        where = (f" on line {node.line}" if node is not None
+                 and getattr(node, "line", 0) else "")
+        raise CodegenError(
+            f"a t-string literal{where} carries the field "
+            f"`{{{expr_text}}}`, whose text is not an expression this "
+            f"parser accepts, so there is no value to store in its "
+            f"Interpolation. The field text is kept verbatim as the "
+            f"Interpolation's `expression` by CPython, but its VALUE is "
+            f"the evaluated expression, and a value that cannot be "
+            f"parsed cannot be evaluated")
+
+
+def template_member_refusal(expr) -> str:
+    """Why `<template>.<member>` cannot be answered on this path, yet.
+
+    A Template value IS built here now (both emitters call the runtime
+    constructors), so this is not the old "no Template exists" refusal:
+    it is the narrower, honest remainder. The C struct's fields
+    (`strings` array, `interpolations` array, `count`) are heap arrays,
+    while every sequence this path reads — a list, a tuple, a string —
+    is a frame blob or a `char *`, so answering `.strings` needs a
+    conversion (array → blob, with a run-time count the frame cannot
+    reserve for) that has no lowering yet. Reading the struct as though
+    a field were a frame slot would answer with the array POINTER or the
+    count word dressed as the field, so it is refused by name instead.
+    """
+    return (
+        f"{spelled(expr)} reads the field `{expr.member}` of a Template "
+        f"value (a PEP 750 t-string), and this path builds the Template "
+        f"but has no lowering for its fields yet: the runtime struct "
+        f"holds heap arrays (`strings`, `interpolations`) and a count, "
+        f"while every sequence read here is a frame blob with a "
+        f"compile-time reservation, so there is no blob to convert the "
+        f"array into without a run-time sizing this lowering does not "
+        f"have. Reading the struct's first word as the field would "
+        f"answer with an array address, so it is refused rather than "
+        f"read. What can be done with the Template today: bind it, pass "
+        f"it, test it (`if t:`, `t == t`), and let the interpolation "
+        f"expressions evaluate")
+
+
+def template_subscript_refusal(expr) -> str:
+    """Why `<template>[i]` cannot be answered: a Template is not a sequence."""
+    return (
+        f"{spelled(expr)} subscripts a Template value (a PEP 750 "
+        f"t-string), and a Template is not subscriptable — CPython "
+        f"raises `TypeError: 'string.templatelib.Template' object is "
+        f"not subscriptable`. Its word here is the runtime struct's "
+        f"address, whose first field is the strings array pointer, so "
+        f"a blob-shaped subscript would read that pointer as a count "
+        f"and index into the struct. Refused rather than read; the "
+        f"parts of a Template are reached through its fields in the "
+        f"source language (`t.strings[i]`, "
+        f"`t.interpolations[i].value`), which are refused by name on "
+        f"this path for now (`template_member_refusal`)")
+
+
+def template_print_refusal(arg) -> str:
+    """Why `print(<template>)` cannot be spelled on this path, yet.
+
+    CPython renders a Template as its `repr`
+    (`Template(strings=(...), interpolations=(...))`), which is a
+    rendering of the struct this path builds but does not walk — and
+    every other rendering the print spelling could fall back to is a
+    lie: `%s` would walk the struct bytes as text and `%lld` would
+    print the heap address as a number. Refused by name, the way a
+    `bytes` NAME is refused (`bytes_name_print_refusal`): the value
+    exists, its text form has no lowering.
+    """
+    return (
+        f"print() of `{spelled(arg)}` — a Template value (a PEP 750 "
+        f"t-string) — has no spelling on this path yet. CPython prints "
+        f"a Template's repr, which walks its strings and interpolations; "
+        f"the renderings this path could substitute are both wrong (a "
+        f"`%s` would walk the runtime struct's bytes as text, a number "
+        f"conversion would print the struct's heap address). Refused "
+        f"rather than misprinted: print the parts the source means "
+        f"(a literal chunk, or an interpolation's value bound to a name)")
+
+
 def _is_string_prefix_letter(c: str) -> bool:
     """True for a character a Python string prefix may be spelled with.
 
@@ -4767,31 +5012,33 @@ def refuse_interpolated_literals(stmts) -> None:
     `iter_nodes` recurses through dataclass fields, and a `FunctionDef`'s body
     is one of them.
 
-    A `TstringLiteral` is refused HERE too, and it is the half this loop used
-    to miss: the parser does not spell a t-string as an interpolated
-    `StringLiteral` (the token-as-value shape an f-string keeps) but as a
-    `TstringLiteral` node with parsed `parts`, so `is_interpolated_literal`
-    is False for it and the loop walked past every t-string in the program.
-    Both emitters then lowered it to a synthetic plain literal — the literal
-    parts with each `{expr}` re-spelled as text — so `t = t"n={k}"` BUILT and
-    printed `n={k}` where the value CPython gives that source is a Template
-    (measured on both architectures, exit 0; pinned by the
-    `tstring_literal_refused` / `tstring_used_as_a_value_is_refused` rows in
-    `test_formal_run.py`, which failed on exactly that). There is no fold for
-    it either: a field-less t-string is still a Template with zero
-    interpolations, not the plain literal a field-less f-string folds into,
-    so the check is the node class and nothing about its parts. The message
-    is the shared `interpolated_literal_refusal`, whose t-string arm (the
-    `a t-string literal` kind and the TEMPLATE sentence) was written for
-    precisely this construct and simply never reached it:
-    `TstringLiteral.value` reconstructs the `t\"\"\"…\"\"\"` spelling that
-    message's segment reader parses, so the one wording serves both node
-    shapes.
+    A `TstringLiteral` is asked HERE too, and it is the half this loop used
+    to miss in BOTH directions: the parser does not spell a t-string as an
+    interpolated `StringLiteral` (the token-as-value shape an f-string
+    keeps) but as a `TstringLiteral` node with parsed `parts`, so
+    `is_interpolated_literal` is False for it. When the loop walked past
+    it, both emitters lowered it to a synthetic plain literal — the
+    literal parts with each `{expr}` re-spelled as text — so
+    `t = t"n={k}"` BUILT and printed `n={k}` where the value CPython
+    gives that source is a Template (measured on both architectures,
+    exit 0). When the loop then refused every t-string outright, a
+    Template in VALUE position was refused with the f-string's
+    composition message, although building one needs no buffer: the
+    emitters now evaluate each field and call the runtime constructors
+    (`mojo_template_new`/`mojo_interpolation_new`, linked into formal
+    images), so the only t-strings refused HERE are the ones
+    `tstring_build_refusal` names — a nested format-spec field, whose
+    substituted text the constructors cannot be handed as written. A
+    field-less t-string still builds as a Template with zero
+    interpolations; it is never folded into the plain literal a
+    field-less f-string becomes, because that fold is the placeholder
+    miscompile in its smallest form.
     """
     for node in iter_nodes(stmts):
         if is_tstring_literal(node):
-            raise CodegenError(interpolated_literal_refusal(
-                node, getattr(node, "line", "")))
+            refusal = tstring_build_refusal(node)
+            if refusal is not None:
+                raise CodegenError(refusal)
         if is_interpolated_literal(node) and not fold_interpolated_literal(node):
             raise CodegenError(interpolated_literal_refusal(
                 node, getattr(node, "line", "")))

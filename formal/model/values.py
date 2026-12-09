@@ -2351,6 +2351,27 @@ def string_binary_refusal(op: str, left_kind, right_kind,
     a string nor a number, and putting it last would have it pre-empted by a
     `string_concat_refusal` that does not apply to it.
     """
+    if left_kind == TEMPLATE_KIND or right_kind == TEMPLATE_KIND:
+        # A Template's word is a struct address, so every operator that
+        # is not IDENTITY reaches this table holding an address where a
+        # value was meant — `t + 1` is address arithmetic, `t < u` is a
+        # heap-layout comparison, `t in x` walks a struct as a blob.
+        # CPython's Template defines no arithmetic, ordering or
+        # containment either (it raises TypeError), so the refusal is
+        # the language's answer, not a missing lowering. `==`/`!=`/`is`
+        # are allowed through: Template equality IS identity in
+        # CPython, and a word compare is exactly that.
+        if op in ("==", "!=", "is", "is not"):
+            return None
+        return (
+            f"the operator `{spelled_op or op}` on a Template value "
+            f"(a PEP 750 t-string) is refused: a Template defines no "
+            f"arithmetic, ordering or containment in CPython (it raises "
+            f"`TypeError`), and on this path its one word is the address "
+            f"of its runtime struct, so the operator would run on a heap "
+            f"address and answer with a number describing the layout "
+            f"rather than the program. Identity (`==`, `!=`, `is`) is "
+            f"the one comparison a Template has, and it is lowered")
     if (left is not None and right is not None and fn is not None
             and untyped_callee is not None):
         word = string_compare_word_refusal(
@@ -2900,6 +2921,20 @@ def string_unary_refusal(op: str, kind, spelled_operand: str) -> str | None:
     """
     if op not in STRING_ARITHMETIC_UNARY_OPS:
         return None
+    if kind == TEMPLATE_KIND:
+        # `-t`/`~t` on a struct address: negation/complement of a heap
+        # pointer, a number describing the layout. `not t` is NOT here
+        # (it is not in STRING_ARITHMETIC_UNARY_OPS): a Template is
+        # always truthy in CPython and the truthiness row answers it
+        # correctly by identity, so only the arithmetic ops refuse.
+        return (
+            f"unary {op!r} is refused on a Template value (a PEP 750 "
+            f"t-string). A Template defines no negation or complement in "
+            f"CPython, and on this path its word is the address of its "
+            f"runtime struct, so {op!r} would complement/negate a heap "
+            f"address and return a number the source never wrote. "
+            f"`not <template>` is not refused: it is the identity test, "
+            f"and a Template is always truthy")
     if not string_operand_is_string(kind):
         return None
     return (

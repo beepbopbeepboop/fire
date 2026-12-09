@@ -523,8 +523,9 @@ def _known_string_length(arg, scope=None, term=None):
             except Exception:
                 pass
         # A TstringLiteral is NOT a string whose length is known: its value
-        # is a Template, not text, and this path refuses to build one.
-        # Left unanswered (None) so the caller refuses.
+        # is a Template, not text (CPython's Template has no `len()` at
+        # all), even though the codegen now builds one. Left unanswered
+        # (None) so the caller refuses.
         if type(arg).__name__ == 'TstringLiteral' or (
                 hasattr(F, 'TstringLiteral') and isinstance(arg, F.TstringLiteral)):
             return None
@@ -1593,19 +1594,27 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
         return _str_addr_term(e, scope)
     if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
         # REFUSED, not modelled as an address. A t-string's value is a
-        # `string.templatelib.Template` object (PEP 750), and no such value
-        # exists on this path: the formal codegen refuses t-strings rather
-        # than build one (`model.refuse_interpolated_literals` in the shared
-        # build pipeline, and each emitter's own arm), so a `TstringLiteral`
-        # reaching this generator arrived without that pipeline — the
-        # unit-level case this refusal exists for. Answering any address here
-        # would state a value no image holds. The Template term is the open
-        # work (see bugs/FORMAL_PEP750_tstring_proof_model.md).
+        # `string.templatelib.Template` object (PEP 750). The formal
+        # codegen now BUILDS one — both emitters evaluate the fields and
+        # call `mojo_interpolation_new`/`mojo_template_new`, so the image
+        # holds a real Template pointer — but this model is a
+        # `UInt64 -> UInt64` value flow with no Template term in it and
+        # no way to step the machine model through those extern calls
+        # (the constructors malloc/strdup behind a `BL` out of the
+        # image), so there is still no model term that IS the Template
+        # the machine built. Answering its address (the pre-refusal
+        # behaviour) stated a theorem about the placeholder text; the
+        # extern contracts that would let the model cite
+        # `mojo_template_new` are the remaining work (see
+        # bugs/FORMAL_PEP750_tstring_proof_model.md). The typed twin
+        # (`_expr_go_t`) and the AST bridge (`_expr_ast`) refuse the same
+        # way, so no renderer of this expression can fabricate.
         raise NotImplementedError(
             "model: a t-string literal has no value in the semantic model. Its "
-            "value is a Template object (PEP 750), and the formal codegen "
-            "refuses t-strings rather than build one, so there is no Template "
-            "value in any image for this model to name")
+            "value is a Template object (PEP 750): the codegen builds one via "
+            "the runtime constructors, but this UInt64 model cannot step those "
+            "extern calls or name the Template they return, so there is no "
+            "honest term for it here")
     if isinstance(e, Unary):
         op = _expr_go(e.operand, param, env, vtypes, call_types, scope)
         is_float = False
@@ -2286,6 +2295,18 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
                     f"model: a FloatLiteral has no value in the semantic model")
     if isinstance(e, String):
         return _str_addr_term(e, scope)
+    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        # The typed twin of `_expr_go`'s refusal, and the arm whose
+        # ABSENCE was a fabrication hole: without it a t-string fell
+        # through every arm below to the trailing `(0 : UInt64)`, so a
+        # typed function binding `t = t"n={k}"` modelled its Template
+        # as the number zero — a proven statement about a value no
+        # image holds. Same reason, same refusal.
+        raise NotImplementedError(
+            "typed model: a t-string literal has no value in the semantic "
+            "model. Its value is a Template object (PEP 750), built by the "
+            "codegen via the runtime constructors, and neither model can "
+            "step those extern calls or name the Template they return")
     if isinstance(e, Unary):
         op = _expr_go_t(e.operand, param, env, vtypes, call_types, scope)
         t = infer_expr(e, vtypes, call_types)
@@ -3870,6 +3891,19 @@ def _expr_ast(e, scope=None) -> str:
         # §"Why closing it is not a patch" item 1, and the reason this is a
         # refusal rather than a library edit.
         raise NotImplementedError(_ternary_ast_gap_message())
+    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        # The bridge's half of `_expr_go`'s refusal: `MojoExpr` has no
+        # Template constructor, and the trailing `MojoExpr.int 0` below
+        # would state the bridge about a DIFFERENT program (one whose
+        # t-string is the number zero) — the fabrication the ternary arm
+        # above refuses for the same reason. Raising drops the bridge
+        # for this function; the model's own refusal is what then
+        # governs the proof.
+        raise NotImplementedError(
+            "eval_eq_mojo: `MojoExpr` has no Template form, so a t-string "
+            "literal cannot be stated in the AST model the bridge "
+            "cross-checks against; the bridge is omitted for this "
+            "function")
     return "MojoExpr.int 0"
 
 
