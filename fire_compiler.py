@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 # Applied HERE, while parsing an import, so every consumer of the AST — the
 # interpreter and the compiled backend alike — sees one spelling for a module
 # and therefore agrees on its qualifier and its host shim.
-import module_aliases as _module_aliases
+from module_aliases import canonical_module_name as _canonical_module_name
 
 # ── Mojo pointer type shims ────────────────────────────────────────
 class _MojoPointerBase:
@@ -11175,7 +11175,7 @@ class Parser:
         # tree implements (see module_aliases.py). The alias keeps both
         # backends on one spelling, which is what makes their module
         # qualifiers agree.
-        module = _module_aliases.canonical_module_name(module)
+        module = _canonical_module_name(module)
         alias: str = None
         if self._is_kw("as"):
             self._advance(); alias = self._ident()
@@ -11210,7 +11210,7 @@ class Parser:
         # Resolve a public alias (`from max.gpu.host import DeviceContext`) to
         # the module this tree implements. See module_aliases.py — the same
         # table the `import` form above and both backends use.
-        module = _module_aliases.canonical_module_name(module)
+        module = _canonical_module_name(module)
         if (self._peek().kind == "NAME" and self._peek().value == "lazy"
                 and self._peek(1).kind == "KW" and self._peek(1).value == "import"):
             raise SyntaxError(

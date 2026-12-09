@@ -130,39 +130,38 @@ def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
     the `_actual_types` record, which is where a word var's boxed
     `char *` / raw `char` byte is written down — are consulted whenever
     they are known, not only for a word-typed value."""
-    _TL = gimple_ctypes.TypeLattice
     _decl = ''
     _actual = ''
     if vname:
         _decl = _as_str(_elem_name(gen.var_types.get(_as_str(vname))) or '')
         _actual = _as_str(gen._actual_types.get(_as_str(vname)) or '')
     for _t in (vtype, _decl, _actual):
-        if _t and _TL.is_bytes(_t):
+        if _t and gimple_ctypes.TypeLattice.is_bytes(_t):
             return 'word', 's'
-        if (_t and (_TL.is_list(_t) or _TL.is_dict(_t) or _TL.is_set(_t))):
+        if (_t and (gimple_ctypes.TypeLattice.is_list(_t) or gimple_ctypes.TypeLattice.is_dict(_t) or gimple_ctypes.TypeLattice.is_set(_t))):
             return 'word', 'l'
     # A string value: a `char *` by lowered, declared or actual type
     # alike, or a raw `char` byte (only string indexing produces that
     # C type, and `_cast_for_list`'s str arm turns the byte back into
     # the 1-character string it came from).
-    if (_TL.is_cstr(vtype) or _TL.is_cstr(_decl) or _TL.is_cstr(_actual)
-            or _TL.is_char(vtype) or _TL.is_char(_actual)):
+    if (gimple_ctypes.TypeLattice.is_cstr(vtype) or gimple_ctypes.TypeLattice.is_cstr(_decl) or gimple_ctypes.TypeLattice.is_cstr(_actual)
+            or gimple_ctypes.TypeLattice.is_char(vtype) or gimple_ctypes.TypeLattice.is_char(_actual)):
         return 'str', 'p'
     # A bool is the 0/1 word an int is; only its `_Bool` type separates
     # them, so it takes the word path and `_cast_for_list` boxes it for
     # `mojo_list_set_word` to stamp 'b'.
-    if _TL.is_bool(vtype) or _TL.is_bool(_decl) or _TL.is_bool(_actual):
+    if gimple_ctypes.TypeLattice.is_bool(vtype) or gimple_ctypes.TypeLattice.is_bool(_decl) or gimple_ctypes.TypeLattice.is_bool(_actual):
         return 'word', 'b'
-    if _TL.is_float(vtype) or _TL.is_float(_decl) or _TL.is_float(_actual):
+    if gimple_ctypes.TypeLattice.is_float(vtype) or gimple_ctypes.TypeLattice.is_float(_decl) or gimple_ctypes.TypeLattice.is_float(_actual):
         return 'double', 'd'
-    if _TL.is_int(vtype) or _TL.is_int(_decl) or _TL.is_int(_actual):
+    if gimple_ctypes.TypeLattice.is_int(vtype) or gimple_ctypes.TypeLattice.is_int(_decl) or gimple_ctypes.TypeLattice.is_int(_actual):
         # The untyped word (`int64_t`) is an int only when nothing says
         # it may carry a box: a may-be-box word (a generator's loop
         # variable, a heterogeneous slot read) holds its kind in the
         # box, and the int cast would truncate a boxed double before
         # the store could stamp 'd'. Those take the raw word instead.
         _vn = _as_str(vname)
-        if (_TL.is_word(vtype) and _vn and gen._word_may_be_box(_vn)
+        if (gimple_ctypes.TypeLattice.is_word(vtype) and _vn and gen._word_may_be_box(_vn)
                 and not gen._word_is_int_word(_vn)):
             return 'word', ''
         return 'int', 'i'
@@ -172,7 +171,7 @@ def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
     # one exception: `_word_slot_store` classifies it 'i' (no registry
     # owns it), so its byte is known even though its setter is 'word'.
     for _t in (vtype, _decl, _actual):
-        if _t and _TL.ends_in_star(_t) and not _TL.is_voidp(_t):
+        if _t and gimple_ctypes.TypeLattice.ends_in_star(_t) and not gimple_ctypes.TypeLattice.is_voidp(_t):
             return 'word', 'i'
     return 'word', ''
 
