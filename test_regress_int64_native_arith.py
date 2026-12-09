@@ -597,9 +597,10 @@ main()
     # ('<' not supported between instances of 'NoneType' and 'int'), in both
     # operand orders -- the None guard used to answer the arithmetic wording
     # ("unsupported operand type(s) for <: ...") for these comparisons. The
-    # `TypeError: ` prefix is the compiled runtime's exception-text
-    # convention (the bound `e` is "Type: detail" text, every exception
-    # type alike); the wording pinned here is the detail after it.
+    # `str(e)` is the BARE detail, exactly as CPython's: the runtime
+    # stores the detail without its class-name prefix (the prefix lives
+    # only in the uncaught "Unhandled exception: TypeError: ..." form,
+    # rebuilt from the exception tag by the printer in `mojo_raise`).
     ("maybe_none_slot_ordering", '''\
 def main():
     vals = [9007199254740993, 9007199254740992.0, None]
@@ -619,8 +620,8 @@ def main():
 main()
 ''',
      "True\nTrue\nFalse\n"
-     "TypeError: '<' not supported between instances of 'NoneType' and 'int'\n"
-     "TypeError: '<=' not supported between instances of 'int' and 'NoneType'\n",
+     "'<' not supported between instances of 'NoneType' and 'int'\n"
+     "'<=' not supported between instances of 'int' and 'NoneType'\n",
      ['mojo_cmp_ord'], []),
     # --- single-store constant locals (the 2026-12-07 fix):
     # a local whose ONLY store in the function is its
@@ -1141,12 +1142,56 @@ def main():
     try:
         print("add:", vals[2] + 1)
     except TypeError as e:
-        print("add TypeError:", "unsupported operand type(s) for +: 'NoneType' and 'int'" in str(e))
+        print(str(e))
     print("done")
 main()
 ''',
-     'add TypeError: True\ndone\n',
+     "unsupported operand type(s) for +: 'NoneType' and 'int'\ndone\n",
      ['mojo_none_arith_guard'], []),
+    # A runtime-raised exception's `str(e)` is the bare detail, not the
+    # uncaught-traceback "ClassError: detail" form (the bug this pins):
+    # the zero-division, unpack and bytes-partition raisers are three
+    # different runtime helpers, and each used to store its class name in
+    # the message. CPython prints the bare text for all three.
+    ("runtime_raised_str_is_bare_detail", '''\
+def main():
+    x = 1
+    y = 0
+    try:
+        print(x // y)
+    except ZeroDivisionError as e:
+        print(str(e))
+    try:
+        a, b = [1]
+        print(a, b)
+    except ValueError as e:
+        print(str(e))
+    try:
+        print(b'a'.partition(b''))
+    except ValueError as e:
+        print(str(e))
+main()
+''',
+     "division by zero\n"
+     "not enough values to unpack (expected 2, got 1)\n"
+     "empty separator\n",
+     [], []),
+    # The not-implemented raiser behind an uncompiled-module call is the
+    # same shape: caught, `str(e)` is the bare detail.
+    ("runtime_not_implemented_str_is_bare_detail", '''\
+import argparse
+
+def main():
+    try:
+        p = argparse.ArgumentParser(description="demo")
+        print("constructed")
+    except NotImplementedError as e:
+        print(str(e))
+main()
+''',
+     "argparse.ArgumentParser: module 'argparse' is not compiled into "
+     "this binary\n",
+     [], []),
 ]
 
 

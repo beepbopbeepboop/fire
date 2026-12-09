@@ -9667,7 +9667,7 @@ def main():
         p.parse_args(["--help"])
     except NotImplementedError as e:
         print("stub-loud", e)
-""", "stub-loud NotImplementedError: argparse.ArgumentParser: module 'argparse' is not compiled into this binary\n")
+""", "stub-loud argparse.ArgumentParser: module 'argparse' is not compiled into this binary\n")
 
     # The other end of the same marker: a member that IS a C library
     # function. `math.floor(1.5)` used to print `0` and exit 0 (the generic
@@ -11371,26 +11371,24 @@ fn main():
         print(struct.Struct(bogus=1))
     except TypeError as e:
         print('Struct bogus:', e)
-    # The expected text carries the compiled runtime's `TypeError: ` prefix
-    # on `str(e)`, where CPython's `str(e)` is the bare message. That prefix
-    # is a general, pre-existing divergence of this runtime's Exception
-    # __str__ (it is there for a plain `raise ValueError('x')` too) and is
-    # not what this test is about: the MESSAGE after the prefix is
-    # character-for-character CPython's.
+    # `str(e)` is the bare message, character-for-character CPython's (the
+    # runtime stores the detail only; the `TypeError: ` prefix appears solely
+    # in the uncaught form). These cases pin the MESSAGE, which is CPython's
+    # arg-clinic text for each entry point.
 """, "5\n6\n5\n5\n5\n4\n"
-        "calcsize: TypeError: _struct.calcsize() takes no keyword arguments\n"
-        "pack: TypeError: _struct.pack() takes no keyword arguments\n"
-        "unpack: TypeError: _struct.unpack() takes no keyword arguments\n"
-        "iter_unpack: TypeError: _struct.iter_unpack() takes no keyword arguments\n"
-        "pack_into: TypeError: _struct.pack_into() takes no keyword arguments\n"
-        "Struct.pack: TypeError: Struct.pack() takes no keyword arguments\n"
-        "Struct.unpack: TypeError: Struct.unpack() takes no keyword arguments\n"
-        "Struct.pack_into: TypeError: Struct.pack_into() takes no keyword arguments\n"
-        "unpack_from bogus: TypeError: unpack_from() got an unexpected keyword argument 'bogus'\n"
-        "unpack_from twice: TypeError: argument for unpack_from() given by name ('buffer') and position (2)\n"
-        "unpack_from no fmt: TypeError: unpack_from() takes at least 1 positional argument (0 given)\n"
-        "Struct.unpack_from no buf: TypeError: unpack_from() missing required argument 'buffer' (pos 1)\n"
-        "Struct bogus: TypeError: Struct() missing required argument 'format' (pos 1)\n")
+        "calcsize: _struct.calcsize() takes no keyword arguments\n"
+        "pack: _struct.pack() takes no keyword arguments\n"
+        "unpack: _struct.unpack() takes no keyword arguments\n"
+        "iter_unpack: _struct.iter_unpack() takes no keyword arguments\n"
+        "pack_into: _struct.pack_into() takes no keyword arguments\n"
+        "Struct.pack: Struct.pack() takes no keyword arguments\n"
+        "Struct.unpack: Struct.unpack() takes no keyword arguments\n"
+        "Struct.pack_into: Struct.pack_into() takes no keyword arguments\n"
+        "unpack_from bogus: unpack_from() got an unexpected keyword argument 'bogus'\n"
+        "unpack_from twice: argument for unpack_from() given by name ('buffer') and position (2)\n"
+        "unpack_from no fmt: unpack_from() takes at least 1 positional argument (0 given)\n"
+        "Struct.unpack_from no buf: unpack_from() missing required argument 'buffer' (pos 1)\n"
+        "Struct bogus: Struct() missing required argument 'format' (pos 1)\n")
 
     test_gimple_stdout("gimple_struct_unpack_from_and_error", """\
 fn main():
@@ -19943,9 +19941,9 @@ def test_namedtuple_unpack_reads_fields_matches_cpython():
     field into its target. A count mismatch raises CPython's own texts
     ("too many values to unpack (expected N)" / "not enough values to unpack
     (expected N, got M)") as a real catchable ValueError whose `str(e)` is the
-    message alone (the runtime's `mojo_raise_unpack_error` prefixes
-    "ValueError: ", so this uses the same prefix-free sequence a program's own
-    `raise ValueError(...)` lowers to).
+    message alone (the same prefix-free sequence a program's own
+    `raise ValueError(...)` lowers to; the runtime's
+    `mojo_raise_unpack_error` likewise stores the bare detail).
     """
     test_gimple_matches_cpython(
         "gimple_namedtuple_unpack_reads_fields", """\
