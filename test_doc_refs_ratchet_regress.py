@@ -237,6 +237,65 @@ def test_doc_refs_job_is_enabled():
         f'doc-refs is marked known-failing again (expect={spec.expect!r})'
 
 
+def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
+    """The gate-doc-refs filing at 71dc8531f1 (first bad 13b5cf73a9): the
+    ratchet was red for two gains, each a citation of a doc deleted with
+    its fix —
+      * the arm64 instruction-coverage doc cited the stale svc entry-35
+        pin doc (deleted by 0a94a8f6b) by its `bugs/` path at the top and
+        by bare stem in its Done-when bullet, and
+      * the nvidia sidecar doc cited the GPU part-4 doc (deleted by
+        f2d4bd00b) by its `bugs/` path.
+    Both citations now name the bug and its fix commit instead of the
+    deleted doc. The finding doc for the svc half left the queue with
+    this fix (it was the report of this exact red); the gate doc's own
+    deletion and the removal of the job's `disabled=` marker are pinned
+    by test_gate_doc_refs_red_on_master_is_retired and
+    test_doc_refs_job_is_enabled above. This pin asserts the citing
+    texts themselves, not only a green ratchet, so raising a baseline
+    ceiling cannot mask a reintroduced citation. The deleted stems are
+    assembled below so this file does not itself become the next
+    citation of them."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the gate-doc-refs gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    svc_deleted = 'FORMAL_svc_step_result_binder_pin_stale'
+    with open(os.path.join(HERE, 'bugs',
+                           'FORMAL_arm64_instruction_coverage.md'),
+              encoding='utf-8') as f:
+        formal_text = f.read()
+    assert svc_deleted + '.md' not in formal_text, \
+        'the arm64 coverage doc cites the deleted svc pin doc again'
+    assert 'bugs/' + svc_deleted + '.md' not in formal_text, \
+        'the arm64 coverage doc cites the deleted svc pin doc by path again'
+    assert svc_deleted not in formal_text, \
+        'the arm64 coverage doc names the deleted svc pin stem again, ' \
+        'even without a suffix'
+    assert '0a94a8f6b' in formal_text, \
+        'the arm64 coverage doc no longer names the svc pin fix commit'
+    gpu_deleted = 'GPU_offload_validation_nvidia-part4'
+    with open(os.path.join(HERE, 'bugs',
+                           'CODEGEN_nvidia_sidecar_embeds_msl_not_ptx.md'),
+              encoding='utf-8') as f:
+        nvidia_text = f.read()
+    assert gpu_deleted + '.md' not in nvidia_text, \
+        'the nvidia sidecar doc cites the deleted GPU part-4 doc again'
+    assert 'bugs/' + gpu_deleted + '.md' not in nvidia_text, \
+        'the nvidia sidecar doc cites the deleted GPU part-4 doc by path again'
+    assert gpu_deleted not in nvidia_text, \
+        'the nvidia sidecar doc names the deleted GPU part-4 stem again'
+    assert 'f2d4bd00b' in nvidia_text, \
+        'the nvidia sidecar doc no longer names the GPU part-4 fix commit'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs',
+                     'FORMAL_arm64_coverage_cites_deleted_svc_pin_doc' + '.md')), \
+        'the finding doc for this ratchet red is back in the queue; it ' \
+        'leaves with the fix that retargets its citations'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -248,4 +307,5 @@ if __name__ == '__main__':
     test_gate_0751f8cb_gains_are_retargeted()
     test_gate_34f0a6cb_gain_is_retargeted()
     test_doc_refs_job_is_enabled()
+    test_gate_doc_refs_svc_and_gpu_citations_are_retargeted()
     print('regression: PASS')
