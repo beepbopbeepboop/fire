@@ -1,6 +1,6 @@
 # CODEGEN: the bignum coercion sites — `chr` never checks its bound and `range(2**100)` does not answer at all (the item-4 sweep of the arbitrary-precision plan)
 
-Status: open. Measured 2026-12-07 on master while executing the coercion-
+Status: PARTIAL (2026-12-08) — see the Status section at the end. Measured 2026-12-07 on master while executing the coercion-
 site sweep — item 4 of the unbounded-int (arbitrary-precision) plan
 ("Coercion sites that must refuse or convert rather than truncate:
 range(x), list indices, ord/chr bounds checks, struct field stores of
@@ -93,3 +93,28 @@ Not yet located; the sweep's first questions per site:
 - The struct-field decision pinned either way: a regression asserting
   the chosen behavior (refusal raises; leniency stores exact — the
   measured today's answer).
+
+## Status (2026-12-08)
+
+Landed from the finished branch `work/bug-codegen-bignum-coercion-site-gaps`
+(commit c4e54abe5, merged onto master 2026-12-08):
+
+- **chr**: `mojo_chr` rejects `code < 0 || code > 0x10FFFF` with CPython's
+  ValueError; a float argument raises TypeError (the lowering boxes a double
+  so its kind survives the call). Regression: `test_gimple_bignum_chr_bounds_match_cpython`.
+- **int(float)**: `mojo_int_of_double` truncates while the value fits and
+  otherwise boxes the exact integer; inf raises OverflowError, NaN ValueError.
+  Regression: `test_gimple_int_of_float_bignum_is_exact_and_raises_matches_cpython`.
+- **range(2**100)**: a bound that cannot be materialized REFUSES with
+  OverflowError("Python int too large to convert to C ssize_t") instead of
+  OOM/hang; a bignum step still yields its exact at-most-two elements.
+  Regression: `test_gimple_range_bignum_bound_refuses_instead_of_materializing`.
+- **struct Int64 field store**: pinned as LENIENT (the decision recorded
+  above): `test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython`.
+- Three-engine row `bignum_coercion_sites` (test_runtime_diff) and pydiff
+  `flow/43_bignum_coercion_sites.py`.
+
+Still open: **direction 2 — lazy range objects** (`r = range(2**100); r[0]`
+answers `0 1` in CPython). The refusal above is direction 1; lazy semantics
+are a feature decision for the owner and are not started.
+

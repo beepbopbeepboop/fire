@@ -19768,6 +19768,140 @@ main()
 """)
 
 
+def test_gimple_bignum_chr_bounds_match_cpython():
+    """`chr()` refuses everything outside CPython's code-point range with a
+    CATCHABLE ValueError, and a float argument with TypeError.
+
+    Before the fix `mojo_chr` was `mojo_char_to_str((char)code)` with no check
+    at all: `chr(2 ** 100)` printed the low byte of the bignum box's POINTER
+    and `chr(-5)` printed 0xFB, both exit 0, so a `try/except ValueError:`
+    around either never caught (the 2026-12-07 coercion-site sweep, fixed
+    2026-12-08).
+    `chr(0)` is read back through `ord` because a one-character NUL cannot be
+    printed through the C string path.
+    """
+    test_gimple_matches_cpython("gimple_bignum_chr_bounds", """\
+def main():
+    print(chr(65))
+    print(ord(chr(0)))
+    try:
+        print(chr(2 ** 100))
+    except ValueError:
+        print("huge ValueError")
+    try:
+        print(chr(-5))
+    except ValueError:
+        print("negative ValueError")
+    try:
+        print(chr(0x110000))
+    except ValueError:
+        print("bound ValueError")
+    try:
+        print(chr(2.5))
+    except TypeError:
+        print("float TypeError")
+main()
+""")
+
+
+def test_gimple_int_of_float_bignum_is_exact_and_raises_matches_cpython():
+    """`int(float)` is EXACT past ±2^63 and raises for inf/NaN.
+
+    The compiled conversion was a raw C `(int64_t)` cast, which saturates for
+    an out-of-range double: `int(1e300)` answered INT64_MAX, `int(-1e300)`
+    INT64_MIN and `int(1e30)` lost its last digits, all exit 0. inf/NaN had no
+    raises at all. CPython answers the double's exact integer value (1e300 is
+    301 digits) and raises OverflowError/ValueError respectively
+    (the 2026-12-07 coercion-site sweep, fixed 2026-12-08).
+    """
+    test_gimple_matches_cpython("gimple_int_of_float_bignum_exact", """\
+def main():
+    print(int(2.7), int(-2.7))
+    print(int(1e30))
+    print(int(-1e30))
+    print(int(1e300))
+    print(int(-1e300))
+    try:
+        print(int(float("inf")))
+    except OverflowError:
+        print("inf OverflowError")
+    try:
+        print(int(float("-inf")))
+    except OverflowError:
+        print("-inf OverflowError")
+    try:
+        print(int(float("nan")))
+    except ValueError:
+        print("nan ValueError")
+main()
+""")
+
+
+def test_gimple_range_bignum_bound_refuses_instead_of_materializing():
+    """A range VALUE whose bound cannot be materialized answers a catchable
+    OverflowError instead of OOM/hang, and ordinary ranges keep working.
+
+    `mojo_range` builds a real list, so it read a bignum bound's 'I' box ADDRESS
+    as the stop and started appending ~10^17 elements: `range(2 ** 100)` was
+    OOM-killed pre-merge and still running at a 20 s timeout after it
+    (the 2026-12-07 coercion-site sweep, fixed 2026-12-08). The chosen semantics are a
+    REFUSAL at the materialization site, with the error CPython itself raises
+    when such a range is materialized (`list(range(2**100))` ->
+    OverflowError "Python int too large to convert to C ssize_t"), so this
+    cannot be a CPython-oracle row on the same source: CPython's range is lazy
+    and does not raise until it is materialized. The step shapes are here
+    because a bignum STEP still has an answerable, exact count (`list(range(0,
+    10, 2**100))` is `[0]`), and `range(-2**63, 2**63-1, 2**63)` is the
+    two-element case that proves the 128-bit walk.
+    """
+    test_gimple_stdout("gimple_range_bignum_bound_refuses", """\
+def main():
+    try:
+        r = range(2 ** 100)
+        print("no raise", len(r))
+    except OverflowError:
+        print("OverflowError caught")
+    try:
+        r = range(2 ** 100, 2 ** 100 + 5)
+        print("no raise", len(r))
+    except OverflowError:
+        print("start OverflowError caught")
+    print(list(range(5)))
+    print(list(range(10, 0, -3)))
+    print(list(range(0, 10, 2 ** 100)))
+    print(list(range(10, 0, -(2 ** 100))))
+    print(list(range(-2**63, 2**63-1, 2**63)))
+main()
+""", "OverflowError caught\nstart OverflowError caught\n"
+     "[0, 1, 2, 3, 4]\n[10, 7, 4, 1]\n[0]\n[10]\n"
+     "[-9223372036854775808, 0]\n")
+
+
+def test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython():
+    """A `struct`-shaped field store of a bignum keeps the exact value.
+
+    The bug sweep called this LENIENT (real Mojo refuses an out-of-dtype value
+    at the call site): both engines store the exact box and read it back
+    exactly, so nothing corrupts. The decision recorded with the coercion-site
+    fix is to KEEP the leniency rather than enforce a dtype that would change
+    what the stdlib may store; this pins that chosen behaviour against
+    CPython, which is exact too (the 2026-12-07 coercion-site sweep).
+    """
+    test_gimple_matches_cpython("gimple_struct_field_bignum_lenient", """\
+class P:
+    def __init__(self):
+        self.f = 0
+
+def main():
+    p = P()
+    p.f = 2 ** 100
+    print(p.f)
+    p.f = -(2 ** 100)
+    print(p.f)
+main()
+""")
+
+
 # Keep the existing main if present; append our test call via module globals not needed
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
@@ -19842,6 +19976,22 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_tuple_set_slot_survives_sibling_slot_disagreement()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_bignum_chr_bounds_match_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_int_of_float_bignum_is_exact_and_raises_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_range_bignum_bound_refuses_instead_of_materializing()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython()
     except Exception as e:
         print(f"ERR: {e}")
     main()

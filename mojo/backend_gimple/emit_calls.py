@@ -6653,7 +6653,16 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return 'int64_t', gen._call_expr('int64_t', 'mojo_ord', [('char *', av)])
     if fname_raw == 'chr' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
-        av64 = av if gimple_ctypes.TypeLattice.is_word(at) else gen._cast('int64_t', f"{av}")
+        if gimple_ctypes.TypeLattice.is_double(at):
+            # CPython raises TypeError for a float argument. A raw `(int64_t)`
+            # cast here would truncate it into a valid code point and the
+            # runtime could no longer tell — so hand the value over as a 'd'
+            # box, which `mojo_chr` recognises and rejects by kind.
+            av64 = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', av)])
+        elif gimple_ctypes.TypeLattice.is_word(at):
+            av64 = av
+        else:
+            av64 = gen._cast('int64_t', f"{av}")
         return 'char *', gen._call_expr('char *', 'mojo_chr', [('int64_t', av64)])
     # `_floor` is defined generically over `SIMD`, so a call on a scalar
     # argument (a `Scalar`/float word, not a `SIMD *`) reaches the generic
@@ -14305,7 +14314,21 @@ def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
         gen._word_mark_boxed(_mk)
         return 'int64_t', _mk
     if gimple_ctypes.TypeLattice.is_double(at):
-        return 'int64_t', gen._cast('int64_t', f"{av}")
+        # A C `(int64_t)` cast is UB past the destination range and both
+        # arm64 and x86_64 saturate it: `int(1e300)` answered INT64_MAX and
+        # `int(-1e300)` INT64_MIN, exit 0. `mojo_int_of_double` truncates
+        # toward zero while the value fits and boxes the EXACT integer (the
+        # double decomposed to its mantissa and exponent) past ±2^63, raising
+        # CPython's OverflowError/ValueError for inf/NaN — the same contract
+        # the integer-word arm below already gets from `mojo_int_of_word`.
+        # (the 2026-12-07 coercion-site sweep, fixed 2026-12-08.)
+        _iod = gen._call_expr('int64_t', 'mojo_int_of_double', [('double', av)])
+        # The result is an int (identity/narrowed/boxed), so it belongs in the
+        # int-word record, and it may be an 'I' box, so every renderer must
+        # ask the box — exactly the two marks int(str) carries below.
+        gen._word_mark_int_word(_iod)
+        gen._word_mark_boxed(_iod)
+        return 'int64_t', _iod
     # A word of UNKNOWN KIND in an int64_t slot: the old pass-through
     # (`return av`) assumed every int64_t word is a plain integer, so a
     # string slice (`mojo_word_slice`), a kind-mixed list slot, or a
