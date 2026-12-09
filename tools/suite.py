@@ -4757,9 +4757,11 @@ test('swarm-rescue', [PY, 'tools/test_swarm_rescue.py'], mem='tiny',
           '(rebase to the master tip) and the nothing-to-gain reset path; dedup by tip, re-arm on '
           'new commits, cap per pass, gate families and dry runs included')
 test('control-probe-backoff', [PY, 'tools/test_control_probe_backoff.py'], mem='tiny',
-     desc='the daily-free-tier probe backoff: 20 s after a refusal, doubling per refusal, capped at '
-          '12 h; an answering tier lifts its ban at once and resets the backoff; expired and '
-          'non-daily bans are not probed; a model removed from the pool loses its ledger row')
+     desc='the daily-free-tier probe cadences: FLAT 12 h by default, exponential ONLY where a slot '
+          'configures probe_backoff (nemotron-ultra: 20 s doubling to a 12 h cap — unique to it for '
+          'now, the owner\'s); an answering tier lifts its ban at once and resets the backoff; '
+          'expired and non-daily bans are not probed; a model removed from the pool loses its '
+          'ledger row')
 test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
