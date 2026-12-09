@@ -1537,6 +1537,44 @@ def _advertised_absent_report(source_path: str, missing: list) -> str:
                if len(named) != len(missing) else ""))
 
 
+def _proof_code_slice(code: bytes, info: dict, binary: bytes, fmt: str) -> bytes:
+    """The code bytes the PROOF is generated over: the image's own bytes.
+
+    `code` is the object the emitter wrote, with every relocation the system
+    linker resolves still ZERO (a `BL` to an external, the `ADRP`/`ADD` pair
+    that loads a string literal's address). The proof's machine model executes
+    those bytes, so a theorem about what the program computes would be about
+    bytes the image never runs: `print1`'s `BL printf` would be `BL .+0`, a
+    self-target the walk cannot follow, and the string literal's `ADRP`/`ADD`
+    would compute the page base where the published address is. The linked
+    `__text` is what the machine runs, and it starts at the address the code
+    was emitted for (`_codegen_and_link` re-emits until it does), so its first
+    `len(code)` bytes are this program's slice with every relocation applied.
+
+    ELF images are built by this module's own writer, which applies no
+    relocations after emission, so `code` is already the image's bytes there.
+    A Mach-O image without a `__text` section, or one that does not start at
+    the emitted address, is a build error here and not a silent fallback to the
+    pre-link bytes.
+    """
+    if fmt != "macho":
+        return code
+    from formal.macho import macho_section_extent
+    extent = macho_section_extent(binary, b'__text')
+    if extent is None:
+        raise FormalBuildError(
+            "the linked image has no __text section, so the proof has no "
+            "machine bytes to model — refusing rather than proving the "
+            "unlinked object")
+    addr, size, fileoff = extent
+    if addr != info.get("base_addr") or size < len(code):
+        raise FormalBuildError(
+            f"the linked __text is at {addr:#x} with {size} bytes, but the "
+            f"code was emitted for {info.get('base_addr', 0):#x} with "
+            f"{len(code)} — the two-pass link did not converge")
+    return bytes(binary[fileoff:fileoff + len(code)])
+
+
 def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                       dylibs: list = None, comptime_hook=None,
                       structs: list = None, source_path: str = None,
@@ -2723,7 +2761,11 @@ def compile_formal(source_path: str, output: str = None,
         except Exception:
             pass
         try:
-            proof = generate_proof(prog, code, info)
+            # The proof models the linked image's bytes, not the object's
+            # (`_proof_code_slice`); `result["code"]` stays the emitted object
+            # for every other consumer of the codegen output.
+            proof = generate_proof(
+                prog, _proof_code_slice(code, info, binary, fmt), info)
         except NotImplementedError as e:
             # `NotImplementedError` is how BOTH generators REFUSE — it is their
             # uniform "I will not write a model I do not have" signal, which is
