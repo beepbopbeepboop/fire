@@ -174,6 +174,13 @@ def candidates():
     one commit, the failure class this file's module docstring names. The
     exclusion belongs to the question ("which files can CITE a doc"), not to
     the way the file list was produced.
+
+    BOTH paths also drop every path in `FIXTURE_EXEMPTS`: files whose doc
+    paths are synthetic DATA for the code under test, not citations, so the
+    file cannot cite a doc in the sense this walk asks about. The exemption
+    is applied here rather than in each walk so the prefixed, bare and
+    stale-verdict walks cannot drift into different answers about which
+    files are citers — one implementation, as with `SELF_PATH` above.
     """
     import subprocess
     try:
@@ -184,6 +191,7 @@ def candidates():
             names = [n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)]
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
+                    and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS
                     and not any(checked_run.is_derived_dir(part)
                                 for part in n.replace(os.sep, '/').split('/'))]
         print(f'warning: `git ls-files` exited {ls.returncode}; walking the '
@@ -201,7 +209,7 @@ def candidates():
             if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 rel = rel.replace(os.sep, '/')
-                if rel != SELF_PATH:
+                if rel != SELF_PATH and rel not in FIXTURE_EXEMPTS:
                     out.append(rel)
     return out
 
@@ -432,6 +440,33 @@ _BARE_BASELINE_HEADER = '''# `BARE_BASELINE`: the same per-file ceilings for the
 # reason the header above gives for its prefixed entry.'''
 SELF_PATH = os.path.relpath(BASELINE_PATH, os.path.dirname(HERE)).replace(
     os.sep, '/')
+
+# Files the walk does not scan because their doc paths are synthetic fixture
+# DATA for the code under test, not citations of docs. One named file, with
+# the reason here, rather than any of the broader shapes this could take:
+#
+# - Not a baseline ceiling for the file. A ceiling would lock the fixture
+#   paths in as though they were debt this tree carries. There is nothing
+#   here to bound: none of the paths is a citation in the first place, so
+#   the honest number is not a raised ceiling but exclusion from the walk.
+# - Not a pattern over test files. A real citation in any other test file
+#   must still count — the first instance this tool was built for was a
+#   test file's docstring sending a reader to a deleted doc — and
+#   `test_suite.py`'s own negative controls stay IN the walk under their
+#   ceilings, because they exist to prove the walk can fail (see the ledger
+#   header above).
+#
+# `tools/test_swarm_rescue.py`: the dead-work survey's test. The survey's
+# premise is a worker whose origin doc is NOT on master, so the fixtures
+# name hypothetical bug docs by design, and the file already builds those
+# paths rather than writing them literally for exactly this walk's sake.
+# Counting the fixtures made `--ratchet` red on a tree with no dangling
+# citation from that file. The exemption is what lets a future fixture be
+# written as the literal it is, without re-litigating the walk each time —
+# and the planted-corpus test in `test_dangling_doc_refs.py` pins both
+# halves (the exempt file is not counted, an identical line at any other
+# path is), so removing an entry here fails there rather than silently.
+FIXTURE_EXEMPTS = frozenset({'tools/test_swarm_rescue.py'})
 
 
 def load_baseline(key: str = 'BASELINE'):
