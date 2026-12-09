@@ -6771,7 +6771,12 @@ class Interpreter:
             cache[module_name] = namespace
             return namespace
 
-        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id'):
+        # `max.gpu.host` is Modular's public re-export of the same host
+        # surface (DeviceContext, DeviceBuffer, GPUInfo); it aliases the
+        # std.gpu.host shim so the Modular cases import the one
+        # implementation rather than a parallel copy.
+        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id',
+                           'max.gpu.host'):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(
