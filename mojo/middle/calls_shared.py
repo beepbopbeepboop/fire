@@ -236,6 +236,47 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         _target = f"{_async_closure_api[(_as_str(getattr(gen, 'current_func_name', '')), _fname)]['base']}_start"
     elif _is_async:
         _target = f"{_async_api[_def_name]['base']}_start"
+    # A NESTED compiled async function that captures enclosing values,
+    # used as a value (`return _ex`): its bare `<base>_start` takes the
+    # captures as trailing arguments no call through the value can
+    # supply, so handing out that address silently dropped them (the
+    # callee read garbage words -- a segfault, not a refusal). The
+    # value is instead the bound-method closure the unit emitted
+    # (`{base}_make_closure(captures...)`, see `_gen_cpp_async_unit`):
+    # construct it HERE, reading each capture name in the enclosing
+    # scope exactly as a direct nested call forwards them
+    # (`_lower_async_closure_construct`). Same conditions as the
+    # emission: no module-member spelling (the captures belong to the
+    # defining module's enclosing scope, not this one's), no mutating
+    # capture (threaded by pointer; a by-value env cannot alias the
+    # enclosing local), and no variadic own signature (the packed
+    # pair the dispatcher cannot express). Anything else keeps the
+    # bare-address answer below, unchanged.
+    _cap_api = None
+    if _is_closure_async:
+        _cap_api = _async_closure_api.get((_as_str(getattr(gen, 'current_func_name', '')), _fname))
+    elif _is_async and not _module_member:
+        _cap_api = _async_api.get(_def_name)
+    if _cap_api is not None:
+        _caps = _cap_api.get('captures') or []
+        _cap_names_all = _cap_api.get('param_names') or []
+        _own_names = _cap_names_all[:len(_cap_names_all) - len(_caps)] if _cap_names_all else []
+        _own_variadic = False
+        for _on in _own_names:
+            if _as_str(_on).startswith('*'):
+                _own_variadic = True
+        if _caps and not _cap_api.get('mut_capture_names') and not _own_variadic:
+            _cap_base = _cap_api['base']
+            if cxx:
+                _renames = getattr(gen, '_cpp_kw_param_renames', None) or {}
+                _cap_txts = []
+                for _cn, _cct in _caps:
+                    _cap_txts.append(_renames.get(_as_str(_cn), _as_str(_cn)))
+                return ('void *', f"(void *){_cap_base}_make_closure({', '.join(_cap_txts)})")
+            _cap_pairs = []
+            for _cn, _cct in _caps:
+                _cap_pairs.append((_as_str(_cct), gen.lower_expr(IdentExpr(name=_cn))[1]))
+            return ('void *', gen._call_expr('void *', f'{_cap_base}_make_closure', _cap_pairs))
     # A VARIADIC callee gets the same `MojoVarargFn` a variadic LAMBDA gets
     # (see `_lower_LambdaExpr` and runtime/fire_runtime.h's "Variadic
     # callables"), so the runtime dispatcher packs the arguments instead of

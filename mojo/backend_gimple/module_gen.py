@@ -8643,6 +8643,8 @@ def _gmp_register_method_sigs(self, all_structs_for_methods: list) -> None:
                     if not _as_str(_mpn).startswith('*'):
                         _mpn_names.append(_as_str(_mpn))
                 self._method_param_names[_as_str(mangled)] = _mpn_names
+                self._full_param_names[_as_str(mangled)] = [
+                    _as_str(_mpn2) for _mpn2, _mpt2 in (m.params or [])]
                 if m.return_type is not None:
                     funcs_shared.record_annotated_tuple_slots(self, mangled, m.return_type)
                     # The SAME rule the definition pass applies
@@ -11713,6 +11715,18 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # which `box_word_value`'s default int arm leaves bare (funcs/17).
     self._param_kind_names: dict[str, set] = {}
     self._method_param_names: dict[str, list] = {}
+    self._full_param_names: dict[str, list] = {}
+    # The reset above wipes the free-function rows the gen_module loop
+    # filled under `_func_param_names` (this pass refills only the METHOD
+    # rows, below, from `all_structs_for_methods`), so refill them here
+    # from `all_functions` -- otherwise a coroutine-body call to a
+    # variadic free function (`make(callback, *args, **kwds)`) found no
+    # starred names and passed its trailing arguments raw where the
+    # callee declares containers.
+    for _ffn in all_functions:
+        if isinstance(_ffn, FunctionDef):
+            self._full_param_names[_as_str(_ffn.name)] = [
+                _as_str(_pn) for _pn, _pt in (_ffn.params or [])]
     # Whole-module call-site evidence for the tagged word (a bool or None
     # LITERAL passed for an unannotated parameter); read by
     # `infra_infer.param_default_none_names` from both the call-site record
@@ -11791,6 +11805,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _mfirst = False
                     _mpn.append(_mpname)
                 self._method_param_names[_pbk] = _mpn
+                self._full_param_names[_pbk] = [
+                    _as_str(_mp2[0]) for _mp2 in (_pm_pb.params or [])]
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
     # The DECLARATION half of the same rule, applied to the table every
@@ -19662,6 +19678,12 @@ def gen_module_impl(self, stmts: list):
 
     # `Struct_method` -> its parameter names in order (receiver included).
     self._method_param_names: dict = {}
+    # The same names WITH `*`/`**` spellings (receiver included), for the
+    # free functions too -- see the `_full_param_names` comment at its
+    # `_func_param_names` sibling below for why the starred spelling is
+    # kept in a second table. Reset here, beside `_method_param_names`,
+    # because the method-signature pass writes its rows immediately after.
+    self._full_param_names: dict = {}
     all_structs_for_methods = (stmts + (imported_stmts if (self.do_imports or self.link_imports) else [])
                                 + self._imported_typedef_structs)
     # A class published from a FUNCTION-body import (see
@@ -20279,6 +20301,12 @@ def gen_module_impl(self, stmts: list):
     # "what did the callee infer for that parameter?". Looked up, never
     # computed, so there is no inference recursion.
     self._func_param_names: dict[str, list[str]] = {}
+    # `_full_param_names` (reset beside `_method_param_names` above, since
+    # the method-signature pass fills its rows before this point) keeps
+    # the `*`/`**` spellings `_func_param_names` strips -- a coroutine-body
+    # call site needs them to pack a variadic callee's trailing arguments
+    # (see `_cpp_variadic_call_args` in cpp_core.py). Its free-function
+    # rows are filled in the loop below, beside `_func_param_names`.
     # Which (function, param) pairs carry an EXPLICIT annotation. Needed
     # because "no use-derived evidence" and "annotated" look identical in
     # `_inferred_param_types` — `_infer_param_types` records an entry only
@@ -20307,6 +20335,8 @@ def gen_module_impl(self, stmts: list):
             _sfn = _as_str(s.name)
             self._func_param_names[_sfn] = [
                 _as_str(pn) for pn, _pt in (s.params or []) if not _as_str(pn).startswith('*')]
+            self._full_param_names[_sfn] = [
+                _as_str(pn) for pn, _pt in (s.params or [])]
             # The KEYWORD-ONLY subset: `def f(w, *, h=1)` AND every parameter
             # after a `*args` (`def g(*parts, sep=" ")`) — Python makes both
             # keyword-only, while the parser's own `kwonly` list only records
@@ -23087,13 +23117,16 @@ def gen_module_impl(self, stmts: list):
         self._supported_async[s.name] = s
         _astar = None
         _akw = None
+        _apnames = []
         for _i, (_pn, _pt) in enumerate(getattr(s, 'params', None) or []):
+            _apnames.append(_pn)
             if _pn.startswith('**'):
                 _akw = _i
             elif _pn.startswith('*'):
                 _astar = _i
         self._async_api[s.name] = {
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
+            'param_names': _apnames,
             'star_slot': _astar, 'kwargs_slot': _akw,
         }
         self.func_param_types[f"{base}_start"] = param_ctypes
@@ -23168,13 +23201,16 @@ def gen_module_impl(self, stmts: list):
                 continue
             _astar = None
             _akw = None
+            _apnames = []
             for _i, (_pn, _pt) in enumerate(getattr(s, 'params', None) or []):
+                _apnames.append(_pn)
                 if _pn.startswith('**'):
                     _akw = _i
                 elif _pn.startswith('*'):
                     _astar = _i
             _api_entry = {
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
+                'param_names': _apnames,
                 'star_slot': _astar, 'kwargs_slot': _akw,
             }
             for _ak in _api_keys:
@@ -23315,9 +23351,15 @@ def gen_module_impl(self, stmts: list):
                     continue
                 key = (_od.name, _inner.name)
                 self._supported_async_closures[key] = _inner
+                _apnames2 = []
+                for _pn3, _pt3 in (_inner.params or []):
+                    _apnames2.append(_pn3)
+                for _cn3, _ct3 in _extra2:
+                    _apnames2.append(_cn3)
                 self._async_closure_api[key] = {
                     'base': base, 'value_ctype': value_ctype,
-                    'params': param_ctypes, 'captures': _extra2,
+                    'params': param_ctypes, 'param_names': _apnames2,
+                    'captures': _extra2,
                     'comptime_params': list(_inner.comptime_params),
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
@@ -23359,9 +23401,15 @@ def gen_module_impl(self, stmts: list):
                 outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
                 key = (outer_ctx, _inner.name)
                 self._supported_async_closures[key] = _inner
+                _apnames3 = []
+                for _pn4, _pt4 in (_inner.params or []):
+                    _apnames3.append(_pn4)
+                for _cn4, _ct4 in _captures:
+                    _apnames3.append(_cn4)
                 self._async_closure_api[key] = {
                     'base': base, 'value_ctype': value_ctype,
-                    'params': param_ctypes, 'captures': _captures,
+                    'params': param_ctypes, 'param_names': _apnames3,
+                    'captures': _captures,
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self._generator_cpp_units.append(cpp_text)
@@ -26674,6 +26722,16 @@ def gen_module_impl(self, stmts: list):
             parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
             parts.append(f"extern void {_base}_destroy (MojoAsync *);")
             parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
+            _mc_caps = _api.get('captures') or []
+            _mc_names = _api.get('param_names') or []
+            _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
+            _mc_var = False
+            for _mcn in _mc_own:
+                if _as_str(_mcn).startswith('*'):
+                    _mc_var = True
+            if _mc_caps and not _api.get('mut_capture_names') and not _mc_var:
+                _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
+                parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
         # Async generator VALUE constructors (see _gen_cpp_async_generator_unit):
         # `int64_t <base>_start(...)` returns the word `await anext` advances.
         for _api in self._async_gen_api.values():
@@ -26692,6 +26750,16 @@ def gen_module_impl(self, stmts: list):
             parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
             parts.append(f"extern void {_base}_destroy (MojoAsync *);")
             parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
+            _mc_caps = _api.get('captures') or []
+            _mc_names = _api.get('param_names') or []
+            _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
+            _mc_var = False
+            for _mcn in _mc_own:
+                if _as_str(_mcn).startswith('*'):
+                    _mc_var = True
+            if _mc_caps and not _api.get('mut_capture_names') and not _mc_var:
+                _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
+                parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
         parts.append('')
     _gmp_emit_func_prototypes(self, func_defs, parts, _multi_def_names)
 

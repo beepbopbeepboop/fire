@@ -2631,7 +2631,20 @@ def _compute_nested_closure_captures(gen, inner: gimple_ctypes.FunctionDef, oute
     _lookup = {}
     for _lk, _lv in outer_scope.items():
         _lookup[_lk] = _lv
-        _lookup[_lk.lstrip('*')] = _lv
+        # A `*args` / `**kwds` enclosing parameter's packed container type
+        # is the capture's real type, not whatever scalar `_resolve_type`
+        # answered for its (absent) annotation: the nested unit reads
+        # `args` as a `MojoList *` (dyn-call spreads) and `kwds` as a
+        # `MojoDict *`, and every consumer of the capture list (the
+        # `_start` signature, the value-closure env, the C-side
+        # `_make_closure` prototype) must agree with the enclosing
+        # function's own packed parameter types.
+        if _lk.startswith('**'):
+            _lookup[_lk.lstrip('*')] = 'MojoDict *'
+        elif _lk.startswith('*'):
+            _lookup[_lk.lstrip('*')] = 'MojoList *'
+        else:
+            _lookup[_lk.lstrip('*')] = _lv
     return [(v, _lookup[v]) for v in sorted(free) if v in _lookup]
 
 
@@ -2706,6 +2719,21 @@ def _enclosing_scope_with_locals(gen, outer_fn: gimple_ctypes.FunctionDef) -> di
          disagreeing with the real one again."""
     scope: dict = {}
     for pname, ptype in (outer_fn.params or []):
+        # A `*args` / `**kwds` parameter keeps its asterisked key and its
+        # PACKED container type here, exactly as the module_gen closure
+        # passes key it: stripping the asterisks first (as this loop did)
+        # made `_param_ctype` answer the scalar box for the bare name, so
+        # a nested def capturing `args`/`kwds` was threaded an `int64_t`
+        # capture while the enclosing parameter (and every consumer of
+        # the capture list) is a `MojoList *` / `MojoDict *`.
+        # `_compute_nested_closure_captures` normalizes the asterisked
+        # key to the bare name the nested body reads.
+        if pname.startswith('**'):
+            scope[pname] = 'MojoDict *'
+            continue
+        if pname.startswith('*'):
+            scope[pname] = 'MojoList *'
+            continue
         pname = pname.lstrip('*')
         # THE SAME resolver the enclosing function's own C signature uses
         # (_gen_cpp_generator_unit's own param loop calls it per param):
@@ -3577,6 +3605,66 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"    }}",
         f"}};",
     ]
+    # A nested async def that captures enclosing values and is returned
+    # AS A VALUE (`return _exit_wrapper` in the enclosing sync factory):
+    # its bare `<base>_start` takes the captures as trailing arguments a
+    # call through the value cannot supply, so the value form is a
+    # heap-boxed closure instead -- an env struct holding the captures
+    # plus a trampoline with the bound-method shape
+    # `fn(env, own...)` that re-supplies them, wrapped by
+    # `mojo_bound_method_new`. `{base}_make_closure(captures...)` is the
+    # constructor the value-reference site calls with the capture names
+    # read in the enclosing scope (see `_callable_value_symbol`); the
+    # runtime's bound-method dispatch (`mojo_fnptr_call_N` /
+    # `mojo_dyn_call`) already calls `fn(self, args...)`, so no runtime
+    # change is needed. Mutating captures (threaded by pointer) and a
+    # variadic own signature (the arity the dispatcher would use is
+    # the call site's, not the packed pair `_start` takes) keep the
+    # bare `_start` value -- both already refuse/misbehave there today
+    # and neither is widened here.
+    _own_n = len(param_ctypes) - len(extra_captures or [])
+    _own_variadic = False
+    for _opn, _oct in param_ctypes[:_own_n]:
+        if gimple_ctypes._as_str(_opn).startswith('*'):
+            _own_variadic = True
+    if extra_captures and not mut_capture_names and not _own_variadic:
+        _env_t = f"{base}_closure_env"
+        _cap_sig_parts = []
+        _env_field_lines = []
+        _cap_assign_lines = []
+        for _capn, _capct in param_ctypes[_own_n:]:
+            _cpp_ct = gimple_exprtypes._c_to_cpp_scalar_type(_capct)
+            _cap_sig_parts.append(f"{_cpp_ct} {_sig_pn(_capn)}")
+            _env_field_lines.append(f"    {_cpp_ct} {_sig_pn(_capn)};")
+            _cap_assign_lines.append(f"    _e->{_sig_pn(_capn)} = {_sig_pn(_capn)};")
+        _tramp_sig_parts = ["void *_env"]
+        _tramp_arg_parts = []
+        _tramp_conv_lines = []
+        for _oi in range(_own_n):
+            _opn2, _oct2 = param_ctypes[_oi]
+            _tramp_sig_parts.append(f"int64_t _a{_oi}")
+            if _oct2 == 'double':
+                _tramp_conv_lines.append(f"    double _d{_oi}; memcpy(&_d{_oi}, &_a{_oi}, sizeof(_d{_oi}));")
+                _tramp_arg_parts.append(f"_d{_oi}")
+            else:
+                _tramp_arg_parts.append(
+                    f"({gimple_exprtypes._c_to_cpp_scalar_type(_oct2)})(intptr_t)_a{_oi}")
+        _tramp_call_parts = list(_tramp_arg_parts)
+        for _capn2, _capct2 in param_ctypes[_own_n:]:
+            _tramp_call_parts.append(f"_e->{_sig_pn(_capn2)}")
+        lines.append(f"struct {_env_t} {{")
+        lines.extend(_env_field_lines)
+        lines.append("};")
+        lines.append(f"static int64_t {base}_tramp ({', '.join(_tramp_sig_parts)}) {{")
+        lines.append(f"    {_env_t} *_e = ({_env_t} *)_env;")
+        lines.extend(_tramp_conv_lines)
+        lines.append(f"    return (int64_t)(intptr_t){base}_start ({', '.join(_tramp_call_parts)});")
+        lines.append("}")
+        lines.append(f'extern "C" void *{base}_make_closure ({", ".join(_cap_sig_parts)}) {{')
+        lines.append(f"    {_env_t} *_e = new {_env_t};")
+        lines.extend(_cap_assign_lines)
+        lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
+        lines.append("}")
     return '\n'.join(render_lines(lines)), value_ctype, base, [ct for _, ct in param_ctypes]
 
 
@@ -4135,8 +4223,14 @@ def _compile_nested_async_functions(gen, outer_fn: gimple_ctypes.FunctionDef,
             if len(refs) == 1 and len(task_refs) == 1:
                 async_fns.pop(id(n), None)
             continue
+        _apnames = []
+        for _pn2, _pt2 in (n.params or []):
+            _apnames.append(_pn2)
+        for _cn2, _ct2 in _captures:
+            _apnames.append(_cn2)
         gen._nested_async_api[qualified] = {
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
+            'param_names': _apnames,
             'nested_name': n.name, 'captures': _captures,
             'mut_capture_names': _mut_names,
         }
