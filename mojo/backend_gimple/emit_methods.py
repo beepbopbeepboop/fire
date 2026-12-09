@@ -8505,6 +8505,13 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                              [('MojoList *', ov), ('int64_t', _nv)])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_str', [('MojoList *', ov), ('char *', av)])
+        if gimple_ctypes.TypeLattice.is_double(at) or gimple_ctypes.TypeLattice.is_c_float(at):
+            # A float needle keeps its double domain: as an int64_t it was
+            # truncated at the call site (`d.index(2.5)` over `[1, 2.5, 3]`
+            # searched for the integer 2 and answered -1, and over `[2.5, 2]`
+            # it answered 1, the slot of a different value). Same predicate
+            # the `remove` arm above uses.
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_double', [('MojoList *', ov), ('double', av)])
         return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_int', [('MojoList *', ov), ('int64_t', av)])
     if method == 'count' and args:
         # `l.count(x)` counts OCCURRENCES; `x in l` only asks whether there
@@ -8530,6 +8537,12 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_str', [('MojoList *', ov), ('char *', av)])
         if gimple_ctypes.TypeLattice.is_bytes(at):
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_bytes', [('MojoList *', ov), ('MojoBytes *', av)])
+        if gimple_ctypes.TypeLattice.is_double(at) or gimple_ctypes.TypeLattice.is_c_float(at):
+            # A float needle keeps its double domain, the same rule the
+            # `remove` arm uses: as an int64_t it was truncated
+            # (`[1, 2.5, 3].count(2.5)` counted the integer 2 and answered
+            # 0, `[1, 2, 3].count(2.5)` answered 1).
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_double', [('MojoList *', ov), ('double', av)])
         return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_int', [('MojoList *', ov), ('int64_t', av)])
     if method == '__len__':
         # The builtin `len(x)` call form already lowers to mojo_list_len

@@ -1121,6 +1121,7 @@ void mojo_list_remove_value(MojoList *l, int64_t v);
  * The bytes needle is declared down at the MojoBytes block, which is where
  * that type is first defined. */
 int64_t   mojo_list_count_int(MojoList *l, int64_t v);
+int64_t   mojo_list_count_double(MojoList *l, double v);
 int64_t   mojo_list_count_str(MojoList *l, char *v);
 /* `l.count(None)` / `l.index(None)` / `l.remove(None)`: the kinds row names
  * the None slots, because an int 0 shares the word (see the definitions). */
@@ -1996,6 +1997,7 @@ void        mojo_list_remove_double(MojoList *l, double v);
 void        mojo_list_remove_none(MojoList *l);
 int64_t     mojo_list_index_str(MojoList *l, const char *v);
 int64_t     mojo_list_index_int(MojoList *l, int64_t v);
+int64_t     mojo_list_index_double(MojoList *l, double v);
 int64_t     mojo_list_index_none(MojoList *l);
 int64_t     MojoList_index(MojoList *l, int v);
 
