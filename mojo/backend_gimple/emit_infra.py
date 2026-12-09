@@ -11336,7 +11336,7 @@ def _mg_arm_guard(field_t: str, val_t: str):
     field_t = _as_str(field_t)
     val_t = _as_str(val_t)
     _ints = gimple_ctypes._SCALAR_INT_TYPES
-    if val_t in _ints and field_t == 'char *':
+    if val_t in _ints and gimple_ctypes.TypeLattice.is_cstr(field_t):
         return 'text-word'
     if val_t in _ints and field_t in _ints:
         return 'int-word'

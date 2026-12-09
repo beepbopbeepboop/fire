@@ -15034,7 +15034,7 @@ def _unknown_or_fits(gen, arg_ctypes, pts) -> bool:
         return False
     for _j in range(len(arg_ctypes)):
         _a = arg_ctypes[_j]
-        if gimple_ctypes.c_client_callable_ctype(_a) == 'int64_t':
+        if gimple_ctypes.TypeLattice.is_word(gimple_ctypes.c_client_callable_ctype(_a)):
             continue
         if _overload_choice_ctype(_a) != pts[_j]:
             return False
