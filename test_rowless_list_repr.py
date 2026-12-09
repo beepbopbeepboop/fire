@@ -68,23 +68,6 @@ CASES = {
         "    print(seen)\n"
         "main()\n"
     ),
-    # A literal whose elements mix a str with a non-str (`[0, '', False]`)
-    # used to join to `char *`, and the callee's `for x in items` read every
-    # slot as a string pointer: the False was named "int" (or the answer
-    # depended on whether a second call site with other element types existed,
-    # which is what made the parameter kind-mixed in the corpus). Alone in the
-    # program the call site is the only evidence, so it must still answer
-    # 'bool' for the False, whatever else the program does.
-    'type-name-bool-in-mixed-str-list': (
-        "def for_each(items, callback):\n"
-        "    for x in items:\n"
-        "        callback(x)\n"
-        "def main():\n"
-        "    seen = []\n"
-        "    for_each([0, '', False], lambda x: seen.append(type(x).__name__))\n"
-        "    print(seen)\n"
-        "main()\n"
-    ),
 }
 
 

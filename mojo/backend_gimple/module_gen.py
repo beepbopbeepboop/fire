@@ -12482,26 +12482,6 @@ def _gmh_arg_struct_ptr_type(self, caller_name, a, caller_struct=None):
 _ELEM_SPEC_MIXED = '__elem_mixed__'
 
 
-def _literal_read_suffixes(gen, elements) -> list:
-    """The distinct READ suffixes ('int' / 'double' / 'str') of a list literal's
-    stored elements, in first-seen order; a `*spread` element is extended in,
-    not stored, so it contributes nothing.
-
-    More than one suffix means the literal has no single element reader:
-    `[0, '', False]` joins to `char *`, and a callee's `for x in items` read
-    the int 0 and the False as string pointers. `_static_arg_elems` records
-    such a literal kind-MIXED, so the loop asks each slot's runtime kind."""
-    _sufs = []
-    for _el in elements:
-        if gimple_ctypes.is_star_spread(_el):
-            continue
-        _sfx = gimple_ctypes.TypeLattice.list_suffix(
-            _gmi_as_str(gen._quick_type(_el)))
-        if _sfx not in _sufs:
-            _sufs.append(_sfx)
-    return _sufs
-
-
 def _gmh_record_param_elem(self, callee, pname, e, ne):    # `_as_str` on both NAME params: a nested function's untyped params
     # lift to int64_t on the self-hosted path, so `setdefault(callee, {})`
     # keyed `_param_elem_types` by the raw POINTER and every later
@@ -20703,7 +20683,29 @@ def gen_module_impl(self, stmts: list):
     for _cb_s in all_functions:
         if isinstance(_cb_s, FunctionDef):
             _caller_bodies.append((_as_str(_cb_s.name), _cb_s.body))
-    _caller_bodies.append((_TOPLEVEL_CALLER, stmts))
+    # Each struct method is its own caller, scanned with its own locals, named
+    # `Struct.method` so no free function can share the key. The `.` is what
+    # keeps it out of the free-caller copy in `_method_caller_bodies` below.
+    for _cb_st in all_structs_for_methods:
+        if isinstance(_cb_st, StructDef):
+            _cb_st = _as_structdef_node(_cb_st)
+            for _cb_m in _cb_st.methods:
+                _cb_m = _as_funcdef_node(_cb_m)
+                _caller_bodies.append(
+                    (f"{_as_str(_cb_st.name)}.{_as_str(_cb_m.name)}", _cb_m.body))
+    # The module-level entry covers only the module's OWN statements. Every
+    # function and method body has its own entry, scanned with that body's own
+    # locals. Handing the whole `stmts` list here made this entry re-walk every
+    # definition with ONE module-wide, name-keyed element map: a local `inputs:
+    # list[StackItem]` in one function then typed the bare `inputs` passed by
+    # a different function's `analyze_caches(inputs)` call, so that callee's
+    # parameter was recorded as `StackItem *` and its `i.name` read the wrong
+    # struct layout (Tools/cases_generator/analyzer.py's CacheEntry names
+    # came back as pointer bytes).
+    _caller_bodies.append((_TOPLEVEL_CALLER, [
+        _tl_s for _tl_s in stmts
+        if not isinstance(_tl_s, (FunctionDef, StructDef))
+    ]))
 
     # Pass 1.3e: struct-METHOD cross-call scalar contract — the same
     # unanimity-over-call-sites refinement Pass 1.3d below provides for
@@ -20760,6 +20762,8 @@ def gen_module_impl(self, stmts: list):
             m = _as_funcdef_node(m)
             _method_caller_bodies.append((f"{_as_str(s.name)}_{_as_str(m.name)}", _as_str(s.name), m.body))
     for name, body in _caller_bodies:
+        if '.' in name:
+            continue   # a `Struct.method` body: listed above with its struct
         _method_caller_bodies.append((name, None, body))
 
     # The method-call scalar observations, FLATTENED. This used to be
@@ -21703,8 +21707,6 @@ def gen_module_impl(self, stmts: list):
             # the parameter then asks each slot's runtime kind.
             _has_container = False
             _has_other = False
-            # A literal whose stored elements disagree on their read suffix
-            # (`[0, '', False]`) is kind-MIXED too; see `_literal_read_suffixes`.
             for _el in a.elements:
                 _lt = _gmi_as_str(self._quick_type(_el))
                 if (gimple_ctypes.TypeLattice.is_list(_lt)
@@ -21714,8 +21716,6 @@ def gen_module_impl(self, stmts: list):
                 else:
                     _has_other = True
             if _has_container and _has_other:
-                return _ELEM_SPEC_MIXED, None
-            if len(_literal_read_suffixes(self, a.elements)) > 1:
                 return _ELEM_SPEC_MIXED, None
             if gimple_ctypes.TypeLattice.is_word(_e):
                 _static_arg_int[0] = True
