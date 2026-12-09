@@ -67,8 +67,8 @@ full stage2 build; that is the owner's gate.
 A `make -j20` of fire.py's whole closure at HEAD (`Already up to date`, so this is `9964e2c74`'s
 tree) still reports `ownership_destruct.py:1446` `names |= n` ("cannot convert to a pointer type")
 and `:1537` `if names & _captured`. Either the 2026-12-02 fix does not cover this shape, or it
-regressed. Not yet reproduced in isolation. Filed alongside `bugs/CODEGEN_cross_module_vararg_call_packing.md`,
-which covers the other errors in the same log.
+regressed. Not yet reproduced in isolation. Filed alongside the cross-module
+vararg call-packing errors in the same log, since fixed upstream (f1955324f).
 
 ## Gate ledger
 
