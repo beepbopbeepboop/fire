@@ -7314,6 +7314,30 @@ def box_mixed_store(gen, value_node, vtype: str, v: str, name) -> tuple:
     return box_word_value(gen, value_node, vtype, v)
 
 
+def boxed_capture_none_store(gen, name, value_node, vtype: str, v: str) -> tuple:
+    """The store of `v` (C type `vtype`) into a HEAP-BOXED ({mut}-captured)
+    local, as `(vtype, v)` ready to store into the local's cell.
+
+    A cell whose resolved type is a machine word (`int64_t *`: the local is
+    bound to None and to a value the join cannot give one C type, e.g.
+    `e: int | None = None` then `nonlocal e; e = 5` in a closure) reads its
+    None through `mojo_word_is_none`, which answers True only for the shared
+    None box. A bare `0` written for `None` is therefore read back as "not
+    None", and `if e is not None:` took the value arm for a None. A literal
+    None is stored as `mojo_box_none()` here, the same spelling
+    `box_word_value` gives every other box-holding store; every other store
+    keeps its lowered value unchanged.
+    """
+    _cell = (getattr(gen, '_boxed_mut_locals', None) or {}).get(_as_str(name))
+    if _cell is None or not gimple_ctypes.TypeLattice.is_word(_cell):
+        return vtype, v
+    if not (isinstance(value_node, gimple_ctypes.NoneLiteral)
+            or (isinstance(value_node, gimple_ctypes.IdentExpr)
+                and gimple_ctypes.TypeLattice.is_none_type(_as_str(value_node.name)))):
+        return vtype, v
+    return 'int64_t', gen._call_expr('int64_t', 'mojo_box_none', [])
+
+
 def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: bool = False):
     """Register a C-level declaration for Python local `name`.
 

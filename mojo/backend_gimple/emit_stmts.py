@@ -537,6 +537,7 @@ def _gen_stmt_VarDecl(gen, node):
         ctype = gen._boxed_mut_locals[node.name]
         cname = gen._cname(node.name)
         vtype, v = gen.lower_expr(node.value)
+        vtype, v = ginf.boxed_capture_none_store(gen, node.name, node.value, vtype, v)
         gen._safe_coerce_emit(vtype, ctype, v, f'*{cname}')
         return
     # Tuple VarDecl: parser sets name='a,b' for `a, b = expr`. Lower as individual
@@ -1911,6 +1912,9 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # into it is boxed by kind (`ginf.box_mixed_store`). Asked for every
         # simple-name store (cheap: the per-function walks are cached).
         _mixed_box = ginf.mixed_box_name(gen, tname)
+        # A None stored into a heap-boxed capture cell is the shared None box
+        # (see boxed_capture_none_store), not the bare word 0.
+        vtype, v = ginf.boxed_capture_none_store(gen, tname, node.value, vtype, v)
         # Propagate `d[k]` slot-read tracking to the assigned local name so
         # later reads/prints of the name can recover the slot's runtime kind.
         _dsr = getattr(gen, '_dict_slot_reads', None)
