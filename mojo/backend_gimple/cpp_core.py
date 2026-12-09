@@ -5971,7 +5971,15 @@ def _cpx_call_ident(gen, e) -> Ex:
                     # `stack.pop()` case.
                     _fmts.append("mojo_is_registered_list((int64_t)({v}))")
                 elif _tn == 'str':
-                    _fmts.append("mojo_boxed_is_str((int64_t)({v}))")
+                    # `mojo_isinstance_p` (type_id 4) is the one runtime
+                    # verdict the plain path uses: it unwraps a kind-'p'
+                    # STRING BOX first (`mojo_box_from_str`, the form a str
+                    # argument takes when it reaches an untyped word
+                    # parameter), then asks `mojo_boxed_is_str` of the text.
+                    # `mojo_boxed_is_str` alone rejects every box, so a
+                    # boxed "x" was not a str here and `not isinstance(s,
+                    # str)` took the tuple()/iter branch on a string.
+                    _fmts.append("mojo_isinstance_p((int64_t)({v}), 4)")
                 else:
                     _fmts.append('0')
         # `_as_str` each entry: `_fmts` holds string constants that
