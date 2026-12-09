@@ -6262,10 +6262,11 @@ class GimpleGen:
                     allow_lambda_reduction: bool=True,
                     default_none_params: set=None,
                     none_default_params: set=None,
-                    mixed_field_params: set=None):
+                    mixed_field_params: set=None,
+                    bigint_params: set=None):
         return ginf._reset_func(self, body, params, allow_lambda_reduction,
                                 default_none_params, none_default_params,
-                                mixed_field_params)
+                                mixed_field_params, bigint_params)
     def _record_sys_path_inserts(self, source: str, base_dir: str=None) -> None:
         return ginf._record_sys_path_inserts(self, source, base_dir)
     def _compile_link_inline_cpp_unit(self, cpp_code: str):

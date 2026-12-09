@@ -445,6 +445,62 @@ def main():
 ''',
      'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
      ['mojo_cmp_ord'], []),
+    # --- bignum through an UNANNOTATED PARAMETER -------------------------
+    # `cmp2(-2 ** 100, 5)` compared the two words NATIVELY inside cmp2: the
+    # 'I' box arriving in the parameter slot was never marked may-be-box
+    # (both arguments classify as plain scalars), so the ordering gate
+    # never fired and the comparison answered by the box's heap ADDRESS
+    # (exit 0) — while arithmetic through `mojo_mul_word` stayed exact.
+    # The call-site evidence pass marks such a parameter boxed (free
+    # function, method and keyword shapes alike), a FORWARDING call keeps
+    # the box verbatim instead of `mojo_unbox_plain`-ing it to its low
+    # 64 bits, and the small-int call beside the big one still answers on
+    # the plain word.
+    ("bignum_param_order_cmp", '''\
+def cmp2(a, b):
+    return a < b
+
+
+def ge0(a):
+    return a >= 0
+
+
+def hole(a):
+    if a > 100:
+        a = 5
+    return a * 2
+
+
+def fwd(a):
+    return cmp2(a, 5)
+
+
+def kw(a=1):
+    return a < 0
+
+
+struct Box:
+    def lt(self, other):
+        return other < 5
+
+
+def main():
+    print(cmp2(-2 ** 100, 5))
+    print(cmp2(5, -2 ** 100))
+    print(ge0(-2 ** 100))
+    print(ge0(2 ** 100))
+    print(hole(-2 ** 100))
+    print(hole(4))
+    print(fwd(-2 ** 100))
+    print(fwd(3))
+    print(Box().lt(-2 ** 100))
+    print(Box().lt(3))
+    print(kw(a=-2 ** 100))
+    print(kw(a=7))
+''',
+     'True\nFalse\nFalse\nTrue\n-2535301200456458802993406410752\n8\n'
+     'True\nTrue\nTrue\nTrue\nTrue\nFalse\n',
+     ['mojo_cmp_ord'], []),
     # --- int-vs-float ordering: operand order must survive the exact
     # comparison routing (the int-float operand-swap bug). The exact
     # int-vs-float arm swapped a double-left comparison to int-first

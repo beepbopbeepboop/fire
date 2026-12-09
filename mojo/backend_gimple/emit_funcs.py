@@ -4758,6 +4758,8 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
                     none_default_params=ginf.param_none_default_word_names(
                         gen, node, _as_str(node.name)),
                     mixed_field_params=ginf.param_mixed_field_names(
+                        gen, _as_str(node.name)),
+                    bigint_params=ginf.param_bigint_names(
                         gen, _as_str(node.name)))
     # Per-FUNCTION record of which locals hold a beta-reducible
     # capturing lambda (see mojo/middle/lambdareduce). Cleared here,
@@ -6524,6 +6526,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                         gen, node,
                         f"{struct_name}_{_as_str(node.name)}{overload_id}"),
                     mixed_field_params=ginf.param_mixed_field_names(
+                        gen, f"{struct_name}_{_as_str(node.name)}{overload_id}"),
+                    bigint_params=ginf.param_bigint_names(
                         gen, f"{struct_name}_{_as_str(node.name)}{overload_id}"))
     # Per-function, same reason and same placement as gen_func's.
     gen._inlined_lambdas = {}
