@@ -1584,7 +1584,16 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     if _gsi:
         if _gsi.get('mk'):
             gen._word_mark_slot_kinds(t)
-        if 'et' in _gsi:
+        # The snapshot's `et` is the element type at the LAST STORE, and
+        # goes stale the moment the list is refined after it: a module-level
+        # `seen = []` is stored as the empty literal's int64_t default, then
+        # `seen.append('a')` / a lambda's `seen.append(type(x).__name__)`
+        # records `char *` in `_elem_types[name]` (the live record, already
+        # copied onto `t` above). Overwriting that with the stale default
+        # sent `print(seen)` through `mojo_repr_list_ints` and printed the
+        # string pointers as integers. The snapshot only fills in when the
+        # live table has no element type for the name.
+        if 'et' in _gsi and name not in gen._elem_types:
             _elem_put(gen, t, _gsi['et'])
         if 'sk' in _gsi:
             gen._struct_slot_kinds[t] = _gsi['sk']
