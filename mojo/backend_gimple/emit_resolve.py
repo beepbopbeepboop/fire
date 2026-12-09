@@ -3616,6 +3616,10 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # answers this; `repr` did not, so `'%r' % None` printed `0`).
     if enode is not None and gen._is_none_literal(enode):
         return gen._new_val('char *', gen._intern_string('None'))
+    if rat == 'MojoTStrTemplate *':
+        return gen._call_expr('char *', 'mojo_template_repr', [('MojoTStrTemplate *', rav)])
+    if rat == 'MojoTStrInterpolation *':
+        return gen._call_expr('char *', 'mojo_interpolation_repr', [('MojoTStrInterpolation *', rav)])
     # `_Bool` FIRST, before every other arm: Python's repr of a bool is
     # `True`/`False`, and with no arm for it a `_Bool` fell all the way to
     # the int64_t one and printed `1`/`0` — the right value, the wrong type.

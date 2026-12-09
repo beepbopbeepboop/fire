@@ -1490,6 +1490,22 @@ int mojo_is_registered_list(int64_t addr) {
     return _pr_has(&_reg_list, (uint64_t)addr);
 }
 
+/* Registry of every MojoTStrInterpolation this runtime allocated
+ * (`mojo_interpolation_new`), so a word holding one — `t.interpolations[0]`
+ * read back as a plain `int64_t` — can be recognised by `mojo_repr_word`
+ * and spelled as its `Interpolation(...)` repr instead of its address.
+ * Membership is positive evidence only, like `_reg_bytes`: an address is
+ * registered only when this runtime handed it out as an interpolation.
+ * Never removed, for the same reason as `_reg_bytes`: templates are not
+ * freed by generated code in practice, and a freed interpolation's address
+ * reused by a later interpolation is still an interpolation. */
+static _PtrReg _reg_interp;
+
+int mojo_is_registered_interp(int64_t addr) {
+    if (addr < 65536) return 0;
+    return _pr_has(&_reg_interp, (uint64_t)addr);
+}
+
 /* Registry of every OPEN FILE word this runtime handed out (`mojo_open`,
  * `mojo_open_file`, `mojo_open_file_ex`), so a `for line in <file>:` over a
  * value whose C type is the untyped `int64_t` word can tell a file handle
@@ -20554,6 +20570,7 @@ char *mojo_re_sub_fn(char *pattern, char *(*callback)(void *, char *), void *env
 MojoTStrInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec) {
     MojoTStrInterpolation *interp = (MojoTStrInterpolation *)malloc(sizeof(MojoTStrInterpolation));
     if (!interp) return NULL;
+    _pr_add(&_reg_interp, (uint64_t)(uintptr_t)interp);
     interp->value = value;
     interp->expression = expression ? strdup(expression) : strdup("");
     interp->conversion = conversion ? conversion : 0;
@@ -20623,6 +20640,126 @@ MojoTStrInterpolation **mojo_template_interpolations(MojoTStrTemplate *t) {
 
 int64_t mojo_template_count(MojoTStrTemplate *t) {
     return t ? t->count : 0;
+}
+
+/* `Template.strings` as a freshly built tuple-marked MojoList of `char *`
+ * (the compiled spelling of `t.strings`); the template's own strings are
+ * borrowed, exactly as `mojo_list_append_str` borrows. */
+MojoList *mojo_template_strings_list(MojoTStrTemplate *t) {
+    MojoList *l = mojo_list_new();
+    if (t) {
+        for (int64_t i = 0; i <= t->count; i++)
+            mojo_list_append_str(l, t->strings[i]);
+    }
+    mojo_mark_as_tuple(l);
+    return l;
+}
+
+/* The per-list element repr for an interpolations tuple: each slot word
+ * IS a `MojoTStrInterpolation *`, spelled by `mojo_interpolation_repr`.
+ * The signature is the list walker's (`int64_t` word in, fresh repr out);
+ * the pointer rides in the word unchanged on this ABI. */
+static char *_interp_repr_word(int64_t v) {
+    return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)v);
+}
+
+/* `Template.interpolations` as a tuple-marked MojoList of
+ * `MojoTStrInterpolation *` words, carrying the element repr above so
+ * `print(t.interpolations)` spells each slot as an `Interpolation(...)`
+ * rather than as its address. */
+MojoList *mojo_template_interpolations_list(MojoTStrTemplate *t) {
+    MojoList *l = mojo_list_new();
+    if (t) {
+        for (int64_t i = 0; i < t->count; i++)
+            mojo_list_append_int(l, (int64_t)(intptr_t)t->interpolations[i]);
+    }
+    mojo_mark_as_tuple(l);
+    mojo_list_set_elem_repr(l, (void *)_interp_repr_word);
+    return l;
+}
+
+/* `Template.values` as a tuple-marked MojoList of the interpolations'
+ * boxed words, each appended under the kind its box carries. */
+MojoList *mojo_template_values_list(MojoTStrTemplate *t) {
+    MojoList *l = mojo_list_new();
+    if (t) {
+        for (int64_t i = 0; i < t->count; i++)
+            mojo_list_append_word(l, (int64_t)(intptr_t)t->interpolations[i]->value);
+    }
+    mojo_mark_as_tuple(l);
+    return l;
+}
+
+static char *_tstr_cat(char *acc, const char *piece) {
+    size_t la = acc ? strlen(acc) : 0, lp = strlen(piece);
+    char *out = (char *)realloc(acc, la + lp + 1);
+    if (!out) return acc;
+    memcpy(out + la, piece, lp + 1);
+    return out;
+}
+
+/* `Interpolation(value, 'expr', conv, 'spec', self_documenting=False)` —
+ * the interpreter's MojoInterpolation.__repr__ spelling (CPython's
+ * templatelib repr omits the trailing field; this runtime's spelling
+ * keeps it so compiled output and `fire.py run` agree byte for byte).
+ * `value` renders through `mojo_repr_word`, so a boxed str is quoted, a
+ * boxed double/bool/None spells itself, and a plain word is its decimal.
+ * A NULL template value (a 0 word) is the integer 0, never None: None
+ * travellers arrive as the `mojo_box_none` box. */
+/* `Interpolation.conversion` as a Python value's text: the one-character
+ * string (`'r'`/`'s'`/`'a'`) when a conversion was written, else the
+ * literal `None`. The field itself is a bare `char` (0 = none), whose
+ * generic field-read printing answered `0`/`114`; the member lowering
+ * routes `.conversion` here and types the read `char *`. The result is
+ * immortal (the char table / a string literal), never freed. */
+char *mojo_interpolation_conversion_str(MojoTStrInterpolation *in) {
+    if (!in || !in->conversion) return "None";
+    return mojo_char_to_str(in->conversion);
+}
+
+char *mojo_interpolation_repr(MojoTStrInterpolation *in) {
+    if (!in) return strdup("None");
+    char *val = mojo_repr_word((int64_t)(intptr_t)in->value);
+    char *expr = mojo_repr_str(in->expression ? in->expression : "");
+    char convbuf[2] = { in->conversion, 0 };
+    char *conv = in->conversion ? mojo_repr_str(convbuf) : strdup("None");
+    char *spec = mojo_repr_str(in->format_spec ? in->format_spec : "");
+    char *out = strdup("Interpolation(");
+    out = _tstr_cat(out, val);
+    out = _tstr_cat(out, ", ");
+    out = _tstr_cat(out, expr);
+    out = _tstr_cat(out, ", ");
+    out = _tstr_cat(out, conv);
+    out = _tstr_cat(out, ", ");
+    out = _tstr_cat(out, spec);
+    out = _tstr_cat(out, ", self_documenting=False)");
+    free(val); free(expr); free(conv); free(spec);
+    return out;
+}
+
+/* `Template(strings=(...), interpolations=(...))` — the interpreter's
+ * MojoTemplate.__str__ spelling. One-element tuples carry the trailing
+ * comma CPython's tuple repr requires (`('plain',)`, `(interp,)`). */
+char *mojo_template_repr(MojoTStrTemplate *t) {
+    if (!t) return strdup("None");
+    char *out = strdup("Template(strings=(");
+    for (int64_t i = 0; i <= t->count; i++) {
+        if (i) out = _tstr_cat(out, ", ");
+        char *s = mojo_repr_str(t->strings[i] ? t->strings[i] : "");
+        out = _tstr_cat(out, s);
+        free(s);
+    }
+    if (t->count == 0) out = _tstr_cat(out, ",");
+    out = _tstr_cat(out, "), interpolations=(");
+    for (int64_t i = 0; i < t->count; i++) {
+        if (i) out = _tstr_cat(out, ", ");
+        char *s = mojo_interpolation_repr(t->interpolations[i]);
+        out = _tstr_cat(out, s);
+        free(s);
+    }
+    if (t->count == 1) out = _tstr_cat(out, ",");
+    out = _tstr_cat(out, "))");
+    return out;
 }
 
 /* ── Simplified Template construction from evaluated parts ──────────────────
@@ -24596,6 +24733,7 @@ int64_t mojo_re_m_group(int64_t mh, int64_t g)
  * or an integer). Unlike mojo_cstr_or_int_str, which is str(), a str is quoted. */
 char *mojo_repr_word(int64_t v)
 {
+    if (mojo_is_registered_interp(v)) return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_bytes(v)) return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
     if (!mojo_is_boxed(v) && mojo_boxed_is_str(v)) return mojo_repr_str((char *)(intptr_t)v);

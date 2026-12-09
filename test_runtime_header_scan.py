@@ -780,7 +780,7 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1011),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1017),   # --fix writes the live figure
     # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
     # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
     # `double` in -- word-shaped by the live rule, the exact `int(float)`

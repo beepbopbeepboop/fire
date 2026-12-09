@@ -80,3 +80,33 @@ Formal ARM64/x86_64 codegen emits string address (same as gimple placeholder). P
 2. Test gimple backend with t-strings once stdlib is fixed
 3. Update formal backends to construct Template objects
 4. Add Template/Interpolation types to Lean model for proof generation
+
+### 2026-12-09: Root-cause fix landed (gimple path complete)
+
+- Lowering builds the `strings` array (`count + 1`) and one
+  `mojo_interpolation_new` per interpolation, then `mojo_template_new` — no
+  placeholder text, so no folded-marker/value-array mismatch is possible.
+- Every interpolation is evaluated at RUNTIME. The old generic
+  `gen._eval_const` fallback is gone: it folded a local's value at compile
+  time (`x = 0; while x < 3: x += 1; t"{x}"` compiled to `"0"`) and ignored
+  `!r` / `:spec` when it did. Only the compile-time-only shapes
+  (`repr(Self.dtype)`, `reflect[T].name()`) still fold, and their folded
+  values are boxed into the interpolation array like runtime ones.
+- The boxed value is cast to the runtime's `void *` parameter explicitly;
+  a bare local (`t"{index}"`) used to reach gcc as `int64_t` and fail
+  stdlib-syntax in `test/format/test_tstring.mojo`.
+- `t.strings` / `t.interpolations` / `t.values` lower to tuple-marked lists,
+  `Interpolation.conversion` answers `'r'`/`'s'`/`'a'`/`None`, and
+  `print`/`str`/`repr` of a Template or Interpolation answer with the
+  `Template(...)` / `Interpolation(...)` spelling the interpreter uses.
+- All 42 stdlib files containing a `t"..."` literal compile; the formal
+  backend/Lean remainder stays in `bugs/FORMAL_PEP750_tstring_proof_model.md`.
+
+## Done when
+
+`python3 tools/memslot.py --gb 8 --label tstring-gimple -- python3
+test_tstring_gimple.py` passes: one compiled program's stdout equals both
+`fire.py run` on the same source and the hardcoded `Template(...)` text,
+covering member access, conversions, format specs, self-documenting and
+leading/trailing interpolations, a plain template, and an interpolation whose
+value exists only at runtime.

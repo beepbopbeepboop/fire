@@ -719,78 +719,132 @@ def _tstr_alloc_size(gen, count: int, elem: str) -> str:
     return gen._binop('int64_t', _n, '*', _sz)
 
 
+def _tstring_box_value(gen, et: str, ev: str, enode=None) -> str:
+    """Box a lowered interpolation value into the tagged word
+    `MojoTStrInterpolation.value` carries (`void *` at the C level, an
+    `int64_t` here).
+
+    The kind must survive the trip: `mojo_repr_word` renders a box by its
+    kind, so an int needs `mojo_box_int_value` (a kind-'v' box — the
+    de-boxer `mojo_box_int` cannot spell "this zero is the integer 0"),
+    a float `mojo_box_from_double`, a str `mojo_box_from_str` (quoted on
+    repr, where a bare `char *` word would print its address), a bool
+    `mojo_box_from_bool`, `None` the shared `mojo_box_none`, bytes/list
+    their from-boxes. A value already travelling as a tagged word (a
+    mixed local, a dict-slot read) is stored as-is: its box already
+    carries the kind. Anything else (a struct pointer, a nested
+    template) travels as its plain pointer word."""
+    if enode is not None and gen._is_none_literal(enode):
+        return gen._call_expr('int64_t', 'mojo_box_none', [])
+    if gimple_ctypes.TypeLattice.is_bool(et) or (
+            enode is not None
+            and gimple_exprtypes.is_python_bool_expr(gen, enode)):
+        return gen._call_expr('int64_t', 'mojo_box_from_bool',
+                              [('int64_t', ev)])
+    if gimple_ctypes.TypeLattice.is_double(et):
+        return gen._call_expr('int64_t', 'mojo_box_from_double',
+                              [('double', ev)])
+    if gimple_ctypes.TypeLattice.is_c_float(et):
+        return gen._call_expr('int64_t', 'mojo_box_from_double',
+                              [('double', gen._cast('double', ev))])
+    if gimple_ctypes.TypeLattice.is_cstr(et):
+        # A string LITERAL arrives as its pooled `_slit_N` name, which is
+        # not a GIMPLE call operand until it is loaded into a temp — the
+        # same load `_lower_list_literal` makes before its str appends.
+        if _as_str(ev).startswith('_slit_'):
+            ev = gen._new_val('char *', f'{ev}')
+        return gen._call_expr('int64_t', 'mojo_box_from_str',
+                              [('char *', ev)])
+    if gimple_ctypes.TypeLattice.is_bytes(et):
+        return gen._call_expr('int64_t', 'mojo_box_from_bytes',
+                              [('void *', gen._cast('void *', ev))])
+    if gimple_ctypes.TypeLattice.is_list(et):
+        return gen._call_expr('int64_t', 'mojo_box_from_list',
+                              [('MojoList *', ev)])
+    if gimple_ctypes.TypeLattice.is_c_int(et):
+        return gen._call_expr('int64_t', 'mojo_box_int_value',
+                              [('int64_t', ev)])
+    if gimple_ctypes.TypeLattice.is_word(et):
+        # A tagged/boxed word already carrying its kind, or a plain
+        # integer word from a mixed local: stored as-is either way.
+        return ev if gimple_ctypes.TypeLattice.is_int_word(et) else gen._cast('int64_t', ev)
+    return gen._cast('int64_t', ev)
+
+
+def _tstring_box_folded(gen, v) -> str:
+    """Box a comptime-folded interpolation value (the SIMD/reflect folds
+    in `_lower_TstringLiteral`): the folded Python object, boxed by the
+    same rules `_tstring_box_value` applies to a lowered runtime value,
+    so a folded interpolation renders exactly like an unfolded one."""
+    if isinstance(v, bool):
+        return gen._call_expr('int64_t', 'mojo_box_from_bool',
+                              [('int64_t', gen._new_val('int64_t', '1' if v else '0'))])
+    if isinstance(v, int):
+        return gen._call_expr('int64_t', 'mojo_box_int_value',
+                              [('int64_t', gen._new_val('int64_t', str(v)))])
+    if isinstance(v, float):
+        return gen._call_expr('int64_t', 'mojo_box_from_double',
+                              [('double', gen._new_val('double', repr(v)))])
+    s = v if isinstance(v, str) else str(v)
+    return gen._call_expr('int64_t', 'mojo_box_from_str',
+                          [('char *', gen._new_val(
+                              'char *',
+                              gen._intern_string(gimple_ctypes._c_escape(s))))])
+
+
 def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
-    """Lower a TstringLiteral (PEP 750 t-string) using simplified runtime API.
+    """Lower a TstringLiteral (PEP 750 t-string) to a MojoTStrTemplate *.
     
-    Uses mojo_template_build_simple which takes:
-    - template_text: full template with numbered placeholders
-    - count: number of interpolations
-    - values: array of evaluated interpolation values
-    - expressions: array of expression texts
-    - conversions: array of conversion chars
-    - format_specs: array of format spec strings
-    
-    Returns 'MojoTStrTemplate *' type.
+    Builds the strings array (count + 1 entries) and the interpolations
+    array (count entries) via mojo_interpolation_new, then calls
+    mojo_template_new. Comptime folding is supported: folded interpolations
+    are boxed and added to the interpolations array just like runtime ones.
     """
     parts = node.parts  # List of (kind, text, spec, conv) tuples
     
-    # Build template text with numbered placeholders and collect interpolation info
-    template_parts = []
+    # Collect string parts and interpolation info
+    # The parser emits parts like:
+    #   ('lit', 'hello ', '', '')
+    #   ('expr', 'x', '', '')
+    #   ('lit', ' world', '', '')
+    # For self-documenting {x=}, the parser already emits the 'x=' as a
+    # preceding 'lit' part and the expr part with conv='r'.
+    # So we just alternate: start with an empty string, then for each part
+    # if lit -> append to current string, if expr -> finish current string,
+    # record interpolation, start new empty string.
+    strings = ['']
     interp_exprs = []  # (expr_text, spec, conv)
-    interp_values = []  # (et, ev) for each interpolation
-    
-    placeholder_idx = 0
     
     for kind, text, spec, conv in parts:
         if kind == 'lit':
-            template_parts.append(text)
+            strings[-1] += text
         else:  # 'expr'
-            # Handle self-documenting case (conv == '=')
-            is_selfdoc = (conv == '=')
-            if is_selfdoc:
-                # For self-documenting, prepend expr + '=' to the previous literal
-                # and use 'r' conversion (repr)
-                if template_parts and template_parts[-1] is not None:
-                    template_parts[-1] += text + '='
-                else:
-                    template_parts.append(text + '=')
-                # Use 'r' conversion for self-documenting
-                conv = 'r'
-            else:
-                # Add numbered placeholder
-                template_parts.append('{' + str(placeholder_idx) + '}')
             interp_exprs.append((text, spec, conv))
-            placeholder_idx += 1
+            strings.append('')  # start next string after this interpolation
     
-    template_text = ''.join(template_parts)
     count = len(interp_exprs)
     
     if count == 0:
-        # No interpolations - just a plain string
-        esc = gimple_ctypes._c_escape(template_text)
-        sname = gen._intern_string(esc)
-        temp = gen._new_val('char *', f'{sname}')
-        # Still return a Template with empty interpolations
+        # Plain template with no interpolations: t"plain"
+        # strings has one entry ['plain'], interpolations empty
+        s = gen._intern_string(gimple_ctypes._c_escape(strings[0]))
+        strings_ptr = gen._new_val('char **', 'NULL')
+        size_val = _tstr_alloc_size(gen, 1, 'char *')
+        strings_ptr = gen._rt_call('void *', 'malloc', [size_val])
+        strings_ptr = gen._cast('char **', strings_ptr)
+        build.assign(gen, f'{strings_ptr}[0]', s)
+        interp_ptr = gen._new_val('MojoTStrInterpolation **', 'NULL')
         template_val = gen._call_expr(
-            'MojoTStrTemplate *', 'mojo_template_build_simple',
-            [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
-             ('int64_t', '0'),
-             ('void **', 'NULL'),
-             ('char **', 'NULL'),
-             ('char *', 'NULL'),
-             ('char **', 'NULL')]
+            'MojoTStrTemplate *', 'mojo_template_new',
+            [('char **', strings_ptr),
+             ('MojoTStrInterpolation **', interp_ptr),
+             ('int64_t', '0')]
         )
         return 'MojoTStrTemplate *', template_val
     
-    # Evaluate each interpolation expression
-    values_array = []
-    expressions_array = []
-    conversions_array = []
-    format_specs_array = []
-    
-    # Track which interpolations were folded at comptime so we can embed them in the template
-    folded_interpolations = []  # (index, folded_string)
-    runtime_interp_indices = []  # indices of interpolations that need runtime evaluation
+    # For each interpolation, build a MojoTStrInterpolation * via mojo_interpolation_new
+    interp_ptrs = []
+    interp_indices = []  # map from interp_exprs index to interp_ptrs index (same)
     
     for interp_idx, (expr_text, spec, conv) in enumerate(interp_exprs):
         # Parse the expression text
@@ -798,7 +852,7 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
         expr_node = Parser(py_tokenize(expr_text))._parse_expr(0)
         expr_node = gimple_ctypes.ast_rewriter.rewrite_node(expr_node)
         
-        # Try to evaluate at comptime first
+        # Try to evaluate at comptime first (same patterns as before)
         folded_val = None
         # Check for SIMD get_type_name() pattern first: repr(Self.dtype) or repr(Int(Self.length))
         if (isinstance(expr_node, gimple_ctypes.CallExpr) 
@@ -806,12 +860,9 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
                 and expr_node.func.name == 'repr'
                 and len(expr_node.args) == 1
                 and not expr_node.kwargs):
-            # This could be repr(Self.dtype) or repr(Int(Self.length))
             arg = expr_node.args[0]
             struct_name = getattr(gen, '_current_struct_name', None)
             if struct_name and struct_name.startswith('SIMD_'):
-                # Extract dtype and length from the mangled struct name
-                # Format: SIMD_<hash>_dtype_<len_dtype>_<dtype>_length_<len_length>_<length>
                 parts = struct_name.split('_')
                 if len(parts) >= 5 and parts[0] == 'SIMD':
                     dtype_val = None
@@ -836,19 +887,16 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
                         i += 1
                     
                     if dtype_val is not None and length_val is not None:
-                        # Check for Self.dtype
                         if (isinstance(arg, gimple_ctypes.MemberExpr)
                                 and isinstance(arg.obj, gimple_ctypes.IdentExpr)
                                 and arg.obj.name == 'Self'
                                 and arg.member == 'dtype'):
                             folded_val = dtype_val
-                        # Check for Self.length
                         elif (isinstance(arg, gimple_ctypes.MemberExpr)
                                 and isinstance(arg.obj, gimple_ctypes.IdentExpr)
                                 and arg.obj.name == 'Self'
                                 and arg.member == 'length'):
                             folded_val = length_val
-                        # Check for Int(Self.length)
                         elif (isinstance(arg, gimple_ctypes.CallExpr)
                                 and isinstance(arg.func, gimple_ctypes.IdentExpr)
                                 and arg.func.name == 'Int'
@@ -867,70 +915,44 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
                 and isinstance(expr_node.func.obj.obj, gimple_ctypes.IdentExpr)
                 and expr_node.func.obj.obj.name == 'reflect'
                 and not expr_node.args and not expr_node.kwargs):
-            # This is reflect[Type].name() or reflect[Type].base_name()
             type_expr = expr_node.func.obj.index
             method_name = expr_node.func.member
             if method_name in ('name', 'base_name'):
-                # Try to evaluate the type expression to get a concrete type name
                 type_name = None
                 try:
                     evaluated = gen._eval_const(type_expr)
                     if isinstance(evaluated, str):
                         type_name = evaluated
                     elif evaluated is not None:
-                        # If it's some other value, convert to string
                         type_name = str(evaluated)
                 except Exception:
                     type_name = None
                 
-                # If eval_const didn't work, try extracting from AST
                 if type_name is None:
                     type_name = _extract_type_name_from_expr(type_expr)
                 
                 if type_name:
-                    # Check if this is a generic type parameter - if so, don't fold
-                    # because it needs to be evaluated at monomorphization time
                     current_type_params = getattr(gen, '_current_struct_type_params', None)
                     struct_name = getattr(gen, '_current_struct_name', None)
-                    
-                    # If we're in a generic struct with type params, check if this is one of them
                     in_current_type_params = current_type_params and type_name in current_type_params
-                    
-                    # Check if we're in a monomorphized struct by looking at the struct name
-                    # Monomorphized structs have mangled names like OptionalReg_1_T_4_DevT
                     is_monomorphized = struct_name and '_' in struct_name and any(c.isdigit() for c in struct_name)
-                    
-                    # Extract type args from mangled name if available
                     type_arg_values = []
                     if struct_name:
                         type_arg_values = _extract_type_args_from_mangled_name(struct_name)
                     
-                    # Decision logic:
-                    # 1. If type_name is in the current struct's type params (generic struct being compiled),
-                    #    don't fold - it will be resolved at monomorphization time
-                    # 2. If type_name is in the mangled name's type args (monomorphized struct),
-                    #    it's a concrete type argument - fold it
-                    # 3. If type_name appears in the struct name, fold it (fallback)
-                    # 4. If it looks like a concrete type (not a type param), fold it
-                    # 5. Otherwise, don't fold
-                    
                     if in_current_type_params and not is_monomorphized:
-                        # Generic struct being compiled, type param not yet concretized
                         folded_val = None
                     elif type_name in type_arg_values:
-                        # Type name is a concrete type argument in this monomorphized struct
                         if method_name == 'name':
                             folded_val = type_name
-                        else:  # base_name
+                        else:
                             folded_val = type_name.split('[')[0] if '[' in type_name else type_name
                     elif struct_name and type_name in struct_name:
-                        # Fallback: type name appears in struct name
                         if method_name == 'name':
                             folded_val = type_name
-                        else:  # base_name
+                        else:
                             folded_val = type_name.split('[')[0] if '[' in type_name else type_name
                     else:
-                        # Check if it looks like a concrete type (not a type parameter)
                         known_builtins = {
                             'Int', 'Float64', 'Float32', 'Bool', 'Int8', 'Int16', 'Int32', 'Int64',
                             'UInt8', 'UInt16', 'UInt32', 'UInt64', 'NoneType', 'String', 'StaticString',
@@ -942,131 +964,84 @@ def _lower_TstringLiteral(gen, node) -> tuple[str, str]:
                             and not any(c in type_name for c in '.[')
                         )
                         if looks_like_type_param:
-                            # Looks like a type parameter but not in our type args - don't fold
                             folded_val = None
                         else:
-                            # Concrete type - safe to fold
                             if method_name == 'name':
                                 folded_val = type_name
-                            else:  # base_name
+                            else:
                                 folded_val = type_name.split('[')[0] if '[' in type_name else type_name
         
-        # If not folded via pattern matching, try gen._eval_const
-        if folded_val is None:
-            try:
-                folded_val = gen._eval_const(expr_node)
-            except Exception:
-                folded_val = None
+        # NOTE: there is deliberately no generic `gen._eval_const` fallback
+        # here. It folded any expression the constant table happened to know,
+        # including a LOCAL variable's value at the point the t-string was
+        # compiled: `x = 0; while x < 3: x += 1; t"hello {x}"` compiled to the
+        # literal "hello 0" while the interpreter (and the loop) said 3, and a
+        # `{x!r}` / `{x:>3}` fold also ignored the conversion and format spec.
+        # A t-string's interpolations are runtime values; the only comptime
+        # folds that belong here are the compile-time-only shapes above
+        # (SIMD `repr(Self.dtype)`, `reflect[T].name()`), which have no
+        # runtime lowering at all.
         
+        # Box the value for the interpolation
         if folded_val is not None:
-            # Successfully folded at comptime - embed directly in template
-            folded_str = str(folded_val)
-            folded_interpolations.append((interp_idx, folded_str))
-            # We'll replace the placeholder in template_text later
+            # Comptime folded: box the folded value
+            boxed_ev = _tstring_box_folded(gen, folded_val)
+            et = 'int64_t'
+            enode = None
         else:
-            # Need runtime evaluation
-            runtime_interp_indices.append(interp_idx)
-            # Lower the expression at runtime
+            # Runtime: lower the expression and box
             et, ev = gen.lower_expr(expr_node)
-            
-            # Box the value for the template (values must be boxed words)
-            if gimple_ctypes.TypeLattice.is_c_int(et):
-                boxed_ev = gen._call_expr('int64_t', 'mojo_box_int', [('int64_t', ev)])
-            elif gimple_ctypes.TypeLattice.is_double(et):
-                boxed_ev = gen._call_expr('int64_t', 'mojo_box_double', [('double', ev)])
-            else:
-                # For other types, box as word
-                boxed_ev = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', ev)])
-            
-            values_array.append(boxed_ev)
-            expressions_array.append(gen._intern_string(gimple_ctypes._c_escape(expr_text)))
-            
-            # Conversion character
-            if conv:
-                conversions_array.append(gen._new_val('char', str(ord(conv))))
-            else:
-                conversions_array.append(gen._new_val('char', '0'))
-            
-            # Format spec
-            if spec:
-                format_specs_array.append(gen._intern_string(gimple_ctypes._c_escape(spec)))
-            else:
-                format_specs_array.append(gen._intern_string(''))
-    
-    # Replace folded interpolations in template_text
-    if folded_interpolations:
-        # We need to rebuild template_text with folded values embedded
-        # The template_text has numbered placeholders {0}, {1}, etc.
-        # Replace them with the folded values
-        for interp_idx, folded_str in folded_interpolations:
-            placeholder = '{' + str(interp_idx) + '}'
-            # Escape the folded string for embedding in the template
-            escaped = gimple_ctypes._c_escape(folded_str)
-            template_text = template_text.replace(placeholder, escaped)
-    
-    # Update count to only include runtime interpolations
-    count = len(runtime_interp_indices)
-    
-    if count == 0:
-        # All interpolations were folded - still return a Template with empty interpolations
-        esc = gimple_ctypes._c_escape(template_text)
-        sname = gen._intern_string(esc)
-        template_val = gen._call_expr(
-            'MojoTStrTemplate *', 'mojo_template_build_simple',
-            [('char *', sname),
-             ('int64_t', '0'),
-             ('void **', 'NULL'),
-             ('char **', 'NULL'),
-             ('char *', 'NULL'),
-             ('char **', 'NULL')]
+            boxed_ev = _tstring_box_value(gen, et, ev, expr_node)
+        
+        # Prepare expression text (source text of the interpolation expression)
+        expr_str = gen._intern_string(gimple_ctypes._c_escape(expr_text))
+        
+        # Conversion character
+        conv_char = conv if conv else '\0'
+        conv_val = gen._new_val('char', str(ord(conv_char)))
+        
+        # Format spec
+        spec_str = gen._intern_string(gimple_ctypes._c_escape(spec)) if spec else gen._intern_string('')
+        
+        # Call mojo_interpolation_new. The value is a boxed int64_t word and
+        # the runtime parameter is `void *`, so the cast is explicit: passing
+        # a bare local (`t"{index}"`) straight through let gcc see an
+        # int64_t argument where the prototype says `void *`
+        # ("makes pointer from integer without a cast", a real stdlib-syntax
+        # failure in test/format/test_tstring.mojo).
+        interp_ptr = gen._call_expr(
+            'MojoTStrInterpolation *', 'mojo_interpolation_new',
+            [('void *', gen._cast('void *', boxed_ev)),
+             ('char *', expr_str),
+             ('char', conv_val),
+             ('char *', spec_str)]
         )
-        return 'MojoTStrTemplate *', template_val
+        interp_ptrs.append(interp_ptr)
     
-    # Build the values array (void **) - allocate with malloc
-    values_ptr = gen._new_val('void **', 'NULL')
+    # Build the strings array (count + 1 char *)
+    strings_ptr = gen._new_val('char **', 'NULL')
+    size_val = _tstr_alloc_size(gen, count + 1, 'char *')
+    strings_ptr = gen._rt_call('void *', 'malloc', [size_val])
+    strings_ptr = gen._cast('char **', strings_ptr)
+    for i, s in enumerate(strings):
+        s_escaped = gen._intern_string(gimple_ctypes._c_escape(s))
+        build.assign(gen, f'{strings_ptr}[{i}]', s_escaped)
+    
+    # Build the interpolations array (count MojoTStrInterpolation *)
+    interp_array_ptr = gen._new_val('MojoTStrInterpolation **', 'NULL')
     if count > 0:
-        size_val = _tstr_alloc_size(gen, count, 'void *')
-        values_ptr = gen._rt_call('void *', 'malloc', [size_val])
-        values_ptr = gen._cast('void **', values_ptr)
-        for i, ev in enumerate(values_array):
-            build.assign(gen, f'{values_ptr}[{i}]', gen._cast('void *', ev))
+        size_val = _tstr_alloc_size(gen, count, 'MojoTStrInterpolation *')
+        interp_array_ptr = gen._rt_call('void *', 'malloc', [size_val])
+        interp_array_ptr = gen._cast('MojoTStrInterpolation **', interp_array_ptr)
+        for i, ip in enumerate(interp_ptrs):
+            build.assign(gen, f'{interp_array_ptr}[{i}]', ip)
     
-    # Create the expressions array (char **) - allocate with malloc
-    exprs_ptr = gen._new_val('char **', 'NULL')
-    if count > 0:
-        size_val = _tstr_alloc_size(gen, count, 'char *')
-        exprs_ptr = gen._rt_call('void *', 'malloc', [size_val])
-        exprs_ptr = gen._cast('char **', exprs_ptr)
-        for i, expr in enumerate(expressions_array):
-            build.assign(gen, f'{exprs_ptr}[{i}]', expr)
-    
-    # Create the conversions array (char *) - allocate with malloc
-    convs_ptr = gen._new_val('char *', 'NULL')
-    if count > 0:
-        size_val = _tstr_alloc_size(gen, count, 'char')
-        convs_ptr = gen._rt_call('void *', 'malloc', [size_val])
-        convs_ptr = gen._cast('char *', convs_ptr)
-        for i, conv in enumerate(conversions_array):
-            build.assign(gen, f'{convs_ptr}[{i}]', conv)
-    
-    # Create the format specs array (char **) - allocate with malloc
-    specs_ptr = gen._new_val('char **', 'NULL')
-    if count > 0:
-        size_val = _tstr_alloc_size(gen, count, 'char *')
-        specs_ptr = gen._rt_call('void *', 'malloc', [size_val])
-        specs_ptr = gen._cast('char **', specs_ptr)
-        for i, spec in enumerate(format_specs_array):
-            build.assign(gen, f'{specs_ptr}[{i}]', spec)
-    
-    # Call mojo_template_build_simple
+    # Call mojo_template_new
     template_val = gen._call_expr(
-        'MojoTStrTemplate *', 'mojo_template_build_simple',
-        [('char *', gen._intern_string(gimple_ctypes._c_escape(template_text))),
-         ('int64_t', str(count)),
-         ('void **', values_ptr),
-         ('char **', exprs_ptr),
-         ('char *', convs_ptr),
-         ('char **', specs_ptr)]
+        'MojoTStrTemplate *', 'mojo_template_new',
+        [('char **', strings_ptr),
+         ('MojoTStrInterpolation **', interp_array_ptr),
+         ('int64_t', str(count))]
     )
     
     return 'MojoTStrTemplate *', template_val
@@ -4237,6 +4212,39 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             _dl = gen._ensure_local('char *', ov)
             ov = gen._cast('int64_t', _dl)
             ot = 'int64_t'
+        # `.strings` / `.interpolations` / `.values` on a t-string Template
+        # (receiver lowered to `MojoTStrTemplate *`; its type is now inferred
+        # via _quick_type's TstringLiteral arm). All three are PEP 750
+        # tuples, spelled here as tuple-marked MojoLists built by the
+        # runtime: the element type is recorded so a subscript
+        # (`t.interpolations[0]`, `t.strings[0]`) reads back its real C type
+        # (`MojoTStrInterpolation *`, `char *`) instead of a bare word, and
+        # the interpolations list carries its element repr so printing it
+        # spells `Interpolation(...)` slots. `.values` elements are boxed
+        # words of mixed kind, so no element type is recorded for it.
+        if ot == 'MojoTStrTemplate *':
+            _tm = _as_str(node.member)
+            if _tm == 'strings':
+                _rv = gen._call_expr('MojoList *', 'mojo_template_strings_list',
+                                     [('MojoTStrTemplate *', ov)])
+                _elem_put(gen, _rv, 'char *')
+                return 'MojoList *', _rv
+            if _tm == 'interpolations':
+                _rv = gen._call_expr('MojoList *', 'mojo_template_interpolations_list',
+                                     [('MojoTStrTemplate *', ov)])
+                _elem_put(gen, _rv, 'MojoTStrInterpolation *')
+                return 'MojoList *', _rv
+            if _tm == 'values':
+                return 'MojoList *', gen._call_expr('MojoList *', 'mojo_template_values_list',
+                                                     [('MojoTStrTemplate *', ov)])
+        # `Interpolation.conversion`: the field is a bare char (0 = none),
+        # so a plain field read prints `0`/`114` where Python prints
+        # `None`/`'r'`. Route it through the runtime helper, which answers
+        # the one-character string or `None` as a `char *`.
+        if ot == 'MojoTStrInterpolation *' and _as_str(node.member) == 'conversion':
+            return 'char *', gen._call_expr(
+                'char *', 'mojo_interpolation_conversion_str',
+                [('MojoTStrInterpolation *', ov)])
         # `self.prop.attr` where `prop` is a 0-arg property/method
         # accessed without call syntax (`self.prop`, no `()`) lowers to
         # a deferred, uncalled `MojoBoundMethod *` value (see

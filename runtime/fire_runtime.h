@@ -3224,6 +3224,15 @@ void mojo_template_free(MojoTStrTemplate *t);
 char **mojo_template_strings(MojoTStrTemplate *t);
 MojoTStrInterpolation **mojo_template_interpolations(MojoTStrTemplate *t);
 int64_t mojo_template_count(MojoTStrTemplate *t);
+/* `t.strings` / `t.interpolations` / `t.values` as tuple-marked lists, and
+ * the `Template(...)` / `Interpolation(...)` repr spellings `print`/`str`/
+ * `repr` of a template answer with. */
+MojoList *mojo_template_strings_list(MojoTStrTemplate *t);
+MojoList *mojo_template_interpolations_list(MojoTStrTemplate *t);
+MojoList *mojo_template_values_list(MojoTStrTemplate *t);
+char *mojo_interpolation_conversion_str(MojoTStrInterpolation *in);
+char *mojo_interpolation_repr(MojoTStrInterpolation *in);
+char *mojo_template_repr(MojoTStrTemplate *t);
 
 /* Simplified Template construction from template text and evaluated parts.
  * `{digits}` markers in `template_text` are consumed IN TEXT ORDER: the Nth
