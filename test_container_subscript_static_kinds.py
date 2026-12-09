@@ -53,6 +53,25 @@ CASES = [
         'c = [1, 2.5, 3]', 'c.remove(3)', 'print(c[0])', 'print(c[1])']),
     ('extend_mixed', [
         'd = [1, 2.5]', 'd.extend([9, 8.5])', 'print(d[3])', 'print(d[2])']),
+    # `mojo_list_extend` used to double-stamp the kinds row when both lists
+    # had one (one 'i' byte per appended slot from the plain append, then
+    # the source's whole row on top), so slot 3 above read as 'i' and
+    # printed 8.5's IEEE bits as an integer. Fixed upstream in 87bc29eb8
+    # (per-slot kinded push, bulk inherit removed); `extend_mixed` is its
+    # pinning case -- it fails against the pre-fix runtime with exactly
+    # that decimal. These three shapes pin the same invariant from the
+    # other sides the fix had to keep: a str slot carried under its own
+    # kind, self-alias (the copy path), and `[0, *s]` (fresh dst built by
+    # spread onto an int head).
+    ('extend_mixed_str', [
+        'd = [1, 2.5]', 'd.extend([9, "x"])',
+        'print(d[3])', 'print(d[2])', 'print(d[1])']),
+    ('extend_self_alias', [
+        'ys = [1, 2.5]', 'ys.extend(ys)',
+        'print(ys[0])', 'print(ys[1])', 'print(ys[2])', 'print(ys[3])']),
+    ('spread_onto_int', [
+        's = [1, 2.5]', 'e = [0, *s]',
+        'print(e[0])', 'print(e[1])', 'print(e[2])']),
     ('slice_assign_mixed', [
         'e = [1, 2.5, 3]', 'e[0:1] = [7.5]', 'print(e[0])', 'print(e[2])']),
     # The replacement is itself a mixed literal, so its own row describes it.
