@@ -1,6 +1,7 @@
 # CODEGEN: a struct with no fields and a user `__repr__` prints its address in a container
 
-Found 2026-12-09 while testing `CODEGEN_struct_repr_shim_copies_user_repr`.
+Found 2026-12-09 while fixing the struct repr shim leak (the `str()`/`repr()` route
+ownership fix, which closed the repr-shim leak report).
 
 ## Repro
 

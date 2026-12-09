@@ -9116,8 +9116,8 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # is spelled by the route that owns that decision.
         _rsn = et[:-2].strip()
         if _rsn:
-            _rcall = user_dunder_repr_call(gen, _rsn, et, ev,
-                                           ('__str__', '__repr__'))
+            _rcall = struct_repr_owned_call(gen, _rsn, et, ev,
+                                            ('__str__', '__repr__'))
             if _rcall is not None:
                 return _rcall
             if _rsn in gen.struct_field_types:
@@ -12515,6 +12515,42 @@ def _repr_owned_by_callee(gen, struct_name: str) -> bool:
     if _as_str(getattr(gen, 'current_func_name', None)) == _key:
         return False
     return bool(gen._repr_returns_fresh.get(_key, False))
+
+
+def struct_repr_owned_call(gen, struct_name: str, ctype: str, cval: str, prefer):
+    """`char *` expression for `str(x)` / `repr(x)` of a struct value whose
+    result the caller OWNS and must release, or None when the struct is not one
+    this compile registered a field table for (the caller then keeps its own
+    fallback).
+
+    Two answers, tried in order, both noted fresh (`_note_fresh_result`) so a
+    consumer that reads the value once (`len`, `+`, an f-string cat) frees it,
+    the same as a fresh container operand:
+
+    - The user dunder (`user_dunder_repr_call`, the lookup `repr()` and `str()`
+      share). Its result is owned only when `__repr__` is proven to return a
+      fresh string (`_repr_owned_by_callee`); a `__str__` or an unproven
+      `__repr__` is shared and is NOT noted fresh.
+    - `_mojo_dispatch_repr_owned`, the owned twin of `_mojo_dispatch_repr`: a
+      reflected struct's dump is a fresh buffer and its NULL and shared arms
+      are copied. The shared `_mojo_dispatch_repr` itself is not owned (its
+      `repr(x)` caller has no release point for its static arms), so it stays
+      as it is for the callers that do not free.
+    """
+    _pown = (user_dunder_repr_owner(gen, struct_name, prefer) == '__repr__'
+             and _repr_owned_by_callee(gen, struct_name))
+    _dcall = user_dunder_repr_call(gen, struct_name, ctype, cval, prefer,
+                                   owned=_pown)
+    if _dcall is not None:
+        if _pown:
+            gen._note_fresh_result(_dcall)
+        return _dcall
+    if struct_name not in gen.struct_field_types:
+        return None
+    _vp = gen._cast('void *', cval)
+    _rcall = gen._call_expr('char *', '_mojo_dispatch_repr_owned', [('void *', _vp)])
+    gen._note_fresh_result(_rcall)
+    return _rcall
 
 
 def _peek_returns_niche_word(gen, struct_name: str) -> bool:

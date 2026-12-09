@@ -74,7 +74,6 @@ from mojo.middle.resolve_shared import (
     _lbn_walk, _module_const_int, _operand_is_dict, _parse_fstring_parts, _prepass_callee_key, _quick_type, _and_or_operand_type, _module_attr_call_return_type, _record_closure_alias,
     _refine_generic_return_type, _sms_key, _str_literal_to_slit, _subst_idents, _type_expr_to_ann
 )
-from mojo.middle.calls_shared import user_dunder_repr_call
 # The enumerate-loop element-read rule, shared with the `for` statement and
 # `_gen_for_enumerate` (see its docstring in loops_shared).
 from mojo.middle.loops_shared import loop_elem_needs_kinded_read
@@ -3775,8 +3774,8 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         # change, recorded rather than smuggled in here.
         _rsn = rat[:-2].strip() if gimple_ctypes.TypeLattice.ends_in_star(rat) else ''
         if _rsn:
-            _rcall = user_dunder_repr_call(gen, _rsn, rat, rav_local,
-                                           ('__repr__',))
+            _rcall = ginf.struct_repr_owned_call(gen, _rsn, rat, rav_local,
+                                                 ('__repr__',))
             if _rcall is not None:
                 return _rcall
         # Dispatch through the per-struct field-by-field reprs generated
