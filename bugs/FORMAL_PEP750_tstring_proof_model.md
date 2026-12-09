@@ -280,6 +280,71 @@ REFUSE only at the text/member/len/print positions named above — the
 build-vs-refuse baseline moves the other way from the second round, for
 exactly those files.
 
+### 2026-12-09 (fourth round): planning guide for the proof model — the blocker is a heap-object term, not a contract
+
+Measured this round (no code changed, no tests run beyond reading):
+
+- The proof model's value domain is `UInt64` words (`_expr_go`, `_str_addr_term`,
+  `_known_string_length` in `formal/arm64_proof_gen.py`). A Template is a heap
+  pointer to a `MojoTStrTemplate` (`runtime/fire_runtime.h:3087`: `char **strings`,
+  `MojoTStrInterpolation **interpolations`, `int64_t count`). A word cannot name
+  that object, so the model has nowhere to put a Template term. This is the real
+  blocker; the extern contract is the easy half of it.
+- The C constructors (`runtime/fire_runtime.c:20216`, `:20226`) differ from the
+  Lean spec `mojo_template_new` (`lib/ProofLib.lean` ~L1026) in three ways the
+  bridge must state, not assume: (a) they take `count` and read `count+1` strings
+  and `count` interpolation POINTERS from caller arrays; (b) every string and
+  expression is `strdup`'d, and a NULL string becomes `""`; (c) the result is a
+  fresh `malloc`. So "the machine's Template" is a heap-layout fact, not a word.
+- Precedent for the extern half: `lib/Extern.lean` `StrlenReturns` (structure
+  over `Arm64State`: `ExternReturn` + argument + memory + result), consumed by
+  `formal/arm64_proof_gen.py` through `RESULT_BEARING_EXTERNS` (L36, used at
+  L15233) and `_gen_strlen_post_extern` (L14783, emitted at L15363). The strlen
+  path models the RESULT as a word (`UInt64.ofNat n`), which is exactly what a
+  Template pointer cannot be.
+
+Implementation plan (the next round executes this; in order):
+
+1. **Heap predicate, `lib/Extern.lean`** (new, no `sorry`): `TemplateAt (mem : Nat → UInt8)
+   (addr : Nat) (t : Template) : Prop` — the struct at `addr` holds `count` =
+   `t.interpolations.length`, the strings pointer's `i`-th slot points at a
+   `cstring_at mem _ (t.strings[i])` run for `i ≤ count`, the interpolation pointer
+   array's `i`-th slot points at an `InterpolationAt` record (value word, expression
+   and format-spec `cstring_at`, conversion byte `Conversion` ↔ `0/'r'/'s'/'a'` via
+   `conversionOfChar`'s inverse). Mirror `cstring_at_unique` with a `TemplateAt_unique`
+   (same `mem`, same `addr` → same `t`), so a contract cannot name two Templates.
+2. **Two contracts, as hypotheses** (`TemplateNewReturns s s' strs interps`,
+   `InterpolationNewReturns s s' value expr conv spec`), in the `StrlenReturns` shape:
+   `ret : ExternReturn s s'`, argument words (`x0..x2` for template_new;
+   `x0..x3` for interpolation_new) equal the caller's array/string addresses,
+   `args : TemplateAt`-style memory facts over the caller's arrays, and
+   `res : TemplateAt s'.mem s'.x0.toNat (mojo_template_new strs interps)`. The result is a
+   PREDICATE over memory, so the term the model names is `mojo_template_new strs interps`
+   and the machine is linked to it only through `TemplateAt`. Theorems: the
+   `_returns` lemma (`res`) and `…_unique` (two returns agree).
+3. **Proof generator: a result that is a heap object.** Add `mojo_template_new` and
+   `mojo_interpolation_new` to `RESULT_BEARING_EXTERNS`'s sibling set for OBJECT
+   results (not words), and a `_gen_template_post_extern` next to
+   `_gen_strlen_post_extern` (L14783) that states `<name>_post_extern_template` from
+   the contracts above. The `_expr_go` / `_expr_go_t` / `_expr_ast` refusals stay until
+   step 4 lands; the refusal message is rewritten to name the heap-term gap, not
+   "the codegen builds a Template".
+4. **Model term.** A `Template`-valued term over the extern result: the proof's `main_go`
+   cites `mojo_template_new` (ProofLib) and the post-extern theorem gives
+   `TemplateAt`. The `len`/member/print refusals (`TEMPLATE_KIND`, `formal/model/cfg.py`)
+   are NOT touched by this step; a Template value compared with `==`/`is` to itself is
+   the first shape this round may prove.
+5. **Test (the Done-when)**: in `test_formal_call_proof_gen.py`, replace
+   `test_a_tstring_is_refused_not_modelled_as_its_placeholder_address` with
+   `test_a_tstring_value_proof_states_the_built_template` for `def main(n) -> Int:
+   t = t"n={n}"; return 0`-shape source, asserting the generated proof text cites
+   `mojo_template_new` and a `TemplateAt` post-call fact (text check), plus the
+   `lean` check of that generated file under `python3 tools/memslot.py --gb 8`.
+
+Stopping point and why: step 1 is a Lean structure with no consumer until step 3, so
+it is landed together with 2 and 3 (structure first, then the proof leaves). Nothing
+in steps 1–4 is started on this branch yet; the refusals still hold.
+
 ## Done when
 
 A `def main(n) -> Int` program with `t"n={n}"` used as a value gets a proof
