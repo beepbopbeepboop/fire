@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""A list's RECORDED slot kinds beat a static nested-element guess.
+
+`mojo/backend_gimple/emit_infra.py::_list_repr_fn` chooses the runtime helper
+that prints a `MojoList *`. Its nested-element branches read
+`_elem_types`/`_nested_elem_types` — guesses recorded when a literal was built
+— while `_word_has_slot_kinds` says the value carries the per-slot kinds this
+compile recorded (`gen._word_mark_slot_kinds`). A mutated list outgrows the
+literal's guess:
+
+    nums = [1, 2]
+    nums += [3]
+    nums.append([])
+    print(nums)
+
+leaves `_elem_types['nums'] == 'MojoList *'` and
+`_nested_elem_types['nums'] == 'int64_t'` from the literal, so the nested
+`mojo_repr_list_intlists` branch used to claim the value and the appended `[]`
+printed its address; the reference routes it through `mojo_repr_list_kinds`,
+which reads the recorded kinds (falling back to the int accessor for a slot
+the kinds string does not cover).
+
+Run:  python3 test_gimple_list_repr_precedence.py
+"""
+import os
+import re
+import sys
+import types
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from gimple_codegen import compile_to_gimple
+from mojo.backend_gimple import emit_infra
+
+CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      'tools', 'pydiff_corpus', 'containers',
+                      '07_list_append_extend.py')
+
+
+def _gen(rav, elem, nested, have_kinds):
+    """A gen carrying just the metadata `_list_repr_fn` reads."""
+    return types.SimpleNamespace(
+        _struct_slot_kinds={},
+        _elem_types=({rav: elem} if elem is not None else {}),
+        _nested_elem_types=({rav: nested} if nested is not None else {}),
+        _tuple_slot_types={},
+        _word_has_slot_kinds=lambda name: have_kinds and name == rav,
+    )
+
+
+def test_recorded_kinds_beat_nested_elem_guess():
+    """(a) The recorded kinds win over the literal's `int64_t` nested guess.
+
+    This is the case that is RED on the unfixed tree: with `_elem_types`
+    saying the elements are `MojoList *`, the nested-intlists branch answered
+    `mojo_repr_list_intlists` before the kinds were consulted.
+    """
+    for elem in ('MojoList *', 'int64_t'):
+        gen = _gen('xs', elem, 'int64_t', have_kinds=True)
+        got = emit_infra._list_repr_fn(gen, 'xs')
+        assert got == 'mojo_repr_list_kinds', (
+            f"(a) elem={elem!r}: recorded slot kinds lost to the nested guess "
+            f"({got})")
+
+
+def test_static_nested_branch_survives_without_kinds():
+    """(b) With no recorded kinds the static branch is the only information
+    there is, so the nested-intlists answer must still be produced."""
+    gen = _gen('xs', 'MojoList *', 'int64_t', have_kinds=False)
+    assert emit_infra._list_repr_fn(gen, 'xs') == 'mojo_repr_list_intlists', (
+        "(b) the static nested-element branch no longer works without kinds")
+
+
+class _TruthyMiss(dict):
+    """A dict whose `.get()` miss answers a TRUTHY non-`Type` object.
+
+    This is what the compiled compiler's untyped `.get()` does: a miss is the
+    shared boxed-None word, not a falsey `None`. A reader that trusts the
+    `.get()` result then treats an absent entry as a recorded value.
+    """
+
+    MISS = object()
+
+    def get(self, key, default=None):
+        if key in self:
+            return dict.__getitem__(self, key)
+        return _TruthyMiss.MISS
+
+
+def test_absent_nested_key_is_not_a_value():
+    """(c) An absent `_nested_elem_types` key must not select any nested/
+    per-slot helper, even when the table's `.get()` answers a truthy miss."""
+    gen = types.SimpleNamespace(
+        _struct_slot_kinds={},
+        _elem_types=_TruthyMiss(),
+        _nested_elem_types=_TruthyMiss(),
+        _tuple_slot_types={},
+        _word_has_slot_kinds=lambda name: False,
+    )
+    got = emit_infra._list_repr_fn(gen, 'xs')
+    assert got not in ('mojo_repr_list_pairs', 'mojo_repr_list_pairs_d',
+                       'mojo_repr_list_pairs_s', 'mojo_repr_list_intlists',
+                       'mojo_repr_list_slotkinds'), (
+        f"(c) an absent key selected a nested/per-slot helper ({got})")
+    assert got == '_mojo_repr_list', f"(c) unexpected fallback {got}"
+
+
+def test_reference_routes_last_print_through_kinds():
+    """(d) The reference still answers `mojo_repr_list_kinds` for the LAST
+    `print(nums)` in the measured program (the precedence is pinned on the
+    reference path, not only on a hand-built gen)."""
+    src = open(CORPUS).read()
+    c_src = compile_to_gimple(src, do_imports=False, filename=CORPUS)
+    assert re.search(r'mojo_repr_list_kinds \(nums, ', c_src), (
+        "(d) the last print(nums) is not routed through mojo_repr_list_kinds")
+    # The earlier print is still the uniform int helper: `nums += [3]` keeps
+    # the list uniform and does not record kinds on the value.
+    assert re.search(r'mojo_repr_list_ints \(nums\)', c_src), (
+        "(d) the pre-append print(nums) lost its uniform int helper")
+
+
+if __name__ == '__main__':
+    test_recorded_kinds_beat_nested_elem_guess()
+    test_static_nested_branch_survives_without_kinds()
+    test_absent_nested_key_is_not_a_value()
+    test_reference_routes_last_print_through_kinds()
+    print("PASS: list repr precedence")

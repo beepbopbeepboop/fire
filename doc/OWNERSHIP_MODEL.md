@@ -299,7 +299,7 @@ Phase 4-6 (real calling convention, move-vs-copy, stack allocation).
   - [x] the same name declared in sibling loop bodies qualifies in each;
   - [x] real callee information from the callee's own body (`_summarize_params`), not the `read` keyword;
   - [x] non-empty list/dict/set literals are stack-homed (`emit_container_new`);
-  - [x] lists have a 4-slot inline buffer: no `malloc` for short lists;
+  - [x] lists have a 2-slot inline buffer: no `malloc` for short lists;
   - [x] a local bound from a slice/comprehension/`+`/call is owned when codegen proves the value fresh at
     the declaration; user functions proven to return a fresh container hand ownership to the caller
     (`analyze_returns_fresh`, also `return l^`);

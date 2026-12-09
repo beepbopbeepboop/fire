@@ -1,8 +1,7 @@
 **2026-12-05:** the `async with` / `@contextlib.asynccontextmanager` half of
-this doc's async wall is now scoped in
-`bugs/hard/CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path.md`
-(measured: the default backend lowers `async with` as a sync `with` — `body 0`,
-exit 0). The three functions this doc names (`__aexit__`, `_exit_wrapper`,
+this doc's async wall is the "`async with` is lowered as a sync `with` on the
+stack-switch backend" bug (measured: the default backend lowered `async with`
+as a sync `with` — `body 0`, exit 0; now fixed, see `coro.py::_eligible_async_gen`). The three functions this doc names (`__aexit__`, `_exit_wrapper`,
 `inner`) still refuse; nothing else in this file changed.
 
 ## 2026-12-03 (eleventh session) — typing.py's `globalns` wall: a swapped dict local counted as "a proven number"

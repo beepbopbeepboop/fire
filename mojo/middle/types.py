@@ -693,6 +693,20 @@ class TypeLattice:
         return _elem_name(t) == 'ModuleLoader *'
 
     @classmethod
+    def is_tstr_template(cls, t: str) -> bool:
+        """`t` is exactly `MojoTStrTemplate *` (a PEP 750 Template handle)."""
+        if not t:
+            return False
+        return _elem_name(t) == 'MojoTStrTemplate *'
+
+    @classmethod
+    def is_tstr_interpolation(cls, t: str) -> bool:
+        """`t` is exactly `MojoTStrInterpolation *` (a PEP 750 Interpolation handle)."""
+        if not t:
+            return False
+        return _elem_name(t) == 'MojoTStrInterpolation *'
+
+    @classmethod
     def is_word_ptr(cls, t: str) -> bool:
         """`t` is exactly `int64_t *` — a POINTER TO a word, not the word
         itself (`is_word`) and not any other pointer (`is_pointer`)."""

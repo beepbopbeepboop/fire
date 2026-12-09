@@ -522,6 +522,92 @@ asyncio.run(outer())
           f"CPython {want!r}")
 
 
+def test_asynccontextmanager_with_async_with():
+    """`@contextlib.asynccontextmanager` on an async generator, used with
+    `async with` on the stack-switch backend, builds and runs with stdout
+    matching CPython (`enter / body 5 / exit`).
+
+    The eligibility half of bugs/CODEGEN_async_with_is_lowered_as_sync_with_
+    on_the_stack_switch_path-part2: `_eligible_async_gen` used to refuse ANY
+    decorator, so `res` fell back to a weak `unavailable in compiled mode`
+    stub returning 0 and the program silently printed `body 0`. Accepting
+    the sole `@contextlib.asynccontextmanager` decorator (mirroring the sync
+    `@contextlib.contextmanager` exception in `coro._eligible`) lowers `res`
+    to a real `__mgco_res_*` handle, which `_gen_stmt_WithStmt`'s generator
+    arm then drives exactly like a sync `@contextmanager` generator: first
+    resume is `__aenter__`, second resume is `__aexit__`, `_value` binds."""
+    src = """\
+import asyncio
+import contextlib
+
+@contextlib.asynccontextmanager
+async def res():
+    print("enter")
+    yield 5
+    print("exit")
+
+async def main():
+    async with res() as v:
+        print("body", v)
+
+asyncio.run(main())
+"""
+    out = _build_and_run(src, require=('__mgco_',))
+    want = _cpython_stdout(src)
+    check("`@contextlib.asynccontextmanager` + `async with` -> "
+          f"{want.split()!r}", out == want, detail=f"got {out!r}, "
+          f"CPython {want!r}")
+
+
+def _eligible_fn(src: str, name: str = 'res'):
+    """The named FunctionDef in `src`, parsed by the compiler's own parser
+    (via `_synthetic_module` below) -- the node the eligibility verdicts in
+    `test_asynccontextmanager_eligibility` judge."""
+    for s in _synthetic_module(src):
+        for n in coro._walk(s):
+            if isinstance(n, fire_compiler.FunctionDef) and n.name == name:
+                return n
+    raise AssertionError(f'no FunctionDef {name!r} in {src!r}')
+
+
+def test_asynccontextmanager_eligibility():
+    """The eligibility gate itself (bugs/...-part2's Acceptance, at the level
+    the refusal actually lives -- `_eligible_async*` verdicts, since a refusal
+    falls back rather than raising at compile time):
+
+    * an async GENERATOR whose sole decorator is
+      `@contextlib.asynccontextmanager` (dotted or bare) is accepted;
+    * a plain `async def` carrying the same decorator is still refused
+      `decorated` -- the decorator is only meaningful on a generator;
+    * every other decorator shape on an async generator (a different sole
+      decorator, or `@contextlib.asynccontextmanager` plus another) is
+      still refused `decorated`, unchanged."""
+    dotted_gen = _eligible_fn(
+        '@contextlib.asynccontextmanager\nasync def res():\n    yield 5\n')
+    check('@asynccontextmanager (dotted) async gen is eligible',
+          coro._eligible_async_gen(dotted_gen) == (True, ''),
+          detail=repr(coro._eligible_async_gen(dotted_gen)))
+    bare_gen = _eligible_fn(
+        '@asynccontextmanager\nasync def res():\n    yield 5\n')
+    check('@asynccontextmanager (bare) async gen is eligible',
+          coro._eligible_async_gen(bare_gen) == (True, ''),
+          detail=repr(coro._eligible_async_gen(bare_gen)))
+    plain = _eligible_fn(
+        '@contextlib.asynccontextmanager\nasync def res():\n    pass\n')
+    check('plain async def + @asynccontextmanager still refused',
+          coro._eligible_async(plain) == (False, 'decorated'),
+          detail=repr(coro._eligible_async(plain)))
+    other = _eligible_fn('@foo\nasync def res():\n    yield 5\n')
+    check('async gen + unrelated decorator still refused',
+          coro._eligible_async_gen(other) == (False, 'decorated'),
+          detail=repr(coro._eligible_async_gen(other)))
+    two = _eligible_fn(
+        '@contextlib.asynccontextmanager\n@foo\nasync def res():\n    yield 5\n')
+    check('async gen + @asynccontextmanager + another decorator refused',
+          coro._eligible_async_gen(two) == (False, 'decorated'),
+          detail=repr(coro._eligible_async_gen(two)))
+
+
 def _synthetic_module(src: str):
     """Parse `src` with the compiler's own parser -- the statement list
     `coro.lower()` is handed, and the only thing `_compute_no_wd_forward`
@@ -783,6 +869,179 @@ def test_no_wd_forward_shape_when_compiled():
     check('the fixed point compiled to native code agrees with CPython '
           f'-> {want.split()!r}', out == want,
           detail=f'got {out!r}, CPython {want!r}')
+
+
+_ASYNC_WITH_STRUCT_SRC = """\
+struct CM:
+    def __init__(out self):
+        pass
+
+    async def __aenter__(self) -> Int:
+        print("enter")
+        return 42
+
+    async def __aexit__(self, a: Int, b: Int, c: Int):
+        print("exit")
+
+async def use() -> Int:
+    async with CM() as v:
+        print("body", v)
+    return 0
+
+def main() raises:
+    var t = create_task(use())
+    t.wait()
+"""
+
+_ASYNC_WITH_STRUCT_PY = """\
+import asyncio
+
+class CM:
+    async def __aenter__(self):
+        print("enter")
+        return 42
+
+    async def __aexit__(self, a, b, c):
+        print("exit")
+
+async def use():
+    async with CM() as v:
+        print("body", v)
+    return 0
+
+asyncio.run(use())
+"""
+
+
+def test_struct_async_with_aenter_aexit():
+    """`async with CM() as v` on a struct with compiled `async def __aenter__`
+    and `__aexit__` must call BOTH, bind `v` to `__aenter__`'s return value,
+    and run the body in between. Before this lowering the stack-switch path
+    treated it as a sync `with`: `__aenter__` never ran, `__aexit__` never
+    ran, and `v` was bound to the bare manager pointer (it printed
+    `body 57873104`)."""
+    out = _build_and_run(_ASYNC_WITH_STRUCT_SRC, require=('__mgco_',))
+    want = _cpython_stdout(_ASYNC_WITH_STRUCT_PY)
+    check("async with CM() as v: enter, body sees the __aenter__ value, exit "
+          f"-> {want.split()!r}", out == want,
+          detail=f"got {out!r}, CPython {want!r}")
+
+
+_ASYNC_WITH_GEN_SRC = """\
+async def gen():
+    print("start")
+    yield 5
+    print("resumed")
+
+async def use() -> Int:
+    async with gen() as v:
+        print("body", v)
+    return 0
+
+def main() raises:
+    var t = create_task(use())
+    t.wait()
+"""
+
+_ASYNC_WITH_GEN_PY = """\
+import asyncio
+import contextlib
+
+@contextlib.asynccontextmanager
+async def gen():
+    print("start")
+    yield 5
+    print("resumed")
+
+async def use():
+    async with gen() as v:
+        print("body", v)
+    return 0
+
+asyncio.run(use())
+"""
+
+
+def test_async_gen_call_as_async_with_manager():
+    """`async with gen() as v` over a compiled async generator drives its
+    handle directly: the first yield is the `__aenter__` value, and the
+    generator runs to completion after the body."""
+    out = _build_and_run(_ASYNC_WITH_GEN_SRC, require=('__mgco_',))
+    want = _cpython_stdout(_ASYNC_WITH_GEN_PY)
+    check("async with gen() as v: first yield bound, body, then resumed "
+          f"-> {want.split()!r}", out == want,
+          detail=f"got {out!r}, CPython {want!r}")
+
+
+_ASYNC_WITH_RETURN_SRC = """\
+struct CM:
+    def __init__(out self):
+        pass
+
+    async def __aenter__(self) -> Int:
+        print("enter")
+        return 42
+
+    async def __aexit__(self, a: Int, b: Int, c: Int):
+        print("exit")
+
+async def use() -> Int:
+    async with CM() as v:
+        print("body", v)
+        return v + 1
+    return 0
+
+def main() raises:
+    var t = create_task(use())
+    t.wait()
+    print("done")
+"""
+
+
+def test_async_with_return_in_body_still_runs_aexit():
+    """A `return` inside the `async with` body leaves the block, so
+    `__aexit__` must still run (the desugar's try/finally). Skipping it would
+    be a silent divergence from CPython, not a visible failure."""
+    out = _build_and_run(_ASYNC_WITH_RETURN_SRC, require=('__mgco_',))
+    check("return inside async with still runs __aexit__ before returning",
+          out == "enter\nbody 42\nexit\ndone\n", detail=f"got {out!r}")
+
+
+_ASYNC_WITH_NO_AENTER_SRC = """\
+struct CM:
+    def __init__(out self):
+        pass
+
+    def __enter__(self) -> Int:
+        return 1
+
+async def use() -> Int:
+    async with CM() as v:
+        print("body", v)
+    return 0
+
+def main() raises:
+    var t = create_task(use())
+    t.wait()
+"""
+
+
+def test_async_with_manager_missing_aenter_refused():
+    """`async with` over a struct with no compiled `__aenter__`/`__aexit__`
+    is refused at COMPILE time with a named error. It must never fall
+    through to the sync `with` arm, which would run the body with the
+    manager bound to the alias."""
+    try:
+        gimple_codegen.compile_to_gimple(_ASYNC_WITH_NO_AENTER_SRC, do_imports=False,
+                                         filename='prog.mojo')
+    except Exception as e:
+        msg = str(e)
+        check("async with over a struct without compiled __aenter__ is refused by name",
+              'async with requires compiled async __aenter__ and __aexit__' in msg,
+              detail=f"got {msg[:200]!r}")
+        return
+    check("async with over a struct without compiled __aenter__ is refused by name",
+          False, detail="compiled without error -- it fell through to a sync with")
 
 
 def run_all():

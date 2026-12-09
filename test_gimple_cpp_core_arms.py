@@ -267,6 +267,7 @@ def main() -> int:
             self._cpp_gen_self_struct = None
             self._cpp_mut_capture_names = {'x'}
             self._generator_api = {}
+            self._async_api = None
             self._supported_generators = ()
             self._global_var_types = {'zz': 'int64_t'}
             self._cpp_early_global_names = set()
@@ -306,8 +307,8 @@ def main() -> int:
             pass
         def _cpp_struct_ptr_local(self, n):
             return False
-        def _cpp_dict_key_expr(self, idx_node, idx):
-            return f'"{idx}"'
+        def _cpp_dict_key_access(self, idx_node, idx):
+            return '', f'"{idx}"'
 
     _sub = lambda decl, **kw: _C._cpx_subscript_expr(_SGen(decl, **kw), _N.SubscriptExpr(obj=_N.IdentExpr(name='xs'), index=_N.IntLiteral(value=1))).show()
     text_cases.append((_sub({'xs': 'MojoList *'}), 'mojo_list_get_int((MojoList *)(xs), (int64_t)(1))'))

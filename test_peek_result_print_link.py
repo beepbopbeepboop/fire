@@ -6,6 +6,12 @@ Regression for CODEGEN_peek_result_prints_raw_address: compiled `fire.py
 build` printed the nulled-pointer word as a decimal address
 (e.g. 48136352). It must instead print Optional(Some) / Optional(None).
 
+The niche is recognised by the peek method's registered RETURN TYPE (a
+nullable pointer word), because the stdlib `_PeekableIterator` itself
+defines a `peek` method — "the receiver's struct defines peek" is not the
+discriminator. The user-`peek()` cases below pin the other direction, so a
+`print`-time fix cannot turn every `peek()` into `Optional(Some)` again.
+
     python3 test_peek_result_print_link.py
 """
 import os, subprocess, sys, tempfile
@@ -27,6 +33,35 @@ def main():
     var it = peekable(l)
     print(it.peek())
 """, "Optional(None)\n"),
+    # A user struct with its own `peek() -> Int`: the int, not Optional(Some).
+    ("""\
+class Holder:
+    def __init__(self, xs):
+        self.xs = xs
+    def peek(self):
+        return self.xs[0]
+
+def main():
+    var h = Holder([9])
+    print(h.peek())
+""", "9\n"),
+    # Both in one program: the user class must not stop the iterator's
+    # Optional[Pointer[...]] result from being described.
+    ("""\
+from std.iter import peekable
+
+class Holder:
+    def __init__(self, xs):
+        self.xs = xs
+    def peek(self):
+        return self.xs[0]
+
+def main():
+    var it = peekable(range(3))
+    print(it.peek())
+    var h = Holder([7])
+    print(h.peek())
+""", "Optional(Some)\n7\n"),
 ]
 
 

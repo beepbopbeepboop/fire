@@ -1721,6 +1721,41 @@ def test_a_make_recipe_never_asks_for_more_than_its_job_reserved():
           f'no registered job runs: {orphans}')
 
 
+def test_a_make_recipe_wrapper_names_its_time_limit():
+    """Every `$(call memslot,...)` recipe carries a per-class wall-clock limit.
+
+    memcap's default is 20 minutes and cannot be disabled, so a recipe that
+    passed only `--gb` (`suite.py --prefix`) was killed at 20 minutes with
+    exit 124 — a whole-closure `make mojoc` on a loaded machine is the case
+    that goes over. The limit lives next to MEMCLASS in `tools/suite.py`, and
+    the prefix must carry it, for both wrappers, so the Makefile never restates
+    a number.
+    """
+    failures = []
+    for cls in sorted(suite.MEMCLASS):
+        want = suite.MEMCLASS_MINUTES.get(cls)
+        if want is None:
+            failures.append(f'{cls}: no MEMCLASS_MINUTES entry')
+            continue
+        for which, flag in (('memslot', '--minutes'),
+                            ('memcap', '--time-limit-min')):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = suite.print_wrapper_prefix(which, 'lbl', cls)
+            text = buf.getvalue()
+            if rc != 0:
+                failures.append(f'{which} {cls}: rc={rc}')
+            elif suite.memlimit(cls) <= 0:
+                if text.strip():
+                    failures.append(f'{which} {cls}: MEMLIMIT_GB=0 must print '
+                                    f'nothing, printed {text.strip()!r}')
+            elif f' {flag} {want:g} ' not in f' {text.strip()} ':
+                failures.append(f'{which} {cls}: expected "{flag} {want:g}" in '
+                                f'{text.strip()!r}')
+    check('recipe time limit: every class has a limit and the prefix carries it',
+          not failures, '; '.join(failures))
+
+
 # ── admission: memory is allocated to a job BEFORE it starts ─────────────────
 # A ceiling bounds one process tree and says nothing about how many may run at
 # once, which is not a bound on the machine: on 2026-09-29 the
@@ -2339,7 +2374,6 @@ STALE_PER_CHILD_BUDGETS = {
     'test_ptr_registry.py': 2,
     'test_python315_frozendict.py': 1,
     'test_python315_sentinel.py': 1,
-    'test_regress_gpu_offload_validation_modular_part1.py': 1,
     'test_regress_gpu_offload_validation_modular_part4.py': 1,
     # Four regression pins gained a literal `timeout=` on 2026-11-15 (a
     # subprocess of the compiler under test). Recorded rather than converted:
@@ -4488,14 +4522,6 @@ _STANDALONE_TEST_REASON = (
     'directly (`python3 <file>`); the subject is named in the file\'s own '
     'docstring. Unregistered so far: a cheap one wants a bucket.')
 
-_OPEN_PROBE_HARNESS_REASON = (
-    'The per-part Done-when probes of the still-open parts of '
-    'CODEGEN_simd_and_array_values_erase_to_int64: red until each part lands, '
-    'so not a registered job. Each is run by its own bug doc\'s command '
-    '(`python3 test_codegen_erased_container_values.py <prefix>`); the landed '
-    'pins are the registered `reg-codegen-erased-container-values` job in '
-    'test_codegen_erased_container_values_pins.py.')
-
 _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     'The per-part Done-when probes of the still-open parts of '
     'CODEGEN_stdlib_dylib_lazy_undefined_refs: red until each part lands, '
@@ -4517,7 +4543,6 @@ UNREGISTERED = {
         'Without .lake/ its coexistence check prints SKIP and exits 0, which a '
         'registered job would report as a pass; run by hand after `make '
         'mathlib`.'),
-    'test_codegen_erased_container_values.py': _OPEN_PROBE_HARNESS_REASON,
     # The same per-file compile's UNANNOTATED scalar-global export (2026-11-23:
     # a bare `from helper import CONST` read 0 for `CONST = 41`). Added with
     # its fix and run directly (`python3 tools/memslot.py --gb 8 --label
@@ -4604,6 +4629,21 @@ UNREGISTERED = {
     # check wants them named rather than silently unrun.
     'test_filter_forward_consumer_runtime.py': _STANDALONE_TEST_REASON,
     'test_parse_table_consumer_runtime.py': _STANDALONE_TEST_REASON,
+    # The union consumer pin (2026-12-08): one real c-analyzer program that
+    # imports `c_common.scriptutil` (an imported module's coroutine
+    # companion must compile), `c_analyzer.match.filter_forward` and
+    # `c_common.tables`' read_table/parse_table (cross-module generator
+    # routing + the home-registry spelling fix), compared against CPython on
+    # the same source. Run directly; ~30 s, 0.9 GB (measured at landing).
+    'test_c_analyzer_plan_shapes_pinned.py': _STANDALONE_TEST_REASON,
+    # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
+    # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
+    # constructors/accessors and the marker-ordering fix in
+    # mojo_template_build_simple (a trailing literal was dropped and a marker's
+    # number was used as a value-array index). Added next to its fix by a round
+    # told not to register in tools/suite.py; 0.1 GB and a few seconds, so it
+    # wants a bucket beside `runtimere`.
+    'test_runtime_template.py': _STANDALONE_TEST_REASON,
     # The whole-closure typed-IR lint (2026-12-06): it dumps fire.py's own
     # closure (~10 minutes, the same compile `make bootstrap` stage1 runs)
     # before linting it, so it is a hand-run diagnostic rather than a `check`
@@ -7556,6 +7596,7 @@ def main():
                test_an_expect_marker_count_is_checked_against_the_run,
                test_a_doc_that_states_a_tests_status_agrees_with_the_registry,
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
+               test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it):
         fn()
     print()

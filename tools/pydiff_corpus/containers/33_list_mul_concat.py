@@ -9,6 +9,14 @@ def main():
     print([1] * 0)
     print([1] * -2)
     print(["x"] * 2 + ["y"])
+    # A `+` whose row-less side is all-int: the all-'i' row invariant stores no
+    # row, so each of its slots is derived from the value with prior 'i' — a 0
+    # is the integer 0, not the None the OTHER side's row would spell.
+    print([0] + [None])
+    print([0] + ["a"])
+    print([0, 1] + [None])
+    print(["a"] + [0])
+    print([0] + [1.5])
     grid = [[0] * 2] * 2
     grid[0][0] = 9
     print(grid)

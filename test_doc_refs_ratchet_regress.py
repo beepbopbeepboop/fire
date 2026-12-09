@@ -129,6 +129,82 @@ def test_gate_doc_refs_red_on_master_is_retired():
         f'ratchet red after the fixture entry landed:\n{result.stdout}{result.stderr}'
 
 
+def test_gate_0751f8cb_gains_are_retargeted():
+    """The 0751f8cb6b gate filing (first bad 1feecbc787): the ratchet was red
+    for two gains, each a citation of a doc deleted with its fix —
+      * a new bug doc filed while landing the maybe-none `+` guard named
+        that guard's doc by its `bugs/` path in the same commit that
+        deleted the doc with the fix (f0f7ed411), and
+      * a bug doc filed in the 0751f8cb6b merge cited the row-less generic
+        repr crash by bare stem; that crash's doc was deleted with its fix
+        (5f82916cc) after the gate ran, stranding the citation.
+    Both citations now name the bug and its fix commit instead of the
+    deleted doc. The second bug doc stays in the queue — it is still an
+    open bug, so deleting it to make the ratchet green would be the shortcut
+    this pin exists to refuse. The first doc's own bug (the runtime-raised
+    exception's class-name prefix in `str(e)`) has since been fixed, so
+    that doc was deleted with its fix and only the second case remains
+    below. The deleted stems are assembled below so this file does not
+    itself become the next citation of either."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 0751f8cb6b gains were retargeted:\n{result.stdout}{result.stderr}'
+    cases = (
+        ('CODEGEN_subscript_uses_static_kind_on_extend_gained_row',
+         'CODEGEN_rowless_all_int_list_generic_repr_crash'),
+    )
+    for stem, deleted_stem in cases:
+        rel = os.path.join(HERE, 'bugs', stem + '.md')
+        assert os.path.exists(rel), \
+            f'{stem} is gone; its bug is still open, so the citation ' \
+            f'should have been retargeted, not the doc deleted'
+        with open(rel, encoding='utf-8') as f:
+            text = f.read()
+        assert deleted_stem + '.md' not in text, \
+            f'{stem} cites the deleted {deleted_stem} doc again'
+        assert 'bugs/' + deleted_stem + '.md' not in text, \
+            f'{stem} cites the deleted {deleted_stem} doc by path again'
+
+
+def test_gate_34f0a6cb_gain_is_retargeted():
+    """The 34f0a6cb84 gate filing (first bad f17e9ae71a, last good
+    709a2ef119): the ratchet was red for one gain, a merge artefact. The
+    tagged nested-tuple-slot fix deleted its bug doc and retargeted the
+    citation in the generator-runner ledger's case-2 note, but the merge
+    also combined in a newer revision of that ledger whose still-open
+    section cited the same deleted doc by path — so the merged tree
+    cited a doc the merge itself had deleted, and listed the fixed case
+    as still open. The citation now names the bug, its fix commit and
+    its regression tests, and the case is recorded landed; the ledger
+    itself stays in the queue because case 4 is still open, so deleting
+    it to make the ratchet green would be the shortcut this pin exists
+    to refuse. The deleted stem is assembled below so this file does not
+    itself become the next citation of it."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 34f0a6cb84 gain was retargeted:\n{result.stdout}{result.stderr}'
+    deleted_stem = 'CODEGEN_tagged_nested_tuple_slot_read_as_a_value'
+    rel = os.path.join(HERE, 'bugs',
+                       'SUITE_gimple_generator_runner_4_failing' + '.md')
+    assert os.path.exists(rel), \
+        'the generator-runner ledger is gone; case 4 is still open, so ' \
+        'the citation should have been retargeted, not the doc deleted'
+    with open(rel, encoding='utf-8') as f:
+        text = f.read()
+    assert deleted_stem + '.md' not in text, \
+        'the ledger cites the deleted tagged-slot doc again'
+    assert 'bugs/' + deleted_stem + '.md' not in text, \
+        'the ledger cites the deleted tagged-slot doc by path again'
+    still_open = text.split('## Still open', 1)[1].split('##', 1)[0]
+    assert 'scan_opcodes_nested_tuple_slot' not in still_open, \
+        'case 2 is listed still open again; its tagged-slot fix landed ' \
+        'in 8ccdf68d0 and the case passes, so it belongs under Landed'
+
+
 def test_doc_refs_job_is_enabled():
     """Deleting the doc is only HALF the retirement: the gate filing at
     `0d832b8d39` also switched the job off with a `disabled=` marker, and a job
@@ -159,5 +235,7 @@ if __name__ == '__main__':
     test_gate_doc_refs_ratchet_red_on_master_fixed()
     test_two_preexisting_gains_are_pinned()
     test_gate_doc_refs_red_on_master_is_retired()
+    test_gate_0751f8cb_gains_are_retargeted()
+    test_gate_34f0a6cb_gain_is_retargeted()
     test_doc_refs_job_is_enabled()
     print('regression: PASS')

@@ -73,9 +73,10 @@ class STy:
   3. Two values of the same container kind join elementwise. Tuples of different
      arity give `list_of(join of all slots)`. A `tuple` joined with a `list` gives
      `list_of(join of elements)`.
-  4. Everything else gives `dyn`. That includes `bool` with `int` and `int` with
-     `float`. If shadow measurement (S2) shows the backend picks something more
-     specific, the rule changes here, in one place, with a test.
+  4. `int` joined with `float` gives `float`: Python's numeric promotion, taken
+     when the S2 shadow measurement showed the backend emitting `double` for
+     both corpus rows that reach this join (see Status 2026-12-09). Everything
+     else gives `dyn`. That includes `bool` with `int` and `bool` with `float`.
 - `cap(t)` limits nesting to depth 3 (deeper `args` become `dyn`). `join` applies it,
   so the lattice has finite height and the solver terminates.
 - `from_annotation(text, class_names)`: parses an annotation string into an STy.
@@ -164,7 +165,7 @@ Rules for statements, all producing flows:
 | body can fall off the end | `const(NONE)` → ret (fall-off = last statement is not `return`/`raise`) |
 | `self.f = e` in a method | `term(e)` → class field f |
 | class-level `f: T` | `const(T)` → field f, pinned |
-| call `f(a0, a1, k=a2)` to a resolved FuncKey | `term(ai)` → param i (by position, keywords by name; `*args`/`**kw` ignored) |
+| call `f(a0, a1, k=a2)` to a resolved FuncKey | `term(ai)` → param i (by position, keywords by name). A `*`/`**` SPREAD is not an argument: its operand is evaluated and contributes no flow, and a spread ends positional assignment (`f(*a, x)` puts `x` at an arity only the run time knows) — see Status 2026-12-09 |
 
 Inside the then-branch of `if isinstance(n, C):`, an `IdentExpr` `n` summarizes as
 `narrow(C)`. That evaluates to `struct_of(C)` when C is a closure class, else `dyn`.
@@ -211,8 +212,12 @@ Builtin calls: `str repr format chr ''.join → STR`; `int len ord hash id → I
    vars it read during evaluation in `depends: dict[int, list[int]]` (var → flow ids).
 3. Term evaluation:
    - `method`: on `struct_of(C)`, look up `C.m`, walking `bases`. The result is its
-     `ret` var. The first time a given (flow, C) pair resolves, add arg → param
-     flows; this is the only place flows are created during solving. On a `str`
+     `ret` var. The first time a given call-site term resolves to `C.m`, add arg → param
+     flows — keyed by the term, not the flow, because every method term is also the src of
+     a flow into one shared variable nothing reads (`Program.discarded_var`): a call whose
+     value is discarded (a bare statement, a `print(...)` argument) is evaluated anyway,
+     so its arguments still flow, and a term read by several flows flows them once. This
+     is the only place flows are created during solving. On a `str`
      receiver use the str-method table (`strip lstrip rstrip replace lower upper
      join format → STR`, `startswith endswith isdigit ... → BOOL`,
      `split splitlines → list_of(STR)`, `find index count → INT`). On `list`:
@@ -305,6 +310,26 @@ Pure unit tests, with no compile:
 - determinism: solving twice gives identical `vars`;
 - `ret_ctype` over every row of §2.4.
 
+## Done when
+
+The doc is the roadmap for `mojo/tsolve` and is deleted only when S6 lands;
+until then each stage has its own acceptance, in order:
+
+- **S1 (landed):** `python3 test_import_cycle_sigs.py` passes — an import-cycle
+  back-edge gets the solver's return type, output matches python, no conflicts;
+  its second case (2026-12-09) also proves a definition reached through a `*`
+  spread does not freeze the spread's container type.
+- **S2:** the shadow report agrees with the backend on BOTH corpora it names,
+  with CONFLICT = 0 (the report's exit code is the gate):
+  `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (no artifact
+  needed; it generates each program's C in process), and the self-host closure
+  report `python3 tools/tsolve_report.py fire.py stage1/fire.ci` (the
+  `tsolve-report` check job runs it whenever the bootstrap artifact exists).
+  The unit rows behind both live in `python3 test_tsolve.py`.
+- **S3:** the four `_gmp_infer_return_types*` passes are deleted, returns come
+  from the solution, and `tools/c_oracle.py check` is identical.
+- **S4-S6:** as specified in §3, each with its own acceptance test.
+
 ## Status
 
 - 2026-11-24: designed. Nothing implemented. S1 is specified together with its
@@ -390,3 +415,90 @@ Pure unit tests, with no compile:
     `tools/tsolve_report.py` against a fresh `stage1/fire.ci` gives the new REFINED count (it should drop toward 0).
   - S4-S6 not started.
 
+- 2026-12-08 (S2, second corpus): the report now covers the pydiff corpus — the S3 gate's second corpus — as
+  `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: each program's C translation unit is generated
+  in process (no gcc, no dump artifact), solved, matched and classified by the SAME tally as the single-dump mode
+  (one `tally_matches`/`print_summary`, not a parallel count). On all 292 corpus programs, 0 compile/solve errors:
+  **MATCH 284, CONFLICT 0** (the gate), REFINED 8, ENTRY 275, ERASED 14, SOLVER ONLY 0, NOT EMITTED 0. The first
+  run had 8 SOLVER ONLY rows and one real precision gap; both are fixed below, each with a unit test in
+  `test_tsolve.py` (`DiscardedCalls`, `ShadowReportMatching`).
+  - **Solver fix — a discarded method call now flows its arguments.** A method's arg→param flows are made when the
+    solver EVALUATES the `method` term, and the solver only evaluates flow sources — so a call whose value goes
+    nowhere (a bare statement, a `print(...)` argument) was never evaluated and its arguments never flowed:
+    `print(c.open(42))` left `open`'s param `bot`, a field written from it stayed `none` where the honest answer
+    is the join with the argument's type (`classes/03`'s `Connection.close` came out `void`, the backend `int64_t`;
+    `classes/41`'s bare `c.open(42)` the same). Every method term is now the src of a flow into one shared variable
+    nothing reads (`Program.discarded_var`), so it is always evaluated; the solve-time resolution key moved from
+    (flow, method) to (call-site term, method) so a term read by both its sink flow and a real flow flows its
+    arguments exactly once. §2.3 step 3 updated to match.
+  - **Report fix — the backend's `_safe_name` rename.** The backend emits a C keyword or reserved C function as
+    `mojo_<name>` (`_func_csym`/`_struct_method_csym` call `mojo.middle.types._safe_name`): a method `open` is
+    `Cls_mojo_open`, a free function `double` is `mojo_double` (+ overload id). The matcher tried only the plain
+    spelling, so every such row was SOLVER ONLY — all 8 corpus rows were this class (`Connection.open`,
+    `Inventory.remove`, `double`, `remainder`, `rename`, ...). `symbol_variants` now offers the renamed spelling
+    too, importing the backend's own `_safe_name` (the one source of truth, not a copy of its frozensets).
+  - **Parser fix — a weak collision stub is not an emitted return type.** The `#ifndef _MOJO_STUB_<name>` preamble
+    declares `T name(...);` for names the program does NOT define (a collision guard; 83% of the corpus's old
+    BACKEND ONLY rows). The parser recorded it, which could FALSE-match a solver row for a module the dump never
+    compiled (the row belongs to a not-emitted module and must stay SOLVER ONLY). `...`-parameter declarations are
+    now skipped; BACKEND ONLY over the corpus fell 24,819 → 3,505, the remainder verified as synthesized symbols
+    (runtime externs like `copysign`/`getpid`, the `_gimple_main`/`_toplevel` wrappers, `main_func`) — no row names
+    a function the corpus defines.
+  - The 8 REFINED and 14 ERASED corpus rows were triaged with `--explain`: none is a solver bug. The refined rows
+    are the backend boxing (S3 adopts the solver's type); the erased rows are honest joins the backend erased to a
+    pointer (mixed-type lists like `Queue.dequeue`, closure factories like `make_greeter`, int∪float). Two rows
+    (`flow/35`'s `scaled`: `n * SCALE` with `SCALE = 2.5`; `min/true_division_truncates`'s `g`: `x = 9; x /= 2`)
+    are the measurement §2.1 rule 4 asks for — the backend says `double` where the lattice's `join(int, float) =
+    dyn` says `dyn`; changing that rule is a lattice decision with its own test, reserved to S2→S3, not a patch
+    smuggled in here.
+  - Remaining S2 work, updated: (1) the self-host closure's 7 SOLVER ONLY rows were the same rename class
+    (`close`/`write`/`free`/`read` are all reserved names) — the matcher fix covers them, but confirming needs
+    `stage1/fire.ci`, a bootstrap artifact this lane may not build; the `tsolve-report` check job prints the
+    report whenever the artifact exists. (2) done — this entry. (3) the 925 `NOT EMITTED` rows still need a dump
+    that compiles those modules. S3 can still start on the self-host closure's 141 `refined` rows.
+- 2026-12-09: the S2→S3 lattice decision reserved above is taken: `join(int, float)` is now
+  `float` (§2.1 rule 4, `mojo/tsolve/sty.py::join`, the one place the rule lives). The measurement
+  §2.1 asked for is in: on the pydiff corpus the backend emits `double` for both rows that reach
+  this join — `flow/35`'s `scaled` (`n * SCALE`, `SCALE = 2.5`) and `min/true_division_truncates`'s
+  `g` (`x = 9; x /= 2`) — where the lattice answered `dyn`/boxed. Both are the Python meaning of
+  the programs, so this is the lattice correcting itself, not chasing the backend. Corpus report
+  after: **MATCH 286, CONFLICT 0** (the gate), ERASED 14 → 12, REFINED 8 — exactly those two rows
+  flip, `--explain` on each corpus file now prints `ret=float`. Unit rows in `test_tsolve.py`
+  (`JoinTable.test_int_joined_with_float_is_float`, `IntFloatPromotion` with both corpus shapes,
+  a mixed ternary and an `int | float` annotation; three pre-existing expectations that pinned
+  the old `dyn` — the isinstance-tuple narrowing, `int + float`, and a nested-unpack slot whose
+  `int` fall-through now joins to `float` — updated to the promoted answer). `bool` joins are
+  unchanged: `bool` with `int` or `float` is still `dyn`.
+  - S3 next step, unchanged: the first `refined` row's return taken from the solver under
+    `tools/c_oracle.py check`, then the four `_gmp_infer_return_types*` passes deleted in favour
+    of seeding `_home_def_return_types` from the solution. The self-host half of the S2 gate
+    (the 7 renamed SOLVER ONLY rows, the 925 NOT EMITTED) still waits on a bootstrap dump.
+- 2026-12-09 (S2): a spread argument is not an argument — the summarizer bug behind a wrong
+  FROZEN return type. §2.3's rule is "`*args`/`**kw` ignored", but the parser puts a spread in
+  the same `e.args` list as the positional expressions (`UnaryOp` with op `*`/`**`), and the
+  summarizer flowed every entry as one positional argument. So the spread got a parameter of its
+  own, every later positional moved up by one, and the type that flowed was the CONTAINER's.
+  `def pick(first, second): return first` called `pick(*xs)` with `xs = [1, 2]` was explained as
+  `list[int]` where it returns `int`: a wrong concrete answer, not an imprecise one. S1 makes
+  that answer the definition's return ctype (`emit_funcs._early_return_decision` freezes it), so
+  a three-module cycle with `call_it` returning `pick(*xs)` emitted `MojoList *` for an
+  `int64_t` word and SIGSEGV'd inside `_mojo_repr_list` (python prints `1`).
+  - Fix: one `_Summarizer._call_arguments` builds every call shape's arguments (`_call` used to
+    build the list three times and pass raw `e.args` to builtins). A spread's operand is still
+    evaluated (a call inside it keeps its flows); the spread itself flows nowhere, a `*` ends
+    positional assignment, and keyword arguments stay by name. The helper returns a `_CallArgs`
+    (plain class; no tuple unpacking, per the self-hostable-code rule).
+  - Tests: `test_tsolve.py::SpreadArguments` (six rows; three fail before the fix — the star, the
+    double-star, and a positional after the star), and `test_import_cycle_sigs.py` grew a second
+    case, the cycle above: it fails before the fix with exit 139 and `early a.call_it MojoList *`,
+    and passes after (output matches python, no container frozen, no conflict/weak).
+  - Measurement: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` — **MATCH 287
+    (was 286), CONFLICT 0** (the gate), ERASED 12 → 11. The row is
+    `funcs/28_star_double_star_unpack.py:label`, whose `label("n", **{"tail": "t"})` call put the
+    dict's type into `sep`; it now answers `str` (all three parameters get it by position or
+    default). The other spread-shaped corpus rows (`wrap`/`describe` in `params/20`,
+    `repeat_text` in `params/04`) stay ERASED because their remaining `dyn` is the arithmetic
+    join (`(text + sep) * count`, `text * times`: `str * int` is still `join`), not the spread.
+  - Deliberately not done: flowing `elem(xs)` to the parameters a known-length spread could fill
+    would be a sound over-approximation and would decide `pick(*xs)` again, but it is a change to
+    the §2.3 rule (its own test), not part of making the implementation match it.

@@ -1216,20 +1216,31 @@ _RECEIVER_MODS = frozenset(
      'borrowed', 'borrow', 'delete'})
 
 
-def compile_fn(fn_src: str, gcc: str = None) -> tuple:
+def compile_fn(fn_src: str, gcc: str = None, prelude_text: str = '') -> tuple:
     """Compile a concrete (non-generic) single-`fn` source to a CAS-cached object,
     keyed by its content. Used for overload instances (slice 4). Returns
-    (object_path, hit)."""
+    (object_path, hit).
+
+    `prelude_text` is source placed ahead of the function, the same kind of
+    preamble an elaborated generic instance gets (see `instantiate`): an
+    overload's body can read a module-level `comptime` constant exactly as a
+    generic's can, and this unit carries it otherwise (measured: an overload
+    body reading `comptime BIAS = 3` emitted `x + 0`). Folded into the key
+    only when it is non-empty, so every overload whose home module supplies
+    nothing keeps its exact key and cached object."""
     gcc = gcc or find_gcc()
     m = re.search(r'\b(?:fn|def)\s+(\w+)', fn_src)
     name = m.group(1) if m else 'fn'
-    key = cas.instantiation_key(fn_src, {'__fn__': name}, None, gcc, _OBJ_FLAGS)
+    key = cas.instantiation_key(
+        fn_src, {'__fn__': name}, None, gcc, _OBJ_FLAGS,
+        extra=(('comptime_v1', prelude_text) if prelude_text else None))
+    unit = prelude_text + fn_src
 
     def build():
         # The unit exports exactly `name` (the overload's own symbol): no module
         # qualifier and no overload suffix are added on top of it.
         gen = GimpleGen(emit_entry_points=False, module_name=name, no_mangle=(name,))
-        c = gen.gen_module(Parser(py_tokenize(fn_src)).parse_module())
+        c = gen.gen_module(Parser(py_tokenize(unit)).parse_module())
         wd = tempfile.mkdtemp(prefix='mojo_ovl_')
         cf, of = os.path.join(wd, name + '.c'), os.path.join(wd, name + '.o')
         with open(cf, 'w') as f:

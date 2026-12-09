@@ -99,10 +99,27 @@ def _compile():
             FILES['p/main.py'], filename=entry, do_imports=True)[0]
 
 
+def _function_body_by_suffix(c_src, suffix):
+    """The body of the definition whose name is `suffix` or ends with
+    `_<suffix>`, or None. Lifted nested defs are module-qualified in
+    current output (`p_main_make_pred_def_pred` where this test was
+    written against the bare `make_pred_def_pred`); the qualification
+    is not what this pin is about, so match the suffix and keep the
+    body assertions identical."""
+    for m in re.finditer(r'__GIMPLE[^\n]*?\b(\w+)\s*\([^;{}]*\)\s*\{', c_src):
+        name = m.group(1)
+        if name == suffix or name.endswith('_' + suffix):
+            body = _function_body(c_src, name)
+            if body is not None:
+                return body
+    return None
+
+
 def _check_lifted(failures, c_src, label, symbol):
-    body = _function_body(c_src, symbol)
+    body = _function_body_by_suffix(c_src, symbol)
     if body is None:
-        failures.append(f'{label}: no definition of `{symbol}` in the output')
+        failures.append(f'{label}: no definition ending in `{symbol}` '
+                        'in the output')
         return
     # 1. The call goes through the defining module's qualified symbol.
     if f'p_defs_{FUNC}_' not in body:

@@ -57,13 +57,22 @@ dumps and the rest of `make bootstrap` cannot be run from HEAD.
 ## Current blocker (2026-12-02, after 9964e2c74)
 
 HEAD still fails the gcc stage with 95 "expected expression before '('" errors from the unpack
-arity guard. See `bugs/CODEGEN_unpack_arity_guard_gcc_errors.md`. Until it is fixed,
-`bootstrap-stage2-dumps` and `make bootstrap` cannot run from HEAD.
+arity guard. That guard emitted casts as `mojo_raise_unpack_error` call operands, which `-fgimple`
+rejects; fixed by `780ec7cf1` (operands routed through `int64_t` temps), refined in `42909bb25`.
+Pinned by `test_unpack_length_error.py` (`check_guard_call_operands`). Not yet re-run through the
+full stage2 build; that is the owner's gate.
 
 ## Status 2026-12-03 (the `names |= n` error is back in a full `fire.py` build at HEAD)
 
 A `make -j20` of fire.py's whole closure at HEAD (`Already up to date`, so this is `9964e2c74`'s
 tree) still reports `ownership_destruct.py:1446` `names |= n` ("cannot convert to a pointer type")
 and `:1537` `if names & _captured`. Either the 2026-12-02 fix does not cover this shape, or it
-regressed. Not yet reproduced in isolation. Filed alongside `bugs/CODEGEN_cross_module_vararg_call_packing.md`,
-which covers the other errors in the same log.
+regressed. Not yet reproduced in isolation. Filed alongside the cross-module
+vararg call-packing errors in the same log, since fixed upstream (f1955324f).
+
+## Gate ledger
+
+- **Last known working:** none recorded (no earlier full-gate run covered this job)
+- **First known not working:** not bisected: the run at c883fd525e did not report this job green (it did not run there), so there is no last_good to bisect from
+- **Seen red in the full gate at:** `6c7a854115` (log `/Users/mrs/net/chatgpt/claude/work-verify/verify-6c7a8541.log`)
+- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/gate-bootstrap-stage2-dumps.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.

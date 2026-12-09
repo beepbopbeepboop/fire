@@ -14,7 +14,9 @@ imports).
 """
 
 import os
+import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -266,6 +268,92 @@ fn main():
         'a value read of sys.builtin_module_names still emits a getattr')
     assert 'mojo_mark_as_tuple' in c, (
         'the value was not materialized as a tuple')
+
+
+def _sibling_fixture(names):
+    """A fresh directory holding one sibling module per name, each `f()`
+    returning a distinct value, so a call resolves to a real symbol."""
+    d = tempfile.mkdtemp(prefix='except_arm_')
+    for i, name in enumerate(names):
+        with open(os.path.join(d, name + '.mojo'), 'w') as f:
+            f.write(f'def f() -> Int:\n    return {7 + i}\n')
+    return d
+
+
+def test_except_arm_import_is_collected():
+    """`localmod` is imported only in an `except` arm: it is a closure member,
+    so its body is compiled into this translation unit. Before, the handler
+    was never walked and the call read the extern `localmod_f` that nothing
+    defines (a link failure) behind a `0` module marker."""
+    d = _sibling_fixture(['localmod'])
+    try:
+        code = compile_to_gimple(
+            'try:\n    import nosuchmod_xyz\nexcept ImportError:\n'
+            '    import localmod\n\n'
+            'def main() raises:\n    print(localmod.f())\n\nmain()\n',
+            do_imports=True, filename=os.path.join(d, 'main.mojo'))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    assert 'Imported module: localmod' in code, code
+
+
+def test_else_and_finally_arm_imports_are_collected():
+    """`else` and `finally` arms run outside the try's guard, so an import
+    there is collected exactly like one in the body."""
+    d = _sibling_fixture(['elsemod', 'finmod'])
+    try:
+        code = compile_to_gimple(
+            'try:\n    pass\nexcept ImportError:\n    pass\n'
+            'else:\n    import elsemod\n'
+            'finally:\n    import finmod\n\n'
+            'def main() raises:\n    print(elsemod.f() + finmod.f())\n\n'
+            'main()\n',
+            do_imports=True, filename=os.path.join(d, 'main.mojo'))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    assert 'Imported module: elsemod' in code, code
+    assert 'Imported module: finmod' in code, code
+
+
+def test_except_arm_import_of_missing_module_still_fails():
+    """The `try`'s own handler does not guard an import in that handler: an
+    absent module imported there is an unguarded import and is refused."""
+    d = _sibling_fixture([])
+    try:
+        try:
+            compile_to_gimple(
+                'try:\n    import localmod_absent_q\nexcept ImportError:\n'
+                '    import nosuchmod_xyz\n\ndef main():\n    pass\n',
+                do_imports=True, filename=os.path.join(d, 'main.mojo'))
+        except RuntimeError as e:
+            assert "unable to locate module 'nosuchmod_xyz'" in str(e), e
+            return
+        raise AssertionError('missing handler-arm import compiled without error')
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_except_arm_import_runs():
+    """End to end through the production driver (`fire.py build`, link mode):
+    the handler-only sibling module links and its call runs."""
+    import subprocess
+    d = _sibling_fixture(['localmod'])
+    try:
+        main = os.path.join(d, 'main.mojo')
+        with open(main, 'w') as f:
+            f.write('try:\n    import nosuchmod_xyz\nexcept ImportError:\n'
+                    '    import localmod\n\n'
+                    'def main() raises:\n    print(localmod.f())\n\nmain()\n')
+        exe = os.path.join(d, 'main.exe')
+        b = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'),
+                            'build', '-o', exe, main],
+                           capture_output=True, timeout=900)
+        assert b.returncode == 0, b.stderr[-400:]
+        r = subprocess.run([exe], capture_output=True, timeout=30)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    assert r.returncode == 0, r.stderr[-300:]
+    assert r.stdout.decode().strip() == '7', r.stdout
 
 
 if __name__ == '__main__':

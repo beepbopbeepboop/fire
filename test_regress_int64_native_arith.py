@@ -279,8 +279,7 @@ def main():
     # (print(2 ** 64) printed 0) and `mojo_box_int` unwrapping an 'I' box
     # to its limb-vector pointer (2 ** 200 >> 100 shifted the ADDRESS and
     # printed 0). INT64_MIN is spelled (-9223372036854775807 - 1): the bare
-    # literal wraps at parse time in both engines
-    # (bugs/CODEGEN_huge_int_literals_wrap_at_parse.md).
+    # literal wraps at parse time in both engines (fixed).
     ("unbounded_shifts_and_div_m1", '''\
 def main():
     print(1 << 63)
@@ -300,6 +299,33 @@ def main():
      '-1\n0\n9223372036854775808\n18446744073709551616\n'
      '1267650600228229401496703205376\n18446744073709551616\n',
      ['mojo_shl_word', 'mojo_sar_word'], []),
+    # Reusing an unbounded operand after a shift/div-mod, fixed 2026-12-07:
+    # the shift/divmod helpers freed the box's OWN limb vector after reading
+    # it (`_bi_of_word` borrows the 'I' vector), so the second shift of the
+    # same box crashed with "pointer being freed was not allocated" — the
+    # helper then reads freed limbs. They now free only what they own, the
+    # same rule mojo_add_words already used (`_bi_word_is_big` marks the
+    # borrowed 'I' case). Pinned by reusing the operand: the old code could
+    # not survive a second `x >> 100` on the same box.
+    ("unbounded_shift_reuse", '''\
+def main():
+    x = 2 ** 200
+    print(x >> 100)
+    print(x >> 100)
+    print(x & 1)
+    print(x ^ x)
+    print(x // (2 ** 100))
+    print(x // (2 ** 100))
+    print(x % 7)
+    print(x % 7)
+    y = x >> 100
+    print(y >> 50)
+    print(y >> 50)
+''',
+     '1267650600228229401496703205376\n1267650600228229401496703205376\n0\n0\n'
+     '1267650600228229401496703205376\n1267650600228229401496703205376\n4\n4\n'
+     '1125899906842624\n1125899906842624\n',
+     ['mojo_sar_word', 'mojo_floordiv_word', 'mojo_mod_word'], []),
     # The fw CONTRACT: an Int64-annotated parameter keeps NATIVE C on a
     # shift — wrapping is the dtype's semantics there (the same rule `+ - *`
     # follows; real Mojo refuses an out-of-dtype value at the call site),
@@ -320,6 +346,65 @@ def main():
 ''',
      '-9223372036854775808\n-9223372036854775808\n2\n',
      ['a << ', 'a >> '], ['mojo_shl_word', 'mojo_sar_word']),
+    # --- bitwise `& | ^ ~`, the compiled path (fixed 2026-12-07, f0556ffb3) -----
+    # CONTRACT: an Int64-annotated parameter keeps NATIVE C on the bitwise
+    # operators too — the same rule as `+ - *` and the shifts (wrapping is
+    # the dtype's semantics; a contract word is never an 'I' box). The
+    # may-be-box routing must not drag a typed operand to the helper. The
+    # `|` here is between two typed operands, so it stays native too; the
+    # `+` case that would make its operand may-be-box is a separate shape
+    # (it legitimately routes, see the `|` in the mixed case below).
+    ("bitwise_annotated_param_native", '''\
+def f(a: Int64, b: Int64) -> Int64:
+    return (a & 255) | (b ^ 0xFF)
+
+def g(a: Int64) -> Int64:
+    return ~(a & 0xF)
+
+def main():
+    print(f(5, 7))
+    print(g(5))
+''',
+     '253\n-6\n',
+     ['_t2 = a & _t1', '_t4 = b ^ _t3', '_t5 = _t2 | _t4', '_t3 = ~_t2'],
+     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word']),
+    # The bug: an 'I' operand is the limb vector POINTER to native C, so the
+    # measured shapes must route to the kind-dispatched helpers (and answer
+    # exactly, exit 0). Negative operands exercise the infinite two's
+    # complement sign extension; `~` is `~x == -x - 1`, not `~pointer`.
+    ("bitwise_bignum_routes", '''\
+def main():
+    print((2 ** 100) & 255)
+    print((2 ** 100) | 1)
+    print((2 ** 100) ^ 255)
+    print(~(2 ** 64))
+    print(~(2 ** 100))
+    print(-2 & 255)
+    print(-1 | 0)
+    print(-1 ^ -1)
+    print(~( -(2 ** 64) ))
+    print((2 ** 100) & (2 ** 100 - 1))
+    print(-(2 ** 100) & 255)
+    print((2 ** 100) ^ -1)
+''',
+     '0\n1267650600228229401496703205377\n1267650600228229401496703205631\n'
+     '-18446744073709551617\n-1267650600228229401496703205377\n'
+     '254\n-1\n0\n18446744073709551615\n'
+     '0\n0\n-1267650600228229401496703205377\n',
+     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word'], []),
+    # Small plain operands stay on the native fast path (the routing keys on
+    # the box/dyn fact, not on the operator being bitwise).
+    ("bitwise_plain_local_native", '''\
+def main():
+    x = 12
+    y = 10
+    print(x & y)
+    print(x | y)
+    print(x ^ y)
+    print(~x)
+''',
+     '8\n14\n6\n-13\n', ['x & ', 'x | ', 'x ^ ', '~x'],
+     ['mojo_and_word', 'mojo_or_word', 'mojo_xor_word', 'mojo_bnot_word']),
     # The coercion the marking exposed: a may-be-box word beside a bitwise op
     # is read as its integer via `mojo_box_int` — and the int-side test must
     # be the WHOLE int family (`_SCALAR_INT_TYPES`). std/collections/string's
@@ -327,7 +412,11 @@ def main():
     # shift result is marked may-be-box, `UInt8` is an int to Python, and the
     # old `is_int_word` (exactly int/int64_t) test fell through to
     # `mojo_box_double` and emitted `double ^ double` — a gcc invalid operand
-    # that failed stdlib-syntax AND stdlib-dylib on the real file.
+    # that failed stdlib-syntax AND stdlib-dylib on the real file. The
+    # routing now answers this shape with the kind-dispatched
+    # `mojo_xor_word` (which handles the shift's box and the UInt8 word
+    # between them) instead of a `mojo_box_int` coercion; the pin is the
+    # helper and the absence of the double read, not the old spelling.
     ("narrow_bitwise_shift_coercion", '''\
 def toggle(char: UInt8) -> UInt8:
     return char ^ (1 << 5)
@@ -336,7 +425,773 @@ def main():
     print(toggle(65))
     print(toggle(97))
 ''',
-     '97\n65\n', ['mojo_box_int'], ['mojo_box_double']),
+     '97\n65\n', ['mojo_xor_word', 'mojo_shl_word'], ['mojo_box_double']),
+    # --- bignum ordering comparisons (cmp-order fix, 2026-12-06) -------------
+    # `2 ** 100 > 2 ** 99` compared the two 'I' box POINTERS as integers
+    # (heap-address order, exit 0). The comparison tail routes may-be-box
+    # orderings through `mojo_cmp_ord` — exact limb ordering, NaN False for
+    # all four operators, exact bigint-vs-double — and min/max's INT fold,
+    # the same gap at a second site, rides the same helper. The list-form
+    # min/max and sorted() are a filed residual (the runtime's
+    # sort/extreme comparisons), not pinned here.
+    ("bignum_order_cmp", '''\
+def main():
+    print(2 ** 100 > 2 ** 99)
+    print(2 ** 100 < 2 ** 99)
+    x = (-2) ** 101
+    print(x < 0)
+    print(min(2 ** 100, 2 ** 99))
+    print(max(-2 ** 100, -5))
+''',
+     'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
+     ['mojo_cmp_ord'], []),
+    # --- bignum through an UNANNOTATED PARAMETER -------------------------
+    # `cmp2(-2 ** 100, 5)` compared the two words NATIVELY inside cmp2: the
+    # 'I' box arriving in the parameter slot was never marked may-be-box
+    # (both arguments classify as plain scalars), so the ordering gate
+    # never fired and the comparison answered by the box's heap ADDRESS
+    # (exit 0) — while arithmetic through `mojo_mul_word` stayed exact.
+    # The call-site evidence pass marks such a parameter boxed (free
+    # function, method and keyword shapes alike), a FORWARDING call keeps
+    # the box verbatim instead of `mojo_unbox_plain`-ing it to its low
+    # 64 bits, and the small-int call beside the big one still answers on
+    # the plain word.
+    ("bignum_param_order_cmp", '''\
+def cmp2(a, b):
+    return a < b
+
+
+def ge0(a):
+    return a >= 0
+
+
+def hole(a):
+    if a > 100:
+        a = 5
+    return a * 2
+
+
+def fwd(a):
+    return cmp2(a, 5)
+
+
+def kw(a=1):
+    return a < 0
+
+
+struct Box:
+    def lt(self, other):
+        return other < 5
+
+
+def main():
+    print(cmp2(-2 ** 100, 5))
+    print(cmp2(5, -2 ** 100))
+    print(ge0(-2 ** 100))
+    print(ge0(2 ** 100))
+    print(hole(-2 ** 100))
+    print(hole(4))
+    print(fwd(-2 ** 100))
+    print(fwd(3))
+    print(Box().lt(-2 ** 100))
+    print(Box().lt(3))
+    print(kw(a=-2 ** 100))
+    print(kw(a=7))
+''',
+     'True\nFalse\nFalse\nTrue\n-2535301200456458802993406410752\n8\n'
+     'True\nTrue\nTrue\nTrue\nTrue\nFalse\n',
+     ['mojo_cmp_ord'], []),
+    # --- int-vs-float ordering: operand order must survive the exact
+    # comparison routing (the int-float operand-swap bug). The exact
+    # int-vs-float arm swapped a double-left comparison to int-first
+    # without flipping the operator, and mojo_cmp_ord's 'd' arm computed
+    # int OP double regardless of which side the double box was on, so
+    # every double-left ordering answered inverted (`1e-9 > 0` False,
+    # `[v for v in values if v < 0]` kept the positives). The rows cover
+    # all four ordering ops in both orders, decisive / equal / outside
+    # +-2**53 values, the measured corpus shapes, a may-be-box double
+    # rebound to a container (the runtime 'd' arm via the may-be-box
+    # ordering arm), and boxed equality against a double (the
+    # box-vs-box slow path).
+    ("int_float_cmp_operand_order", '''\
+def first_negative(items):
+    for i in range(len(items)):
+        if items[i] < 0:
+            return i
+    return -1
+
+
+def rebound_len():
+    q = 2.5
+    if q > 1:
+        q = [1, 2]
+    return len(q)
+
+
+def main():
+    print(1e-9 > 0)
+    print(2.5 < 3)
+    print(2.5 <= 2)
+    print(3.5 > 4)
+    print(3.5 >= 4)
+    print(0.5 < 0)
+    print(-0.5 < 0)
+    print(-0.5 >= 0)
+    print(0 < 1e-9)
+    print(3 > 2.5)
+    print(2 > 3.5)
+    print(4 <= 3.5)
+    print(2.0 < 2)
+    print(2.0 <= 2)
+    print(2.0 > 2)
+    print(2.0 >= 2)
+    print(2 < 2.0)
+    print(2 <= 2.0)
+    print(2 > 2.0)
+    print(2 >= 2.0)
+    print(9007199254740993 > 9007199254740992.0)
+    print(9007199254740992.0 < 9007199254740993)
+    print(9007199254740993 <= 9007199254740992.0)
+    print(9007199254740992.0 >= 9007199254740993)
+    print(9007199254740993 == 9007199254740992.0)
+    print(9007199254740992.0 == 9007199254740993)
+    print(9007199254740992 == 9007199254740992.0)
+    print(-9007199254740993 < -9007199254740992.0)
+    print(9007199254740992.0 > 9007199254740993)
+    print(-9007199254740992.0 > -9007199254740993)
+    values = [0, -1, 1, 255, -1000, 10 ** 20]
+    print([v for v in values if v < 0])
+    print([v for v in values if v > 0])
+    print(first_negative([3, 0, -2, -9]))
+    print(rebound_len())
+    mixed = [2, 2.5]
+    print(2.5 > mixed[0])
+    print(2.5 < mixed[0])
+    print(mixed[0] < 2.5)
+    print(mixed[1] > 2)
+    vals = [9007199254740993, 9007199254740992.0]
+    print(vals[0] == vals[1])
+    print(vals[1] == vals[0])
+    print(vals[0] > vals[1])
+    print(vals[1] < vals[0])
+    print(vals[0] == 9007199254740992.0)
+    print(9007199254740992.0 == vals[0])
+
+
+main()
+''',
+     'True\nTrue\nFalse\nFalse\nFalse\nFalse\nTrue\nFalse\nTrue\nTrue\n'
+     'False\nFalse\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\n'
+     'True\nTrue\nFalse\nFalse\nFalse\nFalse\nTrue\nTrue\nFalse\nTrue\n'
+     '[-1, -1000]\n[1, 255, 100000000000000000000]\n2\n2\n'
+     'True\nFalse\nTrue\nTrue\nFalse\nFalse\nTrue\nTrue\nFalse\nFalse\n',
+     ['mojo_cmp_ord'], []),
+    # A live-row slot read is MAYBE-NONE (a None box for a None slot, a raw
+    # word for an int slot): the exact ordering arm must admit it, and must
+    # answer a None slot with the TypeError CPython raises, not a compare
+    # against 0. The first two rows are the same mixed-list shape the
+    # int-float case pins (2**53 + 1 vs 2.0**53, exact ordering), and the
+    # third pins the equality arm's boxed-double compare against the same
+    # slot read (rounding the int slot answered True). The two caught rows
+    # pin the MESSAGE, not just the type: CPython's ORDERING wording
+    # ('<' not supported between instances of 'NoneType' and 'int'), in both
+    # operand orders -- the None guard used to answer the arithmetic wording
+    # ("unsupported operand type(s) for <: ...") for these comparisons. The
+    # `str(e)` is the BARE detail, exactly as CPython's: the runtime
+    # stores the detail without its class-name prefix (the prefix lives
+    # only in the uncaught "Unhandled exception: TypeError: ..." form,
+    # rebuilt from the exception tag by the printer in `mojo_raise`).
+    ("maybe_none_slot_ordering", '''\
+def main():
+    vals = [9007199254740993, 9007199254740992.0, None]
+    print(vals[0] > vals[1])
+    print(vals[1] < vals[0])
+    print(vals[0] == 9007199254740992.0)
+    try:
+        print(vals[2] < 1)
+    except TypeError as e:
+        print(str(e))
+    try:
+        print(1 <= vals[2])
+    except TypeError as e:
+        print(str(e))
+
+
+main()
+''',
+     "True\nTrue\nFalse\n"
+     "'<' not supported between instances of 'NoneType' and 'int'\n"
+     "'<=' not supported between instances of 'int' and 'NoneType'\n",
+     ['mojo_cmp_ord'], []),
+    # --- single-store constant locals (the 2026-12-07 fix):
+    # a local whose ONLY store in the function is its
+    # declaration (or first straight-line assign) IS that constant
+    # everywhere, so it seeds fw provenance and the arithmetic goes native.
+    # The contract rule is enforced BY the census (boundnames'
+    # single_store_names), not bypassed: the forbidding shape is
+    # `const_expr_init_not_fw` above (var + reassigning loop = two stores,
+    # still boxes), and the three no-seed rows below pin the disqualifiers.
+    ("single_store_const_vardecl", '''\
+comptime STRIDE: Int = 16
+
+def case04(a: Int64, b: Int64) -> Int64:
+    var m = STRIDE
+    return Int64(a * m)
+
+def case05(a: Int64, b: Int64) -> Int64:
+    var x = 5 + 3 * 2
+    return Int64(x) + b
+
+def case04b(a: Int64) -> Int64:
+    m = STRIDE
+    return Int64(a * m)
+
+def main():
+    print(case04(3, 0))
+    print(case05(2, 7))
+    print(case04b(3))
+''',
+     '48\n18\n48\n', ['a * m'], ['mojo_mul_word', 'mojo_add_words']),
+    # Hole 1 (nested bodies): a store inside a nested def counts against the
+    # outer name — fire's current semantics make that store an inner local
+    # (the value proves the outer m survives at 16: 5*16=80, matching the
+    # interpreter and CPython), but the census is conservative over EVERY
+    # nested store: a captured write must disqualify, and so must the
+    # over-count of a same-named inner local.
+    ("single_store_nested_write_no_seed", '''\
+def outer(a: Int64) -> Int64:
+    var m = 16
+    def inner(q: Int64) -> Int64:
+        m = q + 1
+        return Int64(m)
+    inner(1)
+    return Int64(a * m)
+
+def main():
+    print(outer(5))
+''',
+     '80\n', ['mojo_mul_word'], []),
+    # Hole 2 (re-declaration): a block-scoped `var` shadow is a second store
+    # of the name — the outer m keeps no seed (both reads go through the
+    # helpers: 3+5 and -1*16).
+    ("single_store_block_shadow_no_seed", '''\
+def f(a: Int64) -> Int64:
+    var m = 16
+    if a > 0:
+        var m = 5
+        return Int64(a + m)
+    return Int64(a * m)
+
+def main():
+    print(f(3))
+    print(f(-1))
+''',
+     '8\n-16\n', ['mojo_mul_word', 'mojo_add_words'], []),
+    # Expression-position bindings disqualify whatever the statement count
+    # says (the census's second accumulator): a walrus rebinds for real
+    # (m = 16, so 2*16), a comprehension target is the documented
+    # current-scope leak — neither may seed.
+    ("single_store_expr_bound_no_seed", '''\
+comptime STRIDE: Int = 16
+
+def wshape(a: Int64) -> Int64:
+    var m = 1
+    q = (m := STRIDE)
+    return Int64(a * m)
+
+def cshape(a: Int64) -> Int64:
+    var m = 1
+    q = [m for m in [5]]
+    return Int64(a * m)
+
+def main():
+    print(wshape(2))
+    print(cshape(2))
+''',
+     '32\n2\n', ['mojo_mul_word'], []),
+    # --- module-global provenance (CODEGEN_fw_provenance_module_globals) --
+    # An ANNOTATED fixed-width module global whose every write in the
+    # module is fw-preserving goes native on read-modify-write: the
+    # annotation is the contract (option (a) of the bug doc), decided by
+    # a whole-module scan before any body lowers — not by lowering order.
+    ("annotated_global_native", '''\
+var g_int: Int64 = 0
+
+def bump(a: Int64, b: Int64) -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(bump(1, 2))
+    print(bump(1, 2))
+    print(g_int)
+''',
+     '1\n2\n2\n', ['_root_globals.g_int'], ['mojo_add_words', 'mojo_box_word']),
+    # Order independence: the seed declaration AFTER the reader in source
+    # still qualifies it (the scan is whole-module, before any body
+    # lowers) — the property a lowering-order discard could never give.
+    ("annotated_global_seed_after_def", '''\
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+var g_int: Int64 = 41
+
+def main():
+    print(bump())
+''',
+     '42\n', [], ['mojo_add_words']),
+    # The contract wraps: Int64 overflow on the global is the dtype's
+    # semantics, exactly like an annotated parameter.
+    ("annotated_global_wraps", '''\
+var g_int: Int64 = 9223372036854775807
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(bump())
+''',
+     '-9223372036854775808\n', [], ['mojo_add_words']),
+    # `+=` on the annotated global goes native too (the augassign reads
+    # through the same global window).
+    ("annotated_global_augassign_native", '''\
+var g_int: Int64 = 40
+
+def bump() -> Int64:
+    g_int += 2
+    return g_int
+
+def main():
+    print(bump())
+''',
+     '42\n', [], ['mojo_add_words']),
+    # SOUNDNESS: a bignum store from a DIFFERENT function (the
+    # BUG-2026-018 bare-name shape) disqualifies the global module-wide —
+    # the reader's native add must not survive it, and the bignum answers
+    # exactly. The writer is defined FIRST; the scan's order-independence
+    # is what makes the reverse order equally sound (the reader-first
+    # spelling is `annotated_global_bignum_reader_first` below).
+    ("annotated_global_bignum_other_fn", '''\
+var g_int: Int64 = 0
+
+def poison():
+    g_int = 2 ** 100
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    poison()
+    print(bump())
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # SOUNDNESS, the declared-`global` spelling AND reader-first source
+    # order: the scan sees the poison write before ANY body lowers, so
+    # the earlier-written reader still goes through the helper.
+    ("annotated_global_bignum_reader_first", '''\
+var g_int: Int64 = 0
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def poison():
+    global g_int
+    g_int = 2 ** 100
+
+def main():
+    poison()
+    print(bump())
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # Corpus case26 AS WRITTEN (unannotated `g_int = 0`) never seeds fw
+    # provenance — no annotation, no contract — until the module-wide
+    # single-write analysis (option (b)) lands. Pinned by VALUE here: in
+    # this standalone context the field types as C `int`, so the add
+    # rides the pre-existing plain-C-int arm with or without this fix
+    # (measured on pristine master: `_t2 = _t1 + 1`); the doc's
+    # stays-dynamic measurement is the corpus context's int64_t field,
+    # where the helper answers. What must NOT happen either way is a
+    # qualification: the annotated cases above fail on the pre-fix tree,
+    # this one passes on both.
+    ("unannotated_global_stays_dynamic", '''\
+g_int = 0
+
+def case26(a: Int64, b: Int64) -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(case26(1, 2))
+    print(case26(1, 2))
+''',
+     '1\n2\n', [], []),
+    # A same-named LOCAL shadow must not read as the global (the read
+    # plan's ownership gate): the shadow's own annotated-local provenance
+    # answers for it, the global keeps its own, and neither leaks.
+    ("annotated_global_shadowed_local", '''\
+var g_int: Int64 = 10
+
+def bump() -> Int64:
+    g_int = g_int + 1
+    return g_int
+
+def shadow() -> Int64:
+    var g_int: Int64 = 5
+    g_int = g_int + 1
+    return g_int
+
+def main():
+    print(shadow())
+    print(bump())
+''',
+     '6\n11\n', [], ['mojo_add_words']),
+    # --- call-result provenance (CODEGEN_fw_provenance_call_returns) ----------
+    # The corpus case29 shape: the OUTER `+` of two calls to an `-> Int64`
+    # callee whose every return is fw (`x + y` over fw parameters) is native.
+    # Only the outer add is at issue, so the row pins "no dynamic add" in the
+    # function body; the value pins the arithmetic (3+4)+(4+4).
+    ("call_result_fw_native", '''\
+def _helper(x: Int64, y: Int64) -> Int64:
+    return x + y
+
+def case29_nested_calls(a: Int64, b: Int64) -> Int64:
+    return _helper(a, b) + _helper(a + 1, b)
+
+def main():
+    print(case29_nested_calls(3, 4))
+''',
+     '15\n', [], ['mojo_add_words']),
+    # SOUNDNESS: the annotation alone is not trusted. `bigret` is annotated
+    # `-> Int64` but returns `a + z` where `z` is an unbounded local that grew
+    # past 2**63 (a box handle), so it must NOT be registered and the caller's
+    # add stays dynamic. Without that the caller would add two box handles
+    # natively and print garbage. The caller is unannotated so its own result
+    # is not wrapped to int64: the expected value is the exact bignum sum.
+    ("call_result_bignum_callee_dynamic", '''\
+def bigret(a: Int64) -> Int64:
+    var z = 1
+    for _ in range(40):
+        z = z * 3
+    return a + z
+
+def callbig(a: Int64):
+    return bigret(a) + bigret(a)
+
+def main():
+    print(callbig(5))
+''',
+     '24315330918113857612\n', ['mojo_add_words'], []),
+    # A call-result operand from a method on `self`: the registry key is
+    # `Struct_method`, the same key the return-annotation tables use.
+    ("call_result_method_native", '''\
+struct Acc:
+    var k: Int64
+
+    def __init__(out self, k: Int64):
+        self.k = k
+
+    def step(self, a: Int64) -> Int64:
+        return a + 1
+
+    def twice(self, a: Int64) -> Int64:
+        return self.step(a) + self.step(a + 1)
+
+def main():
+    var s = Acc(10)
+    print(s.twice(1))
+''',
+     '5\n', [], ['mojo_add_words']),
+    # --- BUG CODEGEN_fw_provenance_struct_fields: struct-field reads --------
+    # An fw-ANNOTATED field read is fw-evidenced (source 7: the annotation is
+    # the field's contract, the same argument annotated parameters make), so
+    # `self.blocks_base + k` goes native. These FAIL before the fix (the field
+    # read matched none of the earlier evidence sources, so the add paid
+    # `mojo_add_words` every iteration) and pass after. The game's `_idx_slot`
+    # probe loop is this shape; bare-`Int` fields stay on the helper (the
+    # merged f36675051 call: `Int` is the interpreter's unbounded int).
+    ("fw_field_read_native", '''\
+struct Store:
+    var blocks_base: Int64
+
+def probe(self: Store, k: Int64) -> Int64:
+    return self.blocks_base + k
+
+def main():
+    var s = Store(512)
+    print(probe(s, 16))
+''',
+     '528\n', ['self->blocks_base'], ['mojo_add_words']),
+    # A real struct METHOD (not a `self: S`-annotated free function): the read
+    # resolves through `_current_struct_name`, same native result. NOTE: a
+    # struct method's C body is `__GIMPLE`-prefixed, which this file's
+    # function-body regex (must_not's scan) does not capture — so the
+    # discrimination here is the must_have native-add spelling `_t1 + k`
+    # (the helper form is `mojo_add_words (_t1, k)`, no `+`), not must_not.
+    ("fw_field_method_native", '''\
+struct Store:
+    var blocks_base: Int64
+
+    def probe(self, k: Int64) -> Int64:
+        return self.blocks_base + k
+
+def main():
+    var s = Store(512)
+    print(s.probe(16))
+''',
+     '528\n', ['self->blocks_base', '_t1 + k'], ['mojo_add_words']),
+    # A field stored from an fw-annotated `__init__` parameter keeps its
+    # evidence (the store is plain), so a later method's read+add is native.
+    ("fw_field_init_native", '''\
+struct S:
+    var n: Int64
+
+    def __init__(self, n: Int64):
+        self.n = n
+
+def add(self: S, k: Int64) -> Int64:
+    return self.n + k
+
+def main():
+    print(add(S(40), 2))
+''',
+     '42\n', ['self->n'], ['mojo_add_words']),
+    # An augmented assignment with a plain RHS keeps the field native.
+    ("fw_field_augassign_native", '''\
+struct S:
+    var n: Int64
+
+def bump(self: S) -> Int64:
+    self.n += 5
+    return self.n
+
+def main():
+    var s = S(10)
+    print(bump(s))
+''',
+     '15\n', [], ['mojo_add_words']),
+    # SOUNDNESS: the demotion set withdraws the evidence when a store writes a
+    # non-plain value. A bignum rebound into the field (assign) loses it — the
+    # next add goes through the helper and answers the bignum. If the evidence
+    # stuck, this is native arithmetic on a box pointer: garbage, not the
+    # bignum. The read is in a function DEFINED BEFORE the demoting store's
+    # function: the pre-lowering census sees every store before any body is
+    # emitted, so the earlier read still sees the demotion (the lowering-time
+    # hooks alone could not — they fire in source order).
+    ("fw_field_bignum_assign_discards", '''\
+struct S:
+    var x: Int64
+
+def g(s: S) -> Int64:
+    return s.x + 1
+
+def f(s: S):
+    s.x = 2 ** 100
+
+def main():
+    var s = S(1)
+    f(s)
+    print(g(s))
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # The same demotion through each other store path: setattr, the
+    # constructor, and an augmented bignum. Each routes the add through the
+    # helper, which answers the bignum.
+    ("fw_field_bignum_setattr_discards", '''\
+struct S:
+    var x: Int64
+
+def main():
+    var s = S(1)
+    setattr(s, 'x', 2 ** 100)
+    print(s.x + 1)
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    ("fw_field_bignum_ctor_discards", '''\
+struct S:
+    var x: Int64
+
+def main():
+    var s = S(2 ** 100)
+    print(s.x + 1)
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    ("fw_field_bignum_augassign_discards", '''\
+struct S:
+    var n: Int64
+
+def bump(self: S) -> Int64:
+    self.n += 2 ** 100
+    return self.n
+
+def main():
+    var s = S(10)
+    print(bump(s))
+''',
+     '1267650600228229401496703205386\n', ['mojo_add_words'], []),
+    # A bare-`Int` field is NOT evidenced (the contract note): the add keeps
+    # the helper. Pinned so a future change does not silently extend source 7
+    # to unbounded `Int` fields.
+    ("fw_field_bare_int_no_evidence", '''\
+struct S:
+    var x: Int
+
+def main():
+    var s = S(1)
+    print(s.x + 1)
+''',
+     '2\n', ['mojo_add_words'], []),
+    # SOUNDNESS: the demotion propagates through a field-to-field store. `b`
+    # takes a bignum (demoted); `a = self.b` reads the demoted `b`, so `a` is
+    # demoted too (the census's greatest fixed point: a field read is plain
+    # only while the field it reads is still a candidate). `a + 1` keeps the
+    # helper and answers the bignum. If the propagation missed, `a` would stay
+    # native and compute on the box pointer.
+    ("fw_field_demoted_read_propagates", '''\
+struct S:
+    var a: Int64
+    var b: Int64
+
+def f(self: S):
+    self.b = 2 ** 100
+    self.a = self.b
+
+def g(self: S) -> Int64:
+    return self.a + 1
+
+def main():
+    var s = S(1, 2)
+    f(s)
+    print(g(s))
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # --- an fw TEMP is contract evidence (the `+ - *` contract gate) --------
+    # CODEGEN_fw_contract_gate_excludes_fw_temp: `_fw_fixed_width_evidence`
+    # accepted only annotated names / store-proven locals / annotated fields,
+    # so `512 + <fw temp>` paid `mojo_add_words`, and the helper's DYN result
+    # then poisoned every later add in the chain. An fw temp is recorded ONLY
+    # by the native arms (proven-plain operands, never by a constant fold), so
+    # it is a contract value by construction — the same argument the bitwise
+    # recorder and the int-scalar cast already make with allow_const=False.
+    # This is the struct-fields doc's `base` chain, reduced to its arithmetic:
+    # `h * 16` was native before the fix, `512 + _t7` was not.
+    ("fw_temp_plus_constant_native", '''\
+def idx(chunk_key: Int64) -> Int64:
+    var h = Int(Int64(chunk_key) & 8191)
+    var base = 512 + h * 16
+    return base
+
+def main():
+    print(idx(1695))
+''',
+     '27632\n', [], ['mojo_add_words', 'mojo_mul_word']),
+    # The struct-fields probe shape end to end: the now-native `base` is a
+    # plain word, so it no longer trips the may-hold/dyn intercept and
+    # `self.blocks_base + base` goes native too. Before the contract-gate fix
+    # the field add paid the helper REGARDLESS of the field-read evidence,
+    # because the dyn `base` reached the intercept arm first.
+    ("fw_temp_plus_struct_field_probe_native", '''\
+struct Store:
+    var blocks_base: Int64
+
+def probe(self: Store, chunk_key: Int64) -> Int64:
+    var h = Int(Int64(chunk_key) & 8191)
+    var base = 512 + h * 16
+    return self.blocks_base + base
+
+def main():
+    var s = Store(512)
+    print(probe(s, 1695))
+''',
+     '28144\n', ['self->blocks_base'], ['mojo_add_words', 'mojo_mul_word']),
+    # SOUNDNESS: the `_fw_evidenced_operand` half is untouched, so a constant
+    # beside an UNPROVEN operand keeps the helper (the unbounded rule).
+    ("constant_plus_unproven_operand_dynamic", '''\
+def main():
+    x = 0
+    for _ in range(3):
+        x = 512 + x
+    print(x)
+''',
+     '1536\n', ['mojo_add_words'], []),
+    # SOUNDNESS: the contract WRAPS. `a * 16` is an in-range fw temp; the
+    # TEMP (not a stored local, which the contract gate already accepted
+    # through `_fw_locals`) beside a constant overflows int64 and must answer
+    # the wrap natively (-2**63), not the unbounded bignum. The unannotated
+    # callee keeps the distinction visible: before the gate accepted fw temps
+    # this printed 9223372036854775808 (the helper's bignum), after it wraps.
+    ("fw_temp_plus_constant_wraps", '''\
+def f(a: Int64):
+    return 16 + a * 16
+
+def main():
+    print(f(576460752303423487))
+''',
+     '-9223372036854775808\n', [], ['mojo_add_words']),
+    # Silent wrong answer `None + 1` on a maybe-none list slot (exit 0, `add: 1`): a live-row slot read
+    # of a heterogeneous list is maybe-none, and its None box must raise
+    # TypeError on `+` as CPython does (the comparison arms already do). The
+    # arithmetic arm used to hand the None box's word (0) to `mojo_add_words`
+    # and print `add: 1`, exit 0.
+    ("maybe_none_slot_add_raises", '''\
+def main():
+    vals = [9007199254740993, 9007199254740992.0, None]
+    try:
+        print("add:", vals[2] + 1)
+    except TypeError as e:
+        print(str(e))
+    print("done")
+main()
+''',
+     "unsupported operand type(s) for +: 'NoneType' and 'int'\ndone\n",
+     ['mojo_none_arith_guard'], []),
+    # A runtime-raised exception's `str(e)` is the bare detail, not the
+    # uncaught-traceback "ClassError: detail" form (the bug this pins):
+    # the zero-division, unpack and bytes-partition raisers are three
+    # different runtime helpers, and each used to store its class name in
+    # the message. CPython prints the bare text for all three.
+    ("runtime_raised_str_is_bare_detail", '''\
+def main():
+    x = 1
+    y = 0
+    try:
+        print(x // y)
+    except ZeroDivisionError as e:
+        print(str(e))
+    try:
+        a, b = [1]
+        print(a, b)
+    except ValueError as e:
+        print(str(e))
+    try:
+        print(b'a'.partition(b''))
+    except ValueError as e:
+        print(str(e))
+main()
+''',
+     "division by zero\n"
+     "not enough values to unpack (expected 2, got 1)\n"
+     "empty separator\n",
+     [], []),
+    # The not-implemented raiser behind an uncompiled-module call is the
+    # same shape: caught, `str(e)` is the bare detail.
+    ("runtime_not_implemented_str_is_bare_detail", '''\
+import argparse
+
+def main():
+    try:
+        p = argparse.ArgumentParser(description="demo")
+        print("constructed")
+    except NotImplementedError as e:
+        print(str(e))
+main()
+''',
+     "argparse.ArgumentParser: module 'argparse' is not compiled into "
+     "this binary\n",
+     [], []),
 ]
 
 
@@ -345,6 +1200,7 @@ def main():
     os.makedirs(tmp, exist_ok=True)
     failures = 0
     for name, src, want, must_have, must_not in CASES:
+        before = failures
         drv = os.path.join(tmp, f'int_native_{name}.mojo')
         with open(drv, 'w') as fh:
             fh.write(src)
@@ -379,7 +1235,7 @@ def main():
             if re.search(re.escape(frag) + r' ?\(', body_src):
                 print(f'FAIL {name}: emitted C still contains {frag!r}')
                 failures += 1
-        if failures:
+        if failures != before:
             continue
         # Build + run for the value assertions.
         exe = os.path.join(tmp, f'int_native_{name}')

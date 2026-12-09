@@ -14,7 +14,7 @@ import re
 from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
 from mojo.middle.types import _base_ctype
 import dataclasses
-from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, IdentExpr, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
+from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
 _WALK_FIELD_NAMES_CACHE: dict[type, tuple] = {}
 # Whether a node's CLASS is a dataclass, cached beside the field names for
 # the same reason and on the same key. `dataclasses.is_dataclass` is a pure
@@ -481,9 +481,25 @@ def _async_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) -> boo
                 continue
             if isinstance(v, IdentExpr):
                 continue
+            if isinstance(v, MemberExpr):
+                # `await self.c` / `await obj.c`: awaiting a stored
+                # handle held in a field -- the dynamic-await shape
+                # `_cpx_await_expr`'s non-call branch lowers through
+                # the type-erased `_mojoasync_DynAwaiter` (the handle
+                # word's producing unit is not statically known here).
+                continue
             if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and (v.func.member in known_async_names) and (not getattr(v, 'kwargs', None)):
                 continue
             if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and (v.func.member == 'wait') and (not v.args) and (not getattr(v, 'kwargs', None)):
+                continue
+            if isinstance(v, CallExpr) and isinstance(v.func, (IdentExpr, MemberExpr)):
+                # Allow awaiting a callable value passed with variable arity,
+                # e.g. contextlib's _exit_wrapper/callback(*args, **kwds),
+                # inner/func(*args, **kwds), or a plain call like
+                # `await cb(exc_type, exc, tb)`. The arity/delegation
+                # decision is deferred to runtime in _gen_cpp_async_unit
+                # and _cpp_try_unpack_call / _cpp_dyn_call_expr.
+                # (Bare `await <ident>` was already accepted here.)
                 continue
             return False
     return True
@@ -593,10 +609,52 @@ def _async_gen_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) ->
                 continue
             if _is_asyncio_sock_recv_call(n.value):
                 continue
+            if isinstance(n.value, (IdentExpr, MemberExpr)):
+                # `await c` / `await self.c` inside an async generator:
+                # the same stored-handle dynamic await plain async
+                # functions use (see _async_quick_eligible).
+                continue
             return False
     return True
 
-def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict | None=None) -> str | None:
+def async_method_key(struct_name: str, method_name: str) -> str:
+    """The `_async_api` key a compiled struct's `async def` METHOD is
+    registered under: `<Struct>.<method>`. A dot cannot occur in a Mojo
+    identifier, so a qualified key can never collide with a top-level
+    function's bare name, and two classes that each define `m` get two
+    keys (and two units, `_mojoasync_<Struct>_<m>`) instead of one slot
+    that the second definition silently overwrites. Written by module_gen's
+    async pass 2, read by `resolve_async_method_api` and cpp_core's await
+    arm -- the one place the spelling lives."""
+    return f"{struct_name}.{method_name}"
+
+
+def resolve_async_method_api(async_api: dict, method_name: str, recv_ctype: str | None) -> dict | None:
+    """The `_async_api` entry an `await <recv>.<method>(...)` dispatches to,
+    or None (the caller refuses the shape, it never guesses).
+
+    - Receiver's static type is a struct pointer (`A *`): only that struct's
+      own `<A>.<method>` entry can answer. A miss is None, NOT the entry of
+      some other class's `async def` of the same name -- that is the
+      wrong-unit dispatch this key scheme exists to prevent. A non-pointer
+      type (an int, a str...) can never be a struct method receiver, and its
+      `<T>.<method>` key cannot be registered, so it misses the same way.
+    - Receiver type unknown (None): answer only when exactly one registered
+      method unit carries that name, however many keys alias it (an
+      inherited method is registered under every subclass's key and is still
+      one unit). Two different units share the name -> None, which the
+      caller reports as an unsupported shape instead of emitting either.
+    """
+    if recv_ctype is not None:
+        if not TypeLattice.ends_in_star(recv_ctype):
+            return None
+        return async_api.get(async_method_key(_base_ctype(recv_ctype), method_name))
+    suffix = '.' + method_name
+    units = {id(v): v for k, v in async_api.items() if k.endswith(suffix)}
+    return next(iter(units.values())) if len(units) == 1 else None
+
+def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict | None=None,
+                      known: dict | None=None, recv_ctype: str | None=None) -> str | None:
     """Resolves `await <call>`'s contributed scalar type when `<call>` is a
     bare, no-argument call to ANOTHER async function this same module
     compile has already itself lowered to the C++20-coroutine path
@@ -609,13 +667,39 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
     statement via GimpleGen._cpp_stmt's own AwaitExpr case, never as a
     value-producing sub-expression — so a caller that reaches this helper
     with a sleep-shaped `e.value` still correctly falls through to None
-    (unsupported) below, exactly like any other unresolvable shape."""
+    (unsupported) below, exactly like any other unresolvable shape.
+
+    `known` (the unit's declared name -> ctype map, threaded by
+    _infer_simple_expr_ctype) widens this one more shape: `await <call>`
+    through a WORD-typed callable PARAMETER/local whose callee is NOT a
+    compiled async function this module knows. That dynamic call lowers
+    through the generic `_mojoasync_DynAwaiter` (see _cpx_await_expr's
+    parameter-callee fallback), whose `await_resume` yields ONE int64_t
+    word, so the awaited value contributes int64_t exactly like the
+    stored-handle shapes below. Real shape: Lib/contextlib.py's
+    `return await func(*args, **kwds)` in AsyncContextDecorator's `inner`.
+    A callee that is not such a word stays None — the honest refusal."""
     call = e.value
     if _is_asyncio_sock_recv_call(call):
         return 'int64_t'
+    # `await anext(g)`: an async generator VALUE's yielded word (only int64_t
+    # yields have one -- see _gen_cpp_async_generator_unit's agen_word gate).
+    if (isinstance(call, CallExpr) and isinstance(call.func, IdentExpr)
+            and call.func.name == 'anext' and len(call.args) == 1
+            and not getattr(call, 'kwargs', None)):
+        return 'int64_t'
     if isinstance(call, IdentExpr):
         return 'int64_t'
+    if isinstance(call, MemberExpr):
+        # `await self.c` / `await obj.c` -- a stored handle awaited
+        # through the type-erased dynamic awaiter, which returns one
+        # int64_t word (see `_cpx_await_expr`'s non-call branch).
+        return 'int64_t'
     if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and (call.func.member == 'wait') and (not call.args) and (not getattr(call, 'kwargs', None)):
+        return 'int64_t'
+    # `await g.athrow(exc)`: the next yielded word of the async generator
+    # VALUE (only int64_t yields have one -- the same gate as `anext` above).
+    if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and (call.func.member == 'athrow') and (len(call.args) == 1) and (not getattr(call, 'kwargs', None)):
         return 'int64_t'
     if isinstance(call, CallExpr) and isinstance(call.func, IdentExpr) and (call.func.name in ('create_task', 'create_raising_task')) and (len(call.args) == 1) and (not getattr(call, 'kwargs', None)):
         call = call.args[0]
@@ -624,9 +708,30 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
     if getattr(call, 'kwargs', None):
         return None
     if isinstance(call.func, IdentExpr):
-        if async_api is None:
-            return None
-        api = async_api.get(call.func.name)
+        api = async_api.get(call.func.name) if async_api is not None else None
+        if api is not None:
+            return api.get('value_ctype')
+        # A word-typed callable parameter/local -- a DYNAMIC awaitable call,
+        # not a compiled async function this module knows by name. The
+        # lowering drives it through the generic `_mojoasync_DynAwaiter`
+        # (see _cpx_await_expr's parameter-callee fallback), whose
+        # `await_resume` yields ONE int64_t word, so the awaited value
+        # contributes int64_t exactly like the stored-handle shapes above.
+        # `known` is the same name -> ctype map `_cpp_dyn_call_expr`'s gate
+        # reads (`gen._cpp_declared`); a word/cstr entry is that gate's
+        # word test. When the callee is not such a word (truly unknown), this
+        # stays None and the honest refusal stands -- and if the emission side
+        # does not in fact produce a DynAwaiter for it, that emission refuses
+        # first (body lowering runs before this value-ctype walk), so the
+        # looser inference here can never yield a wrong-but-compiled module.
+        if known is not None and TypeLattice.is_word_or_cstr(known.get(call.func.name)):
+            return 'int64_t'
+        return None
+    # Step J: `await <recv>.<method>(...)` -- a compiled async METHOD, resolved
+    # through its receiver's static type exactly as _cpx_await_expr's
+    # MemberExpr arm resolves it (see resolve_async_method_api).
+    if isinstance(call.func, MemberExpr) and (async_api is not None):
+        api = resolve_async_method_api(async_api, call.func.member, recv_ctype)
         return api.get('value_ctype') if api else None
     if isinstance(call.func, SubscriptExpr) and isinstance(call.func.obj, IdentExpr) and (closure_api is not None):
         api = closure_api.get(call.func.obj.name)
@@ -1344,7 +1449,10 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
             return 'int64_t'
         return 'char *'
     if isinstance(e, AwaitExpr):
-        return _await_call_ctype(e, async_api, closure_api)
+        _recv_ct = None
+        if isinstance(e.value, CallExpr) and isinstance(e.value.func, MemberExpr):
+            _recv_ct = _infer_simple_expr_ctype(e.value.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype, module_global_types)
+        return _await_call_ctype(e, async_api, closure_api, known, recv_ctype=_recv_ct)
     return None
 
 def _c_to_cpp_scalar_type(ctype: str) -> str:
@@ -2113,7 +2221,15 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                 continue
             if n.value is None:
                 continue
-            t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, module_global_types=module_global_types)
+            # `self_struct_ctype` forwarded exactly as the YieldExpr arm
+            # above does: a bare `return self` in a METHOD resolves the
+            # receiver's real struct-pointer type (Lib/contextlib.py's
+            # `async def __aenter__(self): return self`), not None --
+            # without it the ReturnStmt arm dropped the one argument that
+            # tells `_infer_simple_expr_ctype` what `self` is, so the
+            # async unit's value-ctype walk came back None and the whole
+            # function was refused.
+            t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
             if t is None:
                 return None
             if ctype is None:
@@ -2566,7 +2682,11 @@ def expr_provably_str(e) -> bool:
     answer widens a parameter's evidence — must have exactly one
     implementation, or the two callers can disagree about whether a `char *`
     was observed and the disagreement is invisible."""
-    if isinstance(e, (StringLiteral, TstringLiteral)):
+    if isinstance(e, StringLiteral):
+        # NOT TstringLiteral: a t-string's runtime value is a Template,
+        # not a str, so it proves nothing about a str slot — saying it
+        # did widened evidence collectors to treat the template pointer
+        # as `char *` text.
         return True
     if isinstance(e, BinaryOp):
         if e.op == '%':

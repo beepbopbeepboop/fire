@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_compiled_output_diverges-part1, GIR_selfhost_compiled_output_diverges-part2, GIR_selfhost_compiled_output_diverges-part4 (part3 landed: no `_KindRow` for an all-`i` list, pinned by `test_ptr_registry.py --group kinds_table`; part4 landed: a bare value-discarding statement call frees a fresh result, pinned by `test_statement_call_result_free.py`; part5 landed: `print(x)` frees a fresh argument temp, pinned by `test_print_frees_fresh_temp.py`)
+
 # GIR: the self-hosted compiler's output diverges from the reference's
 
 Found 2026-11-25 while making `selfhost` (the gate job) green. The binary now builds, links,
@@ -351,7 +353,8 @@ make that decision. `g(x=None)` (a default) and a local copy both work, so this 
 argument binding. Next round: find the box-holding-parameter decision (`boxed_param_names` /
 `param_default_none_names` / `_infer_param_types`' `None` evidence) that the compiled compiler does not
 reach, and the SIGSEGV in the four class programs should go with it. The `None` representation itself
-is `bugs/mid/GIR_stage5c_none_representation.md`, so the fix belongs to that vocabulary.
+is the stage-5c vocabulary — landed 2026-12-02, its doc deleted with the fix, the decision rules
+living on in test_gimple_runner's stage5c cases — so the fix belonged to that vocabulary.
 
 ## Status 2026-12-04 — the compiled compiler builds and runs again: corpus 2 -> 14 of 18 identical
 
@@ -418,8 +421,8 @@ not recorded), classes_12 (27: field `value` typed `int64_t` instead of `char *`
 evidence through a default-None parameter), containers_20 (38), classes_14 (73), classes_38 (86).
 
 Verification: compile_stdlib `FAILED: 30 (0 expected, 30 unexpected)` — the same 30 at upstream
-commit 0578c9397 in a clean worktree (all `t"..."` uses; upstream's open
-bugs/CODEGEN_PEP750_tstring_gimple_lowering.md), so this work adds none; build_stdlib_dylib builds
+commit 0578c9397 in a clean worktree (all `t"..."` uses; upstream's open PEP 750 t-string
+gimple-lowering bug), so this work adds none; build_stdlib_dylib builds
 (16 modules skipped); test_ownership_check 40/40, test_tsolve OK, test_type_lattice_predicates pass;
 test_type_string_ratchet and test_gimple_lint each have failures that this work did not add (0 added
 `gen._emit(`/`endswith('*')` lines since 0578c9397). Not run: bootstrap / gate (owner's call).
@@ -457,7 +460,7 @@ identity), emit_infra `_elem_of`, emit_loops `_get_actual_type`; or stop storing
 `_actual_types` (declared `dict[str, str]`). Probe with `k6`/`k7`-shaped files after each step.
 
 Verification (no gate/bootstrap run): compile_stdlib `FAILED: 30 (0 expected, 30 unexpected)` — identical to
-upstream commit 0578c9397 in a clean worktree (all `t"..."`, bugs/CODEGEN_PEP750_tstring_gimple_lowering.md);
+upstream commit 0578c9397 in a clean worktree (all `t"..."`, the PEP 750 t-string gimple-lowering bug);
 build_stdlib_dylib 16 modules skipped, built; test_ownership_check 40/40; test_tsolve OK;
 test_type_lattice_predicates 0 failures; test_link_mode 57/57; `c_oracle check` 288 programs + 35 coroutine
 programs identical; test_gimple_lint 2 failures not from this work (`2 binary operations are spelled as

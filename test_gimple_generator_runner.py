@@ -1059,6 +1059,54 @@ main()
 """)
 
 
+def run_generator_tuple_unpack_reused_target_tests():
+    # The same reused-name defect as `run_sibling_loop_value_kind_tests`, but
+    # for a tuple-yielding generator: `_emit_generator_tuple_unpack` declared
+    # the target with `_declare_var`, which is first-decl-wins, and then chose
+    # the slot ACCESSOR from the name's EXISTING type (`vt`) instead of the
+    # slot's own static type. So a name an earlier loop had bound to a string
+    # read a boxed-word slot with `mojo_list_get_int` into a `char *` (printed
+    # the list pointer's bytes), and a name an earlier loop had bound to a list
+    # read an int/float/string slot through a `MojoList *` (SIGSEGV, or a
+    # pointer printed as a float). Each generator alone was always right; the
+    # defect needs the sibling loop that owns the stale declaration.
+    #
+    # Every case is oracle-compared against CPython on the same source.
+    for _case, _first, _yield_src in (
+            # An earlier string loop leaves `row` a `char *`; the slot's own
+            # static type is the int64_t default (a list literal at the yield
+            # site), which the generator boxes at run time.
+            ('str_then_word_list_slot', "['a']", "[1, 2]"),
+            # An earlier string loop leaves `row` a `char *`; a double slot
+            # must not be truncated through it.
+            ('str_then_double_slot', "['a']", "1.5"),
+            # An earlier list loop leaves `row` a `MojoList *`; the string and
+            # int slots must not be read through that pointer.
+            ('list_then_str_slot', "[[1]]", "'z'"),
+            ('list_then_int_slot', "[[1]]", "1"),
+            # An earlier int loop leaves `row` an `int64_t`; a double slot must
+            # not be coerced to an int word.
+            ('int_then_double_slot', "[1]", "1.5"),
+            # An earlier double loop leaves `row` a `double`; a string slot
+            # must not be stored as a double.
+            ('double_then_str_slot', "[1.5]", "'z'"),
+    ):
+        src = (
+            "def gen():\n"
+            f"    yield ({_yield_src}, 'f1')\n"
+            "\n"
+            "def main():\n"
+            f"    for row in {_first}:\n"
+            "        pass\n"
+            "    for row, fname in gen():\n"
+            "        print(row, fname)\n"
+            "\n"
+            "main()\n"
+        )
+        test_generator_matches_cpython(
+            'tuple_unpack_target_reused_' + _case, src, src)
+
+
 def run_next_return_position_tests():
     # `next(<generator>)` in a function's RETURN position used to be typed as
     # the scalar BOX, so the enclosing function declared `int64_t h(void)` and
@@ -1816,6 +1864,83 @@ def _regression_tables_module_qualified_tuple_for():
             "\n"
             "main()\n"),
         "x,y\na\nb\nc\n")
+
+
+def _regression_scriptutil_omitted_kwonly_pointer_defaults():
+    # COMPILE_FAIL_Tools_c-analyzer_c_common_scriptutil (rescued 2026-12-08):
+    # c_common/scriptutil.py's `_iter_filenames` delegates to
+    # `fsutil.process_filenames(filenames, relroot=relroot)` — the sibling
+    # module's generator taking keyword-only `start=None`, `include=None`,
+    # `exclude=None`, `relroot=USE_CWD` — OMITTING three of them. The
+    # callee's body rebinds `include`/`exclude` to sets and `start` to a
+    # string, so body inference widens its `_start` entry's slots to
+    # `MojoSet *`/`char *`, and the extern "C" declaration emitted for this
+    # very call (from the same api entry) says exactly that. The coroutine
+    # body's shared argument binder (`_cpp_generator_call_slot_pairs`)
+    # padded the omitted slots with `mojo_box_none()` — an int64_t — WITHOUT
+    # consulting the slot's declared ctype (every other padding site passes
+    # `param_ctype`), so g++ rejected the construction:
+    #
+    #     error: invalid conversion from 'int64_t' {aka 'long long int'}
+    #       to 'MojoSet*' [-fpermissive]
+    #
+    # and the one consumer that casts instead of rejecting
+    # (`_cpp_emit_generator_start_expr`) silently handed the callee a
+    # non-NULL garbage pointer where Python passes None. The pad now types
+    # `= None` against the slot's declared ctype: a null pointer on a
+    # pointer slot, the None box on a word slot (unchanged).
+    #
+    # The fixture is the real shape, minimized to ONE module: the foreign-
+    # package harness links only A3-lowered sibling generators (an A3
+    # generator's body lands in the entry's own compile; a cpp-path sibling
+    # is a separate linked object the harness does not build), and an A3
+    # callee types every parameter as an int64_t word — the pointer slots
+    # this bug needs only exist on the cpp path. So both generators live in
+    # the entry: `process_filenames` is cpp-path (the `relroot=USE_CWD`
+    # module-constant default is unrepresentable, exactly as in the real
+    # fsutil.py) with include/exclude widened to `MojoSet *` and `start` to
+    # `char *` by its body, and `_iter_filenames` is cpp-path (its own
+    # `tag=USE_CWD` kwonly default) delegating with only `relroot=`. The
+    # real cross-module spelling (`fsutil.process_filenames(...)`) resolves
+    # through the same shared binder; the padding under test is identical.
+    SRC = """\
+USE_CWD = '.'
+
+
+def process_filenames(filenames, *, start=None, include=None, exclude=None,
+                      relroot=USE_CWD):
+    if start:
+        start = start + '/fixed'
+    if include:
+        include = set(v for v in include)
+    if exclude:
+        exclude = set(v for v in exclude)
+    for filename in filenames:
+        yield filename
+
+
+def _iter_filenames(filenames, process, relroot, *, tag=USE_CWD):
+    if process is None:
+        yield from process_filenames(filenames, relroot=relroot)
+        return
+    for filename in filenames:
+        yield filename
+
+
+def filter_filenames(filenames, relroot):
+    for filename in _iter_filenames(filenames, None, relroot):
+        yield filename
+
+
+def main():
+    for filename in filter_filenames(['a.py', 'b.py'], '.'):
+        print(filename)
+
+
+main()
+"""
+    test_generator_matches_cpython(
+        "scriptutil_omitted_kwonly_pointer_defaults", SRC, SRC)
 
 
 def _cpp_coroutine_builtin_module_constant():
@@ -6397,11 +6522,11 @@ main()
 
 def run_tagged_for_target_bind_tests():
     # A name bound to a tagged generator word (the loop target's box) and also
-    # to a container value is refused: no representation holds both. The
-    # refusal names the name, the container C type, and the two binding shapes
-    # (direction 2: tagged word elsewhere, container store here). Direction 1
-    # (container-typed name stored a tagged word) raises at the same site with
-    # the symmetric wording.
+    # to a container value used to be refused: no representation was thought
+    # to hold both. It is one now: the name is box-holding (`mixed_box_name`),
+    # and the container lives in the box slot as its bare pointer word, read
+    # back by kind. Both directions (the tagged loop first, or the container
+    # store first) must compile and print the CPython answer.
     _container_mixed = """\
 def g():
     yield 1
@@ -6412,26 +6537,26 @@ def main():
     for v in g():
         x = v
         print(x)
-    print(len(x))
+    print(x)
 main()
 """
-    global _PASS, _FAIL
-    try:
-        gimple_codegen.compile_to_gimple_with_cpp(_container_mixed, do_imports=False)
-        print("FAIL  tagged_for_target_container_mixed_refused: expected a refusal, but it compiled")
-        _FAIL += 1
-    except Exception as e:
-        _msg = str(e)
-        _ok = ("cannot also hold a value of another C type" in _msg
-               and "'x'" in _msg and "MojoList *" in _msg
-               and "tagged generator word elsewhere" in _msg
-               and "container value" in _msg and "here" in _msg)
-        if _ok:
-            print("PASS  tagged_for_target_container_mixed_refused")
-            _PASS += 1
-        else:
-            print(f"FAIL  tagged_for_target_container_mixed_refused: refused with the wrong reason: {e}")
-            _FAIL += 1
+    test_generator_matches_cpython("tagged_for_target_container_mixed",
+                                   _container_mixed, _container_mixed)
+    _container_after = """\
+def g():
+    yield 1
+    yield "a"
+def main():
+    x = 0
+    for v in g():
+        x = v
+    x = [3, 4]
+    print(len(x))
+    print(x)
+main()
+"""
+    test_generator_matches_cpython("tagged_for_target_container_store_after",
+                                   _container_after, _container_after)
     # A for-loop TARGET over a kind-mixed generator, copied to a name
     # (`x = v`), must keep the yield's kind exactly as `x = next(g)` does
     # (run_tagged_word_bind_tests). The copy used to unwrap the box with
@@ -6627,23 +6752,10 @@ main()
     test_generator_matches_cpython("tagged_for_target_copy_into_float", _mixed_float, _mixed_float)
     test_generator_matches_cpython("tagged_for_target_plain_float_store_after_copy",
                                    _mixed_after, _mixed_after)
-    # A name bound to a tagged generator word cannot also hold a container
-    # (the box has no container constructor/kind). The refusal must name the
-    # container binding rather than describing it as str/float.
-    # CODEGEN_tagged_generator_mixed_type_container (option 2, resolved).
-    test_generator_refused("tagged_generator_mixed_type_container_refused", """\
-def g():
-    yield 1
-    yield None
-    yield 2
-def main():
-    x = [1, 2]
-    for v in g():
-        x = v
-        print(x)
-    print(len(x))
-main()
-""", "container or pointer value")
+    # A name bound to a tagged generator word and to a container is no longer
+    # refused: the container is carried in the box slot (see
+    # `tagged_for_target_container_mixed` above, the same shape, pinned against
+    # CPython). The old "container or pointer value" refusal is gone with it.
 
 def run_cpp_send_tests():
     # `it.send(v)` on a generator compiled by the C++20 backend (MOJO_CORO=cpp).
@@ -7416,6 +7528,7 @@ def run_tests():
     run_next_method_tests()
     run_next_return_position_tests()
     run_sibling_loop_value_kind_tests()
+    run_generator_tuple_unpack_reused_target_tests()
     run_unary_minus_received_float_tests()
     run_module_global_generator_tests()
     run_nested_generator_capture_tests()
@@ -8639,6 +8752,26 @@ def main():
     for x in r.gen(2):
         print(x.val)
 """, "42\n43\n")
+
+    # The same integer-keyed dict, written AND read inside a compiled
+    # generator body: the set and the get must agree on the key domain (the
+    # `_kw` twins, not a stringified key), and a missing key falls to the
+    # default.
+    test_generator_stdout("generator_int_key_dict_set_then_get", """\
+def gen():
+    d: dict[Int, Int] = {}
+    for i in range(3):
+        d[i] = i * 10
+    for i in range(3):
+        yield d[i]
+    yield d.get(7, -1)
+
+def main():
+    for v in gen():
+        print(v)
+
+main()
+""", "0\n10\n20\n-1\n")
 
     # `cls.method(...)` call inside a compiled @classmethod generator —
     # resolved purely by NAME (the enclosing struct's own real compiled
@@ -9867,6 +10000,101 @@ def main():
 main()
 """)
 
+    # The nested-tuple slot used as a VALUE, not only destructured
+    # (bug:CODEGEN_tagged_nested_tuple_slot_read_as_a_value). The producer's
+    # slot word is a private `[tag, word, ...]` pair list, so an ordinary use
+    # of the slot leaked the layout: printing `row` spelled `[0, 1, 0, 2]`
+    # instead of `(1, 2)`, and `a, b = row` read the 4-slot pair list as the
+    # tuple and raised ValueError. `_emit_generator_tuple_unpack` now converts
+    # the box ONCE into an ordinary tuple-marked `MojoList *`
+    # (`mojo_tagged_tuple_unbox`), so printing, `len`, iteration and
+    # destructuring are the plain tuple consumers.
+    test_generator_matches_cpython("nested_tuple_slot_prints_and_destructures_as_a_tuple", """\
+def gen():
+    yield ((1, 2), 'f1')
+
+def main():
+    for row, fname in gen():
+        print(row, fname)
+        a, b = row
+        print(a, b)
+        print(len(row))
+main()
+""", """\
+def gen():
+    yield ((1, 2), 'f1')
+
+def main():
+    for row, fname in gen():
+        print(row, fname)
+        a, b = row
+        print(a, b)
+        print(len(row))
+main()
+""")
+
+    # The same VALUE view when the inner kinds (and the arity, via the
+    # `scan_opcodes` case above) vary per site: a str, a float, a None and a
+    # nested list must each keep its own kind through print, `len`,
+    # iteration and a destructuring bind.
+    test_generator_matches_cpython("nested_tuple_slot_value_view_mixed_kinds", """\
+def gen():
+    yield (1, 2), 'a'
+    yield ('x', 2.5), 'b'
+    yield (None, [1, 2]), 'c'
+
+def main():
+    for row, tag in gen():
+        print(row, tag)
+        print(len(row))
+        for x in row:
+            print(x)
+        a, b = row
+        print(a, b)
+main()
+""", """\
+def gen():
+    yield (1, 2), 'a'
+    yield ('x', 2.5), 'b'
+    yield (None, [1, 2]), 'c'
+
+def main():
+    for row, tag in gen():
+        print(row, tag)
+        print(len(row))
+        for x in row:
+            print(x)
+        a, b = row
+        print(a, b)
+main()
+""")
+
+    # The value view with the arity varying across sites (modulefinder's
+    # real `(name,)` / `(name, name)` / `(level, name, name)` shapes): the
+    # converted tuple's own length is what print/repr walks, so each row
+    # keeps the shape its yield site produced.
+    test_generator_matches_cpython("nested_tuple_slot_value_view_arity_varies", """\
+def scan():
+    yield 'store', ('mod',)
+    yield 'absolute_import', ('mod', 'mod')
+    yield 'relative_import', (2, 'mod', 'mod')
+
+def main():
+    for what, args in scan():
+        print(what, args)
+main()
+""", """\
+def scan():
+    yield 'store', ('mod',)
+    yield 'absolute_import', ('mod', 'mod')
+    yield 'relative_import', (2, 'mod', 'mod')
+
+def main():
+    for what, args in scan():
+        print(what, args)
+main()
+""")
+
     # str | None slot: `is None` on the nil slot must test true.
     test_generator_stdout("gen_tuple_slot_str_or_none", """\
 def parse(n: Int):
@@ -10976,6 +11204,7 @@ def main():
     _regression_for_over_file_object()
     _regression_raise_mixed_tuple_literal_in_generator()
     _regression_tables_module_qualified_tuple_for()
+    _regression_scriptutil_omitted_kwonly_pointer_defaults()
     _cpp_coroutine_builtin_module_constant()
     _cpp_coroutine_exc_ctor_value()
 

@@ -50,6 +50,11 @@
 #ifdef MOJO_GC
 
 #include <time.h>
+#include <pthread.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#endif
 
 /* ── the block table ──────────────────────────────────────────────────── */
 

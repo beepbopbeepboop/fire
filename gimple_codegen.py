@@ -157,9 +157,11 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_list_set_int':          'void',
     'mojo_list_set_double':       'void',
     'mojo_list_set_str':          'void',
+    'mojo_list_set_word':         'void',
     'mojo_list_insert_int':       'void',
     'mojo_list_insert_double':    'void',
     'mojo_list_insert_str':       'void',
+    'mojo_list_insert_word':      'void',
     'mojo_list_slice':            'MojoList *',
     'mojo_list_concat':           'MojoList *',
     # dict
@@ -220,6 +222,7 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_set_iter_next':         'int',
     'mojo_set_iter_val_int':      'int64_t',
     'mojo_set_iter_val_str':      'char *',
+    'mojo_set_iter_val_boxed':    'int64_t',
     'mojo_set_iter_free':         'void',
     # string
     'mojo_str_new':               'MojoStr *',
@@ -264,6 +267,7 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_bytes_word_eq':         'int',
     'mojo_bytes_truthy':          'int',
     'mojo_bytes_repr':            'char *',
+    'mojo_set_bytes_slot_repr':   'char *',
     'mojo_bytes_concat':          'MojoBytes *',
     'mojo_bytes_repeat':          'MojoBytes *',
     'mojo_bytes_slice':           'MojoBytes *',
@@ -1226,6 +1230,18 @@ class GimpleGen:
         # generator, concatenated into self.generated_cpp at the end of
         # gen_module once the common preamble is known.
         self._generator_cpp_units: list[str] = []
+        # String literals THIS module's cpp companion units emit as WORDS
+        # (a yielded value, a dict-literal key, a signature default, an
+        # exception message), recorded by `_cpp_note_str_literal`
+        # (cpp_core.py) at each emission site. A bare __TEXT literal is "an
+        # integer" to `mojo_boxed_is_str` -- sound by provenance: a registered
+        # literal or a live heap block -- so one of these literals that reaches
+        # a container repr or a dict/set kind test prints as its own ADDRESS in
+        # decimal instead of its text. `_gmp_emit_generator_cpp_units`
+        # registers the whole set with the runtime at startup
+        # (`_mojogen_str_pool_reg`), the companion unit's mirror of the
+        # ordinary path's `_str_pool` / `__mojo_register_str_pool`.
+        self._cpp_str_literals: set[str] = set()
         # C temp-var name (as returned by _lower_call's `<base>_start ()`
         # construction) -> that generator's _generator_api entry — lets any
         # later consumer of the resulting 'MojoGenerator *' value (a `for`
@@ -1328,6 +1344,21 @@ class GimpleGen:
         # satisfies them at link time. Sorted at emission for deterministic
         # (CAS-cache-stable) output.
         self._cpp_xmod_generator_refs: dict[str, dict] = {}
+        # Async generator VALUE constructors (`<base>_start` of an
+        # `_async_gen_api` entry with agen_word) this module's coroutine bodies
+        # call, keyed by base -> param ctypes. Drives the extern "C" declarations
+        # in generated_cpp's preamble, since a consumer unit can precede the
+        # generator's own definition in the same translation unit.
+        self._cpp_agen_start_refs: dict[str, list] = {}
+        # Compiled ASYNC functions named as a generator-signature default
+        # or read as a value inside a coroutine body (`@@FNVALUE`
+        # placeholders resolved to `<base>_start` at assembly,
+        # module_gen._cpp_resolve_fnvalue_word): base -> param ctypes. Drives
+        # the extern "C" declarations ahead of the companion units.
+        self._cpp_fnvalue_start_refs: dict[str, list] = {}
+        # Set by _gen_cpp_async_generator_unit: whether the unit it just built
+        # has a value word (int64_t yields only). Read at registration.
+        self._cpp_last_agen_word: bool = False
         # Concatenated .cpp text (one C++20 translation unit) for every
         # supported generator in this module, or '' if none. Set at the very
         # end of gen_module, once the API is fully known — the caller
@@ -1675,6 +1706,27 @@ class GimpleGen:
         # lets `member in gen.struct_field_types[sn]` / `_known_field_type`
         # work in the compiled compiler.
         self._field_annotations: dict[str, str] = {}
+        # BUG CODEGEN_fw_provenance_struct_fields: the demotion set of
+        # fixed-width-provenance struct fields — `"Struct.field"` keys whose
+        # fw evidence `_fw_evidenced_operand`'s source 7 would otherwise give
+        # (an `_FW_INT_DTYPE_ANN`-annotated field read), because some store in
+        # the program wrote a value that is not provably a plain int64 word (a
+        # bignum box, a call result, a dynamic expression). A demoted field's
+        # reads keep the overflow-checked helper, so a bignum stored into an
+        # `Int64`-annotated field still answers the bignum instead of going
+        # native on a box pointer (the silent-corruption class). Populated by
+        # the pre-lowering census (`module_gen._gmp_fw_field_census`, the
+        # complete answer — it sees EVERY store before any body is lowered, so
+        # a read in an earlier function cannot miss a later function's
+        # demoting store) AND reinforced at lowering time by the field-store
+        # hooks (emit_stmts' AssignStmt/AugAssign member branches — the
+        # `_write_dest` central-discard reasoning applied to fields).
+        # Monotone: stores only ever ADD keys here; a plain store never
+        # re-asserts (the census may have demoted the field on a store this
+        # hook's context cannot see). PROGRAM-scoped like `_field_annotations`
+        # — NOT reset by `_reset_func` and NOT in the lambda-lift FuncState
+        # snapshot: a field's provenance outlives any one function body.
+        self._fw_field_demoted: set = set()
         # Function names whose `func_param_types` entry was set by this
         # file's own "self-host hardcoded struct tables" block (below, e.g.
         # `Scope___init__`) and must NOT be silently overwritten by the
@@ -1862,10 +1914,14 @@ class GimpleGen:
         # slot types to a call site EMITTED LATER, which a per-function
         # reset would erase between the two.
         self._return_slot_types: dict[str, list] = {}
-        # Functions whose `return`s state DIFFERENT per-slot C types. No
-        # single static answer exists for those, so `_return_slot_types`
-        # carries none and the call site reads the value through the runtime
-        # kinds row; see the withdrawal in emit_stmts' return handler.
+        # Functions whose `return`s state UNJOINABLE per-slot C types
+        # (different arity, or a slot whose storage class varies between
+        # arms; see `_join_return_slot_types` in emit_stmts). No single
+        # static answer exists for those, so `_return_slot_types` carries
+        # none and the call site reads the value through the runtime kinds
+        # row; see the withdrawal in emit_stmts' return handler. A mere
+        # spelling disagreement inside the integer word joins per slot and
+        # never lands a function here.
         self._return_slot_types_conflict: set = set()
         # Functions that RETURN a word of unknown kind (a dyn read, a boxed
         # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`
@@ -1876,6 +1932,16 @@ class GimpleGen:
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.
         self._return_ann_slot_types: dict[str, list] = {}
+        # Fw-returning callee keys (free name or `Struct_method`): every return
+        # in the callee's own body is fixed-width by construction, so a call
+        # to it is fw evidence. See emit_exprs.record_fw_return_fns. Module
+        # scope for the same reason as `_return_ann_slot_types`.
+        self._fw_return_fns: set = set()
+        # The subset of `_fw_return_fns` whose definition was IMPORTED into
+        # this compile (inlined from another module): the only keys a
+        # module-qualified call (`M.f(...)`) may evidence, so an extern
+        # callee can never borrow a same-named own def's registration.
+        self._fw_return_imported_fns: set = set()
         # The protected regions (`try` / `with` bodies) whose exits rewrite
         # emitted lines; see emit_infra.EmitFrame.
         self._emit_frames: list = []
@@ -1913,6 +1979,19 @@ class GimpleGen:
         self._fw_locals: set = set()
         self._fw_temps: set = set()
         self._fw_block_frames: list[dict] = []
+        # Module-scoped fw provenance (CODEGEN_fw_provenance_module_globals):
+        # `(module, name)` pairs PROVEN to hold a plain int64 word at every
+        # read — an annotated fixed-width top-level declaration whose EVERY
+        # write in its module (top-level and inside every function) is
+        # fw-preserving, decided by a whole-module pre-scan in
+        # `gen_module_impl` BEFORE any body is lowered (a lowering-order
+        # discard could not be sound across functions: the writer may
+        # lower after the reader). Read-only during lowering —
+        # never reset per function (it is not a per-function table like
+        # `_fw_locals` above) and never snapshot-restored; entries are
+        # added atomically per module by the scan. Readers in
+        # `emit_exprs` consult it via `_fw_global_read`.
+        self._fw_globals: set = set()
         self._device_kernels: dict[str, bool] = {}
         self._device_parts: list[str] = []
         self._device_launch_args: dict = {}
@@ -2625,6 +2704,12 @@ class GimpleGen:
         self._genexp_list_locals: dict[str, str] = {}
         self._param_generator_api: dict = {}
         self._all_async_fn_names: set = set()
+        # Bare names a coroutine body may name as an async-function VALUE
+        # (`f = known_cb`): free async functions and async closures, never a
+        # struct method or an async generator. Populated once per module by
+        # gen_module's early function scan; read by
+        # `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
+        self._cpp_async_value_names: set = set()
         self._bound_method_ret_types: dict = {}
         # Any callable VALUE -> that callee's real return type; see
         # emit_infra._reset_func's `_callable_ret_types` entry.
@@ -3196,6 +3281,13 @@ class GimpleGen:
         # `_char_to_cstr`'s word_ok branch, the one consumer.
         self._fresh_str_tmps: set = set()  # see emit_infra._emit_str_cat
         self._fresh_vals: set = set()  # see emit_infra.is_fresh_container_operand
+        # `current_func_name` -> whether every `return` of that struct's
+        # `__repr__` so far handed back a FRESH string. The repr shim reads it
+        # to decide if the user's result is ours to free (module_gen's
+        # `_repr_shim_tail`). Keyed by the method's own C-side function name;
+        # ANDed by `_gen_stmt_ReturnStmt`, so a single non-fresh path (a
+        # literal, a field, a bare `return`) keeps the whole method unowned.
+        self._repr_returns_fresh: dict = {}
         # TEMP names holding a FRESH CLOSURE a vetted call returned (the
         # caller-side counterpart of `_closure_vals`'s local lambdas): the callee
         # passed returns_fresh_closure, so the local bound to the result may own
@@ -3908,6 +4000,11 @@ class GimpleGen:
         # Class prototypes published for the prototype section, and the
         # Struct_method -> parameter-names table they are registered with.
         self._method_param_names: dict = {}
+        # The starred-spelling twin of `_method_param_names` (see
+        # module_gen.gen_module_impl). Written by the method-signature pass,
+        # which the imported-struct path (emit_funcs) can reach before any
+        # gen_module_impl has reset it, so it must exist from construction.
+        self._full_param_names: dict = {}
         self._published_class_defs: list = []
         self._published_class_keys: set = set()
         # Per-module tables that deliberately persist across the modules of
@@ -4010,6 +4107,9 @@ class GimpleGen:
         'mojo_class_getattr_default': ('int64_t', ['int64_t', 'char *', 'int64_t']),
         'mojo_class_delattr':  ('void', ['int64_t', 'char *']),
         'mojo_type_new':       ('int64_t', ['char *']),
+        'mojo_word_is_type_value': ('int', ['int64_t']),
+        'mojo_try_type_create3': ('int', ['int64_t', 'int64_t', 'int64_t', 'int64_t', 'int64_t *']),
+        'mojo_class_mark_type_subclass': ('void', ['int64_t']),
         'mojo_type_add_base':  ('void', ['int64_t', 'int64_t']),
         'mojo_type_add_bases_from_list': ('void', ['int64_t', 'MojoList *']),
         'mojo_classobj_tag':   ('int64_t', ['int64_t']),
@@ -4133,6 +4233,7 @@ class GimpleGen:
         'mojo_box_double':           ('double',    ['int64_t']),
         'mojo_box_int':              ('int64_t',   ['int64_t']),
         'mojo_int_of_word':          ('int64_t',   ['int64_t']),
+        'mojo_int_of_double':        ('int64_t',   ['double']),
         'mojo_box_word':             ('int64_t',   ['int64_t']),
         'mojo_truthy_word':          ('int',       ['int64_t']),
         'mojo_list_set_kinds':       ('void',      ['MojoList *', 'const char *']),
@@ -4512,8 +4613,11 @@ class GimpleGen:
         'mojo_list_remove_at':   ('void',       ['MojoList *', 'int64_t']),
         'mojo_list_remove_str':  ('void',       ['MojoList *', 'char *']),
         'mojo_list_remove_int':  ('void',       ['MojoList *', 'int64_t']),
+        'mojo_list_remove_double': ('void',     ['MojoList *', 'double']),
+        'mojo_list_count_double': ('int64_t',   ['MojoList *', 'double']),
         'mojo_list_index_str':   ('int64_t',    ['MojoList *', 'char *']),
         'mojo_list_index_int':   ('int64_t',    ['MojoList *', 'int64_t']),
+        'mojo_list_index_double': ('int64_t',   ['MojoList *', 'double']),
         'MojoList_index':        ('int64_t',    ['MojoList *', 'int']),
         # Scope methods — name is always char*, value is boxed int
         'Scope_define':          ('void',       ['Scope *', 'char *', 'int']),
@@ -5881,8 +5985,8 @@ class GimpleGen:
         return glo._gen_for_bytes(self, var, it_val, body)
     def _gen_for_memoryview(self, var: str, it_val: str, body: list):
         return glo._gen_for_memoryview(self, var, it_val, body)
-    def _gen_for_dict(self, var: str, it_val: str, body: list, shadow_name: str | None=None, int_keys: bool=False, split_key: bool=True):
-        return glo._gen_for_dict(self, var, it_val, body, shadow_name, int_keys, split_key)
+    def _gen_for_dict(self, var: str, it_val: str, body: list, shadow_name: str | None=None, int_keys: bool=False, split_key: bool=True, mixed_keys: bool=False):
+        return glo._gen_for_dict(self, var, it_val, body, shadow_name, int_keys, split_key, mixed_keys)
     def _gen_for_set(self, var: str, it_val: str, body: list, shadow_name: str | None=None):
         return glo._gen_for_set(self, var, it_val, body, shadow_name)
     def _gen_lifted_closure(self, ci: ClosureInfo, outer_name: str=None) -> str:
@@ -6172,8 +6276,8 @@ class GimpleGen:
         return gca._cpp_struct_ptr_local(self, name)
     def _cpp_is_callable_value_expr(self, node) -> bool:
         return gca._cpp_is_callable_value_expr(self, node)
-    def _cpp_dict_key_expr(self, idx_node, idx_cpp: str) -> str:
-        return gca._cpp_dict_key_expr(self, idx_node, idx_cpp)
+    def _cpp_dict_key_access(self, idx_node, idx_cpp: str) -> tuple[str, str]:
+        return gca._cpp_dict_key_access(self, idx_node, idx_cpp)
     def _cpp_fresh_name(self, prefix: str='_mg_t') -> str:
         return gca._cpp_fresh_name(self, prefix)
     def _cpp_stmt_with_break_flag(self, s, declared: dict, indent: str, brk_var: str) -> list[Instr]:
@@ -6196,8 +6300,8 @@ class GimpleGen:
         return gca._enclosing_scope_with_locals(self, outer_fn)
     def _mutated_free_names(self, inner: FunctionDef, candidate_names) -> frozenset:
         return gca._mutated_free_names(self, inner, candidate_names)
-    def _gen_cpp_async_unit(self, fn: FunctionDef, extra_captures: list | None=None, base_name_override: str | None=None, scope_prefix: str | None=None, enclosing_scope: str | None=None, mut_capture_names: frozenset=frozenset()) -> tuple[str, str, str, list]:
-        return gca._gen_cpp_async_unit(self, fn, extra_captures, base_name_override, scope_prefix, enclosing_scope, mut_capture_names)
+    def _gen_cpp_async_unit(self, fn: FunctionDef, extra_captures: list | None=None, base_name_override: str | None=None, scope_prefix: str | None=None, enclosing_scope: str | None=None, mut_capture_names: frozenset=frozenset(), struct_name: str | None=None) -> tuple[str, str, str, list]:
+        return gca._gen_cpp_async_unit(self, fn, extra_captures, base_name_override, scope_prefix, enclosing_scope, mut_capture_names, struct_name)
     def _resolve_and_start_task(self, inner) -> tuple[str, dict] | None:
         return gca._resolve_and_start_task(self, inner)
     def _resolve_kwargs_for_known_async_call(self, call) -> None:
@@ -6222,10 +6326,11 @@ class GimpleGen:
                     allow_lambda_reduction: bool=True,
                     default_none_params: set=None,
                     none_default_params: set=None,
-                    mixed_field_params: set=None):
+                    mixed_field_params: set=None,
+                    bigint_params: set=None):
         return ginf._reset_func(self, body, params, allow_lambda_reduction,
                                 default_none_params, none_default_params,
-                                mixed_field_params)
+                                mixed_field_params, bigint_params)
     def _record_sys_path_inserts(self, source: str, base_dir: str=None) -> None:
         return ginf._record_sys_path_inserts(self, source, base_dir)
     def _compile_link_inline_cpp_unit(self, cpp_code: str):
@@ -6262,6 +6367,7 @@ class GimpleGen:
     def _prepare_analysis_funcs(self, stmts: list) -> None:
         self._analysis_funcs = ginf._build_analysis_funcs(stmts)
         self._analysis_structs = ginf._build_analysis_structs(stmts)
+        self._closure_returning_methods = ginf._build_closure_returning_methods(stmts)
         self._fresh_returning = ginf._build_fresh_returning(self._analysis_funcs, self._analysis_structs)
         # Names whose calls return a FRESH CLOSURE (see infra_infer's
         # returns_fresh_closure): `_lower_call` credits the result temp into
@@ -6312,8 +6418,9 @@ class GimpleGen:
         return ginf._declared_int_ctype(self, val)
     def _ensure_local(self, ctype: str, val: str) -> str:
         return ginf._ensure_local(self, ctype, val)
-    def _char_to_cstr(self, typ: str, val: str, transient: bool=False, word_ok: bool=False) -> tuple[str, str]:
-        return ginf._char_to_cstr(self, typ, val, transient, word_ok)
+    def _char_to_cstr(self, typ: str, val: str, transient: bool=False, word_ok: bool=False,
+                      key_node=None) -> tuple[str, str]:
+        return ginf._char_to_cstr(self, typ, val, transient, word_ok, key_node)
     def _resolve_type(self, ann: str | None) -> str:
         return ginf._resolve_type(self, ann)
     def _ensure_tuple_struct(self, ann) -> str:
