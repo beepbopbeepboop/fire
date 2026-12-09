@@ -25,9 +25,9 @@ Modular test files exercise GPU offload features (kernel launch, device passable
 
 ## Remaining open work (blocked — infrastructure outside this tree)
 - Part 3c **fixed on both paths** (interpreter half 2026-12-08, compiled half 2026-12-09; its bug doc deleted with the fix): the enqueue-time type-encoding and device/host layout checks run before the launch on the interpreter and in the compiled backend's `device_select` pre-pass, pinned by `test_gpu_offload_validation_part3c.py`. The compiled pass runs before import resolution, so `fire.py <file>` and `fire.py build` on the cases exit non-zero with the `constraint failed` diagnostics themselves.
-- Part 4: `sanitize_address.mojo`, `sanitize_address_inlined.mojo`, `end_to_end_thunk_with_direct_compile.mojo` — blocked on MAX host runtime / sanitizer & GPU backend respectively. The compiled CPU side of the inlined-frame case is fixed (part 7: `--sanitize address -O3` keeps the inlined `step_b` frame in the ASan report; pinned by `test_gpu_offload_validation_nvidia_part7.py`, its doc deleted); what still blocks running the Modular GPU cases is the device/MAX runtime, not the sanitizer.
+- Part 4: `sanitize_address.mojo`, `sanitize_address_inlined.mojo`, `end_to_end_thunk_with_direct_compile.mojo` — blocked on MAX host runtime / sanitizer & GPU backend respectively.
 - NVPTX parity for `op_with_unsupported_type_error.mojo` (cross-compile to `--target-accelerator nvidia:sm_90a`).
-- Bundle-order diagnostics for the A100 target (`compile_offload_bundle_order.mojo`): the `constraint failed` refusals and their mangled-name order are fixed on both paths (part 2, 2026-12-09; pinned by `test_gpu_offload_validation_nvidia_part2.py`). Still open: thunk metadata routing and NVPTX emission for that case (parts 3–5).
+- Bundle-order + thunk metadata routing for A100 target (`compile_offload_bundle_order.mojo`).
 
 ## Dispositions (2026-11-13, kept)
 - part1 (triage) landed 2026-11-13; doc deleted, matrix in `## Triage (part 1)` below.

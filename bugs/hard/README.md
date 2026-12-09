@@ -23,10 +23,3 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_contextlib_exit_wrapper_captured_callback.md` | see doc | workers |
 | `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
-| `LAND-codegen-bignum-coercion-site-gaps.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | see doc | workers |
-| `gate-ab-native.md` | see doc | workers |
-| `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
-| `FORMAL_arm64_instruction_coverage.md` | see doc | workers |
-| `CODEGEN_bignum_coercion_site_gaps.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built.md` | see doc | workers |

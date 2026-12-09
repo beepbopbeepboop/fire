@@ -1796,40 +1796,28 @@ test('gimple', [PY, 'test_gimple.py'], cache=True, mem='tiny',
 # Registered here as `gimplerunner`/`gimplegenerators` (below, with `runner`
 # and the rest) rather than right after `gimple` — see that comment for the
 # full rationale and the `extra` cache-invalidation list.
-test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
+test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny', timeout=1800,
      # `exec_budget.py` is imported by the test file, so it belongs in the key:
      # without it, raising a budget replays a recorded PASS and the change never
      # runs. The runner's cache is content-addressed over exactly `extra`.
-     # `tools/procrun.py` joined the key with `run_program`'s tree kill (the
-     # 2026-12-09 CPU-bound run); a change to the kill or the `ps` walk there
-     # changes what this job exercises, so it is an input too.
-     extra=['test_runner.py', 'exec_budget.py', 'tools/procrun.py',
-            'myinterpreter.py', 'fire.py',
+     extra=['test_runner.py', 'exec_budget.py', 'myinterpreter.py', 'fire.py',
             'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='compile-and-execute runner over a hand-written corpus')
-# `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
-# 1800 (2026-12-09, the 8676ef1bd6 gate red): its 102 s healthy pass, and the
-# 726 s it took on that loaded gate, are both far inside the default, while
-# the per-child bound that flaked there is now CPU time rather than wall clock
-# (`exec_budget.run_program`: 10 s of CPU is a wedge, and a starved child cannot
-# reach it; a 1500 s wall backstop only stops a child that consumes no CPU at
-# all). So load can no longer make this job red, and the job timeout is only
-# its outer, labelled hang detector -- 3600 s for a 102 s pass.
-#
-# `timeout=1800` on `modcache` (2026-09-30): the job had NO suite-level timeout,
-# so `spec.timeout or opts.timeout` was None and the only hang detector
-# anywhere was the test's own per-executable `subprocess` budget -- 20 s in
-# test_module_cache.py. Those binaries run in milliseconds, so the budget was
-# pure slack, except under load: at -j18 with the machine-wide memslot queue,
-# process startup alone exceeded 10 s and the job failed with a spurious
-# `FAIL ... timed out after 10 seconds`. It passes standalone (83/83), so it
-# was never a miscompile.
+# `timeout=1800` on `runner` and `modcache` (2026-09-30): both jobs had NO
+# suite-level timeout, so `spec.timeout or opts.timeout` was None and the only
+# hang detector anywhere was the test's own per-executable `subprocess` budget
+# -- 10 s in test_runner.py, 20 s in test_module_cache.py. Those binaries run
+# in milliseconds, so the budgets were pure slack, except under load: at -j18
+# with the machine-wide memslot queue, process startup alone exceeded 10 s and
+# BOTH jobs failed with a spurious `FAIL ... timed out after 10 seconds`. Both
+# pass standalone (runner 17/17, modcache 83/83), so it was never a miscompile.
 #
 # The fix is layering, not forgiveness. The runner already treats a hang as a
 # FAILURE in its own class and tags it [TIMEOUT] (see the note above Verdict);
-# it just was not armed for this job. Now it is, and the inner budget sits far
-# INSIDE it where it still stops a wedged child long before the job is killed.
-# Nothing is absorbed by an `expect=` marker: a real hang is still a red run.
+# it just was not armed for these two. Now it is, and the inner budgets are
+# raised to sit far INSIDE it (60 s / 120 s), where they can no longer fire on
+# load but still stop a wedged child long before the job is killed. Nothing is
+# absorbed by an `expect=` marker: a real hang is still a red run.
 # `mem='tiny'` (4 GB), down from `module` (24): measured peak 0.3 GB, so the
 # ratchet assigns 0.3 x 1.5 = 0.45 GB and the smallest class that covers it is
 # the new floor. The reason it NAMED a class at all is unchanged and is the one
@@ -1914,7 +1902,8 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration')
+     desc='runtime header export scan sees every declaration',
+     disabled='bugs/gate-rthdrscan.md')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2144,14 +2133,14 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
      desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
-     extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
+     extra=['test_tsolve.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
      desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
-                             'imports.py'],
+     extra=['test_module_global_attr_read.py', 'fire.py', 'gimple_codegen.py',
+            'mojo/backend_gimple/module_gen.py'],
      desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically')
 test('return-disagreement', [PY, 'test_return_disagreement.py'], cache=True, mem='tiny',
      extra=['test_return_disagreement.py', 'mojo/backend_gimple/emit_funcs.py', 'gimple_codegen.py'],
@@ -2176,7 +2165,6 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
-             'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
       desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/GIR_type_solver.md, S2)')
@@ -4862,21 +4850,6 @@ test('imported-generator-alias-binding', [PY, 'test_imported_generator_alias_bin
      desc='an aliased import of a compiled generator resolves to the DEFINING '
           'module\'s api, so a **dict spread binds its keyword-only parameters '
           'by name instead of refusing them')
-test('closure-capture-shadows-function', [PY, 'test_closure_capture_shadows_function.py'],
-     cache=True, mem='tiny',
-     extra=['test_closure_capture_shadows_function.py', 'fire_compiler.py',
-            'mojo/middle/closures.py', 'mojo/middle/resolve_shared.py'],
-     desc='a free name the enclosing function also binds is a capture even '
-          'when another module defines a same-named function; and _quick_type '
-          'does not answer a call through a parameter from the same-named '
-          'function\'s bare slot')
-test('codegen-mixed-kind-local', [PY, 'test_codegen_mixed_kind_local.py'],
-     cache=True, mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_codegen_mixed_kind_local.py',
-                             'test_gimple_runner.py'],
-     desc='a local bound to a container and to a tagged word (a mixed-kind '
-          'generator yield, or a mixed-return call beside None) is '
-          'box-holding, not refused')
 test('linked-list-hash-step1', [PY, 'test_linked_list_hash_step1.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 
@@ -5296,7 +5269,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',

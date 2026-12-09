@@ -247,13 +247,21 @@ def macho_uuid_offset(binary: bytes) -> int | None:
     return None
 
 
-def macho_section_extent(binary: bytes, sectname: bytes):
-    """`(vmaddr, size, fileoff)` of a linked Mach-O image's section, or None.
+def macho_section_vmaddr(binary: bytes, sectname: bytes) -> int | None:
+    """The vmaddr of a linked Mach-O image's `__TEXT,__text` section.
 
-    The bytes of the section are `binary[fileoff:fileoff + size]` in the
-    linked file, which is what the system linker WROTE: relocations applied,
-    stubs and page deltas resolved. `None` when the bytes are not a thin
-    64-bit Mach-O or carry no section of that name.
+    The codegen emits for an ASSUMED code address (`extern_entry_offset` in the
+    old custom writer's layout), but ld64 chooses the size of the header and
+    load commands, so `__text` lands a few hundred bytes from where the emit
+    expected it — and the x86-64 backend's absolute references and both
+    backends' page deltas to `GLOBALS_VM` are computed from that address. The
+    build therefore links once, asks this for the real address, and re-emits
+    at it when the two differ (a plain executable has no relocations for its
+    own absolute immediates: the code is emitted non-PIE for exactly that
+    reason).
+
+    `None` when the bytes are not a thin 64-bit Mach-O or carry no `__text`
+    section — the caller then keeps the assumed address.
     """
     import struct
     if len(binary) < 32:
@@ -277,32 +285,10 @@ def macho_section_extent(binary: bytes, sectname: bytes):
                     return None
                 name = binary[soff:soff + 16].split(b'\0', 1)[0]
                 if name == sectname:
-                    addr, size = struct.unpack_from('<QQ', binary, soff + 32)
-                    fileoff = struct.unpack_from('<I', binary, soff + 48)[0]
-                    return addr, size, fileoff
+                    return struct.unpack_from('<Q', binary, soff + 32)[0]
                 soff += 80
         off += cmdsize
     return None
-
-
-def macho_section_vmaddr(binary: bytes, sectname: bytes) -> int | None:
-    """The vmaddr of a linked Mach-O image's section named `sectname`.
-
-    The codegen emits for an ASSUMED code address (`extern_entry_offset` in the
-    old custom writer's layout), but ld64 chooses the size of the header and
-    load commands, so `__text` lands a few hundred bytes from where the emit
-    expected it — and the x86-64 backend's absolute references and both
-    backends' page deltas to `GLOBALS_VM` are computed from that address. The
-    build therefore links once, asks this for the real address, and re-emits
-    at it when the two differ (a plain executable has no relocations for its
-    own absolute immediates: the code is emitted non-PIE for exactly that
-    reason).
-
-    `None` when the bytes are not a thin 64-bit Mach-O or carry no section of
-    that name — the caller then keeps the assumed address.
-    """
-    extent = macho_section_extent(binary, sectname)
-    return None if extent is None else extent[0]
 
 
 def macho_text_vmaddr(binary: bytes) -> int | None:

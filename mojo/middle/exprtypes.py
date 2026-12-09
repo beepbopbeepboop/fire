@@ -1447,18 +1447,6 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 if _vt is not None:
                     return _vt
             return 'int64_t'
-        # `obj[key]` on a local/parameter whose type is a USER STRUCT that
-        # defines `__getitem__` is the dunder protocol (the same dispatch
-        # `_cpx_subscript_expr` emits as a direct `Struct___getitem__(obj,
-        # key)` call): the subscript's static type is the method's declared
-        # return type, not the str-key convention below. Typing it `char *`
-        # put an int64_t call into a `yield_value(char *)` slot (g++ error).
-        if method_return_types is not None and known is not None and isinstance(e.obj, IdentExpr):
-            _recv_ct = known.get(e.obj.name)
-            if _is_known_struct_ptr_ctype(_recv_ct, known_structs):
-                _gi_rt = method_return_types.get(f'{_base_ctype(_recv_ct)}___getitem__')
-                if TypeLattice.is_py_scalar(_gi_rt) or _is_known_struct_ptr_ctype(_gi_rt, known_structs):
-                    return _gi_rt
         return 'char *'
     if isinstance(e, AwaitExpr):
         _recv_ct = None
@@ -2106,16 +2094,9 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
     # A plain `yield <value>` makes this False — a generator that really
     # mixes scalars and tuples still refuses below.
     _word_only = False
-    # True once two DIFFERENT struct-pointer yields have joined into the tagged
-    # word (see the struct-join arm below). From then on EVERY yield must be a
-    # struct pointer: a bare, None or scalar yield would otherwise match the
-    # 'int64_t' sentinel by equality and be read as a struct word.
-    _struct_join = False
     for n in _walk_own_body(fn.body):
         if isinstance(n, YieldExpr):
             if n.value is None:
-                if _struct_join:
-                    return None
                 if ctype is None:
                     ctype = 'int64_t'
                 continue
@@ -2141,25 +2122,11 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             # must be decided by real types from here on (see the
             # `_word_only` declaration above).
             _word_only = False
-            if _struct_join:
-                if not _is_known_struct_ptr(t, known_structs):
-                    return None
-                continue
             if ctype is None:
                 ctype = t
             elif ctype != t:
                 if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
-                if (_is_known_struct_ptr(ctype, known_structs)
-                        and _is_known_struct_ptr(t, known_structs)):
-                    # Two DIFFERENT struct pointers (`yield Table(..)` beside
-                    # `yield Section(..)`): no single C pointer type holds both,
-                    # so the promise becomes the TAGGED word. Each site is boxed
-                    # by its struct (cpp_async._cpp_tag_struct_yield_sites) and
-                    # the consumer reads the word through a class pattern.
-                    ctype = 'int64_t'
-                    _struct_join = True
-                    continue
                 if TypeLattice.is_cstr(ctype) or TypeLattice.is_cstr(t):
                     # Widen to the common `char *` representation ONLY when
                     # both sides are pointer-shaped — which is all the
@@ -2263,20 +2230,13 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             # async unit's value-ctype walk came back None and the whole
             # function was refused.
             t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-            if t is None or _struct_join:
+            if t is None:
                 return None
             if ctype is None:
                 ctype = t
             elif ctype != t:
                 return None
     return ctype
-
-
-def _is_known_struct_ptr(ct, known_structs) -> bool:
-    """True when `ct` is a pointer to a user struct of this module (`Table *`).
-    Used by the yield join to recognise the one pointer join it can tag."""
-    return (bool(known_structs) and isinstance(ct, str) and ct.endswith(' *')
-            and ct[:-2] in known_structs)
 
 def _dict_literal_spread_operand(key_expr):
     """The mapping a `**expr` pair spreads, or None if this pair is not one.
@@ -2495,75 +2455,31 @@ def is_bound_method_value(gen, node, obj_ctype: str) -> bool:
             and node.member not in gen.struct_field_types.get(owner, {}))
 
 
-def struct_has_user_repr(gen, sn) -> bool:
-    """Whether struct `sn` defines a `char *`-returning `__repr__`.
+def struct_elem_repr_shim(gen, ctype) -> str:
+    """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
 
-    The one gate for a struct's repr shims (`_mojo_repr_<S>` /
-    `_mojo_elem_repr_<S>`): `_emit_reflection_dispatch` puts it on the
-    struct's own repr body, and the reflection emitter admits a struct with NO
-    fields into its helper set only when it passes. A fieldless struct with a
-    user `__repr__` otherwise has no shim, so a container of it prints the
-    object's address (its element is an int64_t word with no repr behind it).
-    `struct_elem_repr_shim` asks the same question at the store, so the store
-    and the emitter cannot disagree."""
-    return TypeLattice.is_cstr(
-        gen.func_return_types.get(gen._struct_method_csym(sn, '__repr__', '')))
-
-
-def struct_repr_dump_struct(gen, ctype) -> str:
-    """The struct name whose generated `_mojo_repr_<S>` field dump this unit
-    emits for a struct-pointer `ctype`, else ''.
-
-    The ONE decision behind "may this unit name a struct's repr dump, and is
-    one emitted for it", shared by the two places that write such a name into
-    the generated C: `print(obj)` (which calls `_mojo_repr_<S>` directly) and
-    `struct_elem_repr_shim` (whose element shim falls back to it). Asking the
-    question twice is what makes the answers drift, and one of the copies going
-    stale is how `struct_field_types[struct]` being non-empty stopped being the
-    same question as "a dump exists": the emitter's `reflect_structs` is
-    narrower (it also requires the struct to be emitted and allocated in this
-    unit), so a caller named `_mojo_repr_TrieNode` in a module that never emits
+    The one decision behind `mojo_list_set_elem_repr` (a list or tuple) and
+    `mojo_dict_set_val_repr` (a dict, via its `kind == 5` slots), and the one
+    place that RECORDS that a shim is wanted — because the name it returns is
+    written into the generated C at the store, so the reflection preamble has
+    no choice but to emit that symbol. Asking twice (once per container, with
+    the same ctype) is what makes the two drift, and one of the two copies
+    going stale is how `struct_field_types[struct]` being non-empty stopped
+    being the same question as "a shim exists": the emitter's `reflect_structs`
+    is narrower (it also requires the struct to be emitted and allocated here),
+    so the store named `_mojo_elem_repr_TrieNode` in a module that never emits
     it and the self-host closure failed to LINK with
-    `'_mojo_repr_TrieNode' undeclared` (ast_rewriter.py). The request is
-    therefore recorded in `gen._elem_repr_needed` — the set
-    `_emit_reflection_dispatch` reads — so the name written and the symbol
-    emitted cannot disagree.
+    `'_mojo_elem_repr_TrieNode' undeclared` (ast_rewriter.py). The request is
+    therefore recorded in `gen._elem_repr_needed`, and `_emit_reflection_dispatch`
+    emits a shim for every struct in it — so the two cannot disagree.
 
     A unit compiled with `emit_struct_defs=False` emits no reflection preamble
-    of its own, so it must not name a dump either -- unless its output is
+    of its own, so it must not name a shim either -- unless its output is
     spliced into a root unit that does (`_elem_repr_hosted`, set by
     `emit_resolve` for an inline import, which also shares the root's
     `_elem_repr_needed` so the request reaches the preamble that emits it).
     That is why the answer is '' for any other unit, checked BEFORE anything is
     recorded.
-
-    Answers '' for a ctype that is not a struct pointer, and for a struct with
-    neither a field table nor a user `__repr__` (the reflection emitter gives
-    those no helper).
-    """
-    ctype = _elem_name(ctype)
-    if not (getattr(gen, 'emit_struct_defs', False)
-            or getattr(gen, '_elem_repr_hosted', False)):
-        return ''
-    if not ctype or not TypeLattice.ends_in_star(ctype):
-        return ''
-    sn = _base_ctype(ctype)
-    if not sn or not _struct_name_of(ctype):
-        return ''
-    if not (gen.struct_field_types.get(sn) or struct_has_user_repr(gen, sn)):
-        return ''
-    gen._elem_repr_needed.add(sn)
-    return sn
-
-
-def struct_elem_repr_shim(gen, ctype) -> str:
-    """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
-
-    The one decision behind `mojo_list_set_elem_repr` (a list or tuple) and
-    `mojo_dict_set_val_repr` (a dict, via its `kind == 5` slots). Which structs
-    have an element shim, and the request that makes the preamble emit it, are
-    `struct_repr_dump_struct`'s answer — the same gate the direct `print(obj)`
-    spelling names, so the two call sites cannot drift.
 
     Returns the shim's NAME, which the caller hands to the runtime as a
     function pointer; the runtime calls it with the slot's word. Empty string
@@ -2575,9 +2491,18 @@ def struct_elem_repr_shim(gen, ctype) -> str:
     first needed it: the two containers ask the same question about the same
     ctype, and a copy per container is how the two drifted before.
     """
-    sn = struct_repr_dump_struct(gen, ctype)
-    if not sn:
+    ctype = _elem_name(ctype)
+    if not (getattr(gen, 'emit_struct_defs', False)
+            or getattr(gen, '_elem_repr_hosted', False)):
         return ''
+    if not ctype or not TypeLattice.ends_in_star(ctype):
+        return ''
+    sn = _base_ctype(ctype)
+    if not sn or not _struct_name_of(ctype):
+        return ''
+    if not gen.struct_field_types.get(sn):
+        return ''
+    gen._elem_repr_needed.add(sn)
     return f'_mojo_elem_repr_{sn}'
 
 def _struct_type_id(name: str) -> int:

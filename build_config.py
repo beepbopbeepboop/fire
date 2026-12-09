@@ -55,25 +55,6 @@ def find_gcc() -> str:
             return gcc_mp15
     return 'gcc'
 
-def find_asan_cc() -> str:
-    """The C compiler whose AddressSanitizer runtime RUNS on this machine, or
-    '' when there is none on PATH.
-
-    Not a stylistic preference: gcc-mp-15 *compiles* `-fsanitize=address`
-    fine, but its libasan.8 runtime hangs mapping the shadow region on this
-    macOS (`FindDynamicShadowStart` and never returns, even for
-    `int main(){return 0;}`), so a gcc-ASan binary cannot be run. Apple
-    clang's runtime works -- it is the sanitizer variant
-    `test_ptr_registry.py` already builds with -- which makes clang the only
-    usable ASan compiler here, and the one `--sanitize address` selects.
-
-    `_which`, not `shutil.which`, for the self-host reason `_which`'s own
-    docstring records: build_config is compiled into `mojoc`. Returns '' (not
-    a placeholder name) so the caller can produce one clear diagnostic naming
-    the missing ASan-capable compiler instead of a linker error against gcc."""
-    return _which('clang') or ''
-
-
 def find_gxx() -> str:
     """Find g++ binary: prefer g++-15 in PATH, fallback to MacPorts g++-mp-15, then g++.
 
@@ -480,7 +461,7 @@ def optional_unit_compile_failed(unit: str, source: str, stderr: str) -> str:
     return '\n'.join(lines)
 
 
-__all__ = ['find_gcc', 'find_gxx', 'find_asan_cc', 'STDLIB_PATH', 'runtime_dir',
+__all__ = ['find_gcc', 'find_gxx', 'STDLIB_PATH', 'runtime_dir',
            'optional_unit_names', 'optional_unit_source',
            'optional_unit_cc', 'optional_unit_cc_flags',
            'optional_unit_header', 'optional_unit_libs',

@@ -2486,10 +2486,6 @@ class GimpleGen:
         # the four weak `_mojo_gpu_*` entry points, and every `.ci` it wrote lost
         # its tail.
         self._mg_introspection_emitted: set = set()
-        # Nesting depth of gen_module() across the translation unit (see
-        # gen_module): shared by reference with every temp_gen, so the one
-        # outermost call finishes the unit.
-        self._mg_tu_depth: list = []
         # Same, for the device-side pack/unpack pairs. Initialised HERE, not
         # lazily, because `emit_resolve` reads it off the parent gen to share
         # it with each temp_gen -- a lazily-created attribute does not exist on
@@ -2758,10 +2754,6 @@ class GimpleGen:
         self._gimple_mut_ptr: dict[str, str] = {}
         self._boxed_mut_locals: dict[str, str] = {}
         self._elem_types: dict[str, gir_types.Type] = {}
-        # Read-back temp -> the module-global name it was read from
-        # (`_lie_global_window`). A list method refining the temp's element
-        # type also refines the name (emit_methods._refine_list_elem).
-        self._global_read_src: dict[str, str] = {}
         # Unpack-result C value -> per-slot element kind ('int'/'double'/
         # 'bytes'), for a `struct.unpack(...)` tuple. A MojoList carries a
         # single element ctype, but a struct format has one kind PER SLOT
@@ -2894,17 +2886,6 @@ class GimpleGen:
         # (see emit_resolve). Without it such a unit would have to refuse to
         # name a shim at all, which is the wrong answer for an inline import.
         self._elem_repr_hosted: bool = False
-        # The structs a SET OF STRUCT VALUES asked for an
-        # `_mojo_struct_eq_<Struct>` comparator (`gmp.struct_set_eq_shim`
-        # records here when it names one), plus the concrete `__eq__` symbol
-        # each one wraps. Same contract as `_elem_repr_needed`: the name is
-        # written into the generated C at the call site, so the emission is
-        # driven from this set rather than re-deriving "which struct has a
-        # value equality" at preamble time. `_struct_set_hosted` is the
-        # inline-import twin of `_elem_repr_hosted`.
-        self._struct_set_eq_needed: set = set()
-        self._struct_set_eq_csym: dict[str, str] = {}
-        self._struct_set_hosted: bool = False
         self._dict_nested_val_types: dict[str, str] = {}
         self._captures: dict[str, str] = {}
         # Phase 4 (same doc, same pattern): per-top-level-statement
@@ -3132,12 +3113,6 @@ class GimpleGen:
         self._has_toplevel_code: bool = False  # set per-module; whether root has top-level statements
         self._module_globals: dict[str, list[tuple[str, str, str]]] = {}  # module_name -> [(name, c_type, mojo_type), ...] (shared)
         self._module_global_inits: dict[str, dict[str, str]] = {}  # module_name -> {name -> init_code} (shared)
-        # Module keys whose source contains a `globals()[k] = v` store: such a
-        # module owns a run-time overflow namespace for names it never binds
-        # (`emit_infra.MODULE_OVERFLOW_FIELD`). Shared across every nested
-        # temp_gen like `_module_globals`, so a read in a function body and the
-        # store in the module body agree on whether the namespace exists.
-        self._module_dyn_globals: set = set()
         # Which "unresolved import" stub symbols (e.g. GimpleGen's own
         # methods, referenced-but-not-yet-compiled from a nested fragment)
         # have already had their `#ifndef GUARD ... #endif`-guarded stub
@@ -3386,9 +3361,6 @@ class GimpleGen:
         self._literal_storage: str = ''        # see emit_infra.emit_container_new
         self._literal_storage_ctype: str = ''
         self._scoped_free_candidates: set = set()
-        self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
-        self._exc_free_names: set = set()  # handler binds whose exception may be freed at fall-through
-        self._exc_free_bare: set = set()  # id()s of nameless handlers likewise (analyze_bare_exc_handlers)
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
@@ -4022,10 +3994,6 @@ class GimpleGen:
         # generator/async unit gets the chance (cpp_async), created on use
         # elsewhere -- so they must also exist for the other unit shapes.
         self._cpp_tagged_word_names: set = set()
-        # STRUCT-tagged locals (name -> struct names), and the `case C():` narrowing
-        # in force (name -> C); see cpp_async._cpp_match_struct_tagged.
-        self._cpp_struct_tagged_names: dict = {}
-        self._cpp_struct_narrow: dict = {}
         self._cpp_unpacked_call_words: set = set()
         self._cpp_word_locals: set = set()
         self._cpp_word_iter_locals: set = set()
@@ -4253,7 +4221,6 @@ class GimpleGen:
         '_mojo_dispatch_is_dataclass': ('int',     ['void *']),
         '_mojo_dispatch_shallow_copy': ('int64_t', ['void *']),
         '_mojo_dispatch_repr':       ('char *',    ['void *']),
-        '_mojo_dispatch_repr_owned': ('char *',    ['void *']),
         '_mojo_repr_list':           ('char *',    ['MojoList *']),
         'mojo_repr_list_doubles':    ('char *',    ['MojoList *']),
         'mojo_repr_list_ints':       ('char *',    ['MojoList *']),
@@ -5277,21 +5244,7 @@ class GimpleGen:
     def gen_module(self, stmts: list) -> str:
         # Ensure _actual_types knows stmts is MojoList* so for-loop dispatch
         # works when this method is compiled by the self-hosted backend.
-        #
-        # Nested calls (an imported module compiled through a temp_gen that
-        # shares `_mg_tu_depth`) return text that is spliced into their
-        # parent's translation unit; only the OUTERMOST call finishes the unit.
-        # The depth is a shared list, not an int, for the same reason as the
-        # other per-unit state: an int would not reach the temp_gens.
-        _outermost = len(self._mg_tu_depth) == 0
-        self._mg_tu_depth.append(True)
-        try:
-            _code = gmg.gen_module_impl(self, stmts)
-        finally:
-            self._mg_tu_depth.pop()
-        if _outermost:
-            _code = gmg.finish_translation_unit(self, _code, self._mg_introspection_emitted)
-        return _code
+        return gmg.gen_module_impl(self, stmts)
 
     # ---- function-extraction delegates (bodies live in gimple_gen_methods.py) ----
     def _lower_bound_method_value(self, struct_name: str, method: str, self_type: str, self_val: str) -> tuple[str, str]:
@@ -5312,9 +5265,8 @@ class GimpleGen:
                            kwargs: list = None) -> tuple:
         return gmp._lower_dict_method(self, ov, method, args, kwargs)
     def _lower_list_method(self, ov: str, method: str, args: list,
-                           kwargs: list = None, recv_global=None) -> tuple:
-        return gmp._lower_list_method(self, ov, method, args, kwargs,
-                                      recv_global=recv_global)
+                           kwargs: list = None) -> tuple:
+        return gmp._lower_list_method(self, ov, method, args, kwargs)
     def _lower_set_method(self, ov: str, method: str, args: list) -> tuple:
         return gmp._lower_set_method(self, ov, method, args)
     def _lower_pointer_method(self, ov: str, ot: str, method: str, args: list) -> tuple:
@@ -6296,8 +6248,6 @@ class GimpleGen:
         return gcc_._cpp_hoist_walrus_decls(self, expr, declared, indent)
     def _cpp_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_stmt(self, s, declared, indent)
-    def _cpp_stmt_dispatch(self, s, declared: dict, indent: str) -> list[Instr]:
-        return gcc_._cpp_stmt_dispatch(self, s, declared, indent)
     def _cpp_with_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_with_stmt(self, s, declared, indent)
     def _cpp_for_generator_delegate(self, target, call: 'CallExpr', body: list, declared: dict, indent: str, index_var: str=None, index_start_expr: str='0') -> list[Instr]:
@@ -6940,8 +6890,6 @@ class GimpleGen:
         return grsl._refine_generic_return_type(self, info, module_src, g, mangled_type_args, arg_count, materialize=materialize)
     def _ensure_generic_struct(self, base_name: str, type_args: list) -> str | None:
         return grsl._ensure_generic_struct(self, base_name, type_args)
-    def _materialize_generic_struct_mentions(self, ann: str) -> str:
-        return grsl._materialize_generic_struct_mentions(self, ann)
     def _elaborate_generic_struct_call(self, node: CallExpr):
         return grsl._elaborate_generic_struct_call(self, node)
     def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None):
@@ -7977,99 +7925,18 @@ def _verify_desugared_genexps(code: str, gen, names: list) -> None:
             f"rewrite the expression as an explicit generator function.")
 
 
-def strip_gimple_annotations(c_code: str) -> str:
-    """`c_code` with the `__GIMPLE` function tag removed.
-
-    The tag now leads a declaration (`__GIMPLE static P * f`) as often as it
-    follows a space, so it is matched as a word wherever it sits."""
-    return re.sub(r'\b__GIMPLE\b ', '', c_code)
-
-
-# Leading words that make a line a STATEMENT or a preprocessor construct, not
-# the type half of a declaration. The variadic-declaration rewrite below is a
-# line-shape test, and a generated line like `return f(...);` has the same
-# shape as `int64_t f(...);` unless the leading word is ruled out.
-_PLAIN_C_STMT_WORDS = frozenset((
-    'return', 'goto', 'case', 'default', 'if', 'else', 'while', 'for', 'do',
-    'switch', 'break', 'continue', 'sizeof', 'typeof', 'alignof', 'asm',
-    '__asm__', 'static_assert', 'throw',
-))
-
-
-def plain_c_declarations(c_code: str) -> str:
-    """Spell every gcc-extension variadic DECLARATION as K&R `T name ();`.
-
-    The generator declares symbols it does not define (imported functions and
-    the preamble's `String`/`Int`/... stubs) as `T name (...);`. gcc accepts
-    that under `-fgimple`; clang rejects it outright ("ISO C requires a named
-    parameter before '...'"), which is what blocks compiling the client with
-    the one working AddressSanitizer runtime on this platform. Inside C, an
-    unprototyped declaration `T name ();` has exactly the call contract the
-    variadic one was standing in for (any arguments, default promotions), and
-    a DEFINITION is never touched because it does not end its line at `);`.
-
-    A line is rewritten only when it is unambiguously a declaration:
-      * the line carries no quote (generated string data is `_slit_N = "..."`
-        and can contain a call-shaped fragment);
-      * the text before `(...)` ends in an identifier (the declared name)
-        preceded by a non-empty type made only of identifiers, spaces and
-        `*` (so `x = f(...)`, `p->f(...)` and a bare `f(...)` never match);
-      * the text after it starts with `;`;
-      * the type does not start with a statement keyword (`return f(...);`).
-    """
-    lines = c_code.split('\n')
-    out = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        line = lines[i]
-        k = line.find('(...)')
-        if k >= 0 and '"' not in line and "'" not in line:
-            tail = line[k + 5:]
-            head = line[:k].rstrip()
-            j = len(head)
-            while j > 0 and (head[j - 1].isalnum() or head[j - 1] == '_'):
-                j -= 1
-            name = head[j:]
-            ty = head[:j]
-            is_decl = bool(name) and ';' in tail and bool(ty.strip())
-            if is_decl:
-                for ch in ty:
-                    if not (ch.isalnum() or ch == '_' or ch == ' '
-                            or ch == '\t' or ch == '*'):
-                        is_decl = False
-                        break
-                if is_decl and ty.split()[0] in _PLAIN_C_STMT_WORDS:
-                    is_decl = False
-            if is_decl:
-                line = line[:k] + '()' + tail
-        out.append(line)
-        i += 1
-    return '\n'.join(out)
-
-
-def to_plain_c(c_code: str) -> str:
-    """The plain-C twin of a generated `.ci`/client translation unit.
-
-    This compiler is normally driven as `gcc -fgimple` over `__GIMPLE`-tagged
-    C, and gcc's AddressSanitizer runtime cannot be used on this platform
-    (its libasan.8 hangs mapping the shadow, even for `int main(){}`); Apple
-    clang's runtime works but accepts neither the tag nor the gcc variadic
-    declarations. Everything the generator emits is otherwise ordinary C, so
-    the two rewrites `strip_gimple_annotations` and `plain_c_declarations`
-    ARE the twin — no second emitter, and the sanitizer build stays on the
-    same codegen path as every other build. Used by driver.compile_program
-    when `--sanitize address` is requested."""
-    return plain_c_declarations(strip_gimple_annotations(c_code))
-
-
 def compile_to_c(mojo_src: str, auto_gpu: bool = True) -> str:
     """Parse Mojo source and return C code WITHOUT __GIMPLE annotations.
 
     Useful for execution tests where __GIMPLE restrictions don't apply.
     """
     c_code, _gen = _run_pipeline(mojo_src, auto_gpu=auto_gpu)
-    return strip_gimple_annotations(c_code)
+
+    # Strip __GIMPLE annotations for executability. The tag now leads a
+    # declaration (`__GIMPLE static P * f`) as often as it follows a
+    # space, so match it as a word wherever it sits.
+    c_code = re.sub(r'\b__GIMPLE\b ', '', c_code)
+    return c_code
 
 
 # ---------------------------------------------------------------------------

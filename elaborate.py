@@ -24,7 +24,7 @@ from fire_compiler import (py_tokenize, Parser, FunctionDef, StructDef,
                           ComptimeVarStmt, CallExpr, BinaryOp, UnaryOp,
                           SubscriptExpr,
                           align_value_error, _expr_constraint_text, MemberExpr,
-                          ExprStmt, PassStmt, EllipsisLiteral, _ann_absent)
+                          ExprStmt, PassStmt, EllipsisLiteral)
 from mojo.middle import comptime as _comptime
 from mojo.middle.comptime import (eval_const, eval_const_bool_state, CONST_TRUE,
                                   CONST_FALSE, conforms_to, eval_const_int)
@@ -1730,15 +1730,13 @@ def _struct_is_conditionally_register_passable(sd):
     if not base_constraints:
         base_constraints = [(_as_str(b), '') for b in (getattr(sd, 'bases', []) or [])]
     for bname, wtext in base_constraints:
-        if _as_str(bname) == 'RegisterPassable' and not _ann_absent(wtext):
+        if _as_str(bname) == 'RegisterPassable' and _as_str(wtext):
             return True
     return False
 
 
 def _base_type_name(ann):
-    # `_ann_absent`, not `ann is None`: an absent annotation reaches here as
-    # the word 0 on the compiled path, and must not read as a type named '0'.
-    if _ann_absent(ann):
+    if ann is None:
         return ''
     s = _as_str(ann).strip()
     # strip common prefixes? not needed for simple cases

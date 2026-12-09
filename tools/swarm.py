@@ -880,38 +880,8 @@ def move_busy_bases():
     return {c[4:] for c in BUSY["claims"] if c.startswith("bug:")}
 
 
-HARD_INDEX = "bugs/hard/README.md"   # the hand-maintained index `test_dangling_doc_refs.HardIndexIsTrue` checks
-
-
-def _sync_hard_index(body, moves):
-    """`body` (bugs/hard/README.md) updated for `moves` [(base, old, new)]: a doc moving INTO bugs/hard/ gains its
-    index row, a doc moving OUT loses it. This is the one keeper of the invariant the move itself breaks: a reclass
-    commits only the doc's move (and its path citations), so a doc landing in bugs/hard/ arrived unindexed and
-    `doc-refs-stale-verdicts` went red on master (f26e815e52 moved LAND-codegen-bignum-coercion-site-gaps.md into
-    bugs/hard/ with no row; the same class of breakage, hand-fixed four times before). Rows are the table's own
-    first-cell spelling, `| `<base>.md` | see doc | workers |`, appended at the end as the hand fixes did."""
-    lines = body.splitlines()
-
-    def row_for(base):
-        return "| `%s.md` | see doc | workers |" % base
-
-    def has_row(base):
-        return any(l.lstrip().startswith("|") and ("`%s.md`" % base) in l for l in lines)
-
-    for base, old, new in moves:
-        was_hard = old.startswith("bugs/hard/")
-        is_hard = new.startswith("bugs/hard/")
-        if is_hard and not was_hard and not has_row(base):
-            lines.append(row_for(base))
-        elif was_hard and not is_hard:
-            lines = [l for l in lines
-                     if not (l.lstrip().startswith("|") and ("`%s.md`" % base) in l)]
-    return "\n".join(lines) + "\n"
-
-
 def apply_moves(st):
-    """Move each doc due a class into its class's directory (git mv), rewrite the path citations to it, keep
-    bugs/hard/README.md's index in step for docs crossing into or out of bugs/hard/ (_sync_hard_index), and commit the
+    """Move each doc due a class into its class's directory (git mv), rewrite the path citations to it, and commit the
     move to master as one docs-only commit. A doc waits (and is retried next pass) while a worker holds it, while a branch
     with unlanded commits touches it, while the integrator runs, or while anything it would commit is dirty in the main
     checkout. The commit names only the paths it moves, so the user's uncommitted edits are never swept in."""
@@ -949,17 +919,8 @@ def apply_moves(st):
                 plan.append((base, old, new, _move_citations(old, new)))
             if not plan:
                 return
-            # The hard index is part of the move when a doc crosses into or out of bugs/hard/ (see
-            # _sync_hard_index): previewed here so a dirty index waits like any other touched file instead of
-            # being swept into the reclass commit, and skipped where the tree keeps no index to sync.
-            index_path = os.path.join(C.MAIN, HARD_INDEX)
-            index_body = open(index_path, encoding="utf-8").read() if os.path.exists(index_path) else None
-            index_moves = [(b, o, n) for b, o, n, _cited in plan]
-            index_preview = _sync_hard_index(index_body, index_moves) if index_body is not None else None
             dirty = {l[3:] for l in _git("status", "--porcelain", "--untracked-files=no")[1].splitlines()}
             touched = {p for _, o, n, cited in plan for p in [o, n] + cited}
-            if index_preview is not None and index_preview != index_body:
-                touched.add(HARD_INDEX)
             hit = sorted(touched & dirty)
             if hit:
                 log("reclass waits: uncommitted edits to %s" % ", ".join(hit[:3]))
@@ -972,11 +933,6 @@ def apply_moves(st):
                 for f in cited:
                     text.setdefault(f, open(os.path.join(C.MAIN, f), encoding="utf-8").read())
                     text[f] = text[f].replace(old, new)
-            if index_body is not None:   # sync against the citation-rewritten body when the index cites a moved doc
-                current = text.get(HARD_INDEX, index_body)
-                synced = _sync_hard_index(current, index_moves)
-                if synced != current:
-                    text[HARD_INDEX] = synced
             originals = {f: open(os.path.join(C.MAIN, f), encoding="utf-8").read() for f in text}
             done = []
             try:

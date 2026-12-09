@@ -74,6 +74,7 @@ from mojo.middle.resolve_shared import (
     _lbn_walk, _module_const_int, _operand_is_dict, _parse_fstring_parts, _prepass_callee_key, _quick_type, _and_or_operand_type, _module_attr_call_return_type, _record_closure_alias,
     _refine_generic_return_type, _sms_key, _str_literal_to_slit, _subst_idents, _type_expr_to_ann
 )
+from mojo.middle.calls_shared import user_dunder_repr_call
 # The enumerate-loop element-read rule, shared with the `for` statement and
 # `_gen_for_enumerate` (see its docstring in loops_shared).
 from mojo.middle.loops_shared import loop_elem_needs_kinded_read
@@ -1119,13 +1120,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._elem_repr_needed = gen._elem_repr_needed
                 temp_gen._elem_repr_hosted = (gen.emit_struct_defs
                                               or gen._elem_repr_hosted)
-                # Same bargain for the struct-value set comparator: this
-                # module's spliced body names `_mojo_struct_eq_<S>` and the
-                # ROOT's preamble is what defines it.
-                temp_gen._struct_set_eq_needed = gen._struct_set_eq_needed
-                temp_gen._struct_set_eq_csym = gen._struct_set_eq_csym
-                temp_gen._struct_set_hosted = (gen.emit_struct_defs
-                                               or gen._struct_set_hosted)
                 temp_gen._struct_allocs_needed = gen._struct_allocs_needed  # share: reflection dispatch scoping (see gen_module) needs every allocated struct visible, not just the root module's own
                 temp_gen._str_pool = gen._str_pool
                 temp_gen._str_pool_declared = gen._str_pool_declared  # share: one forward declaration per _slit_N in the TU, not one per module (see its own declaration)
@@ -1223,10 +1217,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # its value and every module would emit its own copy.
                 temp_gen._mg_introspection_emitted = (
                     gen._mg_introspection_emitted)
-                # Nesting depth, shared by reference: a temp_gen's gen_module
-                # is NOT the translation unit's outermost call (see
-                # GimpleGen.gen_module), so it must not finish the unit.
-                temp_gen._mg_tu_depth = gen._mg_tu_depth
                 # By reference, not by value: these are per-TRANSLATION-UNIT
                 # sets, and assigning a set copies it, which silently restores
                 # the per-module scope that produced duplicate definitions.
@@ -1329,7 +1319,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._sub_toplevels = gen._sub_toplevels  # share the ordered list of sub-toplevels
                 temp_gen._module_globals = gen._module_globals  # share module globals tracking
                 temp_gen._module_global_inits = gen._module_global_inits  # share global inits
-                temp_gen._module_dyn_globals = gen._module_dyn_globals  # share the overflow-namespace modules (emit_infra)
                 # share: "is this bare name a recognized imported MODULE"
                 # (gimple_codegen.py __init__) -- an ALREADY real instance
                 # attribute (not a bare local) that was never added to this
@@ -1767,9 +1756,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 gen._owned_free_pushed = set()
                 gen._owned_stack_allocated = set()
                 gen._scoped_free_candidates = set()
-                gen._str_accumulators = set()
-                gen._exc_free_names = set()
-                gen._exc_free_bare = set()
                 gen._scope_armed = set()
                 gen._scope_live = []
                 gen._scope_live_depth = []
@@ -1912,36 +1898,6 @@ def _classify_unresolved_export(gen, sym: str, name: str, inline_module: str,
         return True
     if gimple_ctypes.source_declares(text, ['fn', 'def'], name, '('):
         gen._link_inline_modules.add(inline_module)
-        return True
-    # A module-level GLOBAL (`NAME = ...` / `NAME: T = ...` at column 0,
-    # or a `var NAME ...` decl): inline the whole module, the same answer
-    # a struct/fn member gets, so its globals struct and its
-    # `<mod>__mojo_global_get_<name>` accessors land in this TU. Without
-    # this branch a bare `import M` + `M.X` read was half-served: the
-    # sibling export scan registered the accessor EXTERN and the read
-    # called it, but no dylib behind a sibling outside MOJO_PATH defined
-    # it and this classifier never inlined for a VarDecl -- `ld: Undefined
-    # symbols: "_a__mojo_global_get_X"` on `fire.py build`, masked until
-    # the driver stopped falling back to the inline pipeline on a link
-    # failure (and a struct-typed global, which the scan withholds,
-    # fell to a dynamic getattr on the NULL module marker instead of
-    # the static field read the compiled-in module provides).
-    # Deliberately NOT inlining when `imports.resolve_source` finds the
-    # module on MOJO_PATH: that route already builds and links its
-    # dylib, whose accessors define the same symbols -- inlining too
-    # would emit a second definition of every one of them.
-    if (gimple_ctypes.source_declares_global(text, name)
-            or len(gimple_ctypes.source_decl_ends(
-                text, ['var'], name, ':=', True)) > 0):
-        _has_mojo_path_route = False
-        try:
-            import imports as _imp_g
-            _has_mojo_path_route = _imp_g.resolve_source(inline_module) is not None
-        except Exception as e:
-            gimple_ctypes._debug_note(
-                'resolve_source failed in global classification', e)
-        if not _has_mojo_path_route:
-            gen._link_inline_modules.add(inline_module)
         return True
     return False
 
@@ -3819,8 +3775,8 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         # change, recorded rather than smuggled in here.
         _rsn = rat[:-2].strip() if gimple_ctypes.TypeLattice.ends_in_star(rat) else ''
         if _rsn:
-            _rcall = ginf.struct_repr_owned_call(gen, _rsn, rat, rav_local,
-                                                 ('__repr__',))
+            _rcall = user_dunder_repr_call(gen, _rsn, rat, rav_local,
+                                           ('__repr__',))
             if _rcall is not None:
                 return _rcall
         # Dispatch through the per-struct field-by-field reprs generated
@@ -6302,44 +6258,36 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # too instead of spelling its None member as the int 0.
             # `mojo_set_add_word` below stores the box under tag 3.
             ginf.note_set_elem_kind(gen, res, 'n')
-        # A struct value joins by value (tag 4) before the generic int arm
-        # stores its pointer. `{e.call for e in escapes.values()}` is the
-        # analyzer shape this exists for.
-        if (gimple_ctypes.TypeLattice.ends_in_star(et)
-                and ginf.emit_set_add_struct(gen, res, et, ev)):
-            if res not in gen._elem_types:
-                _elem_put(gen, res, et)
+        if gimple_ctypes.TypeLattice.is_bytes(et):
+            # A bytes element goes into the set's OWN tag-2 domain, exactly as
+            # the `{b'a', b'b'}` literal does. The else arm below stored its
+            # POINTER bit pattern through `mojo_set_add_int`, so the result was
+            # a set of ints: `{x for x in [b'k', b'z']}` had two elements but
+            # `b'k' in <it>` (mojo_set_contains_bytes, a tag-2 probe) answered
+            # False. Silent, exit 0 — the set is a perfectly valid set of the
+            # wrong values.
+            gen._emit_call('void', '', 'mojo_set_add_bytes',
+                           [('MojoSet *', res), ('MojoBytes *', ev)])
+        elif gimple_ctypes.TypeLattice.is_cstr(et):
+            gen._emit_call('void', '', 'mojo_set_add_str', [('MojoSet *', res), ('char *', ev)])
+        elif gimple_ctypes.TypeLattice.is_word(et) and not gen._word_is_int_word(ev):
+            # A word of unknown kind: see mojo_set_add_word.
+            gen._emit_call('void', '', 'mojo_set_add_word', [('MojoSet *', res), ('int64_t', ev)])
         else:
-            if gimple_ctypes.TypeLattice.is_bytes(et):
-                # A bytes element goes into the set's OWN tag-2 domain, exactly
-                # as the `{b'a', b'b'}` literal does. The else arm below stored
-                # its POINTER bit pattern through `mojo_set_add_int`, so the
-                # result was a set of ints: `{x for x in [b'k', b'z']}` had two
-                # elements but `b'k' in <it>` (mojo_set_contains_bytes, a tag-2
-                # probe) answered False. Silent, exit 0 — the set is a
-                # perfectly valid set of the wrong values.
-                gen._emit_call('void', '', 'mojo_set_add_bytes',
-                               [('MojoSet *', res), ('MojoBytes *', ev)])
-            elif gimple_ctypes.TypeLattice.is_cstr(et):
-                gen._emit_call('void', '', 'mojo_set_add_str', [('MojoSet *', res), ('char *', ev)])
-            elif gimple_ctypes.TypeLattice.is_word(et) and not gen._word_is_int_word(ev):
-                # A word of unknown kind: see mojo_set_add_word.
-                gen._emit_call('void', '', 'mojo_set_add_word', [('MojoSet *', res), ('int64_t', ev)])
-            else:
-                ev64 = gen._to_int64(et, ev)
-                gen._emit_call('void', '', 'mojo_set_add_int', [('MojoSet *', res), ('int64_t', ev64)])
-            # Record the element type, exactly as the list branch just above
-            # does for its own result. Without it the set is correct but
-            # UNDESCRIBABLE: `sorted(set(text))` reads the set's element type
-            # to type its result (`_lower_builtin_sorted`'s MojoSet branch),
-            # found nothing, and the sorted list came back untyped — so
-            # `sorted(set(s))` yielded raw char* DECIMALS
-            # (4358361792, 4358361408, ...) instead of one-character strings.
-            # The append above already dispatches on `et`, so the information
-            # was available; it just was not written down where the consumer
-            # looks for it.
-            if et and not gimple_ctypes.TypeLattice.is_word(et):
-                _elem_put(gen, res, et)
+            ev64 = gen._to_int64(et, ev)
+            gen._emit_call('void', '', 'mojo_set_add_int', [('MojoSet *', res), ('int64_t', ev64)])
+        # Record the element type, exactly as the list branch just above
+        # does for its own result. Without it the set is correct but
+        # UNDESCRIBABLE: `sorted(set(text))` reads the set's element type
+        # to type its result (`_lower_builtin_sorted`'s MojoSet branch),
+        # found nothing, and the sorted list came back untyped — so
+        # `sorted(set(s))` yielded raw char* DECIMALS
+        # (4358361792, 4358361408, ...) instead of one-character strings.
+        # The append above already dispatches on `et`, so the information
+        # was available; it just was not written down where the consumer
+        # looks for it.
+        if et and not gimple_ctypes.TypeLattice.is_word(et):
+            _elem_put(gen, res, et)
     elif node.kind == 'dict':
         # The parser stores a dict comprehension as element=key_expr,
         # key=val_expr, so the pair handed over is (key, value) — the same

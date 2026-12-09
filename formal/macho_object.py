@@ -106,31 +106,6 @@ class Section:
     data: bytes = b""
     relocations: List['Relocation'] = field(default_factory=list)
 
-
-def _section_64_bytes(sect: Section, segname: bytes) -> bytes:
-    """The 80-byte `section_64` header for `sect`, in `segname`.
-
-    `section_64.flags` is ONE word: the section TYPE in its low byte and the
-    attribute bits above it (`S_REGULAR`, `S_MOD_INIT_FUNC_POINTERS`,
-    `S_INIT_FUNC_OFFSETS`, ... in <mach-o/loader.h>). `Section` keeps the two
-    apart, `type` and `flags` being attributes only, so the word is their OR.
-    The field after `flags` is `reserved1`, NOT the type: packing `sect.type`
-    there wrote every section as `S_REGULAR` (the type was lost, and 9 landed in
-    reserved1), and a `__DATA,__mod_init_func` the loader was meant to run was
-    parsed, linked, and never called. Measured on the `printf` dylib: the
-    `__mod_init_func` header read flags 0x0 from the system linker's output
-    while `DYLD_PRINT_INITIALIZERS` listed no initializer from it.
-    """
-    name = sect.name.encode()
-    return struct.pack(
-        "<16s16sQQIIIIIIII",
-        name.ljust(16, b"\0"), segname.ljust(16, b"\0"),
-        sect.addr, sect.size, sect.offset, sect.align,
-        sect.reloff, sect.nreloc,
-        (sect.flags | sect.type) & 0xFFFFFFFF,
-        0, 0, 0)  # reserved1, reserved2, reserved3 (section_64 is 80 bytes)
-
-
 @dataclass
 class Relocation:
     """Mach-O relocation entry."""
@@ -568,11 +543,21 @@ class MachOObjectBuilder:
     
     def _write_section_header(self, buf: bytearray, off: int, sect: Section, sect_idx: int):
         """Write a section_64 header for the section's own segment."""
-        buf[off:off+80] = _section_64_bytes(sect, sect.segname.encode())
-
+        buf[off:off+16] = sect.name.encode().ljust(16, b'\0')
+        buf[off+16:off+32] = sect.segname.encode().ljust(16, b'\0')
+        struct.pack_into("<QQIIIIIIII", buf, off+32,
+            sect.addr, sect.size, sect.offset, sect.align,
+            sect.reloff, sect.nreloc, sect.flags, sect.type,
+            0, 0)  # reserved1, reserved2
+    
     def _write_ld_section_header(self, buf: bytearray, off: int, sect: Section, sect_idx: int):
         """Write a section_64 header for __LD segment."""
-        buf[off:off+80] = _section_64_bytes(sect, b"__LD")
+        buf[off:off+16] = sect.name.encode().ljust(16, b'\0')
+        buf[off+16:off+32] = b"__LD\0\0\0\0\0\0\0\0\0\0\0\0"  # segment name __LD (16 bytes)
+        struct.pack_into("<QQIIIIIIII", buf, off+32,
+            sect.addr, sect.size, sect.offset, sect.align,
+            sect.reloff, sect.nreloc, sect.flags, sect.type,
+            0, 0)  # reserved1, reserved2
     
     def _build_symtab_cmd(self) -> bytes:
         """Build LC_SYMTAB command."""

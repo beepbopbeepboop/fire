@@ -62,18 +62,6 @@ def _type_of(gen, name: str) -> str:
     # view every expression-type consumer still needs.
     return gimple_ctypes._elem_name(gen.var_types.get(name, 'int64_t'))
 
-def _is_stdlib_source(gen) -> bool:
-    """True when the module being compiled is a file under STDLIB_PATH (the
-    same prefix test `closures.py` uses to tell a stdlib file from a user's)."""
-    import os as _os
-    import module_loader as _ml
-    _path = getattr(gen, '_current_filename', '') or ''
-    if not _path:
-        return False
-    _pfx = _os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
-    return _os.path.abspath(str(_path)).startswith(_pfx)
-
-
 def _resolve_type(gen, ann: str | None) -> str:
     if ann == '_MojoFloat8Value':
         return 'int64_t'
@@ -99,32 +87,6 @@ def _resolve_type(gen, ann: str | None) -> str:
                 if not _ann_s:
                     break
             ann = _ann_s
-    # Scope of the generic-struct annotation materializer. It is for a USER
-    # module's own annotations (`def read(b: Box[Int])` where `Box` is the
-    # program's generic struct): without it the parameter erased to `int64_t`
-    # and `b.get()` read a dict-shaped fallback, so the program printed 0 with
-    # exit 0. A STDLIB source keeps `_mojo_type`'s answer: its annotations name
-    # imported generic structs whose elaboration is not part of that module's
-    # contract, and materializing them there recurses — measured:
-    # build_stdlib_dylib's module compile -> _resolve_type -> elaborate ->
-    # instantiate -> a nested module compile -> _resolve_type again, without
-    # end, on `import re`.
-    #
-    # The ERASED fat-pointer family (`Span`, `ImmSpan`, `MutSpan`,
-    # `StringSlice`) is also left alone: its mentions stay the builtin `Span *`
-    # C type, and the instance is recorded as a receiver by
-    # funcs_shared._erased_note_param_instance (decision A). Materializing it
-    # here turned `sort`'s `span: Span[T, origin]` into a struct pointer and
-    # the prelude sort printed its input unchanged.
-    if (isinstance(ann, str) and '[' in ann
-            and not _is_stdlib_source(gen)
-            and not any(re.search(r'(?<![\w.])' + _f + r'\s*\[', ann)
-                        for _f in gimple_ctypes.ERASED_SPAN_STRUCTS)):
-        _mg = getattr(gen, '_materialize_generic_struct_mentions', None)
-        if _mg is not None:
-            _mat = _mg(ann)
-            if _mat != ann:
-                ann = _mat
     # Cross-module collision, local-first: when THIS module defines a struct
     # under `ann`'s bare name and that struct is the collision LOSER (its C
     # name is qualified — recorded in `_local_cname_map`), a bare annotation
@@ -1337,7 +1299,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
         and list(getattr(func, 'decorators', None) or []) == ['classmethod'])
     # For each parameter without a type annotation, infer from usage
     for pname, ptype in func.params:
-        if _ann_absent(ptype):
+        if ptype is None:
             if _is_classmethod and pname == (func.params[0][0]
                                              if func.params else None):
                 inferred[pname] = 'int64_t'
@@ -2684,7 +2646,7 @@ def param_none_test_names(gen, func) -> set:
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             _untyped.add(_pn)
     if not _untyped:
         return out
@@ -2751,7 +2713,7 @@ def param_kind_test_names(gen, func) -> set:
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             _untyped.add(_pn)
     if not _untyped:
         return out
@@ -2953,7 +2915,7 @@ def param_boxed_names(gen, func, func_key: str = None,
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             try:
                 _conf = untyped_param_mixed_kinds(gen, _pn, body)
             except Exception:
@@ -3879,7 +3841,7 @@ def _returned_param_containers(func) -> dict[str, str]:
         return {}
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if _ann_absent(ptype) and not pname.startswith('*') \
+        if ptype is None and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
@@ -3924,7 +3886,7 @@ def _rebound_param_containers(gen, func) -> dict[str, str]:
     recorded here, because no single container type describes it."""
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if _ann_absent(ptype) and not pname.startswith('*') \
+        if ptype is None and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
@@ -5429,43 +5391,6 @@ def _compute_owned_free_candidates(fn, funcs: dict = None, structs: dict = None)
         # (still-new) analysis must never fail a build. Silently skip
         # freeing anything for this function instead (today's pre-existing
         # leak, unchanged) rather than raise through gen_func.
-        return set()
-
-def _compute_str_accumulators(fn) -> set:
-    """The owned string accumulators of `fn` (ownership_destruct.analyze_str_
-    accumulators: a string local built up by `x = x + e` whose previous value
-    the reassignment may free), or an empty set if `fn` is not eligible. Same
-    fail-open contract as its siblings: an analysis error keeps today's leak
-    and never a free."""
-    if not _is_free_eligible_function(fn):
-        return set()
-    try:
-        return ownership_destruct.analyze_str_accumulators(fn)
-    except Exception:
-        return set()
-
-def _compute_exc_free_names(fn) -> set:
-    """The handler-bound names of `fn` whose exception object may be freed at
-    the handler's fall-through exit (ownership_destruct.analyze_exc_bindings),
-    or an empty set if `fn` is not eligible. Same fail-open contract as its
-    siblings: an analysis error keeps today's leak and never a free."""
-    if not _is_free_eligible_function(fn):
-        return set()
-    try:
-        return ownership_destruct.analyze_exc_bindings(fn)
-    except Exception:
-        return set()
-
-def _compute_exc_free_bare(fn) -> set:
-    """The `id()`s of `fn`'s nameless handlers (bare `except:` / typed with
-    no `as`) whose exception object may be freed at fall-through
-    (ownership_destruct.analyze_bare_exc_handlers), or an empty set if `fn`
-    is not eligible. Same fail-open contract as its siblings."""
-    if not _is_free_eligible_function(fn):
-        return set()
-    try:
-        return ownership_destruct.analyze_bare_exc_handlers(fn)
-    except Exception:
         return set()
 
 def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs: dict = None) -> set:

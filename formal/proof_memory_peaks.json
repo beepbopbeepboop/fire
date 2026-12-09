@@ -12,10 +12,10 @@
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
     "peak_rss_mb": 7987,
-    "ran_at": "2026-12-10T05:44:06+00:00",
+    "ran_at": "2026-11-24T03:02:00+00:00",
     "returncode": 1,
     "stem": "wide_expr",
-    "wall_s": 2619.86
+    "wall_s": 2231.22
   },
   "wide_recv": {
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",

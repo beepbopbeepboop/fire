@@ -407,7 +407,7 @@ CASES = [
     # difference between `_exit` and `exit` is the one this row is about: POSIX
     # `_exit` terminates WITHOUT flushing open streams, and `exit` flushes them.
     # Both link lines here used to bind `exit` for a program that spelled `_exit`
-    # -- the classic bind writer (`formal/macho_linker.py`, since removed) dropped one leading underscore
+    # -- `formal/macho_linker.py::_bind_info` dropped one leading underscore
     # before writing the name dyld looks up, on the reading that the name
     # arriving is the assembler's spelling, which is false of every name this
     # pipeline produces (measured: a program calling `os.path.join` binds

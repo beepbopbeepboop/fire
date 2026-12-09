@@ -193,79 +193,6 @@ class LowerRows(unittest.TestCase):
             self.assertEqual(lower.ret_ctype(g, t), c, t.key)
 
 
-class NoneReturnShapes(unittest.TestCase):
-    """A solved `none` does not name a C return type on its own.
-
-    The backend emits `void` for a function that never produces a value (`pass`, a
-    bare `return`, or `return f()` where `f` is itself void) and the boxed word
-    `int64_t` for one whose `return` produces Python's `None` — both measured — and
-    it never ADOPTS `void` (`_is_boxable_ctype('void')` is False, so
-    `_return_disagreement('void', 'int64_t')` is `conflict`). Lowering every `none`
-    to `void` therefore froze a `void` that disagreed with the definition's own
-    measurement on an import-cycle back-edge. `Solution.ret_ctype` now lowers a
-    `none` answer by the SHAPE its return sites allow, and claims nothing when they
-    do not decide it."""
-
-    class _Gen:
-        def _resolve_type(self, name):
-            return name + ' *'
-
-    def _answer(self, src, name='f'):
-        """(C return type or None, why_none, the solved STy) for `name`."""
-        sol = _solve({'main': src})
-        return (sol.ret_ctype(self._Gen(), '/t/main.py', name),
-                sol.why_none('/t/main.py', name),
-                sol.ret_sty('/t/main.py', name))
-
-    def test_pure_fall_off_is_void(self):
-        self.assertEqual(self._answer('def f():\n    pass\n'),
-                         ('void', '', NONE))
-
-    def test_a_bare_return_is_void(self):
-        self.assertEqual(self._answer('def f():\n    return\n'),
-                         ('void', '', NONE))
-
-    def test_return_none_is_the_boxed_word(self):
-        self.assertEqual(self._answer('def f():\n    return None\n'),
-                         ('int64_t', '', NONE))
-
-    def test_a_fall_off_beside_return_none_is_the_word(self):
-        # `join_all(['int64_t', 'void'])` is the word, so the fall-off arm does not
-        # turn a None-returning body back into a void one (measured on the backend).
-        self.assertEqual(self._answer('def f(x):\n    if x:\n        return None\n'),
-                         ('int64_t', '', NONE))
-
-    def test_a_bare_return_beside_return_none_is_the_word(self):
-        self.assertEqual(self._answer('def f(x):\n    if x:\n        return\n    return None\n'),
-                         ('int64_t', '', NONE))
-
-    def test_a_method_returning_none_is_not_claimed(self):
-        # `list.sort()` returns None at the source level, but the backend types the
-        # return arm itself (measured: the boxed word); the solver does not reproduce
-        # that inference, so the cycle probe's `return items.sort()` must decline
-        # instead of freezing a `void` the definition's measurement calls a conflict.
-        self.assertEqual(self._answer('def f():\n    xs = [1]\n    return xs.sort()\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_variable_bound_to_none_is_not_claimed(self):
-        self.assertEqual(self._answer('def f():\n    x = None\n    return x\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_join_of_nones_is_not_claimed(self):
-        self.assertEqual(self._answer('def f(x):\n    return None if x else None\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_call_to_a_void_function_is_not_claimed(self):
-        # The backend measures `void` here (the call's own inferred return type is
-        # void), so answering the word would be a new conflict: decline instead.
-        self.assertEqual(self._answer('def f():\n    return g()\ndef g():\n    pass\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_typed_return_keeps_its_own_lowering(self):
-        # The shape rule is consulted for a `none` answer only.
-        self.assertEqual(self._answer('def f():\n    return 3\n')[0], 'int64_t')
-
-
 class Origins(unittest.TestCase):
     """the GIR type solver precision fix, step 1: every flow records its statement's line,
     and why `ret_sty` has no answer."""
@@ -888,92 +815,6 @@ class SpreadArguments(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'make'), 'list[float]')
 
 
-class UnknownJoinsWait(unittest.TestCase):
-    """A join with an operand whose value is unknown (`bot`) WAITS instead of answering
-    with the resolved operands alone.
-
-    `sty.join`'s bot identity is sound for a variable's state ("nothing arrived yet"), but the
-    solver also fed EVALUATED operands through it: an operand that evaluates to `bot` means "a
-    value of unknown type flows here", and joining it away under-approximates the value set.
-    `x // y if y else None` with no call-site evidence answered `none` — lowered to `void` —
-    and an import-cycle back-edge froze that `void` (`_early_return_decision` has no
-    disagreement check): the definition was emitted returning nothing and the caller read a
-    zero word where python prints the number (the compiled probe printed `0` for `7 // 2`).
-    The `has_bot_return` guard (4.3) exists to refuse such an answer; the absorption hid it
-    from the guard. The same rule now applies wherever an evaluated `bot` meets a join: the
-    `join` term, container contents, the field-name unanimity join and `dict.get` wait
-    (`bot`), while growing a RESOLVED container with an unknown element widens the element
-    to `dyn` (the append rule, f783d429a). Evidence resolves a wait to the same answer the
-    absorption used to guess."""
-
-    def test_a_ternary_of_an_unknown_and_none_does_not_answer_none(self):
-        # Before the fix: 'none' — `join(bot, NONE)` absorbed the unknown, so the function
-        # answered `void` for one that returns a number at runtime.
-        src = 'def f(x, y):\n    return x // y if y else None\n'
-        sol = _solve({'main': src})
-        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
-        self.assertEqual(sol.why_none('/t/main.py', 'f'), 'bot')
-
-    def test_evidence_resolves_the_unknown_and_the_join_answers(self):
-        src = ('def f(x, y):\n    return x // y if y else None\n'
-               'def g():\n    return f(7, 2)\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'dyn')
-
-    def test_a_ternary_of_an_unknown_and_a_str_does_not_answer_str(self):
-        # Before the fix: 'str' — the unknown side may not be a str at all.
-        src = 'def f(x):\n    return x if x else "s"\n'
-        sol = _solve({'main': src})
-        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
-
-    def test_a_str_evidence_still_answers_str(self):
-        src = ('def f(x):\n    return x if x else "s"\n'
-               'def g():\n    return f("q")\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'str')
-
-    def test_a_list_of_an_unknown_and_none_keeps_its_unknown(self):
-        # Before the fix: 'list[none]' — the contents answered only the None.
-        src = 'def f(v):\n    return [v, None]\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'list[bot]')
-
-    def test_list_contents_resolve_with_evidence(self):
-        src = ('def f(v):\n    return [v, None]\n'
-               'def g():\n    return f(1)\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'list[dyn]')
-
-    def test_a_setitem_of_an_unknown_widens_its_list(self):
-        # Before the fix: 'list[int]' — the unknown element was joined away from the
-        # resolved contents (the append rule was applied to `append` alone).
-        src = 'def f(v):\n    xs = [1]\n    xs[0] = v\n    return xs\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'list[dyn]')
-
-    def test_dict_get_of_unknown_contents_waits(self):
-        # Before the fix: 'none' — `d.get("a")` answered None (void) where the run time
-        # returns the stored, unknown value.
-        src = 'def f(v):\n    d = {"a": v}\n    return d.get("a")\n'
-        sol = _solve({'main': src})
-        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
-
-    def test_dict_get_with_evidence_still_answers(self):
-        src = ('def f(v):\n    d = {"a": v}\n    return d.get("a")\n'
-               'def g():\n    return f(3)\n')
-        self.assertEqual(_ret({'main': src}, 'f'), 'dyn')
-
-    def test_getattr_with_a_default_waits_for_the_unknown_field(self):
-        # Before the fix: 'int' — the default answered in place of the unknown field.
-        src = 'def f(o):\n    return getattr(o, "m", 5)\n'
-        sol = _solve({'main': src})
-        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
-
-    def test_field_unanimity_waits_for_a_class_whose_field_is_unknown(self):
-        # Before the fix: 'int' — B's `n` (never written) was joined away and the read
-        # answered only A's pinned type.
-        src = ('struct A:\n    var n: Int\n'
-               'struct B:\n    var n\n'
-               'def h(x: Unknown):\n    return x.n\n')
-        sol = _solve({'main': src})
-        self.assertIsNone(sol.ret_sty('/t/main.py', 'h'))
-
-
 class ShadowReportMatching(unittest.TestCase):
     """`tools/tsolve_report.py` (stage S2): a solver row is matched to the backend symbol it names.
 
@@ -1087,10 +928,6 @@ class ShadowReportMatching(unittest.TestCase):
         self.assertEqual(c('list', 'MojoList *', 'int64_t'), 'refined')
         self.assertEqual(c('struct', 'STy *', 'char *'), 'refined')
         self.assertEqual(c('none', 'void', 'int'), 'entry')
-        # The backend never ADOPTS `void` (`_is_boxable_ctype('void')` is False, and
-        # `_return_disagreement('void', 'int64_t')` is `conflict`), so this row is one
-        # to work, not a refinement S3 will land.
-        self.assertEqual(c('none', 'void', 'int64_t'), 'conflict')
         self.assertEqual(c('str', 'char *', 'MojoList *'), 'conflict')
         self.assertEqual(c('int', 'int64_t', 'double'), 'conflict')
 

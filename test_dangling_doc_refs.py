@@ -298,12 +298,7 @@ class RatchetFailsOnBareOnlyGain(unittest.TestCase):
 # this file is green, the doc is stale.
 class GateDocOfGreenJobIsDeleted(unittest.TestCase):
     def test_gate_doc_for_green_job_is_deleted(self):
-        # Stem joined at runtime for the same reason as the planted
-        # citations above: this file is scanned by the dangling walk, and a
-        # literal doc path here would itself be counted as a citation of the
-        # deleted gate doc the moment it is gone.
-        doc = os.path.join(HERE, 'bugs',
-                           'gate-doc-refs-stale-verdicts' + '.md')
+        doc = os.path.join(HERE, 'bugs', 'gate-doc-refs-stale-verdicts.md')
         self.assertFalse(
             os.path.exists(doc),
             'the gate doc for the doc-refs-stale-verdicts job (deleted with '

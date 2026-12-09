@@ -1069,7 +1069,7 @@ def test_libsystem_provider():
     # A C IDENTIFIER MAY BEGIN WITH AN UNDERSCORE, and both ends of this
     # pipeline used to eat it: `libc_source_name` asked `dlsym` about a
     # DIFFERENT function (`_NSGetExecutablePath` → `NSGetExecutablePath`, which
-    # libSystem does not export), and the classic bind writer dropped one before writing the
+    # libSystem does not export), and `_bind_info` dropped one before writing the
     # name dyld looks up. The hazard is not the wrong answer but that `dlsym`
     # and dyld DISAGREE about these names — the shared cache answers
     # `dlsym('_NSGetExecutablePath')` and the loader never looks that name up —

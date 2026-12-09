@@ -1036,15 +1036,7 @@ class TypeLattice:
             return 'p'
         if cls.is_bytes(_elem):
             return 's'
-        # A SET and a DICT have no letter of their own, and 'l' is the
-        # nested-LIST arm: the repr walks a 'l' slot as a MojoList, so a set or
-        # dict pointer under it printed garbage / its address (`({'q'}, 'f1')`
-        # in a tuple). 'o' is the runtime's "kind unknown, dispatch on the
-        # value" slot, and the value dispatch (mojo_repr_word ->
-        # mojo_repr_boxed) renders a registered set or dict from its contents.
-        if cls.is_set(_elem) or cls.is_dict(_elem):
-            return 'o'
-        if cls.is_list(_elem):
+        if cls.is_list(_elem) or cls.is_dict(_elem) or cls.is_set(_elem):
             return 'l'
         return 'i'
 
@@ -1053,7 +1045,7 @@ class TypeLattice:
     # bare `'p'`. The header is the one definition of the letters; this is the
     # one definition of their names.
     SLOT_KIND_CONST = {'i': 'INT', 'd': 'DOUBLE', 's': 'BYTES',
-                       'p': 'STR', 'l': 'LIST', 'n': 'NONE', 'o': 'OBJ'}
+                       'p': 'STR', 'l': 'LIST', 'n': 'NONE'}
 
     @classmethod
     def slot_kind_const(cls, b: str) -> str:
@@ -1079,8 +1071,6 @@ class TypeLattice:
             name = 'LIST'
         elif b == 'n':
             name = 'NONE'
-        elif b == 'o':
-            name = 'OBJ'
         else:
             raise KeyError(b)
         return 'MOJO_KIND_' + name
@@ -1781,76 +1771,6 @@ def name_in_import_list(names_text: str, name: str) -> bool:
 def source_declares(text: str, keywords: list, name: str, openers: str) -> bool:
     """`source_decl_ends(...)` is non-empty: `re.search` of the same pattern."""
     return len(source_decl_ends(text, keywords, name, openers)) > 0
-
-
-def source_declares_global(text: str, name: str) -> bool:
-    """True if `text` binds `name` as a module-level DATA global at
-    column 0 whose C type is decidable from the binding's own text:
-    `NAME: ANN = ...` / bare `NAME: ANN` (the annotation names the
-    type, struct or scalar), or `NAME = <literal>` (number, string,
-    list/set/dict display, `True`/`False`/`None`, signed number).
-    The column-0 line grammar is module_loader's `_ml_scalar_global`
-    (`NAME[: ANN] = RHS`, a plain `=`, not `==`), spelled here as a
-    whole-text scan beside `source_declares`: the link-mode import
-    classifier asks this about a sibling module's source it has not
-    parsed, and this module is the shared scan vocabulary both the
-    interpreted and self-hosted compilers run. Routing only, so it
-    over-approximates like the other decl scans (a `NAME = ...` line
-    inside a triple-quoted literal counts; inlining a sibling module
-    that needed no inlining is harmless, missing one is a link error).
-
-    Deliberately excluded: an unannotated CALL (or bare-name) RHS --
-    `g = _mk()`. Its value's kind is not in the text (the sibling scan
-    withholds exactly these, `_ml_py_global_ctype` answering ''), and
-    the factory-returned-function shape is pinned to the loud
-    dispatch refusal in test_link_mode's
-    `nested_def_is_not_a_module_level_fn_export`: inlining for it
-    would compile the module in and change that refusal's mechanism
-    without making the read work. An augmented-only binding
-    (`NAME += ...`) likewise does not count: CPython refuses it as
-    unbound, so a plain binding of the same name exists above it."""
-    n = len(text)
-    nl = len(name)
-    if nl == 0:
-        return False
-    pos = text.find(name)
-    while pos >= 0:
-        if pos == 0 or text[pos - 1:pos] == '\n':
-            j = pos + nl
-            # The name must END the identifier (`BOX` must not match the
-            # head of `BOXES = ...`).
-            if j >= n or not _decl_scan_word_char(text[j]):
-                while j < n and (text[j] == ' ' or text[j] == '\t'):
-                    j += 1
-                if j < n and text[j] == ':':
-                    # Annotated decl: an annotation opens with an
-                    # identifier (or a quoted forward reference); a `:`
-                    # opening anything else binds nothing.
-                    k = j + 1
-                    while k < n and (text[k] == ' ' or text[k] == '\t'):
-                        k += 1
-                    if k < n and (text[k].isalpha() or text[k] == '_'
-                                  or text[k] == '"' or text[k] == '['):
-                        return True
-                elif j < n and text[j] == '=' and (j + 1 >= n or text[j + 1] != '='):
-                    # Unannotated binding: only a literal RHS decides
-                    # the global's kind from the text (see docstring).
-                    k = j + 1
-                    while k < n and (text[k] == ' ' or text[k] == '\t'):
-                        k += 1
-                    if k < n:
-                        c = text[k]
-                        if (('0' <= c and c <= '9') or c == '"' or c == "'"
-                                or c == '[' or c == '{' or c == '-' or c == '+'
-                                or c == '.'):
-                            return True
-                        for _kw in ('True', 'False', 'None'):
-                            if text.startswith(_kw, k):
-                                _e = k + len(_kw)
-                                if _e >= n or not _decl_scan_word_char(text[_e]):
-                                    return True
-        pos = text.find(name, pos + 1)
-    return False
 
 
 def regex_prog_for(gen, pattern: str) -> dict:

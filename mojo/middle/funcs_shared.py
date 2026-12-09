@@ -161,27 +161,6 @@ def _resolve_reexported_closure_func(gen, module: str, name: str, _depth: int = 
                     return _fn, _home
     return None, None
 
-def _inferred_param_entry(gen, fn_key, pname) -> str:
-    """`gen._inferred_param_types[fn_key][pname]` as a C type, or `''` when the
-    entry is absent OR blank (empty or whitespace-only).
-
-    The one absence rule every signature/prototype reader shares: a blank
-    entry is not a type, so the caller falls through to the same default
-    evidence a missing entry gets. Presence tests, not `.get(...)`, for the
-    compiled compiler's sake (see `_ipt_get` in module_gen.py)."""
-    _f: str = _as_str(fn_key)
-    _p: str = _as_str(pname)
-    if _f not in gen._inferred_param_types:
-        return ''
-    _tbl: dict = _as_dict(gen._inferred_param_types[_f])
-    if _p not in _tbl:
-        return ''
-    _v: str = _as_str(_tbl[_p])
-    if not _v.strip():
-        return ''
-    return _v
-
-
 def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> list:
     """C param-type list for a function/method.
     - **kwargs -> 'MojoDict *' (a real trailing parameter).
@@ -328,14 +307,14 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
             # the definition declared the inferred type -- the stage2 binary
             # then boxed `'__enter__'` to int64_t at every
             # `self._call_dunder(ctx, '__enter__')` the reference passed bare.
-            # A blank entry is absent (`_inferred_param_entry`): it falls
-            # through to `_param_ctype`'s default evidence, the same answer a
-            # missing entry gets, never `''` in the definition or prototype.
-            _msig_ct = ''
-            if _ann_absent(pt) and self_struct and hasattr(gen, '_inferred_param_types'):
-                _msig_ct = _inferred_param_entry(
-                    gen, f"{_as_str(self_struct)}_{_as_str(node.name)}", pn)
-            if _msig_ct:
+            _msig_ct = None
+            if pt is None and self_struct and hasattr(gen, '_inferred_param_types'):
+                _msig_key = f"{_as_str(self_struct)}_{_as_str(node.name)}"
+                if _msig_key in gen._inferred_param_types:
+                    _msig_tbl = _as_dict(gen._inferred_param_types[_msig_key])
+                    if pn in _msig_tbl:
+                        _msig_ct = _as_str(_msig_tbl[pn])
+            if _msig_ct is not None:
                 out.append(_msig_ct)
             else:
                 out.append(gen._param_ctype(pn, pt, node))
@@ -696,30 +675,24 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
     default='summary')`: `int64_t` prototype against a `char *` definition).
     """
     _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
-    # `_ann_absent`, not `ptype is None`: an absent annotation is the word 0
-    # in the compiled compiler (`0 is None` is false there), so the
-    # None-only gate let no default evidence fire on the self-hosted path
-    # and an unannotated `prefix=''` parameter came out `int64_t` where the
-    # reference declares `char *` -- the definition/prototype divergence
-    # `_param_ctype`'s own `_ann_absent` gates already avoid.
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, StringLiteral)):
         # A `b'...'` default is a `bytes` param; a plain string default is a
         # `str` (char *). bytes must NOT be conflated with str — b[i] is an
         # int, not a 1-char string.
         return 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_cstr(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
             and isinstance(_pdflt, StringLiteral)
             and getattr(_pdflt, 'is_bytes', False)):
         # A `b'...'` default outranks a usage-inferred `char *` (len(b) is
         # the only body signal for many bytes params and resolves to str).
         return 'MojoBytes *'
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, FloatLiteral)):
         # `scale=0.5` is a float parameter; the int64_t box padded the
         # omitted argument with the literal's bits as an integer.
         return 'double'
-    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
         # A container-literal default states the container kind. A
         # tuple/list is a MojoList (NOT the dict answer): `no_mangle=()`
@@ -753,9 +726,13 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # `_ann_absent`: an absent annotation is the word 0 in the compiled compiler, so `ptype is None` never held
     # and every unannotated free-function parameter was int64_t at its definition (prototype said char *).
     if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
-        _ipt_v = _inferred_param_entry(gen, node.name, pname)
-        if _ipt_v:
-            ctype = _ipt_v
+        func_key: str
+        func_key = node.name
+        _ipt_fn = gen._inferred_param_types.get(func_key)
+        if _ipt_fn is not None and pname in _ipt_fn:
+            _ipt_v = _as_str(_ipt_fn[pname])
+            if len(_ipt_v) > 0:
+                ctype = _ipt_v
     # An UNANNOTATED generator parameter that usage inference could not type
     # takes the unanimous kind its call sites pass, when the whole-module
     # scan recorded one, instead of the generic int64_t box. coro's
@@ -858,7 +835,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # and reads are boxed by kind (see `mixed_box_name` and
     # `boxed_param_names`). A same-kind rebinding is not this case and keeps
     # the annotation's real container/string type.
-    if not _ann_absent(ptype):
+    if ptype is not None:
         # Function-local import: `funcs_shared` is imported by the backend,
         # and a top-level edge the other way is the import cycle this file's
         # header describes. The rule itself lives in `infra_infer` so the
@@ -3256,7 +3233,7 @@ def _selfhost_gen_self_param_ctype(gen, pname, ptype, node) -> str | None:
     gen happens to be asking. Using that instead fixes the false rejections
     without weakening the check at all (a name NOT in that index still
     correctly returns None)."""
-    if not _ann_absent(ptype):
+    if ptype is not None:
         return None
     bare = pname.lstrip('*')
     if bare not in ('gen', 'self'):

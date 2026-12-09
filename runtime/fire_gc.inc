@@ -51,6 +51,7 @@
 
 #include <time.h>
 #include <pthread.h>
+#include <string.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
@@ -168,9 +169,54 @@ typedef struct { uintptr_t ptr; size_t size; } _GcSpan;
 static _GcSpan *_gc_sorted;
 static size_t   _gc_nsorted;
 
-static int _gc_span_cmp(const void *a, const void *b) {
-    uintptr_t x = ((const _GcSpan *)a)->ptr, y = ((const _GcSpan *)b)->ptr;
-    return x < y ? -1 : x > y;
+/* Address order by LSD radix sort on (ptr - lo) >> 4 (blocks are 16-byte aligned), 11 bits a pass. This was
+   `qsort` with a comparator call per comparison and took 60% of a collection once the table held ~60M
+   blocks (measured by sampling the self-hosted `--dump-full ../fire.py`); the passes below are linear. The
+   scratch array is the same size as the index and is freed before the index is used. */
+static void _gc_sort_spans(_GcSpan *a, size_t n) {
+    if (n < 2) return;
+    uintptr_t base = _gc_lo, span = (_gc_hi - _gc_lo) >> 4;
+    int bits = 1;
+    while (bits < 64 && (span >> bits)) bits++;
+    _GcSpan *tmp = (_GcSpan *)(malloc)(n * sizeof(_GcSpan));
+    if (!tmp) { fprintf(stderr, "mojo gc: out of memory for the interior index sort\n"); abort(); }
+    _GcSpan *src = a, *dst = tmp;
+    for (int shift = 0; shift < bits; shift += 11) {
+        size_t count[2049];
+        memset(count, 0, sizeof count);
+        for (size_t i = 0; i < n; i++) count[(((src[i].ptr - base) >> 4) >> shift & 2047) + 1]++;
+        for (int d = 0; d < 2048; d++) count[d + 1] += count[d];
+        for (size_t i = 0; i < n; i++) dst[count[((src[i].ptr - base) >> 4) >> shift & 2047]++] = src[i];
+        _GcSpan *t = src; src = dst; dst = t;
+    }
+    if (src != a) memcpy(a, src, n * sizeof(_GcSpan));
+    (free)(tmp);
+}
+
+/* A page directory over the sorted index: _gc_dir[pg] is the number of spans that start below page `pg`
+   (4 KB pages counted from _gc_lo), so the spans starting inside a page are [dir[pg], dir[pg+1]) and the
+   block that contains a word is the last of those at or below it, else the span just before the page. The
+   lookup is one directory read and a short scan instead of a 26-step binary search over a ~1 GB array
+   (every step a cache miss: 28-56% of a collection in the samples). Skipped (plain binary search) when the
+   heap range is sparse (more than 4 pages per block) or the table holds 2^32 or more blocks. */
+#define _GC_DIR_SHIFT 12
+static uint32_t *_gc_dir;
+static size_t    _gc_ndir;
+
+static void _gc_build_dir(void) {
+    _gc_dir = 0; _gc_ndir = 0;
+    if (_gc_nsorted >= 0xffffffffull) return;
+    size_t npages = ((_gc_hi - _gc_lo) >> _GC_DIR_SHIFT) + 2;
+    if (npages > _gc_nsorted * 4 + 1024) return;       /* sparse heap: the directory would outweigh the index */
+    uint32_t *d = (uint32_t *)(malloc)(npages * sizeof(uint32_t));
+    if (!d) return;
+    size_t j = 0;
+    for (size_t pg = 0; pg < npages; pg++) {
+        uintptr_t pstart = _gc_lo + ((uintptr_t)pg << _GC_DIR_SHIFT);
+        while (j < _gc_nsorted && _gc_sorted[j].ptr < pstart) j++;
+        d[pg] = (uint32_t)j;
+    }
+    _gc_dir = d; _gc_ndir = npages;
 }
 
 static void _gc_build_sorted(void) {
@@ -184,13 +230,26 @@ static void _gc_build_sorted(void) {
             k++;
         }
     _gc_nsorted = k;
-    qsort(_gc_sorted, k, sizeof(_GcSpan), _gc_span_cmp);
+    _gc_sort_spans(_gc_sorted, k);
+    _gc_build_dir();
 }
 
 /* The start of the block containing `w`, or 0. */
 static uintptr_t _gc_interior_start(uintptr_t w) {
     if (!_gc_sorted) _gc_build_sorted();
     size_t lo = 0, hi = _gc_nsorted;
+    if (_gc_dir) {
+        size_t pg = (size_t)((w - _gc_lo) >> _GC_DIR_SHIFT);
+        if (pg + 1 < _gc_ndir) { lo = _gc_dir[pg]; hi = _gc_dir[pg + 1]; }
+        /* spans [lo, hi) start inside this page: the last at or below w, else the one before the page */
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (_gc_sorted[mid].ptr <= w) lo = mid + 1; else hi = mid;
+        }
+        if (!lo) return 0;
+        const _GcSpan *sp = &_gc_sorted[lo - 1];
+        return w < sp->ptr + (sp->size ? sp->size : 1) ? sp->ptr : 0;
+    }
     while (lo < hi) {                       /* last span with ptr <= w */
         size_t mid = lo + (hi - lo) / 2;
         if (_gc_sorted[mid].ptr <= w) lo = mid + 1; else hi = mid;
@@ -203,6 +262,11 @@ static uintptr_t _gc_interior_start(uintptr_t w) {
 static inline void _gc_mark_word(uintptr_t w) {
     if (w < _gc_lo || w >= _gc_hi) return;
     _GcEnt *e = (w & 15) ? 0 : _gc_find(w);
+    if (!e && (w & 15) == 8) {
+        /* The runtime's own interior reference (a kinds buffer is `block + 8`): one probe, no index. */
+        _GcEnt *h = _gc_find(w - 8);
+        if (h && (size_t)(h->meta & _GC_SIZE_MASK) > 8) { e = h; w -= 8; }
+    }
     if (!e) {
         uintptr_t start = _gc_interior_start(w);
         if (!start) return;
@@ -225,19 +289,7 @@ static inline void _gc_mark_word(uintptr_t w) {
     _gc_sp_n++;
 }
 
-/* A conservative scanner reads every word of a root range by design, including the words AddressSanitizer
-   poisons on the machine stack (redzones, alloca guards) and any other unaddressable bytes it finds there.
-   Those reads are the mechanism, not a bug: a word that names no block is simply not marked. Under ASan
-   (the runtime's -fsanitize=address unit) the instrumented load aborts the process, so the scanners opt out
-   of instrumentation. The attribute is applied to every function that reads a root range directly, and
-   noinline keeps the instrumentation decision on the function that carries it. */
-#if defined(__clang__) || defined(__GNUC__)
-#define _GC_SCANNER __attribute__((no_sanitize_address, noinline))
-#else
-#define _GC_SCANNER
-#endif
-
-_GC_SCANNER static void _gc_scan_range(uintptr_t lo, uintptr_t hi) {
+static void _gc_scan_range(uintptr_t lo, uintptr_t hi) {
     lo = (lo + 7) & ~(uintptr_t)7;
     for (; lo + sizeof(uintptr_t) <= hi; lo += sizeof(uintptr_t))
         _gc_mark_word(*(uintptr_t *)lo);
@@ -251,7 +303,6 @@ static void _gc_drain(void) {
 }
 
 /* __DATA of every image that is ours (system images hold no references to our blocks). */
-#ifdef __APPLE__
 static void _gc_scan_images(void) {
     uint32_t n = _dyld_image_count();
     for (uint32_t i = 0; i < n; i++) {
@@ -268,12 +319,6 @@ static void _gc_scan_images(void) {
         }
     }
 }
-#else
-static void _gc_scan_images(void) {
-    /* On Linux, we rely on explicit root registration via mojo_gc_register_root
-     * rather than scanning all loaded images. */
-}
-#endif
 
 /* Defined by fire_coro.c when it is linked; this fallback is for builds without coroutines. */
 __attribute__((weak)) void *mojo_coro_outer_sp(void) { return 0; }
@@ -294,25 +339,7 @@ __attribute__((noinline)) static void _gc_mark_roots(void) {
     _gc_scan_range((uintptr_t)&jb, (uintptr_t)&jb + sizeof jb);
 
     uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
-    uintptr_t base = 0;
-    #ifdef __APPLE__
-        base = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
-    #else
-        /* Linux: use pthread_getattr_np to get stack address and size */
-        pthread_attr_t attr;
-        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-            void *stackaddr = NULL;
-            size_t stacksize = 0;
-            if (pthread_attr_getstack(&attr, &stackaddr, &stacksize) == 0) {
-                base = (uintptr_t)stackaddr + stacksize;
-            }
-            pthread_attr_destroy(&attr);
-        }
-        /* Fallback: if we couldn't get the stack info, scan from sp upwards
-         * to a reasonable limit. This is conservative but safe. */
-        if (base == 0) base = sp + (1 << 20); /* 1MB default */
-    #endif
-
+    uintptr_t base = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
     if (_gc_root_containing(sp)) {
         /* Running on a coroutine stack: the machine stack below the outermost resume is parked. */
         void *outer = mojo_coro_outer_sp();
@@ -396,6 +423,7 @@ static void _gc_collect(void) {
     for (int i = 0; i < _gc_nweak; i++)
         if (_gc_weak_sweep[i]) _gc_weak_sweep[i]();
     if (_gc_sorted) { (free)(_gc_sorted); _gc_sorted = 0; }
+    if (_gc_dir) { (free)(_gc_dir); _gc_dir = 0; _gc_ndir = 0; }
 
     size_t live = 0;
     for (size_t i = 0; i < _gc_cap; i++)

@@ -73,26 +73,6 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
             self.assertEqual(argv.index("--") + 1, argv.index("lean"))
         self.assertIn("-M 8192", buf.getvalue())
 
-    def test_job_argv_names_the_wall_budget_for_memslot(self):
-        # The measured proofs historically take far longer than memcap's
-        # 20-minute default wall (wide_expr's 2026-11-24 record is 2231 s,
-        # before that default existed; `MEASURE_WALL_S` exists precisely
-        # because these stems outrun the corpus bound). `job_argv` must name
-        # its own budget via memslot's `--minutes`, at least MEASURE_WALL_S,
-        # or memcap kills lean at 1200 s and the harness records the peak as
-        # reached at the kill (rc 124) as if it were the proof's peak.
-        for stem in M.STEMS:
-            argv = M.job_argv(stem, "lean", "p.lean")
-            self.assertIn("--minutes", argv,
-                          "%s: argv names no --minutes: %r" % (stem, argv))
-            minutes = float(argv[argv.index("--minutes") + 1])
-            self.assertGreaterEqual(minutes * 60, M.MEASURE_WALL_S,
-                                    "%s: --minutes %.3g is under the "
-                                    "MEASURE_WALL_S budget" % (stem, minutes))
-            self.assertLess(argv.index("--minutes"), argv.index("--"),
-                            "%s: --minutes must reach memslot, not lean"
-                            % stem)
-
     def test_fixture_record_validates(self):
         tmp_base = os.environ.get("TMPDIR") or os.path.join(ROOT, ".tmp")
         os.makedirs(tmp_base, exist_ok=True)

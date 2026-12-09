@@ -31,21 +31,3 @@ def ret_ctype(gen, t) -> str:
         return gen._resolve_type(t.name)
     # int, func and dyn all lower to the boxed word.
     return 'int64_t'
-
-
-def none_ret_ctype(shape: str):
-    """The C return type of a solved `none` answer, given the `FnSummary.none_shape`
-    its return sites allow, or None when the answer is not claimed.
-
-    `none` is a source type, not a C one: the backend emits `void` for a function
-    that never produces a value and the boxed word for one whose `return` produces
-    Python's `None`, and the two are not interchangeable (`_return_disagreement`
-    calls `void` against a value a `conflict`, and `_is_boxable_ctype('void')` is
-    False, so the backend never adopts `void`). The summarizer records which shape
-    the arms allow (`FnSummary.note_return_shape`); an undecided shape claims
-    nothing, and the backend's own measurement stands."""
-    if shape == 'word':
-        return 'int64_t'
-    if shape == 'void':
-        return 'void'
-    return None

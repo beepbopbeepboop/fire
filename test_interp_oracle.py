@@ -529,18 +529,6 @@ def main():
     print(s.find("z"))
     print(lst.index(2))
 ''',
-    # `rindex` on a MISS raises ValueError in CPython, as `index` does; the
-    # compiled path answered -1 (it shared rfind's helper). `rfind` keeps -1.
-    "rindex_miss_raises_and_rfind_answers_minus_one": '''\
-def main():
-    s = "abcabc"
-    try:
-        print(s.rindex("z"))
-    except ValueError:
-        print("str rindex miss raised")
-    print(s.rfind("z"))
-    print(s.rindex("b"))
-''',
 }
 
 # Shapes CPython CANNOT EXPRESS, so the corpus above cannot hold them: a

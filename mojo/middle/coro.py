@@ -87,9 +87,9 @@ SETRET_SHIM  = '__mojo_gen_set_return'
 # value the callee returned rather than its truncated integer.
 _ASYNC_SETRET_SHIM = {'i': SETRET_SHIM, 'b': SETRET_SHIM,
                       'd': '__mojo_gen_set_return_d', 'p': '__mojo_gen_set_return_p',
-                      'tuple': '__mojo_gen_set_return_p', 'dict': '__mojo_gen_set_return_p'}
+                      'tuple': '__mojo_gen_set_return_p'}
 _ASYNC_BITS_SHIM = {'b': '__mojo_bits_b', 'd': '__mojo_bits_d', 'p': '__mojo_bits_p',
-                    'tuple': '__mojo_bits_p', 'dict': '__mojo_bits_p'}
+                    'tuple': '__mojo_bits_p'}
 # The value-slot lattice. 'b' is NOT redundant with 'i': the slot's C type IS
 # the type the consumer's loop target / tuple slot / `next()` result is
 # declared with, and `print` dispatches on it (`emit_infra`'s `_Bool` branch
@@ -103,7 +103,7 @@ _ASYNC_BITS_SHIM = {'b': '__mojo_bits_b', 'd': '__mojo_bits_d', 'p': '__mojo_bit
 # the ABI needed a fifth channel -- it does not: see `_yield_shim`, a `_Bool`
 # is already a lossless int64_t 0/1 on the wire, exactly like 'i'.
 _KIND_CTYPE  = {'w': 'int64_t', 'i': 'int64_t', 'b': '_Bool', 'p': 'char *', 'd': 'double',
-                'tuple': 'MojoList *', 'dict': 'MojoDict *'}
+                'tuple': 'MojoList *'}
 
 
 def _yield_shim(kind: str) -> str:
@@ -1095,12 +1095,6 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
             return v
         if isinstance(v, tuple) and v[0] == 'list':
             return v[1]
-        # A dict local yields its POINTER word, typed as the dict: the
-        # consumer declares `MojoDict *`, so `print(v)` names the dict's own
-        # repr instead of spelling the address (bugs/CODEGEN_generator_
-        # container_yield_value_prints_address.md, the scalar DICT case).
-        if isinstance(v, tuple) and v[0] == 'dict':
-            return 'dict'
         return None
     # `entry.name` / `entry.path` after the DirEntry lowering
     # (`cpp_core._cpp_dirent_rewrite`) are these runtime calls. The runtime
@@ -1240,7 +1234,7 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
 
 
 _KIND_TO_SLOT_CTYPE = {'w': 'int64_t', 'i': 'int64_t', 'b': '_Bool', 'p': 'char *', 'd': 'double',
-                       'dict': 'MojoDict *', None: 'int64_t'}
+                       None: 'int64_t'}
 
 
 def _tuple_slot_kind(expr, env: dict | None = None) -> str | None:
@@ -1827,28 +1821,6 @@ def _ca_binding_names(node) -> set:
     return gimple_exprtypes._binding_node_names(node)
 
 
-def _struct_tagged_consumers_ok(name: str, module_stmts=None) -> bool:
-    """True when every reference to the module-level generator `name` is the
-    iterable of a `for` loop (`for item in name(...)`), and nothing else.
-
-    The struct-tagged value slot (see cpp_async._cpp_tag_struct_yield_sites) is
-    a box a `for` loop binds and a `match` class pattern reads. `list()`,
-    `next()`, a comprehension, `yield from` and a bound handle would each read
-    the box's address as if it were the value, so a generator reached any other
-    way keeps its refusal. Stricter than `_tagged_consumers_ok`, which accepts
-    those boxed-word consumers because scalar boxes render themselves."""
-    mod = _MODULE_STMTS if module_stmts is None else module_stmts
-    nodes = [n for st in mod for n in _walk(st)]
-    ok_refs = set()
-    for n in nodes:
-        if (isinstance(n, N.ForStmt) and isinstance(n.iterable, N.CallExpr)
-                and isinstance(n.iterable.func, N.IdentExpr)
-                and n.iterable.func.name == name):
-            ok_refs.add(id(n.iterable.func))
-    return all(id(n) in ok_refs for n in nodes
-               if isinstance(n, N.IdentExpr) and n.name == name)
-
-
 def _tagged_consumers_ok(name: str, module_stmts=None) -> bool:
     """True when every reference to the module-level generator `name` in the
     module being lowered is a consumer that reads a tagged-word value slot as a
@@ -2292,13 +2264,6 @@ def _generator_value_kind(fn: N.FunctionDef,
         return None, f'mixed float / non-float yields (v0)'
     if 'd' in kinds:
         return 'd', ''
-    # A dict yield is its pointer word, typed `MojoDict *` by the consumer.
-    # One kind only: a dict beside any other value has no single slot type
-    # (the int64_t fall-through would print that dict's address).
-    if 'dict' in kinds and (kinds - {'dict'}):
-        return None, 'mixed dict / non-dict yields (v0)'
-    if 'dict' in kinds:
-        return 'dict', ''
     # The int/string sibling of the two checks above. The value slot carries
     # ONE kind and `<base>_value`'s accessor is chosen from it, so a
     # generator that yields an int on one path and a string on another sends
@@ -10072,9 +10037,6 @@ def emit_c(meta_entry: dict) -> str:
         # no new runtime shim, and symmetric with `_yield_shim` sending a
         # bool as its own lossless 0/1.
         value_unbox = f'({vct})__mojo_gen_value ((int64_t)__g)'
-    elif kind == 'dict':
-        # The dict's pointer word, re-typed exactly as `vct` (`MojoDict *`).
-        value_unbox = '(MojoDict *)__mojo_gen_value ((int64_t)__g)'
     elif kind == 'tuple':
         # DESIGN.html R3 exception, NOT routed through gen._coerce_to_type:
         # this whole function builds a raw C-source TEMPLATE STRING with no

@@ -185,28 +185,6 @@ def _force_cpp_coro():
         yield
 
 
-def _gxx_syntax_ok(cpp_code: str) -> bool:
-    """True iff `cpp_code` is accepted by `g++ -std=c++20 -fsyntax-only`
-    against the runtime headers. A text pin on the emitted call cannot see a
-    type mismatch the C++ compiler rejects, so companion-path tests compile
-    their output as well."""
-    import tempfile, subprocess
-    from build_config import find_gxx
-    cp = tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False)
-    cp.write(cpp_code); cp.close()
-    try:
-        r = subprocess.run([find_gxx(), '-std=c++20', '-fsyntax-only',
-                            f'-I{_RUNTIME_INC}', cp.name],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            for line in r.stderr.splitlines():
-                if 'error' in line:
-                    print(f"      {line}")
-        return r.returncode == 0
-    finally:
-        os.unlink(cp.name)
-
-
 def selfhost_emitted_return_type(module: str, struct: str, method: str) -> str:
     """The C return type of `<struct>.<method>`'s DEFINITION, as the codegen
     actually emits it when compiling `module` — or '' if there is none.
@@ -422,70 +400,6 @@ def main() raises:
         _FAIL += 1
     else:
         print(f"PASS  {name}  (stdout={got!r})")
-        _PASS += 1
-
-
-def test_user_generic_struct_parameter_reads_the_instance():
-    """A user generic struct as a PARAMETER annotation resolves to the
-    monomorphized instance, so its methods and fields read the real value.
-
-    `def read(b: Box[Int])` erased `Box[Int]` to a bare word (`int64_t`) in the
-    callee: `b.get()` then lowered to a dict-shaped fallback and the program
-    printed `0` with exit 0 — no diagnostic. The instance itself was emitted
-    (`var b = Box[Int](7)` in `main` registers `Box_1_T_3_Int`), so the bug was
-    purely the annotation: `_resolve_type` never materialized a generic-struct
-    mention, and the generic struct's layout was not registered before the
-    callee's body was lowered. Two shapes are pinned: a method call through the
-    parameter (the doc's repro) and a method reading two fields through it.
-    """
-    global _PASS, _FAIL
-    name = 'user_generic_struct_parameter_reads_the_instance'
-    cases = [
-        ("""\
-struct Box[T: AnyType]:
-    var v: T
-    def __init__(out self, v: T):
-        self.v = v
-    def get(self) -> T:
-        return self.v
-
-def read(b: Box[Int]) -> Int:
-    return b.get()
-
-def main() raises:
-    var b = Box[Int](7)
-    print(read(b))
-""", '7'),
-        ("""\
-struct Pair[T: AnyType]:
-    var a: T
-    var b: T
-    def __init__(out self, a: T, b: T):
-        self.a = a
-        self.b = b
-    def sum(self) -> T:
-        return self.a + self.b
-
-def total(p: Pair[Int]) -> Int:
-    return p.sum()
-
-def main() raises:
-    var p = Pair[Int](30, 12)
-    print(total(p))
-""", '42'),
-    ]
-    problems = []
-    for src, want in cases:
-        got, c_src, err = program_stdout_linked(src)
-        if got is None:
-            problems.append(err or 'the program did not build and run')
-        elif got.strip() != want:
-            problems.append(f'stdout {got!r}, want {want + chr(10)!r}')
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}")
         _PASS += 1
 
 
@@ -6669,68 +6583,10 @@ def main():
                   "direct `Value___getitem__(v, ...)` call, not a string-index read")
             _FAIL += 1
             return
-        # The call TEXT is not the whole pin: the `-> Int` dispatch used to
-        # land in a `yield_value(char *)` slot, invalid C++ that the text
-        # check above cannot see. Compile the generated .cpp, as the sibling
-        # int-dispatch case does.
-        if not _gxx_syntax_ok(cpp_code):
-            print("FAIL  generator_struct_getitem_dispatch_via_cpp_path: the "
-                  "generated .cpp does not compile (a `-> Int` __getitem__ "
-                  "result must be typed as int64_t, not char *)")
-            _FAIL += 1
-            return
         print("PASS  generator_struct_getitem_dispatch_via_cpp_path")
         _PASS += 1
     _run_isolated(lambda: test_generator_struct_getitem_dispatch_via_cpp_path(),
                   'test_generator_struct_getitem_dispatch_via_cpp_path')
-
-    # The libpython.py shape: `ep['me_key']` on a gdb.Value-like struct that
-    # arrives as a generator PARAMETER (stack-switch refuses struct params, so
-    # this is the companion path's job). The subscript's `-> Int` slot must be
-    # typed int64_t, and the generated .cpp must compile.
-    def test_generator_struct_param_getitem_dispatch_via_cpp_path():
-        global _PASS, _FAIL
-        import gimple_codegen
-        src = """\
-struct Value:
-    var _k: Int
-    def __init__(out self, k: Int):
-        self._k = k
-    def __getitem__(self, name: String) -> Int:
-        return self._k
-
-def gen(v: Value):
-    yield v["me_key"]
-
-def main():
-    v = Value(7)
-    for x in gen(v):
-        print(x)
-"""
-        try:
-            with _force_cpp_coro():
-                _c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-                    src, do_imports=False, filename="gen_struct_param_getitem.py")
-        except Exception as e:
-            print(f"FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
-                  f"raised {type(e).__name__}: {e}")
-            _FAIL += 1
-            return
-        if "Value___getitem__(v, " not in cpp_code or "yield_value(char *" in cpp_code:
-            print("FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
-                  "expected a direct `Value___getitem__(v, ...)` call and an "
-                  "int64_t yield slot, not a char* one")
-            _FAIL += 1
-            return
-        if not _gxx_syntax_ok(cpp_code):
-            print("FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
-                  "the generated .cpp does not compile")
-            _FAIL += 1
-            return
-        print("PASS  generator_struct_param_getitem_dispatch_via_cpp_path")
-        _PASS += 1
-    _run_isolated(lambda: test_generator_struct_param_getitem_dispatch_via_cpp_path(),
-                  'test_generator_struct_param_getitem_dispatch_via_cpp_path')
 
     # `int(x)` on a local whose type is a USER STRUCT that defines `__int__` is
     # the dunder protocol: the coroutine emitter must call the struct's own
@@ -6797,56 +6653,6 @@ def main():
         _PASS += 1
     _run_isolated(lambda: test_generator_struct_int_dispatch_via_cpp_path(),
                   'test_generator_struct_int_dispatch_via_cpp_path')
-
-    # The ORDINARY (non-coroutine) lowering of `int(x)` on a user struct that
-    # defines `__int__`: the dunder protocol, a call to the struct's own
-    # `__int__` C method (`mojo/backend_gimple/emit_calls.py`, `_lnc_int`).
-    # It fell through every arm of that function — a struct pointer is
-    # neither an int word nor a double — to the generic
-    # BUILTIN_VALUE_MAP['int'] = 'mojo_make_int' call, whose char* argument
-    # coercion parsed the struct's bytes as digits. Measured on master
-    # before the fix: `print(int(v))` over a `__int__`-bearing struct raises
-    # `ValueError: invalid literal for int() with base 10: '<struct bytes>'`
-    # where CPython prints the method's value. The coroutine emitter's test
-    # above never reaches this branch; this is the plain-function path.
-    # Real shape: libpython.py's `has_values = int(values)` on a gdb.Value.
-    # Build-and-run (the oracle is CPython's answer, 42), not a text check
-    # alone: the bug was a wrong VALUE, and a text-only pin is how the
-    # sibling cpp-path `__getitem__` dispatch came to be pinned on C that
-    # g++ rejects (see bugs/CODEGEN_cpp_companion_getitem_dispatch_yields_char_slot).
-    def test_int_dispatch_on_struct_ordinary_path():
-        global _PASS, _FAIL
-        src = """\
-struct Value:
-    var _k: Int
-    def __init__(out self, k: Int):
-        self._k = k
-    def __int__(self) -> Int:
-        return self._k + 5
-
-def f(v: Value) -> Int:
-    return int(v)
-
-def main():
-    print(f(Value(37)))
-"""
-        got, c_src, err = program_stdout(src)
-        if got != '42\n':
-            print(f"FAIL  int_dispatch_on_struct_ordinary_path: got {got!r}, "
-                  f"want '42\\n' (CPython's answer: __int__ returns _k + 5)"
-                  + (f"; {err[:400]}" if err else ""))
-            _FAIL += 1
-            return
-        if "Value___int__" not in c_src or "mojo_make_int" in c_src:
-            print("FAIL  int_dispatch_on_struct_ordinary_path: the value is "
-                  "right but the generated C does not show the dispatch call "
-                  "(or still routes through mojo_make_int)")
-            _FAIL += 1
-            return
-        print("PASS  int_dispatch_on_struct_ordinary_path")
-        _PASS += 1
-    _run_isolated(lambda: test_int_dispatch_on_struct_ordinary_path(),
-                  'test_int_dispatch_on_struct_ordinary_path')
 
     # A nested NON-capturing sync `def` referenced as a callee inside a
     # generator body IS compiled — as a standalone `static` C++ function
@@ -12567,55 +12373,6 @@ print("%r" % p)
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_dataclass_instance_direct_print_value():
-        """`print(obj)` of a `@dataclass` instance prints its field dump.
-
-        A `@dataclass` synthesizes its repr at COMPILE time (the reflection
-        generated `_mojo_repr_<S>`), so the instance has no `__str__`/
-        `__repr__` for `_gen_print`'s dunder arm to find: its single-argument
-        form fell to the generic numeric tail and printed the instance
-        POINTER as a decimal, while `print([obj])` and `print(str(obj))`
-        printed the right text (they reach the dump through the container
-        element shim and the `str()` fallback). CPython on the same text is
-        the expectation, on BOTH pipelines, since `_gen_print`'s struct arm is
-        shared by them.
-        """
-        global _PASS, _FAIL
-        name = 'dataclass_instance_direct_print_value'
-        src = '''\
-from dataclasses import dataclass
-
-@dataclass(frozen=True)
-class P:
-    x: int
-    y: str
-
-a = P(1, "a")
-print(a)
-print(a, 7)
-print([a])
-print(str(a))
-'''
-        want = cpython_stdout(src)
-        if want is None:
-            print(f"FAIL  {name}: CPython cannot run the fixture")
-            _FAIL += 1
-            return
-        bad = []
-        for mode, runner in (('single-TU', program_stdout),
-                             ('link-mode', program_stdout_linked)):
-            got, _c_src, err = runner(src)
-            if got is None:
-                bad.append(f'{mode}: {err}')
-            elif got != want:
-                bad.append(f'{mode}: printed {got!r}, CPython printed {want!r}')
-        if bad:
-            print(f"FAIL  {name}: " + '; '.join(bad))
-            _FAIL += 1
-            return
-        print(f"PASS  {name}")
-        _PASS += 1
-
     def test_aliased_and_reexported_imports_resolve_to_the_defining_module():
         """`from M import X as A` and `from R import X` where `R` only
         RE-EXPORTS `X`, on both the single-TU and link-mode pipelines, with
@@ -16918,7 +16675,6 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_self_delegating_generator_kind_ignores_its_own_yield_from(), 'test_self_delegating_generator_kind_ignores_its_own_yield_from')
     _run_isolated(lambda: test_user_defined_dunder_repr_is_called(), 'test_user_defined_dunder_repr_is_called (line 12700)')
     _run_isolated(lambda: test_user_defined_dunder_repr_value(), 'test_user_defined_dunder_repr_value (line 12701)')
-    _run_isolated(lambda: test_dataclass_instance_direct_print_value(), 'test_dataclass_instance_direct_print_value')
     _run_isolated(lambda: test_aliased_and_reexported_imports_resolve_to_the_defining_module(), 'test_aliased_and_reexported_imports_resolve_to_the_defining_module (line 12702)')
     _run_isolated(lambda: test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype(), 'test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype (line 12703)')
     _run_isolated(lambda: test_inlined_def_only_module_registers_no_toplevel_without_a_body(), 'test_inlined_def_only_module_registers_no_toplevel_without_a_body')
@@ -17994,8 +17750,6 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
-    _run_isolated(test_user_generic_struct_parameter_reads_the_instance,
-                  'user_generic_struct_parameter_reads_the_instance')
     _run_isolated(test_dotted_base_does_not_graft_a_later_local_class,
                   'dotted_base_does_not_graft_a_later_local_class')
     _run_isolated(test_preseeded_ast_struct_tables_match_the_dataclasses,

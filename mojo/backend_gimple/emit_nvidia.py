@@ -30,7 +30,6 @@ from fire_compiler import (
     WhileStmt, _as_str,
 )
 import mojo.middle.nvidia_ops as nops
-from mojo.backend_gimple.device_float8 import Float8DeviceRefusals
 import gimple_codegen as gimple_ctypes
 
 
@@ -44,7 +43,7 @@ _UNSUPPORTED_TYPES = frozenset({'MojoList *', 'MojoDict *', 'MojoSet *',
                                 'MojoBytes *', 'MojoStr *'})
 
 
-class NvidiaEmitter(Float8DeviceRefusals):
+class NvidiaEmitter:
     """Emit PTX for one function body.
 
     Not a ``gen`` method: it needs none of the C backend's state (no
@@ -54,14 +53,10 @@ class NvidiaEmitter(Float8DeviceRefusals):
     ``mlir.py`` and ``nvidia_ops.py`` are pure.
     """
 
-    _f8_backend = 'PTX'
-    _f8_refusal = NvidiaUnsupported
-
     def __init__(self, name: str, params, kernel: bool = True):
         self.name = name
         self.params = list(params or [])
         self.kernel = kernel
-        self._f8_init()
         self.lines: list[str] = []
         self._ind = 1 if kernel else 0
         # param name -> PTX type, so a body's identifiers can be typed
@@ -79,21 +74,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._reg_counter = 0
         # Label counter for control flow
         self._label_counter = 0
-        # Every allocated temporary, %rN -> PTX type. PTX requires a
-        # `.reg` declaration for every register before use; this table is
-        # what `emit_function` renders them from. A register allocated but
-        # never recorded here is an undeclared register in the output.
-        self._regs: dict[str, str] = {}
-        # Parameter name -> register holding its value. PTX parameters live
-        # in .param space and cannot be read as operands directly; they are
-        # materialised once by `ld.param` into these registers and the body
-        # only ever touches the registers.
-        self._param_regs: dict[str, str] = {}
-        # The `ld.param` lines that materialise the parameters, emitted at
-        # the top of the body before any statement can read them.
-        self._param_loads: list[str] = []
-        # (continue label, break label) per enclosing loop, innermost last.
-        self._loop_stack: list[tuple[str, str]] = []
 
     # -- output helpers ----------------------------------------------------
 
@@ -101,18 +81,9 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self.lines.append('    ' * self._ind + text)
 
     def _new_reg(self, ptx_type: str) -> str:
-        """Allocate a new virtual register, recording its declared type.
-
-        The recording is load-bearing: `emit_function` renders one
-        `.reg <type> <name>;` line per entry, and a temporary missing from
-        the table would be used in the body without ever being declared --
-        which ptxas rejects. Callers always pass the logical PTX type
-        (`.b32`, `.f32`, `.pred`, `.u64`); instruction type modifiers are
-        derived from it at the emission site (see `_instr_type`).
-        """
+        """Allocate a new virtual register."""
         reg = f'%r{self._reg_counter}'
         self._reg_counter += 1
-        self._regs[reg] = ptx_type
         return reg
 
     def _new_label(self, prefix: str = 'L') -> str:
@@ -157,7 +128,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, CompareChain):
             return '.pred'
         if isinstance(node, TernaryExpr):
-            return self._type_of(node.then_val)
+            return self._type_of(node.then_expr)
         if isinstance(node, SubscriptExpr):
             # A subscript's type is the pointed-to type of its base. Asking
             # the param table rather than guessing is what keeps
@@ -197,10 +168,9 @@ class NvidiaEmitter(Float8DeviceRefusals):
             nm = _as_str(node.name)
             # A generated index parameter is a ``.b32``, which is an INTEGER;
             # defaulting it to float would put the 2^24 precision cliff on
-            # every global index. The parameter's own declared width is the
-            # answer (an ``Int64`` is `.b64`, not `.b32`).
+            # every global index.
             if nm in self._ptypes and self._ptypes[nm] in nops._PTX_INT_SPELLINGS:
-                return self._ptypes[nm]
+                return '.b32'
             return self._ltypes.get(nm, '.f32')
         if isinstance(node, MemberExpr):
             # ``global_idx.x`` and friends: an index, so an integer. Asking
@@ -213,166 +183,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
 
     def _bind(self, name: str, ptx_type: str) -> None:
         self._ltypes[name] = ptx_type
-
-    # -- type helpers ------------------------------------------------------
-    #
-    # The emitter's logical types are `.b8/.b16/.b32/.b64` for integers,
-    # `.f16/.f32/.f64` for floats and `.pred`. PTX instruction type
-    # modifiers are NOT the logical types for integer arithmetic: `add`,
-    # `setp`, `mul` and friends take `.s32`/`.u32`-style modifiers, and
-    # `add.b32` / `setp.ge.b32` are rejected by ptxas. Register
-    # DECLARATIONS, loads and stores do take the `.b` spellings. These
-    # helpers are the one place the two views are translated, so no call
-    # site spells an instruction modifier by hand.
-
-    #: Logical integer type -> the signed instruction modifier PTX spells
-    #: arithmetic and comparisons with.
-    _SIGNED = {'.b8': '.s8', '.b16': '.s16', '.b32': '.s32', '.b64': '.s64'}
-
-    #: Logical type -> size in bytes (element strides, address arithmetic).
-    _SIZE = {'.b8': 1, '.b16': 2, '.b32': 4, '.b64': 8,
-             '.f16': 2, '.f32': 4, '.f64': 8, '.pred': 1}
-
-    def _instr_type(self, ptx_t: str) -> str:
-        """Instruction modifier spelling for a logical type."""
-        return self._SIGNED.get(ptx_t, ptx_t)
-
-    def _common_type(self, a: str, b: str) -> str:
-        """The logical type an operation on `a` and `b` computes in.
-
-        Width rules PTX forces: both operands of one instruction must
-        carry the instruction's type, so a `.b32` against a `.b64` cannot
-        be emitted as written -- the narrower side is widened (see
-        `_widen`) to this type first. Float beats int (a comparison
-        against a float literal must not truncate it), wider beats
-        narrower within a family.
-        """
-        if a == b:
-            return a
-        floats = {'.f64': 3, '.f32': 2, '.f16': 1}
-        ints = {'.b64': 4, '.b32': 3, '.b16': 2, '.b8': 1}
-        if a in floats and b in floats:
-            return a if floats[a] >= floats[b] else b
-        if a in floats:
-            return a
-        if b in floats:
-            return b
-        if a in ints and b in ints:
-            return a if ints[a] >= ints[b] else b
-        return '.f32'
-
-    def _widen(self, expr: str, from_t: str, to_t: str) -> str:
-        """Convert `expr` (logical type `from_t`) to logical type `to_t`.
-
-        Emits a `cvt` and returns the new register when the types differ;
-        returns the operand unchanged when they already agree. Literals
-        pass through: an immediate takes the instruction's type by
-        position, so `setp.ge.s32 %p, tid, 8` needs no conversion of `8`.
-        """
-        if from_t == to_t or expr is None:
-            return expr
-        res = self._new_reg(to_t)
-        sfx = lambda t: self._SIGNED.get(t, t).lstrip('.')
-        self._emit(f'cvt.{sfx(to_t)}.{sfx(from_t)} {res}, {expr};')
-        return res
-
-    def _elem_type(self, base_node) -> str:
-        """Element type of the buffer `base_node` names (a `.param` type)."""
-        if isinstance(base_node, IdentExpr):
-            pt = self._ptypes.get(_as_str(base_node.name))
-            if pt and pt.endswith('*'):
-                return pt[:-1].strip().split()[-1]
-        return '.f32'
-
-    def _address(self, base_node, index_node) -> tuple[str, str]:
-        """Byte address of `base[index]`, as a `.u64` register, plus the
-        element type. Emits the address arithmetic: widen the index, scale
-        by the element size, add to the buffer base the `ld.param`
-        materialised. This is the computation the old emitter skipped by
-        writing `base[idx]` text into the output, which is not PTX.
-        """
-        elem = self._elem_type(base_node)
-        base = self._expr(base_node)
-        idx = self._expr(index_node)
-        idx_t = self._type_of(index_node)
-        if idx_t != '.b64':
-            idx64 = self._new_reg('.u64')
-            self._emit(f'cvt.u64.{self._instr_type(idx_t).lstrip(".")} '
-                       f'{idx64}, {idx};')
-            idx = idx64
-        size = self._SIZE.get(elem, 4)
-        if size != 1:
-            off = self._new_reg('.u64')
-            self._emit(f'mul.lo.u64 {off}, {idx}, {size};')
-            idx = off
-        addr = self._new_reg('.u64')
-        self._emit(f'add.u64 {addr}, {base}, {idx};')
-        return addr, elem
-
-    def _setp(self, cmp_op: str, lexpr: str, lty: str,
-              rexpr: str, rty: str) -> str:
-        """`setp` for one comparison; returns the `.pred` register."""
-        ct = self._common_type(lty, rty)
-        left = self._widen(lexpr, lty, ct)
-        right = self._widen(rexpr, rty, ct)
-        pred = nops.DEVICE_CMPOPS[cmp_op]
-        ptx_pred = {'<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge',
-                    '==': 'eq', '!=': 'ne'}[pred]
-        res = self._new_reg('.pred')
-        self._emit(f'setp.{ptx_pred}.{self._instr_type(ct).lstrip(".")} '
-                   f'{res}, {left}, {right};')
-        return res
-
-    def _binop_values(self, op: str, lexpr: str, lty: str,
-                      rexpr: str, rty: str) -> tuple[str, str]:
-        """One arithmetic PTX instruction over already-evaluated operands.
-
-        Returns (result register, logical result type). The instruction
-        modifier is the signed spelling for add/sub/mul/div/rem/shr and
-        the logical `.b` spelling for the bitwise ops and `shl`, which is
-        how PTX spells each family; `mul` on integers also needs its
-        `.lo` part (the low half is what C's `*` computes).
-        """
-        ct = self._common_type(lty, rty)
-        left = self._widen(lexpr, lty, ct)
-        right = self._widen(rexpr, rty, ct)
-        ptx_op = nops.DEVICE_BINOPS[op]
-        res = self._new_reg(ct)
-        if ct.startswith('.f'):
-            self._emit(f'{ptx_op}.{ct.lstrip(".")} {res}, {left}, {right};')
-        elif ptx_op in ('and', 'or', 'xor', 'shl'):
-            self._emit(f'{ptx_op}.{ct.lstrip(".")} {res}, {left}, {right};')
-        elif ptx_op == 'mul':
-            self._emit(f'mul.lo.{self._instr_type(ct).lstrip(".")} '
-                       f'{res}, {left}, {right};')
-        else:
-            self._emit(f'{ptx_op}.{self._instr_type(ct).lstrip(".")} '
-                       f'{res}, {left}, {right};')
-        return res, ct
-
-    def _cond_reg(self, node) -> str:
-        """A `.pred` register holding `node`'s truth value.
-
-        `@p bra` (and `selp`) take a predicate REGISTER. A comparison
-        already evaluates to one; anything else -- a `.b32`/`.b8` flag, a
-        bool literal -- is compared against zero into a fresh predicate.
-        The old emitter wrote the condition's expression text straight
-        into the `@!...` slot, which put e.g. the literal `True` (not
-        PTX at all) or a bare `.b32` register where a predicate belongs.
-        """
-        expr = self._expr(node)
-        ty = self._type_of(node)
-        if ty == '.pred' and (expr.startswith('%')
-                              or expr in self._ltypes
-                              or expr in self._param_regs):
-            return expr
-        ct = self._common_type(ty, '.b32') if ty != '.pred' else '.b32'
-        val = self._widen(expr, ty, ct) if ty != '.pred' else expr
-        zero = '0.0' if ct.startswith('.f') else '0'
-        res = self._new_reg('.pred')
-        self._emit(f'setp.ne.{self._instr_type(ct).lstrip(".")} '
-                   f'{res}, {val}, {zero};')
-        return res
 
     # -- entry point -------------------------------------------------------
 
@@ -397,7 +207,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
                 self._stmt(st)
         finally:
             self.lines = saved
-        self._f8_finish()
         self.lines = []
         self._ind = 0
         for pline in self.PREAMBLE.rstrip('\n').split('\n'):
@@ -406,826 +215,17 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._emit(sig)
         self._emit('{')
         self._ind = 1
-        # Every register the body may name is declared here, before any use:
-        # the temporaries allocated during emission and the body's own
-        # scalar locals. A scalar local is a `.reg`, not a `.local` --
-        # `.local` allocates local-memory storage that then needs explicit
-        # loads and stores, which is not the model this emitter walks.
-        for reg, t in self._regs.items():
-            self._emit(f'.reg {t} {reg};')
         for name, t in self._ltypes.items():
-            self._emit(f'.reg {t} {name};')
-        # The index space: declare each register, then read it from the
-        # hardware special registers. PTX needs every .reg ahead of the first
-        # executable instruction, which is why both the declarations and the
-        # initialisers sit here, after the parameter loads.
-        for rname, _init in nops.INDEX_SPECIAL_REGISTERS:
-            self._emit(f'.reg .b32 {rname};')
-        # Temporaries used by INDEX_SPECIAL_REGISTERS initialisers
-        self._emit('.reg .b32 %tmp_ctaid;')
-        self._emit('.reg .b32 %tmp_ntid;')
-        self._emit('.reg .b32 %tmp_tid;')
-        for load in self._param_loads:
-            self._emit(load)
-        for rname, init in nops.INDEX_SPECIAL_REGISTERS:
-            self._emit(init)
+            self._emit(f'.local {t} {name};')
         self._ind = 1
         self.lines.extend(body)
         self._ind = 0
         self._emit('}')
         return self.text()
 
-    # -- optimized pattern emission ------------------------------------------
-    # These methods recognize the 5 hot LLM kernels and emit hand-tuned PTX.
-    # Patterns matched:
-    # 1. matvec: y = W @ x  (dot product loop)
-    # 2. attn_state_update: S = alpha*S + k ⊗ v  (rank-1 outer product)
-    # 3. attn_read: o = S^T q  (column-wise matrix-vector)
-    # 4. swiglu_axpy: out = x + k*y  (elementwise)
-    # 5. grad_row_update: row += s*col  (elementwise in-place)
-
-    def _try_emit_optimized_pattern(self, fdef: FunctionDef):
-        """Detect and emit optimized PTX for known hot kernels.
-        
-        Returns optimized PTX string if pattern matched, None otherwise.
-        """
-        # Check each pattern in order of specificity
-        if self._is_matvec_pattern(fdef):
-            return self._emit_matvec_kernel(fdef)
-        if self._is_attn_state_update_pattern(fdef):
-            return self._emit_attn_state_update_kernel(fdef)
-        if self._is_attn_read_pattern(fdef):
-            return self._emit_attn_read_kernel(fdef)
-        if self._is_swiglu_axpy_pattern(fdef):
-            return self._emit_swiglu_axpy_kernel(fdef)
-        if self._is_grad_row_update_pattern(fdef):
-            return self._emit_grad_row_update_kernel(fdef)
-        return None
-
-    def _is_matvec_pattern(self, fdef: FunctionDef) -> bool:
-        """Check if function matches matvec: y[i] = sum_j W[i*cols+j] * x[j]"""
-        body = fdef.body or []
-        # Need: outer loop over rows (bound by rows)
-        if len(body) != 1:
-            return False
-        if not isinstance(body[0], ForStmt):
-            return False
-        outer = body[0]
-        # Check outer loop is range(rows)
-        if not self._is_range_loop(outer, 'rows'):
-            return False
-        # Outer body should have: sum=0.0, inner loop, y[i]=sum
-        outer_body = outer.body or []
-        if len(outer_body) < 2:
-            return False
-        # Find the inner ForStmt and the init/accumulation
-        inner = None
-        for stmt in outer_body:
-            if isinstance(stmt, ForStmt) and self._is_range_loop(stmt, 'cols'):
-                inner = stmt
-                break
-        if inner is None:
-            return False
-        # Innermost body should be one AssignStmt: sum = sum + W[...] * x[...]
-        innermost = inner.body or []
-        if len(innermost) != 1:
-            return False
-        if not isinstance(innermost[0], AssignStmt):
-            return False
-        assign = innermost[0]
-        # Target should be 'sum' (accumulator)
-        if not isinstance(assign.target, IdentExpr):
-            return False
-        if _as_str(assign.target.name) != 'sum':
-            return False
-        # Value should be BinaryOp '+'
-        if not isinstance(assign.value, BinaryOp):
-            return False
-        if _as_str(assign.value.op) != '+':
-            return False
-        # Left should be 'sum', right should be W[i*cols+j] * x[j]
-        if not isinstance(assign.value.left, IdentExpr):
-            return False
-        if _as_str(assign.value.left.name) != 'sum':
-            return False
-        # Right should be BinaryOp '*'
-        if not isinstance(assign.value.right, BinaryOp):
-            return False
-        if _as_str(assign.value.right.op) != '*':
-            return False
-        # Check the multiply operands are subscripts: W[i*cols+j] and x[j]
-        mul_left = assign.value.right.left
-        mul_right = assign.value.right.right
-        if not (isinstance(mul_left, SubscriptExpr) and isinstance(mul_right, SubscriptExpr)):
-            return False
-        # W is first param, x is second param
-        if not (isinstance(mul_left.obj, IdentExpr) and _as_str(mul_left.obj.name) == 'W'):
-            return False
-        if not (isinstance(mul_right.obj, IdentExpr) and _as_str(mul_right.obj.name) == 'x'):
-            return False
-        # Check indices
-        # W index: i*cols + j
-        if not isinstance(mul_left.index, BinaryOp):
-            return False
-        # x index: j
-        if not isinstance(mul_right.index, IdentExpr):
-            return False
-        if _as_str(mul_right.index.name) != _as_str(inner.target):
-            return False
-        return True
-
-    def _is_range_loop(self, for_stmt: ForStmt, bound_name: str) -> bool:
-        """Check if ForStmt is 'for var in range(bound_name)'"""
-        it = for_stmt.iterable
-        if not (isinstance(it, CallExpr) and isinstance(it.func, IdentExpr)
-                and _as_str(it.func.name) == 'range'):
-            return False
-        if len(it.args) != 1:
-            return False
-        if not isinstance(it.args[0], IdentExpr):
-            return False
-        return _as_str(it.args[0].name) == bound_name
-
-    def _emit_matvec_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized matvec PTX with shared memory for x vector."""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        # Signature: we know the params are W, x, y, rows, cols
-        self._emit(f'.entry {self.name}(.param .u64 W, .param .u64 x, .param .u64 y, .param .b32 rows, .param .b32 cols, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Register declarations - ALL registers used must be declared here
-        self._emit('.reg .u64 %W;')
-        self._emit('.reg .u64 %x;')
-        self._emit('.reg .u64 %y;')
-        self._emit('.reg .b32 %rows;')
-        self._emit('.reg .b32 %cols;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        # Load registers
-        self._emit('.reg .u64 %x_src;')
-        self._emit('.reg .u64 %idx64;')
-        self._emit('.reg .u64 %byte_offset;')
-        self._emit('.reg .f32 %val;')
-        self._emit('.reg .u64 %W_addr;')
-        self._emit('.reg .f32 %W_val;')
-        self._emit('.reg .u64 %x_addr;')
-        self._emit('.reg .f32 %x_val;')
-        self._emit('.reg .f32 %prod;')
-        self._emit('.reg .f32 %sum;')
-        self._emit('.reg .b32 %row;')
-        self._emit('.reg .b32 %j;')
-        self._emit('.reg .b32 %idx;')
-        self._emit('.reg .b32 %tid;')
-        self._emit('.reg .pred %p;')
-        self._emit('.reg .u64 %row64;')
-        self._emit('.reg .u64 %y_offset;')
-        self._emit('.reg .u64 %y_addr;')
-        self._emit('.reg .u64 %x_offset;')
-        self._emit('.reg .u64 %j64;')
-        self._emit('.reg .u64 %shared_base;')
-        self._emit('ld.param.u64 %W, [W];')
-        self._emit('ld.param.u64 %x, [x];')
-        self._emit('ld.param.u64 %y, [y];')
-        self._emit('ld.param.b32 %rows, [rows];')
-        self._emit('ld.param.b32 %cols, [cols];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # Shared memory for x vector (max 4096 bytes = 1024 floats)
-        self._emit('.shared .b8 x_s[4096];')
-        # Precompute shared memory base address
-        self._emit('mov.u64 %shared_base, x_s;')
-        
-        # Load x into shared memory (coalesced, each thread loads multiple elements)
-        self._emit('mov.u32 %tid, %lid;')
-        self._emit('L_load_x:')
-        self._emit('setp.ge.u32 %p, %tid, %cols;')
-        self._emit('@%p bra L_load_x_done;')
-        self._emit('cvt.u64.u32 %idx64, %tid;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %x_src, %x, %byte_offset;')
-        self._emit('ld.global.f32 %val, [%x_src];')
-        self._emit('add.u64 %x_addr, %shared_base, %byte_offset;')
-        self._emit('st.shared.f32 [%x_addr], %val;')
-        self._emit('add.u32 %tid, %tid, %block;')
-        self._emit('bra L_load_x;')
-        self._emit('L_load_x_done:')
-        self._emit('bar.sync 0;')
-        
-        # Each thread computes one output row
-        self._emit('mov.u32 %row, %gid;')
-        self._emit('setp.ge.u32 %p, %row, %rows;')
-        self._emit('@%p bra L_exit;')
-        
-        # Dot product
-        self._emit('mov.f32 %sum, 0.0;')
-        self._emit('mov.b32 %j, 0;')
-        self._emit('L_inner:')
-        self._emit('setp.lt.s32 %p, %j, %cols;')
-        self._emit('@%p bra L_inner_body;')
-        self._emit('bra L_inner_done;')
-        self._emit('L_inner_body:')
-        # W[row*cols + j]
-        self._emit('mul.lo.s32 %idx, %row, %cols;')
-        self._emit('add.s32 %idx, %idx, %j;')
-        self._emit('cvt.u64.s32 %idx64, %idx;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %W_addr, %W, %byte_offset;')
-        self._emit('ld.global.f32 %W_val, [%W_addr];')
-        # x[j] from shared memory
-        self._emit('cvt.u64.s32 %j64, %j;')
-        self._emit('mul.lo.u64 %x_offset, %j64, 4;')
-        self._emit('add.u64 %x_addr, %shared_base, %x_offset;')
-        self._emit('ld.shared.f32 %x_val, [%x_addr];')
-        # Multiply and accumulate
-        self._emit('mul.f32 %prod, %W_val, %x_val;')
-        self._emit('add.f32 %sum, %sum, %prod;')
-        # Increment j
-        self._emit('add.s32 %j, %j, 1;')
-        self._emit('bra L_inner;')
-        self._emit('L_inner_done:')
-        
-        # Store result
-        self._emit('cvt.u64.s32 %row64, %row;')
-        self._emit('mul.lo.u64 %y_offset, %row64, 4;')
-        self._emit('add.u64 %y_addr, %y, %y_offset;')
-        self._emit('st.global.f32 [%y_addr], %sum;')
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
-
-    def _emit_attn_state_update_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized attn state update: S = alpha*S + k ⊗ v (rank-1 outer product)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        # Params: S, k, v, alpha, d
-        self._emit(f'.entry {self.name}(.param .u64 S, .param .u64 k, .param .u64 v, .param .f32 alpha, .param .b32 d, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Registers - ALL registers used must be declared here
-        self._emit('.reg .u64 %S;')
-        self._emit('.reg .u64 %k;')
-        self._emit('.reg .u64 %v;')
-        self._emit('.reg .f32 %alpha;')
-        self._emit('.reg .b32 %d;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .b32 %tid;')
-        self._emit('.reg .b32 %total_threads;')
-        self._emit('.reg .b32 %j;')
-        self._emit('.reg .b32 %i;')
-        self._emit('.reg .pred %p;')
-        self._emit('.reg .pred %p_j;')
-        self._emit('.reg .pred %p_i;')
-        self._emit('.reg .pred %p_oob;')
-        self._emit('.reg .u64 %j64;')
-        self._emit('.reg .u64 %i64;')
-        self._emit('.reg .u64 %k_offset;')
-        self._emit('.reg .u64 %k_addr;')
-        self._emit('.reg .f32 %k_j;')
-        self._emit('.reg .u64 %v_offset;')
-        self._emit('.reg .u64 %v_addr;')
-        self._emit('.reg .f32 %v_i;')
-        self._emit('.reg .b32 %idx;')
-        self._emit('.reg .u64 %idx64;')
-        self._emit('.reg .u64 %byte_offset;')
-        self._emit('.reg .u64 %S_addr;')
-        self._emit('.reg .f32 %S_old;')
-        self._emit('.reg .f32 %outer;')
-        self._emit('.reg .f32 %scaled;')
-        self._emit('.reg .f32 %S_new;')
-        self._emit('ld.param.u64 %S, [S];')
-        self._emit('ld.param.u64 %k, [k];')
-        self._emit('ld.param.u64 %v, [v];')
-        self._emit('ld.param.f32 %alpha, [alpha];')
-        self._emit('ld.param.b32 %d, [d];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # 1D grid: each thread handles one element (j, i) of the d x d matrix
-        # Use 1D grid: tid = blockIdx.x * blockDim.x + threadIdx.x
-        # j = tid / d, i = tid % d
-        self._emit('mov.u32 %tid, %gid;')
-        self._emit('mov.u32 %total_threads, %grid;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, %block;')
-        self._emit('setp.ge.u32 %p, %tid, %d;')
-        self._emit('@%p bra L_exit;')
-        
-        # Compute j = tid / d, i = tid % d using integer division
-        self._emit('mov.u32 %j, %tid;')
-        self._emit('div.u32 %j, %j, %d;')
-        self._emit('mov.u32 %i, %tid;')
-        self._emit('rem.u32 %i, %i, %d;')
-        self._emit('setp.ge.u32 %p_j, %j, %d;')
-        self._emit('setp.ge.u32 %p_i, %i, %d;')
-        self._emit('or.pred %p_oob, %p_j, %p_i;')
-        self._emit('@%p_oob bra L_exit;')
-        
-        # Load k and v into registers (each thread loads its own k[j] and v[i])
-        self._emit('cvt.u64.s32 %j64, %j;')
-        self._emit('mul.lo.u64 %k_offset, %j64, 4;')
-        self._emit('add.u64 %k_addr, %k, %k_offset;')
-        self._emit('ld.global.f32 %k_j, [%k_addr];')
-        self._emit('cvt.u64.s32 %i64, %i;')
-        self._emit('mul.lo.u64 %v_offset, %i64, 4;')
-        self._emit('add.u64 %v_addr, %v, %v_offset;')
-        self._emit('ld.global.f32 %v_i, [%v_addr];')
-        
-        # S[j*d + i] = alpha * S[j*d + i] + k_j * v_i
-        self._emit('mul.lo.s32 %idx, %j, %d;')
-        self._emit('add.s32 %idx, %idx, %i;')
-        self._emit('cvt.u64.s32 %idx64, %idx;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %S_addr, %S, %byte_offset;')
-        self._emit('ld.global.f32 %S_old, [%S_addr];')
-        self._emit('mul.f32 %outer, %k_j, %v_i;')
-        self._emit('mul.f32 %scaled, %alpha, %S_old;')
-        self._emit('add.f32 %S_new, %scaled, %outer;')
-        self._emit('st.global.f32 [%S_addr], %S_new;')
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
-
-    def _emit_attn_read_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized attn read: o = S^T q (column-wise matrix-vector)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        self._emit(f'.entry {self.name}(.param .u64 S, .param .u64 q, .param .u64 o, .param .b32 d, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Registers - ALL registers used must be declared here
-        self._emit('.reg .u64 %S;')
-        self._emit('.reg .u64 %q;')
-        self._emit('.reg .u64 %o;')
-        self._emit('.reg .b32 %d;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .b32 %tid;')
-        self._emit('.reg .b32 %i;')
-        self._emit('.reg .b32 %j;')
-        self._emit('.reg .pred %p;')
-        self._emit('.reg .f32 %sum;')
-        self._emit('.reg .b32 %idx;')
-        self._emit('.reg .u64 %idx64;')
-        self._emit('.reg .u64 %byte_offset;')
-        self._emit('.reg .u64 %S_addr;')
-        self._emit('.reg .f32 %S_val;')
-        self._emit('.reg .u64 %j64;')
-        self._emit('.reg .u64 %q_offset;')
-        self._emit('.reg .u64 %q_addr;')
-        self._emit('.reg .f32 %q_val;')
-        self._emit('.reg .f32 %prod;')
-        self._emit('.reg .u64 %i64;')
-        self._emit('.reg .u64 %o_offset;')
-        self._emit('.reg .u64 %o_addr;')
-        # Temporaries for load_q loop
-        self._emit('.reg .u64 %q_src;')
-        self._emit('.reg .u64 %q_dst;')
-        self._emit('.reg .f32 %val;')
-        self._emit('.reg .u64 %shared_base;')
-        self._emit('ld.param.u64 %S, [S];')
-        self._emit('ld.param.u64 %q, [q];')
-        self._emit('ld.param.u64 %o, [o];')
-        self._emit('ld.param.b32 %d, [d];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # Shared memory for q vector (max 4096 bytes = 1024 floats)
-        self._emit('.shared .b8 q_s[4096];')
-        # Precompute shared memory base address
-        self._emit('mov.u64 %shared_base, q_s;')
-        
-        # Load q into shared memory (coalesced)
-        self._emit('mov.u32 %tid, %lid;')
-        self._emit('L_load_q:')
-        self._emit('setp.ge.u32 %p, %tid, %d;')
-        self._emit('@%p bra L_load_q_done;')
-        self._emit('cvt.u64.u32 %idx64, %tid;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %q_src, %q, %byte_offset;')
-        self._emit('ld.global.f32 %val, [%q_src];')
-        self._emit('add.u64 %q_dst, %shared_base, %byte_offset;')
-        self._emit('st.shared.f32 [%q_dst], %val;')
-        self._emit('add.u32 %tid, %tid, %block;')
-        self._emit('bra L_load_q;')
-        self._emit('L_load_q_done:')
-        self._emit('bar.sync 0;')
-        
-        # Each thread computes one output element o[i] = sum_j S[j*d + i] * q_s[j]
-        self._emit('mov.u32 %i, %gid;')
-        self._emit('setp.ge.u32 %p, %i, %d;')
-        self._emit('@%p bra L_exit;')
-        self._emit('mov.f32 %sum, 0.0;')
-        self._emit('mov.b32 %j, 0;')
-        self._emit('L_j_loop:')
-        self._emit('setp.lt.s32 %p, %j, %d;')
-        self._emit('@%p bra L_j_body;')
-        self._emit('bra L_j_done;')
-        self._emit('L_j_body:')
-        self._emit('mul.lo.s32 %idx, %j, %d;')
-        self._emit('add.s32 %idx, %idx, %i;')
-        self._emit('cvt.u64.s32 %idx64, %idx;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %S_addr, %S, %byte_offset;')
-        self._emit('ld.global.f32 %S_val, [%S_addr];')
-        self._emit('cvt.u64.s32 %j64, %j;')
-        self._emit('mul.lo.u64 %q_offset, %j64, 4;')
-        self._emit('add.u64 %q_addr, %shared_base, %q_offset;')
-        self._emit('ld.shared.f32 %q_val, [%q_addr];')
-        self._emit('mul.f32 %prod, %S_val, %q_val;')
-        self._emit('add.f32 %sum, %sum, %prod;')
-        self._emit('add.s32 %j, %j, 1;')
-        self._emit('bra L_j_loop;')
-        self._emit('L_j_done:')
-        self._emit('cvt.u64.s32 %i64, %i;')
-        self._emit('mul.lo.u64 %o_offset, %i64, 4;')
-        self._emit('add.u64 %o_addr, %o, %o_offset;')
-        self._emit('st.global.f32 [%o_addr], %sum;')
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
-
-    def _emit_swiglu_axpy_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized swiglu axpy: out = x + k*y (4 elements per thread)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        self._emit(f'.entry {self.name}(.param .u64 out, .param .u64 x, .param .u64 y, .param .f32 k, .param .b32 n, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Register declarations - ALL registers used must be declared here
-        self._emit('.reg .u64 %out;')
-        self._emit('.reg .u64 %x;')
-        self._emit('.reg .u64 %y;')
-        self._emit('.reg .f32 %k;')
-        self._emit('.reg .b32 %n;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .u32 %total_threads;')
-        self._emit('.reg .u32 %base_idx;')
-        self._emit('.reg .u64 %base64;')
-        self._emit('.reg .u64 %byte_base;')
-        self._emit('.reg .u64 %out_base;')
-        self._emit('.reg .u64 %x_base;')
-        self._emit('.reg .u64 %y_base;')
-        self._emit('.reg .f32 %x0;')
-        self._emit('.reg .f32 %y0;')
-        self._emit('.reg .f32 %k_y0;')
-        self._emit('.reg .f32 %out0;')
-        self._emit('.reg .u64 %addr1;')
-        self._emit('.reg .u64 %addr2;')
-        self._emit('.reg .u64 %addr3;')
-        self._emit('.reg .f32 %x1;')
-        self._emit('.reg .f32 %y1;')
-        self._emit('.reg .f32 %k_y1;')
-        self._emit('.reg .f32 %out1;')
-        self._emit('.reg .f32 %x2;')
-        self._emit('.reg .f32 %y2;')
-        self._emit('.reg .f32 %k_y2;')
-        self._emit('.reg .f32 %out2;')
-        self._emit('.reg .f32 %x3;')
-        self._emit('.reg .f32 %y3;')
-        self._emit('.reg .f32 %k_y3;')
-        self._emit('.reg .f32 %out3;')
-        self._emit('.reg .pred %p;')
-        self._emit('ld.param.u64 %out, [out];')
-        self._emit('ld.param.u64 %x, [x];')
-        self._emit('ld.param.u64 %y, [y];')
-        self._emit('ld.param.f32 %k, [k];')
-        self._emit('ld.param.b32 %n, [n];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # 4 elements per thread
-        self._emit('mov.u32 %total_threads, %grid;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, %block;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, 4;')
-        self._emit('mov.u32 %base_idx, %gid;')
-        self._emit('mul.lo.u32 %base_idx, %base_idx, 4;')
-        self._emit('setp.ge.u32 %p, %base_idx, %n;')
-        self._emit('@%p bra L_exit;')
-        
-        # Process 4 elements
-        self._emit('cvt.u64.s32 %base64, %base_idx;')
-        self._emit('mul.lo.u64 %byte_base, %base64, 4;')
-        self._emit('add.u64 %out_base, %out, %byte_base;')
-        self._emit('add.u64 %x_base, %x, %byte_base;')
-        self._emit('add.u64 %y_base, %y, %byte_base;')
-        
-        self._emit('ld.global.f32 %x0, [%x_base];')
-        self._emit('ld.global.f32 %y0, [%y_base];')
-        self._emit('mul.f32 %k_y0, %k, %y0;')
-        self._emit('add.f32 %out0, %x0, %k_y0;')
-        self._emit('st.global.f32 [%out_base], %out0;')
-        
-        self._emit('add.u64 %addr1, %x_base, 4;')
-        self._emit('add.u64 %addr2, %y_base, 4;')
-        self._emit('add.u64 %addr3, %out_base, 4;')
-        self._emit('ld.global.f32 %x1, [%addr1];')
-        self._emit('ld.global.f32 %y1, [%addr2];')
-        self._emit('mul.f32 %k_y1, %k, %y1;')
-        self._emit('add.f32 %out1, %x1, %k_y1;')
-        self._emit('st.global.f32 [%addr3], %out1;')
-        
-        self._emit('add.u64 %addr1, %addr1, 4;')
-        self._emit('add.u64 %addr2, %addr2, 4;')
-        self._emit('add.u64 %addr3, %addr3, 4;')
-        self._emit('ld.global.f32 %x2, [%addr1];')
-        self._emit('ld.global.f32 %y2, [%addr2];')
-        self._emit('mul.f32 %k_y2, %k, %y2;')
-        self._emit('add.f32 %out2, %x2, %k_y2;')
-        self._emit('st.global.f32 [%addr3], %out2;')
-        
-        self._emit('add.u64 %addr1, %addr1, 4;')
-        self._emit('add.u64 %addr2, %addr2, 4;')
-        self._emit('add.u64 %addr3, %addr3, 4;')
-        self._emit('ld.global.f32 %x3, [%addr1];')
-        self._emit('ld.global.f32 %y3, [%addr2];')
-        self._emit('mul.f32 %k_y3, %k, %y3;')
-        self._emit('add.f32 %out3, %x3, %k_y3;')
-        self._emit('st.global.f32 [%addr3], %out3;')
-        
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
-
-    def _emit_grad_row_update_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized grad row update: row += s*col (4 elements per thread)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        self._emit(f'.entry {self.name}(.param .u64 row, .param .u64 col, .param .f32 s, .param .b32 n, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Register declarations - ALL registers used must be declared here
-        self._emit('.reg .u64 %row;')
-        self._emit('.reg .u64 %col;')
-        self._emit('.reg .f32 %s;')
-        self._emit('.reg .b32 %n;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .u32 %total_threads;')
-        self._emit('.reg .u32 %base_idx;')
-        self._emit('.reg .u64 %base64;')
-        self._emit('.reg .u64 %byte_base;')
-        self._emit('.reg .u64 %row_base;')
-        self._emit('.reg .u64 %col_base;')
-        self._emit('.reg .f32 %r0;')
-        self._emit('.reg .f32 %c0;')
-        self._emit('.reg .f32 %s_c0;')
-        self._emit('.reg .f32 %r0_new;')
-        self._emit('.reg .u64 %row1;')
-        self._emit('.reg .u64 %col1;')
-        self._emit('.reg .f32 %r1;')
-        self._emit('.reg .f32 %c1;')
-        self._emit('.reg .f32 %s_c1;')
-        self._emit('.reg .f32 %r1_new;')
-        self._emit('.reg .u64 %row2;')
-        self._emit('.reg .u64 %col2;')
-        self._emit('.reg .f32 %r2;')
-        self._emit('.reg .f32 %c2;')
-        self._emit('.reg .f32 %s_c2;')
-        self._emit('.reg .f32 %r2_new;')
-        self._emit('.reg .u64 %row3;')
-        self._emit('.reg .u64 %col3;')
-        self._emit('.reg .f32 %r3;')
-        self._emit('.reg .f32 %c3;')
-        self._emit('.reg .f32 %s_c3;')
-        self._emit('.reg .f32 %r3_new;')
-        self._emit('.reg .pred %p;')
-        self._emit('ld.param.u64 %row, [row];')
-        self._emit('ld.param.u64 %col, [col];')
-        self._emit('ld.param.f32 %s, [s];')
-        self._emit('ld.param.b32 %n, [n];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # 4 elements per thread
-        self._emit('mov.u32 %total_threads, %grid;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, %block;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, 4;')
-        self._emit('mov.u32 %base_idx, %gid;')
-        self._emit('mul.lo.u32 %base_idx, %base_idx, 4;')
-        self._emit('setp.ge.u32 %p, %base_idx, %n;')
-        self._emit('@%p bra L_exit;')
-        
-        self._emit('cvt.u64.s32 %base64, %base_idx;')
-        self._emit('mul.lo.u64 %byte_base, %base64, 4;')
-        self._emit('add.u64 %row_base, %row, %byte_base;')
-        self._emit('add.u64 %col_base, %col, %byte_base;')
-        
-        # 4 elements
-        self._emit('ld.global.f32 %r0, [%row_base];')
-        self._emit('ld.global.f32 %c0, [%col_base];')
-        self._emit('mul.f32 %s_c0, %s, %c0;')
-        self._emit('add.f32 %r0_new, %r0, %s_c0;')
-        self._emit('st.global.f32 [%row_base], %r0_new;')
-        
-        self._emit('add.u64 %row1, %row_base, 4;')
-        self._emit('add.u64 %col1, %col_base, 4;')
-        self._emit('ld.global.f32 %r1, [%row1];')
-        self._emit('ld.global.f32 %c1, [%col1];')
-        self._emit('mul.f32 %s_c1, %s, %c1;')
-        self._emit('add.f32 %r1_new, %r1, %s_c1;')
-        self._emit('st.global.f32 [%row1], %r1_new;')
-        
-        self._emit('add.u64 %row2, %row1, 4;')
-        self._emit('add.u64 %col2, %col1, 4;')
-        self._emit('ld.global.f32 %r2, [%row2];')
-        self._emit('ld.global.f32 %c2, [%col2];')
-        self._emit('mul.f32 %s_c2, %s, %c2;')
-        self._emit('add.f32 %r2_new, %r2, %s_c2;')
-        self._emit('st.global.f32 [%row2], %r2_new;')
-        
-        self._emit('add.u64 %row3, %row2, 4;')
-        self._emit('add.u64 %col3, %col2, 4;')
-        self._emit('ld.global.f32 %r3, [%row3];')
-        self._emit('ld.global.f32 %c3, [%col3];')
-        self._emit('mul.f32 %s_c3, %s, %c3;')
-        self._emit('add.f32 %r3_new, %r3, %s_c3;')
-        self._emit('st.global.f32 [%row3], %r3_new;')
-        
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
-
-    def _is_attn_state_update_pattern(self, fdef: FunctionDef) -> bool:
-        """Check if function matches attn state update: S[j][i] = alpha*S[j][i] + k[j]*v[i]"""
-        body = fdef.body or []
-        # Two nested loops over d, with S[j][i] update
-        if len(body) != 1:
-            return False
-        if not isinstance(body[0], ForStmt):
-            return False
-        outer = body[0]
-        if not self._is_range_loop(outer, 'd'):
-            return False
-        inner_body = outer.body or []
-        if len(inner_body) != 1:
-            return False
-        if not isinstance(inner_body[0], ForStmt):
-            return False
-        inner = inner_body[0]
-        if not self._is_range_loop(inner, 'd'):
-            return False
-        innermost = inner.body or []
-        if len(innermost) != 1:
-            return False
-        if not isinstance(innermost[0], AssignStmt):
-            return False
-        assign = innermost[0]
-        # Target should be S[j][i] subscript
-        if not isinstance(assign.target, SubscriptExpr):
-            return False
-        # Value should be alpha*S[j][i] + k[j]*v[i]
-        if not isinstance(assign.value, BinaryOp):
-            return False
-        if _as_str(assign.value.op) != '+':
-            return False
-        return True
-
-    def _is_attn_read_pattern(self, fdef: FunctionDef) -> bool:
-        """Check if function matches attn read: o[i] = sum_j S[j][i]*q[j]"""
-        body = fdef.body or []
-        if len(body) != 1:
-            return False
-        if not isinstance(body[0], ForStmt):
-            return False
-        outer = body[0]
-        if not self._is_range_loop(outer, 'd'):
-            return False
-        outer_body = outer.body or []
-        # Expect: sum=0.0, inner loop, o[i]=sum
-        if len(outer_body) < 2:
-            return False
-        # Find inner ForStmt
-        inner = None
-        for stmt in outer_body:
-            if isinstance(stmt, ForStmt) and self._is_range_loop(stmt, 'd'):
-                inner = stmt
-                break
-        if inner is None:
-            return False
-        if not self._is_range_loop(inner, 'd'):
-            return False
-        innermost = inner.body or []
-        if len(innermost) != 1:
-            return False
-        if not isinstance(innermost[0], AssignStmt):
-            return False
-        assign = innermost[0]
-        if not isinstance(assign.target, IdentExpr):
-            return False
-        if _as_str(assign.target.name) != 'sum':
-            return False
-        if not isinstance(assign.value, BinaryOp):
-            return False
-        if _as_str(assign.value.op) != '+':
-            return False
-        # Right should be S[j*d+i] * q[j]
-        return True
-
-    def _is_swiglu_axpy_pattern(self, fdef: FunctionDef) -> bool:
-        """Check if function matches swiglu axpy: out[i] = x[i] + k*y[i]"""
-        body = fdef.body or []
-        if len(body) != 1:
-            return False
-        if not isinstance(body[0], ForStmt):
-            return False
-        outer = body[0]
-        if not self._is_range_loop(outer, 'n'):
-            return False
-        inner_body = outer.body or []
-        if len(inner_body) != 1:
-            return False
-        if not isinstance(inner_body[0], AssignStmt):
-            return False
-        assign = inner_body[0]
-        if not isinstance(assign.target, SubscriptExpr):
-            return False
-        if not isinstance(assign.value, BinaryOp):
-            return False
-        if _as_str(assign.value.op) != '+':
-            return False
-        return True
-
-    def _is_grad_row_update_pattern(self, fdef: FunctionDef) -> bool:
-        """Check if function matches grad row update: row[i] += s*col[i]"""
-        body = fdef.body or []
-        if len(body) != 1:
-            return False
-        if not isinstance(body[0], ForStmt):
-            return False
-        outer = body[0]
-        if not self._is_range_loop(outer, 'n'):
-            return False
-        inner_body = outer.body or []
-        if len(inner_body) != 1:
-            return False
-        if not isinstance(inner_body[0], AugAssignStmt):
-            return False
-        aug = inner_body[0]
-        if _as_str(aug.op) != '+=':
-            return False
-        return True
-
     def _signature(self) -> str:
-        buffers: list[str] = []
-        scalars: list[str] = []
+        parts = []
+        n_bufs = 0
         for pname, _ptype in self.params:
             pname = _as_str(pname)
             # Kernel arguments are scalars or global/const pointers by
@@ -1237,32 +237,23 @@ class NvidiaEmitter(Float8DeviceRefusals):
             ptx_t = self._param_type(pname, _ptype)
             self._ptypes[pname] = ptx_t
             if ptx_t.endswith('*'):
-                # A buffer argument. PTX has no pointer type in a `.param`
-                # declaration: a kernel pointer argument IS a 64-bit global
-                # address, declared `.param .u64 <name>` -- the
-                # `.global .f32 *` shape this rendered before is not valid
-                # `.param` syntax and ptxas rejects the module with
-                # "Multiple state spaces specified". The element type stays
-                # in `_ptypes` (that is what loads/stores are typed by);
-                # only the declaration is the address.
-                buffers.append(f'.param .u64 {pname}')
-                reg = self._new_reg('.u64')
-                self._param_regs[pname] = reg
-                self._param_loads.append(f'ld.param.u64 {reg}, [{pname}];')
+                # A buffer argument: the address space is part of the type
+                # and the index binds it.
+                _bidx = n_bufs
+                n_bufs += 1
+                parts.append(f'.param {ptx_t} {pname}')
             else:
-                # A SCALAR kernel argument is passed by value.
-                scalars.append(f'.param {ptx_t} {pname}')
-                reg = self._new_reg(ptx_t)
-                self._param_regs[pname] = reg
-                self._param_loads.append(
-                    f'ld.param{ptx_t} {reg}, [{pname}];')
-        # The index variables are NOT kernel parameters: the driver never
-        # supplies them. They are registers initialised in the prologue
-        # (see nvidia_ops.INDEX_SPECIAL_REGISTERS).
-        for _rname, _init in nops.INDEX_SPECIAL_REGISTERS:
-            self._ptypes[_rname] = '.b32'
+                # A SCALAR kernel argument is passed by value in a register.
+                parts.append(f'.param {ptx_t} {pname}')
+        # The index parameters, unconditionally. A kernel's parallelism IS
+        # its index space, so these are not optional decoration -- and
+        # emitting all of them always keeps the signature a function of the
+        # KERNEL rather than of the body's current text.
+        for _pname, _decl in nops.INDEX_PARAMS:
+            self._ptypes[_pname] = '.b32'
+            parts.append(_decl)
         kw = '.entry ' if self.kernel else '.func '
-        return f'{kw}{self.name}({", ".join(buffers + scalars)})'
+        return f'{kw}{self.name}({", ".join(parts)})'
 
     def _param_type(self, pname: str, ptype) -> str:
         """PTX type for a kernel parameter.
@@ -1283,11 +274,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
             return '.f32'
         ann = _as_str(ptype)
         c_type = gimple_ctypes._mojo_type(ann)
-        if self._f8_note_param(pname, ann, c_type):
-            # A float8 value has no PTX type. Refused where it is used, with
-            # the use's own message (see device_float8); emit_function refuses
-            # the kernel if no use does. The placeholder is never emitted.
-            return '.f8'
         # Checked on the RESOLVED type, not the annotation: ``List[Float32]``
         # and ``MojoList *`` are the same thing to this backend, and only one
         # of them is what a user writes. Testing the annotation would let
@@ -1304,22 +290,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
             raise NvidiaUnsupported(
                 f'kernel {self.name}: parameter {pname!r} is {ann!r}, which '
                 f'resolves to the C type {c_type!r} and has no PTX equivalent.')
-        if ann.strip() == 'Int' and ptx_t == '.b64':
-            # Width contract: the host wrapper narrows `Int` to 4 bytes
-            # (`device_glue_nvidia._SCALAR_WIDTH['Int'] == ('int32_t', 4)`,
-            # the same narrowing Metal does) and hands the driver a pointer
-            # to those 4 bytes. A `.b64` declaration here would make the
-            # driver read 8 bytes -- 4 of them whatever followed the value
-            # in memory. The declaration must match the bytes actually
-            # handed over, so `Int` is `.b32` on the device too. (`Int64`
-            # is not narrowed: the host hands over 8 bytes for it.)
-            ptx_t = '.b32'
-        if ann.strip() == 'Bool' and ptx_t == '.pred':
-            # Same contract, other end: the host hands over one byte for a
-            # Bool (`('int8_t', 1)`), and `.pred` is not a legal kernel
-            # parameter type in PTX besides. Declared `.b8`; a condition
-            # materialises a predicate from it (see `_cond_reg`).
-            ptx_t = '.b8'
         if ptx_t.endswith('*'):
             # A pointer is NOT just a pointer on a device: the address
             # space is part of the type and conflating them is silent. The
@@ -1342,58 +312,30 @@ class NvidiaEmitter(Float8DeviceRefusals):
             self._emit('ret;')
         elif isinstance(st, AssignStmt):
             tgt, val = st.target, st.value
-            self._f8_check_store(self._f8_target_ctype(tgt), val)
             if isinstance(tgt, SubscriptExpr):
-                # `buf[i] = v`: compute the element address, then a real
-                # store. The value is widened to the element type first --
-                # storing a `.b32` register with `st.global.f32` would be
-                # a type error ptxas rejects.
-                addr, elem = self._address(tgt.obj, tgt.index)
-                val_expr = self._widen(self._expr(val), self._type_of(val),
-                                        elem)
-                self._emit(f'st.global.{elem.lstrip(".")} [{addr}], {val_expr};')
+                obj = self._expr(tgt.obj)
+                idx = self._expr(tgt.index)
+                val_expr = self._expr(val)
+                self._emit(f'st.{self._type_of(val).lstrip(".")} [{obj}], {val_expr};')
             else:
                 lhs = self._lvalue(tgt)
-                val_t = self._type_of(val)
                 if isinstance(tgt, IdentExpr):
-                    self._bind(lhs, val_t)
-                val_expr = self._expr(val)
-                self._emit(f'mov.{val_t.lstrip(".")} {lhs}, {val_expr};')
+                    self._bind(lhs, self._type_of(val))
+                self._emit(f'mov.{self._type_of(val).lstrip(".")} {lhs}, {self._expr(val)};')
         elif isinstance(st, AugAssignStmt):
-            # The parser spells the operator `+=`, `*=` etc.; DEVICE_BINOPS
-            # keys the bare operator. (The float8 refusal runs first, on
-            # the operands, so its wording is unaffected.)
-            op = _as_str(st.op).rstrip('=')
-            self._f8_check_operation(st.target, st.value)
+            cur = self._expr(st.target)
+            op = _as_str(st.op)
             if op not in nops.DEVICE_BINOPS:
                 raise NvidiaUnsupported(
                     f'kernel {self.name}: augmented {op!r} has no PTX form.')
-            # The result must land somewhere: a subscript target is
-            # load -> op -> store through a computed address; a local is
-            # op -> `mov` back into its register. The old form wrote the
-            # operation onto the target's expression text (for a buffer,
-            # `add.f32 in0[tid], ...` -- not an instruction at all).
-            if isinstance(st.target, SubscriptExpr):
-                addr, elem = self._address(st.target.obj, st.target.index)
-                cur = self._new_reg(elem)
-                self._emit(f'ld.global.{elem.lstrip(".")} {cur}, [{addr}];')
-                val_expr = self._expr(st.value)
-                res, _ct = self._binop_values(op, cur, elem, val_expr,
-                                               self._type_of(st.value))
-                res = self._widen(res, _ct, elem)
-                self._emit(f'st.global.{elem.lstrip(".")} [{addr}], {res};')
-            else:
-                lhs = self._lvalue(st.target)
-                cur_t = self._type_of(st.target)
-                val_expr = self._expr(st.value)
-                res, _ct = self._binop_values(op, lhs, cur_t, val_expr,
-                                               self._type_of(st.value))
-                res = self._widen(res, _ct, cur_t)
-                self._emit(f'mov.{cur_t.lstrip(".")} {lhs}, {res};')
+            ptx_op = nops.DEVICE_BINOPS[op]
+            val_expr = self._expr(st.value)
+            ty = self._type_of(st.target).lstrip('.')
+            self._emit(f'{ptx_op}.{ty} {cur}, {cur}, {val_expr};')
         elif isinstance(st, IfStmt):
             else_label = self._new_label('Lelse')
             end_label = self._new_label('Lend')
-            cond = self._cond_reg(st.condition)
+            cond = self._expr(st.condition)
             self._emit(f'@!{cond} bra {else_label};')
             self._ind += 1
             for s in (getattr(st, 'then_body', None) or []):
@@ -1421,30 +363,20 @@ class NvidiaEmitter(Float8DeviceRefusals):
             start_label = self._new_label('Lwhile')
             end_label = self._new_label('Lwend')
             self._emit(f'{start_label}:')
-            cond = self._cond_reg(st.condition)
+            cond = self._expr(st.condition)
             self._ind += 1
             self._emit(f'@!{cond} bra {end_label};')
-            self._loop_stack.append((start_label, end_label))
-            try:
-                for s in (st.body or []):
-                    self._stmt(s)
-            finally:
-                self._loop_stack.pop()
+            for s in (st.body or []):
+                self._stmt(s)
             self._ind -= 1
             self._emit(f'bra {start_label};')
             self._emit(f'{end_label}:')
         elif isinstance(st, ForStmt):
             self._for(st)
         elif isinstance(st, ContinueStmt):
-            if not self._loop_stack:
-                raise NvidiaUnsupported(
-                    f'kernel {self.name}: `continue` outside a loop.')
-            self._emit(f'bra {self._loop_stack[-1][0]};')
+            self._emit('bra %continue_label;')  # requires loop context
         elif isinstance(st, BreakStmt):
-            if not self._loop_stack:
-                raise NvidiaUnsupported(
-                    f'kernel {self.name}: `break` outside a loop.')
-            self._emit(f'bra {self._loop_stack[-1][1]};')
+            self._emit('bra %break_label;')  # requires loop context
         else:
             raise NvidiaUnsupported(
                 f'kernel {self.name}: statement {type(st).__name__} has no '
@@ -1480,32 +412,21 @@ class NvidiaEmitter(Float8DeviceRefusals):
         # the 2^24 precision cliff on every trip count.
         if isinstance(st.target, (IdentExpr, str)):
             self._bind(var, '.b32')
-        # PTX loop structure with labels. The bound's type comes from its
-        # own expression (a `.b64` Int64 bound against the `.b32` index is
-        # widened by `_setp`, not compared across widths), and the
-        # increment is a fresh register moved back, since PTX arithmetic
-        # is three-address.
+        # PTX loop structure with labels
         loop_start = self._new_label('Lfor')
         loop_end = self._new_label('Lfend')
-        stop_t = self._type_of(it.args[-2] if len(it.args) == 3 else it.args[0]) \
-            if len(it.args) != 2 else self._type_of(it.args[1])
-        step_t = self._type_of(it.args[2]) if len(it.args) == 3 else '.b32'
         self._emit(f'mov.b32 {var}, {start};')
         self._emit(f'{loop_start}:')
-        cond_reg = self._setp('<', var, '.b32', stop, stop_t)
+        # Condition: var < stop
+        cond_reg = self._new_reg('.pred')
+        self._emit(f'setp.lt.s32 {cond_reg}, {var}, {stop};')
         self._emit(f'@!{cond_reg} bra {loop_end};')
         self._ind += 1
-        self._loop_stack.append((loop_start, loop_end))
-        try:
-            for s in (st.body or []):
-                self._stmt(s)
-        finally:
-            self._loop_stack.pop()
+        for s in (st.body or []):
+            self._stmt(s)
         self._ind -= 1
-        # Increment, widening the step to the index width.
-        step_v = self._widen(step, step_t, '.b32')
-        inc, _ct = self._binop_values('+', var, '.b32', step_v, '.b32')
-        self._emit(f'mov.b32 {var}, {inc};')
+        # Increment
+        self._emit(f'add.s32 {var}, {var}, {step};')
         self._emit(f'bra {loop_start};')
         self._emit(f'{loop_end}:')
 
@@ -1531,7 +452,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, FloatLiteral):
             return _ptx_float_literal(node.value)
         if isinstance(node, BoolLiteral):
-            return '1' if node.value else '0'
+            return 'True' if node.value else 'False'
         if isinstance(node, NoneLiteral):
             return '0'
         if isinstance(node, StringLiteral):
@@ -1541,14 +462,11 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, MemberExpr):
             return self._member(node)
         if isinstance(node, SubscriptExpr):
-            # A load: compute the element address, then `ld.global` into a
-            # fresh register of the element type. Returning the address
-            # expression text (`base[idx]`) as the old code did puts
-            # non-PTX text wherever a value belongs.
-            addr, elem = self._address(node.obj, node.index)
-            res = self._new_reg(elem)
-            self._emit(f'ld.global.{elem.lstrip(".")} {res}, [{addr}];')
-            return res
+            base = self._expr(node.obj)
+            idx = self._expr(node.index)
+            # PTX array access: base + idx * element_size
+            # For simplicity, we assume the emitter handles this via load/store
+            return f'{base}[{idx}]'
         if isinstance(node, UnaryOp):
             return self._unary(node)
         if isinstance(node, BinaryOp):
@@ -1556,29 +474,15 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, CompareChain):
             return self._compare(node)
         if isinstance(node, TernaryExpr):
-            # PTX `selp`: select on a predicate register. The C ternary
-            # spelling emitted here before is not PTX.
-            cond = self._cond_reg(node.condition)
-            ty = self._type_of(node.then_val)
-            a = self._widen(self._expr(node.then_val),
-                            self._type_of(node.then_val), ty)
-            b = self._widen(self._expr(node.else_val),
-                            self._type_of(node.else_val), ty)
-            res = self._new_reg(ty)
-            self._emit(f'selp.{self._instr_type(ty).lstrip(".")} '
-                       f'{res}, {a}, {b}, {cond};')
-            return res
+            return (f'({self._expr(node.condition)} ? {self._expr(node.then_expr)}'
+                    f' : {self._expr(node.else_expr)})')
         if isinstance(node, CallExpr):
             return self._call(node)
         raise NvidiaUnsupported(
             f'kernel {self.name}: expression {type(node).__name__} has no PTX lowering yet.')
 
     def _ident(self, name: str) -> str:
-        # A parameter reads as the register its `ld.param` loaded into --
-        # the parameter name itself is not an operand in PTX.
-        if name in self._param_regs:
-            return self._param_regs[name]
-        if name in self._ltypes:
+        if name in self._ptypes or name in self._ltypes:
             return name
         # An undeclared bare name is a global. On a device there are no
         # globals to read -- a ``.const`` address space is a kernel
@@ -1610,9 +514,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
                         raise NvidiaUnsupported(
                             f'kernel {self.name}: {base}.{member} -- a GPU '
                             'index has three components, x, y and z.')
-                    # `idx` names the generated index PARAMETER; the body
-                    # reads the register that parameter was loaded into.
-                    return self._param_regs.get(idx, idx)
+                    return idx
                 ti = nops.thread_index_register(member)
                 if ti is not None:
                     return ti
@@ -1630,47 +532,41 @@ class NvidiaEmitter(Float8DeviceRefusals):
         return f'{self._expr(obj)}.{member}'
 
     def _unary(self, node: UnaryOp) -> str:
-        # Every form emits its instruction and returns the RESULT REGISTER.
-        # The previous spelling returned the whole instruction text
-        # (`neg.f32 %r1, x;`), which callers then embedded as an operand --
-        # `mov.f32 y, neg.f32 %r1, x;;` is not PTX.
         op = _as_str(node.op)
         operand = self._expr(node.operand)
-        oty = self._type_of(node.operand)
+        ty = self._type_of(node.operand).lstrip('.')
         if op == '-':
-            res = self._new_reg(oty)
-            self._emit(f'neg.{self._instr_type(oty).lstrip(".")} {res}, {operand};')
-            return res
+            if ty.startswith('f'):
+                return f'neg.{ty} {self._new_reg(ty)}, {operand};'
+            return f'neg.s32 {self._new_reg(".b32")}, {operand};'
         if op == '+':
             return operand
         if op == 'not':
-            res = self._new_reg('.pred')
-            self._emit(f'not.pred {res}, {operand};')
-            return res
+            return f'not.pred {self._new_reg(".pred")}, {operand};'
         if op == '~':
-            res = self._new_reg(oty)
-            self._emit(f'not.{oty.lstrip(".")} {res}, {operand};')
-            return res
+            return f'not.b32 {self._new_reg(".b32")}, {operand};'
         raise NvidiaUnsupported(f'kernel {self.name}: unary {op!r} has no PTX form.')
 
     def _binary(self, node: BinaryOp) -> str:
         op = _as_str(node.op)
         left = self._expr(node.left)
         right = self._expr(node.right)
-        lty = self._type_of(node.left)
-        rty = self._type_of(node.right)
         if op in nops.DEVICE_CMPOPS:
-            return self._setp(op, left, lty, right, rty)
+            ty = self._type_of(node.left).lstrip('.')
+            pred = nops.DEVICE_CMPOPS[op]
+            # Map C comparison to PTX setp
+            ptx_pred = {'<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge',
+                        '==': 'eq', '!=': 'ne'}[pred]
+            result_reg = self._new_reg('.pred')
+            self._emit(f'setp.{ptx_pred}.{ty} {result_reg}, {left}, {right};')
+            return result_reg
         if op not in nops.DEVICE_BINOPS:
             raise NvidiaUnsupported(f'kernel {self.name}: binary {op!r} has no PTX form.')
-        self._f8_check_operation(node.left, node.right)
-        # Python `/` on integers is float division; PTX `div` on `.f32`
-        # operands is the honest spelling of it, and on integers it is
-        # truncated division -- `_type_of` already resolves `/` to the
-        # operand type the language gives it, and `_binop_values` widens
-        # both sides to one width.
-        res, _ct = self._binop_values(op, left, lty, right, rty)
-        return res
+        ptx_op = nops.DEVICE_BINOPS[op]
+        ty = self._type_of(node.left).lstrip('.')
+        result_reg = self._new_reg(ty)
+        self._emit(f'{ptx_op}.{ty} {result_reg}, {left}, {right};')
+        return result_reg
 
     def _compare(self, node: CompareChain) -> str:
         """``a < b < c`` is CHAINED in Python, which PTX/C do not have.
@@ -1687,8 +583,13 @@ class NvidiaEmitter(Float8DeviceRefusals):
                 raise NvidiaUnsupported(f'kernel {self.name}: comparison {o!r} has no PTX form.')
             left = self._expr(ops[i])
             right = self._expr(ops[i + 1])
-            terms.append(self._setp(o, left, self._type_of(ops[i]),
-                                    right, self._type_of(ops[i + 1])))
+            ty = self._type_of(ops[i]).lstrip('.')
+            pred = nops.DEVICE_CMPOPS[o]
+            ptx_pred = {'<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge',
+                        '==': 'eq', '!=': 'ne'}[pred]
+            result_reg = self._new_reg('.pred')
+            self._emit(f'setp.{ptx_pred}.{ty} {result_reg}, {left}, {right};')
+            terms.append(result_reg)
         if not terms:
             raise NvidiaUnsupported(f'kernel {self.name}: empty comparison chain.')
         # Chain with and
@@ -1847,8 +748,4 @@ def _ptx_float_literal(value) -> str:
 def emit_kernel(fdef: FunctionDef, kernel: bool = True) -> str:
     """PTX text for one device function. The whole of Seam 2's public API."""
     em = NvidiaEmitter(_as_str(fdef.name), fdef.params, kernel=kernel)
-    # Try optimized pattern emission first
-    optimized = em._try_emit_optimized_pattern(fdef)
-    if optimized is not None:
-        return optimized
     return em.emit_function(fdef)

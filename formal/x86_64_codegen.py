@@ -4947,60 +4947,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     Reg.R11, M.BLOB_HEADER_BYTES + stride * i))
         self._emit_blob_base(offset, Reg.RAX)
 
-    def _emit_tstring(self, expr) -> None:
-        """A t-string literal → a real Template, built by the runtime.
-
-        The x86-64 twin of arm64's `_emit_tstring`, over the same shared
-        parts (`model.tstring_template_parts` normalises them, so the
-        two architectures cannot build different Templates from one
-        literal) and the same runtime constructors: evaluate each field,
-        `mojo_interpolation_new` per field, `mojo_template_new` over the
-        two arrays, result in RAX. The arm this replaces interned the
-        placeholder text as a `char *` — the miscompile the pipeline
-        refusal then existed to hide.
-
-        The arrays live in the frame blob area (`_reserve_blob`, before
-        any field is evaluated — the `_emit_list` discipline), because
-        the extern calls clobber every caller-saved register but write
-        nothing into this function's frame. Argument registers follow
-        SysV: value/expression/conversion/spec in RDI/RSI/RDX/RCX for
-        the interpolation constructor, strings/interpolations/count in
-        RDI/RSI/RDX for the template's.
-        """
-        refusal = M.tstring_build_refusal(expr)
-        if refusal is not None:
-            raise CodegenError(refusal)
-        strings, interpolations = M.tstring_template_parts(expr)
-        count = len(interpolations)
-        strs_off = self._reserve_blob(8 * (len(strings) + count),
-                                      "the arrays of a t-string literal")
-        interps_off = strs_off + 8 * len(strings)
-
-        def _lea_text(reg, text):
-            # The StringLiteral arm's RIP-relative LEA, into `reg`:
-            # 7-byte encoding, displacement field 4 bytes from the end.
-            self.asm.emit(encode_lea_r64_rip(reg, 0))
-            self.asm.emit_label_rip(self._intern_string(text),
-                                    here_offset=-4)
-
-        for i, text in enumerate(strings):
-            _lea_text(Reg.R10, text)
-            self._emit_blob_base(strs_off, Reg.R11)
-            self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.R10))
-        for i, (expr_text, spec, conv) in enumerate(interpolations):
-            self._emit_expr(M.tstring_expr_node(expr_text, expr))
-            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-            _lea_text(Reg.RSI, expr_text)
-            self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
-            _lea_text(Reg.RCX, spec)
-            self._emit_extern_call("mojo_interpolation_new")
-            self._emit_blob_base(interps_off, Reg.R11)
-            self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.RAX))
-        self._emit_blob_base(strs_off, Reg.RDI)
-        self._emit_blob_base(interps_off, Reg.RSI)
-        self._emit_mov_imm(Reg.RDX, count)
-        self._emit_extern_call("mojo_template_new")
-
     def _emit_list(self, expr) -> None:
         """A list/tuple/set literal → its blob address in RAX.
 
@@ -8067,10 +8013,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         the first. Same language, two architectures, one crashing and one
         confidently wrong. `model.multi_index_refusal_for` is the shared text,
         so the two cannot drift again."""
-        if self._expr_str_kind(e.obj) == M.TEMPLATE_KIND:
-            # arm64's twin, in the same address computation both forms
-            # (read/store/augmented) go through.
-            raise CodegenError(M.template_subscript_refusal(e))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
@@ -9879,7 +9821,21 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
+            # Template string (PEP 750): evaluate as a Template object.
+            # For now, emit the plain string representation (like f-string)
+            # by concatenating all literal parts.
+            parts = expr.parts
+            plain = ''
+            for kind, text, spec, conv in parts:
+                if kind == 'lit':
+                    plain += text
+                else:
+                    plain += '{' + text + '}'
+            # Create a synthetic StringLiteral with the plain representation
+            synthetic = F.StringLiteral(value=plain, line=expr.line, col=expr.col)
+            self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+            self.asm.emit_label_rip(self._intern_string(synthetic),
+                                    here_offset=-4)
             return
 
         if isinstance(expr, F.UnaryOp):
@@ -9997,13 +9953,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # compute. Refused by name here, because the arm below reads the
                 # field as 0 — a wrong answer rather than a refusal.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
-            if self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
-                # The arm64 twin's arm, at the same place: a Template's
-                # fields are heap arrays in a runtime struct, and this
-                # path's non-frame member reads answer 0 — for a Template
-                # field that 0 would be a plausible wrong answer instead
-                # of the refusal the value deserves.
-                raise CodegenError(M.template_member_refusal(expr))
             # A receiver FIELD of a by-reference struct is real memory:
             # `mov rax, [holder + 8*slot]`. Anything else has no object model
             # here — evaluate the base for its side effects, read the field as

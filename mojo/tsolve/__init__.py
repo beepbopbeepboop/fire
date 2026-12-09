@@ -37,11 +37,8 @@ class Solution:
         return fs is not None and fs.annotated_ret
 
     def why_none(self, path: str, name: str) -> str:
-        """Why `ret_ctype` answers None for `name` in module `path`: '' when it answers,
-        else `not-defined`, `undecidable`, `annotated`, `bot` (no value reaches a return),
-        `bot-return` (a return site is unknown) or `none-shape` (the source answer is
-        `none`, and the return sites do not decide whether the backend spells that `void`
-        or the boxed word — see `lower.none_ret_ctype`)."""
+        """Why `ret_sty` answers None for `name` in module `path`: '' when it answers,
+        else `not-defined`, `undecidable`, `annotated` or `bot` (no value reaches a return)."""
         fs = self.prog.fns.get(func_key(path, name))
         if fs is None:
             return 'not-defined'
@@ -53,9 +50,6 @@ class Solution:
             return 'bot'
         if self.has_bot_return(fs):
             return 'bot-return'
-        t = self.ret_sty(path, name)
-        if t is not None and t.kind == 'none' and _lower.none_ret_ctype(fs.none_shape) is None:
-            return 'none-shape'
         return ''
 
     def has_bot_return(self, fs) -> bool:
@@ -80,20 +74,10 @@ class Solution:
         return t
 
     def ret_ctype(self, gen, path: str, name: str):
-        """The C return type for `name` in module `path`, or None (see `ret_sty`).
-
-        A `none` answer is lowered by the SHAPE its return sites allow, not by the
-        source type alone (`lower.none_ret_ctype`): `void` for a function that only
-        ever falls off the end or bares a `return`, the boxed word for one whose
-        `return` produces Python's `None`, and NO answer when the sites do not
-        decide it. `none` is the one solved type whose C spelling is the backend's
-        call rather than the lattice's, so this is the one place the `FnSummary`
-        is consulted for it."""
+        """The C return type for `name` in module `path`, or None (see `ret_sty`)."""
         t = self.ret_sty(path, name)
         if t is None:
             return None
-        if t.kind == 'none':
-            return _lower.none_ret_ctype(self.prog.fns[func_key(path, name)].none_shape)
         return _lower.ret_ctype(gen, t)
 
 

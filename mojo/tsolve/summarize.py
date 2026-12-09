@@ -60,18 +60,6 @@ def _is_text_literal(e) -> bool:
     return isinstance(e, N.StringLiteral) and not e.is_bytes and not e.is_tstring
 
 
-def _is_none_value(e) -> bool:
-    """Is this expression the `None` literal?
-
-    The AST rewrite turns `None` into an `IdentExpr` named `None` (`ast_rewriter`),
-    so the node class alone is not the test; `_term` reads the name back as
-    `sty.NONE`. Both spellings are accepted so the shape rule does not depend on
-    which pass produced the node."""
-    if isinstance(e, N.NoneLiteral):
-        return True
-    return isinstance(e, N.IdentExpr) and e.name == 'None'
-
-
 class _Scope:
     """One function body (or the module's top level, when `fn` is None)."""
 
@@ -810,7 +798,6 @@ class _Summarizer:
         self._block(scope, node.body)
         self._run_deferred(scope)
         if not _terminates(node.body):
-            fs.note_return_shape('void')
             fall = const_term(sty.NONE)
             fs.ret_terms.append(fall)
             self._flow(fall, fs.ret)
@@ -1015,13 +1002,8 @@ class _Summarizer:
             if scope.fn is None or scope.fn.ret < 0:
                 return
             if st.value is None:
-                scope.fn.note_return_shape('void')
                 term = const_term(sty.NONE)
             else:
-                if _is_none_value(st.value):
-                    scope.fn.note_return_shape('word')
-                else:
-                    scope.fn.note_return_shape('other')
                 term = self._term(scope, st.value)
             scope.fn.ret_terms.append(term)
             self._flow(term, scope.fn.ret)

@@ -73,46 +73,9 @@ class FnSummary:
         self.annotated_ret: bool = False  # the return is pinned to its annotation
         self.decidable: bool = True       # False: no answer is claimed for it
         self.ret_terms: list = []         # every term that flows into `ret` (returns and fall-off)
-        self.none_shape: str = ''         # how a solved `none` return lowers (see `note_return_shape`)
         self.deco: str = ''               # '' | 'staticmethod' | 'classmethod' (4.2e)
         self.cast_ty = None               # the annotated return of a CAST HELPER, else None (4.2h)
         self.node = None                  # the FunctionDef, for the backend's annotation routine (4.4)
-
-    def note_return_shape(self, shape: str) -> None:
-        """Record what ONE return site contributes to a solved `none` answer.
-
-        `none` is a SOURCE answer ("this returns None, or nothing"), and it does
-        not determine the backend's C return type: the backend emits `void` for
-        a function that never produces a value (a bare `return`, falling off the
-        end, or `return f()` where `f` itself is `void`) and the boxed word
-        `int64_t` when a `return` produces Python's `None` (`return None` lowers
-        to `0LL`). The backend decides by joining its return arms
-        (`infra_infer._infer_return_type_core`), so this records the same arms:
-
-        shape 'void'   a bare `return`, or the fall-off arm the summarizer adds
-                       when a body can end without returning.
-        shape 'word'   `return None` — the backend's `_quick_type(NoneLiteral)`
-                       is `int64_t`, so this arm decides the word.
-        shape 'other'  `return <expression>` of any other shape (`return x`,
-                       `return items.sort()`, `return f()`). It evaluates to
-                       `none`, but whether the backend types it `void` (an
-                       identifier bound to a void call, a call to a void
-                       function) or the word (a method, an identifier bound to
-                       `None`) is the backend's own inference, which the
-                       solver does not reproduce — so the answer is not
-                       claimed once this shape is in the function.
-
-        The arms are JOINED the way the backend joins them: `void` is the
-        identity (`join_all(['void', 'int64_t'])` is the word, measured), and
-        an undecided arm poisons the answer (nothing is claimed) even beside a
-        word arm, because the solver has no lower bound for it."""
-        old = self.none_shape
-        if shape == 'other' or old == 'other':
-            self.none_shape = 'other'
-        elif shape == 'word' or old == 'word':
-            self.none_shape = 'word'
-        else:
-            self.none_shape = 'void'
 
 
 class ClassSummary:

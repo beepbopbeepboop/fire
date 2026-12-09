@@ -26,11 +26,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_gimple_runner import compile_mojo_to_gimple_exe
 
-# Per-subprocess wall bound. 30 s was measured timing out under gate load
-# (the compiled exes run in milliseconds; at -j fan-out on a loaded machine
-# process startup alone exceeded it) — the bound is a wedge detector, so it
-# is sized for a starved machine, not a healthy one.
-TIMEOUT_S = 120
+TIMEOUT_S = 30
 
 CASES = {
     # The shape from the bug doc: bytes in one branch, a generator-tagged value
@@ -88,34 +84,6 @@ def main():
     print(buf)
 main()
 """,
-    # The tagged word from a mixed-return CALL (not a generator) beside a
-    # plain `None` binding: `compile_info_target`'s `target = None` then
-    # `target = _target_of(...)` (a tuple or None), whose whole-closure
-    # compile was refused ("also to a tagged generator word here") because
-    # `tagged_mixed_name` did not count a `_ret_may_hold_mixed` call as a
-    # tagged source. The name is box-holding; each arm renders by kind.
-    'mixed_return_call_beside_none': """\
-def pick(which: int):
-    if which == 0:
-        return ['nvidia', 'sm_80']
-    if which == 1:
-        return True
-    return None
-
-def f(which: int):
-    target = None
-    target = pick(which)
-    if target is None:
-        print('none')
-        return
-    print(target)
-
-def main():
-    f(0)
-    f(1)
-    f(2)
-main()
-""",
 }
 
 
@@ -138,50 +106,8 @@ def _compiled_stdout(src: str) -> str:
     return r.stdout
 
 
-def _probe_tagged_mixed_name() -> bool:
-    """In-process pin for the predicate itself (the compiled cases above
-    cannot force the whole-closure table disagreement that refused
-    `compile_info_target`): a name bound to `None` and to a call to a
-    `_ret_may_hold_mixed` function is a tagged-mixed (box-holding) name;
-    bound ONLY to that call it is purely tagged (not mixed); with no mixed
-    callee registered the early exit still answers False."""
-    import fire_compiler as N
-    from gimple_codegen import GimpleGen
-    import mojo.backend_gimple.emit_infra as ginf
-
-    def gen_for(body, mixed):
-        gen = GimpleGen()
-        gen._cur_func_body = body
-        gen._cur_func_params = set()
-        gen._local_bindings_cache = {}
-        gen._ret_may_hold_mixed = set(mixed)
-        gen._generator_api = {}
-        return gen
-
-    call = N.CallExpr(func=N.IdentExpr('_target_of'),
-                      args=[N.IdentExpr('val')], kwargs=[])
-    mixed_body = [
-        N.AssignStmt(N.IdentExpr('target'), N.NoneLiteral()),
-        N.AssignStmt(N.IdentExpr('target'), call),
-    ]
-    tagged_only_body = [N.AssignStmt(N.IdentExpr('target'), call)]
-    ok = True
-    got = ginf.tagged_mixed_name(gen_for(mixed_body, {'_target_of'}), 'target')
-    print(f"{'PASS' if got else 'FAIL'}  probe: None beside a mixed-return call is tagged-mixed")
-    ok = ok and got
-    got = ginf.tagged_mixed_name(gen_for(tagged_only_body, {'_target_of'}), 'target')
-    print(f"{'PASS' if not got else 'FAIL'}  probe: a purely tagged name is not tagged-mixed")
-    ok = ok and not got
-    got = ginf.tagged_mixed_name(gen_for(mixed_body, set()), 'target')
-    print(f"{'PASS' if not got else 'FAIL'}  probe: no mixed callee registered stays unclaimed")
-    ok = ok and not got
-    return ok
-
-
 def main() -> int:
     failed = 0
-    if not _probe_tagged_mixed_name():
-        failed += 1
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as wd:
         for name, src in CASES.items():
             try:

@@ -974,111 +974,6 @@ structure Template where
   interpolations : List Interpolation
   deriving Repr
 
-/-- `mojo_interpolation_new`: the runtime constructor
-(`runtime/fire_runtime.c::mojo_interpolation_new`) as a pure Lean
-function — the spec a proof model term for one `{expr}` part cites.
-
-An `Interpolation` here is the four fields the C struct holds: the
-evaluated value (a word, since `Interpolation.value : UInt64`; boxing a
-non-word value into it is a later acceptance question, not this one's),
-the source text of the expression, the conversion and the format spec.
-The C constructor `strdup`s the two strings and coerces a null
-conversion to `0`; the model has no null strings and `Conversion.none`
-is that `0`, so the function is the structure's own constructor under
-the runtime's name. The field lemmas are definitional (`rfl`): there is
-no computation between the call and the fields for a proof to get
-wrong, and stating them is what lets a later Template theorem rewrite
-by name instead of by unfolding. -/
-def mojo_interpolation_new (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) : Interpolation :=
-  ⟨value, expression, conversion, format_spec⟩
-
-theorem mojo_interpolation_new_value (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).value
-      = value := rfl
-
-theorem mojo_interpolation_new_expression (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).expression
-      = expression := rfl
-
-theorem mojo_interpolation_new_conversion (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).conversion
-      = conversion := rfl
-
-theorem mojo_interpolation_new_format_spec (value : UInt64) (expression : String)
-    (conversion : Conversion) (format_spec : String) :
-    (mojo_interpolation_new value expression conversion format_spec).format_spec
-      = format_spec := rfl
-
-/-- `mojo_template_new`: the runtime constructor
-(`runtime/fire_runtime.c::mojo_template_new`) as a pure Lean function.
-
-The C constructor takes the two arrays and a `count`, and copies
-`count + 1` strings — the invariant `strings.length =
-interpolations.length + 1` above. This form takes the lists themselves,
-so the invariant is a hypothesis at the use site rather than a field:
-`mojo_template_new_length_relation` is that hypothesis restated as the
-constructed Template's own length relation, which is the form a
-Template theorem consumes. -/
-def mojo_template_new (strings : List String)
-    (interpolations : List Interpolation) : Template :=
-  ⟨strings, interpolations⟩
-
-theorem mojo_template_new_strings (strings : List String)
-    (interpolations : List Interpolation) :
-    (mojo_template_new strings interpolations).strings = strings := rfl
-
-theorem mojo_template_new_interpolations (strings : List String)
-    (interpolations : List Interpolation) :
-    (mojo_template_new strings interpolations).interpolations
-      = interpolations := rfl
-
-theorem mojo_template_new_length_relation (strings : List String)
-    (interpolations : List Interpolation)
-    (h : strings.length = interpolations.length + 1) :
-    (mojo_template_new strings interpolations).strings.length
-      = (mojo_template_new strings interpolations).interpolations.length + 1 :=
-  h
-
-/-- Every Template is the one its own parts construct: the constructor
-loses nothing, so a model term built by `mojo_template_new` from a real
-Template's fields is that Template. -/
-theorem mojo_template_new_round_trip (t : Template) :
-    mojo_template_new t.strings t.interpolations = t := by
-  obtain ⟨strings, interpolations⟩ := t
-  rfl
-
-/-- The runtime's conversion CHARACTER (`'r'`/`'s'`/`'a'`, and `0` for
-none) read as a `Conversion`.
-
-The parser keeps a t-string part's conversion as its spelling (`""`,
-`"r"`, `"s"`, `"a"`), the C struct stores one byte, and this is the one
-place a character becomes the inductive — so the proof model's term and
-the machine struct's byte cannot drift apart in meaning. Any other
-character is `none`, matching the C constructor's coercion of an
-unrecognised byte to `0`. -/
-def conversionOfChar (c : Char) : Conversion :=
-  if c = 'r' then Conversion.repr
-  else if c = 's' then Conversion.str
-  else if c = 'a' then Conversion.ascii
-  else Conversion.none
-
-theorem conversionOfChar_r : conversionOfChar 'r' = Conversion.repr := by
-  decide
-
-theorem conversionOfChar_s : conversionOfChar 's' = Conversion.str := by
-  decide
-
-theorem conversionOfChar_a : conversionOfChar 'a' = Conversion.ascii := by
-  decide
-
-theorem conversionOfChar_other (c : Char) (h : c ≠ 'r' ∧ c ≠ 's' ∧ c ≠ 'a') :
-    conversionOfChar c = Conversion.none := by
-  simp [conversionOfChar, h.1, h.2.1, h.2.2]
-
 /-- AST types (source language) -/
 inductive MojoExpr where
   | int (v : UInt64)
@@ -2240,15 +2135,11 @@ word, which is why reading `Rn` as SP there modelled `-x` as `sp - x`.
 **Coverage note (UXTX extended-register class).**  The SP encoding for `Rn`
 in the add/subtract extended-register class is modelled for the UXTX option
 (`option=011`, `imm3 <= 4`) by `arm64_step` branches 86-88
-(`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`), and for the
-unsigned options UXTB/UXTH/UXTW (`option=000/001/010`, `imm3 <= 4`) by branches
-89-91 (mask `0xffe08000`), so words such as `add x0, sp, x16`, `sub x0, sp, x16`,
-`cmp sp, x16`, and `add x0, sp, w16, uxtw` are decoded and stepped with `Rn`
-read as SP.  The SIGNED options (SXTB/SXTH/SXTW/SXTX) are modelled by
-branches 92-94 (mask 0xffe08000, option bit 15 = 1) alongside the unsigned
-options; only the 32-bit forms in that class remain outside the model and are
-refused rather than mis-read;
-`bugs/hard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
+(`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`), so words such as
+`add x0, sp, x16`, `sub x0, sp, x16`, and `cmp sp, x16` are decoded and
+stepped with `Rn` read as SP.  Other extend options (e.g. UXTW/SXTW/SXTX) in
+that class remain outside the model and are refused rather than mis-read;
+`bugs/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
 
 The 7 spellings this replaces were `if rn = 31 then s.sp else arm64_reg rn s`
 inline, in the unsigned-offset load/store cases, the unscaled LDUR/STUR ones,
@@ -2257,15 +2148,6 @@ produce, and all of which had to be written out again by every form after them.
 -/
 def arm64_reg_or_sp (i : Nat) (s : Arm64State) : UInt64 :=
   if i = 31 then s.sp else arm64_reg i s
-
-/-- The extended-register operand for the UNSIGNED options of the add/subtract
-extended-register class: option 000 (UXTB), 001 (UXTH), 010 (UXTW) zero-extend
-`Rm`'s low 8, 16 or 32 bits to 64.  Only those three are modelled (rows 89-91);
-the shift by imm3 is applied by the caller. -/
-def arm64_ext_unsigned (i opt : Nat) (s : Arm64State) : UInt64 :=
-  let v := arm64_reg i s
-  if opt = 0 then v &&& 0xff else if opt = 1 then v &&& 0xffff else v &&& 0xffffffff
-
 
 /-- The 31 case, which is the definition: `arm64_reg_or_sp 31 s` IS `s.sp`. -/
 @[simp] theorem arm64_reg_or_sp_31 (s : Arm64State) :
@@ -2487,15 +2369,6 @@ def t16s (x : UInt64) : UInt64 :=
 def t32s (x : UInt64) : UInt64 :=
   let b := x &&& 0xffffffff
   if (b >>> 31) = 1 then b ||| (0xffffffff00000000 : UInt64) else b
-
-/-- The extended-register operand for the SIGNED options of the add/subtract
-extended-register class: option 100 (SXTB), 101 (SXTH), 110 (SXTW) sign-extend
-`Rm`'s low 8, 16 or 32 bits to 64, and 111 (SXTX) is the full 64-bit value.
-Only those four are modelled (rows 92-94); the shift by imm3 is applied by the
-caller. -/
-def arm64_ext_signed (i opt : Nat) (s : Arm64State) : UInt64 :=
-  let v := arm64_reg i s
-  if opt = 0 then t8s v else if opt = 1 then t16s v else if opt = 2 then t32s v else v
 /-- SXTW after SXTB/SXTH is a no-op: the narrower sign-extension already
     yields a fully sign-extended 64-bit value. -/
 theorem t32s_t8s (x : UInt64) : t32s (t8s x) = t8s x := by
@@ -3537,74 +3410,6 @@ def arm64_step (s : Arm64State) (code : Nat → UInt8) : Option Arm64State :=
     let imm3 := ((insn >>> 10) &&& 0x7).toNat
     let a := arm64_reg_or_sp rn s
     let b := arm64_reg rm s <<< UInt64.ofNat imm3
-    some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
-  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, UXTB|UXTH|UXTW #imm3 (rows 89-91, 64-bit):
-  -- mask 0xffe08000 fixes option bit 15 to 0, so options 000/001/010 are
-  -- claimed here, and option 011 (UXTX) is claimed by the three branches above,
-  -- which come first. `Rm`'s low 8/16/32 bits are zero-extended, then shifted by
-  -- imm3; imm3 > 4 is an unallocated encoding and is refused (`none`), the same
-  -- refusal `_step_branch_index` makes on the Python side.
-  else if (insn &&& 0xffe08000) = 0x8b200000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s + (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xcb200000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s - (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xeb200000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let a := arm64_reg_or_sp rn s
-    let b := arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3
-    some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
-  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, SXTB|SXTH|SXTW|SXTX #imm3 (rows 92-94,
-  -- 64-bit): mask 0xffe08000 fixes option bit 15 to 1, so options 100-111 are
-  -- claimed here, and 000-011 / 011 are claimed by 89-91 / 86-88 first.
-  -- `Rm`'s low 8/16/32 bits are sign-extended, then shifted by imm3; imm3 > 4
-  -- is an unallocated encoding and is refused (`none`), matching
-  -- `_step_branch_index` on the Python side.
-  else if (insn &&& 0xffe08000) = 0x8b208000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s + (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xcb208000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let v := arm64_reg_or_sp rn s - (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)
-    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
-  else if (insn &&& 0xffe08000) = 0xeb208000 then
-    let rd := (insn &&& 0x1f).toNat
-    let rn := ((insn >>> 5) &&& 0x1f).toNat
-    let rm := ((insn >>> 16) &&& 0x1f).toNat
-    let imm3 := ((insn >>> 10) &&& 0x7).toNat
-    let opt := ((insn >>> 13) &&& 0x7).toNat
-    if imm3 > 4 then none else
-    let a := arm64_reg_or_sp rn s
-    let b := arm64_ext_signed rm opt s <<< UInt64.ofNat imm3
     some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
   else
     none

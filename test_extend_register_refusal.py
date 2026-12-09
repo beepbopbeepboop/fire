@@ -18,8 +18,8 @@ class TestExtendRefusalNamesTheOptionPin(unittest.TestCase):
     def test_names_the_option_and_imm3(self):
         import formal.arm64_proof_gen as G
         cases = [
-            ("add x0, x1, w2, sxtw", "ADD extended",
-             "option=110 (SXTW), imm3=0"),
+            ("add x0, x1, w2, uxtw", "ADD extended",
+             "option=010 (UXTW), imm3=0"),
             ("sub x0, x1, x2, sxtx #4", "SUB extended",
              "option=111 (SXTX), imm3=4"),
             ("cmp x1, x2, sxtx", "SUBS/CMP extended",

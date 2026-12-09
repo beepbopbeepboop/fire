@@ -780,30 +780,7 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1041),   # --fix writes the live figure
-    # 1025 -> 1026 (2026-12-09, the empty-message exception raise): ONE name,
-    # `mojo_exc_set_empty` (`int64_t` in, void out -- word-shaped), the type tag
-    # plus the empty message and object every message-less StopIteration/raise
-    # now sets. The word figure moved 557 -> 558 and the total 1145 -> 1146;
-    # `--fix` wrote every quoted figure from the scan.
-    # 1026 -> 1041 (landing the mixed-struct generator yield work): FIFTEEN
-    # names over the 1026 figure, in two groups read off the live header.
-    #   +12  landed on master after the 1026 rung without one -- the drift
-    #        this job was disabled for carrying: `mojo_exc_free`,
-    #        `mojo_raise_name_error` and `mojo_str_own` are word-shaped
-    #        (word 558 -> 561); the nine box-shaped are the `in`-membership
-    #        pair (`mojo_list_contains_int_in_double_list`,
-    #        `mojo_list_contains_double_in_double_list`), the globals-overflow
-    #        pair (`mojo_globals_overflow_get_boxed`,
-    #        `mojo_globals_overflow_merge`) and the five `mojo_set_*_struct`
-    #        entry points (box 588 -> 597).
-    #   +3   this landing: `mojo_box_from_ptr` and `mojo_box_ptr_word`
-    #        (`int64_t` in, `int64_t` out) and `mojo_str_word` (`void *` in,
-    #        `char *` out) -- all word-shaped (word 561 -> 564, total
-    #        1146 -> 1161).
-    # `--fix` wrote every quoted figure from this scan, and the rthdrscan
-    # job's `disabled=` marker comes off in the same commit: the scan is
-    # green again, so there is nothing left for the switch-off to declare.
+    for header, want in (('fire_runtime.h', 1025),   # --fix writes the live figure
     # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
     # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
     # `double` in -- word-shaped by the live rule, the exact `int(float)`

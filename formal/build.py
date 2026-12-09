@@ -1514,7 +1514,7 @@ def _advertised_but_absent(path: str, exports: list) -> list:
     # `f"_{s}"`, and a conditional prepend in `_export_trie`) that disagreed for
     # every ABI symbol already beginning with an underscore, which is what a
     # module whose own NAME does is. `formal/build.py` writes the audit and
-    # `tools/formal_sweep.py`'s export-trie arm reads it, and all three now ask one
+    # `tools/formal_sweep.py::_macho_symbol` reads it, and all three now ask one
     # function, so a fourth spelling cannot be introduced here without this line
     # changing too.
     return [s for s in advertised if macho_export_name(s) not in defined]
@@ -1535,44 +1535,6 @@ def _advertised_absent_report(source_path: str, missing: list) -> str:
             f"where the two are known to agree."
             + (f" {' '.join(m for m in missing if m.startswith('('))}"
                if len(named) != len(missing) else ""))
-
-
-def _proof_code_slice(code: bytes, info: dict, binary: bytes, fmt: str) -> bytes:
-    """The code bytes the PROOF is generated over: the image's own bytes.
-
-    `code` is the object the emitter wrote, with every relocation the system
-    linker resolves still ZERO (a `BL` to an external, the `ADRP`/`ADD` pair
-    that loads a string literal's address). The proof's machine model executes
-    those bytes, so a theorem about what the program computes would be about
-    bytes the image never runs: `print1`'s `BL printf` would be `BL .+0`, a
-    self-target the walk cannot follow, and the string literal's `ADRP`/`ADD`
-    would compute the page base where the published address is. The linked
-    `__text` is what the machine runs, and it starts at the address the code
-    was emitted for (`_codegen_and_link` re-emits until it does), so its first
-    `len(code)` bytes are this program's slice with every relocation applied.
-
-    ELF images are built by this module's own writer, which applies no
-    relocations after emission, so `code` is already the image's bytes there.
-    A Mach-O image without a `__text` section, or one that does not start at
-    the emitted address, is a build error here and not a silent fallback to the
-    pre-link bytes.
-    """
-    if fmt != "macho":
-        return code
-    from formal.macho import macho_section_extent
-    extent = macho_section_extent(binary, b'__text')
-    if extent is None:
-        raise FormalBuildError(
-            "the linked image has no __text section, so the proof has no "
-            "machine bytes to model — refusing rather than proving the "
-            "unlinked object")
-    addr, size, fileoff = extent
-    if addr != info.get("base_addr") or size < len(code):
-        raise FormalBuildError(
-            f"the linked __text is at {addr:#x} with {size} bytes, but the "
-            f"code was emitted for {info.get('base_addr', 0):#x} with "
-            f"{len(code)} — the two-pass link did not converge")
-    return bytes(binary[fileoff:fileoff + len(code)])
 
 
 def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
@@ -1690,7 +1652,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     # table, which is the reason this line used to sit here.
     has_globals = True
     base_extern = TEXT_BASE + extern_entry_offset(
-        dylibs, has_globals=has_globals)
+        [d["install_name"] for d in dylibs], has_globals=has_globals)
     base_noextern = TEXT_BASE + (NOEXTERN_GLOBALS_ENTRYOFF if has_globals
                                  else NOEXTERN_ENTRYOFF)
     import sys
@@ -2761,11 +2723,7 @@ def compile_formal(source_path: str, output: str = None,
         except Exception:
             pass
         try:
-            # The proof models the linked image's bytes, not the object's
-            # (`_proof_code_slice`); `result["code"]` stays the emitted object
-            # for every other consumer of the codegen output.
-            proof = generate_proof(
-                prog, _proof_code_slice(code, info, binary, fmt), info)
+            proof = generate_proof(prog, code, info)
         except NotImplementedError as e:
             # `NotImplementedError` is how BOTH generators REFUSE — it is their
             # uniform "I will not write a model I do not have" signal, which is
@@ -18683,20 +18641,8 @@ def refuse_member_reads_through_a_literal_base(functions: list) -> None:
     """
     for fn in functions:
         call_recv = _call_receivers(fn)
-        # The `(t"...").strings` / `.interpolations` nodes that are the OBJECT of
-        # a subscript (`(t"...").strings[0]`): the array field of a Template
-        # literal, which the arm64 emitter lowers from its own shape check
-        # (`_template_field_parts`) and refuses by name when the shape is not one
-        # it lowers. Collected by identity, as `_call_receivers` is, because
-        # `iter_nodes` yields no parent. A bare `(t"...").strings` is not in
-        # this set and is refused here as before.
-        subscripted = {id(n.obj) for n in M.iter_nodes(getattr(fn, "body", None))
-                       if isinstance(n, F.SubscriptExpr)}
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.MemberExpr) or id(node) in call_recv:
-                continue
-            if id(node) in subscripted and isinstance(node.obj, F.TstringLiteral) \
-                    and node.member in ("strings", "interpolations"):
                 continue
             # The BASE, not the chain: `(7).foo.bar` is a member read through a
             # member read, and it is the OUTER hop that has no storage — its
@@ -22122,8 +22068,8 @@ def _c_export_name(macho_name: str):
     not one.
 
     A Mach-O symbol is its C name with a leading underscore — that underscore is
-    dyld's, and `macho_export_name` says so: the import table carries the C
-    spelling as given. So `_mojo_strlen` is `mojo_strlen`.
+    dyld's, and `_bind_info` says so where it takes the C spelling back off
+    before writing the bind stream. So `_mojo_strlen` is `mojo_strlen`.
 
     Exactly ONE leading underscore. C++ template instantiations and the rest of
     what the mangler emitted are `__ZNSt...`, i.e. two, and there is no C
@@ -22307,27 +22253,6 @@ def _runtime_word_calls(ordered: list) -> list:
                         _e = abi.get(_h)
                         if _e is not None and _e["word"] and _h not in local:
                             found.add(_h)
-        if isinstance(node, F.TstringLiteral):
-            # A t-string BUILD invents these calls at emission (one
-            # `mojo_interpolation_new` per field, one `mojo_template_new`
-            # per literal — `model.tstring_runtime_helpers` names them),
-            # and no CallExpr in the source spells either, so without
-            # this arm the scan under-approximates and the image links
-            # with dangling symbols the audit refuses. The `word` filter
-            # the arms above apply is NOT applied here, deliberately:
-            # `word` asks whether a SOURCE-level call can cross the
-            # boundary as formal values (`char **`/`MojoTStr* *` cannot),
-            # but these calls are made by the emitter itself, which
-            # hands the constructors frame addresses and interned text
-            # pointers it placed in registers — every argument is one
-            # word the emitter wrote, which is the printf helpers' case
-            # with struct pointers where their `char *`s were. What is
-            # still asked is that a header declares the name: an
-            # undeclared name is a symbol nothing defines, and the audit
-            # should be the one to say so.
-            for _h in M.tstring_runtime_helpers(node):
-                if abi.get(_h) is not None and _h not in local:
-                    found.add(_h)
         for field in getattr(node, "__dataclass_fields__", {}):
             walk(getattr(node, field))
 
@@ -22341,7 +22266,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1161 entry points, 564 of them word-shaped,
+    §3.1 for the word-shaped surface (1145 entry points, 557 of them word-shaped,
     measured over every header in `runtime/`).
     """
     import sys

@@ -55,10 +55,7 @@ MEMSLOT_GB = 8
 #: only printed on a normal exit or a memcap breach, and a timeout SIGKILLs the
 #: wrapper before it can report). So the measurement runs on its own budget, far
 #: past the corpus bound; it does NOT touch `formal/lean.py::PROOF_WALL_S`, which
-#: stays 1500 for every normal proof. The same budget is named to the wrapper
-#: in `job_argv` (`memslot.py --minutes`): memcap's default wall is 20 minutes,
-#: and a measured stem that outruns it is killed mid-elaboration there, so the
-#: peak recorded would be the peak as reached at the kill, not the proof's.
+#: stays 1500 for every normal proof.
 MEASURE_WALL_S = 9000.0
 RECORD = os.path.join(ROOT, "formal", "proof_memory_peaks.json")
 RECORD_FIELDS = ("stem", "returncode", "peak_rss_mb", "wall_s",
@@ -72,8 +69,7 @@ def job_argv(stem, lean, proof_path):
     cannot disagree about what is started.
     """
     wrapper = [sys.executable, os.path.join(HERE, "memslot.py"),
-               "--gb", str(MEMSLOT_GB), "--label", "measure-%s" % stem,
-               "--minutes", "%g" % (MEASURE_WALL_S / 60.0), "--"]
+               "--gb", str(MEMSLOT_GB), "--label", "measure-%s" % stem, "--"]
     return wrapper + [lean] + L.lean_flags(mem_mb=MEM_LIMIT_MB) + [proof_path]
 
 

@@ -24,8 +24,6 @@ from dataclasses import dataclass, Field, MISSING
 import fire_compiler as N
 from mojo.middle.simd_width import is_valid_width as _simd_width_is_valid
 import mojo.middle.device_encoding as _mojo_device_encoding
-from mojo.middle.compile_info_target import GPU_DESCRIPTOR_TARGETS as _GPU_DESCRIPTOR_TARGETS
-from mojo.middle.compile_info_target import nvidia_compile_info_refusals as _nvidia_compile_info_refusals
 from mojo.middle.float8_dtype import FLOAT8_TYPE_NAMES as _FLOAT8_DTYPE_NAMES
 from mojo.middle.float8_dtype import SCALAR_TYPE_SPELLINGS as _SCALAR_DTYPE_SPELLINGS
 from mojo.middle.float8_dtype import conversion_message as _float8_conversion_message
@@ -1926,21 +1924,14 @@ def static_module_diagnostics(stmts, filename, source, werror=False):
     for key, rec in (_static_call_records(stmts, filename, source)
                      + _static_conversion_records(stmts, filename, source)):
         records.append(((0,) + tuple(key), rec))
-    # `compile_info[kern, ..., target=<NVIDIA>]` refusals (GPU offload
-    # validation NVIDIA part 2): one line per kernel, in mangled-name order,
-    # after the records. Shared with the compiled path's device_select pre-pass.
-    nvidia_lines = [
-        f"{filename or '<input>'}:{line}:{col}: error: {text}"
-        for _name, line, col, text in _nvidia_compile_info_refusals(stmts)]
-    if not records and not nvidia_lines:
+    if not records:
         return None, 0
     if werror:
         for r in records:
             r[1].kind = 'error'
     records.sort(key=lambda r: r[0])
-    errors = sum(1 for r in records if r[1].kind == 'error') + len(nvidia_lines)
-    text = [_render_record_text(r[1], filename, source) for r in records] + nvidia_lines
-    return '\n'.join(text), errors
+    errors = sum(1 for r in records if r[1].kind == 'error')
+    return '\n'.join(_render_record_text(r[1], filename, source) for r in records), errors
 
 
 def _callee_start(func):
@@ -5011,41 +5002,14 @@ class _MojoDeviceContext:
             dst[i] = value
 
 
-class _MojoGPUTarget:
-    """Stand-in for the `target` of a `std.gpu.host.info` descriptor: the
-    vendor and architecture a `compile_info[..., target=...]` names. Renders
-    as `vendor:arch`, e.g. `nvidia:sm_80`."""
-
-    def __init__(self, vendor, arch):
-        self.vendor = vendor
-        self.arch = arch
-
-    def __str__(self):
-        return f"{self.vendor}:{self.arch}"
-
-    __repr__ = __str__
-
-
 class _MojoGPUInfo:
     """Stand-in for `std.gpu.host.info.GPUInfo` — real per-architecture GPU
-    capability lookup. `from_name[arch]()` always returns the generic
-    placeholder (no real accelerator here to describe); the named descriptors
-    (`A100`) carry their own `name`, `api` and `target`."""
-
-    def __init__(self, name="cpu", api="cpu", target=None):
-        self.name = name
-        self.api = api
-        self.target = target if target is not None else _MojoGPUTarget("cpu", "simulated")
+    capability lookup. `from_name[arch]()` always returns this same generic
+    placeholder, since there's no real accelerator here to describe."""
+    api = "cpu"
 
     def __repr__(self):
-        return f"GPUInfo({self.name}, {self.target.arch})"
-
-
-# Modular's A100 descriptor: the NVIDIA target `compile_offload_bundle_order`
-# passes as `compile_info[..., target=A100.target]`. Mirrored by the compiled
-# path's `runtime/host_shims/std_gpu_host_info.mojo`; keep the two in step.
-_MOJO_A100 = _MojoGPUInfo(name="A100", api="cuda",
-                          target=_MojoGPUTarget(*_GPU_DESCRIPTOR_TARGETS["A100"]))
+        return "GPUInfo(cpu, simulated)"
 
 
 class _MojoGPUInfoType:
@@ -7437,19 +7401,7 @@ class Interpreter:
         # Modular's public `max.gpu.host` spelling is canonicalised to
         # `std.gpu.host` by the PARSER (`module_aliases.py`), so both this
         # shim branch and the compiled backend's shim see one spelling.
-        # The per-architecture descriptor submodule: `A100` is a real
-        # descriptor (not the auto-stub integer `0` an unknown name binds to).
-        if module_name == 'std.gpu.host.info':
-            if module_name in cache:
-                return cache[module_name]
-            namespace = types.SimpleNamespace(
-                GPUInfo=self.scope.get('GPUInfo'),
-                A100=_MOJO_A100,
-            )
-            cache[module_name] = namespace
-            return namespace
-
-        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.id'):
+        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id'):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(

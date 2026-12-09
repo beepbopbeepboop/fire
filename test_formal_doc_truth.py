@@ -496,7 +496,7 @@ CITATIONS = [
     ('FORMAL.md', 'emit_extern_bl', 'formal/arm64.py'),
     ('FORMAL.md', 'resolve_extern', 'formal/arm64.py'),
     ('FORMAL.md', 'LIBSYSTEM_PATH', 'formal/macho_linker.py'),
-    ('FORMAL.md', '_chained_fixups_info', 'formal/macho_linker.py'),
+    ('FORMAL.md', '_bind_info', 'formal/macho_linker.py'),
     ('FORMAL.md', 'build_macho_executable_extern', 'formal/macho_linker.py'),
     ('FORMAL.md', 'load_dylib_manifests', 'formal/build.py'),
     # §2.2 / §2.5 / §3.2 -- the ABI table and the refusal
@@ -603,7 +603,7 @@ CITATION_LINES = [
      'mojo_exc_pending_get'),
     ('doc/ABI.md', 'runtime/fire_runtime.h:745-747', 'runtime/fire_runtime.h',
      '_mojo_exc_pending'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:719-745', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:718-744', 'runtime/fire_runtime.h',
      'mojo_exc_pending_set'),
 ]
 

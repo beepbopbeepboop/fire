@@ -139,32 +139,22 @@ def test_gate_0751f8cb_gains_are_retargeted():
         repr crash by bare stem; that crash's doc was deleted with its fix
         (5f82916cc) after the gate ran, stranding the citation.
     Both citations now name the bug and its fix commit instead of the
-    deleted doc. Neither bug doc stays in the queue any more, and each
-    left for its own reason, both legitimate: the first doc's own bug
-    (the runtime-raised exception's class-name prefix in `str(e)`) was
-    fixed on master, so that doc was deleted with its fix; and the second
-    case's doc (the 2026-12-09 subscript-reads-through-a-static-accessor
-    filing, the sibling of the row-less repr crash) was FIXED and deleted
-    with its fix -- the fold-mark propagation (`fold_kinds_may_mix` in
-    emit_infra.py, pinned by the extend_float_onto_rowless / spread_fresh
-    / concat_mixed cases of test_container_subscript_static_kinds.py).
-    The deleted filing's own text named the row-less crash by commit,
-    never by stem, so its deletion strands no citation. With both halves
-    gone with their fixes, no still-open doc remains for this pin to
-    watch, and the cases tuple below is empty: what is left to pin is
-    that the ratchet itself stays green."""
+    deleted doc. The second bug doc stays in the queue — it is still an
+    open bug, so deleting it to make the ratchet green would be the shortcut
+    this pin exists to refuse. The first doc's own bug (the runtime-raised
+    exception's class-name prefix in `str(e)`) has since been fixed, so
+    that doc was deleted with its fix and only the second case remains
+    below. The deleted stems are assembled below so this file does not
+    itself become the next citation of either."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
     assert result.returncode == 0, \
         f'ratchet red after the 0751f8cb6b gains were retargeted:\n{result.stdout}{result.stderr}'
-    # Empty: both docs this pin watched were deleted WITH their fixes
-    # (the class-name-prefix bug on master, the extend-gained-row
-    # subscript bug by the fold-mark propagation) -- see the docstring.
-    # A still-open doc would re-enter here as a (stem, deleted_stem)
-    # pair, its stems assembled so this file does not itself become the
-    # next citation of the deleted doc it names.
-    cases = ()
+    cases = (
+        ('CODEGEN_subscript_uses_static_kind_on_extend_gained_row',
+         'CODEGEN_rowless_all_int_list_generic_repr_crash'),
+    )
     for stem, deleted_stem in cases:
         rel = os.path.join(HERE, 'bugs', stem + '.md')
         assert os.path.exists(rel), \
@@ -186,31 +176,33 @@ def test_gate_34f0a6cb_gain_is_retargeted():
     also combined in a newer revision of that ledger whose still-open
     section cited the same deleted doc by path — so the merged tree
     cited a doc the merge itself had deleted, and listed the fixed case
-    as still open. The citation was retargeted to name the bug, its fix
-    commit and its regression tests, and the case recorded landed; the
-    ledger itself stayed in the queue because its last case
-    (`cpp_fsutil_iter_files_walk_tree_glob_tree`) was still open, so
-    deleting it to make the ratchet green was the shortcut this pin
-    existed to refuse.
-
-    That last case is now fixed (the kind-'p' str-box consumers:
-    cpp isinstance / endswith / mojo_str) and the ledger is deleted with
-    it, the way a fully fixed bug's doc leaves. No still-open doc remains
-    for this pin to watch, so what is left to pin is that the ratchet
-    stays green and that the ledger does not come back: a doc for a new
-    generator-runner bug takes a new name, it does not resurrect this
-    one. The ledger's name is assembled below so this file does not
-    itself become a citation of the deleted doc."""
+    as still open. The citation now names the bug, its fix commit and
+    its regression tests, and the case is recorded landed; the ledger
+    itself stays in the queue because case 4 is still open, so deleting
+    it to make the ratchet green would be the shortcut this pin exists
+    to refuse. The deleted stem is assembled below so this file does not
+    itself become the next citation of it."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
     assert result.returncode == 0, \
         f'ratchet red after the 34f0a6cb84 gain was retargeted:\n{result.stdout}{result.stderr}'
+    deleted_stem = 'CODEGEN_tagged_nested_tuple_slot_read_as_a_value'
     rel = os.path.join(HERE, 'bugs',
                        'SUITE_gimple_generator_runner_4_failing' + '.md')
-    assert not os.path.exists(rel), \
-        'the generator-runner ledger is back in the queue after its last ' \
-        'open case was fixed; a new bug takes a new doc name'
+    assert os.path.exists(rel), \
+        'the generator-runner ledger is gone; case 4 is still open, so ' \
+        'the citation should have been retargeted, not the doc deleted'
+    with open(rel, encoding='utf-8') as f:
+        text = f.read()
+    assert deleted_stem + '.md' not in text, \
+        'the ledger cites the deleted tagged-slot doc again'
+    assert 'bugs/' + deleted_stem + '.md' not in text, \
+        'the ledger cites the deleted tagged-slot doc by path again'
+    still_open = text.split('## Still open', 1)[1].split('##', 1)[0]
+    assert 'scan_opcodes_nested_tuple_slot' not in still_open, \
+        'case 2 is listed still open again; its tagged-slot fix landed ' \
+        'in 8ccdf68d0 and the case passes, so it belongs under Landed'
 
 
 def test_doc_refs_job_is_enabled():
@@ -235,89 +227,6 @@ def test_doc_refs_job_is_enabled():
         f'doc-refs is marked known-failing again (expect={spec.expect!r})'
 
 
-def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
-    """The gate-doc-refs filing at 71dc8531f1 (first bad 13b5cf73a9): the
-    ratchet was red for two gains, each a citation of a doc deleted with
-    its fix —
-      * the arm64 instruction-coverage doc cited the stale svc entry-35
-        pin doc (deleted by 0a94a8f6b) by its `bugs/` path at the top and
-        by bare stem in its Done-when bullet, and
-      * the nvidia sidecar doc cited the GPU part-4 doc (deleted by
-        f2d4bd00b) by its `bugs/` path.
-    Both citations now name the bug and its fix commit instead of the
-    deleted doc. The finding doc for the svc half left the queue with
-    this fix (it was the report of this exact red); the gate doc's own
-    deletion and the removal of the job's `disabled=` marker are pinned
-    by test_gate_doc_refs_red_on_master_is_retired and
-    test_doc_refs_job_is_enabled above. This pin asserts the citing
-    texts themselves, not only a green ratchet, so raising a baseline
-    ceiling cannot mask a reintroduced citation. The deleted stems are
-    assembled below so this file does not itself become the next
-    citation of them."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the gate-doc-refs gains were retargeted:\n' \
-        f'{result.stdout}{result.stderr}'
-    svc_deleted = 'FORMAL_svc_step_result_binder_pin_stale'
-    # The arm64 coverage doc moved into its class directory in 9fa2c55a4
-    # (`bugs/mid/`) and again in 1aa343d92 (`bugs/hard/`) without updating
-    # this pin; the text asserted below is unchanged by either move.
-    with open(os.path.join(HERE, 'bugs', 'hard',
-                           'FORMAL_arm64_instruction_coverage.md'),
-              encoding='utf-8') as f:
-        formal_text = f.read()
-    assert svc_deleted + '.md' not in formal_text, \
-        'the arm64 coverage doc cites the deleted svc pin doc again'
-    assert 'bugs/' + svc_deleted + '.md' not in formal_text, \
-        'the arm64 coverage doc cites the deleted svc pin doc by path again'
-    assert svc_deleted not in formal_text, \
-        'the arm64 coverage doc names the deleted svc pin stem again, ' \
-        'even without a suffix'
-    assert '0a94a8f6b' in formal_text, \
-        'the arm64 coverage doc no longer names the svc pin fix commit'
-    assert not os.path.exists(
-        os.path.join(HERE, 'bugs',
-                     'FORMAL_arm64_coverage_cites_deleted_svc_pin_doc' + '.md')), \
-        'the finding doc for this ratchet red is back in the queue; it ' \
-        'leaves with the fix that retargets its citations'
-
-
-def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
-    """The 2026-12-09 gate filing (first bad 9786d724a0, last good d58dd034bf):
-    the ratchet was red for one gain, a merge artefact. The arm64
-    instruction-coverage doc was moved into its class directory (`bugs/mid/`)
-    by 9fa2c55a4, which rewrote the citations that existed at the time; a
-    branch cut before that move landed afterwards keeping both sides of the
-    conflict, so its `bugs/OPEN_WORK.md` row arrived citing the doc at the
-    root, where it no longer lives. The citation is retargeted to the class
-    directory and the job's `disabled=` marker and this filing both leave with
-    the fix. The doc has since moved again, to `bugs/hard/` (1aa343d92),
-    which updated the OPEN_WORK row with it; this pin follows it there.
-    This pin asserts the citing text itself, not only a green ratchet,
-    so raising a baseline ceiling cannot mask a reintroduced citation; the
-    stem is assembled below so this file does not itself become a citation."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the 2026-12-09 gain was retargeted:\n' \
-        f'{result.stdout}{result.stderr}'
-    stem = 'FORMAL_arm64_instruction_coverage'
-    moved = os.path.join(HERE, 'bugs', 'hard', stem + '.md')
-    assert os.path.exists(moved), \
-        f'{stem} is not in its class directory; the open-work row must ' \
-        f'follow it, not name a path that has stopped existing'
-    with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
-        open_work = f.read()
-    assert 'bugs/' + stem + '.md' not in open_work, \
-        'the open-work index cites the arm64 coverage doc at the root again, ' \
-        'where it no longer lives'
-    assert 'bugs/hard/' + stem + '.md' in open_work, \
-        'the open-work index lost its arm64 coverage row'
-
-
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -329,6 +238,4 @@ if __name__ == '__main__':
     test_gate_0751f8cb_gains_are_retargeted()
     test_gate_34f0a6cb_gain_is_retargeted()
     test_doc_refs_job_is_enabled()
-    test_gate_doc_refs_svc_and_gpu_citations_are_retargeted()
-    test_gate_doc_refs_2026_12_09_gain_is_retargeted()
     print('regression: PASS')

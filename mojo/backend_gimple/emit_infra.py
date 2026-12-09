@@ -76,7 +76,7 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
     _seed_addressed_locals, _type_of
@@ -2816,45 +2816,6 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
     _emit_cf(gen, kind, line, val, level - 1)
 
 
-def carry_dict_items_pair_shape(gen, dst: str, src: str) -> None:
-    """`dst` is a list of the same `.items()` PAIRS as `src`: copy the pair
-    shape across as ONE record -- the value type and both key sets together.
-
-    The KEY half travels with the value half: `_tuple_unpack_slot_elems` types
-    slot 0 `char *` exactly when the value record is present and NEITHER key
-    set is, so carrying `_dict_items_val_elems` alone turned a saved
-    `items = d.items()` over a tuple/bool/int-keyed dict into a str-keyed one
-    (slot 0 read through `mojo_list_get_str`; a `True` key came back as `1`).
-    The creation sites, the sorted() paths and every list-building copy
-    (`list(...)`, `tuple(...)`, a plain assignment) go through here, so a
-    new copy site cannot carry one half and not the other.
-    """
-    if src == dst:
-        return
-    if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
-        gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
-    if src in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(dst)
-    if src in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(dst)
-
-
-def dict_items_sort_kind(gen, name: str):
-    """The slot-kind constant that makes the runtime order a list of `.items()`
-    pairs by CONTAINER compare (MOJO_KIND_LIST), or None when `name` is not a
-    dict-items list.
-
-    A pair's elements are not a word the element type can describe -- the
-    items record holds the dict's VALUE type, not the list's element type --
-    so `_elem_of` cannot select the kind. Every sort consumer asks here: the
-    `.sort()` method arm and sorted()'s generic branch. CPython orders pairs
-    lexicographically, which is exactly the compare MOJO_KIND_LIST selects.
-    """
-    if name in gen._dict_items_val_elems:
-        return gimple_ctypes.TypeLattice.slot_kind_const('l')
-    return None
-
-
 def carry_value_info(gen, dst: str, src: str) -> None:
     """`dst` now holds the same VALUE as `src` (a plain copy, same declared
     type): everything this backend knows about the value is true of `dst`.
@@ -2944,7 +2905,22 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     # because a scalar elem type is replaced whole, never appended to.
     if src in gen._set_elem_kinds and dst not in gen._set_elem_kinds:
         gen._set_elem_kinds[dst] = gen._set_elem_kinds[src]
-    carry_dict_items_pair_shape(gen, dst, src)
+    if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
+        gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
+    # The KEY half of a dict-items pair list travels with the value half, as
+    # one record: `_tuple_unpack_slot_elems` types slot 0 `char *` exactly
+    # when the value record is present and NEITHER key set is, so carrying
+    # `_dict_items_val_elems` alone (the pre-2026-12-09 behaviour) turned a
+    # saved `items = d.items()` over a tuple/bool/int-keyed dict into a
+    # str-keyed one — slot 0 read through `mojo_list_get_str` handed the
+    # tuple's header bytes to `print` as text and a `True` key back as `1`,
+    # while the direct `for k, v in d.items():` loop (whose temp still had
+    # its key set) was correct. The creation sites and the keyed-sorted
+    # path already record/propagate all three together; a copy must too.
+    if src in gen._dict_items_int_keys:
+        gen._dict_items_int_keys.add(dst)
+    if src in gen._dict_items_mixed_keys:
+        gen._dict_items_mixed_keys.add(dst)
     # The per-temp value record (mojo/middle/valueinfo.py): what KIND the word
     # is (plain int / erased pointer / dynamic word / box) and the facts that
     # are not a kind (tagged, per-slot kinds, an unknown-kind container). They
@@ -4427,31 +4403,6 @@ def _emit_str_cat(gen, lv: str, rv: str, free_left: bool = False, free_right: bo
     return t
 
 
-def str_accumulator_value(gen, v: str) -> str:
-    """A heap copy of `v` that the accumulator owns (`mojo_str_own`): the value
-    an owned string accumulator's declaration starts from, and the value of a
-    reassignment whose new value is not already a fresh temp."""
-    return gen._call_expr('char *', 'mojo_str_own', [('char *', v)])
-
-
-def str_accumulator_store(gen, target, vtype: str, v: str) -> str:
-    """A reassignment of an owned string accumulator (`analyze_str_accumulators`:
-    its declaration already gave it a heap value). Returns the value to store.
-
-    The value it replaces is freed AFTER the new one is computed and BEFORE the
-    store, so `out = out + ch` reads `out` through the cat and then releases
-    it. A new value that is not a fresh temp is copied first, so the value
-    freed here can never be the value the store keeps. A non-`char *` store
-    frees nothing (it leaks the old value, the safe direction)."""
-    if not gimple_ctypes.TypeLattice.is_cstr(vtype):
-        return v
-    if v not in gen._fresh_str_tmps:
-        v = str_accumulator_value(gen, v)
-    _ot, old = gen.lower_expr(target)
-    gen._emit_call('void', '', 'free', [('char *', old)])
-    return v
-
-
 def _is_fresh_operand(gen, node, val: str) -> bool:
     """True iff `val` is the value of operand expression `node` AND it is a
     concatenation result `_emit_str_cat` built for exactly that expression.
@@ -5259,9 +5210,8 @@ def is_non_int_c_type(ctype) -> bool:
 
 def tagged_mixed_name(gen, name) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
-    (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    `next(g)` over a tagged generator, or a call to a mixed-return function
-    whose result is the tagged word) AND also to plain values elsewhere, so
+    (a copy of a tagged for-loop target, a copy of a tagged `next()` name, or
+    `next(g)` over a tagged generator) AND also to plain values elsewhere, so
     `tagged_next_bind_name` answers False for it.
 
     Such a name is a box-holding local whose every store must be a box: a
@@ -5269,23 +5219,12 @@ def tagged_mixed_name(gen, name) -> bool:
     boxed with `mojo_box_int` at the bind site, so `print(x)` and `x == None`
     see the kind of the value last stored. Without this, a store of a bare
     word unwrapped the tagged box's payload, and a None yield copied into `x`
-    printed `0` (`x = 0; for v in g(): x = v`).
-
-    The mixed-return call shape is `compile_info_target`'s
-    `target = None` ... `target = _target_of(...)` (a tuple or None): the
-    pre-pass declares `target` the container its second binding returns
-    (`MojoList *`), so the tagged call store met the refusal in emit_stmts
-    ("also to a tagged generator word here") and the module fell back to a
-    stub -- and every consumer of the module then bound against the stub.
-    `tagged_next_bind_name` already counts such a call as a tagged binding
-    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin."""
+    printed `0` (`x = 0; for v in g(): x = v`)."""
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
-    # generator (no `mixed_slots` API) and no mixed-return callee
-    # (`_ret_may_hold_mixed`) has no tagged word to mix in.
-    if not getattr(gen, '_ret_may_hold_mixed', None) \
-            and not any((api or {}).get('mixed_slots')
-                        for api in (getattr(gen, '_generator_api', None) or {}).values()):
+    # generator (no `mixed_slots` API) has no tagged word to mix in.
+    if not any((api or {}).get('mixed_slots')
+               for api in (getattr(gen, '_generator_api', None) or {}).values()):
         return False
     params = cur_func_param_set(gen)
     if name in params:
@@ -5305,18 +5244,6 @@ def tagged_mixed_name(gen, name) -> bool:
               and v.func.name == 'next' and v.args
               and isinstance(v.args[0], gimple_ctypes.IdentExpr)
               and _tagged_generator_iterable(gen, v.args[0])):
-            tagged = True
-        elif (isinstance(v, gimple_ctypes.CallExpr)
-              and isinstance(v.func, gimple_ctypes.IdentExpr)
-              and _as_str(v.func.name) in getattr(gen, '_ret_may_hold_mixed', ())):
-            # A call to a mixed-return function: its result IS the tagged
-            # word (emit_calls marks it `_word_mark_tagged`, and emit_stmts'
-            # `_call_tagged` keeps the box for exactly this shape). Counting
-            # it here is what lets a name beside a plain binding (`target =
-            # None` then `target = _target_of(...)`) become box-holding --
-            # declared `int64_t`, every store boxed by kind -- instead of
-            # keeping the container type its inferred declaration chose and
-            # meeting the tagged-word refusal at this store.
             tagged = True
     return tagged and not tagged_next_bind_name(gen, name)
 
@@ -7163,81 +7090,6 @@ def note_field_slot_kinds(gen, ov, field=None) -> None:
             _fm = {}
             tbl[_sn] = _fm
         _fm[_fn] = 1
-
-
-def fold_kinds_may_mix(gen, dst, src) -> bool:
-    """Whether folding `src`'s slots into `dst` can leave a list whose slots
-    one static accessor cannot describe.
-
-    The three places one list's slots are folded into another --
-    `dst.extend(src)`, a `*src` element of a list/tuple display, and
-    `dst + src` -- all end with the runtime describing the result by its
-    OWN per-slot kinds row (`mojo_list_extend` copies each slot under the
-    kind THAT slot has, `mojo_list_concat` lays the two rows end to end,
-    fire_runtime.c), while the codegen side keeps only ONE static element
-    type for the result. When the two sides' kinds agree the static
-    accessor is exact and the value stays as it is. When they disagree --
-    a double folded onto an all-int list, a marked heterogeneous source,
-    a string beside ints -- the result must take the read-side mark
-    (`gen._word_mark_slot_kinds`) so every later subscript read asks the
-    runtime row instead (`_ls_list`'s boxed arm), exactly as a
-    heterogeneous literal does. Without the mark
-    `xs = [1, 2]; xs.extend([3.5]); print(xs[0])` read the int slot
-    through the double accessor (5e-324) while `print(xs)` was already
-    correct -- the row was right, the accessor choice was wrong. The
-    pinning cases are `extend_float_onto_rowless` / `spread_fresh` /
-    `concat_mixed` in `test_container_subscript_static_kinds.py`.
-
-    Three questions, in order:
-
-    * Does either side ALREADY carry per-slot kinds the read side must
-      honour -- the `_word_has_slot_kinds` mark (a heterogeneous/None/
-      spread-bearing literal, a kinded append, a concat result), or a
-      `_struct_slot_kinds` entry that disagrees with itself (a mixed
-      `struct.unpack` format, a returned heterogeneous literal)? A
-      homogeneous scalar literal answers no here by design: its single
-      accessor is exact about its OWN slots, and marking one is what
-      sent `u[0]` on a plain `[7, 8]` through the boxed reader
-      (`print(u[0]+1)` printed `8.0` -- see `_lower_list_literal`'s
-      read-side-marker comment).
-    * Do the two sides' recorded element types map to DIFFERENT alphabet
-      bytes (`TypeLattice.slot_kind_byte`)? `int` and `int64_t` both map
-      to 'i' and describe the same slot kind, so they must not mark each
-      other; `double` vs `int64_t`, `char *` vs `int64_t`, a container
-      vs a scalar all do. This is the question a homogeneous non-int
-      source answers -- `[3.5]` records a runtime row ('d') and NO
-      read-side mark, so the first question alone misses it.
-    * Is one side's element a PYTHON BOOL and the other's not? A bool
-      and an int are the same 0/1 word and `slot_kind_byte` maps both to
-      'i', but the row's 'b' byte is the only thing that tells
-      `[1, 2, True]` from `[1, 2, 1]` -- the append arm marks every bool
-      append for exactly this reason.
-
-    Membership tests before indexed reads, never an untyped `.get()`: a
-    `.get` miss on these tables is the shared None box (truthy, non-zero)
-    on the self-hosted path.
-    """
-    _dst = _as_str(dst)
-    _src = _as_str(src)
-    for _nm in [_dst, _src]:
-        if gen._word_has_slot_kinds(_nm):
-            return True
-        if _nm in gen._struct_slot_kinds:
-            _sk = gen._struct_slot_kinds[_nm]
-            if isinstance(_sk, _RuntimeKinded):
-                return True
-            if len(set(_sk)) > 1:
-                return True
-    if _dst in gen._elem_types and _src in gen._elem_types:
-        _de = gen._elem_types[_dst]
-        _se = gen._elem_types[_src]
-        if (gimple_ctypes.TypeLattice.slot_kind_byte(_de)
-                != gimple_ctypes.TypeLattice.slot_kind_byte(_se)):
-            return True
-        if (gimple_ctypes.TypeLattice.is_bool(_de)
-                != gimple_ctypes.TypeLattice.is_bool(_se)):
-            return True
-    return False
 
 
 def body_may_fall_off(body) -> bool:
@@ -9165,8 +9017,8 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # is spelled by the route that owns that decision.
         _rsn = et[:-2].strip()
         if _rsn:
-            _rcall = struct_repr_owned_call(gen, _rsn, et, ev,
-                                            ('__str__', '__repr__'))
+            _rcall = user_dunder_repr_call(gen, _rsn, et, ev,
+                                           ('__str__', '__repr__'))
             if _rcall is not None:
                 return _rcall
             if _rsn in gen.struct_field_types:
@@ -10993,70 +10845,6 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
         gen._container_callable_ret[container_val] = ''
 
 
-def set_struct_elem_operands(gen, ctype, val):
-    """The runtime operands that make a STRUCT value a set element, or None.
-
-    Returns `(eq_operand, hash_temp, repr_operand, type_name)`:
-    the `void *` naming the struct's `_mojo_struct_eq_<S>` comparator, the
-    value hash computed by the struct's own `__hash__`, the `void *` naming
-    its element-repr shim (or a NULL word), and the struct's name as the
-    element's TYPE DOMAIN.
-
-    A set slot is compared only against slots of the same domain, so a set
-    holding two different struct types never calls one type's `__eq__` on
-    the other's layout. One helper rather than a copy per lowering site: the
-    literal, the comprehension, `.add`, `discard`/`remove` and the `in` probe
-    must all agree on the domain string and on which hash they store, or the
-    same value added one way is invisible to the probe written another.
-    """
-    shim = gmp.struct_set_eq_shim(gen, ctype)
-    if not shim:
-        return None
-    hashv = ggc._struct_hash_value(gen, ctype, val)
-    if hashv is None:
-        return None
-    sn = gimple_exprtypes._struct_name_of(ctype)
-    if not sn:
-        return None
-    eq_operand = elem_repr_operand(gen, shim)
-    rshim = gimple_exprtypes.struct_elem_repr_shim(gen, ctype)
-    repr_operand = (elem_repr_operand(gen, rshim) if rshim
-                    else gen._new_val('void *', '0'))
-    return eq_operand, hashv, repr_operand, gen._intern_string(sn)
-
-
-def emit_set_add_struct(gen, set_val: str, ctype, val) -> bool:
-    """Add a struct value to a set under its value-equality domain. False
-    when `ctype` is not a value-comparable struct (caller keeps its own
-    fallback)."""
-    ops = set_struct_elem_operands(gen, ctype, val)
-    if ops is None:
-        return False
-    eq_operand, hashv, repr_operand, type_name = ops
-    gen._emit_call('void', '', 'mojo_set_add_struct',
-                   [('MojoSet *', set_val), ('void *', val),
-                    ('int64_t', hashv), ('char *', type_name),
-                    ('void *', eq_operand), ('void *', repr_operand)])
-    return True
-
-
-def emit_set_probe_struct(gen, fname: str, set_val: str, ctype, val,
-                          result_var: str = '') -> bool:
-    """`mojo_set_<fname>_struct(set, val, hash, type, eq)` — the contains /
-    discard / remove family, which shares one operand shape. `contains`
-    writes its int answer into `result_var`."""
-    ops = set_struct_elem_operands(gen, ctype, val)
-    if ops is None:
-        return False
-    eq_operand, hashv, _repr_operand, type_name = ops
-    gen._emit_call('int' if fname == 'contains' else 'void', result_var,
-                   f'mojo_set_{fname}_struct',
-                   [('MojoSet *', set_val), ('void *', val),
-                    ('int64_t', hashv), ('char *', type_name),
-                    ('void *', eq_operand)])
-    return True
-
-
 def elem_repr_operand(gen, shim: str) -> str:
     """The `void *` OPERAND naming the element-repr shim, for the runtime call.
 
@@ -11580,11 +11368,6 @@ def lower_module_globals_read(gen, node=None) -> tuple[str, str]:
         _ct, _v = gen.lower_expr(IdentExpr(_as_str(_name)))
         _k = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
         emit_dict_int_value_store(gen, _d, 'char *', _k, _ct, _v, None)
-    if module_has_overflow_dict(gen):
-        # The names a run-time `globals()[k] = v` created, after the module's
-        # own bindings (a field the snapshot already holds wins).
-        _ov = gen._new_val('MojoDict *', _mg_overflow_field_ref(gen))
-        gen._rt_void('mojo_globals_overflow_merge', [f"{_d}", f"{_ov}"])
     return 'MojoDict *', _d
 
 
@@ -11674,138 +11457,40 @@ def _mg_arm_guard(field_t: str, val_t: str):
     return None
 
 
-# The run-time overflow namespace of a module that stores into `globals()` by a
-# key it does not bind at compile time (CODEGEN_globals_subscript_store_new_
-# module_global). It is one more field of the module's `_<mod>_globals` struct,
-# a `MojoDict *` created on the first store, so the namespace needs no new
-# storage class: the store and the read both reach it through the struct field
-# every other module global already uses. The field exists only in a module
-# whose source has such a store (`module_has_overflow_dict`), so no other
-# module's generated C changes.
-MODULE_OVERFLOW_FIELD = '__mojo_globals_overflow'
-
-
-def scan_module_has_globals_store(stmts) -> bool:
-    """True when some statement of the module (at any depth, function bodies
-    included) is `globals()[key] = value`. Computed once per module before any
-    body is lowered, because a read of the namespace can precede the store in
-    source order.
-
-    The structural test only: `is_module_globals_call`'s `globals` shadowing
-    check needs a function's scope, and a shadowed `globals` would only make
-    this scan answer True for a module that never reaches the namespace, which
-    costs one unused struct field.
-    """
-    for _s in stmts or []:
-        for _n in _iter_ast(_s):
-            if not isinstance(_n, AssignStmt):
-                continue
-            _t = _n.target
-            if not isinstance(_t, SubscriptExpr):
-                continue
-            _c = _t.obj
-            if (isinstance(_c, CallExpr) and isinstance(_c.func, IdentExpr)
-                    and _as_str(_c.func.name) == 'globals'
-                    and not _c.args and not getattr(_c, 'kwargs', None)):
-                return True
-    return False
-
-
-def module_has_overflow_dict(gen) -> bool:
-    """Does the module being lowered own a run-time overflow namespace?"""
-    _mods = getattr(gen, '_module_dyn_globals', None)
-    if not _mods:
-        return False
-    return (gen._current_module_ctx or 'root') in _mods
-
-
-def _mg_overflow_field_ref(gen) -> str:
-    """The C lvalue of this module's overflow namespace (`_<mod>_globals.<field>`),
-    spelled exactly as the module's struct declares it (module_gen.py)."""
-    _mod = gimple_ctypes._c_field_name(gen._current_module_ctx or 'root')
-    return f"_{_mod}_globals.{gimple_ctypes._c_field_name(MODULE_OVERFLOW_FIELD)}"
-
-
-def lower_module_overflow_read(gen, name: str) -> tuple[str, str]:
-    """A bare read of `name` that no module binding or import answers, in a
-    module with an overflow namespace: the value the run-time store put there,
-    or CPython's `NameError` when no such store ran.
-
-    The value is a word of no static kind, read through the mixed-dict
-    subscript (`mojo_dict_subscript_boxed`), so the kind each store recorded
-    (int / str / float / bool / None) survives to the printer, exactly as for a
-    dict literal with values of several kinds.
-    """
-    _cur = gen._new_val('MojoDict *', _mg_overflow_field_ref(gen))
-    _key = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(name)))
-    t = gen._call_expr('int64_t', 'mojo_globals_overflow_get_boxed',
-                       [('MojoDict *', _cur), ('char *', _key)])
-    # `_cur` (the C temp), not the field name: the marker records a re-read
-    # of the dict by THIS expression.
-    ggc._mark_unknown_dict_value(gen, _cur, t, _key, 'str')
-    return 'int64_t', t
-
-
-def _mg_store_overflow(gen, key: str, vt: str, v: str) -> None:
-    """Store `v` (of type `vt`) under the run-time `key` into the module's
-    overflow namespace, creating the namespace on the first store.
-
-    `emit_dict_int_value_store` decides the slot's kind from the value's C type,
-    the same store a dict literal with that value makes, so a later read gets
-    the kind back.
-    """
-    _fld = _mg_overflow_field_ref(gen)
-    _cur = gen._new_val('MojoDict *', _fld)
-    build.if_block(gen, gen._cmp(_cur, '==', '0'))
-    _fresh = gen._call_expr('MojoDict *', 'mojo_dict_new', [])
-    build.assign(gen, _fld, _fresh, '  /* first run-time global: create the namespace */')
-    build.assign(gen, _cur, _fresh)
-    build.end_block(gen)
-    emit_dict_int_value_store(gen, _cur, 'char *', key, vt, v, None)
-
-
 def lower_module_globals_setitem(gen, node) -> None:
-    """`globals()[key] = value` at module scope -> a field dispatch, then the
-    module's overflow namespace.
+    """`globals()[key] = value` at module scope -> a field dispatch.
 
-    `key` is a run-time string, so the compile-time answer is a chain of
-    comparisons over the module's bound names:
+    `key` is a run-time string (the lexer's loop variable is one of the keys
+    of the dict a previous `globals()` returned), so the compile-time answer
+    is a chain of comparisons: a match writes that name's real globals-struct
+    field, and no match is a new module variable, which this part refuses
+    loudly instead of dropping the store. Names whose field cannot hold this
+    value kind are omitted from the chain for the same reason (`_mg_write_
+    compatible`), so they too reach the refusal.
 
-    * a key that matches a bound name whose field can hold this value kind
-      writes that field (the arm);
-    * a key that matches a bound name whose field CANNOT hold this value kind
-      is refused: CPython rebinds the name to a value of another type, and a
-      compiled global is one typed C field that cannot change type. A literal
-      key of that shape is refused at BUILD time; a run-time key is refused
-      loudly when it runs, rather than stored where the field would keep
-      answering with the old value;
-    * any other key is a NEW module name: it is stored in the overflow
-      namespace (`_mg_store_overflow`), where `_lower_IdentExpr`'s read finds it.
-
-    A module with no overflow namespace (not reachable for a store the module
-    scan found) keeps the old loud run-time refusal for a new name.
+    When the value's kind matches NO field at all the chain is empty and the
+    store can never write anything; that is refused at BUILD time (a
+    `RuntimeError` diagnostic naming the store), not deferred to a run-time
+    raise -- see the `if not _arms` branch (the text-into-int `globals()`
+    store: CPython rebinds the name, a compiled global is a single typed C
+    field that cannot change type).
     """
     _kt, _kv = gen.lower_expr(node.target.index)
     _kc, _key = gen._char_to_cstr(_kt, _kv, True, True)
     _vt, _v = gen.lower_expr(node.value)
-    _overflow = module_has_overflow_dict(gen)
     # Compute every comparison UP FRONT: `_new_val` emits its temp's
     # declaration where it is called, so calling it between the `if` and the
     # `else if` would put `_tN = mojo_cstr_cmp (..)` inside the emitted chain
     # and C would see `else` with no preceding `if`.
     _arms = []
-    _refused = []
-    _refused_names = []
     for _name in module_globals_bound_names(gen):
         _ft = gen._global_dst_ctype(_name)
         _guard = _mg_arm_guard(_ft, _vt)
+        if _guard is None:
+            continue
         _lit = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
         _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_key}", _lit])
         _cond = gen._cmp(_cmp, '==', '0')
-        if _guard is None:
-            _refused.append(_cond)
-            _refused_names.append(_name)
-            continue
         if _guard != 'plain':
             # The value is a word of no statically known kind (a loop variable
             # over a mixed-key dict). Its kind is decided at run time, the way
@@ -11817,20 +11502,23 @@ def lower_module_globals_setitem(gen, node) -> None:
                 _is_text = gen._cmp(_is_text, '==', '0')
             _cond = gen._binop('int', _cond, '&', _is_text)
         _arms.append((_name, _ft, _cond))
-    # A LITERAL key that names a bound name this value cannot be stored in is
-    # refused at build time: the key is known, so the store can never succeed.
-    if isinstance(node.target.index, gimple_ctypes.StringLiteral):
-        _lit_key = _as_str(getattr(node.target.index, 'value', ''))
-        if _lit_key in _refused_names:
-            raise RuntimeError(
-                'error: globals()[' + repr(_lit_key) + '] = value cannot be compiled: '
-                'the module global ' + _lit_key + ' is a single typed C field of a '
-                'different kind, and the compiled path cannot re-type a global at run '
-                'time (CPython rebinds the name to the value).')
-    if not _arms and not _overflow and not _refused:
-        # The value's kind matches NO module-global field and there is no
-        # overflow namespace to take a new name: this store can never write
-        # anything, so refuse the BUILD with a diagnostic naming the store.
+    for _i, (_name, _ft, _cond) in enumerate(_arms):
+        if _i == 0:
+            build.if_block(gen, _cond)
+        else:
+            build.else_if_block(gen, _cond)
+        gen._safe_coerce_emit(_vt, _ft, _v, _write_dest(gen, _name))
+        build.end_block(gen)
+    if not _arms:
+        # The value's kind matches NO module-global field, so this store can
+        # never write anything: the old code emitted a run-time
+        # `mojo_raise_not_implemented` here, so the program BUILT and then died
+        # the first time the store ran (the text-into-int `globals()` store --
+        # CPython rebinds the name to the value, the compiled path cannot). The
+        # compiled path rebinds a name by writing its single typed C field, and
+        # a field cannot change type, so there is nothing honest to emit for a
+        # value the fields cannot hold. Refuse the BUILD with a diagnostic
+        # naming the store rather than deferring the refusal to run time.
         raise RuntimeError(
             'error: globals()[name] = value cannot be compiled: the value is '
             'of type ' + _as_str(_vt) + ', and no module global of this '
@@ -11839,86 +11527,12 @@ def lower_module_globals_setitem(gen, node) -> None:
             'global at run time (CPython rebinds the name to the value). The '
             'store would raise when it runs; the build is refused here '
             'instead.')
-    for _i, (_name, _ft, _cond) in enumerate(_arms):
-        if _i == 0:
-            build.if_block(gen, _cond)
-        else:
-            build.else_if_block(gen, _cond)
-        gen._safe_coerce_emit(_vt, _ft, _v, _write_dest(gen, _name))
-        build.end_block(gen)
-    # Everything after the arms is the not-a-field branch: a key that matched
-    # no arm (a new name, or a refused bound name) reaches it.
-    if _arms:
-        build.else_block(gen)
-    for _rc, _rn in zip(_refused, _refused_names):
-        build.if_block(gen, _rc)
-        gen._rt_void('mojo_raise_not_implemented',
-                     ['"globals()[name] = value: rebinding a module global to a value of '
-                      'another kind is not supported by the compiled path"'])
-        build.end_block(gen)
-    if _overflow:
-        _mg_store_overflow(gen, _key, _vt, _v)
     else:
+        build.else_block(gen)
         gen._rt_void('mojo_raise_not_implemented',
                      ['"globals()[name] = value: creating a new module global '
                       'at run time is not supported by the compiled path"'])
-    if _arms:
         build.end_block(gen)
-
-
-def lower_module_globals_delitem(gen, node) -> None:
-    """`del globals()[key]` at module scope -> a name check, then the module's
-    overflow namespace. The mirror of `lower_module_globals_setitem`.
-
-    The module's globals are a live view: a deletion must remove the module
-    binding, not a key from the snapshot `globals()` reads as a temporary
-    (`lower_module_globals_read`), which is what the generic subscript path
-    did, silently. `key` is a run-time string, so:
-
-    * a key that names a bound name is refused. That name is a single typed C
-      field with no presence bit, so there is nothing to clear, and removing
-      it silently would leave the field answering with the old value. A
-      LITERAL key is refused at build time; a run-time key is refused when it
-      runs, as `lower_module_globals_setitem` refuses a re-typing store;
-    * any other key is a run-time name: it is removed from the overflow
-      namespace (`mojo_dict_del_item`). That runtime call raises `KeyError`
-      on a miss, which is CPython's answer, and a NULL namespace (no run-time
-      store has created it yet, or the module has none) is a miss too. The
-      bare-name read of the removed name then raises `NameError`
-      (`mojo_globals_overflow_get_boxed`).
-    """
-    if isinstance(node.index, gimple_ctypes.SliceExpr):
-        raise RuntimeError(
-            'error: del globals()[slice] cannot be compiled: the module namespace '
-            'is a mapping, and CPython refuses a slice key at run time (TypeError).')
-    _kt, _kv = gen.lower_expr(node.index)
-    _kc, _key = gen._char_to_cstr(_kt, _kv, True, True)
-    _bound = []
-    for _name in module_globals_bound_names(gen):
-        _lit = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
-        _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_key}", _lit])
-        _bound.append((_name, gen._cmp(_cmp, '==', '0')))
-    if isinstance(node.index, gimple_ctypes.StringLiteral):
-        _lit_key = _as_str(getattr(node.index, 'value', ''))
-        if _lit_key in [_n for _n, _ in _bound]:
-            raise RuntimeError(
-                'error: del globals()[' + repr(_lit_key) + '] cannot be compiled: '
-                'the module global ' + _lit_key + ' is a single typed C field with no '
-                'presence bit, and the compiled path cannot delete a global at run '
-                'time (CPython unbinds the name).')
-    # Computed before any `if` is opened: `_new_val` emits where it is called.
-    for _name, _cond in _bound:
-        build.if_block(gen, _cond)
-        gen._rt_void('mojo_raise_not_implemented',
-                     ['"del globals()[name]: deleting a module global of the compiled '
-                      'module is not supported by the compiled path"'])
-        build.end_block(gen)
-    if module_has_overflow_dict(gen):
-        _ov = gen._new_val('MojoDict *', _mg_overflow_field_ref(gen))
-    else:
-        _ov = '(MojoDict *)0'
-    gen._emit_call('void', '', 'mojo_dict_del_item',
-                   [('MojoDict *', _ov), (_kc, _key)])
 
 
 def _repr_boxed_container(gen, value: str):
@@ -12804,42 +12418,6 @@ def _repr_owned_by_callee(gen, struct_name: str) -> bool:
     return bool(gen._repr_returns_fresh.get(_key, False))
 
 
-def struct_repr_owned_call(gen, struct_name: str, ctype: str, cval: str, prefer):
-    """`char *` expression for `str(x)` / `repr(x)` of a struct value whose
-    result the caller OWNS and must release, or None when the struct is not one
-    this compile registered a field table for (the caller then keeps its own
-    fallback).
-
-    Two answers, tried in order, both noted fresh (`_note_fresh_result`) so a
-    consumer that reads the value once (`len`, `+`, an f-string cat) frees it,
-    the same as a fresh container operand:
-
-    - The user dunder (`user_dunder_repr_call`, the lookup `repr()` and `str()`
-      share). Its result is owned only when `__repr__` is proven to return a
-      fresh string (`_repr_owned_by_callee`); a `__str__` or an unproven
-      `__repr__` is shared and is NOT noted fresh.
-    - `_mojo_dispatch_repr_owned`, the owned twin of `_mojo_dispatch_repr`: a
-      reflected struct's dump is a fresh buffer and its NULL and shared arms
-      are copied. The shared `_mojo_dispatch_repr` itself is not owned (its
-      `repr(x)` caller has no release point for its static arms), so it stays
-      as it is for the callers that do not free.
-    """
-    _pown = (user_dunder_repr_owner(gen, struct_name, prefer) == '__repr__'
-             and _repr_owned_by_callee(gen, struct_name))
-    _dcall = user_dunder_repr_call(gen, struct_name, ctype, cval, prefer,
-                                   owned=_pown)
-    if _dcall is not None:
-        if _pown:
-            gen._note_fresh_result(_dcall)
-        return _dcall
-    if struct_name not in gen.struct_field_types:
-        return None
-    _vp = gen._cast('void *', cval)
-    _rcall = gen._call_expr('char *', '_mojo_dispatch_repr_owned', [('void *', _vp)])
-    gen._note_fresh_result(_rcall)
-    return _rcall
-
-
 def _peek_returns_niche_word(gen, struct_name: str) -> bool:
     """True when `<struct>.peek`'s registered C return type is the nullable
     pointer WORD that lowers `Optional[Pointer[...]]`.
@@ -13263,15 +12841,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
             continue
         # A user struct value: `print(x)` is `print(str(x))`, which is the
         # struct's `__str__`, else its `__repr__` (the same lookup `str(x)`
-        # uses). With neither, CPython's `str(x)` falls back to `repr(x)`, and
-        # this compile's answer to that is the reflection-generated
-        # `_mojo_repr_<S>`: the field dump for a `@dataclass`, or the
-        # `<module.Name object at 0x...>` spelling for a plain class. This arm
-        # did not exist, so `print(p)` printed the object's ADDRESS as a
-        # decimal while `str(p)` / `repr(p)` were right — and a `@dataclass`
-        # has no `__str__` at all, so it could never reach the dunder arm.
+        # uses). With neither the value falls through as it did. This arm did
+        # not exist, so `print(p)` printed the object's ADDRESS as a decimal
+        # while `str(p)` / `repr(p)` were right.
         if isinstance(atype, str) and gimple_ctypes.TypeLattice.ends_in_star(atype) and not gimple_ctypes.TypeLattice.is_voidp(atype):
-            _psn = gimple_exprtypes._struct_name_of(atype)
+            _psn = atype[:-2].strip()
             if _psn in gen.struct_field_types:
                 _pprefer = ('__str__', '__repr__')
                 # The print owns the dunder's result only when the dunder is
@@ -13287,18 +12861,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
                         # Freed after the last `mojo_print` that copies it.
                         _owned_reprs.append(_pcall)
                     resolved_parts.append(('char *', _pcall))
-                    continue
-                # No dunder: the generated dump, which allocates on every arm
-                # (field dump, user-`__repr__` copy, `None` and the plain-class
-                # `<module.Name object at 0x...>` spelling all `strdup`), so
-                # the print owns it and frees it with the other repr buffers.
-                _pdump = gimple_exprtypes.struct_repr_dump_struct(gen, atype)
-                if _pdump:
-                    _pdv = gen._cast(f'{_pdump} *', f"{aval}")
-                    _pv = gen._call_expr('char *', f'_mojo_repr_{_pdump}',
-                                         [(f'{_pdump} *', _pdv)])
-                    _owned_reprs.append(_pv)
-                    resolved_parts.append(('char *', _pv))
                     continue
         resolved_parts.append((atype, aval))
     parts = resolved_parts
@@ -14792,16 +14354,6 @@ def _reset_scope_state(gen) -> None:
     # body became `[]`, which every "how is this local USED?" question then
     # answered vacuously, i.e. "no mention, so nothing can hold it, free it".
     gen._scoped_free_candidates = set()
-    # The owned string accumulators (see `str_accumulator_store`). Per function,
-    # so a lifted closure or a struct method starts with none, and the parent's
-    # set is restored on the way out (emit_loops' lifted-closure save block).
-    gen._str_accumulators = set()
-    # The exception objects a handler fall-through may free (see
-    # `mojo_exc_free` in runtime/fire_runtime.c). Per function, like the
-    # accumulators above: names a handler binds only as a sanctioned read,
-    # and the ids of handlers that bind no name at all.
-    gen._exc_free_names = set()
-    gen._exc_free_bare = set()
     gen._scope_armed = set()
     gen._scope_live = []
     gen._scope_live_depth = []
@@ -14820,9 +14372,6 @@ def _reset_scope_state(gen) -> None:
     # field's element type from an assignment, only from this table.
     _fet = gen._field_elem_types.setdefault('GimpleGen', {})
     _fet['_scoped_free_candidates'] = 'char *'
-    _fet['_str_accumulators'] = 'char *'
-    _fet['_exc_free_names'] = 'char *'
-    _fet['_exc_free_bare'] = 'int64_t'
     _fet['_scope_armed'] = 'char *'
     _fet['_scope_live'] = 'char *'
     _fet['_scope_live_fn'] = 'char *'
@@ -14835,7 +14384,7 @@ def _reset_scope_state(gen) -> None:
     # Which of the above are SETS (the rest are lists): see `_set_elem_fields`.
     for _sf in ('_scoped_free_candidates', '_scope_armed', '_owned_str_elem_names',
                 '_owned_str_elem_vals', '_owned_closure_names', '_owned_env_names',
-                '_fresh_vals', '_fresh_str_tmps', '_exc_free_names', '_exc_free_bare'):
+                '_fresh_vals', '_fresh_str_tmps'):
         gen._set_elem_fields.add(_sf)
 
 
@@ -15217,9 +14766,6 @@ def begin_function(gen, fn) -> None:
     gen._owned_free_pushed = set()
     gen._owned_stack_allocated = set()
     _reset_scope_state(gen)
-    gen._str_accumulators = _compute_str_accumulators(fn)
-    gen._exc_free_names = _compute_exc_free_names(fn)
-    gen._exc_free_bare = _compute_exc_free_bare(fn)
     gen._cur_func_body = fn.body
     gen._int_keyed_dicts = _compute_int_keyed_dicts(fn)
     gen._scoped_free_candidates = _compute_scoped_free_candidates(fn, gen._owned_free_candidates, gen._analysis_funcs, gen._analysis_structs)

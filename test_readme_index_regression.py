@@ -2,10 +2,7 @@
 """Regression test: bugs/hard/README.md must not index completed/deleted docs."""
 import os, sys
 
-# Derived from this file, not a named worktree: hardcoding one worker's
-# tree (as this did, to work-3344) makes the test fail in every other
-# checkout with FileNotFoundError before it checks anything.
-worktree = os.path.dirname(os.path.abspath(__file__))
+worktree = "/Users/mrs/net/chatgpt/claude/work-3344"
 readme_path = os.path.join(worktree, "bugs", "hard", "README.md")
 
 def test_index_has_only_existing_docs():

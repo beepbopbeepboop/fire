@@ -67,9 +67,6 @@ class STy:
   `a.key == b.key`.
 - `join(a, b)` is the only place two types are combined. The rules, in order:
   1. If `a` is `bot`, the result is `b`. If `b` is `bot`, it is `a`. Equal keys give `a`.
-     The identity is for a variable's STATE ("nothing arrived yet"). An operand that
-     EVALUATES to `bot` is an unknown VALUE flowing in, and the term waits for it rather
-     than answering with the other operands alone (§2.3, "unknown joins wait", 2026-12-09).
   2. `none` joined with `str`, `list`, `tuple`, `dict`, `set` or `struct` gives the
      other side, because every pointer is nullable in the C representation. `none`
      joined with anything else gives `dyn`.
@@ -200,20 +197,6 @@ Expressions map to terms:
 | builtins | the table below |
 | anything else | const DYN |
 
-**Unknown joins wait (2026-12-09).** Every join the solver EVALUATES — the `join` term
-(arithmetic, `and`/`or`, the ternary, `min`/`max`, `getattr` with a default), the
-container contents of a list/set/dict literal, the field-name unanimity join over a
-`dyn` receiver, and `dict.get`'s value-or-default — WAITS (`bot`) when an operand
-evaluates to `bot`: an unknown operand means "a value of unknown type flows here", and
-joining it away answers with the resolved operands alone, which under-approximates. The
-answer waits because a variable only grows: when evidence resolves the unknown, the
-re-queued flow answers it (the 4.2d principle, applied where the lattice's bot identity
-cannot be). One exception, the existing append rule: growing a RESOLVED container with an
-unknown element widens the element to `dyn` (`append`/`add`/`extend`/`setitem` agree),
-because the container's kind and resolved element are facts the term must not drop.
-Before this rule `x // y if y else None` with no call-site evidence answered `none` →
-`void`, and an import-cycle back-edge froze that `void` (Status 2026-12-09).
-
 Builtin calls: `str repr format chr ''.join → STR`; `int len ord hash id → INT`;
 `float → FLOAT`; `bool isinstance hasattr callable any all → BOOL`;
 `list(x) sorted(x) → list_of(elem(x))` (no argument: `list_of(BOT)`);
@@ -265,14 +248,6 @@ Determinism: modules in BFS order, flows in creation order, a FIFO worklist with
 | `list`, `tuple` | `MojoList *` (an unannotated tuple is a runtime tuple, see `_body_builds_struct_tuple`) |
 | `dict` / `set` | `MojoDict *` / `MojoSet *` |
 | `struct` C | `gen._resolve_type(C)` (it knows the struct's emitted C name) |
-
-A `none` RETURN is the one row the lattice cannot settle alone: the backend spells
-a function that never produces a value `void`, and one whose `return` produces
-Python's `None` the boxed word (measured; and it never ADOPTS `void`). So
-`Solution.ret_ctype` lowers a solved `none` by the SHAPE its return sites allow
-(`FnSummary.none_shape`, `lower.none_ret_ctype`) — `void` for a fall-off or bare
-`return`, the boxed word for `return None` — and claims nothing when the sites do
-not decide it. The row above is the mapping once the answer is claimed.
 
 When GIR stage 4 (one type vocabulary) lands, this returns a `mojo.ir.types.Type`
 instead of a string. That changes this file only.
@@ -343,9 +318,7 @@ until then each stage has its own acceptance, in order:
 - **S1 (landed):** `python3 test_import_cycle_sigs.py` passes — an import-cycle
   back-edge gets the solver's return type, output matches python, no conflicts;
   its second case (2026-12-09) also proves a definition reached through a `*`
-  spread does not freeze the spread's container type; its third case (2026-12-09)
-  also proves a `join` with an unknown operand does not answer `void` for the
-  back-edge to freeze.
+  spread does not freeze the spread's container type.
 - **S2:** the shadow report agrees with the backend on BOTH corpora it names,
   with CONFLICT = 0 (the report's exit code is the gate):
   `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (no artifact
@@ -529,55 +502,3 @@ until then each stage has its own acceptance, in order:
   - Deliberately not done: flowing `elem(xs)` to the parameters a known-length spread could fill
     would be a sound over-approximation and would decide `pick(*xs)` again, but it is a change to
     the §2.3 rule (its own test), not part of making the implementation match it.
-- 2026-12-09: **an absorbed unknown froze `void` at a back-edge — a miscompile, fixed.** An
-  import-cycle probe (`op_div(x, y): return x // y if y else None`, called from the cycled
-  module through `a.op_div(*xs)`, so no call-site evidence reaches `x`/`y`): the `join` term
-  evaluated `join(bot, NONE)` to `none` — the lattice's bot identity absorbed the unknown
-  operand — the answer lowered to `void`, and `_early_return_decision` (which has no
-  disagreement check) froze it: the ledger recorded `early a.op_div void` and
-  `conflict a.op_div early=void measured=int64_t`, the definition was emitted returning
-  nothing, and the caller read a zero word: **the compiled program printed `0` where python
-  prints `3`** (the same program without the cycle prints `3`: the measured `int64_t` stands
-  whenever the solver does not answer). The `has_bot_return` guard (4.3) exists to refuse
-  such an answer; the absorption hid it from the guard.
-  - Fix (§2.3 "unknown joins wait"): wherever an EVALUATED `bot` meets a join the answer
-    WAITS — the `join` term (`solve.py::ev`), `join_all` (list/set literal contents,
-    `elem_of` of a tuple), a dict literal's key/value contents, the field-name unanimity
-    join over a `dyn` receiver, and `dict.get`'s value-or-default. Growing a RESOLVED
-    container with an unknown element widens the element to `dyn` instead — the `append`
-    rule of f783d429a, now shared by `add`/`extend`/`setitem` through `_grown`. A wait is
-    resolved by evidence (a variable only grows; the re-queued flow answers it), and a
-    declined answer is exactly what `ret_sty`/`why_none` already handle (`bot`/`bot-return`
-    → no answer → the backend's measured type stands).
-  - Tests: `test_tsolve.py::UnknownJoinsWait` (11 rows; 7 fail before the fix — the op_div
-    ternary answered `none`, an unknown-and-str ternary answered `str`, `[v, None]` answered
-    `list[none]`, `xs[0] = v` answered `list[int]`, `d.get("a")` over unknown contents
-    answered `none`, `getattr(o, "m", 5)` answered `int`, field unanimity answered `int`
-    across a class whose field is unknown; the other 4 rows pin that evidence resolves a
-    wait to the answer the absorption used to guess). `test_import_cycle_sigs.py` grew its
-    third case (`voidfreeze`): before the fix it fails (output `0` vs `3`, the `conflict`
-    line, the frozen `early a.op_div void`), after it passes with the ledger reading
-    `undecided a.op_div reason=bot`. Both files green after: 138/138 unit, cycle PASS.
-  - Measurement: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` —
-    **CONFLICT 0** (the gate) holds; MATCH 292 → 285, REFINED 3 → 2, TOTAL SOLVER
-    582 → 574. The 8 declined rows are functions whose old answers were guesses over an
-    unknown operand (`int` where it may be a float, `str`/`none` where the unknown
-    dominates); their backend symbols are now counted BACKEND ONLY / GENERATED (+8), which
-    is the honest "the solver has no answer" accounting. The `op_div` REFINED-`void` row is
-    gone; the remaining REFINED-`void` row (`params/39:sort_and_return`,
-    `return items.sort()`) is the next bug, filed below.
-  - Filed, not fixed here: `bugs/CODEGEN_none_literal_unboxed_positions.md` — the backend
-    lowers a None literal in a direct `return` / tuple-literal slot / list-literal element
-    to `0LL` / a raw address instead of `mojo_box_none()`, printing `0` / an address where
-    python prints `None`; no cycle involved (the reference path), so it dominates that
-    probe's output. The other half of the `void` problem — a RESOLVED `none` answer (a
-    function with an explicit `return` whose value is None) still lowering to `void` and
-    freezing at a back-edge, a `conflict` ledger row against the measured `int64_t` (the S1
-    acceptance "no conflicts" is violable), with the report mislabelling the row REFINED
-    ("S3 adopts the solver's") although the backend never adopts `void`
-    (`_return_disagreement(void, int64_t)` = conflict) — was fixed on 2026-12-09: a solved
-    `none` is lowered by the SHAPE its return sites allow (`void` for a fall-off or bare
-    `return`, the boxed word for `return None`), and is not claimed at all when the sites
-    do not decide it (`FnSummary.none_shape`, `Solution.ret_ctype`,
-    `lower.none_ret_ctype`; pinned by `test_tsolve.py::NoneReturnShapes` and
-    `test_import_cycle_sigs.py`'s fourth case).

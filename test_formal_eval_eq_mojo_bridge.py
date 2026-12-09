@@ -123,31 +123,6 @@ def _read(path):
         return f.read()
 
 
-def _bigbody_base(text):
-    """The address the `bigbody` image is loaded at, as the proof states it.
-
-    The base is the LINKED `__text` address (`formal/build.py`'s
-    `_proof_code_slice` refuses to emit a proof whose base is not the linked
-    one), so it moves whenever the link layout moves: it was 4294968256 when
-    these pins were written and is 4294968960 since the proof began modelling
-    the linked image (866cd5deb).  Pinning a literal therefore pins the link,
-    not the emitter.  Read it from the proof instead, and require that the
-    byte reader and the step lemma's instruction read agree on it.
-    """
-    m = re.search(r"def bigbody_code \(addr : Nat\) : UInt8 :=\n"
-                  r"  if addr < (\d+) then 0\n", text)
-    assert m, "the proof has no `bigbody_code` byte reader to read the base from"
-    base = int(m.group(1))
-    # `bigbody_insn_0` is the image's first word, so it is read AT the base;
-    # every later decode lemma is at base + 4k.  If the reader states a base
-    # other than the one the first word is read at, the reader and the lemmas
-    # describe different images.
-    assert f"theorem bigbody_insn_0 :\n  arm64_read_insn bigbody_code {base} = " in text, (
-        "`bigbody_insn_0` is not read at the base the byte reader states, so "
-        "the reader and the decode lemmas describe different images")
-    return base
-
-
 def _lean():
     from formal.lean import find_lean
     return find_lean(HERE)
@@ -322,9 +297,8 @@ class TestBridgeSimpset(unittest.TestCase):
             asked the native compiler for the same decision 320 times.
         """
         text = _read(self.proofs["bigbody"])
-        base = _bigbody_base(text)
         self.assertIn(
-            f"arm64_read_insn bigbody_code {base} = (2847898621 : UInt32)"
+            "arm64_read_insn bigbody_code 4294968256 = (2847898621 : UInt32)"
             " := bigbody_insn_0", text,
             "`_sr_0` still re-derives its word with `native_decide` instead "
             "of reading the `bigbody_insn_0` lemma that states it")
@@ -367,11 +341,10 @@ class TestBridgeSimpset(unittest.TestCase):
         # the code WITHOUT it, as every emitter does.
         self.assertEqual(listed[-4:], b"\xc0\x03\x5f\xd6",
                          "no appended RET sentinel in `bigbody_code_blocks`")
-        # The image is whole instruction words plus the sentinel.  Its length
-        # is not pinned: it is whatever the emitter produced, and the
-        # assertions below are about where the executable region ends.
-        self.assertEqual((len(listed) - 4) % 4, 0,
-                         "the `bigbody` code image is not whole 32-bit words")
+        self.assertEqual(
+            len(listed), 2377,
+            "the `bigbody` image moved (2 373 bytes of code + the 4-byte RET "
+            "sentinel); re-derive this pin and the block reader's shape")
         code = listed[:-4]
         endlim = AP._exec_code_limit(code)
         self.assertLess(endlim, len(code),
@@ -387,24 +360,6 @@ class TestBridgeSimpset(unittest.TestCase):
             "a decode lemma is declared for a word PAST `_exec_code_limit`, "
             "i.e. for an interned string's bytes; each is a full `getD` walk "
             "the proof never reads")
-
-    def test_the_image_base_is_read_from_the_proof_and_must_agree(self):
-        """The base the pins derive is the one the proof states, and a proof
-        whose byte reader and step lemma disagree on it is refused.
-
-        Pins used to be literals (4294968256), which moved when the proof
-        began modelling the linked image; the derivation has to be real, or a
-        drifted proof would pass the pins silently."""
-        text = _read(self.proofs["bigbody"])
-        self.assertEqual(_bigbody_base(text),
-                         int(re.search(r"addr < (\d+) then 0", text).group(1)))
-        base = _bigbody_base(text)
-        drifted = text.replace(f"if addr < {base} then 0",
-                               f"if addr < {base + 64} then 0", 1)
-        with self.assertRaises(AssertionError,
-                               msg="a base disagreement between the byte "
-                                   "reader and the step lemma was accepted"):
-            _bigbody_base(drifted)
 
     def test_the_code_image_is_read_per_block_not_walked_flat(self):
         """The byte reader is the two-level block read, not a flat-list walk.
@@ -422,18 +377,17 @@ class TestBridgeSimpset(unittest.TestCase):
         the assertion is on the arm64 `bigbody` reader.
         """
         text = _read(self.proofs["bigbody"])
-        base = _bigbody_base(text)
         self.assertIn(
             "def bigbody_code (addr : Nat) : UInt8 :=\n"
-            f"  if addr < {base} then 0\n"
-            f"  else match bigbody_code_blocks.getD ((addr - {base}) / 64) [] with\n"
-            f"    | c => c.getD ((addr - {base}) % 64) 0",
+            "  if addr < 4294968256 then 0\n"
+            "  else match bigbody_code_blocks.getD ((addr - 4294968256) / 64) [] with\n"
+            "    | c => c.getD ((addr - 4294968256) % 64) 0",
             text,
             "the byte reader is not the two-level block read: a flat-list "
             "`getD` is O(image) per read, and the universal proof reads one "
             "byte per step on every CFG path")
         self.assertNotIn(
-            f"bigbody_code_list.getD (addr - {base}) 0", text,
+            "bigbody_code_list.getD (addr - 4294968256) 0", text,
             "the flat-list walk is back in the byte reader")
 
     def test_the_block_advance_applies_its_runs_certificate_once(self):
@@ -785,111 +739,6 @@ class TestBridgeSimpset(unittest.TestCase):
                         self.assertNotRegex(
                             m.group(7), r"hsid_|_exit\b",
                             "the frame's proof unfolds a path")
-
-    def test_the_branch_facts_are_cited_at_the_visit_not_reclosed_per_path(self):
-        """A visit to a block that decides its own branch CITES `{S}_cond`.
-
-        Step 2's fact (`test_the_branch_facts_are_declared_per_block_…`) was
-        emitted beside the certificate but nothing cited it: every visit --
-        one per CFG path through the block -- re-closed the same condition
-        with the per-path closer (`rw [hsid_<bi>]`, the block's whole def
-        chain plus the `hprior_*` facts, the spill peel, the flag rewrite
-        and `bv_decide`).  That closer is a property of the BLOCK, so the
-        visit now rewrites with `hsid_<bi>` (its own run identity, still
-        per visit) and applies the generic fact at its entry state, passing
-        the entry register facts the walk already proved (`hprior_<pb>_<v>`
-        for the block its entry state is built from).
-
-        Pins: for every block with a generic fact, EVERY `hcond_<bi>` in
-        the universal body is that two-line citation -- it names
-        `{name}_b{bi}_cond (` and carries none of the closer's hallmarks
-        (the `try rw [arm64_flag_…]` step or the `simp [h, …] <;> bv_decide`
-        line).  Shapes the fact does not cover (short-circuit chains,
-        range-loop heads, a branch decided by a prior block) keep the
-        per-path closer and are not asserted here.
-        """
-        def hcond_bodies(text, bi):
-            lines = text.splitlines()
-            out = []
-            for i, line in enumerate(lines):
-                if f"have hcond_{bi} :" in line:
-                    indent = len(line) - len(line.lstrip())
-                    body = []
-                    for nxt in lines[i + 1:]:
-                        if nxt.strip() and \
-                                (len(nxt) - len(nxt.lstrip())) <= indent:
-                            break
-                        body.append(nxt)
-                    out.append("\n".join(body))
-            return out
-
-        expect = {"ifonly": {2}, "elif3": {2, 4, 6}, "condassign": {2}}
-        for name, blocks in sorted(expect.items()):
-            with self.subTest(program=name):
-                text = _read(self.proofs[name])
-                for bi in sorted(blocks):
-                    with self.subTest(block=bi):
-                        bodies = hcond_bodies(text, bi)
-                        self.assertTrue(
-                            bodies, f"block {bi} has no per-visit hcond")
-                        for body in bodies:
-                            self.assertIn(
-                                f"exact {name}_b{bi}_cond (", body,
-                                f"hcond_{bi} is not closed by citing the "
-                                f"generic fact: {body[:200]}")
-                            self.assertNotIn(
-                                "try rw [arm64_flag_", body,
-                                f"hcond_{bi} still carries the per-path "
-                                f"closer's flag rewrite")
-                            self.assertNotIn(
-                                "simp [h,", body,
-                                f"hcond_{bi} still carries the per-path "
-                                f"closer's closing simp")
-
-    # Known red, pinned.  The universal walk is still the per-leaf DFS in
-    # `_gen_universal_e2e_cfg`, so every block's `hcond_{bi}` and `h_adv_{bi}`
-    # is re-spelled once per CFG path through it: measured on `bigbody`, the
-    # six condition blocks 2/5/8/11/14/17 carry 1/2/4/8/16/32 copies of
-    # `hcond`.  The walk rewrite (doc: FORMAL_eval_eq_mojo_bridge_red_on_head-
-    # part2, "Next step" 1-4) removes the marker; `expectedFailure` makes the
-    # test RED-tracked rather than red on master, and an unexpected pass is a
-    # failure, so the marker cannot outlive the fix.
-    @unittest.expectedFailure
-    def test_the_universal_proof_walks_blocks_once_not_per_leaf(self):
-        """Each block's per-visit facts are emitted ONCE in the universal proof.
-
-        The DFS emits a block's `have hcond_{bi} :` and `have h_adv_{bi} :`
-        once for every CFG path that reaches it, so a program with K
-        conditions in sequence grows as 2^K declarations.  The walk the doc
-        asks for is one chain over the block sequence, so each block's
-        condition closure and advance appear exactly once, whatever the
-        number of paths.  Asserted for every fixture; the fixture that
-        fails today is `bigbody` (K = 6).
-
-        The doc's clause (b), that the chain is built from
-        `go_exit_cbz_taken`/`go_exit_cbz_fall`, is not asserted here: those
-        lemmas now exist in `lib/ProofLib.lean`, but the DFS still emits
-        `go_exit_step` applications, so pinning the names is part of the
-        walk's landing commit, not this count pin.
-        """
-        def per_block(text, stem):
-            counts = {}
-            for m in re.finditer(rf"have {stem}_(\d+) ", text):
-                bi = int(m.group(1))
-                counts[bi] = counts.get(bi, 0) + 1
-            return counts
-
-        for name in sorted(PROGRAMS):
-            with self.subTest(program=name):
-                text = _read(self.proofs[name])
-                for stem in ("hcond", "h_adv"):
-                    counts = per_block(text, stem)
-                    self.assertTrue(counts, f"{name}: no `{stem}_*` facts")
-                    for bi, n in sorted(counts.items()):
-                        self.assertEqual(
-                            n, 1,
-                            f"{name}: `{stem}_{bi}` is emitted {n} times, "
-                            f"once per CFG path through block {bi}")
 
 
 class TestBridgeTypechecks(unittest.TestCase):

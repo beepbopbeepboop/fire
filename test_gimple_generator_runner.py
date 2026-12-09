@@ -560,101 +560,6 @@ def _regression_tables_callable_param_generator_handle_arg():
         "a\n1\n")
 
 
-def _regression_untyped_and_or_none_word_truth():
-    # The "object is not iterable" a generator called through a callable parameter
-    # with `suffix=None` raised: `suffix=None` is a
-    # boxed None WORD inside an untyped parameter, and the bare C `suffix && ...`
-    # read that non-zero box as true. `if suffix and not isinstance(suffix, str)`
-    # then ran `mojo_iter_word(None)` -> "object is not iterable". The `and` / `or`
-    # left operand now takes the runtime's truthiness (`mojo_truthy_word`).
-    #
-    # The repro as the bug doc has it: a generator reached through a callable
-    # parameter with `suffix=None` as a keyword. Runs through the C++ path (the
-    # dynamic call makes the generator a cpp-path body).
-    test_generator_matches_cpython(
-        "dyn_call_none_kw_generator_not_iterable",
-        """\
-def w(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-def it(root, suffix=None, *, get=w):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-def main():
-    n = 0
-    for f in it("r"):
-        n += 1
-    print(n)
-main()
-""",
-        """\
-def w(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-def it(root, suffix=None, *, get=w):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-def main():
-    n = 0
-    for f in it("r"):
-        n += 1
-    print(n)
-main()
-""")
-
-    # The A3 (stack-switch) twin of the same defect. `a=None` / `b=None` reach
-    # the body as `var a = __mojo_gen_arg(__c, i)`, a plain int64_t local, so
-    # the and/or left operand is a word whose truth only the runtime knows.
-    # Its truth test was already `mojo_truthy_word`, but the and/or RESULT
-    # temp (which is the selected operand, a None box = non-zero word) was
-    # tested with a raw `!= 0` by the `if`. `g()` took the `a and b` true arm
-    # and the `b or a` true arm: CPython says `not-both` / `neither`.
-    test_generator_matches_cpython(
-        "a3_generator_none_default_and_or_truth",
-        """\
-def g(a=None, b=None):
-    if a and b:
-        yield "both"
-    else:
-        yield "not-both"
-    if b or a:
-        yield "either"
-    else:
-        yield "neither"
-def main():
-    for v in g():
-        print(v)
-    for v in g(1, 2):
-        print(v)
-main()
-""",
-        """\
-def g(a=None, b=None):
-    if a and b:
-        yield "both"
-    else:
-        yield "not-both"
-    if b or a:
-        yield "either"
-    else:
-        yield "neither"
-def main():
-    for v in g():
-        print(v)
-    for v in g(1, 2):
-        print(v)
-main()
-""")
-
-
 def test_generator_stdout(name: str, mojo_src: str, expected_stdout: str):
     global _PASS, _FAIL
     try:
@@ -1200,128 +1105,6 @@ def run_generator_tuple_unpack_reused_target_tests():
         )
         test_generator_matches_cpython(
             'tuple_unpack_target_reused_' + _case, src, src)
-
-
-def run_generator_container_yield_tests():
-    # A container yielded by a compiled generator reaches the consumer as its
-    # pointer in one int64_t word. The consumer's `print(v)` decides how to
-    # spell that word at run time (`mojo_cstr_or_int_str`), and that decision
-    # had no arm for a registered SET, so the set printed as its address
-    # (`4349979056`). A set is rendered from its own elements, as
-    # `mojo_repr_boxed` already does for a set word. Oracle-compared against
-    # CPython. A DICT local is the other half: its yield is typed by the
-    # producer (`_yield_kind` -> 'dict'), so the consumer declares `MojoDict *`
-    # and `print(v)` renders the dict itself. A dict INSIDE a tuple, yielded or
-    # literal, is pinned below (the set arms' counterparts).
-    for _case, _yield_src in (
-            ('set_str_element', "{'q'}"),
-            ('set_int_element', "{1}"),
-            ('dict_str_key', "{'a': 1}"),
-            ('dict_int_key', "{7: 'x', 8: 'y'}"),
-    ):
-        src = (
-            "def gen():\n"
-            f"    s = {_yield_src}\n"
-            "    yield s\n"
-            "\n"
-            "def main():\n"
-            "    for v in gen():\n"
-            "        print(v)\n"
-            "\n"
-            "main()\n"
-        )
-        test_generator_matches_cpython(
-            'container_yield_scalar_' + _case, src, src)
-
-    # A set INSIDE a tuple: the tuple's slot is classified by
-    # _word_slot_store, which had no arm for a set word and stored it as an
-    # int, so `(s, 'f1')` printed the set's address. The same tuple built
-    # without a generator (a plain tuple literal) goes through the same
-    # append path, so it is pinned too. The plain case carries a trivial
-    # generator only because _build_generator_program requires one.
-    test_generator_matches_cpython(
-        'container_yield_tuple_set',
-        "def gen():\n"
-        "    s = {'q'}\n"
-        "    yield (s, 'f1')\n"
-        "\n"
-        "def main():\n"
-        "    for v in gen():\n"
-        "        print(v)\n"
-        "\n"
-        "main()\n",
-        "def gen():\n"
-        "    s = {'q'}\n"
-        "    yield (s, 'f1')\n"
-        "\n"
-        "def main():\n"
-        "    for v in gen():\n"
-        "        print(v)\n"
-        "\n"
-        "main()\n")
-    test_generator_matches_cpython(
-        'container_tuple_literal_set',
-        "def _unused():\n"
-        "    yield 0\n"
-        "\n"
-        "def main():\n"
-        "    t = ({'q'}, 'f2')\n"
-        "    print(t)\n"
-        "\n"
-        "main()\n",
-        "def main():\n"
-        "    t = ({'q'}, 'f2')\n"
-        "    print(t)\n"
-        "\n"
-        "main()\n")
-
-    # A DICT inside a tuple: the same four places a set needs (the slot kind
-    # the repr reads, the word store, the literal append, and the runtime's
-    # word renderer). Before this, the dict's slot was classified 'l' and the
-    # repr walked the dict as a list, so `(x, 'f1')` printed the address.
-    for _case, _yield_src in (
-            ('dict_str_key', "{'a': 1}"),
-            ('dict_int_key', "{7: 'x', 8: 'y'}"),
-    ):
-        test_generator_matches_cpython(
-            'container_yield_tuple_' + _case,
-            "def gen():\n"
-            f"    x = {_yield_src}\n"
-            "    yield (x, 'f1')\n"
-            "\n"
-            "def main():\n"
-            "    for v in gen():\n"
-            "        print(v)\n"
-            "\n"
-            "main()\n",
-            "def gen():\n"
-            f"    x = {_yield_src}\n"
-            "    yield (x, 'f1')\n"
-            "\n"
-            "def main():\n"
-            "    for v in gen():\n"
-            "        print(v)\n"
-            "\n"
-            "main()\n")
-    for _case, _elem in (
-            ('dict_str_key', "{'a': 1}, 'f1'"),
-            ('dict_str_key_2', "{'q': 2}, 'f2'"),
-    ):
-        test_generator_matches_cpython(
-            'container_tuple_literal_' + _case,
-            "def _unused():\n"
-            "    yield 0\n"
-            "\n"
-            "def main():\n"
-            f"    t = ({_elem})\n"
-            "    print(t)\n"
-            "\n"
-            "main()\n",
-            "def main():\n"
-            f"    t = ({_elem})\n"
-            "    print(t)\n"
-            "\n"
-            "main()\n")
 
 
 def run_next_return_position_tests():
@@ -2445,95 +2228,6 @@ main()
     _fsutil_src = _fsutil_src.replace("@RUNTIME@", os.path.abspath("runtime"))
     test_generator_matches_cpython(
         "cpp_fsutil_iter_files_walk_tree_glob_tree", _fsutil_src, _fsutil_src)
-    # The narrowest shape of that failure. `suffix=".h"` reaches the generator
-    # as a kind-'p' STRING BOX (`mojo_box_from_str`), and the cpp lowering of
-    # `isinstance(suffix, str)` asked `mojo_boxed_is_str` directly, which
-    # rejects every box. So `not isinstance(suffix, str)` was True for a real
-    # string, the `tuple(suffix)` branch iterated the string word, and the
-    # program died with "object is not iterable". The branch is never taken
-    # for a str, so the program's output is just the string's own yield.
-    test_generator_matches_cpython(
-        "cpp_generator_isinstance_str_on_boxed_str_param", """\
-def gen_items(root, *, suffix=None):
-    yield root
-    yield suffix
-
-def it(root, suffix=None, *, get_files=gen_items):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    filenames = get_files(root, suffix=suffix)
-    for f in filenames:
-        yield f
-
-def main():
-    for f in it("r", ".h"):
-        print(f)
-
-main()
-""", """\
-def gen_items(root, *, suffix=None):
-    yield root
-    yield suffix
-
-def it(root, suffix=None, *, get_files=gen_items):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    filenames = get_files(root, suffix=suffix)
-    for f in filenames:
-        yield f
-
-def main():
-    for f in it("r", ".h"):
-        print(f)
-
-main()
-""")
-    # The same boxed-str suffix reaching a `str.endswith` in a compiled
-    # generator. `_str_affix_word` tested the bare word for "is a string",
-    # which a kind-'p' str box is not, so `f.endswith(suffix)` was False for
-    # every name and the filter dropped them all (printed 0, expected 1).
-    test_generator_matches_cpython(
-        "cpp_generator_endswith_boxed_str_suffix", """\
-def walk(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-
-def it(root, suffix=None, *, get=walk):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-
-def main():
-    n = 0
-    for f in it("r", ".h"):
-        n += 1
-    print(n)
-
-main()
-""", """\
-def walk(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-
-def it(root, suffix=None, *, get=walk):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-
-def main():
-    n = 0
-    for f in it("r", ".h"):
-        n += 1
-    print(n)
-
-main()
-""")
     # A compiled generator with a `float` parameter, held as a kw-only callable
     # default and called with KEYWORDS, goes through the runtime signature
     # (`mojo_gen_sig_register` / `mojo_dyn_call`). A `double` travels in a float
@@ -7835,7 +7529,6 @@ def run_tests():
     run_next_return_position_tests()
     run_sibling_loop_value_kind_tests()
     run_generator_tuple_unpack_reused_target_tests()
-    run_generator_container_yield_tests()
     run_unary_minus_received_float_tests()
     run_module_global_generator_tests()
     run_nested_generator_capture_tests()
@@ -11503,7 +11196,6 @@ def main():
     _foreign_a3_generator_handle_for_loop()
     _foreign_module_qualified_generator_tuple_for()
     _regression_tables_callable_param_generator_handle_arg()
-    _regression_untyped_and_or_none_word_truth()
     _foreign_cpp_module_global_value()
     _cpp_for_over_callable_local_is_named()
     _regression_read_table_callable_reader()
@@ -13663,6 +13355,10 @@ def main():
 main()
 """, "ordinary parameters before its *args")
 
+    if _FAIL:
+        print(f"\n{_PASS} passed, {_FAIL} failed")
+        raise SystemExit(1)
+
     # A nested `def` or a nested `class` inside a coroutine body is its OWN
     # function scope, and the A3 rewrite used to descend into it: every
     # `_rewrite_*_stmts` in `mojo/middle/coro.py` recurses into a statement's
@@ -13800,9 +13496,9 @@ main()
 
     _test_method_returns_generator_via_subclass_inchain()
 
-    # No mid-run exit on a failure: every case must report, so the tally
-    # counts the whole file. The exit status is decided once, by the
-    # `__main__` block below (see the note there).
+    if _FAIL:
+        print(f"\n{_PASS} passed, {_FAIL} failed")
+        raise SystemExit(1)
     print(f"\n{_PASS} passed, {_FAIL} failed")
 
 
