@@ -6081,17 +6081,6 @@ void mojo_list_assign_step(MojoList *l,
     free(snap);
 }
 
-/* Is `k` a NON-EMPTY uniform kinds row describing exactly `n` slots? */
-static int _la_uniform(const char *k, int64_t n)
-{
-    if (!k || !k[0] || n <= 0) return 0;
-    size_t len = strlen(k);
-    if ((int64_t)len < n) return 0;
-    for (int64_t i = 1; i < n; i++)
-        if (k[i] != k[0]) return 0;
-    return 1;
-}
-
 MojoList *mojo_list_concat(MojoList *a, MojoList *b)
 {
     if (!a) a = mojo_list_new();
@@ -6124,43 +6113,51 @@ MojoList *mojo_list_concat(MojoList *a, MojoList *b)
         const char *kb = mojo_list_get_kinds(b);
         int64_t na = a->len, nb = b->len;
         if ((ka || kb) && na + nb > 0) {
-            /* A side with NO row of its own inherits the OTHER side's kind when
-             * that row is UNIFORM: Python's `+` requires compatible sequences,
-             * so `["a", "bb"] + grown` is a list of strings even though `grown`
-             * (`x = []; x.append(s)`) never recorded a row. Padding such a side
-             * with 'i' printed every appended string as its pointer's decimal —
-             * measured: test_gimple_runner's
-             * gimple_list_plus_on_unpacked_call_result (`out + nested`, where
-             * nested was built by `hoisted.append(s + "!")`).
+            /* A side with NO row of its own contributes slots with no static
+             * description, so they are derived with prior 'i' — the SAME
+             * answer `mojo_list_extend` gives a source slot its row does not
+             * cover (its per-append copy applies exactly this rule).
              *
-             * Deliberately only UNIFORM and only one-sided: two rows, or a
-             * mixed one, describe their own slots and a mixed side's uncovered
-             * tail is genuinely unknown ('i', the pre-existing answer). The
-             * alternative — recording the kind on every `mojo_list_append_str`
-             * — was measured and rejected: it allocates a row per str append,
-             * and the exception-message lists alone (`raise Error("boom")` in a
-             * 150k-iteration loop) took peak RSS from 35 MB to 80 MB in
+             * 'i' is not a blanket "call everything an int":
+             * `_slot_kind_derive` classifies a str / bytes / list / boxed word
+             * by VALUE and by the registries (21e400051), so a row-less side's
+             * strings and containers keep their own kinds even though it
+             * recorded no row (`x = []; x.append(s)` — measured by
+             * test_gimple_runner's gimple_list_plus_on_unpacked_call_result,
+             * `out + nested`). What prior 'i' adds is the words no registry can
+             * name: the row invariant says every path that puts a real None in
+             * a list records a row ('n'), so a 0 in a row-less list is the
+             * INTEGER 0, and an unbounded-int box is an int by construction.
+             * Inheriting the other side's kind instead (the old `_fill`) made
+             * `[0] + [None]` print `[None, None]`, `[0] + ["a"]` print
+             * `[None, 'a']`, `["a"] + [0]` print `['a', None]`, and a large
+             * int beside a float list print as a double — all because a
+             * row-less side's unprotected 0 (and its unclassifiable large
+             * words) took a kind that belonged to slots it does not share.
+             *
+             * The other side's row still describes ITS OWN slots byte for
+             * byte; only the row-less side's are derived here, and a side with
+             * a short row keeps 'i' for its uncovered tail (genuinely unknown,
+             * the pre-existing answer). Recording the kind on every
+             * `mojo_list_append_str` was measured and rejected: it allocates a
+             * row per str append, and the exception-message lists alone
+             * (`raise Error("boom")` in a 150k-iteration loop) took peak RSS
+             * from 35 MB to 80 MB in
              * gimple_loop_scoped_containers_freed_on_exception_unwind. */
-            char _fill = 'i';
-            if (!kb && ka && _la_uniform(ka, na)) _fill = ka[0];
-            else if (!ka && kb && _la_uniform(kb, nb)) _fill = kb[0];
             char *kk = (char *)malloc((size_t)(na + nb) + 1);
             if (kk) {
                 size_t _la = ka ? strlen(ka) : 0, _lb = kb ? strlen(kb) : 0;
                 /* A source slot its own row does not describe is derived from
-                 * what the slot HOLDS, not blanketed as 'i': the whole point
-                 * of this row is describing a concatenation of lists whose
-                 * rows differ, and a string list records no row at all (see
-                 * `_slot_kind_derive` for the params/36 measurement). The
-                 * `_fill` fallback above still applies when the OTHER side is
-                 * a uniform row and the value itself cannot be classified —
-                 * the two answers agree on every slot they both describe. */
+                 * what the slot HOLDS: the whole point of this row is
+                 * describing a concatenation of lists whose rows differ, and a
+                 * string list records no row at all (see `_slot_kind_derive`
+                 * for the params/36 measurement). */
                 for (int64_t _i = 0; _i < na; _i++)
                     kk[_i] = (_i < (int64_t)_la && ka[_i])
-                           ? ka[_i] : _slot_kind_derive(a->data[_i], _fill);
+                           ? ka[_i] : _slot_kind_derive(a->data[_i], 'i');
                 for (int64_t _i = 0; _i < nb; _i++)
                     kk[na + _i] = (_i < (int64_t)_lb && kb[_i])
-                                ? kb[_i] : _slot_kind_derive(b->data[_i], _fill);
+                                ? kb[_i] : _slot_kind_derive(b->data[_i], 'i');
                 kk[na + nb] = '\0';
                 mojo_list_set_kinds(r, kk);
             }
