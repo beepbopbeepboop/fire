@@ -27,7 +27,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    _as_str, _as_dict, _pair_key, _sms_key, _ann_absent,
+    _as_str, _as_dict, _pair_key, _sms_key,
 )
 import regex_compile
 import mlir
@@ -4017,7 +4017,6 @@ def _gen_for_set(gen, var: str, it_val: str, body: list, shadow_name: str | None
     boxed read subsumes the str/bytes arms for a None-bearing set, whose
     other slots it answers with the words those arms read."""
     _se = gen._elem_of(it_val) or 'int64_t'
-    _struct_elem = ''
     _may_none = ginf.set_may_contain_none(gen, _as_str(it_val))
     if _may_none:
         _loop_ctype, _read = 'int64_t', 'mojo_set_iter_val_boxed'
@@ -4025,12 +4024,6 @@ def _gen_for_set(gen, var: str, it_val: str, body: list, shadow_name: str | None
         _loop_ctype, _read = 'MojoBytes *', 'mojo_set_val_bytes'
     elif gimple_ctypes.TypeLattice.is_cstr(_se):
         _loop_ctype, _read = 'char *', 'mojo_set_iter_val_str'
-    elif (gimple_ctypes.TypeLattice.ends_in_star(_se)
-          and gmp.struct_set_eq_shim(gen, _se)):
-        # A set of struct VALUES (tag 4): the iterator answers the struct's
-        # pointer as a word, and the loop target is that typed pointer.
-        _loop_ctype, _read = _se, 'mojo_set_iter_val_int'
-        _struct_elem = _se
     else:
         _loop_ctype, _read = 'int64_t', 'mojo_set_iter_val_int'
     # `_declare_var` is first-decl-wins (load-bearing for every OTHER
@@ -4069,10 +4062,6 @@ def _gen_for_set(gen, var: str, it_val: str, body: list, shadow_name: str | None
         _slot = gen._new_temp('int64_t')
         gen._rt_into(_slot, 'mojo_set_iter_pos', [iter_t])
         gen._rt_into(gen._cname(var), 'mojo_set_val_bytes', [it_val, _slot])
-    elif _struct_elem:
-        _slot = gen._new_temp('int64_t')
-        gen._rt_into(_slot, f"{_read}", [iter_t])
-        gen._cast_into(gen._cname(var), _struct_elem, _slot)
     else:
         gen._rt_into(gen._cname(var), f"{_read}", [iter_t])
         if _read == 'mojo_set_iter_val_boxed':
@@ -4263,9 +4252,9 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     for pname, ptype in node.params:
         if pname in _lambda_capture_types:
             _var_put(gen, pname, _lambda_capture_types[pname])
-        elif _ann_absent(ptype) and pname in inferred_params:
+        elif ptype is None and pname in inferred_params:
             _var_put(gen, pname, inferred_params[pname])
-        elif _ann_absent(ptype) and pname in _call_site_types:
+        elif ptype is None and pname in _call_site_types:
             _var_put(gen, pname, _call_site_types[pname])
         else:
             _var_put(gen, pname, gen._resolve_type(ptype))
@@ -4349,9 +4338,9 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
             # mechanism exists to fix (see the comment above the
             # `_lambda_capture_types` assignment).
             ctype = _lambda_capture_types[pname]
-        elif _ann_absent(ptype) and pname in inferred_params:
+        elif ptype is None and pname in inferred_params:
             ctype = inferred_params[pname]
-        elif _ann_absent(ptype) and pname in _call_site_types:
+        elif ptype is None and pname in _call_site_types:
             # Same fallback as the var_types seeding above, and it must be
             # the same answer: this loop is what DECLARES the parameter, so
             # a disagreement with the body would be a definition whose own

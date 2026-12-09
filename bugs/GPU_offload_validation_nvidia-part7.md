@@ -26,6 +26,39 @@ work; Modular marks the case `UNSUPPORTED: asan, system-linux`).
   collapsing the name) is unmeasured — measuring the `-O3` report text
   for a two-function probe is the worker's first step.
 
+## Status (2026-12-09, planning round — no code landed)
+
+Blocked on part 6, and the clang-level premise is not what breaks.
+
+- Part 6 is NOT landed: `bugs/GPU_offload_validation_nvidia-part6.md` still
+  exists, `fire.py`/`driver.py` have no `--sanitize` handling, and the
+  `bug:GPU_offload_validation_nvidia-part6` claim is held by another worker.
+  This part's `Done when` test (`fire.py build --sanitize address -O3`)
+  cannot run until part 6 lands. Writing the test now would fail for the
+  wrong reason, so no regression test was added this round.
+- Measurement (clang directly, the toolchain part 6 will use): a two-function
+  probe, `step_a` (noinline) calling `static inline step_b` which does a
+  `volatile long` store one past a `malloc(4*8)` buffer, built with
+  `clang -g -fsanitize=address -fno-omit-frame-pointer`:
+  - `-O0`: `heap-buffer-overflow ... in step_b`, frames `#0 step_b`, `#1 step_a`.
+  - `-O3`: identical report, frames `#0 step_b`, `#1 step_a`. The inlined
+    frame is still named, from debug info.
+  - Without `volatile` the `-O3` build deletes the dead OOB store and exits 0,
+    so the probe in the acceptance test must make the write observable
+    (volatile or a read-back), or the test is vacuous.
+- So the optimiser does not drop the name at the C level. The open question is
+  whether the Mojo emitter's generated C keeps `step_b` as a named, non-static,
+  non-renamed function that reaches the binary's symbol table at `-O3`. That
+  needs part 6's sanitizer build to measure end-to-end.
+
+**Next step (after part 6 lands):** build the part-7 probe through
+`fire.py build --sanitize address -O3` and `-O0`, and grep the stderr for
+`heap-buffer-overflow` and `step_b`. If `step_b` is missing at `-O3` only,
+check the generated C for `static`/`always_inline` on the helper and for a
+renamed or localised symbol (`nm` on the binary). Fix the naming seam in the
+emitter, not in the driver. Then add `test_gpu_offload_validation_nvidia_part7.py`
+with a volatile OOB store, and delete this doc in the commit where it passes.
+
 ## Scope
 
 - `driver.py` sanitizer build (from part 6): ensure the `-O3` sanitizer

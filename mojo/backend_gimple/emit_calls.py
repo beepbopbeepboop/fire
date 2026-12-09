@@ -3439,44 +3439,6 @@ def _lc_sum_one(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'int64_t', gen._call_expr('int64_t', 'mojo_sum', [('void *', acast)])
 
 
-def _struct_hash_value(gen, ht: str, hv: str):
-    """Call the struct's own `__hash__` on the already-lowered `(ht, hv)`, or
-    return None when the type is not a struct or defines no `__hash__`.
-
-    The one spelling of "a struct's value hash", shared by the `hash(x)`
-    builtin and the set-element path (a set slot for a struct element stores
-    the value hash the struct defines). The 1-parameter form is the Python
-    `__hash__(self) -> Int`; the 2-parameter form is Mojo's hasher protocol
-    (`__hash__(self, hasher)`), which finishes through `mojo_hasher_finish`.
-    """
-    _sn_hash = (gimple_exprtypes._struct_name_of(ht)
-                if isinstance(ht, str)
-                and gimple_ctypes.TypeLattice.ends_in_star(ht) else '')
-    if not _sn_hash or '__hash__' not in gen._struct_method_names.get(_sn_hash, ()):
-        return None
-    _csym = None
-    for _cand in (gen._struct_method_csym(_sn_hash, '__hash__', ''),
-                  f'{_sn_hash}___hash__',
-                  f'{_sn_hash}__hash__'):
-        if (_cand in gen.func_return_types
-                or _cand in gen.func_param_types
-                or _cand in getattr(gen, '_KNOWN_SIGS', {})):
-            _csym = _cand
-            break
-    if _csym is None:
-        _csym = gen._struct_method_csym(_sn_hash, '__hash__', '')
-    _params = (gen.func_param_types.get(_csym)
-               or gen.func_param_types.get(f'{_sn_hash}___hash__') or [])
-    if len(_params) >= 2:
-        _hv = gen._call_expr('int64_t', 'mojo_hasher_new', [])
-        gen._emit_call('void', '', _csym, [(ht, hv), ('int64_t', _hv)])
-        return gen._call_expr('int64_t', 'mojo_hasher_finish', [('int64_t', _hv)])
-    # `__hash__(self) -> Int`. This arm used to be missing: the value fell
-    # through to `mojo_hash(<pointer>)`, so a dataclass's own value hash was
-    # never consulted and `hash(x)` was an address hash.
-    return gen._call_expr('int64_t', _csym, [(ht, hv)])
-
-
 def _lc_hash(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`hash(x)`.
 
@@ -3487,9 +3449,25 @@ def _lc_hash(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (gimple_ctypes.TypeLattice.is_str(ht) or gimple_ctypes.TypeLattice.is_cstr(ht)):
         hv = gen._stringify_value(ht, hv) if not gimple_ctypes.TypeLattice.is_cstr(ht) else hv
         return 'int64_t', gen._call_expr('int64_t', 'mojo_hash_str', [('char *', hv)])
-    _hv_hash = _struct_hash_value(gen, ht, hv)
-    if _hv_hash is not None:
-        return 'int64_t', _hv_hash
+    _sn_hash = gimple_exprtypes._struct_name_of(ht) if isinstance(ht, str) and gimple_ctypes.TypeLattice.ends_in_star(ht) else ''
+    if _sn_hash and '__hash__' in gen._struct_method_names.get(_sn_hash, ()):
+        _csym = None
+        for _cand in (gen._struct_method_csym(_sn_hash, '__hash__', ''),
+                      f'{_sn_hash}___hash__',
+                      f'{_sn_hash}__hash__'):
+            if (_cand in gen.func_return_types
+                    or _cand in gen.func_param_types
+                    or _cand in getattr(gen, '_KNOWN_SIGS', {})):
+                _csym = _cand
+                break
+        if _csym is None:
+            _csym = gen._struct_method_csym(_sn_hash, '__hash__', '')
+        _params = gen.func_param_types.get(_csym) or gen.func_param_types.get(f'{_sn_hash}___hash__') or []
+        # hasher-based __hash__(self, hasher)
+        if len(_params) >= 2:
+            _hv = gen._call_expr('int64_t', 'mojo_hasher_new', [])
+            gen._emit_call('void', '', _csym, [(ht, hv), ('int64_t', _hv)])
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_hasher_finish', [('int64_t', _hv)])
     return 'int64_t', gen._call_expr('int64_t', 'mojo_hash', [('int64_t', gen._to_int64(ht, hv))])
 
 
@@ -5297,11 +5275,6 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
             # `Set[Int](1, 2, 3)` in test/collections/test_set — the
             # pre-fix loop evaluated the arguments and DROPPED them,
             # silently constructing an empty set).
-            if (gimple_ctypes.TypeLattice.ends_in_star(at)
-                    and ginf.emit_set_add_struct(gen, t, at, av)):
-                if t not in gen._elem_types:
-                    _elem_put(gen, t, at)
-                continue
             ginf.note_set_elem_kind(gen, t, ginf.set_elem_kind_byte(_as_str(at)))
             if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
                 gen._rt_void('mojo_set_add_int', [t, f"{av}"])
