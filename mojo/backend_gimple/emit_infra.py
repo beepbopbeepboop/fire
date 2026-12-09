@@ -2912,6 +2912,20 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._rtobj_kinds[dst] = gen._rtobj_kinds[src]
     if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
         gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
+    # The KEY half of a dict-items pair list travels with the value half, as
+    # one record: `_tuple_unpack_slot_elems` types slot 0 `char *` exactly
+    # when the value record is present and NEITHER key set is, so carrying
+    # `_dict_items_val_elems` alone (the pre-2026-12-09 behaviour) turned a
+    # saved `items = d.items()` over a tuple/bool/int-keyed dict into a
+    # str-keyed one — slot 0 read through `mojo_list_get_str` handed the
+    # tuple's header bytes to `print` as text and a `True` key back as `1`,
+    # while the direct `for k, v in d.items():` loop (whose temp still had
+    # its key set) was correct. The creation sites and the keyed-sorted
+    # path already record/propagate all three together; a copy must too.
+    if src in gen._dict_items_int_keys:
+        gen._dict_items_int_keys.add(dst)
+    if src in gen._dict_items_mixed_keys:
+        gen._dict_items_mixed_keys.add(dst)
     # The per-temp value record (mojo/middle/valueinfo.py): what KIND the word
     # is (plain int / erased pointer / dynamic word / box) and the facts that
     # are not a kind (tagged, per-slot kinds, an unknown-kind container). They

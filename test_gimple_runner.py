@@ -12096,9 +12096,9 @@ main()
     # CPython is the oracle for every line (no hand-written answer to rot),
     # and each case is exactly the `tools/pydiff.py` program that measured the
     # bug. `for k, v in pairs` is deliberately over `.items()` directly and
-    # over a dict that CROSSED no boundary: unpacking a pair out of a saved
-    # `.items()` VALUE is a separate lowering hole (it types slot 0 from the
-    # list's element type), on the tree for tuple keys already.
+    # over a dict that CROSSED no boundary; unpacking a pair out of a SAVED
+    # `.items()` value has its own case immediately below
+    # (`gimple_saved_dict_items_pair_keeps_the_key_kind`).
     test_gimple_matches_cpython("gimple_dict_key_slot_keeps_the_key_object", """\
 def bool_keys() -> Int:
     d = {True: "x"}
@@ -12156,6 +12156,74 @@ def main():
     print(bool_keys())
     print(bytes_keys())
     print(boxed_int_keys())
+main()
+""")
+
+    # A pair unpacked out of a SAVED `.items()` value must keep the key's
+    # kind: the pair metadata (`_dict_items_val_elems` with its key sets) is
+    # keyed by the C name the `.items()` call returned, and a plain
+    # assignment used to carry the value half without the key half, so the
+    # saved list read as str-keyed — slot 0 through `mojo_list_get_str`,
+    # handing a tuple key's header bytes to `print` as text and a `True`
+    # key back as `1`, while the direct `for k, v in d.items():` loop was
+    # correct. Measured with `tools/pydiff.py`, one file per shape below;
+    # every line is CPython's own output on the same program. The `sorted`
+    # arm pins the same boundary at the builtin: a saved items list sorted
+    # by pair POINTERS (kind 0) for every key domain.
+    test_gimple_matches_cpython("gimple_saved_dict_items_pair_keeps_the_key_kind", """\
+def show_pairs(pairs):
+    for k, v in pairs:
+        print("param", k, v)
+
+def show_keys(ks):
+    for k in ks:
+        print("keys", k)
+
+def main():
+    t = {}
+    t[(1, 2)] = "x"
+    t[(0, 9)] = "y"
+    t_items = t.items()
+    for k, v in t_items:
+        print(k, v)
+    for k, v in t.items():
+        print(k, v)
+    t2 = t_items
+    for k, v in t2:
+        print(k, v)
+    print([(k, v) for k, v in t_items])
+    tk, tv = list(t_items)[0]
+    print(tk, tv)
+    show_pairs(t.items())
+    show_keys(t.keys())
+    b = {}
+    b[True] = 10
+    b[2] = 20
+    b_items = b.items()
+    for k, v in b_items:
+        print(k, v)
+    for k, v in b.items():
+        print(k, v)
+    show_pairs(b.items())
+    show_keys(b.keys())
+    bo = {True: 10, False: 20}
+    bo_items = bo.items()
+    for k, v in bo_items:
+        print(k, v)
+    i = {2: "b", 1: "a"}
+    i_items = i.items()
+    for k, v in i_items:
+        print(k, v)
+    for k, v in sorted(i_items):
+        print(k, v)
+    s = {"b": 2, "a": 1, "c": 3}
+    s_items = s.items()
+    for k, v in s_items:
+        print(k, v)
+    for k, v in sorted(s_items):
+        print(k, v)
+    for k, v in sorted(t_items):
+        print(k, v)
 main()
 """)
 
