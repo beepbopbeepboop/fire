@@ -25,6 +25,20 @@ old `== 'int64_t'` / `== 'char *'` comparisons answer False for a
 `Type` as for its spelling (stage 4's bridge, `_as_type`). The string
 cases pass before and after and pin that the migration preserved them.
 
+The same pin for the PEP 750 t-string sites migrated when the ratchet
+went red again at bc40b63501 (landed on master as 6782f7c81, predicates
+`TypeLattice.is_tstr_template` / `is_tstr_interpolation`):
+
+  - `emit_infra._stringify_value`: `et == 'MojoTStrTemplate *'` became
+    `is_tstr_template(et)` (and likewise for the interpolation handle)
+  - `emit_resolve._repr_value`: the same two handle tests
+
+`test_type_lattice_predicates.py` pins those predicates in isolation,
+but not which predicate these sites chose: swapping template for
+interpolation would keep the census at 0, keep both predicates correct,
+and print a Template through `mojo_interpolation_repr`. These cases pin
+the sites directly, in both spellings.
+
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -36,7 +50,8 @@ sys.path.insert(0, HERE)
 
 import mojo.ir.types as gir_types
 from mojo.backend_gimple.emit_calls import _unknown_or_fits
-from mojo.backend_gimple.emit_infra import _mg_arm_guard
+from mojo.backend_gimple.emit_infra import _mg_arm_guard, _stringify_value
+from mojo.backend_gimple.emit_resolve import _repr_value
 
 
 def main() -> int:
@@ -115,6 +130,42 @@ def main() -> int:
           lambda: _mg_arm_guard('double', 'int64_t'), None)
     check("_mg_arm_guard(None, 'int64_t')",
           lambda: _mg_arm_guard(None, 'int64_t'), None)
+
+    # The PEP 750 t-string dispatch sites. A fake gen whose `_call_expr`
+    # names the runtime helper it was asked for, so the chosen predicate
+    # is observable without compiling anything. `enode` stays None, so
+    # neither site reaches a gen method before its handle arms.
+    class _FakeGen:
+        def _call_expr(self, _ret, fn, args):
+            return '%s(%s)' % (fn, ','.join(v for _t, v in args))
+
+    _gen = _FakeGen()
+    _tmpl_ty = gir_types.type_named('MojoTStrTemplate *')
+    _interp_ty = gir_types.type_named('MojoTStrInterpolation *')
+    check("_stringify_value('MojoTStrTemplate *', 'tmpl')",
+          lambda: _stringify_value(_gen, 'MojoTStrTemplate *', 'tmpl'),
+          'mojo_template_repr(tmpl)')
+    check("_stringify_value(Type('MojoTStrTemplate *'), 'tmpl')",
+          lambda: _stringify_value(_gen, _tmpl_ty, 'tmpl'),
+          'mojo_template_repr(tmpl)')
+    check("_stringify_value('MojoTStrInterpolation *', 'interp')",
+          lambda: _stringify_value(_gen, 'MojoTStrInterpolation *', 'interp'),
+          'mojo_interpolation_repr(interp)')
+    check("_stringify_value(Type('MojoTStrInterpolation *'), 'interp')",
+          lambda: _stringify_value(_gen, _interp_ty, 'interp'),
+          'mojo_interpolation_repr(interp)')
+    check("_repr_value('MojoTStrTemplate *', 'tmpl')",
+          lambda: _repr_value(_gen, 'MojoTStrTemplate *', 'tmpl'),
+          'mojo_template_repr(tmpl)')
+    check("_repr_value(Type('MojoTStrTemplate *'), 'tmpl')",
+          lambda: _repr_value(_gen, _tmpl_ty, 'tmpl'),
+          'mojo_template_repr(tmpl)')
+    check("_repr_value('MojoTStrInterpolation *', 'interp')",
+          lambda: _repr_value(_gen, 'MojoTStrInterpolation *', 'interp'),
+          'mojo_interpolation_repr(interp)')
+    check("_repr_value(Type('MojoTStrInterpolation *'), 'interp')",
+          lambda: _repr_value(_gen, _interp_ty, 'interp'),
+          'mojo_interpolation_repr(interp)')
 
     for b in bad:
         print('  FAIL  ' + b)
