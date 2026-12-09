@@ -1,4 +1,4 @@
-SPLIT: GPU_offload_validation_nvidia-part3b, GPU_offload_validation_nvidia-part3c. Part 3a (the `max.gpu.host` module shims, both interpreter and compiled paths) landed 2026-12-08 and its doc was deleted.
+SPLIT: GPU_offload_validation_nvidia-part3b, GPU_offload_validation_nvidia-part3c. Part 3a (the `max.gpu.host` module shims, both interpreter and compiled paths) landed 2026-12-08 and its doc was deleted. Part 3b (`DevicePassable`/`DeviceTypeEncoder`) landed 2026-12-08, pinned by `test_gpu_offload_validation_part3b.py`, and its doc was deleted too.
 # GPU: offload validation for NVIDIA-target modular test cases (category C)
 
 ## Symptom
@@ -60,8 +60,8 @@ Parts 5-8 fixed and their docs deleted. Remaining open work: parts 3-4 (blocked 
 | `compile_offload_unbound_param_error.mojo` | ✅ Fixed (parts 5-6): under-supplied specialization emits `failed to infer parameter 'y'` on both paths. | `feasible-without-gpu-backend` | ✅ done |
 | `compile_offload_missing_symbol_error.mojo` | ✅ Fixed (part 7): `compile_info` refuses unsliceable runtime-pointer kernel with `cannot slice out exported symbol`. | `feasible-without-gpu-backend` | ✅ done |
 | `compile_offload_bundle_order.mojo` | 🎯 `max.gpu.host` resolves (part 3a); needs A100 target + NVPTX/bundling. | `modular-target-specific` | 🎯 see this doc |
-| `enqueue_function_device_passable_closure_arg_error.mojo` | 🔒 Blocked (parts 3b/3c): `from max.gpu.host import DeviceContext` now resolves on both paths (part 3a); needs MAX runtime + device encoding/layout. | `feasible-without-gpu-backend` (validation itself is elaboration-side) | 🔒 blocked |
-| `enqueue_function_device_passable_closure_arg_layout_error.mojo` | 🔒 Blocked (parts 3b/3c): `max` import resolves (part 3a); no `DevicePassable`/`DeviceTypeEncoder` support. | `feasible-without-gpu-backend` | 🔒 blocked |
+| `enqueue_function_device_passable_closure_arg_error.mojo` | 🔒 Blocked (part 3c): the `max` import resolves (part 3a) and `DevicePassable`/`DeviceTypeEncoder` give device encoding/layout sizes (part 3b); needs the MAX runtime and enqueue-time argument validation. | `feasible-without-gpu-backend` (validation itself is elaboration-side) | 🔒 blocked |
+| `enqueue_function_device_passable_closure_arg_layout_error.mojo` | 🔒 Blocked (part 3c): `max` import resolves (part 3a); device encoding size vs host layout size are computable via `DeviceTypeEncoder` (part 3b); no enqueue-time layout check yet. | `feasible-without-gpu-backend` | 🔒 blocked |
 | `sanitize_address.mojo` | 🎯 `fire`: exit 245, no ASAN report. Modular marks `UNSUPPORTED: asan`. | `modular-target-specific` | 🎯 see this doc |
 | `sanitize_address_inlined.mojo` | 🎯 `fire`: exit 245, `argv: unavailable in compiled mode`. | `modular-target-specific` | 🎯 see this doc |
 | `op_with_unsupported_type_error.mojo` | ✅ Fixed host paths (part 8): refuses conversion/operation, exit 1, no traceback. 🎯 NVPTX half untested. | host: `feasible-without-gpu-backend`; NVPTX: target-specific | ✅ host done · 🎯 NVPTX |
