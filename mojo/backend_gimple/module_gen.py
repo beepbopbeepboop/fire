@@ -10072,6 +10072,17 @@ def _gmp_assign_struct_cnames(self, all_struct_defs: list) -> None:
                 # cname_of_name` (set above) and leaves a claimed name
                 # alone, so later modules cannot restore the phantom.
                 self.struct_field_types[_sname] = {}
+            # The same takeover for a hardcoded self-host row (`Token`,
+            # `Scope`, ... `_gmp_selfhost_ast_layouts`): a class from a module
+            # other than the compiler's own that claims the bare name owns it,
+            # so the row is cleared and the field pass writes this class's
+            # fields from scratch. Without it, a root-level user `Token` got
+            # the compiler's `value`/`line`/`col` merged into its own layout.
+            _shl = self._selfhost_layout_home if hasattr(self, '_selfhost_layout_home') else {}
+            if _sname in _shl and _shome and (
+                    _sanitize_cname_qualifier(_shome)
+                    != _sanitize_cname_qualifier(_shl[_sname])):
+                self.struct_field_types[_sname] = {}
             continue
         if _owner is s:
             self._struct_cname_by_id[_sid] = _sname
@@ -10547,11 +10558,59 @@ def _gmp_apply_gimplegen_sigs(self, _gg_sigs) -> None:
                     _gg_et[_ef] = _ect
 
 
+def _selfhost_layout_claimed_elsewhere(self, name: str) -> bool:
+    """True when a module OTHER than the compiler's own already holds `name`'s
+    bare C name, so a hardcoded self-host row for `name` would overwrite that
+    module's layout with the compiler's.
+
+    The claim is read from the shared `_struct_name_owner` / `_struct_home_
+    by_id`, so a sibling the root compiles inline (and claims before this
+    call's rows are written) is seen here. A home-less claimant is the
+    first-wins fusion case the collision pass already models, not a foreign
+    module, so it does not count."""
+    _owner = self._struct_name_owner.get(name)
+    if _owner is None:
+        return False
+    _home = self._struct_home_by_id.get(id(_owner), '')
+    if not _home:
+        return False
+    return (_sanitize_cname_qualifier(_home)
+            != _sanitize_cname_qualifier(self._selfhost_layout_home[name]))
+
+
 def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
     """Self-hosting only: register the compiler's own AST-node struct layouts.
 
-    One pass of `gen_module_impl`, which calls this once."""
+    One pass of `gen_module_impl`, which calls this once.
+
+    These rows describe the compiler's OWN classes, and they are applied to
+    every file `_is_selfhost_source_file` calls compiler source -- any
+    root-level `*.py`, not only the compiler's modules. So a user class that
+    shares a row's bare name (`Token`, `Scope`, ...) must not merge with the
+    row: the collision pass gives it the name (`_gmp_assign_struct_cnames`),
+    and a row whose name another module has already claimed is left out here
+    and restored to that module's layout after the rows are written."""
+    self._selfhost_layout_home = {}
+    _elsewhere: dict = {}
     if _is_selfhost_file:
+        # Bare name -> the compiler module that owns the real class ('' for a
+        # C runtime type no `.py` defines, so any Python claimant is foreign).
+        self._selfhost_layout_home = {
+            'Token': 'fire_compiler', 'Parser': 'fire_compiler',
+            'Scope': 'myinterpreter', 'ReturnValue': 'myinterpreter',
+            'BreakException': 'myinterpreter', 'ContinueException': 'myinterpreter',
+            'MojoFunction': 'myinterpreter', 'Interpreter': 'myinterpreter',
+            'MojoClass': 'myinterpreter', 'MojoInstance': 'myinterpreter',
+            'BoundMethod': 'myinterpreter', 'BoundClassMethod': 'myinterpreter',
+            'MojoOverloadSet': 'myinterpreter', '_MojoBoundComptimeFunction': 'myinterpreter',
+            '_AutoStubValue': 'myinterpreter', '_AutoStubNamespace': 'myinterpreter',
+            'WordFacts': 'mojo_middle_valueinfo',
+            '_MojoSortFn': '', '_MojoSortPartial': '', '_ComplexFloat': '',
+            '_MojoComplex': '', '_AutoStubCheckNamespace': '',
+        }
+        for _hn in self._selfhost_layout_home:
+            if _selfhost_layout_claimed_elsewhere(self, _hn):
+                _elsewhere[_hn] = self.struct_field_types.get(_hn)
         self.struct_field_types['Scope'] = {
             'parent': 'Scope *',
             'vars': 'MojoDict *',
@@ -10854,6 +10913,13 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
         self.struct_boxed_fields['UnaryOp'] = {'operand'}
         self.struct_boxed_fields['TernaryExpr'] = {'condition', 'then_val', 'else_val'}
         self.struct_boxed_fields['MemberExpr'] = {'obj'}
+    # Put back the layout of every row whose name another module had already
+    # claimed (see the docstring above): the rows were written over it.
+    for _hn, _prior in _elsewhere.items():
+        if _prior is None:
+            self.struct_field_types.pop(_hn, None)
+        else:
+            self.struct_field_types[_hn] = _prior
 
 
 def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
