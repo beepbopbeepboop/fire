@@ -1634,7 +1634,7 @@ typedef struct {
                        * `_list_word_push`'s growable buffer, whose `kinds`
                        * points 8 bytes INTO the allocation (the header holds
                        * its capacity). Never realloc/free a 2 directly: the
-                       * grow path (`_kinds_append`) copies through the
+                       * grow path (`_list_word_push`) copies through the
                        * capacity header instead. */
     void   **boxes;   /* lazily allocated, one entry per list element */
     /* How to REPR one element of this list, or NULL. Same "the information
@@ -18679,47 +18679,9 @@ int64_t mojo_list_delitem(MojoList *l, int64_t idx) {
     return mojo_list_pop_at(l, idx);
 }
 
-/* Append `n` kind bytes to `r`'s kinds string, growing it. A no-op when the
- * row has no kinds at all: a list that never recorded any must not start
- * recording on an append (the runtime's fallback for an undescribed slot is
- * 'i', and inventing bytes here would describe slots the codegen never
- * committed to). Copy-on-write: a shared (unowned) buffer is copied first, so
- * growth only ever touches a private buffer. */
-static void _kinds_append(_KindRow *r, const char *bytes, int64_t n) {
-    if (!r || !r->kinds || !bytes || n <= 0) return;
-    size_t cur = strlen(r->kinds);
-    if (r->owned == 2) {
-        char *buf = r->kinds;
-        int64_t cap = *(int64_t *)(buf - 8);
-        if ((int64_t)cur + n + 1 > cap) {
-            int64_t ncap = cap * 2;
-            if (ncap < (int64_t)cur + n + 1) ncap = (int64_t)cur + n + 1;
-            ncap += 8;
-            char *nb = (char *)malloc((size_t)ncap + 8);
-            if (!nb) return;
-            *(int64_t *)nb = ncap;
-            memcpy(nb + 8, buf, cur);
-            free(buf - 8);
-            r->kinds = nb + 8;
-        }
-    } else if (!r->owned) {
-        char *priv = (char *)malloc(cur + (size_t)n + 1);
-        if (!priv) return;
-        memcpy(priv, r->kinds, cur);
-        r->kinds = priv;
-        r->owned = 1;
-    } else {
-        char *nb = (char *)realloc(r->kinds, cur + (size_t)n + 1);
-        if (!nb) return;
-        r->kinds = nb;
-    }
-    memcpy(r->kinds + cur, bytes, (size_t)n);
-    r->kinds[cur + (size_t)n] = '\0';
-}
-
 void mojo_list_extend(MojoList *dst, MojoList *src) {
     if (!dst || !src) return;
-    /* Checked here rather than left to mojo_list_append_int below: an EMPTY
+    /* Checked here rather than left to the copy loop below: an EMPTY
      * src would otherwise append nothing and return without ever reaching
      * the guard, so `t.extend([])` on a tuple would succeed. */
     mojo_require_mutable_list(dst, "extend");
@@ -18733,33 +18695,44 @@ void mojo_list_extend(MojoList *dst, MojoList *src) {
         mojo_list_free(cp);
         return;
     }
-    for (int64_t i = 0; i < src->len; i++)
-        mojo_list_append_int(dst, src->data[i]);
+    /* Copy each slot under the kind THAT SLOT has: the source's own row byte
+     * where it describes the slot, else the kind derived from what the word
+     * holds — `mojo_list_concat`'s rule, applied per append. The old shape
+     * (every slot through a plain `mojo_list_append_int`, then the source's
+     * whole kinds row laid over the result in one bulk inherit) is wrong in
+     * both directions since the row invariants moved: a plain append now
+     * keeps an EXISTING row in step (67466c398), so a dst WITH a row got one
+     * 'i' byte per copied slot AND the source's bytes on top — the row ran
+     * past the list and every copied slot read as 'i', a str slot printing
+     * its pointer decimal (`containers/07`'s `xs.extend([3, ""])`); and an
+     * all-int list records no row (be2d55e0e), so a dst WITHOUT a row got
+     * the source's row VERBATIM, which describes only the source's slots —
+     * `xs = [1]; xs.extend(["z"])` ended with the 1-slot row "p" over 2
+     * slots: slot 0 read as a str pointer, slot 1 as an int.
+     * `_list_word_push` is the aligned append: it grows the private buffer,
+     * copies a shared/pooled row before writing it, derives dst's
+     * pre-existing undescribed slots from what they hold, and its all-int
+     * fast path (kind == prior == 'i' onto a rowless list) keeps an int
+     * extend allocation-free, exactly as the plain-append loop was. */
+    const char *srk = mojo_list_get_kinds(src);
+    size_t srk_len = srk ? strlen(srk) : 0;
+    for (int64_t i = 0; i < src->len; i++) {
+        char kind = ((size_t)i < srk_len && srk[i])
+                    ? srk[i] : _slot_kind_derive(src->data[i], 'i');
+        _list_word_push(dst, kind, src->data[i], 'i');
+    }
     /* `dst` now holds every slot `src` held, so `src`'s element repr describes
      * it — the same argument as `mojo_list_inherit_kinds`, which extend does
      * not call because the destination is not fresh. Only when `dst` has none:
      * a destination that was built with its own is the better answer, and a
      * mixed result (extend a list of P with a list of Q) has no single one,
-     * which is the pre-existing behaviour. */
+     * which is the pre-existing behaviour. The per-slot kinds above need no
+     * equivalent inherit: dst's row already carries one byte per copied slot,
+     * derived for dst's own pre-existing slots where the row did not describe
+     * them. */
     if (!mojo_list_repr_elem(dst, 0)) {
         _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
         if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
-    }
-    /* Inherit the source's per-slot kinds onto the destination, so a mixed
-     * literal `[0, *s]` ends up described as "i" + "pp..." instead of only
-     * "i" (which made the integer slot 0 print as None), and a pure spread
-     * `[*s]` inherits "pp..." instead of nothing. An undescribed destination
-     * with an undescribed source stays undescribed (no slot invention). */
-    {
-        _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
-        if (sr && sr->kinds) {
-            _KindRow *dr = _kinds_row((uint64_t)(uintptr_t)dst);
-            if (dr && dr->kinds) {
-                _kinds_append(dr, sr->kinds, (int64_t)strlen(sr->kinds));
-            } else {
-                mojo_list_set_kinds(dst, sr->kinds);
-            }
-        }
     }
 }
 

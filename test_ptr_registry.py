@@ -294,6 +294,100 @@ static void test_kinds_table(void) {
     assert(mojo_list_slot_kind(s, 4) == 'd');
     assert(mojo_list_len(s) == 5);
     mojo_list_free(s);
+    /* extend copies each slot under THAT slot's kind, not a blanket 'i'
+     * (the pydiff ratchet's containers/07 failure). The old shape — every
+     * slot through mojo_list_append_int, then the source's whole row laid
+     * over the result in one bulk inherit — was wrong in both directions
+     * once a plain append kept an existing row in step and an all-int list
+     * recorded no row: a dst WITH a row got one 'i' byte per copied slot
+     * AND the source's bytes on top (the row ran past the list, every
+     * copied slot read 'i', a str slot printed its pointer decimal), and a
+     * dst WITHOUT a row got the source's row verbatim, which describes only
+     * the SOURCE's slots (`xs = [1]; xs.extend(["z"])` ended with the
+     * 1-slot row "p" over 2 slots). */
+    MojoList *d1 = mojo_list_new();
+    mojo_list_append_int(d1, 1);                       /* no row: all int */
+    MojoList *s1 = mojo_list_new();
+    mojo_list_append_str(s1, "z");
+    mojo_list_set_kinds(s1, "p");
+    mojo_list_extend(d1, s1);
+    assert(mojo_list_len(d1) == 2);
+    assert(mojo_list_get_kinds(d1) && strcmp(mojo_list_get_kinds(d1), "ip") == 0);
+    assert(mojo_list_slot_kind(d1, 0) == 'i' && mojo_list_slot_kind(d1, 1) == 'p');
+    assert(mojo_list_get_int(d1, 0) == 1);
+    mojo_list_free(s1);
+    /* A dst that HAS a (shared, pool) row: the copied slots extend it one
+     * byte each, the row ends at exactly the list's length, and the shared
+     * buffer is copied before it is written. */
+    MojoList *d2 = mojo_list_new();
+    mojo_list_append_str(d2, "a");
+    mojo_list_set_kinds(d2, "p");
+    MojoList *s2 = mojo_list_new();
+    mojo_list_append_int(s2, 3);
+    mojo_list_append_str(s2, "b");
+    mojo_list_set_kinds(s2, "ip");
+    mojo_list_extend(d2, s2);
+    assert(mojo_list_len(d2) == 3);
+    assert(mojo_list_get_kinds(d2) && strcmp(mojo_list_get_kinds(d2), "pip") == 0);
+    assert(mojo_list_slot_kind(d2, 0) == 'p' && mojo_list_slot_kind(d2, 1) == 'i'
+           && mojo_list_slot_kind(d2, 2) == 'p');
+    assert(mojo_list_get_int(d2, 1) == 3);
+    mojo_list_free(s2);
+    /* An int extend onto an int dst stays rowless: the all-int fast path,
+     * no allocation — the "no row = all int" invariant survives extend. */
+    uint64_t used_e = _reg_kinds.used;
+    MojoList *d3 = mojo_list_new();
+    mojo_list_append_int(d3, 1);
+    MojoList *s3 = mojo_list_new();
+    mojo_list_append_int(s3, 2);
+    mojo_list_append_int(s3, 3);
+    mojo_list_extend(d3, s3);
+    assert(mojo_list_len(d3) == 3);
+    assert(mojo_list_get_int(d3, 1) == 2 && mojo_list_get_int(d3, 2) == 3);
+    assert(mojo_list_get_kinds(d3) == NULL);
+    assert(_reg_kinds.used == used_e);
+    mojo_list_free(s3);
+    /* Self-extend still terminates and doubles, with and without a row. */
+    MojoList *d4 = mojo_list_new();
+    mojo_list_append_int(d4, 9);
+    mojo_list_extend(d4, d4);
+    assert(mojo_list_len(d4) == 2);
+    assert(mojo_list_get_int(d4, 0) == 9 && mojo_list_get_int(d4, 1) == 9);
+    assert(mojo_list_get_kinds(d4) == NULL);
+    mojo_list_free(d4);
+    MojoList *d5 = mojo_list_new();
+    mojo_list_append_int(d5, 1);
+    mojo_list_append_str(d5, "s");
+    mojo_list_set_kinds(d5, "ip");
+    mojo_list_extend(d5, d5);
+    assert(mojo_list_len(d5) == 4);
+    assert(mojo_list_get_kinds(d5) && strcmp(mojo_list_get_kinds(d5), "ipip") == 0);
+    assert(mojo_list_slot_kind(d5, 2) == 'i' && mojo_list_slot_kind(d5, 3) == 'p');
+    mojo_list_free(d5);
+    /* An EMPTY extend describes nothing: the destination keeps exactly the
+     * row it had (the old bulk inherit set the source's row over a dst that
+     * copied no slots at all). */
+    MojoList *d6 = mojo_list_new();
+    mojo_list_append_str(d6, "q");
+    mojo_list_set_kinds(d6, "p");
+    MojoList *s6 = mojo_list_new();
+    mojo_list_extend(d6, s6);
+    assert(mojo_list_len(d6) == 1);
+    assert(mojo_list_get_kinds(d6) && strcmp(mojo_list_get_kinds(d6), "p") == 0);
+    mojo_list_free(s6);
+    mojo_list_free(d6);
+    /* ...and a dst with NO row stays rowless. */
+    MojoList *d7 = mojo_list_new();
+    mojo_list_append_int(d7, 4);
+    MojoList *s7 = mojo_list_new();
+    mojo_list_extend(d7, s7);
+    assert(mojo_list_len(d7) == 1);
+    assert(mojo_list_get_kinds(d7) == NULL);
+    mojo_list_free(s7);
+    mojo_list_free(d7);
+    mojo_list_free(d3);
+    mojo_list_free(d2);
+    mojo_list_free(d1);
 }
 
 static void test_list_inline(void) {
