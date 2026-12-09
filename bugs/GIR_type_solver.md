@@ -376,4 +376,17 @@ Pure unit tests, with no compile:
     need a dump that compiles those modules to be compared at all.
   - S3 can start on the 141 `refined` rows (the first function whose return the backend takes from the solver, under
     `tools/c_oracle.py check`), since the gate it names is met on the corpus measured.
+- 2026-12-09: **S3 first landing** (`3d1092df7`). `emit_funcs._adopt_solver_refinement`, called from `_record_home_def_return_type`
+  (which the three inference passes and `gen_func` all go through), makes the backend take the solver's return ctype when the
+  row is `refined` (the backend measured the boxed word, the solver knows a pointer or `_Bool`) for an unannotated function the
+  solver knows; `weak`, `conflict`, annotated and unsolved rows keep the measured type. The ledger counts `adopted`
+  (`FIRE_TSOLVE_LEDGER=<file>`). Checked: `test_tsolve.py` 106/106 (`AdoptRefinement`), `compile_stdlib.py` FAILED 0,
+  `build_stdlib_dylib.py` 0 skips (all CAS hits, so it does not exercise this), the stage-1/stage-2-cc rebuild 4/4 with the
+  compiled compiler dumping `module_shared.py`/`emit_funcs.py` clean, and a two-module build whose `str | None` returns
+  (`helper.pick`) are adopted and print what CPython prints, while an int-valued dict lookup stays `dyn`.
+  - Remaining for S3: the 76 `erased` rows (the solver says `dyn`, the backend a pointer: the function must return the boxed
+    word, which changes every caller and so needs the whole-closure `bootstrap-verify` byte-identity run, not yet done on this
+    change); then deleting `_gmp_infer_return_types*` once the closure's `adopted` + `same` covers every unannotated function.
+    `tools/tsolve_report.py` against a fresh `stage1/fire.ci` gives the new REFINED count (it should drop toward 0).
+  - S4-S6 not started.
 
