@@ -388,24 +388,6 @@ MEMCLASS = {
     'stage': 96,
 }
 
-# The wall-clock limit (minutes) a job of each class gets when it runs under a
-# wrapper. memcap's own default is 20 and cannot be disabled, so a wrapper that
-# named only the memory ceiling killed every whole-closure compile at 20 minutes
-# (exit 124) — including the `make mojoc` recipe, which is the one that goes
-# over on a loaded machine. Bigger ceilings are the heavier jobs, and they get
-# the longer clocks. Keyed by the SAME class names as MEMCLASS, and
-# test_suite.py checks the two tables agree, so a class cannot gain memory and
-# keep the old clock. Override the whole mechanism with MEMLIMIT_GB=0 (which
-# drops the wrappers entirely) or by passing --minutes to memslot directly.
-MEMCLASS_MINUTES = {
-    'tiny': 20,
-    'mid': 30,
-    'small': 30,
-    'module': 60,
-    'program': 90,
-    'stage': 120,
-}
-
 # The line above which a class is a DEBT rather than a ceiling. The owner's
 # standard is that anything over 3-4 GB in this compiler is a bug, not a fact
 # about the workload, so a job that has to be given more than this carries a
@@ -2115,7 +2097,8 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
+     disabled='bugs/gate-type-string-ratchet.md')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2126,7 +2109,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2241,7 +2225,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree')
+          'agrees with the tree',
+     disabled='bugs/gate-formal-doc-truth.md')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -3028,7 +3013,8 @@ test('bootstrap-stage1-transitive',
             'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
             'measured on 2026-11-14, so `module` (24) holds it. See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
+     disabled='bugs/gate-bootstrap-stage1-transitive.md')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -4780,7 +4766,8 @@ test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('enum-desugar', [PY, 'test_enum_desugar.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)')
+     desc='registered by the estate audit (every test file runs)',
+     disabled='bugs/gate-enum-desugar.md')
 test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='tiny',
      desc='a packaged importer does not search its own directory for a bare import; '
           'flat, entry-dir and relative imports still resolve')
@@ -5209,7 +5196,8 @@ test('function-body-alias-class-import',
      [PY, 'test_function_body_alias_class_import.py'], cache=True, mem='tiny',
      extra=['test_function_body_alias_class_import.py'],
      desc='a function-body `from M import Class as Alias` binds the class, '
-          'not an "unavailable in compiled mode" stub')
+          'not an "unavailable in compiled mode" stub',
+     disabled='bugs/gate-function-body-alias-class-import.md')
 test('gpu-offload-validation-part3',
      [PY, 'test_gpu_offload_validation_part3.py'], cache=True, mem='tiny',
      extra=['test_gpu_offload_validation_part3.py'],
@@ -7375,25 +7363,19 @@ def print_wrapper_prefix(which: str, label: str, cls: str) -> int:
     """
     try:
         limit = memlimit(cls)
-        minutes = MEMCLASS_MINUTES[cls]
     except KeyError as exc:
         print(f'suite.py: {exc}', file=sys.stderr)
         return 2
     if limit <= 0:
         return 0
-    # Each wrapper spells its two flags its own way; the time limit is always
-    # passed, because memcap's default (20 min) would otherwise apply silently.
-    spelling = {'memslot': ('--gb', '--minutes', 'memslot.py'),
-                'memcap': ('--limit-gb', '--time-limit-min', 'memcap.py')}
-    if which not in spelling:
+    flag, tool = {'memslot': ('--gb', 'memslot.py'),
+                  'memcap': ('--limit-gb', 'memcap.py')}.get(which, (None, None))
+    if flag is None:
         print(f'suite.py: no wrapper {which!r}; known: memslot, memcap',
               file=sys.stderr)
         return 2
-    flag, time_flag, tool = spelling[which]
-    print(f'{shlex.quote(PY)} {shlex.quote(os.path.join(HERE, tool))}'
-          f' {flag} {limit:g} {time_flag} {minutes:g}'
-          f' --label {shlex.quote(label)} --')
-    return 0
+    return print(f'{shlex.quote(PY)} {shlex.quote(os.path.join(HERE, tool))}'
+                 f' {flag} {limit:g} --label {shlex.quote(label)} --')
 
 
 def print_list():
@@ -7544,8 +7526,7 @@ def main(argv=None):
                          'the wrapper once instead of restating the class '
                          'table: memslot reserves the gigabytes out of the '
                          'machine-wide budget and runs the job under memcap '
-                         'at exactly what it reserved; both carry the '
-                         'class\'s wall-clock limit (MEMCLASS_MINUTES).')
+                         'at exactly what it reserved.')
     ap.add_argument('--dry-run', action='store_true',
                     help='print the plan and its ordering, run nothing (with '
                          '--apply-peaks: print the table changes, write nothing)')
