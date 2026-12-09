@@ -3417,7 +3417,15 @@ def _emit_reflection_dispatch(self, parts):
                "    { char *_bx = mojo_repr_box(val); if (_bx) return _bx; }\n"
                "    int64_t _tag = mojo_read_type_tag_safe(val);\n")
             + f"{tag_cases_repr_elem}\n"
-            + ("    return mojo_repr_str((char *)(intptr_t)val);\n"
+            # A word above the guard is a string ONLY when the sound membership
+            # test says so (a live heap block or a registered literal). The
+            # range test alone accepts every integer in [2^31, 2^47), and
+            # `mojo_repr_str` on a bare int64_t such as 100000 is a wild read.
+            # A row-less all-int list (`list(d.keys())`, `sorted(<set>)`) reaches
+            # this walker with exactly such words, so the word that fails the
+            # test falls through to `mojo_repr_int`, the answer for an integer.
+            + ("    if (mojo_boxed_is_str(val))\n"
+               "      return mojo_repr_str((char *)(intptr_t)val);\n"
                "  }\n"
                "  return mojo_repr_int(val);\n"
                "}\n"
