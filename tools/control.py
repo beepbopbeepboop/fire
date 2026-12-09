@@ -711,7 +711,18 @@ def cmd_enqueue(a):
     if os.path.exists(os.path.join(qdir(), a.name + ".json")):
         sys.exit("task %s is already queued; a second enqueue would overwrite it (use free_task_name)" % a.name)
     # a task queued without --pool runs on whichever slot is free first (see refill); --pool only prefers one
-    meta = json.loads(a.meta) if getattr(a, "meta", None) else {}
+    # META arrives two ways: the CLI --meta flag is a JSON STRING, but in-process callers hand the
+    # queued item's meta as a DICT straight through the Namespace (integrate.py's proof review,
+    # bounce's re-queue) — json.loads on a dict is a TypeError that takes the whole land() pass
+    # down with it (measured 2026-12-08: five hours of no landings, master moving only on the
+    # controller's own commits). Accept both, and neither.
+    raw_meta = getattr(a, "meta", None)
+    if isinstance(raw_meta, dict):
+        meta = raw_meta
+    elif raw_meta:
+        meta = json.loads(raw_meta)
+    else:
+        meta = {}
     item = dict(name=a.name, claims=a.claim, base=a.base, task=task, files=a.file, needs=a.needs or [],
                 added=time.time(), pool=getattr(a, "pool", None), only=bool(getattr(a, "only", False)),
                 cls=getattr(a, "cls", None), meta=meta)

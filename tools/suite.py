@@ -4762,6 +4762,11 @@ test('control-probe-backoff', [PY, 'tools/test_control_probe_backoff.py'], mem='
           'now, the owner\'s); an answering tier lifts its ban at once and resets the backoff; '
           'expired and non-daily bans are not probed; a model removed from the pool loses its '
           'ledger row')
+test('control-enqueue-meta', [PY, 'tools/test_control_enqueue_meta.py'], mem='tiny',
+     desc='cmd_enqueue takes meta two ways and both must work: the CLI --meta flag is a JSON '
+          'STRING, the in-process callers (integrate.py\'s proof review, bounce\'s re-queue) hand '
+          'a DICT through the Namespace — json.loads on a dict crashed seven land() passes and '
+          'stalled every landing for five hours (2026-12-08); absent means {}')
 test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
@@ -5436,7 +5441,7 @@ BUCKETS = {
     # property of the tests, not something a category boundary should rely on.
     # Run them explicitly: `make check-orchestrator`.
     'orchestrator': ['dead-worker-state', 'gate-files', 'land-doc', 'done-ratchet-landing', 'refill-claim-blocked',
-                     'control-probe-backoff', 'swarm-reclass-busy-set', 'swarm-replan', 'swarm-rescue', 'swarm-why',
+                     'control-enqueue-meta', 'control-probe-backoff', 'swarm-reclass-busy-set', 'swarm-replan', 'swarm-rescue', 'swarm-why',
                      'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.
