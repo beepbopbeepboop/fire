@@ -1748,6 +1748,74 @@ const char *mojo_list_get_kinds(MojoList *l)
     return r ? r->kinds : NULL;
 }
 
+static void _kinds_forget(uint64_t addr);
+
+/* ── The row invariant ────────────────────────────────────────────────────
+ * A row exists only when it says something a missing row would not:
+ *   (a) its kinds string holds a byte other than 'i', or
+ *   (b) it carries a box cache (`boxes`), or
+ *   (c) it carries an element repr (`repr_fn`).
+ * An all-'i' kinds string is the int fallback every reader already applies
+ * to an uncovered slot, so it is never stored: a list of ints costs no row
+ * and no `_reg_kinds` entry (the table's 40-byte rows are the constant factor
+ * the set-of-ints workloads paid for). `_kinds_prune` restores this after any
+ * write that could break it; the writers below call it rather than each
+ * re-deriving the rule. */
+
+/* True when every slot a kinds string describes is 'i' (NULL and "" too). */
+static int _kinds_all_int(const char *k)
+{
+    if (!k) return 1;
+    for (; *k; k++)
+        if (*k != 'i') return 0;
+    return 1;
+}
+
+/* Free the row's kinds buffer per its ownership and clear it. */
+static void _kinds_release_buf(_KindRow *r)
+{
+    if (r->kinds) {
+        if (r->owned == 2)
+            free(r->kinds - 8);
+        else if (r->owned == 1)
+            free(r->kinds);
+    }
+    r->kinds = NULL;
+    r->owned = 0;
+}
+
+/* Restore the invariant for `addr`'s row, dropping it when nothing is left.
+ * An all-'i' string is released (not kept: it is the fallback); a row left
+ * with no kinds, no box cache and no element repr is forgotten. */
+static void _kinds_prune(uint64_t addr)
+{
+    _KindRow *r = _kinds_row(addr);
+    if (!r) return;
+    if (r->kinds && _kinds_all_int(r->kinds)) _kinds_release_buf(r);
+    if (!r->kinds && !r->boxes && !r->repr_fn) _kinds_forget(addr);
+}
+
+/* Give `r` a PRIVATE kinds string covering at least `len` slots, padding with
+ * 'i' (the fallback every uncovered slot reads as). A string already owned
+ * here and long enough is kept as it is. Copy-on-write: a shared string-pool
+ * constant is never mutated. Returns 0 on allocation failure, with `r`
+ * unchanged. */
+static int _kinds_private(_KindRow *r, size_t len)
+{
+    size_t n = r->kinds ? strlen(r->kinds) : 0;
+    if (r->owned != 0 && n >= len) return 1;
+    size_t cap = n > len ? n : len;
+    char *priv = (char *)malloc(cap + 1);
+    if (!priv) return 0;
+    if (n) memcpy(priv, r->kinds, n);
+    memset(priv + n, 'i', cap - n);
+    priv[cap] = '\0';
+    _kinds_release_buf(r);
+    r->kinds = priv;
+    r->owned = 1;
+    return 1;
+}
+
 /* Update ONE slot's kind byte when a typed setter stores a value of a
  * DIFFERENT kind than the list's description (2026-10-21, part 4, further,
  * test_python_object: `ll[1] = "nomnomnom"` into the `[1, 2, 3, "food"]`
@@ -1756,30 +1824,42 @@ const char *mojo_list_get_kinds(MojoList *l)
  * string). Copy-on-write: the kinds string may be a shared string-pool
  * constant (two same-shaped literals share one pool entry), so the first
  * kind-CHANGING write takes a private copy; a buffer this row already owns
- * is mutated in place. Same-kind writes (the common case) and undescribed
- * lists touch nothing. */
+ * is mutated in place. Same-kind writes (the common case) touch nothing.
+ *
+ * A list with NO row is all-int by the invariant, so a non-'i' store creates
+ * the row here: every earlier slot is 'i', which is exactly what the padding
+ * in `_kinds_private` writes. */
 static void _kinds_set_byte(MojoList *l, int64_t idx, char kind) {
     if (!l || idx < 0) return;
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (!r || !r->kinds) return;
-    size_t li = (size_t)idx;
-    if (!r->kinds[li] || r->kinds[li] == kind) return;
+    uint64_t addr = (uint64_t)(uintptr_t)l;
+    _KindRow *r = _kinds_row(addr);
+    size_t cur = (r && r->kinds) ? strlen(r->kinds) : 0;
+    char old = (size_t)idx < cur ? r->kinds[idx] : 'i';
+    if (old == kind) return;
+    int fresh = 0;
+    r = _kinds_row_for_write(addr, &fresh);
+    size_t want = (size_t)idx + 1;
+    if ((size_t)l->len > want) want = (size_t)l->len;
+    if (!_kinds_private(r, want)) { _kinds_prune(addr); return; }
     /* The slot's per-slot BOX (mojo_list_get_boxed's cache) holds the OLD
      * kind and the old bits; a kind change must drop it, exactly as
      * `_kinds_remove_byte` does. `xs[0] = 5` on a float slot used to leave
      * the double box in place for every later read. */
-    if (r->boxes) r->boxes = NULL;
-    if (r->owned != 0) {
-        r->kinds[li] = kind;
-        return;
-    }
-    size_t n = strlen(r->kinds) + 1;
-    char *priv = (char *)malloc(n);
-    if (!priv) return;
-    memcpy(priv, r->kinds, n);
-    priv[li] = kind;
-    r->kinds = priv;
-    r->owned = 1;
+    if (r->boxes) { free(r->boxes); r->boxes = NULL; }
+    r->kinds[idx] = kind;
+    _kinds_prune(addr);
+}
+
+/* Materialise the kinds of an all-int row-less list as a private string of
+ * `n` slots, all 'i', so a splice or insert can record a non-'i' slot in it.
+ * Only the callers that are about to store a non-'i' byte reach this. */
+static _KindRow *_kinds_materialise(MojoList *l, size_t n)
+{
+    uint64_t addr = (uint64_t)(uintptr_t)l;
+    int fresh = 0;
+    _KindRow *r = _kinds_row_for_write(addr, &fresh);
+    if (!_kinds_private(r, n)) { _kinds_prune(addr); return NULL; }
+    return r;
 }
 
 static void _kinds_forget(uint64_t addr);
@@ -1799,24 +1879,31 @@ static void _kinds_forget(uint64_t addr);
  * The per-slot box cache is indexed by slot, so it is dropped. */
 static void _kinds_insert_byte(MojoList *l, int64_t idx, char kind) {
     if (!l || idx < 0) return;
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (!r || !r->kinds) return;
+    uint64_t addr = (uint64_t)(uintptr_t)l;
+    _KindRow *r = _kinds_row(addr);
+    /* An int into a list with no description changes nothing: every slot,
+     * the new one included, is still the int fallback. */
+    if (kind == 'i' && !(r && r->kinds)) return;
+    /* The caller has already grown the list by one slot, so the slots this
+     * row described before the insert are l->len - 1. A non-int insert into
+     * a row-less list materialises that many 'i's first. */
+    size_t before = l->len > 0 ? (size_t)l->len - 1 : 0;
+    r = _kinds_materialise(l, before);
+    if (!r) return;
     size_t n = strlen(r->kinds);
     size_t at = (size_t)idx;
     if (at > n) at = n;
     char *priv = (char *)malloc(n + 2);
-    if (!priv) return;
+    if (!priv) { _kinds_prune(addr); return; }
     memcpy(priv, r->kinds, at);
     priv[at] = kind;
     memcpy(priv + at + 1, r->kinds + at, n - at);
     priv[n + 1] = '\0';
-    if (r->owned == 2)
-        free(r->kinds - 8);
-    else if (r->owned == 1)
-        free(r->kinds);
+    _kinds_release_buf(r);
     r->kinds = priv;
     r->owned = 1;
-    if (r->boxes) r->boxes = NULL;
+    if (r->boxes) { free(r->boxes); r->boxes = NULL; }
+    _kinds_prune(addr);
 }
 
 /* Remove ONE slot's kind byte from the row, shifting the later bytes down.
@@ -1829,37 +1916,34 @@ static void _kinds_remove_byte(MojoList *l, int64_t idx) {
     if (!r || !r->kinds) return;
     size_t n = strlen(r->kinds);
     if ((size_t)idx >= n) return;
+    uint64_t addr = (uint64_t)(uintptr_t)l;
     char *priv = (char *)malloc(n + 1);
     if (!priv) return;
     memcpy(priv, r->kinds, (size_t)idx);
     memcpy(priv + idx, r->kinds + idx + 1, n - (size_t)idx);
-    if (r->owned == 2)
-        free(r->kinds - 8);
-    else if (r->owned == 1)
-        free(r->kinds);
+    _kinds_release_buf(r);
     r->kinds = priv;
     r->owned = 1;
-    if (r->boxes) r->boxes = NULL;
+    if (r->boxes) { free(r->boxes); r->boxes = NULL; }
+    _kinds_prune(addr);
 }
 
 void mojo_list_set_kinds(MojoList *l, const char *kinds)
 {
     if (!l) return;
     uint64_t addr = (uint64_t)(uintptr_t)l;
-    /* Clearing a list that never had a row is the overwhelmingly common
-     * call, so it must not allocate one. */
-    if ((!kinds || !*kinds) && !_kinds_row(addr)) return;
+    /* An all-int description (or none) on a list that has no row is the
+     * overwhelmingly common call, and it must not allocate one. */
+    if (_kinds_all_int(kinds) && !_kinds_row(addr)) return;
     int fresh = 0;
     _KindRow *r = _kinds_row_for_write(addr, &fresh);
-    if (!fresh && r->kinds && r->kinds != (char *)kinds) {
-        if (r->owned == 2)
-            free(r->kinds - 8);
-        else if (r->owned == 1)
-            free(r->kinds);
+    if (r->kinds != (char *)kinds) {
+        /* mojo_list_set_kinds stores a (possibly shared) pointer: the buffer
+         * it replaces is ours to free only if this row owned it. */
+        _kinds_release_buf(r);
+        r->kinds = (char *)kinds;
     }
-    r->kinds = (char *)kinds;
-    r->owned = 0;   /* mojo_list_set_kinds stores a (possibly shared) pointer */
-    if (!r->kinds) _kinds_forget(addr);
+    _kinds_prune(addr);
 }
 
 void mojo_list_set_kinds_uniform(MojoList *l, char kind)
@@ -1886,18 +1970,13 @@ void mojo_list_set_kinds_uniform(MojoList *l, char kind)
     memset(k, kind, l->len);
     k[l->len] = '\0';
     mojo_list_set_kinds(l, k);
-    /* Set owned so future frees can reclaim this buffer when the list is
-     * dropped: with owned == 1, _kinds_forget keeps the kinds string alive
-     * forever for now — callers of this uniform helper pass only a static
-     * or interned kind byte, and the bounded leak from an ambiguous
-     * container branch (set keys / values is also all char*) is negligible
-     * compared to the dynamic-branching lists that never pay this cost. The
-     * broader safety check is that _kinds_forget does NOT free kinds rows,
-     * so owned=1 here just means "this row may be the unique owner if we
-     * later expand _kinds_forget to free it" — no existing read path changes. */
-    uint64_t addr = (uint64_t)(uintptr_t)l;
-    _KindRow *r = _kinds_row(addr);
-    if (r) r->owned = 1;
+    /* mojo_list_set_kinds keeps the string only when it says something; an
+     * all-'i' guess is dropped there, so the buffer is still ours to free. When
+     * the row did keep it, the row takes ownership, and `_kinds_forget` frees
+     * it with the row. */
+    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
+    if (r && r->kinds == k) r->owned = 1;
+    else free(k);
 }
 
 /* The kind of one slot, 'i' for anything this table does not describe. */
@@ -1929,16 +2008,19 @@ char mojo_list_slot_kind(MojoList *l, int64_t i)
 void mojo_list_inherit_kinds(MojoList *dst, MojoList *src)
 {
     if (!dst || !src) return;
-    const char *k = mojo_list_get_kinds(src);
-    if (k) mojo_list_set_kinds(dst, k);
+    /* An all-int source has no row (see the row invariant), and `set_kinds`
+     * with no description clears dst's, so dst describes its slots as src
+     * does either way. */
+    mojo_list_set_kinds(dst, mojo_list_get_kinds(src));
     _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
     if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
-    /* A source with a kinds row describes each slot itself, so the element
-     * repr the destination was built with must not stand in for it. That repr
-     * came from the comprehension's one list-wide element type, which is only
-     * a summary: a mixed `struct.unpack` / `[1, 2.5]` copy was summarised as
-     * int64_t and printed its double slot as a raw integer. */
-    else if (k) mojo_list_set_elem_repr(dst, NULL);
+    /* A source that describes its slots (a kinds row or an element repr) must
+     * not leave the destination's repr standing in for them. That repr came
+     * from the comprehension's one list-wide element type, which is only a
+     * summary: a mixed `struct.unpack` / `[1, 2.5]` copy was summarised as
+     * int64_t and printed its double slot as a raw integer. A destination with
+     * no row has no repr to clear, so a plain copy pays nothing here. */
+    else if (_kinds_row((uint64_t)(uintptr_t)dst)) mojo_list_set_elem_repr(dst, NULL);
 }
 
 /* Kinds strings for list SLICES, interned by content. A slice's kinds are a
@@ -2008,12 +2090,13 @@ static void _mojo_list_inherit_kinds_slice(MojoList *dst, MojoList *src,
         pick[count] = '\0';
         mojo_list_set_kinds(dst, _kinds_intern(pick, (size_t)count));
         free(pick);
-    } else if (k) {
+    } else {
+        /* No slots to describe, or an all-int source (no row): dst is all-int. */
         mojo_list_set_kinds(dst, "");
     }
     _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
     if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
-    else if (k) mojo_list_set_elem_repr(dst, NULL);
+    else if (_kinds_row((uint64_t)(uintptr_t)dst)) mojo_list_set_elem_repr(dst, NULL);
 }
 
 /* ── The per-list ELEMENT REPR ────────────────────────────────────────────
@@ -2042,10 +2125,12 @@ void mojo_list_set_elem_repr(MojoList *l, void *fn)
 {
     if (!l) return;
     uint64_t addr = (uint64_t)(uintptr_t)l;
+    /* Clearing the repr of a list with no row must not allocate one. */
+    if (!fn && !_kinds_row(addr)) return;
     int fresh = 0;
     _KindRow *r = _kinds_row_for_write(addr, &fresh);
     r->repr_fn = (char *(*)(int64_t))fn;
-    if (fresh && !fn) _kinds_forget(addr);
+    _kinds_prune(addr);
 }
 
 /* The recorded element repr, or NULL. The walker decides what a NULL means —
@@ -2745,6 +2830,13 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
      * row is forgotten, never leaked on growth and never re-copied per append. */
     int64_t n = l->len;
     uint64_t addr = (uint64_t)(uintptr_t)l;
+    /* An int after slots that are all int (prior 'i', no kinds string) changes
+     * no description, so it creates no row: the list stays all-int. */
+    _KindRow *cur = _kinds_row(addr);
+    if (kind == 'i' && prior == 'i' && !(cur && cur->kinds)) {
+        mojo_list_append_int(l, raw);
+        return;
+    }
     int fresh = 0;
     _KindRow *r = _kinds_row_for_write(addr, &fresh);
     char *buf = NULL;
@@ -2777,6 +2869,8 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
     mojo_list_append_int(l, raw);
     r->kinds = buf;
     r->owned = 2;
+    /* A string of 'i's only (an 'i' onto an empty list) is the fallback. */
+    _kinds_prune(addr);
 }
 
 void mojo_list_append_word(MojoList *l, int64_t w)
@@ -5683,36 +5777,54 @@ static void _kinds_splice_range(MojoList *l, int64_t start, int64_t stop,
                                 MojoList *repl, int64_t rlen, char repl_prior)
 {
     if (!l) return;
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (!r || !r->kinds) return;
-    size_t n = strlen(r->kinds);
+    uint64_t addr = (uint64_t)(uintptr_t)l;
+    size_t mid = rlen > 0 ? (size_t)rlen : 0;
+    const char *rk = repl ? mojo_list_get_kinds(repl) : NULL;
+    size_t rk_len = rk ? strlen(rk) : 0;
+    /* A row-less list is all-int; it needs a row only if a new slot is not. */
+    _KindRow *r = _kinds_row(addr);
+    if (!(r && r->kinds)) {
+        int any = 0;
+        for (size_t j = 0; j < mid && !any; j++) {
+            char k = (rk && j < rk_len) ? rk[j] : repl_prior;
+            if (k && k != 'i') any = 1;
+        }
+        if (!any) return;
+    }
+    /* The splice runs before the data moves, so l->len is the OLD length; the
+     * row describes at least that many slots, padding past its string's end
+     * with 'i'. Built in full before the old string is released, because
+     * `repl` may be `l` itself and `rk` then points into the old string. */
+    int fresh = 0;
+    r = _kinds_row_for_write(addr, &fresh);
+    size_t have = r->kinds ? strlen(r->kinds) : 0;
+    size_t n = have > (size_t)l->len ? have : (size_t)l->len;
     size_t at = start < 0 ? 0 : (size_t)start;
     if (at > n) at = n;
     size_t tail_from = stop < 0 ? 0 : (size_t)stop;
     if (tail_from < at) tail_from = at;
     if (tail_from > n) tail_from = n;
     size_t tail_len = n - tail_from;
-    size_t mid = rlen > 0 ? (size_t)rlen : 0;
-    const char *rk = repl ? mojo_list_get_kinds(repl) : NULL;
-    size_t rk_len = rk ? strlen(rk) : 0;
     char *priv = (char *)malloc(at + mid + tail_len + 1);
-    if (!priv) return;
-    memcpy(priv, r->kinds, at);
+    if (!priv) { _kinds_prune(addr); return; }
+    for (size_t j = 0; j < at; j++)
+        priv[j] = j < have ? r->kinds[j] : 'i';
     for (size_t j = 0; j < mid; j++) {
         char k = 0;
         if (rk && j < rk_len) k = rk[j];
         else if (repl_prior) k = repl_prior;
         priv[at + j] = k ? k : 'i';
     }
-    memcpy(priv + at + mid, r->kinds + tail_from, tail_len);
+    for (size_t j = 0; j < tail_len; j++) {
+        size_t src = tail_from + j;
+        priv[at + mid + j] = src < have ? r->kinds[src] : 'i';
+    }
     priv[at + mid + tail_len] = '\0';
-    if (r->owned == 2)
-        free(r->kinds - 8);
-    else if (r->owned == 1)
-        free(r->kinds);
+    _kinds_release_buf(r);
     r->kinds = priv;
     r->owned = 1;
-    if (r->boxes) r->boxes = NULL;
+    if (r->boxes) { free(r->boxes); r->boxes = NULL; }
+    _kinds_prune(addr);
 }
 
 /* `del lst[start:stop]` — removes elements [start, stop) in place, shifting
