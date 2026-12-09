@@ -6655,6 +6655,27 @@ def _cpp_resolve_fnvalue_word(self, name):
     definition in the same translation unit."""
     _api = _async_value_api(self, self._func_csym(name))
     if _api is None:
+        # A registered async generator that yields no word has no
+        # `<base>_start` value constructor at all (see `_async_value_api`'s
+        # agen arm), so answering its bare csym — the ordinary-function
+        # fallthrough below — named a symbol defined nowhere (the
+        # companion .cpp failed at LINK with undefined `_agen_...`).
+        # Refuse the whole module honestly instead, the same
+        # cannot-compile shape a direct non-word agen call gets, so the
+        # importer falls back to interpreting from source.
+        for _gfn, _gapi in (getattr(self, '_async_gen_api', None) or {}).items():
+            try:
+                if not _gapi.get('agen_word') and self._func_csym(_gfn) == self._func_csym(name):
+                    raise RuntimeError(
+                        f'cannot compile module: async generator {name!r} '
+                        'used as a value has no value constructor (it '
+                        'yields no int64_t word, so no <base>_start '
+                        'exists); falling back to interpreting this '
+                        'module from source instead')
+            except RuntimeError:
+                raise
+            except Exception:
+                continue
         # An ordinary function: its bare csym, with the extern declaration
         # the preamble consumes (added here, not at the emitter, because
         # the emitter cannot yet tell an async name from an ordinary one).

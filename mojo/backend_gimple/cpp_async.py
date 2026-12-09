@@ -4387,6 +4387,21 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # body reads `<module marker>.<name>` the same way a plain generator's
     # does.
     gen._cpp_module_global_ctypes = gcc_._cpp_module_global_ctypes(gen)
+    # The per-unit declaration context the plain-async and generator
+    # emitters both establish (`_gen_cpp_async_unit`/
+    # `_gen_cpp_generator_unit`): `_cpp_declared` is the SAME dict
+    # `_cpp_stmt` threads through the body, and `_cpx_ident_expr`/
+    # `_cps_assign_stmt` read declaration state back through it. Without
+    # it every `_cpp_declared is not None` arm (module globals, the
+    # `@@FNVALUE` function-as-value arm above, ordinary function values,
+    # the unknown-name fallback) silently fell through to the bare
+    # identifier — an agen body emitted `f = agen;`/`x = G + y;` — and
+    # `_cpp_func_scope_decls` staying None dropped every local's hoisted
+    # declaration, so the assignment named a never-declared variable.
+    gen._cpp_declared = declared
+    gen._cpp_auto_locals = set()
+    func_decls: list[str] = []
+    gen._cpp_func_scope_decls = []
     try:
         body_lines: list[str] = []
         for s in fn.body:
@@ -4418,10 +4433,13 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         gen._cpp_last_tuple_slot_ctypes = tuple_slot_ctypes if has_tuple_yield else None
         body_lines = _cpp_adapt_word_iter_yields(body_lines, value_ctype)
         gen._cpp_last_mixed_slots = bool(getattr(gen, '_cpp_mixed_list_params', None) or getattr(gen, '_cpp_word_iter_locals', None))
+        func_decls = list(gen._cpp_func_scope_decls)
     finally:
         gen._cpp_emit_kind = 'generator'
         gen._cpp_gen_self_struct = None
         gen._cpp_gen_self_fields = None
+        gen._cpp_declared = None
+        gen._cpp_func_scope_decls = None
         gen._cpp_module_global_ctypes = None
     if value_ctype is None:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
@@ -4511,6 +4529,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         f"    if (__p.exc_pending) {{ __p.exc_pending = false; _MojoCppExc __e = __p.exc; throw __e; }}",
         f"}}",
         f"static {task} {impl} ({_gen_sig_params_str}) {{",
+        *(f"    {d}" for d in func_decls),
         *body_lines,
         f"    co_return;",
         f"}}",
