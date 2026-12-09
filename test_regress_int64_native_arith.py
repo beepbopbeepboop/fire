@@ -1053,6 +1053,69 @@ def main():
     print(g(s))
 ''',
      '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # --- an fw TEMP is contract evidence (the `+ - *` contract gate) --------
+    # CODEGEN_fw_contract_gate_excludes_fw_temp: `_fw_fixed_width_evidence`
+    # accepted only annotated names / store-proven locals / annotated fields,
+    # so `512 + <fw temp>` paid `mojo_add_words`, and the helper's DYN result
+    # then poisoned every later add in the chain. An fw temp is recorded ONLY
+    # by the native arms (proven-plain operands, never by a constant fold), so
+    # it is a contract value by construction — the same argument the bitwise
+    # recorder and the int-scalar cast already make with allow_const=False.
+    # This is the struct-fields doc's `base` chain, reduced to its arithmetic:
+    # `h * 16` was native before the fix, `512 + _t7` was not.
+    ("fw_temp_plus_constant_native", '''\
+def idx(chunk_key: Int64) -> Int64:
+    var h = Int(Int64(chunk_key) & 8191)
+    var base = 512 + h * 16
+    return base
+
+def main():
+    print(idx(1695))
+''',
+     '27632\n', [], ['mojo_add_words', 'mojo_mul_word']),
+    # The struct-fields probe shape end to end: the now-native `base` is a
+    # plain word, so it no longer trips the may-hold/dyn intercept and
+    # `self.blocks_base + base` goes native too. Before the contract-gate fix
+    # the field add paid the helper REGARDLESS of the field-read evidence,
+    # because the dyn `base` reached the intercept arm first.
+    ("fw_temp_plus_struct_field_probe_native", '''\
+struct Store:
+    var blocks_base: Int64
+
+def probe(self: Store, chunk_key: Int64) -> Int64:
+    var h = Int(Int64(chunk_key) & 8191)
+    var base = 512 + h * 16
+    return self.blocks_base + base
+
+def main():
+    var s = Store(512)
+    print(probe(s, 1695))
+''',
+     '28144\n', ['self->blocks_base'], ['mojo_add_words', 'mojo_mul_word']),
+    # SOUNDNESS: the `_fw_evidenced_operand` half is untouched, so a constant
+    # beside an UNPROVEN operand keeps the helper (the unbounded rule).
+    ("constant_plus_unproven_operand_dynamic", '''\
+def main():
+    x = 0
+    for _ in range(3):
+        x = 512 + x
+    print(x)
+''',
+     '1536\n', ['mojo_add_words'], []),
+    # SOUNDNESS: the contract WRAPS. `a * 16` is an in-range fw temp; the
+    # TEMP (not a stored local, which the contract gate already accepted
+    # through `_fw_locals`) beside a constant overflows int64 and must answer
+    # the wrap natively (-2**63), not the unbounded bignum. The unannotated
+    # callee keeps the distinction visible: before the gate accepted fw temps
+    # this printed 9223372036854775808 (the helper's bignum), after it wraps.
+    ("fw_temp_plus_constant_wraps", '''\
+def f(a: Int64):
+    return 16 + a * 16
+
+def main():
+    print(f(576460752303423487))
+''',
+     '-9223372036854775808\n', [], ['mojo_add_words']),
 ]
 
 
