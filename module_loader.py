@@ -832,6 +832,10 @@ TEST_PATH = os.path.join(HERE, 'runtime')  # For test modules
 _HOST_SHIM_SOURCES = {
     'std.gpu.host': os.path.join(HERE, 'runtime', 'host_shims',
                                  'std_gpu_host.mojo'),
+    # The per-architecture descriptors (`A100`, `GPUInfo`): Modular's
+    # `max.gpu.host.info`, a sibling shim with its own basename.
+    'std.gpu.host.info': os.path.join(HERE, 'runtime', 'host_shims',
+                                      'std_gpu_host_info.mojo'),
 }
 
 
