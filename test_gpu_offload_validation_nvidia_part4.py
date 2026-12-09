@@ -17,8 +17,9 @@ Two halves, as the doc's acceptance asks:
   drift.
 * Build (`fire.py build --gpu-target nvidia` through `tools/memslot.py --gb 8`):
   a conversion kernel exits non-zero with the Modular message and no Python
-  traceback. Note the build lowers `@gpu` kernels through the MSL emitter (the
-  PTX emitter is not wired into `module_gen`); the refusal text is the same.
+  traceback. The build lowers `@gpu` kernels through the emitter its
+  `--gpu-target` selects (PTX for `nvidia`, see `module_gen`'s device loop);
+  the refusal text is the same for both emitters.
 
 Quick test: this file only (the emitter half is instant; the build half is one
 `fire.py build` that stops at the device lowering, ~2 s).

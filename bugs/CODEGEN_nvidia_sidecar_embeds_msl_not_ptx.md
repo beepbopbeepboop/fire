@@ -33,7 +33,49 @@ the Metal branch catches `MetalUnsupported`, with the same explicit-`@gpu`
 error versus inferred-fallback split), so the sidecar carries PTX that the CUDA
 driver loads (`mojo_cuda_init`).
 
-## Next step
+## Status (2026-12-09, partial)
+
+**Landed (step 1 and step 3 of Next step):** `module_gen.py`'s device loop now
+selects `emit_nvidia.emit_kernel` when `_gpu_target == 'nvidia'` and
+`emit_metal.emit_kernel` otherwise. It catches both `NvidiaUnsupported` and
+`MetalUnsupported` with the same explicit-`@gpu` error versus inferred-host
+fallback split, and `_device_parts` stays the single accumulator. The
+explicit-kernel error names the target's language (PTX or MSL).
+Regression test: `test_metal_codegen.py::TestNvidiaDeviceSidecarEmission`. It
+fails without the change (the NVIDIA sidecar carried `metal_stdlib` text) and
+passes with it. Its `.entry vec_add(` and `.target sm_` assertions are the
+doc's named check.
+
+**Still open, so this doc stays:** the sidecar now carries PTX from
+`emit_nvidia`, but that PTX is not loadable by the CUDA driver yet. Shown by
+`compile_to_gimple(src, False, 'x.py', True, 'nvidia')` on the vec_add kernel:
+
+- pointer parameters are declared `.param .global .f32 * in0`, which is not
+  valid `.param` syntax;
+- indexing is emitted raw (`add.f32 %r1, in0[tid], in1[tid]`,
+  `st.f32 [output], %r1`), with no `ld.global` / `st.global` and no address
+  computation;
+- registers `%r0`/`%r1` are used without `.reg` declarations, and `tid` is a
+  `.local .b32` inside the kernel body;
+- the `if` lowers to `@!%r0 bra Lelse0` with labels and no real predicate
+  register;
+- the scalar `len: Int` is declared `.param .b64 len`, but the host sidecar
+  narrows the argument with `_SCALAR_WIDTH`, so the widths disagree (step 2).
+
+This host has no `ptxas`, so PTX validity can only be checked by reading it or
+by a CUDA machine. The emitter's own tests (`test_gpu_offload_validation_nvidia_part3/4`)
+assert only `.entry kern` and `st.f32`, which is why they did not catch this.
+
+**Next step:** (a) make `emit_nvidia` produce valid PTX for the subset it
+claims (typed `.param` pointers, `ld.global`/`st.global` with computed
+addresses, declared `.reg`s, predicate branches), and add a structural PTX test
+per construct. (b) Make the scalar `Int` width agree between the emitter's
+`.param` and `device_glue_nvidia._SCALAR_WIDTH`. (c) Then delete this doc.
+Note that `bugs/GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md` is
+claimed by another lane and overlaps the "not in build" premise that this
+change addresses.
+
+## Next step (original, steps 1 and 3 done above)
 
 1. In `module_gen.py`'s device loop, select `emit_nvidia.emit_kernel` when
    `self._gpu_target == 'nvidia'` (mirror the Metal branch, including the
