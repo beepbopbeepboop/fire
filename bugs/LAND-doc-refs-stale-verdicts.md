@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-adopt-emitted-sig-symbol-col-2 land?
+# Land: should finished branch fix-gate-doc-refs-stale-verdicts land?
 
-**Branch:** `work/bug-codegen-adopt-emitted-sig-symbol-col-2` (task `bug-codegen-adopt-emitted-sig-symbol-col-2`; its tip is also saved as `refs/archive/work/bug-codegen-adopt-emitted-sig-symbol-col-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 145 behind it; task started 2026-12-08 22:33:17
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-codegen-adopt-emitted-sig-symbol-col, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/C
-**Original claims:** bug:CODEGEN_adopt_emitted_sig_symbol_collision
+**Branch:** `work/fix-gate-doc-refs-stale-verdicts` (task `fix-gate-doc-refs-stale-verdicts`; its tip is also saved as `refs/archive/work/fix-gate-doc-refs-stale-verdicts`, so dropping it loses nothing).
+**Age:** last commit 2026-11-23, first unlanded commit 2026-11-23; 1 commit(s) ahead of master, 1036 behind it; task started 2026-11-23 15:56:10
+**Original work:** The full gate (06996ee9) is red on master in job `doc-refs-stale-verdicts`. Last working commit: 8c358432b4. First not working: b2ca311db4. Read the failing output in /Users/mrs/net/chatgpt/claude/wor
+**Original claims:** gate:doc-refs-stale-verdicts
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-08 23:29:51: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 145 behind it; task started 2026-12-08 22:33:17)
-  Branch: work/bug-codegen-adopt-emitted-sig-symbol-col-2
-  Conflicting files: see `git merge master`
+- 2026-12-08 12:52:21: worker says BLOCKED, not DONE, and no bug doc is left to continue it on (last commit 2026-11-23, first unlanded commit 2026-11-23; 1 commit(s) ahead of master, 1036 behind it; task started 2026-11-23 15:56:10)
+  Branch: work/fix-gate-doc-refs-stale-verdicts
