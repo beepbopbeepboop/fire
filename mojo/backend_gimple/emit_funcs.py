@@ -28,7 +28,7 @@ from fire_compiler import (
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
     Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key,
-    _as_structdef_node, _as_funcdef_node, _ann_absent,
+    _as_structdef_node, _as_funcdef_node,
     for_target_is_tuple, for_target_names,
     _as_comptimevar_node, _as_intlit_node, _as_boollit_node,
 )
@@ -2073,11 +2073,11 @@ def _sgfs_inferred(gen, _inf_cache: dict, _fn):
 def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _self_fn):
     """Hoisted out of `_selfhost_gimplegen_frozen_sigs` — see
     `_sgfs_fn_delegate_target`'s docstring."""
-    if not _ann_absent(_ann):
+    if _ann is not None:
         return _sgfs_resolve_ann(gen, _ann)
     if _tgt_fn is not None and _pos < len(_tgt_fn.params):
         _ta = _tgt_fn.params[_pos][1]
-        if not _ann_absent(_ta):
+        if _ta is not None:
             return _sgfs_resolve_ann(gen, _ta)
     _ct = _sgfs_inferred(gen, _inf_cache, _tgt_fn).get(_tgt_pn) if _tgt_fn is not None else None
     if _ct is None:
@@ -2676,31 +2676,8 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/GIR_type_solver.md): where the backend measured the boxed word and
-    # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
-    # every importer take the solver's type. Everything else keeps the measured one.
-    ctype = _adopt_solver_refinement(gen, bare_name, qualifier, ctype)
     store[key] = ctype
     return ctype
-
-
-def _adopt_solver_refinement(gen, bare_name: str, qualifier: str, measured: str) -> str:
-    """The solver's return ctype for an unannotated definer when it refines the
-    measured boxed word (`_return_disagreement` == 'refined'), else `measured`.
-    The ledger gets one `adopted` line per function."""
-    sol = getattr(gen, '_tsolve', None)
-    if sol is None or not gen._current_filename:
-        return measured
-    path = os.path.abspath(gen._current_filename)
-    if not sol.knows(path, bare_name) or sol.is_annotated(path, bare_name):
-        return measured
-    solver = sol.ret_ctype(gen, path, bare_name)
-    if not solver or _return_disagreement(solver, measured) != 'refined':
-        return measured
-    _tsolve_log(gen, 'adopted:' + qualifier + '.' + bare_name,
-                'adopted ' + qualifier + '.' + bare_name + ' solver=' + solver
-                + ' measured=' + measured)
-    return solver
 
 
 def record_inferred_return_type(gen, stmt, name: str, inferred: str):
@@ -6665,12 +6642,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # Key by overload so overloaded methods don't share closure state (each
     # overload's lifted closures + capture env are distinct).
     gen.current_func_name = f"{struct_name}_{node.name}{overload_id}"
-    # A `__repr__` starts out owning its result, and every `return` in its body
-    # can revoke that (see `_gen_stmt_ReturnStmt`). The repr shim reads the
-    # answer once the body is done. Only the plain overload is the shim's
-    # `__repr__`; an overloaded one never gets this entry.
-    if _as_str(node.name) == '__repr__' and not overload_id:
-        gen._repr_returns_fresh[gen.current_func_name] = True
     gen._current_func_node = node
     gimple_exprtypes.record_bool_params(gen, node)
     gen._current_struct_name = struct_name  # for Self() constructor call lowering
@@ -6685,7 +6656,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             _var_put(gen, bare, 'MojoList *')
             gen._actual_types[bare] = 'MojoList *'
         else:
-            if _ann_absent(ptype):
+            if ptype is None:
                 ctype = gen._resolve_type(ptype)
                 # The cross-call refinement (Pass 1.3e: every call site passes a
                 # string / float) is what the definition's signature declares, so
@@ -6900,7 +6871,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             hc_ctype = hardcoded_params[i]
             ctype = hc_ctype
         else:
-            if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
+            if ptype is None and hasattr(gen, '_inferred_param_types'):
                 if method_full_name in gen._inferred_param_types and bare in gen._inferred_param_types[method_full_name]:
                     ctype = gen._inferred_param_types[method_full_name][bare]
                 else:

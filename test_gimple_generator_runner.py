@@ -1107,6 +1107,34 @@ def run_generator_tuple_unpack_reused_target_tests():
             'tuple_unpack_target_reused_' + _case, src, src)
 
 
+def run_generator_container_yield_tests():
+    # A container yielded by a compiled generator reaches the consumer as its
+    # pointer in one int64_t word. The consumer's `print(v)` decides how to
+    # spell that word at run time (`mojo_cstr_or_int_str`), and that decision
+    # had no arm for a registered SET, so the set printed as its address
+    # (`4349979056`). A set is rendered from its own elements, as
+    # `mojo_repr_boxed` already does for a set word. Oracle-compared against
+    # CPython. (A DICT yielded the same way still prints its address: it has
+    # no runtime renderer, see bugs/CODEGEN_generator_container_yield_value_prints_address.md.)
+    for _case, _yield_src in (
+            ('set_str_element', "{'q'}"),
+            ('set_int_element', "{1}"),
+    ):
+        src = (
+            "def gen():\n"
+            f"    s = {_yield_src}\n"
+            "    yield s\n"
+            "\n"
+            "def main():\n"
+            "    for v in gen():\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n"
+        )
+        test_generator_matches_cpython(
+            'container_yield_scalar_' + _case, src, src)
+
+
 def run_next_return_position_tests():
     # `next(<generator>)` in a function's RETURN position used to be typed as
     # the scalar BOX, so the enclosing function declared `int64_t h(void)` and
@@ -7529,6 +7557,7 @@ def run_tests():
     run_next_return_position_tests()
     run_sibling_loop_value_kind_tests()
     run_generator_tuple_unpack_reused_target_tests()
+    run_generator_container_yield_tests()
     run_unary_minus_received_float_tests()
     run_module_global_generator_tests()
     run_nested_generator_capture_tests()
@@ -8752,26 +8781,6 @@ def main():
     for x in r.gen(2):
         print(x.val)
 """, "42\n43\n")
-
-    # The same integer-keyed dict, written AND read inside a compiled
-    # generator body: the set and the get must agree on the key domain (the
-    # `_kw` twins, not a stringified key), and a missing key falls to the
-    # default.
-    test_generator_stdout("generator_int_key_dict_set_then_get", """\
-def gen():
-    d: dict[Int, Int] = {}
-    for i in range(3):
-        d[i] = i * 10
-    for i in range(3):
-        yield d[i]
-    yield d.get(7, -1)
-
-def main():
-    for v in gen():
-        print(v)
-
-main()
-""", "0\n10\n20\n-1\n")
 
     # `cls.method(...)` call inside a compiled @classmethod generator —
     # resolved purely by NAME (the enclosing struct's own real compiled
@@ -9997,101 +10006,6 @@ def main():
             print(x)
             print(y)
 
-main()
-""")
-
-    # The nested-tuple slot used as a VALUE, not only destructured
-    # (bug:CODEGEN_tagged_nested_tuple_slot_read_as_a_value). The producer's
-    # slot word is a private `[tag, word, ...]` pair list, so an ordinary use
-    # of the slot leaked the layout: printing `row` spelled `[0, 1, 0, 2]`
-    # instead of `(1, 2)`, and `a, b = row` read the 4-slot pair list as the
-    # tuple and raised ValueError. `_emit_generator_tuple_unpack` now converts
-    # the box ONCE into an ordinary tuple-marked `MojoList *`
-    # (`mojo_tagged_tuple_unbox`), so printing, `len`, iteration and
-    # destructuring are the plain tuple consumers.
-    test_generator_matches_cpython("nested_tuple_slot_prints_and_destructures_as_a_tuple", """\
-def gen():
-    yield ((1, 2), 'f1')
-
-def main():
-    for row, fname in gen():
-        print(row, fname)
-        a, b = row
-        print(a, b)
-        print(len(row))
-main()
-""", """\
-def gen():
-    yield ((1, 2), 'f1')
-
-def main():
-    for row, fname in gen():
-        print(row, fname)
-        a, b = row
-        print(a, b)
-        print(len(row))
-main()
-""")
-
-    # The same VALUE view when the inner kinds (and the arity, via the
-    # `scan_opcodes` case above) vary per site: a str, a float, a None and a
-    # nested list must each keep its own kind through print, `len`,
-    # iteration and a destructuring bind.
-    test_generator_matches_cpython("nested_tuple_slot_value_view_mixed_kinds", """\
-def gen():
-    yield (1, 2), 'a'
-    yield ('x', 2.5), 'b'
-    yield (None, [1, 2]), 'c'
-
-def main():
-    for row, tag in gen():
-        print(row, tag)
-        print(len(row))
-        for x in row:
-            print(x)
-        a, b = row
-        print(a, b)
-main()
-""", """\
-def gen():
-    yield (1, 2), 'a'
-    yield ('x', 2.5), 'b'
-    yield (None, [1, 2]), 'c'
-
-def main():
-    for row, tag in gen():
-        print(row, tag)
-        print(len(row))
-        for x in row:
-            print(x)
-        a, b = row
-        print(a, b)
-main()
-""")
-
-    # The value view with the arity varying across sites (modulefinder's
-    # real `(name,)` / `(name, name)` / `(level, name, name)` shapes): the
-    # converted tuple's own length is what print/repr walks, so each row
-    # keeps the shape its yield site produced.
-    test_generator_matches_cpython("nested_tuple_slot_value_view_arity_varies", """\
-def scan():
-    yield 'store', ('mod',)
-    yield 'absolute_import', ('mod', 'mod')
-    yield 'relative_import', (2, 'mod', 'mod')
-
-def main():
-    for what, args in scan():
-        print(what, args)
-main()
-""", """\
-def scan():
-    yield 'store', ('mod',)
-    yield 'absolute_import', ('mod', 'mod')
-    yield 'relative_import', (2, 'mod', 'mod')
-
-def main():
-    for what, args in scan():
-        print(what, args)
 main()
 """)
 

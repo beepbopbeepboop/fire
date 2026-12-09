@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-fieldless-struct-user-repr-p land?
+# Land: should finished branch fix-rescue-suite-gimple-runner-buckets-red-on-master land?
 
-**Branch:** `work/bug-codegen-fieldless-struct-user-repr-p` (task `bug-codegen-fieldless-struct-user-repr-p`; its tip is also saved as `refs/archive/work/bug-codegen-fieldless-struct-user-repr-p`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 36 behind it; task started 2026-12-09 12:48:37
-**Original work:** Fix the bug in bugs/CODEGEN_fieldless_struct_user_repr_prints_address.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning
-**Original claims:** bug:CODEGEN_fieldless_struct_user_repr_prints_address
+**Branch:** `work/fix-rescue-suite-gimple-runner-buckets-red-on-master` (task `fix-rescue-suite-gimple-runner-buckets-red-on-master`; its tip is also saved as `refs/archive/work/fix-rescue-suite-gimple-runner-buckets-red-on-master`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 2 behind it; task started 2026-12-09 07:55:08
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-suite-gimple-runner-buckets-red-on-m-2580 carries 9 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-483
+**Original claims:** bug:SUITE_gimple_runner_buckets_red_on_master
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 14:04:42: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 36 behind it; task started 2026-12-09 12:48:37)
-  Branch: work/bug-codegen-fieldless-struct-user-repr-p
-  Conflicting files: see `git merge master`
+- 2026-12-09 08:32:27: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-09, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 2 behind it; task started 2026-12-09 07:55:08)
+  Branch: work/fix-rescue-suite-gimple-runner-buckets-red-on-master

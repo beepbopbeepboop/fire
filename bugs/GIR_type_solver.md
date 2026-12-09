@@ -67,19 +67,15 @@ class STy:
   `a.key == b.key`.
 - `join(a, b)` is the only place two types are combined. The rules, in order:
   1. If `a` is `bot`, the result is `b`. If `b` is `bot`, it is `a`. Equal keys give `a`.
-     The identity is for a variable's STATE ("nothing arrived yet"). An operand that
-     EVALUATES to `bot` is an unknown VALUE flowing in, and the term waits for it rather
-     than answering with the other operands alone (§2.3, "unknown joins wait", 2026-12-09).
   2. `none` joined with `str`, `list`, `tuple`, `dict`, `set` or `struct` gives the
      other side, because every pointer is nullable in the C representation. `none`
      joined with anything else gives `dyn`.
   3. Two values of the same container kind join elementwise. Tuples of different
      arity give `list_of(join of all slots)`. A `tuple` joined with a `list` gives
      `list_of(join of elements)`.
-  4. `int` joined with `float` gives `float`: Python's numeric promotion, taken
-     when the S2 shadow measurement showed the backend emitting `double` for
-     both corpus rows that reach this join (see Status 2026-12-09). Everything
-     else gives `dyn`. That includes `bool` with `int` and `bool` with `float`.
+  4. Everything else gives `dyn`. That includes `bool` with `int` and `int` with
+     `float`. If shadow measurement (S2) shows the backend picks something more
+     specific, the rule changes here, in one place, with a test.
 - `cap(t)` limits nesting to depth 3 (deeper `args` become `dyn`). `join` applies it,
   so the lattice has finite height and the solver terminates.
 - `from_annotation(text, class_names)`: parses an annotation string into an STy.
@@ -168,7 +164,7 @@ Rules for statements, all producing flows:
 | body can fall off the end | `const(NONE)` → ret (fall-off = last statement is not `return`/`raise`) |
 | `self.f = e` in a method | `term(e)` → class field f |
 | class-level `f: T` | `const(T)` → field f, pinned |
-| call `f(a0, a1, k=a2)` to a resolved FuncKey | `term(ai)` → param i (by position, keywords by name). A `*`/`**` SPREAD is not an argument: its operand is evaluated and contributes no flow, and a spread ends positional assignment (`f(*a, x)` puts `x` at an arity only the run time knows) — see Status 2026-12-09 |
+| call `f(a0, a1, k=a2)` to a resolved FuncKey | `term(ai)` → param i (by position, keywords by name; `*args`/`**kw` ignored) |
 
 Inside the then-branch of `if isinstance(n, C):`, an `IdentExpr` `n` summarizes as
 `narrow(C)`. That evaluates to `struct_of(C)` when C is a closure class, else `dyn`.
@@ -199,20 +195,6 @@ Expressions map to terms:
 | `obj.m(args)` | `method(obj, m, args)` |
 | builtins | the table below |
 | anything else | const DYN |
-
-**Unknown joins wait (2026-12-09).** Every join the solver EVALUATES — the `join` term
-(arithmetic, `and`/`or`, the ternary, `min`/`max`, `getattr` with a default), the
-container contents of a list/set/dict literal, the field-name unanimity join over a
-`dyn` receiver, and `dict.get`'s value-or-default — WAITS (`bot`) when an operand
-evaluates to `bot`: an unknown operand means "a value of unknown type flows here", and
-joining it away answers with the resolved operands alone, which under-approximates. The
-answer waits because a variable only grows: when evidence resolves the unknown, the
-re-queued flow answers it (the 4.2d principle, applied where the lattice's bot identity
-cannot be). One exception, the existing append rule: growing a RESOLVED container with an
-unknown element widens the element to `dyn` (`append`/`add`/`extend`/`setitem` agree),
-because the container's kind and resolved element are facts the term must not drop.
-Before this rule `x // y if y else None` with no call-site evidence answered `none` →
-`void`, and an import-cycle back-edge froze that `void` (Status 2026-12-09).
 
 Builtin calls: `str repr format chr ''.join → STR`; `int len ord hash id → INT`;
 `float → FLOAT`; `bool isinstance hasattr callable any all → BOOL`;
@@ -333,11 +315,7 @@ The doc is the roadmap for `mojo/tsolve` and is deleted only when S6 lands;
 until then each stage has its own acceptance, in order:
 
 - **S1 (landed):** `python3 test_import_cycle_sigs.py` passes — an import-cycle
-  back-edge gets the solver's return type, output matches python, no conflicts;
-  its second case (2026-12-09) also proves a definition reached through a `*`
-  spread does not freeze the spread's container type; its third case (2026-12-09)
-  also proves a `join` with an unknown operand does not answer `void` for the
-  back-edge to freeze.
+  back-edge gets the solver's return type, output matches python, no conflicts.
 - **S2:** the shadow report agrees with the backend on BOTH corpora it names,
   with CONFLICT = 0 (the report's exit code is the gate):
   `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (no artifact
@@ -420,19 +398,6 @@ until then each stage has its own acceptance, in order:
     need a dump that compiles those modules to be compared at all.
   - S3 can start on the 141 `refined` rows (the first function whose return the backend takes from the solver, under
     `tools/c_oracle.py check`), since the gate it names is met on the corpus measured.
-- 2026-12-09: **S3 first landing** (`3d1092df7`). `emit_funcs._adopt_solver_refinement`, called from `_record_home_def_return_type`
-  (which the three inference passes and `gen_func` all go through), makes the backend take the solver's return ctype when the
-  row is `refined` (the backend measured the boxed word, the solver knows a pointer or `_Bool`) for an unannotated function the
-  solver knows; `weak`, `conflict`, annotated and unsolved rows keep the measured type. The ledger counts `adopted`
-  (`FIRE_TSOLVE_LEDGER=<file>`). Checked: `test_tsolve.py` 106/106 (`AdoptRefinement`), `compile_stdlib.py` FAILED 0,
-  `build_stdlib_dylib.py` 0 skips (all CAS hits, so it does not exercise this), the stage-1/stage-2-cc rebuild 4/4 with the
-  compiled compiler dumping `module_shared.py`/`emit_funcs.py` clean, and a two-module build whose `str | None` returns
-  (`helper.pick`) are adopted and print what CPython prints, while an int-valued dict lookup stays `dyn`.
-  - Remaining for S3: the 76 `erased` rows (the solver says `dyn`, the backend a pointer: the function must return the boxed
-    word, which changes every caller and so needs the whole-closure `bootstrap-verify` byte-identity run, not yet done on this
-    change); then deleting `_gmp_infer_return_types*` once the closure's `adopted` + `same` covers every unannotated function.
-    `tools/tsolve_report.py` against a fresh `stage1/fire.ci` gives the new REFINED count (it should drop toward 0).
-  - S4-S6 not started.
 
 - 2026-12-08 (S2, second corpus): the report now covers the pydiff corpus — the S3 gate's second corpus — as
   `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: each program's C translation unit is generated
@@ -475,96 +440,3 @@ until then each stage has its own acceptance, in order:
     `stage1/fire.ci`, a bootstrap artifact this lane may not build; the `tsolve-report` check job prints the
     report whenever the artifact exists. (2) done — this entry. (3) the 925 `NOT EMITTED` rows still need a dump
     that compiles those modules. S3 can still start on the self-host closure's 141 `refined` rows.
-- 2026-12-09: the S2→S3 lattice decision reserved above is taken: `join(int, float)` is now
-  `float` (§2.1 rule 4, `mojo/tsolve/sty.py::join`, the one place the rule lives). The measurement
-  §2.1 asked for is in: on the pydiff corpus the backend emits `double` for both rows that reach
-  this join — `flow/35`'s `scaled` (`n * SCALE`, `SCALE = 2.5`) and `min/true_division_truncates`'s
-  `g` (`x = 9; x /= 2`) — where the lattice answered `dyn`/boxed. Both are the Python meaning of
-  the programs, so this is the lattice correcting itself, not chasing the backend. Corpus report
-  after: **MATCH 286, CONFLICT 0** (the gate), ERASED 14 → 12, REFINED 8 — exactly those two rows
-  flip, `--explain` on each corpus file now prints `ret=float`. Unit rows in `test_tsolve.py`
-  (`JoinTable.test_int_joined_with_float_is_float`, `IntFloatPromotion` with both corpus shapes,
-  a mixed ternary and an `int | float` annotation; three pre-existing expectations that pinned
-  the old `dyn` — the isinstance-tuple narrowing, `int + float`, and a nested-unpack slot whose
-  `int` fall-through now joins to `float` — updated to the promoted answer). `bool` joins are
-  unchanged: `bool` with `int` or `float` is still `dyn`.
-  - S3 next step, unchanged: the first `refined` row's return taken from the solver under
-    `tools/c_oracle.py check`, then the four `_gmp_infer_return_types*` passes deleted in favour
-    of seeding `_home_def_return_types` from the solution. The self-host half of the S2 gate
-    (the 7 renamed SOLVER ONLY rows, the 925 NOT EMITTED) still waits on a bootstrap dump.
-- 2026-12-09 (S2): a spread argument is not an argument — the summarizer bug behind a wrong
-  FROZEN return type. §2.3's rule is "`*args`/`**kw` ignored", but the parser puts a spread in
-  the same `e.args` list as the positional expressions (`UnaryOp` with op `*`/`**`), and the
-  summarizer flowed every entry as one positional argument. So the spread got a parameter of its
-  own, every later positional moved up by one, and the type that flowed was the CONTAINER's.
-  `def pick(first, second): return first` called `pick(*xs)` with `xs = [1, 2]` was explained as
-  `list[int]` where it returns `int`: a wrong concrete answer, not an imprecise one. S1 makes
-  that answer the definition's return ctype (`emit_funcs._early_return_decision` freezes it), so
-  a three-module cycle with `call_it` returning `pick(*xs)` emitted `MojoList *` for an
-  `int64_t` word and SIGSEGV'd inside `_mojo_repr_list` (python prints `1`).
-  - Fix: one `_Summarizer._call_arguments` builds every call shape's arguments (`_call` used to
-    build the list three times and pass raw `e.args` to builtins). A spread's operand is still
-    evaluated (a call inside it keeps its flows); the spread itself flows nowhere, a `*` ends
-    positional assignment, and keyword arguments stay by name. The helper returns a `_CallArgs`
-    (plain class; no tuple unpacking, per the self-hostable-code rule).
-  - Tests: `test_tsolve.py::SpreadArguments` (six rows; three fail before the fix — the star, the
-    double-star, and a positional after the star), and `test_import_cycle_sigs.py` grew a second
-    case, the cycle above: it fails before the fix with exit 139 and `early a.call_it MojoList *`,
-    and passes after (output matches python, no container frozen, no conflict/weak).
-  - Measurement: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` — **MATCH 287
-    (was 286), CONFLICT 0** (the gate), ERASED 12 → 11. The row is
-    `funcs/28_star_double_star_unpack.py:label`, whose `label("n", **{"tail": "t"})` call put the
-    dict's type into `sep`; it now answers `str` (all three parameters get it by position or
-    default). The other spread-shaped corpus rows (`wrap`/`describe` in `params/20`,
-    `repeat_text` in `params/04`) stay ERASED because their remaining `dyn` is the arithmetic
-    join (`(text + sep) * count`, `text * times`: `str * int` is still `join`), not the spread.
-  - Deliberately not done: flowing `elem(xs)` to the parameters a known-length spread could fill
-    would be a sound over-approximation and would decide `pick(*xs)` again, but it is a change to
-    the §2.3 rule (its own test), not part of making the implementation match it.
-- 2026-12-09: **an absorbed unknown froze `void` at a back-edge — a miscompile, fixed.** An
-  import-cycle probe (`op_div(x, y): return x // y if y else None`, called from the cycled
-  module through `a.op_div(*xs)`, so no call-site evidence reaches `x`/`y`): the `join` term
-  evaluated `join(bot, NONE)` to `none` — the lattice's bot identity absorbed the unknown
-  operand — the answer lowered to `void`, and `_early_return_decision` (which has no
-  disagreement check) froze it: the ledger recorded `early a.op_div void` and
-  `conflict a.op_div early=void measured=int64_t`, the definition was emitted returning
-  nothing, and the caller read a zero word: **the compiled program printed `0` where python
-  prints `3`** (the same program without the cycle prints `3`: the measured `int64_t` stands
-  whenever the solver does not answer). The `has_bot_return` guard (4.3) exists to refuse
-  such an answer; the absorption hid it from the guard.
-  - Fix (§2.3 "unknown joins wait"): wherever an EVALUATED `bot` meets a join the answer
-    WAITS — the `join` term (`solve.py::ev`), `join_all` (list/set literal contents,
-    `elem_of` of a tuple), a dict literal's key/value contents, the field-name unanimity
-    join over a `dyn` receiver, and `dict.get`'s value-or-default. Growing a RESOLVED
-    container with an unknown element widens the element to `dyn` instead — the `append`
-    rule of f783d429a, now shared by `add`/`extend`/`setitem` through `_grown`. A wait is
-    resolved by evidence (a variable only grows; the re-queued flow answers it), and a
-    declined answer is exactly what `ret_sty`/`why_none` already handle (`bot`/`bot-return`
-    → no answer → the backend's measured type stands).
-  - Tests: `test_tsolve.py::UnknownJoinsWait` (11 rows; 7 fail before the fix — the op_div
-    ternary answered `none`, an unknown-and-str ternary answered `str`, `[v, None]` answered
-    `list[none]`, `xs[0] = v` answered `list[int]`, `d.get("a")` over unknown contents
-    answered `none`, `getattr(o, "m", 5)` answered `int`, field unanimity answered `int`
-    across a class whose field is unknown; the other 4 rows pin that evidence resolves a
-    wait to the answer the absorption used to guess). `test_import_cycle_sigs.py` grew its
-    third case (`voidfreeze`): before the fix it fails (output `0` vs `3`, the `conflict`
-    line, the frozen `early a.op_div void`), after it passes with the ledger reading
-    `undecided a.op_div reason=bot`. Both files green after: 138/138 unit, cycle PASS.
-  - Measurement: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` —
-    **CONFLICT 0** (the gate) holds; MATCH 292 → 285, REFINED 3 → 2, TOTAL SOLVER
-    582 → 574. The 8 declined rows are functions whose old answers were guesses over an
-    unknown operand (`int` where it may be a float, `str`/`none` where the unknown
-    dominates); their backend symbols are now counted BACKEND ONLY / GENERATED (+8), which
-    is the honest "the solver has no answer" accounting. The `op_div` REFINED-`void` row is
-    gone; the remaining REFINED-`void` row (`params/39:sort_and_return`,
-    `return items.sort()`) is the next bug, filed below.
-  - Filed, not fixed here: `bugs/CODEGEN_none_literal_unboxed_positions.md` — the backend
-    lowers a None literal in a direct `return` / tuple-literal slot / list-literal element
-    to `0LL` / a raw address instead of `mojo_box_none()`, printing `0` / an address where
-    python prints `None`; no cycle involved (the reference path), so it dominates that
-    probe's output. `bugs/GIR_type_solver_freeze_void.md` — a RESOLVED `none` answer (a
-    function with an explicit `return` whose value is None) still lowers to `void` and
-    freezes at a back-edge: a `conflict` ledger row against the measured `int64_t` (the S1
-    acceptance "no conflicts" is violable), and the report mislabels the row REFINED
-    ("S3 adopts the solver's") when the backend never adopts `void`
-    (`_return_disagreement(void, int64_t)` = conflict).

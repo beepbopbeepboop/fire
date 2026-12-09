@@ -98,14 +98,6 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
             _ev = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{lp}", idx64])
             gen._word_mark_boxed(_ev)
             gen._word_mark_dyn(_ev)
-            # Destructuring keeps a None slot's BOX (the binder's own
-            # `mojo_unbox_plain` would flatten it to 0) — see
-            # `mojo_unbox_keep_none`.
-            _kn = getattr(gen, '_keep_none_unbox_vals', None)
-            if _kn is None:
-                _kn = set()
-                gen._keep_none_unbox_vals = _kn
-            _kn.add(_as_str(_ev))
             return 'int64_t', _ev
         # A `struct.unpack(...)` result has ONE container ctype but a
         # per-slot real kind, statically known from the format string. The
@@ -206,11 +198,6 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
         _ev = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{lp}", idx64])
         gen._word_mark_boxed(_ev)
         gen._word_mark_dyn(_ev)
-        _kn = getattr(gen, '_keep_none_unbox_vals', None)
-        if _kn is None:
-            _kn = set()
-            gen._keep_none_unbox_vals = _kn
-        _kn.add(_as_str(_ev))
         return 'int64_t', _ev
     elem = gen._elem_of(lp)
     suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))

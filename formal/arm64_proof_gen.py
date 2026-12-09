@@ -7384,7 +7384,7 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
                          run_pcs: list, exit_expr: str, src: str,
                          var_regs: dict, tw_defs: str) -> str:
     """Emit one block's GENERIC condition fact, `{S}_cond` (step 2 of
-    `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
+    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
 
     The per-visit `hcond_<bi>` is stated about the path's state and closed per
     path by `rw [hsid_<bi>]`.  When the branch's own block decides it -- the
@@ -7454,7 +7454,7 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
     """Emit one `{S}_sum_x{r}` theorem per register the block writes.
 
     The per-block state summary the compositional walk composes (step 1 of
-    `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`): a fact about the
+    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`): a fact about the
     value the block leaves in a register, generic in the entry state, proved
     from the block's OWN `_qS/_qT` defs -- no path, no `hsid` chain.  A
     summary the terminal value flow can cite is a constant-size fact about
@@ -7520,7 +7520,7 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
 def _gen_block_frame_facts(name: str, tag: str, words: dict, run_pcs: list,
                            exit_expr: str, regs, svc_assumed: bool) -> str:
     """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (step 2, rest, of
-    `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
+    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
 
     A condition's register hypothesis `hx_<v> : st.x<R> = <v>` is about the
     state a branch is decided in, which is generally a LATER block's entry

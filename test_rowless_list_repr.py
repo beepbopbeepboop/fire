@@ -52,52 +52,6 @@ CASES = {
         "print(xs)\n"
         "print(xs[0] + 'b')\n"
     ),
-    # The type names the runtime returns are STATIC C literals ("bool",
-    # "NoneType"). They must still print as strings in a row-less list, which
-    # the discriminator can only know by their registration (funcs/34). This is
-    # funcs/34's own shape: the list lives in a function and is appended from a
-    # callback.
-    'type-name-literals-in-list': (
-        "def for_each(items, callback):\n"
-        "    for x in items:\n"
-        "        callback(x)\n"
-        "def main():\n"
-        "    seen = []\n"
-        "    for_each([1, ''], lambda x: seen.append(type(x).__name__))\n"
-        "    print(seen)\n"
-        "main()\n"
-    ),
-    # A literal whose elements mix a str with a non-str (`[0, '', False]`)
-    # used to join to `char *`, and the callee's `for x in items` read every
-    # slot as a string pointer: the False was named "int" (or the answer
-    # depended on whether a second call site with other element types existed,
-    # which is what made the parameter kind-mixed in the corpus). Alone in the
-    # program the call site is the only evidence, so it must still answer
-    # 'bool' for the False, whatever else the program does.
-    'type-name-bool-in-mixed-str-list': (
-        "def for_each(items, callback):\n"
-        "    for x in items:\n"
-        "        callback(x)\n"
-        "def main():\n"
-        "    seen = []\n"
-        "    for_each([0, '', False], lambda x: seen.append(type(x).__name__))\n"
-        "    print(seen)\n"
-        "main()\n"
-    ),
-    # The same shape at MODULE level. The store `seen = []` records the
-    # empty literal's int64_t default, and the lambda's append refines it to
-    # char * on the name; a global read must carry that refinement, not the
-    # stale store-time default, or print takes the int walker and prints the
-    # string pointers as integers (a module-level list printed as ints when
-    # its elements are appended with both int and str values).
-    'module-level-type-name-literals-in-list': (
-        "def for_each(items, callback):\n"
-        "    for x in items:\n"
-        "        callback(x)\n"
-        "seen = []\n"
-        "for_each([1, ''], lambda x: seen.append(type(x).__name__))\n"
-        "print(seen)\n"
-    ),
 }
 
 

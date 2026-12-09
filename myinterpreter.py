@@ -5002,41 +5002,14 @@ class _MojoDeviceContext:
             dst[i] = value
 
 
-class _MojoGPUTarget:
-    """Stand-in for the `target` of a `std.gpu.host.info` descriptor: the
-    vendor and architecture a `compile_info[..., target=...]` names. Renders
-    as `vendor:arch`, e.g. `nvidia:sm_80`."""
-
-    def __init__(self, vendor, arch):
-        self.vendor = vendor
-        self.arch = arch
-
-    def __str__(self):
-        return f"{self.vendor}:{self.arch}"
-
-    __repr__ = __str__
-
-
 class _MojoGPUInfo:
     """Stand-in for `std.gpu.host.info.GPUInfo` — real per-architecture GPU
-    capability lookup. `from_name[arch]()` always returns the generic
-    placeholder (no real accelerator here to describe); the named descriptors
-    (`A100`) carry their own `name`, `api` and `target`."""
-
-    def __init__(self, name="cpu", api="cpu", target=None):
-        self.name = name
-        self.api = api
-        self.target = target if target is not None else _MojoGPUTarget("cpu", "simulated")
+    capability lookup. `from_name[arch]()` always returns this same generic
+    placeholder, since there's no real accelerator here to describe."""
+    api = "cpu"
 
     def __repr__(self):
-        return f"GPUInfo({self.name}, {self.target.arch})"
-
-
-# Modular's A100 descriptor: the NVIDIA target `compile_offload_bundle_order`
-# passes as `compile_info[..., target=A100.target]`. Mirrored by the compiled
-# path's `runtime/host_shims/std_gpu_host_info.mojo`; keep the two in step.
-_MOJO_A100 = _MojoGPUInfo(name="A100", api="cuda",
-                          target=_MojoGPUTarget("nvidia", "sm_80"))
+        return "GPUInfo(cpu, simulated)"
 
 
 class _MojoGPUInfoType:
@@ -6422,6 +6395,39 @@ class MojoTemplate:
         return (f"Template(strings={self.strings}, "
                 f"interpolations={self.interpolations})")
 
+    def to_string(self, interpreter) -> str:
+        """Evaluate the template to a string using the given interpreter."""
+        # Evaluate each interpolation and build the final string
+        # self.strings and self.interpolations are tuples that alternate
+        # self.strings[0] is the first literal, then interpolation[0], then strings[1], etc.
+        parts = []
+        for i in range(len(self.strings)):
+            # Add the literal string part
+            parts.append(self.strings[i])
+            # Add the interpolation if there is one
+            if i < len(self.interpolations):
+                interp = self.interpolations[i]
+                # Evaluate the interpolation value
+                value = interp.value
+                # If the value is another MojoTemplate, evaluate it recursively
+                if isinstance(value, MojoTemplate):
+                    value = value.to_string(interpreter)
+                # Apply conversion
+                conv = getattr(interp, 'conversion', None)
+                spec = getattr(interp, 'format_spec', '')
+                if conv == 'r':
+                    display = repr(value)
+                elif conv == 'a':
+                    from myinterpreter import _ascii_repr
+                    display = _ascii_repr(value)
+                else:
+                    display = str(value)
+                # Apply format spec
+                if interp.format_spec:
+                    display = self._apply_fstring_format_spec(display, interp.format_spec)
+                parts.append(display)
+        return ''.join(parts)
+    
     def __repr__(self):
         return str(self)
     
@@ -7428,19 +7434,7 @@ class Interpreter:
         # Modular's public `max.gpu.host` spelling is canonicalised to
         # `std.gpu.host` by the PARSER (`module_aliases.py`), so both this
         # shim branch and the compiled backend's shim see one spelling.
-        # The per-architecture descriptor submodule: `A100` is a real
-        # descriptor (not the auto-stub integer `0` an unknown name binds to).
-        if module_name == 'std.gpu.host.info':
-            if module_name in cache:
-                return cache[module_name]
-            namespace = types.SimpleNamespace(
-                GPUInfo=self.scope.get('GPUInfo'),
-                A100=_MOJO_A100,
-            )
-            cache[module_name] = namespace
-            return namespace
-
-        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.id'):
+        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id'):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(
@@ -10585,9 +10579,11 @@ class Interpreter:
                 if is_selfdoc:
                     conv = 'r' if not spec else ''
                 
-                # A nested MojoTemplate value is formatted as an object (its
-                # repr via str()/repr() below), matching CPython's Template.
-
+                # If the value is a MojoTemplate, keep it as is (will be evaluated later)
+                # The outer template's to_string method will handle nested templates
+                # if isinstance(value, MojoTemplate):
+                #     value = value.to_string(self)
+                
                 # Apply conversion if specified
                 if conv == 'r':
                     display_value = repr(value)
@@ -10738,10 +10734,10 @@ class Interpreter:
         # and silently fail once compiled.
         expr_text, conv, spec = self._split_fstring_field(field)
         value = self._eval_fstring_expr(expr_text)
-        # A MojoTemplate is NOT rendered here: like CPython's Template (which
-        # defines only __repr__), str()/repr() of it is its
-        # Template(strings=..., interpolations=...) text, so the field
-        # formats the object itself, exactly as str(t) does.
+        # Handle MojoTemplate objects by converting to string
+        from myinterpreter import MojoTemplate
+        if isinstance(value, MojoTemplate):
+            value = value.to_string(self)
         if conv == 'r':
             text = repr(value)
         elif conv == 'a':

@@ -65,12 +65,6 @@ def main():
     runtime = t"loop {z} {z!r} {z:>4}"
     print(runtime.values)
     print(runtime)
-    # An f-string field of a Template is the Template's repr (CPython's
-    # Template defines no __str__ beyond __repr__), exactly like str(t);
-    # !r is repr() of the Template, not of its rendered text.
-    print(f"{t}")
-    print(f"{t!r}")
-    print(str(t))
 
 main()
 '''
@@ -99,9 +93,6 @@ EXPECTED = "\n".join([
     "Template(strings=('', ''), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
     "(3, 3, 3)",
     "Template(strings=('loop ', ' ', ' ', ''), interpolations=(Interpolation(3, 'z', None, '', self_documenting=False), Interpolation(3, 'z', 'r', '', self_documenting=False), Interpolation(3, 'z', None, '>4', self_documenting=False)))",
-    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
-    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
-    "Template(strings=('hello ', ' world'), interpolations=(Interpolation(42, 'x', None, '', self_documenting=False),))",
 ]) + "\n"
 
 

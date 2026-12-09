@@ -1057,10 +1057,6 @@ int64_t     mojo_box_word(int64_t v);
 int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
-/* `mojo_unbox_plain` for a word read out of a kind-carrying container
- * (`mojo_list_get_boxed`), except a None box stays the box so a destructured
- * None still reprs `None` instead of the integer 0. */
-int64_t     mojo_unbox_keep_none(int64_t v);
 /* A possibly-boxed operand of a binary operator (`x + 1` on a None received
  * by `x = yield`, or an ordering comparison on a may-be-none word): a None
  * box raises a catchable TypeError, as CPython does, instead of being
@@ -1148,10 +1144,6 @@ int mojo_list_contains_mixed_int(MojoList *l, int64_t v);
 /* `x in <list>` for a double needle over a str / kind-mixed list (the float
  * counterpart of mojo_list_contains_mixed_int; see the definition). */
 int mojo_list_contains_mixed_double(MojoList *l, double v);
-/* `x in <list>` when the list's element type is double (codegen-known): the
- * int and double needle forms; see the definitions. */
-int mojo_list_contains_int_in_double_list(MojoList *l, int64_t v);
-int mojo_list_contains_double_in_double_list(MojoList *l, double v);
 /* `x in <list>` for an int64_t needle of unknown kind (str/int/None/float). */
 int mojo_list_contains_word(MojoList *l, int64_t w);
 /* `None in <list>` for a non-str list: a None slot is the one the kinds
@@ -1422,7 +1414,7 @@ int64_t    mojo_bytes_rfind_from(MojoBytes *hay, MojoBytes *needle, int64_t star
  * made `b'abc'.index(b'z')` answer -1 with exit 0. */
 /* `index`/`rindex`'s failure mode over a BYTES needle: -1 becomes a
  * ValueError, since the search itself is shared with find/rfind. */
-int64_t    mojo_index_or_raise(int64_t at, char *detail);
+int64_t    _mojo_bytes_index_or_raise(int64_t at);
 int64_t    mojo_bytes_find_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
 int64_t    mojo_bytes_rfind_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
 int64_t    mojo_bytes_index_int(MojoBytes *b, int64_t v, int64_t start, int64_t stop);
@@ -2120,9 +2112,8 @@ void        mojo_raise_key_error(char *key);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
  * mojo_raise_key_error above (typed via the class-name CRC32 tag).
- * `detail` is the bare message (`str(e)`), e.g. "'str' object is not
- * callable" — the class name appears only in the uncaught form.
- * Used by the codegen for a call on a non-callable
+ * `detail` is the text CPython puts after "TypeError: ", e.g. "'str' object
+ * is not callable". Used by the codegen for a call on a non-callable
  * attribute of a type whose attribute namespace it models as closed
  * (struct.Struct's `format`/`size`), which it previously answered with a
  * silent 0. */
@@ -2161,7 +2152,7 @@ void        mojo_raise_lookup_error(char *detail);
 /* Raises a real, catchable NotImplementedError for `detail` — the sixth typed
  * raiser, same mechanism and same tag derivation as the five above. */
 void        mojo_raise_not_implemented(char *detail);
-/* Raises a real, catchable ZeroDivisionError (bare detail "division by
+/* Raises a real, catchable ZeroDivisionError ("ZeroDivisionError: division by
  * zero") — the same mechanism and tag derivation as the raisers above. Reached
  * only through mojo_int_divisor below, which every integer `/`, `%` and `//`
  * lowering routes its divisor through. */
@@ -2319,8 +2310,7 @@ void           mojo_dict_iter_free(MojoDictIter *it);
  * live at once for that one shape, and iteration, repr and the set
  * operations read the word back. */
 typedef struct {
-    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None,
-                    * 4 = struct value (val_i is its _SetStructElem *) */
+    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None */
     int32_t seq;   /* insertion order; see mojo_set_order_indices */
     int64_t val_i;
     char   *val_s;
@@ -2394,34 +2384,6 @@ void     mojo_set_add_word(MojoSet *s, int64_t w);
 int      mojo_set_contains_word(MojoSet *s, int64_t w);
 void     mojo_set_discard_word(MojoSet *s, int64_t w);
 
-/* ── Struct-valued elements (set tag 4) ────────────────────────────────────
- * A user struct is a set element by VALUE: two instances are the same member
- * when the struct's own `__hash__` values agree and its own `__eq__` says
- * so. The codegen supplies both — `_mojo_struct_eq_<S>` is a typed wrapper
- * around the concrete `__eq__` symbol, `hash` is that struct's own
- * `__hash__` result, and `repr` its element-repr shim (NULL for a struct
- * that gets none). `type` is the struct's NAME and is the element's domain:
- * a probe only ever calls `eq` across slots of the same type, so one type's
- * comparator can never read another type's layout.
- *
- * The eq/repr parameters are `void *` for the same reason
- * `mojo_list_set_elem_repr`'s is: the only legal spelling of a function
- * pointer in this codegen's generated C is the `_funcptr_<name>` static,
- * which is a `void *`. */
-void     mojo_set_add_struct(MojoSet *s, void *ptr, int64_t hash,
-                             char *type, void *eq, void *repr);
-int      mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
-                                  char *type, void *eq);
-void     mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
-                                 char *type, void *eq);
-void     mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
-                                char *type, void *eq);
-/* The fresh spelling of the struct element in slot `idx` (`{Tok(...)}` via the
- * element-repr shim, or `<Tok object>` when the struct got no shim). ONE
- * implementation, read by the emitted `_mojo_repr_set`, the boxed-set arm and
- * `mojo_set_print`, so a set of struct values never prints an address. */
-char    *mojo_set_struct_slot_repr(MojoSet *s, int64_t idx);
-
 int64_t *mojo_set_order_indices(MojoSet *s);
 
 /* Set iterator. Walks in INSERTION order (mojo_set_order_indices), exactly
@@ -2445,7 +2407,6 @@ int          mojo_set_iter_next(MojoSetIter *it);      /* 1=has entry, 0=done */
 int64_t      mojo_set_iter_pos(MojoSetIter *it);       /* backing slot idx, or -1 */
 int64_t      mojo_set_iter_val_int(MojoSetIter *it);
 char *mojo_set_iter_val_str(MojoSetIter *it);
-int64_t      mojo_set_iter_val_boxed(MojoSetIter *it);
 void         mojo_set_iter_free(MojoSetIter *it);
 
 void     mojo_set_print(MojoSet *s);
@@ -3335,7 +3296,7 @@ __attribute__((used)) void *heap_malloc(int64_t size);
    malloc/free calls against the one census table in fire_runtime.c. The
    runtime's own translation unit defines FIRE_RUNTIME_C_TU and includes the
    census itself, after its system headers. A no-op without the flag. */
-#if !defined(FIRE_RUNTIME_C_TU)
+#if defined(MOJO_ALLOC_CENSUS) && !defined(FIRE_RUNTIME_C_TU)
 #include "fire_alloc_census.h"
 #endif
 
