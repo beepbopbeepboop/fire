@@ -7075,7 +7075,7 @@ def mixed_box_name(gen, name) -> bool:
             or tagged_mixed_name(gen, _n))
 
 
-def note_field_slot_kinds(gen, ov) -> None:
+def note_field_slot_kinds(gen, ov, field=None) -> None:
     """Record that the STRUCT FIELD behind the container temp `ov` carries a
     per-slot kinds row (`mojo_list_append_kinded` / `_append_word`).
 
@@ -7084,8 +7084,12 @@ def note_field_slot_kinds(gen, ov) -> None:
     whose facts start empty. `_lower_MemberExpr` consults
     `gen._field_slot_kinds` and marks that temp, which is what makes
     `_ls_list` take the `mojo_list_get_boxed` arm instead of the raw int
-    accessor (a None/bool box's payload then read as 0)."""
-    owners = (getattr(gen, '_struct_field_owners', None) or {}).get(_as_str(ov))
+    accessor (a None/bool box's payload then read as 0). `field` may name
+    the `(struct, field)` pair directly, for a store site that reached the
+    list through a field spelling (`obj->field`) rather than a member-read
+    temp the owners table knows."""
+    owners = [field] if field else (
+        (getattr(gen, '_struct_field_owners', None) or {}).get(_as_str(ov)))
     if not owners:
         return
     tbl = getattr(gen, '_field_slot_kinds', None)

@@ -2896,36 +2896,51 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
     _kinds_prune(addr);
 }
 
-void mojo_list_append_word(MojoList *l, int64_t w)
+/* The slot word and kind a TAGGED word `w` stores under in a list: a box
+ * stores its payload bits under its own kind (a None box stores the 0
+ * word nobody reads), a bare registered str/bytes/list word stores
+ * itself under that container's kind, anything else is the int word
+ * itself under 'i'. Shared by `mojo_list_append_word` (append) and
+ * `mojo_list_set_word` (subscript store) so the two spellings of "store
+ * this word in a list" stamp the same byte for the same word — one
+ * classification, written once. */
+static char _word_slot_store(int64_t w, int64_t *raw)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
         switch (bx->kind) {
-            case 'd': _list_word_push(l, 'd', bx->bits, 'i'); return;
-            case 'p': _list_word_push(l, 'p', bx->bits, 'i'); return;
-            case 'b': _list_word_push(l, MOJO_KIND_BOOL, bx->bits, 'i'); return;
+            case 'd': *raw = bx->bits; return 'd';
+            case 'p': *raw = bx->bits; return 'p';
+            case 'b': *raw = bx->bits; return MOJO_KIND_BOOL;
             /* A None box (mojo_box_none): a slot of kind 'n' whose raw value
              * is ignored -- the same shape `None` takes in every other list. */
-            case 'n': _list_word_push(l, MOJO_KIND_NONE, 0, 'i'); return;
-            case 's': _list_word_push(l, MOJO_KIND_BYTES, bx->bits, 'i'); return;
+            case 'n': *raw = 0; return MOJO_KIND_NONE;
+            case 's': *raw = bx->bits; return MOJO_KIND_BYTES;
             /* A list/tuple box (`mojo_box_from_list`): the slot IS that nested
              * container, so it takes the container kind — not the int word,
              * which is the pointer and printed as a decimal address. */
-            case 'l': _list_word_push(l, MOJO_KIND_LIST, bx->bits, 'i'); return;
+            case 'l': *raw = bx->bits; return MOJO_KIND_LIST;
             /* An unbounded int slot holds the BOX (under 'i', the kind whose
              * renderer asks the box), not the limb vector's address. */
-            case 'I': _list_word_push(l, 'i', (int64_t)(intptr_t)bx, 'i'); return;
-            default:  _list_word_push(l, 'i', bx->bits, 'i'); return;
+            case 'I': *raw = (int64_t)(intptr_t)bx; return 'i';
+            default:  *raw = bx->bits; return 'i';
         }
     }
-    if (mojo_boxed_is_str(w)) { _list_word_push(l, 'p', w, 'i'); return; }
+    if (mojo_boxed_is_str(w)) { *raw = w; return 'p'; }
     /* a bytes object is a pointer too, but not a str: its own slot kind, so the
      * list reads and prints it as bytes (not as its address, an int) */
-    if (mojo_is_registered_bytes(w)) { _list_word_push(l, MOJO_KIND_BYTES, w, 'i'); return; }
+    if (mojo_is_registered_bytes(w)) { *raw = w; return MOJO_KIND_BYTES; }
     /* a list (or tuple) pointer is a nested container: its own kind, so the element is read and
      * printed as that container (`[1, 2]` inside `([1, 2], 0)`), not as its address, an int */
-    if (mojo_is_registered_list(w)) { _list_word_push(l, MOJO_KIND_LIST, w, 'i'); return; }
-    _list_word_push(l, 'i', w, 'i');
+    if (mojo_is_registered_list(w)) { *raw = w; return MOJO_KIND_LIST; }
+    *raw = w; return 'i';
+}
+
+void mojo_list_append_word(MojoList *l, int64_t w)
+{
+    int64_t raw;
+    char kind = _word_slot_store(w, &raw);
+    _list_word_push(l, kind, raw, 'i');
 }
 
 /* A string slot appended under the 'p' kind: the codegen KNOWS this slot is a string (a literal or a
@@ -5668,6 +5683,26 @@ void mojo_list_set_str(MojoList *l, int64_t i, char *v)
     _kinds_set_byte(l, idx, MOJO_KIND_STR);
 }
 
+/* `l[i] = w` for a value whose kind the codegen cannot prove from its C
+ * type — an opaque word that may carry a box, a container or bytes
+ * pointer, a boxed bool: store the word `_word_slot_store` derives
+ * from `w` (exactly what `mojo_list_append_word` would append) and
+ * stamp the slot with that kind. This is the subscript-store twin of
+ * the append entry point: choosing the setter from the LIST's static
+ * element type (the only alternative) stamps the slot with the old
+ * kind, so `"y"` stored into an all-int list kept kind 'i' and printed
+ * as its address. Copy-on-write is `_kinds_set_byte`'s, as for every
+ * typed setter above. */
+void mojo_list_set_word(MojoList *l, int64_t i, int64_t w)
+{
+    mojo_require_mutable_list(l, NULL);
+    int64_t idx = _norm_idx(l, i);
+    int64_t raw;
+    char kind = _word_slot_store(w, &raw);
+    l->data[idx] = raw;
+    _kinds_set_byte(l, idx, kind);
+}
+
 /* list.insert(i, v): shift slots up from the tail, then store. Python
  * negative-index + clamp semantics (i<0 counts from the end; i>len appends).
  * All three element kinds share one int64 slot representation (doubles as
@@ -5710,6 +5745,21 @@ void mojo_list_insert_str(MojoList *l, int64_t i, char *v)
 {
     mojo_require_mutable_list(l, "insert");
     _mojo_list_insert_slot(l, i, (int64_t)(uintptr_t)v, MOJO_KIND_STR);
+}
+
+/* `l.insert(i, w)` for a value whose kind the codegen cannot prove from
+ * its C type: the `mojo_list_set_word` twin on the insert path — the
+ * word `_word_slot_store` derives from `w` (exactly what
+ * `mojo_list_append_word` would append) goes in under its own kind.
+ * Choosing the insert flavour from the LIST's static element type was
+ * the same bug as the subscript store's: `insert(0, 2.5)` into an
+ * all-int list truncated to 2 under kind 'i'. */
+void mojo_list_insert_word(MojoList *l, int64_t i, int64_t w)
+{
+    mojo_require_mutable_list(l, "insert");
+    int64_t raw;
+    char kind = _word_slot_store(w, &raw);
+    _mojo_list_insert_slot(l, i, raw, kind);
 }
 
 char *mojo_list_get_str(MojoList *l, int64_t i)

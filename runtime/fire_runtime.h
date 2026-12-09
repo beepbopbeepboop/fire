@@ -1168,8 +1168,10 @@ void     mojo_list_set_int(MojoList *l, int64_t i, int64_t v);
 void     mojo_list_insert_int(MojoList *l, int64_t i, int64_t v);
 void     mojo_list_insert_double(MojoList *l, int64_t i, double v);
 void     mojo_list_insert_str(MojoList *l, int64_t i, char *v);
+void     mojo_list_insert_word(MojoList *l, int64_t i, int64_t w);   /* insert a word under the kind it carries (see mojo_list_insert_int) */
 void     mojo_list_set_double(MojoList *l, int64_t i, double v);
 void     mojo_list_set_str(MojoList *l, int64_t i, char *v);
+void     mojo_list_set_word(MojoList *l, int64_t i, int64_t w);   /* store a word under the kind it carries (see mojo_list_append_word) */
 char    *mojo_list_get_str(MojoList *l, int64_t i);
 char    *mojo_list_get_str_checked(MojoList *l, int64_t i);
 MojoList*mojo_list_slice(MojoList *l, int64_t start, int64_t stop);
