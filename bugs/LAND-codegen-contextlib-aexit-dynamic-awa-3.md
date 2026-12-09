@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gate-int64-native-arith land?
+# Land: should finished branch bug-codegen-contextlib-aexit-dynamic-awa-3 land?
 
-**Branch:** `work/bug-gate-int64-native-arith` (task `bug-gate-int64-native-arith`; its tip is also saved as `refs/archive/work/bug-gate-int64-native-arith`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 39 behind it; task started 2026-12-08 23:35:27
-**Original work:** Fix the bug in bugs/gate-int64-native-arith.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK t
-**Original claims:** bug:gate-int64-native-arith, gate:int64-native-arith
+**Branch:** `work/bug-codegen-contextlib-aexit-dynamic-awa-3` (task `bug-codegen-contextlib-aexit-dynamic-awa-3`; its tip is also saved as `refs/archive/work/bug-codegen-contextlib-aexit-dynamic-awa-3`, so dropping it loses nothing).
+**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 35 behind it; task started 2026-12-08 15:06:53
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-codegen-contextlib-aexit-dynamic-awa-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
+**Original claims:** bug:CODEGEN_contextlib_aexit_dynamic_await_on_async_generator-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 00:32:31: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 39 behind it; task started 2026-12-08 23:35:27)
-  Branch: work/bug-gate-int64-native-arith
-  Conflicting files: mojo/backend_gimple/emit_exprs.py
+- 2026-12-08 15:15:15: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 35 behind it; task started 2026-12-08 15:06:53)
+  Branch: work/bug-codegen-contextlib-aexit-dynamic-awa-3
+  Conflicting files: bugs/hard/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator.md, mojo/backend_gimple/cpp_async.py, mojo/backend_gimple/cpp_core.py, mojo/backend_gimple/module_gen.py, runtime/fire_async_runtime.h, test_codegen_dyn_await_anext.py

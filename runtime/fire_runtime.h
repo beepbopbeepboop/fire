@@ -1009,13 +1009,6 @@ int64_t     mojo_box_int(int64_t v);
  * plain int stays, bare/boxed string parses, double box truncates, None or
  * a container raises TypeError. */
 int64_t     mojo_int_of_word(int64_t w);
-/* Python's `int(float)`: truncation toward zero while the value fits int64_t,
- * and an EXACT kind-'I' box past ±2^63 (the double decomposed into its
- * integer mantissa and exponent, never saturated — a C `(int64_t)` cast of an
- * out-of-range double is UB and answers INT64_MAX/INT64_MIN on arm64 and
- * x86_64). inf raises OverflowError and NaN ValueError, CPython's two
- * messages verbatim. */
-int64_t     mojo_int_of_double(double v);
 /* A double that must travel in an int64_t slot beside integers (see
  * `_int64_may_hold_float`): a fresh kind-'d' box, never freed, whose address
  * is the word. mojo_repr_boxed / mojo_box_double read it back. */
@@ -2080,11 +2073,6 @@ void        mojo_raise_type_error(char *detail);
  * operation rejects its ARGUMENT rather than failing to find something
  * (mojo_bytes_partition's empty separator). */
 void        mojo_raise_value_error(char *detail);
-/* `OverflowError: <detail>` — the fourth member of the raise_value_error /
- * raise_type_error / ... family, same typed tag (crc32("OverflowError")), so a
- * compiled `except OverflowError:` catches it. Used by `int(float)` for an
- * infinity, and by the range materializer for a bound it cannot represent. */
-void        mojo_raise_overflow_error(char *detail);
 void        mojo_raise_unpack_error(int64_t expected, int64_t got, int mode);
 void        mojo_frame_clear(int64_t w);
 int64_t     mojo_frame_get_attr(int64_t w, int64_t id);

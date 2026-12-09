@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-codegen-fw-provenance-struct-fi land?
+# Land: should finished branch bug-land-codegen-contextlib-aexit-dynami land?
 
-**Branch:** `work/bug-land-codegen-fw-provenance-struct-fi` (task `bug-land-codegen-fw-provenance-struct-fi`; its tip is also saved as `refs/archive/work/bug-land-codegen-fw-provenance-struct-fi`, so dropping it loses nothing).
-**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 15 behind it; task started 2026-12-08 18:41:04
-**Original work:** Fix the bug in bugs/LAND-codegen-fw-provenance-struct-fields.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or
-**Original claims:** bug:LAND-codegen-fw-provenance-struct-fields
+**Branch:** `work/bug-land-codegen-contextlib-aexit-dynami` (task `bug-land-codegen-contextlib-aexit-dynami`; its tip is also saved as `refs/archive/work/bug-land-codegen-contextlib-aexit-dynami`, so dropping it loses nothing).
+**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 13 behind it; task started 2026-12-08 18:22:26
+**Original work:** Fix the bug in bugs/LAND-codegen-contextlib-aexit-dynamic-awa-3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original claims:** bug:LAND-codegen-contextlib-aexit-dynamic-awa-3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-08 23:10:19: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 15 behind it; task started 2026-12-08 18:41:04)
-  Branch: work/bug-land-codegen-fw-provenance-struct-fi
-  Conflicting files: mojo/backend_gimple/emit_exprs.py, test_regress_int64_native_arith.py
+- 2026-12-08 23:10:19: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 13 behind it; task started 2026-12-08 18:22:26)
+  Branch: work/bug-land-codegen-contextlib-aexit-dynami
+  Conflicting files: see `git merge master`

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-fw-provenance-struct-fields land?
+# Land: should finished branch bug-codegen-adopt-emitted-sig-symbol-col-2 land?
 
-**Branch:** `work/bug-codegen-fw-provenance-struct-fields` (task `bug-codegen-fw-provenance-struct-fields`; its tip is also saved as `refs/archive/work/bug-codegen-fw-provenance-struct-fields`, so dropping it loses nothing).
-**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 81 behind it; task started 2026-12-08 13:39:10
-**Original work:** Fix the bug in bugs/CODEGEN_fw_provenance_struct_fields.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or repo
-**Original claims:** bug:CODEGEN_fw_provenance_struct_fields
+**Branch:** `work/bug-codegen-adopt-emitted-sig-symbol-col-2` (task `bug-codegen-adopt-emitted-sig-symbol-col-2`; its tip is also saved as `refs/archive/work/bug-codegen-adopt-emitted-sig-symbol-col-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 145 behind it; task started 2026-12-08 22:33:17
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-codegen-adopt-emitted-sig-symbol-col, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/C
+**Original claims:** bug:CODEGEN_adopt_emitted_sig_symbol_collision
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-08 16:27:42: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 81 behind it; task started 2026-12-08 13:39:10)
-  Branch: work/bug-codegen-fw-provenance-struct-fields
-  Conflicting files: mojo/backend_gimple/emit_exprs.py, mojo/backend_gimple/module_gen.py, test_regress_int64_native_arith.py
+- 2026-12-08 23:29:51: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 145 behind it; task started 2026-12-08 22:33:17)
+  Branch: work/bug-codegen-adopt-emitted-sig-symbol-col-2
+  Conflicting files: see `git merge master`

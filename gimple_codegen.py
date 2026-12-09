@@ -1690,6 +1690,27 @@ class GimpleGen:
         # lets `member in gen.struct_field_types[sn]` / `_known_field_type`
         # work in the compiled compiler.
         self._field_annotations: dict[str, str] = {}
+        # BUG CODEGEN_fw_provenance_struct_fields: the demotion set of
+        # fixed-width-provenance struct fields — `"Struct.field"` keys whose
+        # fw evidence `_fw_evidenced_operand`'s source 7 would otherwise give
+        # (an `_FW_INT_DTYPE_ANN`-annotated field read), because some store in
+        # the program wrote a value that is not provably a plain int64 word (a
+        # bignum box, a call result, a dynamic expression). A demoted field's
+        # reads keep the overflow-checked helper, so a bignum stored into an
+        # `Int64`-annotated field still answers the bignum instead of going
+        # native on a box pointer (the silent-corruption class). Populated by
+        # the pre-lowering census (`module_gen._gmp_fw_field_census`, the
+        # complete answer — it sees EVERY store before any body is lowered, so
+        # a read in an earlier function cannot miss a later function's
+        # demoting store) AND reinforced at lowering time by the field-store
+        # hooks (emit_stmts' AssignStmt/AugAssign member branches — the
+        # `_write_dest` central-discard reasoning applied to fields).
+        # Monotone: stores only ever ADD keys here; a plain store never
+        # re-asserts (the census may have demoted the field on a store this
+        # hook's context cannot see). PROGRAM-scoped like `_field_annotations`
+        # — NOT reset by `_reset_func` and NOT in the lambda-lift FuncState
+        # snapshot: a field's provenance outlives any one function body.
+        self._fw_field_demoted: set = set()
         # Function names whose `func_param_types` entry was set by this
         # file's own "self-host hardcoded struct tables" block (below, e.g.
         # `Scope___init__`) and must NOT be silently overwritten by the
@@ -4184,7 +4205,6 @@ class GimpleGen:
         'mojo_box_double':           ('double',    ['int64_t']),
         'mojo_box_int':              ('int64_t',   ['int64_t']),
         'mojo_int_of_word':          ('int64_t',   ['int64_t']),
-        'mojo_int_of_double':        ('int64_t',   ['double']),
         'mojo_box_word':             ('int64_t',   ['int64_t']),
         'mojo_truthy_word':          ('int',       ['int64_t']),
         'mojo_list_set_kinds':       ('void',      ['MojoList *', 'const char *']),

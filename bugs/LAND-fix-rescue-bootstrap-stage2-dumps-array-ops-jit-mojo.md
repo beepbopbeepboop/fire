@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-codegen-linked-list-reflection-and-struct-element land?
+# Land: should finished branch fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo land?
 
-**Branch:** `work/fix-rescue-codegen-linked-list-reflection-and-struct-element` (task `fix-rescue-codegen-linked-list-reflection-and-struct-element`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-linked-list-reflection-and-struct-element`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 7 behind it; task started 2026-12-09 00:30:37
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-linked-list-reflection-and-s-4444 carries 9 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-370
-**Original claims:** bug:CODEGEN_linked_list_reflection_and_struct_elements
+**Branch:** `work/fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo` (task `fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo`; its tip is also saved as `refs/archive/work/fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo`, so dropping it loses nothing).
+**Age:** last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1822 behind it; task started 2026-12-08 22:43:55
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-gate-bootstrap-stage2-dumps-array-ops-jit-mojo carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/wor
+**Original claims:** gate:bootstrap-stage2-dumps:array_ops_jit.mojo
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 00:37:56: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 7 behind it; task started 2026-12-09 00:30:37)
-  Branch: work/fix-rescue-codegen-linked-list-reflection-and-struct-element
+- 2026-12-08 23:07:37: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1822 behind it; task started 2026-12-08 22:43:55)
+  Branch: work/fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo

@@ -162,14 +162,10 @@ indexed by `bugs/OPEN_WORK.md` for the formal side. This file does not
 duplicate the list; the families, most recent first:
 
 - **Bignum-coverage residuals** (measured 2026-12-06/07 while fixing the
-  lineages above): the item-4 coercion-site sweep (`chr` never checked its
-  bound, `range(2**100)` materialized and did not answer, `int(float)`
-  saturated at INT64_MAX) is FIXED 2026-12-08 — `chr` raises CPython's
-  ValueError, `int(float)` answers the double's exact integer and raises for
-  inf/NaN, and a range bound that cannot be materialized refuses with a
-  catchable OverflowError instead of OOM/hang. Its lazy-range direction
-  (`r = range(2**100); r[0]`) is still open, `CODEGEN_bignum_coercion_site_gaps`.
-  `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
+  lineages above): `CODEGEN_bignum_coercion_site_gaps` (the item-4
+  sweep: `chr` never checks its bound, `range(2**100)` materializes
+  and does not answer, `int(float)` saturates at INT64_MAX instead of
+  boxing), `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
   bignum is never marked; ordering compares run on the box pointer),
   `CODEGEN_huge_int_literals_wrap_at_parse` (bare out-of-int64 literals
   USED to wrap at parse time in both engines; decimal literals are now

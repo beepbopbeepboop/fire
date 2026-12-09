@@ -124,7 +124,6 @@ flow/39_sentinel_loop.py
 flow/40_bool_ops_in_loop.py
 flow/41_int_overflow_shifts_div_m1.py
 flow/42_bignum_order_cmp.py
-flow/43_bignum_coercion_sites.py
 funcs/01_nested_read_outer.py
 funcs/02_nonlocal_counter.py
 funcs/03_make_adder_factory.py
