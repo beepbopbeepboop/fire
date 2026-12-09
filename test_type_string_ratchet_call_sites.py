@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Regression: the two call sites migrated for the type-string ratchet.
+
+The `type-string-ratchet` gate failure (fixed by e88cfbd15, whose bug
+doc was deleted in the same commit) was the ratchet job going red when
+8e2e1d6fb3 landed two `== '<C type>'` comparisons:
+
+  - `emit_calls._unknown_or_fits`:  `c_client_callable_ctype(_a) == 'int64_t'`
+    became `TypeLattice.is_word(...)`
+  - `emit_infra._mg_arm_guard`:     `field_t == 'char *'`
+    became `TypeLattice.is_cstr(field_t)`
+
+`test_type_string_ratchet.py` counts the spellings (0 allowed) and
+`test_type_lattice_predicates.py` pins the predicates in isolation, but
+neither pins WHICH predicate these two sites chose. Swapping `is_word`
+for `is_int_word` (or `is_cstr` for `is_str`) would keep the census at 0
+and keep both predicates correct, yet change generated code: an `int`
+argument would start fitting any overload parameter, or a `MojoStr *`
+global field would take the text-word arm. This test pins the sites
+directly.
+
+The `Type`-form cases are the ones that fail on the pre-fix code: the
+old `== 'int64_t'` / `== 'char *'` comparisons answer False for a
+`mojo.ir.types.Type` value, while the predicates answer the same for a
+`Type` as for its spelling (stage 4's bridge, `_as_type`). The string
+cases pass before and after and pin that the migration preserved them.
+
+Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
+no compile).
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import mojo.ir.types as gir_types
+from mojo.backend_gimple.emit_calls import _unknown_or_fits
+from mojo.backend_gimple.emit_infra import _mg_arm_guard
+
+
+def main() -> int:
+    bad = []
+
+    def check(label, thunk, want):
+        try:
+            got = thunk()
+        except Exception as e:  # a crash is a failure, not a silent pass
+            bad.append('%s: raised %s: %s' % (label, type(e).__name__, e))
+            return
+        if got != want:
+            bad.append('%s: got %r, want %r' % (label, got, want))
+
+    # _unknown_or_fits(gen, arg_ctypes, pts): `gen` is unused.
+    # The word (string or Type spelling) fits any parameter type.
+    check("_unknown_or_fits(['int64_t'], ['double'])",
+          lambda: _unknown_or_fits(None, ['int64_t'], ['double']), True)
+    check("_unknown_or_fits([I64], ['double'])",
+          lambda: _unknown_or_fits(None, [gir_types.I64], ['double']), True)
+    check("_unknown_or_fits([I64, 'char *'], ['double', 'char *'])",
+          lambda: _unknown_or_fits(None, [gir_types.I64, 'char *'],
+                                   ['double', 'char *']), True)
+    # is_word is applied after c_client_callable_ctype, so a callable
+    # spelling still maps onto the word and fits any parameter.
+    check("_unknown_or_fits(['std::function<int64_t()>'], ['double'])",
+          lambda: _unknown_or_fits(None, ['std::function<int64_t()>'],
+                                   ['double']), True)
+    # 'int' is NOT the word: no shortcut past a mismatched parameter,
+    # but the overload-choice mapping still equates it with 'int64_t'.
+    # (An is_int_word swap at this site would fail the first of these.)
+    check("_unknown_or_fits(['int'], ['double'])",
+          lambda: _unknown_or_fits(None, ['int'], ['double']), False)
+    check("_unknown_or_fits(['int'], ['int64_t'])",
+          lambda: _unknown_or_fits(None, ['int'], ['int64_t']), True)
+    # Non-word arguments must match their parameter exactly.
+    check("_unknown_or_fits(['char *'], ['char *'])",
+          lambda: _unknown_or_fits(None, ['char *'], ['char *']), True)
+    check("_unknown_or_fits(['char *'], ['double'])",
+          lambda: _unknown_or_fits(None, ['char *'], ['double']), False)
+    check("_unknown_or_fits(['int64_t'], ['double', 'int64_t']) (len mismatch)",
+          lambda: _unknown_or_fits(None, ['int64_t'],
+                                   ['double', 'int64_t']), False)
+    # Missing types are not the word and must not crash the predicate.
+    check("_unknown_or_fits([None], ['double'])",
+          lambda: _unknown_or_fits(None, [None], ['double']), False)
+    check("_unknown_or_fits([''], ['double'])",
+          lambda: _unknown_or_fits(None, [''], ['double']), False)
+
+    # _mg_arm_guard(field_t, val_t)
+    # Integer word into a text field: string and Type spellings alike.
+    check("_mg_arm_guard('char *', 'int64_t')",
+          lambda: _mg_arm_guard('char *', 'int64_t'), 'text-word')
+    check("_mg_arm_guard(CHARP, 'int64_t')",
+          lambda: _mg_arm_guard(gir_types.CHARP, 'int64_t'), 'text-word')
+    # Exact spelling only: 'char*' is not 'char *', and a lazy MojoStr
+    # is not an eager C string. (An is_str / ends_in_star swap at this
+    # site would fail one of these.)
+    check("_mg_arm_guard('char*', 'int64_t')",
+          lambda: _mg_arm_guard('char*', 'int64_t'), None)
+    check("_mg_arm_guard('MojoStr *', 'int64_t')",
+          lambda: _mg_arm_guard('MojoStr *', 'int64_t'), None)
+    # Integer word into an integer field.
+    check("_mg_arm_guard('int64_t', 'int64_t')",
+          lambda: _mg_arm_guard('int64_t', 'int64_t'), 'int-word')
+    check("_mg_arm_guard('int', 'int64_t')",
+          lambda: _mg_arm_guard('int', 'int64_t'), 'int-word')
+    # Agreeing types store plainly; incompatible kinds take no arm.
+    check("_mg_arm_guard('char *', 'char *')",
+          lambda: _mg_arm_guard('char *', 'char *'), 'plain')
+    check("_mg_arm_guard('double', 'double')",
+          lambda: _mg_arm_guard('double', 'double'), 'plain')
+    check("_mg_arm_guard('char *', 'double')",
+          lambda: _mg_arm_guard('char *', 'double'), None)
+    check("_mg_arm_guard('double', 'int64_t')",
+          lambda: _mg_arm_guard('double', 'int64_t'), None)
+    check("_mg_arm_guard(None, 'int64_t')",
+          lambda: _mg_arm_guard(None, 'int64_t'), None)
+
+    for b in bad:
+        print('  FAIL  ' + b)
+    print('passed: %d failure(s)' % len(bad))
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
