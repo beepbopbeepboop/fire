@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `except ImportError` imports (fixed; its doc was deleted), CODEGEN_python_stdlib_closure_compilation-part3, the part 4 container-and-tagged-word local refusal (fixed: a name bound to a container and to a tagged generator word is a box-holding local; its doc was deleted)
+SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `except ImportError` imports (fixed; its doc was deleted), the part 3 metaclass-value `type(name, bases, namespace)` call (fixed; its doc was deleted), the part 4 container-and-tagged-word local refusal (fixed: a name bound to a container and to a tagged generator word is a box-holding local; its doc was deleted)
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 

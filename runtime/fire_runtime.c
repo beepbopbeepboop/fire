@@ -24407,6 +24407,9 @@ typedef struct MojoClassRec {
     int64_t tag; char *name;
     int64_t bases[8]; int nbases;
     int64_t meta;               /* tag of the metaclass (a run-time class), 0 = plain `type` */
+    int type_subclass;          /* created with a `type` base: calling it with
+                                   (name, bases, ns) CREATES a class (it is a
+                                   metaclass), it does not make an instance */
     int64_t handle;             /* the class handle `mojo_type_new` made for this tag, 0 = a static class */
     MojoDict *attrs;
     struct MojoClassRec *next;
@@ -24642,6 +24645,20 @@ static int64_t _call_words(int64_t fn, int64_t n, const int64_t *a)
     default: return mojo_fnptr_call_8(fp, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
     }
 }
+/* 1 when the class `tag` derives from `type` -- marked at creation with a
+   `type` base, or through a base that carries the mark -- so calling it is
+   class creation, as in CPython (`type(Meta)` is `type` and `Meta`'s bases
+   name `type`). The walk is over the (<=8) recorded bases, depth-bounded
+   like `_class_derives`. */
+static int _class_is_type_subclass(int64_t tag, int depth)
+{
+    MojoClassRec *c = _class_find(tag);
+    if (!c || depth > 32) return 0;
+    if (c->type_subclass) return 1;
+    for (int i = 0; i < c->nbases; i++)
+        if (_class_is_type_subclass(c->bases[i], depth + 1)) return 1;
+    return 0;
+}
 int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6)
 {
     int64_t ctag = ((MojoClassObj *)(intptr_t)cls)->tag;
@@ -24652,6 +24669,16 @@ int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64
             int64_t a[8] = { cls, a0, a1, a2, a3, a4, a5, a6 };
             return _call_words(call_fn, n + 1, a);
         }
+    }
+    /* A metaclass VALUE called as `Meta(name, bases, ns)` creates a class
+       whose metaclass is `cls` -- the direct-call spelling of
+       `type.__new__(Meta, name, bases, ns)` (whose arm records the same
+       meta and invokes no `__new__`/`__init__` of the metaclass either).
+       Only the (string, list, dict) shape takes this arm; any other call
+       of a type-subclass class keeps the instance path below. */
+    if (n == 3 && _class_is_type_subclass(ctag, 0)) {
+        int64_t created;
+        if (mojo_try_type_create3(a0, a1, a2, cls, &created)) return created;
     }
     MojoInstObj *o = (MojoInstObj *)malloc(sizeof *o);
     o->magic = MOJO_INSTOBJ_MAGIC; o->tag = ctag;
@@ -24930,6 +24957,40 @@ int mojo_classobj_lookup(void *obj, char *attr, int64_t *out)
 void mojo_type_set_meta(int64_t cls, int64_t meta)
 {
     _class_get(mojo_classobj_tag(cls))->meta = mojo_classobj_tag(meta);
+}
+/* The builtin `type` VALUE itself, as a word: every spelling of it the
+   compiler materializes (`_funcptr_mojo_type`, `type(x)`'s answer for a
+   class with no recorded metaclass -- see `mojo_type_of`) is this address,
+   so identity here is exact, never a shape guess. */
+int mojo_word_is_type_value(int64_t w)
+{
+    return w == (int64_t)(intptr_t)mojo_type;
+}
+/* Record that the run-time class `cls` was created with a `type` base: it
+   derives from `type`, so calling it as `Meta(name, bases, ns)` creates a
+   class (see the arm in `mojo_classobj_call`). */
+void mojo_class_mark_type_subclass(int64_t cls)
+{
+    _class_get(mojo_classobj_tag(cls))->type_subclass = 1;
+}
+/* `type(name, bases, ns)` arriving as three plain words (a call through a
+   metaclass VALUE, where the compiler could not see the literal spelling):
+   1 and *out set when the words are the (string, list, dict) shape -- the
+   class is made through the same table entries the literal form emits
+   (`mojo_type_new` + bases + namespace fill), with `meta` recorded when
+   nonzero (0 = plain `type`); 0 when they are not, and the caller keeps
+   its previous behaviour for the call. */
+int mojo_try_type_create3(int64_t name, int64_t bases, int64_t ns, int64_t meta, int64_t *out)
+{
+    if (!mojo_boxed_is_str(name)) return 0;
+    if (!mojo_is_registered_list(bases)) return 0;
+    if (!mojo_is_registered_dict(ns)) return 0;
+    int64_t cls = mojo_type_new((char *)(intptr_t)name);
+    mojo_type_add_bases_from_list(cls, (MojoList *)(intptr_t)bases);
+    if (meta) mojo_type_set_meta(cls, meta);
+    mojo_type_fill_from_dict(cls, (MojoDict *)(intptr_t)ns);
+    *out = cls;
+    return 1;
 }
 
 /* Struct reflection across modules: every translation unit registers its own

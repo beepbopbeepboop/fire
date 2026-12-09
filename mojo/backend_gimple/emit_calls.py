@@ -2621,6 +2621,18 @@ def _lower_type_new(gen, node, args=None, meta=None):
     cls = gen._call_expr('int64_t', 'mojo_type_new', [('char *', nm)])
     if bases_list is not None:
         gen._void_call('mojo_type_add_bases_from_list', [('int64_t', cls), ('MojoList *', bases_list)])
+    elif literal_bases:
+        # A `type` base makes this class a metaclass (`Meta = type('Meta',
+        # (type,), {...})`): the base itself is skipped below as the implicit
+        # root, so record the derivation where the runtime's class-call
+        # dispatch can see it -- `Meta(name, bases, ns)` through a VALUE
+        # reaches `mojo_classobj_call`, which creates a class only for a
+        # class marked here (or deriving from one marked here).
+        for _b in bases_n.elements:
+            if (isinstance(_b, gimple_ctypes.IdentExpr) and _b.name == 'type'
+                    and 'type' not in gen.var_types):
+                gen._void_call('mojo_class_mark_type_subclass', [('int64_t', cls)])
+                break
     if meta is not None:
         mt, mv = gen.lower_expr(meta)
         gen._void_call('mojo_type_set_meta', [('int64_t', cls), ('int64_t', gen._to_int64(mt, mv))])
@@ -7153,6 +7165,32 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             'creates a class at run time, which the compiled path does not '
             'model unless the bases are a literal tuple/list and the namespace a '
             'dict of string keys (bug:CODEGEN_enum_runtime_class_creation)')
+    # A STATIC stdlib metaclass called by name (`_TypedDictMeta(name, bases,
+    # ns)` in typing.py, `NamedTupleMeta(...)` likewise): the direct-call
+    # spelling of the `type.__new__(Meta, ...)` arm (`_lc_type_new`), which
+    # already accepts exactly these names with the meta recorded. Only the
+    # unambiguous stdlib names are taken here -- a direct call is also the
+    # struct-constructor spelling, so a broader name test would steal
+    # ordinary constructions. A metaclass VALUE (the `type` builtin in a
+    # variable, or a run-time class made with `(type,)` bases) needs no
+    # arm here: it reaches the runtime as a callable word and is dispatched
+    # there (`mojo_fnptr_call_3`'s `type`-value check,
+    # `mojo_classobj_call`'s type-subclass arm). A local/parameter/function
+    # binding shadows the static name and keeps the value-call paths.
+    if (len(node.args) == 3 and not node.kwargs
+            and fname_raw in gen.struct_field_types
+            and fname_raw not in gen.var_types
+            and fname_raw not in gen.func_param_types
+            and (fname_raw in ('EnumType', 'EnumMeta', 'NamedTupleMeta', '_TypedDictMeta')
+                 or fname_raw.endswith(('EnumType', 'EnumMeta', 'NamedTupleMeta', 'TypedDictMeta')))):
+        _cls = _lower_type_new(gen, node, node.args, meta=node.func)
+        if _cls is not None:
+            return _cls
+        raise RuntimeError(
+            'cannot compile module: ' + fname_raw + '(name, bases, namespace) '
+            'creates a class at run time, which the compiled path does not '
+            'model unless the bases are a literal tuple/list and the namespace a '
+            'dict of string keys)')
     # A `namedtuple(...)` the module-level desugar (fire_compiler.
     # desugar_namedtuples) did not lower: a call inside a function, a
     # different typename, `rename=`/`defaults=`, a computed field list. It
