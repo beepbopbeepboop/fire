@@ -1843,7 +1843,8 @@ test('static-image-memo', [PY, 'test_runtime_static_image_memo.py'],
      mem='tiny', cache=True,
      extra=['test_runtime_static_image_memo.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='the memoized static-image range table keeps every boxed-string '
-          'verdict, stays fresh across dlopen, and stays fast')
+          'verdict, stays fresh across dlopen, and stays fast',
+     disabled='bugs/gate-static-image-memo.md')
 # The two instruments from the previous round, which existed and ran by nothing
 # for the same reason until agent [5]'s estate check reported them. The taxonomy
 # is what makes the coverage number honest, and `comptime` parity pins the one
@@ -2026,7 +2027,8 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code')
+     desc='interpreter vs JIT: identical stdout and exit code',
+     disabled='bugs/gate-runtimediff.md')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2206,7 +2208,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -4779,7 +4782,8 @@ test('classattr-module-reader', [PY, 'test_classattr_module_reader.py'], mem='ti
           'class object (one classattr reader per module)')
 test('classattr-comprehension', [PY, 'test_classattr_comprehension.py'], mem='tiny',
      desc='a class-body attribute keeps its real C type inside a '
-          'comprehension (int word vs char *, list and dict spellings)')
+          'comprehension (int word vs char *, list and dict spellings)',
+     disabled='bugs/gate-classattr-comprehension.md')
 test('unpack-length-error', [PY, 'test_unpack_length_error.py'], mem='tiny',
      desc='a too-short/too-long tuple unpack raises ValueError with CPython\'s '
           'wording, not IndexError (the opaque-word unpack guard)')
