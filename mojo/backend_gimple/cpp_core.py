@@ -637,24 +637,16 @@ def _cpp_try_unpack_call(gen, e):
             # for the parameter-callee case on 2026-08-26) provides the
             # call site; the spread only needs to provide the container.
             #
-            # `_cpp_param_ctype` holds ONE ctype per callable-value
-            # parameter. `func_param_types[fname]` is that shape only for
-            # a callable-valued PARAMETER; for an ordinary FUNCTION it is
-            # the whole parameter LIST, and passing that list to
-            # `TypeLattice.is_word` crashes (`'list' object has no
-            # attribute 'strip'` in `type_named`) — measured on
-            # `c_common/scriptutil.py`'s `super().__init__(*args,
-            # **kwargs)`. Only a STRING entry is a callable-value ctype.
-            param_ctype = getattr(gen, '_cpp_param_ctype', {}).get(fname)
-            if param_ctype is None:
-                _fpt = getattr(gen, 'func_param_types', {}).get(fname)
-                if isinstance(_fpt, str):
-                    param_ctype = _fpt
-            if not (param_ctype is not None and not gimple_ctypes.TypeLattice.is_word(param_ctype)):
-                return None  # callee is neither a variadic local nor a
-                             # callable-value parameter — let the caller's
-                             # honest refusal stand.
-            ctype = param_ctype  # parameter-callee: use the param's callable type
+            # A call through a callable-valued PARAMETER (a bare word) is
+            # NOT this shape's business: `_cpp_dyn_call_expr` owns it, packs
+            # the spread into the runtime's `*`/`**` containers and dispatches
+            # through `mojo_dyn_call` (one implementation, reached first by
+            # the callers). The former parameter-callee branch here read
+            # `_cpp_param_ctype`, which nothing in the tree ever assigns, and
+            # `func_param_types[fname]`, which is a LIST for an ordinary
+            # function (passing it to `TypeLattice.is_word` crashes), so it
+            # never fired correctly; it is removed rather than kept dead.
+            return None
     else:
         return None  # not an IdentExpr callee: not callable through a
                      # spread-lowerable mechanism here.
@@ -3415,6 +3407,21 @@ def _cpx_ident_expr(gen, e) -> Ex:
                 gen._cpp_xmod_generator_refs[_ia_base] = _ia_api
                 return ex_text(
                     f"(int64_t)(intptr_t)(void *){_ia_base}_start")
+    # A compiled ASYNC FUNCTION referenced as a VALUE (`outer(inc)`,
+    # `w = mul`) inside a coroutine body: its word is its `<base>_start`
+    # entry -- the coroutine-body spelling of the redirect `_funcptr_target`
+    # gives the C side. An async function has no ordinary C definition under
+    # its bare csym, so answering the bare name would name nothing. Answered
+    # BEFORE the globals arm below, which would otherwise emit a nonexistent
+    # `_root_globals.<fn>` field for this reference.
+    if (gen._cpp_declared is not None
+            and e.name not in gen._cpp_declared):
+        _av_api = (getattr(gen, '_async_api', None) or {}).get(e.name)
+        if _av_api is not None:
+            _av_base = gimple_ctypes._as_str(_av_api.get('base') or '')
+            if _av_base:
+                return ex_text(
+                    f"(int64_t)(intptr_t)(void *){_av_base}_start")
     if (gen._cpp_declared is not None
             and e.name not in gen._cpp_declared
             and (e.name in gen._global_var_types
@@ -7487,15 +7494,13 @@ def _cpx_await_expr(gen, e) -> Ex:
            or (isinstance(target.func, gimple_ctypes.MemberExpr)
                and isinstance(target.func.obj, gimple_ctypes.IdentExpr))) and
           (target.args or getattr(target, 'kwargs', None))):
-        fname = (target.func.name if isinstance(target.func, gimple_ctypes.IdentExpr)
-                 else target.func.obj.name)
         # A WORD-typed callable parameter (or word local) whose callee's own
         # unit is unknown at this site: `await cb(*args, **kwds)` where `cb`
         # is an arbitrary runtime awaitable-producing callable. The typed
-        # `{fname}_Awaiter{{{fname}_impl (...)}}` composition below can only
-        # name a callee this module compiled under that base, so it does not
-        # apply to a bare word parameter. Lower the call through the ONE
-        # established dynamic-call mechanism instead -- `_cpp_dyn_call_expr`'s
+        # `{fname}_Awaiter{{{fname}_impl (...)}}` composition (the path above)
+        # can only name a callee this module compiled under that base, so it
+        # does not apply to a bare word parameter. Lower the call through the
+        # ONE established dynamic-call mechanism instead -- `_cpp_dyn_call_expr`'s
         # `mojo_dyn_call` lambda, which packs the `*`/`**` spread at run time
         # exactly as an ordinary (non-awaited) `cb(*args, **kwds)` call does --
         # and await the handle it returns with the generic `_mojoasync_DynAwaiter`
@@ -7509,16 +7514,6 @@ def _cpx_await_expr(gen, e) -> Ex:
             _dyn_handle = _as_ex(_dyn_await).show()
             return _coawait_ex(
                 f"_mojoasync_DynAwaiter{{(void *)(intptr_t)({_dyn_handle})}}")
-        param_ctype = getattr(gen, '_cpp_param_ctype', {}).get(fname)
-        if param_ctype is None:
-            _fpt = getattr(gen, 'func_param_types', {}).get(fname)
-            if isinstance(_fpt, str):
-                param_ctype = _fpt
-        if (param_ctype is not None
-                and not gimple_ctypes.TypeLattice.is_word(param_ctype)
-                and not gimple_ctypes.TypeLattice.ends_in_star(param_ctype)):
-            call_args = ', '.join(gen._cpp_expr(a) for a in target.args)
-            return _coawait_ex(f"{fname}_Awaiter{{{fname}_impl ({call_args}).h}}")
     # Step J (await of a compiled async METHOD): `await <recv>.<method>(<args>)`
     # where `<method>` is a struct's `async def` -- e.g. `await
     # b.__aexit__(1, 2, 3)` against `async def __aexit__(self, *exc_details)`.
@@ -9451,6 +9446,14 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                 ctype = 'int64_t'
                 gen._cpp_word_locals.add(name)
                 val = _wl
+        elif (isinstance(s.value, gimple_ctypes.IdentExpr)
+                and s.value.name not in declared
+                and s.value.name in (getattr(gen, '_async_api', None) or {})):
+            # `w = mul` binds a compiled ASYNC function as a value: the local
+            # holds its `<base>_start` word, so a later `await w(...)` is a
+            # call through a callable word (`_cpp_dyn_call_expr`'s gate).
+            ctype = 'int64_t'
+            gen._cpp_word_locals.add(name)
         elif gen._cpp_is_callable_value_expr(s.value):
             # An admitted-shape `lambda` / bound-method-as-value RHS
             # (see `_cpp_is_callable_value_expr`'s docstring) — give

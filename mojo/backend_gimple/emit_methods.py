@@ -4292,6 +4292,40 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 and not inner.args):
             api = gen._async_api[inner.func.name]
             return gen._emit_asyncio_run_drive(api['base'], api['value_ctype'], [])
+        # The same bare-name, top-level compiled async call WITH ordinary
+        # arguments (`asyncio.run(outer(inc))`, part 2's own acceptance
+        # shape). The arguments are threaded exactly as _lower_call's own
+        # compiled-async-call branch packs them (one implementation: the
+        # shared `_pack_generator_star_args`), so a trailing `*args` tail
+        # lands in the callee's `MojoList *` slot the same way a direct
+        # `outer(inc, 1, 2, 3)` call's does. Keyword arguments are still
+        # refused here rather than silently dropped.
+        if (len(node.args) == 1 and not getattr(node, 'kwargs', None)
+                and isinstance(inner, gimple_ctypes.CallExpr)
+                and isinstance(inner.func, gimple_ctypes.IdentExpr)
+                and not getattr(inner, 'kwargs', None)
+                and inner.func.name in gen._async_api):
+            api = gen._async_api[inner.func.name]
+            arg_pairs = [gen.lower_expr(a) for a in inner.args]
+            _ar_star = api.get('star_slot')
+            _ar_pack_ok = True
+            if _ar_star is not None:
+                for _ar_a in (inner.args or []):
+                    if isinstance(_ar_a, gimple_ctypes.UnaryOp) and _as_str(_ar_a.op) == '*':
+                        _ar_pack_ok = False
+                        break
+                if _ar_pack_ok:
+                    arg_pairs = ggc._pack_generator_star_args(
+                        gen, arg_pairs, _ar_star)
+            if _ar_pack_ok:
+                # The callee's own `**kwds` slot: this call site carries no
+                # keywords (guarded above), so it gets an empty dict — the
+                # same "nothing to merge" value a direct call would pass.
+                if api.get('kwargs_slot') is not None:
+                    arg_pairs.append(('MojoDict *', gen._rt_call(
+                        'MojoDict *', 'mojo_dict_new', [])))
+                return gen._emit_asyncio_run_drive(
+                    api['base'], api['value_ctype'], arg_pairs)
         raise RuntimeError(
             "cannot compile module: asyncio.run(...) is only "
             "supported for the shape `asyncio.run(<call to a "

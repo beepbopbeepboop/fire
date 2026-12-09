@@ -6724,7 +6724,13 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
-            cpp_parts.append('        if (!ops_ptr) throw _MojoCppExc{ (int64_t)0, nullptr, nullptr };')
+            # A word with no registered record is not a compiled async
+            # handle: CPython refuses the value, so it is a catchable
+            # TypeError (the call that produced it has already run).
+            cpp_parts.append('        if (!ops_ptr) throw _MojoCppExc{ (int64_t)%d, (char *)'
+                             '"object is not awaitable: `await` on a value '
+                             'that is not a compiled async handle", nullptr };'
+                             % int(self._exc_type_id('TypeError')))
             cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
             cpp_parts.append('        int64_t _tid = 0; char *_msg = nullptr; void *_obj = nullptr;')
             cpp_parts.append('        if (ops.take_exc(handle, &_tid, &_msg, &_obj)) {')
