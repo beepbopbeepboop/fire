@@ -1823,6 +1823,62 @@ the text; it does not find out whether any word can arrive there.  So:
                 f"arm and dropped in the other is the duplicate-decoder defect "
                 f"this replaces")
 
+    def test_the_fp_scalar_class_is_spelled_as_the_model_is(self):
+        """The scalar-FP entries (70-79) decode, and carry the MODEL'S spelling.
+
+        Before the arms existed, `_step_result_plan` dropped every one of these
+        words (`rhs is None`), so a block containing one was refused with a
+        message that did not name it.  Each word here is assembled by the host
+        assembler, must decode to the table entry the row names, and must have
+        the right-hand side written out in full.  The helper names the generator
+        emits are then checked against the model's own branch for that word:
+        a generator that spelled an arm with a helper the model does not use
+        would be a second statement of the instruction, and `exact` would not
+        close it.
+        """
+        import formal.arm64_proof_gen as G
+        rows = [
+            ("fcmp d0, d1", 70, "= 0x1e602000 then",
+             "some { s with nzcv := fcmp_nzcv (arm64_reg_d 0 s) (arm64_reg_d 1 s) }"),
+            ("fadd d0, d1, d2", 71, "= 0x1e602800 then",
+             "some (arm64_set_reg_d 0 s (faddBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
+            ("fsub d0, d1, d2", 72, "= 0x1e603800 then",
+             "some (arm64_set_reg_d 0 s (fsubBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
+            ("fmul d0, d1, d2", 73, "= 0x1e600800 then",
+             "some (arm64_set_reg_d 0 s (fmulBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
+            ("fdiv d0, d1, d2", 74, "= 0x1e601800 then",
+             "some (arm64_set_reg_d 0 s (fdivBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
+            ("fneg d0, d1", 75, "= 0x1e614000 then",
+             "some (arm64_set_reg_d 0 s (fnegBits (arm64_reg_d 1 s)))"),
+            ("fmov d0, x1", 76, "= 0x9e670000 then",
+             "some (arm64_set_reg_d 0 s (arm64_reg 1 s))"),
+            ("fmov x0, d1", 77, "= 0x9e660000 then",
+             "some (arm64_set_reg 0 s (arm64_reg_d 1 s))"),
+            ("scvtf d0, x1", 78, "= 0x9e620000 then",
+             "some (arm64_set_reg_d 0 s (scvtfBits (arm64_reg 1 s)))"),
+            ("fcvtzs x0, d1", 79, "= 0x9e780000 then",
+             "some (arm64_set_reg 0 s (fcvtzsBits (arm64_reg_d 1 s)))"),
+        ]
+        for asm, idx, key, want in rows:
+            with self.subTest(form=asm):
+                word = _assembler_word(asm)
+                self.assertIsNotNone(word, f"clang refuses `{asm}`")
+                self.assertEqual(
+                    G._step_branch_index(word), idx,
+                    f"`{asm}` (0x{word:08x}) does not decode to entry {idx}")
+                self.assertEqual(G._step_rhs(word, idx), want)
+                branch = _arm64_step_branch(self.lib, key)
+                self.assertIsNotNone(branch, f"{key!r} is not a model branch")
+                for helper in ("arm64_reg_d", "arm64_set_reg_d", "arm64_reg ",
+                               "arm64_set_reg ", "faddBits", "fsubBits",
+                               "fmulBits", "fdivBits", "fnegBits", "fcmp_nzcv",
+                               "scvtfBits", "fcvtzsBits"):
+                    if helper in want:
+                        self.assertIn(
+                            helper, branch,
+                            f"the generator spells `{asm}` with {helper!r} but "
+                            f"the model's branch {key!r} does not use it")
+
     def test_no_arm_of_the_generic_rhs_builder_raises(self):
         """EVERY index the decoder can produce builds a right-hand side.
 
