@@ -296,32 +296,128 @@ def _extract_gpu_flags(args: list):
     return auto_gpu, remaining
 
 
-def _extract_gpu_target(args: list):
-    """Pull `--gpu-target=<name>` (or `--gpu-target <name>`) out of an argument list.
+_ACCELERATOR_NVIDIA_RE = re.compile(r'(?:nvidia:)?sm_\d+[a-z]*')
 
-    Returns (gpu_target, remaining_args). 'metal' is the default; 'nvidia'
-    selects the NVIDIA PTX codegen path. Last occurrence wins.
+
+def _accelerator_gpu_target(value: str) -> str:
+    """Map a Modular `--target-accelerator` value onto a `--gpu-target` name.
+
+    `nvidia:sm_<n>[a-z]*` and the bare `sm_<n>[a-z]*` spelling both select the
+    NVIDIA path. The architecture number is validated but does not yet reach
+    the PTX `.target` line (the emitter fixes it); that is part 4-5 scope.
+    Anything else is refused by name: AMDGPU has no codegen here, and silently
+    falling back to Metal would be a different program than the one asked for.
+    """
+    if _ACCELERATOR_NVIDIA_RE.fullmatch(value):
+        return 'nvidia'
+    if value.startswith(('amdgpu:', 'gfx')):
+        print(f"error: --target-accelerator '{value}': AMDGPU codegen is not "
+              f"implemented (only nvidia:sm_<n>)", file=sys.stderr)
+    else:
+        print(f"error: unknown --target-accelerator '{value}' "
+              f"(expected nvidia:sm_<n>[a-z]* or sm_<n>[a-z]*)", file=sys.stderr)
+    sys.exit(2)
+
+
+def _extract_gpu_target(args: list):
+    """Pull the GPU target out of an argument list.
+
+    Accepts `--gpu-target <name>` / `--gpu-target=<name>` (metal|nvidia) and the
+    Modular spelling `--target-accelerator <v>` / `--target-accelerator=<v>`,
+    wherever it appears relative to the input file. Both spellings are one
+    pass, so the last occurrence wins across them.
+
+    Returns (gpu_target, accelerator_given, remaining_args). 'metal' is the
+    default; 'nvidia' selects the NVIDIA PTX codegen path. `accelerator_given`
+    records that the Modular spelling was used, so a mode that cannot honour a
+    target (`run`, `dump`) can refuse it rather than quietly ignore it.
     """
     gpu_target = 'metal'
+    accelerator_given = False
     remaining = []
     i = 0
     while i < len(args):
         a = args[i]
-        if a == '--gpu-target' and i + 1 < len(args):
-            gpu_target = args[i + 1]
+        if a in ('--gpu-target', '--target-accelerator') and i + 1 < len(args):
+            value = args[i + 1]
             i += 2
-            continue
-        if a.startswith('--gpu-target='):
-            gpu_target = a.split('=', 1)[1]
+        elif a.startswith(('--gpu-target=', '--target-accelerator=')):
+            value = a.split('=', 1)[1]
+            i += 1
+        else:
+            remaining.append(a)
             i += 1
             continue
-        remaining.append(a)
-        i += 1
+        if a.startswith('--target-accelerator'):
+            accelerator_given = True
+            gpu_target = _accelerator_gpu_target(value)
+        else:
+            gpu_target = value
     if gpu_target not in ('metal', 'nvidia'):
         print(f"error: unknown gpu-target '{gpu_target}' "
               f"(expected metal|nvidia)", file=sys.stderr)
         sys.exit(2)
-    return gpu_target, remaining
+    return gpu_target, accelerator_given, remaining
+
+
+_EMIT_KINDS = ('asm',)
+
+
+def _extract_emit(args: list):
+    """Pull `--emit <kind>` / `--emit=<kind>` out of an argument list.
+
+    Returns (emit_kind_or_None, remaining_args). `asm` is the only kind: the
+    NVIDIA PTX text, written to stdout by `build`. Any other kind is refused by
+    name, never mapped onto a host binary.
+    """
+    emit = None
+    remaining = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '--emit' and i + 1 < len(args):
+            emit = args[i + 1]
+            i += 2
+            continue
+        if a.startswith('--emit='):
+            emit = a.split('=', 1)[1]
+            i += 1
+            continue
+        remaining.append(a)
+        i += 1
+    if emit is not None and emit not in _EMIT_KINDS:
+        print(f"error: unknown --emit '{emit}' (expected one of: "
+              f"{', '.join(_EMIT_KINDS)})", file=sys.stderr)
+        sys.exit(2)
+    return emit, remaining
+
+
+def _emit_nvidia_asm(src: str, input_file: str, auto_gpu: bool) -> None:
+    """Write the PTX for every device kernel in `input_file` to stdout.
+
+    Uses the NVIDIA emitter (`emit_nvidia.emit_kernel`) over the same
+    classification the module pipeline uses (`device_select.classify_functions`).
+    The program is parsed, never run, and no binary is produced. Exits 2 when
+    the file has no device kernels or a kernel has no PTX lowering.
+    """
+    from fire_compiler import py_tokenize_named, Parser
+    from fire_compiler import FunctionDef
+    from mojo.backend_gimple import device_select, emit_nvidia
+    stmts = Parser(py_tokenize_named(src, input_file)).with_filename(input_file).parse_module()
+    kinds = device_select.classify_functions(stmts)
+    kernels = [s for s in stmts
+               if isinstance(s, FunctionDef)
+               and kinds.get(str(s.name)) == device_select.DEVICE]
+    if not kernels:
+        print(f"error: --emit asm: {input_file} has no GPU kernels to emit",
+              file=sys.stderr)
+        sys.exit(2)
+    try:
+        ptx = [emit_nvidia.emit_kernel(k, kernel=True) for k in kernels]
+    except emit_nvidia.NvidiaUnsupported as e:
+        print(f"error: --emit asm: {e}", file=sys.stderr)
+        sys.exit(2)
+    sys.stdout.write('\n\n'.join(ptx) + '\n')
 
 
 def _extract_formal_flags(args: list):
@@ -1486,7 +1582,8 @@ def main():
     # flags, so it is stripped from argv before `program_args = sys.argv[2:]`
     # and never reaches the executed program as an argument of its own.
     auto_gpu, rest = _extract_gpu_flags(rest)
-    gpu_target, rest = _extract_gpu_target(rest)
+    gpu_target, accelerator_given, rest = _extract_gpu_target(rest)
+    emit, rest = _extract_emit(rest)
     diagnostic_format, rest = _extract_diagnostic_format(rest)
     rest = _extract_use_mlir_diagnostics(rest, diagnostic_format)
     werror, rest = _extract_werror(rest)
@@ -1496,6 +1593,14 @@ def main():
         # path is asked for, and it must not be silently rewritten here.
         backend = 'arm64'
     sys.argv = [sys.argv[0]] + rest
+
+    # --target-accelerator and --emit choose what `build` produces. Every other
+    # mode runs or dumps on the host and would silently ignore them, which is
+    # the quiet host run these spellings exist to replace, so refuse them.
+    if (accelerator_given or emit is not None) and sys.argv[1:2] != ['build']:
+        print(f"{_tool_name()}: --target-accelerator and --emit apply to `build` "
+              "only; other modes run on the host", file=sys.stderr)
+        sys.exit(2)
 
     # No arguments: run REPL
     if len(sys.argv) < 2:
@@ -1772,6 +1877,19 @@ def main():
     # formal.build (no driver, no gimple); 'gimple' uses the module-cache system
     # (link mode + per-import dylibs + CAS + reflection) with inline fallback.
     if build:
+        if backend != 'gimple' and (accelerator_given or emit is not None):
+            print(f"{_tool_name()} build: --target-accelerator and --emit need the "
+                  f"gimple backend, not --backend={backend}", file=sys.stderr)
+            sys.exit(2)
+        if emit is not None:
+            # `--emit asm`: the device kernels' PTX on stdout. Never a binary,
+            # and never a run: the program is parsed and its kernels emitted.
+            if gpu_target != 'nvidia':
+                print(f"{_tool_name()} build: --emit asm needs an NVIDIA target "
+                      "(--target-accelerator nvidia:sm_<n>)", file=sys.stderr)
+                sys.exit(2)
+            _emit_nvidia_asm(src, input_file, auto_gpu)
+            sys.exit(0)
         if backend in ('arm64', 'x86_64'):
             sys.exit(_formal_executable(
                 input_file, build_output,
@@ -1786,7 +1904,8 @@ def main():
             import driver
             rc = driver.compile_program(
                 input_file, src, output=build_output, run=False,
-                opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu)
+                opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu,
+                gpu_target=gpu_target)
         except Exception as e:
             if _is_user_diagnostic(e):
                 print(f"Error building: {e}", file=sys.stderr)
