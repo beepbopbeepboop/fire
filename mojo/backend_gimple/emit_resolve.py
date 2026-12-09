@@ -1319,6 +1319,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._sub_toplevels = gen._sub_toplevels  # share the ordered list of sub-toplevels
                 temp_gen._module_globals = gen._module_globals  # share module globals tracking
                 temp_gen._module_global_inits = gen._module_global_inits  # share global inits
+                temp_gen._module_dyn_globals = gen._module_dyn_globals  # share the overflow-namespace modules (emit_infra)
                 # share: "is this bare name a recognized imported MODULE"
                 # (gimple_codegen.py __init__) -- an ALREADY real instance
                 # attribute (not a bare local) that was never added to this

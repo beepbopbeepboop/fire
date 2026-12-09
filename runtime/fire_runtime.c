@@ -729,6 +729,7 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
 #define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
 #define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
 #define _MOJO_EXC_TAG_KEYERROR 1044929265
+#define _MOJO_EXC_TAG_NAMEERROR 75414458
 #define _MOJO_EXC_TAG_INDEXERROR 635713773
 #define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
 #define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
@@ -16596,6 +16597,21 @@ void mojo_raise_key_error(char *key) {
     mojo_raise();
 }
 
+/* `NameError: name '<name>' is not defined` -- the same typed mechanism as
+ * mojo_raise_key_error above, tagged `(zlib.crc32(b"NameError") & 0x7fffffff)
+ * or 1` as the codegen's `_exc_type_id` computes it, so `except NameError`
+ * matches it. Raised by mojo_globals_overflow_get_boxed on a read of a module
+ * name that neither the module's struct nor its overflow namespace holds. */
+void mojo_raise_name_error(char *name) {
+    char msg[320];
+    snprintf(msg, sizeof msg, "name '%s' is not defined", name ? name : "?");
+    char *heap_msg = strdup(msg);
+    mojo_exc_type_set(_MOJO_EXC_TAG_NAMEERROR);
+    mojo_exc_msg_set(heap_msg);
+    mojo_exc_obj_set(heap_msg);
+    mojo_raise();
+}
+
 /* Real `TypeError: <detail>` — the same typed-exception mechanism as
  * mojo_raise_attribute_error / mojo_raise_key_error above, with the same
  * hardcoded-tag rationale (the tag is `(zlib.crc32(b"TypeError") &
@@ -18530,6 +18546,33 @@ void mojo_dict_update(MojoDict *dst, MojoDict *src) {
      * bug one call away. The source wins where both have one, matching "src
      * overwrites dst" for the values themselves. */
     if (src->val_repr) dst->val_repr = src->val_repr;
+}
+
+/* The run-time overflow namespace of a compiled module (CODEGEN_globals_
+ * subscript_store_new_module_global). `globals()[k] = v` for a name that has
+ * no field in the module's `_<mod>_globals` struct lands here, keyed by the
+ * name, so a later bare-name read of that name finds it. A read of a name
+ * absent from both is CPython's NameError, not a placeholder 0. */
+int64_t mojo_globals_overflow_get_boxed(MojoDict *ov, char *name) {
+    if (!ov || !mojo_dict_contains(ov, name)) mojo_raise_name_error(name);
+    return mojo_dict_subscript_boxed(ov, name);
+}
+
+/* `globals()` snapshot: append the overflow entries the struct fields did not
+ * already supply, in the order they were stored (CPython's module dict order
+ * for names created after the module's own bindings). A name that is ALSO a
+ * struct field keeps the field's value -- the field is the live binding. */
+void mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov) {
+    if (!dst || !ov) return;
+    int64_t *order = mojo_dict_order_indices(ov);
+    int64_t n = order ? ov->used : 0;
+    for (int64_t oi = 0; oi < n; oi++) {
+        _DictSlot *s = &ov->slots[order[oi]];
+        if (!s->key) continue;
+        if (mojo_dict_contains(dst, s->key)) continue;
+        _dict_set_raw_seq_kind_k(dst, s->key, s->val, -1, s->kind, s->keykind);
+    }
+    free(order);
 }
 
 /* dict.setdefault(key, default): return the value for `key`, inserting

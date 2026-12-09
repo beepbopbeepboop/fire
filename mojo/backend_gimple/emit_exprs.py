@@ -1977,6 +1977,12 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `not in gen.var_types`, and this adds no var_types entry).
     if name in gen._module_alias_names:
         return 'int64_t', gen._new_val('int64_t', '0')
+    # A module with a run-time `globals()[k] = v` store: a name that is
+    # neither bound in the module nor a local answers from the module's
+    # overflow namespace (CODEGEN_globals_subscript_store_new_module_global).
+    # Before the placeholder, which would have read such a name as 0.
+    if ginf.module_has_overflow_dict(gen):
+        return ginf.lower_module_overflow_read(gen, name)
     # Unknown identifier (compile-time param, undeclared external, etc.).
     # Emit a placeholder so GCC doesn't see an undeclared reference.
     t = gen._new_temp('int64_t')

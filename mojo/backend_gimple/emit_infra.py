@@ -11368,6 +11368,11 @@ def lower_module_globals_read(gen, node=None) -> tuple[str, str]:
         _ct, _v = gen.lower_expr(IdentExpr(_as_str(_name)))
         _k = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
         emit_dict_int_value_store(gen, _d, 'char *', _k, _ct, _v, None)
+    if module_has_overflow_dict(gen):
+        # The names a run-time `globals()[k] = v` created, after the module's
+        # own bindings (a field the snapshot already holds wins).
+        _ov = gen._new_val('MojoDict *', _mg_overflow_field_ref(gen))
+        gen._rt_void('mojo_globals_overflow_merge', [f"{_d}", f"{_ov}"])
     return 'MojoDict *', _d
 
 
@@ -11457,40 +11462,138 @@ def _mg_arm_guard(field_t: str, val_t: str):
     return None
 
 
+# The run-time overflow namespace of a module that stores into `globals()` by a
+# key it does not bind at compile time (CODEGEN_globals_subscript_store_new_
+# module_global). It is one more field of the module's `_<mod>_globals` struct,
+# a `MojoDict *` created on the first store, so the namespace needs no new
+# storage class: the store and the read both reach it through the struct field
+# every other module global already uses. The field exists only in a module
+# whose source has such a store (`module_has_overflow_dict`), so no other
+# module's generated C changes.
+MODULE_OVERFLOW_FIELD = '__mojo_globals_overflow'
+
+
+def scan_module_has_globals_store(stmts) -> bool:
+    """True when some statement of the module (at any depth, function bodies
+    included) is `globals()[key] = value`. Computed once per module before any
+    body is lowered, because a read of the namespace can precede the store in
+    source order.
+
+    The structural test only: `is_module_globals_call`'s `globals` shadowing
+    check needs a function's scope, and a shadowed `globals` would only make
+    this scan answer True for a module that never reaches the namespace, which
+    costs one unused struct field.
+    """
+    for _s in stmts or []:
+        for _n in _iter_ast(_s):
+            if not isinstance(_n, AssignStmt):
+                continue
+            _t = _n.target
+            if not isinstance(_t, SubscriptExpr):
+                continue
+            _c = _t.obj
+            if (isinstance(_c, CallExpr) and isinstance(_c.func, IdentExpr)
+                    and _as_str(_c.func.name) == 'globals'
+                    and not _c.args and not getattr(_c, 'kwargs', None)):
+                return True
+    return False
+
+
+def module_has_overflow_dict(gen) -> bool:
+    """Does the module being lowered own a run-time overflow namespace?"""
+    _mods = getattr(gen, '_module_dyn_globals', None)
+    if not _mods:
+        return False
+    return (gen._current_module_ctx or 'root') in _mods
+
+
+def _mg_overflow_field_ref(gen) -> str:
+    """The C lvalue of this module's overflow namespace (`_<mod>_globals.<field>`),
+    spelled exactly as the module's struct declares it (module_gen.py)."""
+    _mod = gimple_ctypes._c_field_name(gen._current_module_ctx or 'root')
+    return f"_{_mod}_globals.{gimple_ctypes._c_field_name(MODULE_OVERFLOW_FIELD)}"
+
+
+def lower_module_overflow_read(gen, name: str) -> tuple[str, str]:
+    """A bare read of `name` that no module binding or import answers, in a
+    module with an overflow namespace: the value the run-time store put there,
+    or CPython's `NameError` when no such store ran.
+
+    The value is a word of no static kind, read through the mixed-dict
+    subscript (`mojo_dict_subscript_boxed`), so the kind each store recorded
+    (int / str / float / bool / None) survives to the printer, exactly as for a
+    dict literal with values of several kinds.
+    """
+    _cur = gen._new_val('MojoDict *', _mg_overflow_field_ref(gen))
+    _key = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(name)))
+    t = gen._call_expr('int64_t', 'mojo_globals_overflow_get_boxed',
+                       [('MojoDict *', _cur), ('char *', _key)])
+    # `_cur` (the C temp), not the field name: the marker records a re-read
+    # of the dict by THIS expression.
+    ggc._mark_unknown_dict_value(gen, _cur, t, _key, 'str')
+    return 'int64_t', t
+
+
+def _mg_store_overflow(gen, key: str, vt: str, v: str) -> None:
+    """Store `v` (of type `vt`) under the run-time `key` into the module's
+    overflow namespace, creating the namespace on the first store.
+
+    `emit_dict_int_value_store` decides the slot's kind from the value's C type,
+    the same store a dict literal with that value makes, so a later read gets
+    the kind back.
+    """
+    _fld = _mg_overflow_field_ref(gen)
+    _cur = gen._new_val('MojoDict *', _fld)
+    build.if_block(gen, gen._cmp(_cur, '==', '0'))
+    _fresh = gen._call_expr('MojoDict *', 'mojo_dict_new', [])
+    build.assign(gen, _fld, _fresh, '  /* first run-time global: create the namespace */')
+    build.assign(gen, _cur, _fresh)
+    build.end_block(gen)
+    emit_dict_int_value_store(gen, _cur, 'char *', key, vt, v, None)
+
+
 def lower_module_globals_setitem(gen, node) -> None:
-    """`globals()[key] = value` at module scope -> a field dispatch.
+    """`globals()[key] = value` at module scope -> a field dispatch, then the
+    module's overflow namespace.
 
-    `key` is a run-time string (the lexer's loop variable is one of the keys
-    of the dict a previous `globals()` returned), so the compile-time answer
-    is a chain of comparisons: a match writes that name's real globals-struct
-    field, and no match is a new module variable, which this part refuses
-    loudly instead of dropping the store. Names whose field cannot hold this
-    value kind are omitted from the chain for the same reason (`_mg_write_
-    compatible`), so they too reach the refusal.
+    `key` is a run-time string, so the compile-time answer is a chain of
+    comparisons over the module's bound names:
 
-    When the value's kind matches NO field at all the chain is empty and the
-    store can never write anything; that is refused at BUILD time (a
-    `RuntimeError` diagnostic naming the store), not deferred to a run-time
-    raise -- see the `if not _arms` branch (the text-into-int `globals()`
-    store: CPython rebinds the name, a compiled global is a single typed C
-    field that cannot change type).
+    * a key that matches a bound name whose field can hold this value kind
+      writes that field (the arm);
+    * a key that matches a bound name whose field CANNOT hold this value kind
+      is refused: CPython rebinds the name to a value of another type, and a
+      compiled global is one typed C field that cannot change type. A literal
+      key of that shape is refused at BUILD time; a run-time key is refused
+      loudly when it runs, rather than stored where the field would keep
+      answering with the old value;
+    * any other key is a NEW module name: it is stored in the overflow
+      namespace (`_mg_store_overflow`), where `_lower_IdentExpr`'s read finds it.
+
+    A module with no overflow namespace (not reachable for a store the module
+    scan found) keeps the old loud run-time refusal for a new name.
     """
     _kt, _kv = gen.lower_expr(node.target.index)
     _kc, _key = gen._char_to_cstr(_kt, _kv, True, True)
     _vt, _v = gen.lower_expr(node.value)
+    _overflow = module_has_overflow_dict(gen)
     # Compute every comparison UP FRONT: `_new_val` emits its temp's
     # declaration where it is called, so calling it between the `if` and the
     # `else if` would put `_tN = mojo_cstr_cmp (..)` inside the emitted chain
     # and C would see `else` with no preceding `if`.
     _arms = []
+    _refused = []
+    _refused_names = []
     for _name in module_globals_bound_names(gen):
         _ft = gen._global_dst_ctype(_name)
         _guard = _mg_arm_guard(_ft, _vt)
-        if _guard is None:
-            continue
         _lit = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
         _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_key}", _lit])
         _cond = gen._cmp(_cmp, '==', '0')
+        if _guard is None:
+            _refused.append(_cond)
+            _refused_names.append(_name)
+            continue
         if _guard != 'plain':
             # The value is a word of no statically known kind (a loop variable
             # over a mixed-key dict). Its kind is decided at run time, the way
@@ -11502,23 +11605,20 @@ def lower_module_globals_setitem(gen, node) -> None:
                 _is_text = gen._cmp(_is_text, '==', '0')
             _cond = gen._binop('int', _cond, '&', _is_text)
         _arms.append((_name, _ft, _cond))
-    for _i, (_name, _ft, _cond) in enumerate(_arms):
-        if _i == 0:
-            build.if_block(gen, _cond)
-        else:
-            build.else_if_block(gen, _cond)
-        gen._safe_coerce_emit(_vt, _ft, _v, _write_dest(gen, _name))
-        build.end_block(gen)
-    if not _arms:
-        # The value's kind matches NO module-global field, so this store can
-        # never write anything: the old code emitted a run-time
-        # `mojo_raise_not_implemented` here, so the program BUILT and then died
-        # the first time the store ran (the text-into-int `globals()` store --
-        # CPython rebinds the name to the value, the compiled path cannot). The
-        # compiled path rebinds a name by writing its single typed C field, and
-        # a field cannot change type, so there is nothing honest to emit for a
-        # value the fields cannot hold. Refuse the BUILD with a diagnostic
-        # naming the store rather than deferring the refusal to run time.
+    # A LITERAL key that names a bound name this value cannot be stored in is
+    # refused at build time: the key is known, so the store can never succeed.
+    if isinstance(node.target.index, gimple_ctypes.StringLiteral):
+        _lit_key = _as_str(getattr(node.target.index, 'value', ''))
+        if _lit_key in _refused_names:
+            raise RuntimeError(
+                'error: globals()[' + repr(_lit_key) + '] = value cannot be compiled: '
+                'the module global ' + _lit_key + ' is a single typed C field of a '
+                'different kind, and the compiled path cannot re-type a global at run '
+                'time (CPython rebinds the name to the value).')
+    if not _arms and not _overflow and not _refused:
+        # The value's kind matches NO module-global field and there is no
+        # overflow namespace to take a new name: this store can never write
+        # anything, so refuse the BUILD with a diagnostic naming the store.
         raise RuntimeError(
             'error: globals()[name] = value cannot be compiled: the value is '
             'of type ' + _as_str(_vt) + ', and no module global of this '
@@ -11527,11 +11627,30 @@ def lower_module_globals_setitem(gen, node) -> None:
             'global at run time (CPython rebinds the name to the value). The '
             'store would raise when it runs; the build is refused here '
             'instead.')
-    else:
+    for _i, (_name, _ft, _cond) in enumerate(_arms):
+        if _i == 0:
+            build.if_block(gen, _cond)
+        else:
+            build.else_if_block(gen, _cond)
+        gen._safe_coerce_emit(_vt, _ft, _v, _write_dest(gen, _name))
+        build.end_block(gen)
+    # Everything after the arms is the not-a-field branch: a key that matched
+    # no arm (a new name, or a refused bound name) reaches it.
+    if _arms:
         build.else_block(gen)
+    for _rc, _rn in zip(_refused, _refused_names):
+        build.if_block(gen, _rc)
+        gen._rt_void('mojo_raise_not_implemented',
+                     ['"globals()[name] = value: rebinding a module global to a value of '
+                      'another kind is not supported by the compiled path"'])
+        build.end_block(gen)
+    if _overflow:
+        _mg_store_overflow(gen, _key, _vt, _v)
+    else:
         gen._rt_void('mojo_raise_not_implemented',
                      ['"globals()[name] = value: creating a new module global '
                       'at run time is not supported by the compiled path"'])
+    if _arms:
         build.end_block(gen)
 
 

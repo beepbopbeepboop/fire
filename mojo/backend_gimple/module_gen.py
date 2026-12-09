@@ -24658,6 +24658,15 @@ def gen_module_impl(self, stmts: list):
     from mojo.backend_gimple import emit_exprs as _gex_fwglob
     _gex_fwglob._fw_scan_module_globals(self, stmts, _phase17_mod)
 
+    # CODEGEN_globals_subscript_store_new_module_global: a module that stores
+    # `globals()[k] = v` owns a run-time overflow namespace for the names it
+    # creates (emit_infra.MODULE_OVERFLOW_FIELD). Recorded HERE, before the
+    # first body below, because a read of such a name can precede the store
+    # in source order; the globals struct declares the field further down.
+    from mojo.backend_gimple import emit_infra as _gex_ginf
+    if _gex_ginf.scan_module_has_globals_store(stmts):
+        self._module_dyn_globals.add(_phase17_mod)
+
     # BUG CODEGEN_fw_provenance_struct_fields: the fw-field demotion census —
     # BEFORE the first body emission, so the demotion set is complete when the
     # first field read is lowered. A store in a later-defined function must
@@ -26580,12 +26589,16 @@ def gen_module_impl(self, stmts: list):
     _gmp_fill_missing_global_decls(self, _declared_global_inits, _declared_globals, _fi_table_names, _this_mod_inits, all_global_scan, current_mod_name)
 
     _mg_list = self._module_globals.get(current_mod_name) or []
+    # The overflow namespace's field (see the scan above) makes the struct
+    # needed even for a module with no other global.
+    _overflow_here = ((str(current_mod_name) if current_mod_name else "root")
+                      in self._module_dyn_globals)
     # `len(...) > 0`, NOT bare truthiness: the self-hosted compiler's
     # `if <empty MojoList>:` tests the pointer, not the length, so
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-    if len(_mg_list) > 0:
+    if len(_mg_list) > 0 or _overflow_here:
         globals_list = _unique_module_globals(_mg_list)
         current_mod_str = str(current_mod_name) if current_mod_name else "root"
         safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
@@ -26605,6 +26618,11 @@ def gen_module_impl(self, stmts: list):
         for _gt in globals_list:
             _gn = _as_str(_gt[0]); _ct = _as_str(_gt[1])
             globals_struct_lines.append(f"  {_ct} {_c_field_name(_gn)};")
+        if _overflow_here:
+            # The run-time `globals()` overflow namespace (emit_infra.
+            # MODULE_OVERFLOW_FIELD), created by its first store.
+            globals_struct_lines.append(
+                f"  MojoDict * {gimple_ctypes._c_field_name(_gex_ginf.MODULE_OVERFLOW_FIELD)};")
         globals_struct_lines.append(f"}} {typedef_name};")
         globals_struct_lines.append('#endif')
         globals_struct_lines.append("")
@@ -26661,6 +26679,9 @@ def gen_module_impl(self, stmts: list):
                 else:
                     init_val = '0'
             globals_struct_lines.append(f"  .{_c_field_name(gname)} = {init_val},")
+        if _overflow_here:
+            globals_struct_lines.append(
+                f"  .{gimple_ctypes._c_field_name(_gex_ginf.MODULE_OVERFLOW_FIELD)} = 0,")
         globals_struct_lines.append("};")
         globals_struct_lines.append("")
 

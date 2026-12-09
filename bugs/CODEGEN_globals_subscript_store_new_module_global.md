@@ -28,7 +28,39 @@ What landed on this branch (`work/bug-codegen-globals-subscript-store-new`):
   and its output differs from CPython's on 56 lines, all in one field. That is
   `bugs/CODEGEN_cache_entry_name_garbled_in_analyzer.md`.
 
-## Remaining scope (measured 2026-12-09, planning round)
+## Landed 2026-12-09 (partial fix: the store and the read)
+
+The per-module overflow namespace from the plan below is in:
+
+- `module_gen.py` records a module whose source has a `globals()[k] = v` store
+  (`emit_infra.scan_module_has_globals_store`, before the first body) and adds a
+  `MojoDict *__mojo_globals_overflow` field to its `_<mod>_globals` struct,
+  created on the first store. Modules without such a store generate the same C.
+- `lower_module_globals_setitem` (`emit_infra.py`): a key matching a bound name
+  whose field can hold the value writes that field, as before. A key matching a
+  bound name whose field cannot hold it is refused: at BUILD time for a literal
+  key, at RUN time for a run-time key. Any other key is a new name and goes to
+  the overflow dict (`mojo_dict_set_*` kinds, via `emit_dict_int_value_store`).
+- Bare-name reads of an unresolved name (`_lower_IdentExpr`, before the
+  placeholder) in such a module read the overflow dict through
+  `mojo_globals_overflow_get_boxed`, which raises `NameError` for an absent name.
+- `globals()` snapshots append the overflow entries (`mojo_globals_overflow_merge`).
+- Runtime: `mojo_raise_name_error`, `_MOJO_EXC_TAG_NAMEERROR` (same tag as the
+  codegen's `_exc_type_id('NameError')`).
+
+**Behaviour change:** `test_module_globals_compiled.py`'s text-into-int case used
+to be refused at BUILD time for a run-time key. It now builds and is refused when
+it runs, because a run-time key can be a new name, which the overflow dict must
+accept. The literal-key form is still refused at build time.
+
+Verified: `python3 test_module_globals_compiled.py` 4/4 PASS (the reproducer
+`globals()[name] = 5; print(newname)` now prints `5`, matching CPython).
+
+**Still open:** `test_analyzer_build.py` (the Done-when) also needs the garbled
+cache-entry name (its own doc). Not covered by this change: `globals()`-enumeration
+of a name created after a function-scope store, and `del globals()[k]`.
+
+## Remaining scope (measured 2026-12-09, planning round; the store and read are now done)
 
 The symptom in this doc's title is still live for a name the module never binds.
 Reproducer (`.tmp/unbound/prog.py` shape):

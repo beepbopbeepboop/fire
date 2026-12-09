@@ -3113,6 +3113,12 @@ class GimpleGen:
         self._has_toplevel_code: bool = False  # set per-module; whether root has top-level statements
         self._module_globals: dict[str, list[tuple[str, str, str]]] = {}  # module_name -> [(name, c_type, mojo_type), ...] (shared)
         self._module_global_inits: dict[str, dict[str, str]] = {}  # module_name -> {name -> init_code} (shared)
+        # Module keys whose source contains a `globals()[k] = v` store: such a
+        # module owns a run-time overflow namespace for names it never binds
+        # (`emit_infra.MODULE_OVERFLOW_FIELD`). Shared across every nested
+        # temp_gen like `_module_globals`, so a read in a function body and the
+        # store in the module body agree on whether the namespace exists.
+        self._module_dyn_globals: set = set()
         # Which "unresolved import" stub symbols (e.g. GimpleGen's own
         # methods, referenced-but-not-yet-compiled from a nested fragment)
         # have already had their `#ifndef GUARD ... #endif`-guarded stub
