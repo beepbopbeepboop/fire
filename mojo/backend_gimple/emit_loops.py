@@ -4330,6 +4330,57 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     return '\n'.join(lines)
 
 
+def _retype_slot_local(gen, vn: str, ctype: str) -> str:
+    """Declare the tuple-unpack target `vn` at `ctype`, minting a fresh C
+    variable when an earlier loop already gave the name an incompatible
+    declaration; return the name to store the slot's value into.
+
+    `slot_types` comes from the GENERATOR's own unified per-slot type list
+    (`_generator_tuple_yield_slot_ctypes`), so it — not the destination
+    name's existing declaration — is what decides how a slot is read and
+    what the destination must hold. `_declare_var` is first-decl-wins by
+    design (an ordinary rebinding keeps coercing to the first C type), but a
+    loop target reused across two sibling loops of different value kinds is
+    exactly the case where the first declaration is stale: the slot's value
+    cannot be held in it, and reading the name through it is a silent
+    miscompile (a boxed word printed as the bytes of its pointer, a double
+    truncated through a `char *`, a string or int stored into a
+    `MojoList *` and printed as a pointer or SIGSEGV).
+
+    `force=True` mints the fresh variable and repoints every later read of
+    `vn`; the stale per-name metadata goes with it, so this is the ONE place
+    a slot rebind resets a target."""
+    gen._declare_var(vn, ctype, force=True)
+    gen._actual_types.pop(vn, None)
+    if getattr(gen, '_tagged_gen_tuple_locals', None):
+        gen._tagged_gen_tuple_locals.discard(vn)
+    _elem_put(gen, vn, None)
+    return gen._cname(vn)
+
+
+def _bind_list_slot_pointer(gen, vn: str, list_ptr: str, i: int) -> None:
+    """Bind target `vn` to the `MojoList *` held in slot `i` of the boxed tuple
+    at `list_ptr` (the nested-tuple and list-valued slot arms of
+    `_emit_generator_tuple_unpack`).
+
+    The list arms route their retype through `_retype_slot_local` — a sibling
+    loop that already bound this name (`for row in ['a']:` then
+    `for row, f in gen():`) fixed its C type, and the pointer store would be
+    an incompatible assignment into it (`char *`, or a boxed word that then
+    prints the raw pointer). A name already holding a list keeps its
+    declaration."""
+    _cur = gimple_ctypes._var_of(gen, vn)
+    if _cur is not None and not gimple_ctypes.TypeLattice.is_list(_cur):
+        cvn = _retype_slot_local(gen, vn, 'MojoList *')
+    else:
+        gen._declare_var(vn, 'MojoList *')
+        cvn = gen._cname(vn)
+    pv = gen._coerce_to_type(
+        'int64_t', 'MojoList *',
+        gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"]))
+    gen._copy(f"{cvn}", pv)
+
+
 def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_ptr: str,
                                  nested_flags: list | None = None,
                                  slot_elems: list | None = None) -> None:
@@ -4352,7 +4403,14 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
     dict.items()-specific "slot 0 is always the string key" logic
     that has no equivalent here: a compiled generator's tuple yield
     has no such convention, every slot's type comes straight from
-    `slot_types`."""
+    `slot_types`.
+
+    `slot_types` is the AUTHORITY for both how a slot is read and what its
+    destination must hold; a name whose existing declaration disagrees (a
+    sibling loop that already bound it) is retyped by `_retype_slot_local`
+    rather than read through the stale type. That is what keeps
+    `for row in ['a']:` followed by `for row, f in gen():` from printing a
+    boxed word as a C string, or a string/int slot through a `MojoList *`."""
     for i, vn in enumerate(var_names):
         slot_elem = slot_types[i] if i < len(slot_types) else 'int64_t'
         # A slot that is a nested tuple: read the boxed pointer and mark the
@@ -4361,12 +4419,7 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
         # in stmts_shared._assign_target / emit_stmts' tuple-target branch),
         # not as a plain list of int64 slots.
         if nested_flags and i < len(nested_flags) and nested_flags[i]:
-            gen._declare_var(vn, 'MojoList *')
-            cvn = gen._cname(vn)
-            pv = gen._coerce_to_type(
-                'int64_t', 'MojoList *',
-                gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"]))
-            gen._copy(f"{cvn}", pv)
+            _bind_list_slot_pointer(gen, vn, list_ptr, i)
             if not hasattr(gen, '_tagged_gen_tuple_locals'):
                 gen._tagged_gen_tuple_locals = set()
             gen._tagged_gen_tuple_locals.add(vn)
@@ -4376,12 +4429,7 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
             # read the pointer bits back as the list, and record its element
             # type so `for x in <vn>` reads the elements with the right
             # accessor (`_elem_of`), not as int64_t words.
-            gen._declare_var(vn, 'MojoList *')
-            cvn = gen._cname(vn)
-            pv = gen._coerce_to_type(
-                'int64_t', 'MojoList *',
-                gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"]))
-            gen._copy(f"{cvn}", pv)
+            _bind_list_slot_pointer(gen, vn, list_ptr, i)
             if slot_elems and i < len(slot_elems) and slot_elems[i]:
                 _elem_put(gen, vn, slot_elems[i])
             continue
@@ -4393,7 +4441,8 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
             ts = gen._rt_call('char *', 'mojo_list_get_str', [list_ptr, f"{i}"])
             if gimple_ctypes.TypeLattice.is_cstr(vt):
                 gen._copy(f"{cvn}", ts)
-            else:
+                gen._actual_types[vn] = 'char *'
+            elif gimple_ctypes.TypeLattice.is_word(vt):
                 ip = gen._cast('int64_t', ts)
                 gen._copy(f"{cvn}", f"{ip}")
                 # Recover the real string type on later reads (print(),
@@ -4401,18 +4450,36 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
                 # identical fixup for the same "boxed into an int64_t
                 # var" situation.
                 gen._actual_types[vn] = 'char *'
+            else:
+                # A sibling loop typed this name as a pointer/container/double
+                # and it cannot hold the slot's string: retype it, never cast
+                # the string word into the stale declaration (a `MojoList *`
+                # or `double` holding a `char *` prints a pointer, or
+                # SIGSEGVs).
+                cvn = _retype_slot_local(gen, vn, 'char *')
+                gen._copy(f"{cvn}", ts)
+                gen._actual_types[vn] = 'char *'
         elif gimple_ctypes.TypeLattice.is_double(suf):
             dv = gen._rt_call('double', 'mojo_list_get_double', [list_ptr, f"{i}"])
-            if gimple_ctypes.TypeLattice.is_double(vt):
-                gen._copy(f"{cvn}", dv)
-            else:
-                gen._safe_coerce_emit('double', vt, dv, cvn)
-        elif gimple_ctypes.TypeLattice.is_word(vt) and suf != 'str':
+            if not gimple_ctypes.TypeLattice.is_double(vt):
+                # The slot is a double, so a name an earlier loop declared as
+                # an int word (or anything else) must be doubled, not coerced
+                # down to its first C type: `print(row)` of 1.5 through an
+                # `int64_t` printed 1.
+                cvn = _retype_slot_local(gen, vn, 'double')
+            gen._copy(f"{cvn}", dv)
+        elif gimple_ctypes.TypeLattice.is_word(slot_elem):
             # A slot whose static type is only the int64_t default: the yielded tuple records the
             # slot's kind at run time (a string, a None, a float box -- the stack-switch yield
             # boxes through `mojo_list_append_word`), so read it BOXED. An integer slot comes back
             # as the same raw word it always did; a None / string slot is spelled by its kind
-            # instead of printing as 0 / a pointer's decimal.
+            # instead of printing as 0 / a pointer's decimal. The criterion is the SLOT's type,
+            # not the destination's stale declaration: reading it through a `char *` an earlier
+            # loop declared printed the box's bytes as a C string.
+            if not gimple_ctypes.TypeLattice.is_word(vt):
+                cvn = _retype_slot_local(gen, vn, 'int64_t')
+            else:
+                gen._actual_types.pop(vn, None)
             raw = gen._rt_call('int64_t', 'mojo_list_get_boxed', [list_ptr, f"{i}"])
             gen._word_mark_boxed(cvn)
             # The slot's kind is only known at run time, so the name is a TAGGED
@@ -4422,11 +4489,17 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
             gen._word_mark_tagged(cvn)
             gen._copy(f"{cvn}", raw)
         else:
-            raw = gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"])
-            if gimple_ctypes.TypeLattice.is_word(vt):
-                gen._copy(f"{cvn}", raw)
+            # The slot is a concrete non-scalar type (`MojoDict *`, a struct
+            # pointer, ...) whose word is the raw pointer. The name must be
+            # declared at that type, not at whatever an earlier loop left, or
+            # the pointer prints as an integer/float.
+            _want = _elem_name(slot_elem)
+            if _elem_name(vt) != _want:
+                cvn = _retype_slot_local(gen, vn, _want)
             else:
-                gen._safe_coerce_emit('int64_t', vt, raw, cvn)
+                gen._actual_types.pop(vn, None)
+            raw = gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"])
+            gen._safe_coerce_emit('int64_t', _want, raw, cvn)
 
 
 def _gen_for_unknown_generator(gen, var: str, gen_val: str, body: list,

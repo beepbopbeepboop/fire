@@ -19,7 +19,9 @@ The same 4 fail on the fixed tree too, so they predate that change.
 
 1. `cls_class_attr_dict_get_yield`: expected `42\n43\n`, compiled output `''`.
 2. `scan_opcodes_nested_tuple_slot`: CPython `mod\nmod\nmod\n2\nmod\nmod\n`,
-   compiled `''`. (Also named in `bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md`.)
+   compiled `''`. (Also named in `bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md`.
+   Root-cause analysis of the tagged nested-tuple-slot shape is
+   `bugs/CODEGEN_tagged_nested_tuple_slot_read_as_a_value.md` — start there.)
 3. `cpp_coroutine_body_reads_marker_module_constant`: printed `'root'` where
    the test expects the compiled program's output to match CPython.
 4. `cpp_fsutil_iter_files_walk_tree_glob_tree`: CPython `13\n31\nTrue\n0\n`,

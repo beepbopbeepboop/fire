@@ -52,6 +52,7 @@ import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_exprs as gex
 from mojo.middle.module_shared import (
     module_qualifier, builtin_module_constant, builtin_module_constant_names)
+from mojo.middle.funcs_shared import generator_home_spellings
 
 # Sentinel for "this dict has no such key", so a caller can tell a key
 # that is ABSENT from one whose value happens to be falsy. Used by
@@ -445,7 +446,10 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
             if dv is None:
                 out.append('0')
             else:
-                _dt, dval = gen._default_expr_to_pair(dv, cxx=True)
+                _dt, dval = gen._default_expr_to_pair(
+                    dv, cxx=True,
+                    param_ctype=(expected[pos + 1]
+                                 if pos + 1 < len(expected) else None))
                 out.append(dval)
     # Cast every supplied argument to its positional parameter's real C
     # type (the SAME registry `expected` comes from — slot 0 is the
@@ -2578,7 +2582,16 @@ def _cpp_resolve_generator_call_api(gen, func):
         if not mod:
             return None
         qual = module_qualifier(mod)
-        return gen._generator_home_api.get(f"{qual}::{func.member}")
+        # The definer files its generators under the per-compile CANONICAL
+        # spelling, which is chosen among the spellings this build happened
+        # to see and is therefore not reproducible from a binding; probe
+        # every equivalent spelling (see
+        # `funcs_shared.generator_home_spellings`).
+        for _qual in generator_home_spellings(gen, qual):
+            _api = gen._generator_home_api.get(f"{_qual}::{func.member}")
+            if _api is not None:
+                return _api
+        return None
     return None
 
 
@@ -6642,7 +6655,9 @@ def _cpx_call_ident(gen, e) -> Ex:
                         raise gimple_exprtypes._UnsupportedGeneratorShape(
                             f"call to '{fname}' omits required argument "
                             f"'{_mf_pnames[_mi]}'")
-                    _mf_slots[_mi] = gen._default_expr_to_pair(_mdv, cxx=True)[1]
+                    _mf_slots[_mi] = gen._default_expr_to_pair(
+                        _mdv, cxx=True,
+                        param_ctype=_mf_ptypes[_mi])[1]
             _mf_args = _mf_slots
         if _mf_ptypes and len(_mf_args) == len(_mf_ptypes):
             # Each argument goes through `_mj_w`, which converts to

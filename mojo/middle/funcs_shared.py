@@ -1385,6 +1385,62 @@ def sanitize_module_qualifier(gen, q) -> str:
     return module_qualifier(resolved)
 
 
+def generator_home_spellings(gen, qual: str) -> list:
+    """Every `_generator_home_api` qualifier spelling that names the same
+    module as `qual` in THIS compile, canonical first.
+
+    The registry is written by two passes and read by many, and a reader only
+    has the module ref ITS OWN binding spells (a relative `from . import
+    sibling` yields a bare `sibling`), while a definer files under the
+    per-compile CANONICAL spelling (`sanitize_module_qualifier`). One file
+    reached by two spellings in one build therefore missed itself — real:
+    with `import c_analyzer.match` in the program, `c_common/strutil.py`'s
+    canonical spelling is `c_common.strutil` (it was reached as
+    `import c_common.strutil`), so its A3 generator
+    `_iter_significant_lines` was filed as `c_common_strutil::...`, while
+    `c_common/tables.py`'s `from . import strutil` looks it up as
+    `strutil::...`. The miss made
+    `next(strutil._iter_significant_lines(infile))` an "unresolved callee",
+    which took `read_table`/`parse_table` out of the compiled path into their
+    weak "unavailable in compiled mode" stubs (and parse_table's own
+    refusal).
+
+    The canonical spelling is build-order dependent (it is chosen among the
+    spellings this compile happened to see, see
+    `_gmp_pre_register_inline_module_names`), so a reader cannot reproduce
+    it; the writers must file every spelling instead. That set is exactly
+    the keys of `_inline_module_qualifiers`, the per-compile map Part 7 seeds
+    with an entry for every spelling of every imported file — the same map
+    `sanitize_module_qualifier` reads — grouped here by the one canonical
+    qualifier they resolve to. Abspath keys are skipped: no binding spells a
+    module that way.
+
+    Writers file under every returned spelling; readers that hold a `gen`
+    probe each in turn. Readers without one (the `exprtypes` mirrors of this
+    lookup) keep their single `module_qualifier(mod)` probe, which the writers
+    cover because the raw spelling is in the returned list."""
+    from mojo.middle.module_shared import module_qualifier
+    if not qual:
+        return []
+    canon = sanitize_module_qualifier(gen, qual)
+    if not canon:
+        return []
+    out = [canon]
+    _iq = getattr(gen, '_inline_module_qualifiers', None) or {}
+    for _k in _iq:
+        _ks = _as_str(_k)
+        if not _ks or '/' in _ks or '\\' in _ks:
+            continue
+        if sanitize_module_qualifier(gen, _ks) != canon:
+            continue
+        if _ks not in out:
+            out.append(_ks)
+    _raw = module_qualifier(_as_str(qual))
+    if _raw and _raw not in out:
+        out.append(_raw)
+    return out
+
+
 _SELF_POINTER_STRUCTS = ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')
 
 

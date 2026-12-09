@@ -623,6 +623,8 @@ def publish_a3_generators(gen, meta) -> None:
     qual = module_qualifier(getattr(gen, 'module_name', None) or '')
     if not qual:
         return
+    from mojo.middle.funcs_shared import generator_home_spellings
+    _spellings = generator_home_spellings(gen, qual)
     for _m in meta:
         # A method goes to `_generator_method_api` (keyed by struct), an
         # async generator drives a different API (`last_yield_was_wd`), and
@@ -638,9 +640,13 @@ def publish_a3_generators(gen, meta) -> None:
         _api = (gen._generator_api or {}).get(_name)
         if _api is None:
             continue
-        _key = qual + '::' + _name
-        if _key not in gen._generator_home_api:
-            gen._generator_home_api[_key] = _api
+        # Every spelling this compile can derive for this module — see
+        # `funcs_shared.generator_home_spellings`; a reader only has the
+        # spelling its own import binding produced.
+        for _qual in _spellings:
+            _key = _qual + '::' + _name
+            if _key not in gen._generator_home_api:
+                gen._generator_home_api[_key] = _api
 
 
 def _load_mojoc_signatures(gen, path: str, module_name: str = None) -> None:
