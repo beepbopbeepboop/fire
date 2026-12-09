@@ -12482,6 +12482,26 @@ def _gmh_arg_struct_ptr_type(self, caller_name, a, caller_struct=None):
 _ELEM_SPEC_MIXED = '__elem_mixed__'
 
 
+def _literal_read_suffixes(gen, elements) -> list:
+    """The distinct READ suffixes ('int' / 'double' / 'str') of a list literal's
+    stored elements, in first-seen order; a `*spread` element is extended in,
+    not stored, so it contributes nothing.
+
+    More than one suffix means the literal has no single element reader:
+    `[0, '', False]` joins to `char *`, and a callee's `for x in items` read
+    the int 0 and the False as string pointers. `_static_arg_elems` records
+    such a literal kind-MIXED, so the loop asks each slot's runtime kind."""
+    _sufs = []
+    for _el in elements:
+        if gimple_ctypes.is_star_spread(_el):
+            continue
+        _sfx = gimple_ctypes.TypeLattice.list_suffix(
+            _gmi_as_str(gen._quick_type(_el)))
+        if _sfx not in _sufs:
+            _sufs.append(_sfx)
+    return _sufs
+
+
 def _gmh_record_param_elem(self, callee, pname, e, ne):    # `_as_str` on both NAME params: a nested function's untyped params
     # lift to int64_t on the self-hosted path, so `setdefault(callee, {})`
     # keyed `_param_elem_types` by the raw POINTER and every later
@@ -21683,6 +21703,8 @@ def gen_module_impl(self, stmts: list):
             # the parameter then asks each slot's runtime kind.
             _has_container = False
             _has_other = False
+            # A literal whose stored elements disagree on their read suffix
+            # (`[0, '', False]`) is kind-MIXED too; see `_literal_read_suffixes`.
             for _el in a.elements:
                 _lt = _gmi_as_str(self._quick_type(_el))
                 if (gimple_ctypes.TypeLattice.is_list(_lt)
@@ -21692,6 +21714,8 @@ def gen_module_impl(self, stmts: list):
                 else:
                     _has_other = True
             if _has_container and _has_other:
+                return _ELEM_SPEC_MIXED, None
+            if len(_literal_read_suffixes(self, a.elements)) > 1:
                 return _ELEM_SPEC_MIXED, None
             if gimple_ctypes.TypeLattice.is_word(_e):
                 _static_arg_int[0] = True
