@@ -11396,6 +11396,13 @@ def lower_module_globals_setitem(gen, node) -> None:
     loudly instead of dropping the store. Names whose field cannot hold this
     value kind are omitted from the chain for the same reason (`_mg_write_
     compatible`), so they too reach the refusal.
+
+    When the value's kind matches NO field at all the chain is empty and the
+    store can never write anything; that is refused at BUILD time (a
+    `RuntimeError` diagnostic naming the store), not deferred to a run-time
+    raise -- see the `if not _arms` branch (the text-into-int `globals()`
+    store: CPython rebinds the name, a compiled global is a single typed C
+    field that cannot change type).
     """
     _kt, _kv = gen.lower_expr(node.target.index)
     _kc, _key = gen._char_to_cstr(_kt, _kv, True, True)
@@ -11432,9 +11439,23 @@ def lower_module_globals_setitem(gen, node) -> None:
         gen._safe_coerce_emit(_vt, _ft, _v, _write_dest(gen, _name))
         build.end_block(gen)
     if not _arms:
-        gen._rt_void('mojo_raise_not_implemented',
-                     ['"globals()[name] = value: this compiled module has no '
-                      'assignable global field for that name"'])
+        # The value's kind matches NO module-global field, so this store can
+        # never write anything: the old code emitted a run-time
+        # `mojo_raise_not_implemented` here, so the program BUILT and then died
+        # the first time the store ran (the text-into-int `globals()` store --
+        # CPython rebinds the name to the value, the compiled path cannot). The
+        # compiled path rebinds a name by writing its single typed C field, and
+        # a field cannot change type, so there is nothing honest to emit for a
+        # value the fields cannot hold. Refuse the BUILD with a diagnostic
+        # naming the store rather than deferring the refusal to run time.
+        raise RuntimeError(
+            'error: globals()[name] = value cannot be compiled: the value is '
+            'of type ' + _as_str(_vt) + ', and no module global of this '
+            'compiled module has a field that can hold it -- each global is a '
+            'single typed C field, and the compiled path cannot re-type a '
+            'global at run time (CPython rebinds the name to the value). The '
+            'store would raise when it runs; the build is refused here '
+            'instead.')
     else:
         build.else_block(gen)
         gen._rt_void('mojo_raise_not_implemented',
