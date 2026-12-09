@@ -146,6 +146,13 @@ def join(a: STy, b: STy) -> STy:
         return DYN
     ka = a.kind
     kb = b.kind
+    # Numeric promotion: int joined with float is float. Python's arithmetic
+    # promotes (`2 * 2.5` is a float), a variable assigned both is a float, and
+    # the backend emits `double` for both shapes the S2 shadow report measured
+    # (bugs/GIR_type_solver.md, Status 2026-12-08): without this rule those
+    # returns lowered to the boxed word from `dyn`.
+    if (ka == 'int' and kb == 'float') or (ka == 'float' and kb == 'int'):
+        return FLOAT
     # 3. Same container kind joins elementwise.
     if ka == 'list' and kb == 'list':
         return cap(list_of(join(a.args[0], b.args[0])))
@@ -164,7 +171,7 @@ def join(a: STy, b: STy) -> STy:
         tup = a if ka == 'tuple' else b
         lst = b if ka == 'tuple' else a
         return cap(list_of(join(lst.args[0], _join_all(tup.args))))
-    # 4. Everything else (bool with int, int with float, str with list, a
+    # 4. Everything else (bool with int, bool with float, str with list, a
     # struct with another struct, ...) is `dyn`.
     return DYN
 
