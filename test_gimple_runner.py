@@ -20852,4 +20852,8 @@ if __name__ == '__main__':
         test_bytes_keyed_dict_second_struct_repr()
     except Exception as e:
         print(f"ERR: {e}")
+    try:
+        test_fieldless_struct_user_repr_in_container()
+    except Exception as e:
+        print(f"ERR: {e}")
     main()
