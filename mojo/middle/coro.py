@@ -4486,22 +4486,37 @@ def _async_for_ok(fn: N.FunctionDef) -> bool:
 
 
 def _eligible_async_common(fn: N.FunctionDef, nested: bool = False,
-                           is_method: bool = False) -> tuple[bool, str]:
+                           is_method: bool = False,
+                           allow_asynccontextmanager: bool = False) -> tuple[bool, str]:
     """Checks shared by a plain `async def` and an async GENERATOR.
     `nested=True` (a `@parameter async def` local to an ordinary function,
     e.g. create_task's wrapper idiom) allows the `@parameter` decorator
     specifically -- it's a compile-time-only marker in this codegen, not
     a runtime behavior change -- while a top-level def stays refused for
-    ANY decorator."""
+    ANY decorator.
+
+    `allow_asynccontextmanager=True` (passed only by `_eligible_async_gen`):
+    a sole `@contextlib.asynccontextmanager` / `@asynccontextmanager`
+    decorator is accepted, mirroring the sync `_eligible` exception for
+    `@contextlib.contextmanager`. Sound for the same reason: the decorator
+    is a no-op on the emitted async-generator handle once the `async with`
+    lowering drives it (first resume = `__aenter__`, second resume =
+    `__aexit__`, `<base>_value` is what `as` binds), and that lowering asks
+    what the handle IS, never what decorated it. A plain `async def` (no
+    yield) never passes this flag, so the decorator -- meaningless without
+    a yield -- stays refused there, as does every other decorator shape."""
     if not fn.is_async:
         return False, 'not async'
     if getattr(fn, 'comptime_params', None):
         return False, 'comptime params'
     decorators = getattr(fn, 'decorators', None) or []
+    _only_deco = _cm_as_str(decorators[0]) if len(decorators) == 1 else ''
     if nested:
         if any(d != 'parameter' for d in decorators):
             return False, 'decorated (v0 allows only @parameter on a nested async def)'
-    elif decorators:
+    elif decorators and not (allow_asynccontextmanager
+                             and (_only_deco == 'contextlib.asynccontextmanager'
+                                  or _only_deco == 'asynccontextmanager')):
         return False, 'decorated'
     _params = fn.params
     if is_method:
@@ -4561,7 +4576,8 @@ def _eligible_async_gen(fn: N.FunctionDef, nested: bool = False,
             return False, '`x = yield ...` in an async generator (v0)'
         if isinstance(s, N.VarDecl) and isinstance(s.value, N.YieldExpr):
             return False, '`var x = yield ...` in an async generator (v0)'
-    return _eligible_async_common(fn, nested=nested, is_method=is_method)
+    return _eligible_async_common(fn, nested=nested, is_method=is_method,
+                                  allow_asynccontextmanager=True)
 
 
 def _rewrite_async_expr(node, cvar: str):

@@ -83,8 +83,8 @@ Representative shapes (each is a codegen family, not a one-off):
 
 Neither direction is a c-analyzer codegen fix.
 `bugs/C_ANALYZER_REMAINING_PLAN.md` carries the c-analyzer-side status and
-the per-part commits; the async-with gap found on the same path is scoped in
-`bugs/hard/CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path.md`.
+the per-part commits; the async-with gap found on the same path (`async with` lowered as a sync
+`with` on the stack-switch backend) is fixed: see `coro.py::_eligible_async_gen`.
 
 ## Re-measure
 
