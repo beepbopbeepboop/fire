@@ -1141,7 +1141,33 @@ def _build_call_args_for_candidate(gen, chosen: dict, args: list, kwargs: list |
             _dflt, param_ctype=_param_ctype_at(chosen, _tail)))
     return out
 
-def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer):
+def user_dunder_repr_owner(gen, struct_name: str, prefer):
+    """The first dunder in `prefer` that `user_dunder_repr_call` calls for
+    this struct, or None when it defines none registered as returning
+    `char *`. The SAME walk `user_dunder_repr_call` makes, so a caller that
+    needs to know WHICH dunder answered (to decide ownership of its result)
+    cannot disagree with the call it is describing.
+    """
+    # Not `... .get(struct_name) or ()`: the two arms are a SET and a tuple,
+    # and the compiled compiler typed the local from the join of the two --
+    # a list, so `'__repr__' in _have` searched the set as a list and no user
+    # `__repr__` was ever called. One container kind, whatever the lookup
+    # answered.
+    _have = gen._struct_method_names.get(struct_name)
+    if not _have:
+        _have = set()
+    for _dunder in prefer:
+        if _dunder not in _have:
+            continue
+        _csym = gen._struct_method_csym(struct_name, _dunder, '')
+        if (not gimple_ctypes.TypeLattice.is_cstr(gen.func_return_types.get(_csym))):
+            continue
+        return _dunder
+    return None
+
+
+def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer,
+                          owned: bool = False):
     """`char *` expression calling a struct RECEIVER'S OWN `__repr__` /
     `__str__`, or None when it defines neither (or the one it defines is not
     registered as returning `char *`).
@@ -1156,6 +1182,11 @@ def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer):
     `cval` is materialized as a local of `ctype` first, because the emitted
     NULL check needs it twice.
 
+    `owned` says the caller takes ownership of the result (it will free the
+    temp it gets back). The dunder's own result is owned only when the
+    caller has proven it (`_repr_owned_by_callee`), and then the NULL arm must
+    be owned too, so it is a `strdup` of "None" rather than the shared literal.
+
     Returns None rather than a fallback expression: the caller then keeps its
     OWN pre-existing lowering for the no-dunder case (the generated field
     dump, `mojo_repr_obj`), which is what makes this a strict improvement —
@@ -1166,38 +1197,33 @@ def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer):
     this compile registered, a method it actually emitted, a return type it
     actually registered as `char *` — and anything unproven falls through.
     """
-    # Not `... .get(struct_name) or ()`: the two arms are a SET and a tuple,
-    # and the compiled compiler typed the local from the join of the two --
-    # a list, so `'__repr__' in _have` searched the set as a list and no user
-    # `__repr__` was ever called. One container kind, whatever the lookup
-    # answered.
-    _have = gen._struct_method_names.get(struct_name)
-    if not _have:
-        _have = set()
     _local = gen._ensure_local(ctype, cval)
-    for _dunder in prefer:
-        if _dunder not in _have:
-            continue
-        _csym = gen._struct_method_csym(struct_name, _dunder, '')
-        if (not gimple_ctypes.TypeLattice.is_cstr(gen.func_return_types.get(_csym))):
-            continue
-        # Same null semantics the generated field-dump has: a NULL object
-        # reprs as "None" rather than crashing. Interned through
-        # `_intern_string` because a bare `"None"` literal is not a GIMPLE
-        # r-value (see its own docstring).
-        _none = gen._intern_string('None')
-        # The select is real control flow, not a `(cond ? call : lit)`
-        # expression: gcc `-fgimple` rejects the parenthesized conditional
-        # and the call-armed ternary alike. The call stays LAZY — `then_val`
-        # is a thunk `_select_val` invokes inside the taken block only, so
-        # a NULL receiver still reprs as "None" without ever calling the
-        # user's dunder. (A value passed here would be emitted eagerly,
-        # ahead of the branch, and would run the dunder on NULL.)
-        return gen._select_val('char *', ctype, _local,
-                               lambda: gen._call_expr('char *', _csym,
-                                                      [(ctype, _local)]),
-                               _none)
-    return None
+    _dunder = user_dunder_repr_owner(gen, struct_name, prefer)
+    if _dunder is None:
+        return None
+    _csym = gen._struct_method_csym(struct_name, _dunder, '')
+    # Same null semantics the generated field-dump has: a NULL object
+    # reprs as "None" rather than crashing. Interned through
+    # `_intern_string` because a bare `"None"` literal is not a GIMPLE
+    # r-value (see its own docstring).
+    _none = gen._intern_string('None')
+    if owned:
+        # Both arms must hand back memory the caller owns: the literal is
+        # static storage, so the NULL arm copies it.
+        _else = lambda: gen._call_expr('char *', 'strdup', [('char *', _none)])
+    else:
+        _else = _none
+    # The select is real control flow, not a `(cond ? call : lit)`
+    # expression: gcc `-fgimple` rejects the parenthesized conditional
+    # and the call-armed ternary alike. The call stays LAZY — `then_val`
+    # is a thunk `_select_val` invokes inside the taken block only, so
+    # a NULL receiver still reprs as "None" without ever calling the
+    # user's dunder. (A value passed here would be emitted eagerly,
+    # ahead of the branch, and would run the dunder on NULL.)
+    return gen._select_val('char *', ctype, _local,
+                           lambda: gen._call_expr('char *', _csym,
+                                                  [(ctype, _local)]),
+                           _else)
 
 
 # Frame attributes that are plain stored words on the frame record, and their runtime ids
