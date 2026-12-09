@@ -1078,6 +1078,42 @@ wrong-static-answer failure the whole table exists to avoid.
     return False
 
 
+def _prime_global_slot_kinds(gen, stmts) -> None:
+    """Record, before any function body is lowered, which module globals hold a
+    value whose per-slot kinds live on the VALUE.
+
+    `emit_stmts._note_global_slot_kinds` records a global's kinds at its
+    module-level STORE, and `emit_exprs`' global read carries them onto the
+    read's temp. But every function body is emitted before `_toplevel`, so a
+    function reading `b` lowered its subscript with no record: `b = a[:]` at
+    module scope, read as `b[1]` inside `def main()`, went through
+    `mojo_list_get_int` and printed the float slot's IEEE-754 bits. This pass
+    answers the same question from the module-level assignments alone, in
+    source order, with the same shape test the return-kinds pass uses
+    (`_returns_kinds_valued`), plus one hop for a slice of a global already
+    recorded (`b = a[:]`). The toplevel store recomputes the record when it is
+    lowered, so the two agree for every store in the module body.
+
+    Known limit: a store from inside a function body (`global b; b = ...`) is
+    not seen here, because this pass reads only the module body. A read of
+    such a global before its toplevel store is lowered still has no record.
+    Not measured yet; the first step is a repro with a `global` store in a
+    function and a read in another function.
+    """
+    for _s in stmts:
+        if not (isinstance(_s, AssignStmt) and isinstance(_s.target, IdentExpr)):
+            continue
+        _v = _s.value
+        _valued = _returns_kinds_valued(gen, _v)
+        if (not _valued and isinstance(_v, SliceExpr)
+                and isinstance(_v.obj, IdentExpr)):
+            _valued = bool(gen._global_slot_info.get(_v.obj.name, {}).get('mk'))
+        if _valued:
+            gen._global_slot_info[_s.target.name] = {'mk': True}
+        else:
+            gen._global_slot_info.pop(_s.target.name, None)
+
+
 def _infer_return_maybe_kinds(gen, body, params=None,
                             callee_kinds=None) -> tuple[bool, list]:
     """Does any `return` in this body hand back a kinds-carrying value?
@@ -3175,7 +3211,7 @@ def _emit_reflection_dispatch(self, parts):
                 f"  return strdup(_b);\n")
         if _erep_ok:
             repr_body = (f"  if (!obj) return strdup(\"None\");\n"
-                         f"  return {_erep} (obj);\n")
+                         f"  return strdup({_erep} (obj));\n")
         refl_parts.append(
             f"static char * _mojo_repr_{sn} ({sn} *obj) {{\n"
             + repr_body +
@@ -3210,7 +3246,7 @@ def _emit_reflection_dispatch(self, parts):
             f"static char * _mojo_elem_repr_{sn} (int64_t v) {{\n"
             f"  {sn} *o = ({sn} *)(intptr_t)v;\n"
             f"  if (!o) return strdup(\"None\");\n"
-            + (f"  return {_erep} (o);\n" if _erep_ok
+            + (f"  return strdup({_erep} (o));\n" if _erep_ok
                else f"  return _mojo_repr_{sn} (o);\n")
             + f"}}\n"
         )
@@ -19859,6 +19895,9 @@ def gen_module_impl(self, stmts: list):
         _mk_round(self._return_maybe_kinds)
         if len(self._return_maybe_kinds) == _mk_before:
             break
+    # Module globals whose stored value carries per-slot kinds, answered
+    # before the function bodies are lowered (see _prime_global_slot_kinds).
+    _prime_global_slot_kinds(self, stmts)
     _gmp_infer_return_types_fixpoint(self, stmts, _p2c_base_var_types, all_functions, all_structs_for_methods)
 
     for s in all_structs_for_methods:
