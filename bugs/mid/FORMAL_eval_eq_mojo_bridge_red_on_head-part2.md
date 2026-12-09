@@ -1211,3 +1211,62 @@ touching `bigbody`.
 Verified this round: `python3 tools/memslot.py --gb 8 --label bridge-base -- python3 -m pytest test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q`
 => `34 passed, 7 skipped, 1 deselected` on the tree before the test was added
 (6.9 s, peak 0.6 GB). The doc is NOT deleted.
+
+## Status 2026-12-09 (round 10, LAND): rounds 7-9 landed onto master; step 4 still open
+
+Decision **LAND** (via cherry-pick, adapted to current master `cbdb0aebb`), recorded
+by deleting this branch's LAND task doc in this commit.
+Master had rounds 1-6 but not the branch's citation wiring, citation pin, or walk
+pin, so the branch was not obsolete. The three source commits landed as
+`19d8eb65f` (round 7: step-2 facts cited at the visit), `fe8bb84c1` (round 8:
+planning), `a96c5bae8` (round 9: Done-when pin as `expectedFailure`). The doc
+conflict in `561d8f71f` was resolved at this `bugs/mid/` path keeping both
+histories chronologically (master's landing entry, then rounds 7-9); the branch's
+old `bugs/FORMAL_…-part2.md` path was not resurrected. Code auto-merged identically
+to the branch diff after semantic drift checks against current master
+(`_gen_block_cond_fact` signature/binder, `cert_name`/`m_run`/`state`/`_var_regs`/
+`_hpriors`/`_PC_OVERRIDE_RE`, and the frame/flag guard preceding the citation site
+all still align).
+
+### Measured on today's master (before -> after this landing)
+
+- Citations of `{S}_b{bi}_cond` at ordinary visits: `ifonly` 0->1 (block 2),
+  `elif3` 0->3 (blocks 2,4,6), `condassign` 0->1 (block 2), `bigbody` 0->63.
+- `bigbody` per-visit flag rewrites (`try rw [arm64_flag_…]`): 69->6, the 6 being
+  the `_cond` fact declarations themselves; generated proof shrinks by 59,993 bytes.
+- `hcond`/`h_adv` per-block counts are unchanged (still per-CFG-path): the Done-when
+  walk test remains an `expectedFailure` pin, failing under `--runxfail` on exactly
+  `bigbody: hcond_5 is emitted 2 times`. Removing the marker is part of the step-4
+  walk landing.
+
+### Correction to round 9
+
+`go_exit_cbz_taken`/`go_exit_cbz_fall` DO now exist in `lib/ProofLib.lean`
+(round 9's "do NOT exist" was true on the branch's base, not on today's master).
+The walk pin's docstring was corrected in this commit; clause (b) is assertable
+when the walk lands and is still not asserted here because the DFS still emits
+`go_exit_step` applications.
+
+### Verified this round (all under `memslot --gb 8`)
+
+- Citation pin + declared-per-block pin: 2 passed (14 subtests).
+- `TestTheBranchFlagLemmaIsTheBranchOwns`: 4 passed; walk/flag selection in
+  `test_formal_call_proof_gen.py`: 14 passed; `SvcWriteAssumed`: 23 passed.
+- Walk pin: 1 xfailed; `--runxfail` fails on the intended count assertion only.
+- Whole bridge file `-k "not BridgeTypechecks"`: 33 passed, 7 skipped, 1 xfailed,
+  3 failed. The 3 failures are pre-existing on pure master `cbdb0aebb` (same 3,
+  32 passed, on a `git archive` of it) — stale `bigbody` image constants, filed as
+  `bugs/FORMAL_bridge_bigbody_image_pins_stale.md`, not a regression here.
+- Lean witness: the regenerated `ifonly` proof (one cited `_cond`) checks fresh via
+  `check_proof_cached`: `ok=True, sorries=0`, 1.9 GB peak. The full
+  `TestBridgeTypechecks` corpus verdict remains the integrator's `formal_sweep`.
+- `dangling_doc_refs --ratchet`: no new dangling citations from this landing (the
+  deleted LAND doc was cited nowhere). Three pre-existing unrelated ratchet reds
+  remain on master (`CODEGEN_nvidia_sidecar_embeds_msl_not_ptx`,
+  `FORMAL_arm64_coverage_cites_deleted_svc_pin_doc`,
+  `FORMAL_arm64_instruction_coverage`); not touched here.
+
+Still open, unchanged: step 4 (the single-chain walk; `_sum_x0`, `_cond` and
+`_frame_x{R}` are now cited by ordinary visits for `_cond`, but the continuation
+is still re-emitted per leaf), the Done-when test's marker (removed by the walk),
+and the `lib/Refine.lean` stubs. This doc is NOT deleted.

@@ -822,8 +822,9 @@ class TestBridgeSimpset(unittest.TestCase):
 
         The doc's clause (b), that the chain is built from
         `go_exit_cbz_taken`/`go_exit_cbz_fall`, is not asserted here: those
-        lemmas are not in the library yet (the library has `go_exit_step`,
-        `go_exit_cons`, `go_exit_within`), so there is no name to pin.
+        lemmas now exist in `lib/ProofLib.lean`, but the DFS still emits
+        `go_exit_step` applications, so pinning the names is part of the
+        walk's landing commit, not this count pin.
         """
         def per_block(text, stem):
             counts = {}
