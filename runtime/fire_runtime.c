@@ -2797,7 +2797,21 @@ int64_t mojo_box_none(void)
  * undescribed string slot. */
 static char _slot_kind_derive(int64_t w, char prior)
 {
-    if (prior != 'i') return prior;
+    /* Classify the WORD; use `prior` only for a word this cannot name.
+     *
+     * `prior` is the list's STATIC element kind -- the one kind a uniform
+     * list has -- and a heterogeneous list does not have one. Codegen's
+     * `_elem_types` for `xs = []; xs.append(1); xs.append("two");
+     * xs.append([4, 5])` answers 'MojoList *', so the old "trust a non-'i'
+     * prior for every slot" rule labelled the int slot 0 as 'l' the moment
+     * the all-'i' row was pruned and this re-derived it (the kinds-aware
+     * repr then dereferenced slot 0 as a MojoList -- the SIGSEGV in
+     * containers/07's first print). A small word that is none of the pointer
+     * kinds below IS an int whatever `prior` says; the `<= 65536` threshold
+     * is the same one the repr walkers use to tell a pointer from a scalar.
+     * A 0 is the ambiguous None/int word and a large unclassifiable word (a
+     * struct pointer, a raw int) both keep `prior`. For `prior == 'i'` this
+     * is byte-for-byte the old answer, so a uniform list is unchanged. */
     if (w == 0) return prior;
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
@@ -2814,6 +2828,7 @@ static char _slot_kind_derive(int64_t w, char prior)
     if (mojo_boxed_is_str(w)) return 'p';
     if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
     if (mojo_is_registered_list(w)) return MOJO_KIND_LIST;
+    if ((uint64_t)w <= 0x10000) return 'i';
     return prior;
 }
 
