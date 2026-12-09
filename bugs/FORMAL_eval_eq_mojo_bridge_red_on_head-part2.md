@@ -624,3 +624,71 @@ same block).  Not wired to the walk; emitted beside the summaries.
 3. The Done-when test (`test_the_universal_proof_walks_blocks_once_not_per_leaf`)
    is still not written.
 4. `lib/Refine.lean` `walk_sound`/`block_refines` stubs: unchanged (round 1).
+
+## Status 2026-12-08 (round 6, `bug-formal-eval-eq-mojo-bridge-red-on-he-3`):
+## step 2, rest: per-block frame facts for the condition registers landed; the walk (step 4) is not
+
+Real partial fix (output 2), infrastructure for the walk.  The Done-when test
+still does not exist and cannot pass: nothing cites the new facts yet.
+
+### What landed
+
+- `formal/arm64_proof_gen.py::_gen_block_frame_facts` emits, per block whose
+  own run does not write a condition register, a frame fact generic in the
+  entry state:
+
+      theorem {S}_frame_x{R} (st : Arm64State) (hpc : st.pc = <entry>) :
+          arm64_reg R (<exit_expr>) = arm64_reg R st
+
+  proved by `simp only` over the block's own `_qS/_qT` defs.  A block that
+  writes `R` gets no frame; its value is its last-writer expression.  The
+  helper returns "" (no fact) when any instruction's write set is unknown
+  (`_regs_written` is None) or the block has an assumed `svc` write.
+- The registers framed are `_frame_regs`: those of the variables a condition
+  reads (`_cbz_src_map` sources x `_var_regs`), computed once beside
+  `_var_regs`.  Not every register, so the declaration count stays bounded.
+- Why a frame and not the doc's literal `(s.xR = v) -> ((exit s).xR = v)`:
+  that implication is false for a block that writes `R`.  For a writing block
+  the walk composes `_sum_x{R}` with the entry hypothesis instead.  Frame and
+  summary together cover every block.
+
+### Measured
+
+- The fixtures, regenerated: `ifonly` frames at block {2} (block 0 writes
+  x19, so it has the summary and no frame), `elif3` {2, 4, 6}, `condassign`
+  {2, 3}.
+- Lean, one `check_proof_cached` each on the regenerated fixture (fresh, 0
+  sorries): `ifonly` (48 s wall, peak 1.9 GB), `elif3` and `condassign`
+  (peak 2.5 GB together).  These are the three fixtures; corpus examples that
+  reach `_frame_regs` are the integrator's `formal_sweep`.
+
+### Pin
+
+`TestBridgeSimpset.test_the_frame_facts_are_declared_per_block_for_the_condition_registers`:
+exact x19 frame block sets per fixture, generic statement shape (`st` binder,
+no `Arm64State.init`, no `hsid_`/`_exit` in the proof).  Red before this change
+(3 subtests fail on the pre-change generator), green after.
+
+### Verified this round
+
+- `python3 tools/memslot.py --gb 8 --label bridge-file -- python3 -m pytest
+  test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q` =>
+  `40 passed, 1 deselected, 123 subtests passed`.
+- `python3 tools/memslot.py --gb 8 --label callproof -- python3 -m pytest
+  test_formal_call_proof_gen.py -k "UniversalWalk or walk" -q` => `10 passed,
+  295 deselected`.
+
+### What still has to happen
+
+1. **Step 4** (the walk) is NOT landed.  The DFS still emits one `by_cases`
+   per condition with the continuation re-emitted per leaf.  The `_cond`,
+   `_sum_x0` and `_frame_x{R}` facts are what it will cite: at block `k` the
+   value of a condition register is the last-writer summary of the nearest
+   writing block, or the entry hypothesis carried through frames.  Nothing
+   cites them yet.
+2. The Done-when test (`test_the_universal_proof_walks_blocks_once_not_per_leaf`)
+   is still not written.
+3. `lib/Refine.lean` `walk_sound`/`block_refines` stubs: unchanged (round 1).
+4. The per-visit `hprior_*` sites are NOT replaced.  The summary + frame pair
+   is the generic counterpart; the walk must cite it and drop the per-visit
+   `hprior_*` (and its `hsid_` rewrite) to get the cost win.

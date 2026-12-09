@@ -7391,6 +7391,58 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
     return "\n".join(out)
 
 
+def _gen_block_frame_facts(name: str, tag: str, words: dict, run_pcs: list,
+                           exit_expr: str, regs, svc_assumed: bool) -> str:
+    """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (step 2, rest, of
+    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
+
+    A condition's register hypothesis `hx_<v> : st.x<R> = <v>` is about the
+    state a branch is decided in, which is generally a LATER block's entry
+    state.  To carry the value of `<v>` across a block that does not touch its
+    register, the walk needs the fact that the block leaves `x<R>` alone:
+
+        theorem {S}_frame_x{R} (st : Arm64State) (hpc : st.pc = <entry>) :
+            arm64_reg {R} (<exit_expr>) = arm64_reg {R} st
+
+    emitted for each register in `regs` the block's own run does not write.
+    A register the block writes is not framed: its value is the block's
+    `{S}_sum_x{R}` (`_gen_block_state_summaries`), and the walk composes the
+    two.  The fact is proved from the block's OWN `_qS/_qT` defs, as the
+    summaries are, so it is generic in `st` and names no path.
+
+    Emitted only when every instruction's write set is known (`_regs_written`
+    answers for all of them); an unknown write set returns "" rather than a
+    frame that might be false.  A block with an assumed `svc` write
+    (`svc_assumed`) returns "" for the same reason: the assumption is a
+    hypothesis the proof would need and this fact does not carry.
+    """
+    if svc_assumed or not run_pcs or not regs:
+        return ""
+    written = set()
+    for pc in run_pcs:
+        w = words[pc]
+        wr = _regs_written(w, _step_branch_index(w))
+        if wr is None:
+            return ""
+        written |= wr
+    keep = sorted(r for r in set(regs) if r not in written)
+    if not keep:
+        return ""
+    S = f"{name}_{tag}"
+    def_names = _block_def_names(S, len(run_pcs))
+    out = []
+    A = out.append
+    for r in keep:
+        A(f"/-- The block leaves x{r} as it found it: a frame fact over the "
+          f"entry state. -/")
+        A(f"theorem {S}_frame_x{r} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
+        A(f"    arm64_reg {r} ({exit_expr}) = arm64_reg {r} st := by")
+        A("  simp only [" + ", ".join(def_names) + ", arm64_reg, arm64_set_reg, "
+          "arm64_set_reg_reg_eq]")
+        A("")
+    return "\n".join(out)
+
+
 def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
                            run_pcs: list, exit_pc: int, code_name: str,
                            is_ret: bool, svc_hyp: tuple | None) -> str:
@@ -10649,6 +10701,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # nested-condition value flow can name the prior-block register carrying a
     # variable instead of unfolding that block inline (kernel-depth).
     _var_regs = var_register_map(fn) if fn is not None else {}
+    # The registers a condition reads: the frame facts below are emitted for
+    # these (and only these), so a block's frame set is what the walk needs to
+    # carry a condition variable's value across it, not every register.
+    _frame_regs = sorted({_var_regs[_v] for _src in _cbz_src_map.values()
+                          for _v in _var_regs
+                          if re.search(rf"\b{re.escape(_v)}\b", _src)})
 
     # --- per-block straight-line runs certificates ---
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
@@ -10741,6 +10799,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # Not wired to the walk yet -- the DFS still re-emits the value flow.
         A(_gen_block_state_summaries(
             name, words, f"b{bi}", run_pcs, exit_expr))
+        # The block's frame facts for the condition registers it does not
+        # write (step 2, rest): the other half of carrying a condition variable
+        # across a block, beside its summary.  Not wired to the walk yet.
+        A(_gen_block_frame_facts(
+            name, f"b{bi}", words, run_pcs, exit_expr, _frame_regs,
+            _svc_assumed_for(run_pcs) is not None))
         # The block's generic branch fact, for a condition its own run decides
         # (step 2 of the part2 doc).  Skipped for a short-circuit chain's own
         # branch or merge (their `hcond` is per path) and for a range-loop head

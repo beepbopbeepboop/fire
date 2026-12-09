@@ -650,6 +650,57 @@ class TestBridgeSimpset(unittest.TestCase):
                                 f"block {bi}: the generic fact's source "
                                 f"condition differs from the per-visit hcond")
 
+    def test_the_frame_facts_are_declared_per_block_for_the_condition_registers(self):
+        """One `{S}_frame_x{R}` per block that leaves a condition register alone.
+
+        Step 2, rest, of bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md:
+        a condition's hypothesis `hx_<v> : st.x<R> = <v>` is about a later
+        block's entry state, so the walk must carry `x<R>` across every block
+        in between.  The carrying fact is the frame: a block whose own run does
+        not write `x<R>` leaves it as it found it.  A block that writes it gets
+        no frame; its value is the block's own last-writer expression.
+
+        Pins: (i) the blocks that get a frame for x19 (the register the
+        fixtures' `n` lives in) are exactly the ones whose emitted run leaves
+        x19 alone -- ifonly {2} (block 0 writes x19), elif3 {2, 4, 6},
+        condassign {2, 3}; (ii) each frame is generic -- `st` is a free binder
+        with the entry pc, the statement has no `Arm64State.init`, the proof
+        has no `hsid_` or `_exit`, and the RHS reads `st` directly.
+        """
+        frame_re = re.compile(
+            r"theorem (\w+)_b(\d+)_frame_x(\d+) \(st : Arm64State\) "
+            r"\(hpc : st\.pc = \d+\) :\n"
+            r"    arm64_reg (\d+) \((.*)\) = arm64_reg (\d+) st := by\n"
+            r"((?:  .*\n)+)")
+        expect = {"ifonly": {2}, "elif3": {2, 4, 6}, "condassign": {2, 3}}
+        for name, blocks in sorted(expect.items()):
+            with self.subTest(program=name):
+                text = _read(self.proofs[name])
+                lemmas = _lemmas(text, name)
+                frames = {}
+                for key, body in lemmas.items():
+                    m = re.fullmatch(rf"{name}_b(\d+)_frame_x19", key)
+                    if m:
+                        frames[int(m.group(1))] = body
+                self.assertEqual(
+                    set(frames), blocks,
+                    f"{name}: the x19 frame facts are not on the blocks that "
+                    f"leave x19 alone")
+                for bi, body in sorted(frames.items()):
+                    with self.subTest(block=bi):
+                        m = frame_re.search(body)
+                        self.assertIsNotNone(
+                            m, "the frame's statement is not the generic "
+                            "`arm64_reg R (exit st) = arm64_reg R st` shape")
+                        self.assertEqual(m.group(4), "19")
+                        self.assertEqual(m.group(6), "19")
+                        self.assertNotIn(
+                            "Arm64State.init", body.split(":= by")[0],
+                            "the frame's statement specialises the entry state")
+                        self.assertNotRegex(
+                            m.group(7), r"hsid_|_exit\b",
+                            "the frame's proof unfolds a path")
+
 
 class TestBridgeTypechecks(unittest.TestCase):
     """The bridge must actually close, with no hole left behind."""
