@@ -8457,6 +8457,12 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         # let the runtime consult the per-slot kinds side table and its own
         # discriminator before deciding, rather than committing this call site
         # to a type it has no evidence for.
+        # A list of `.items()` pairs orders by the pair (container compare),
+        # whatever its element record says: `items = list(d.items()); items.sort()`
+        # recorded no element type and sorted the pair POINTERS (kind 0).
+        _pair_kind = ginf.dict_items_sort_kind(gen, ov)
+        if _pair_kind is not None:
+            _skind = _pair_kind
         # `key=` / `reverse=` are real Python ordering options that used to be
         # dropped on the floor here too (`l.sort(key=f)` sorted as if neither
         # were given). The key list is built by the SAME builder sorted()'s
