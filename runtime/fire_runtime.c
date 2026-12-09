@@ -11743,8 +11743,9 @@ MojoBytes *mojo_set_val_bytes(MojoSet *s, int64_t idx)
 
 /* A `None` member: its own slot tag (3) in the str-keyed domain, with an empty
  * key, so `None in {0}` is False and `None in {None, 0}` is True -- the int 0 and
- * None no longer share a slot. Iteration reads the slot as the int 0 (the
- * word's view of None); the str/repr views name it. */
+ * None no longer share a slot. The int/str iteration views read the slot as
+ * the int 0 / NULL (the word's views of None); the boxed iteration read
+ * (`mojo_set_iter_val_boxed`) and the str/repr views name it. */
 static void _set_erase_slot(MojoSet *s, int64_t i);
 
 void mojo_set_add_none(MojoSet *s)
@@ -12333,6 +12334,29 @@ char *mojo_set_iter_val_str(MojoSetIter *it)
     _SetSlot *sl = &it->set->slots[it->order[it->pos]];
     if (sl->tag == 3) return NULL;
     return sl->val_s ? sl->val_s : "";
+}
+
+/* The tag-aware element read (`mojo_set_iter_val_int`'s counterpart for a
+ * set that may hold `None`): the set analogue of
+ * `mojo_list_get_boxed_tagged`. A tag-3 (`None`) slot hands back the shared
+ * None box, so the consumer -- marked boxed/maybe-none by the codegen --
+ * prints and compares it as `None`, never as the int 0 its `val_i` spells.
+ * A tag-0 int slot is its bare word, except 0, which is boxed ('v') for
+ * exactly the reason the list read boxes it: the bare 0 is also the
+ * NULL/None word. A tag-1 str slot is its bare `char *` (the unboxed word
+ * every str consumer already reads), and a tag-2 bytes slot is its
+ * re-materialized MojoBytes in a kind-'s' box, so a later
+ * `mojo_set_add_word` re-stores it under the bytes tag. */
+int64_t mojo_set_iter_val_boxed(MojoSetIter *it)
+{
+    if (!it || !it->set || it->pos < 0 || it->pos >= it->n || !it->order) return 0;
+    int64_t idx = it->order[it->pos];
+    _SetSlot *sl = &it->set->slots[idx];
+    if (sl->tag == 3) return mojo_box_none();
+    if (sl->tag == 1) return (int64_t)(uintptr_t)(sl->val_s ? sl->val_s : "");
+    if (sl->tag == 2) return mojo_box_from_bytes(mojo_set_val_bytes(it->set, idx));
+    if (sl->tag == 0 && sl->val_i == 0) return mojo_box_int_value(0);
+    return sl->val_i;
 }
 
 void mojo_set_iter_free(MojoSetIter *it) { free(it->order); free(it); }

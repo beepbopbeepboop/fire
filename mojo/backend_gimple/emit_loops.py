@@ -4005,9 +4005,22 @@ def _gen_for_set(gen, var: str, it_val: str, body: list, shadow_name: str | None
     NUL-terminated content copy (tag 2) that only `mojo_set_val_bytes`
     turns back into a real MojoBytes value. Reading every domain through
     `mojo_set_iter_val_int` gives pointer bits for the two pointer
-    domains, which is what a set of strings/bytes used to iterate as."""
+    domains, which is what a set of strings/bytes used to iterate as.
+
+    A set that may hold `None` is a fourth domain the element type cannot
+    spell (a pure `{None}` records no element type at all): its tag-3 slot
+    read through the int accessor is the int 0, so the loop target is the
+    BOXED word `mojo_set_iter_val_boxed` hands back -- the shared None box
+    for a tag-3 slot, the bare word for every other tag -- marked boxed and
+    maybe-none exactly as `_compr_list_loop` marks its kinded-list read, so
+    `print(x)` / `x is None` / `x == None` dispatch on the box's kind. The
+    boxed read subsumes the str/bytes arms for a None-bearing set, whose
+    other slots it answers with the words those arms read."""
     _se = gen._elem_of(it_val) or 'int64_t'
-    if gimple_ctypes.TypeLattice.is_bytes(_se):
+    _may_none = ginf.set_may_contain_none(gen, _as_str(it_val))
+    if _may_none:
+        _loop_ctype, _read = 'int64_t', 'mojo_set_iter_val_boxed'
+    elif gimple_ctypes.TypeLattice.is_bytes(_se):
         _loop_ctype, _read = 'MojoBytes *', 'mojo_set_val_bytes'
     elif gimple_ctypes.TypeLattice.is_cstr(_se):
         _loop_ctype, _read = 'char *', 'mojo_set_iter_val_str'
@@ -4051,6 +4064,12 @@ def _gen_for_set(gen, var: str, it_val: str, body: list, shadow_name: str | None
         gen._rt_into(gen._cname(var), 'mojo_set_val_bytes', [it_val, _slot])
     else:
         gen._rt_into(gen._cname(var), f"{_read}", [iter_t])
+        if _read == 'mojo_set_iter_val_boxed':
+            # The target IS the boxed word: mark it before the body lowers,
+            # as `_gen_for_list` marks its kinded-list target -- boxed for
+            # print/str, maybe-none for `is None` / `== None`.
+            gen._word_mark_boxed(gen._cname(var))
+            gen._word_mark_maybe_none(gen._cname(var))
     gen.loop_stack.append((bb_post, bb_after))
     gen._gen_loop_body(body)
     gen.loop_stack.pop()
