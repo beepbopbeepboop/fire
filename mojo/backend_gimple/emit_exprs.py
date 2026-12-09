@@ -7347,8 +7347,12 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
         gen._word_mark_boxed(_t)
         gen._word_mark_dyn(_t)
         return _t
-    _tag_l = gen._word_is_tagged(lv)
-    _tag_r = gen._word_is_tagged(rv)
+    # A MAYBE-NONE word (a live-row slot read: `mojo_list_get_boxed` answers
+    # a None box for a None slot) is treated as tagged here: its None box is
+    # checked by `_none_arith_guard` below, which raises TypeError as CPython
+    # does. Unwrapping it unguarded computed `None + 1` as `0 + 1`.
+    _tag_l = gen._word_is_tagged(lv) or gen._word_is_maybe_none(lv)
+    _tag_r = gen._word_is_tagged(rv) or gen._word_is_maybe_none(rv)
     _box_l = _tag_l or _kind_arith_operand(gen, lt, lv, op)
     _box_r = _tag_r or _kind_arith_operand(gen, rt, rv, op)
     if not (_box_l or _box_r) and op in ('+', '*'):

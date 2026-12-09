@@ -51,5 +51,7 @@ CPython 3 for the same comparison (`vals[2] < 1`):
    this. Change that case (or add one) to print `str(e)` and pin CPython's
    wording.
 
-Related: `CODEGEN_none_add_maybe_none_slot_silent.md` — a sibling where the
-guard is NOT reached at all for `+`; fix that one first, it is a miscompile.
+Related: the maybe-none `+` miscompile (`None + 1` on a list slot answered 1)
+is fixed: `_tagged_arith_select` now guards maybe-none words, so the arithmetic
+arm reaches `mojo_none_arith_guard`. The ordering wording here is the remaining
+question.
