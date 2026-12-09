@@ -6276,17 +6276,11 @@ def _pv_const_int(node, depth) -> int | None:
     """The exact integer `node` evaluates to when it is built only from
     integer literals by `+ - * ** << >> // %` and unary `+`/`-`, else None.
 
-    Each level's exponent/shift is capped rather than compared against a
-    huge constant: `**` refuses an exponent above 2048 (or below 0, a float
-    in Python's semantics), `<<` a shift above 65536, `>>` above 1048576.
-    The caps are NOT a total resource bound: nesting compounds, `(2**2048)
-    ** 2048` is ~4.2M bits and one more level ~1 GB, so a deeply nested
-    power tower exhausts memory here exactly as it does the constant-fold
-    path (`eval_const_int`, uncapped at every level) — measured 2026-12-08,
-    bugs/CODEGEN_const_pow_tower_unbounded_magnitude.md carries the repro
-    and the magnitude-policy fix plan. A shape past a cap answers None —
-    no evidence, the residual the collector's docstring names — never a
-    wrong answer."""
+    `* ** <<` go through `comptime_eval.const_int_op`, the same magnitude
+    policy (CONST_INT_MAX_BITS) every compile-time fold applies: a value
+    past it answers None before it is computed, so a nested power tower
+    cannot exhaust memory here (the compiler OOM on `((2**1000)**1000)**1000`
+    ...). A shape past the policy is no evidence, never a wrong answer."""
     if node is None or depth > 64:
         return None
     if isinstance(node, gimple_ctypes.IntLiteral):
@@ -6311,16 +6305,8 @@ def _pv_const_int(node, depth) -> int | None:
             return _lv + _rv
         if _op == '-':
             return _lv - _rv
-        if _op == '*':
-            return _lv * _rv
-        if _op == '**':
-            if _rv < 0 or _rv > 2048:
-                return None
-            return _lv ** _rv
-        if _op == '<<':
-            if _rv < 0 or _rv > 65536:
-                return None
-            return _lv << _rv
+        if _op in ('*', '**', '<<'):
+            return comptime_eval.const_int_op(_op, _lv, _rv)
         if _op == '>>':
             if _rv < 0 or _rv > 1048576:
                 return None
