@@ -2214,6 +2214,12 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fixed by the prose rewrite `--ratchet`'s own message asks for, never by
 # re-adding the marker.
 #
+# Turned back on again 2026-12-09 after the 0751f8cb6b gate went red on it
+# (first bad 1feecbc787): two files had gained citations of docs deleted
+# with their fixes — the maybe-none `+` guard (f0f7ed411) and the row-less
+# generic-repr fix (5f82916cc) — and both citations now name the bug and
+# its fix commit instead of the deleted doc.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2223,8 +2229,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered

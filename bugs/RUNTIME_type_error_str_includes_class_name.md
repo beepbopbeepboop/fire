@@ -1,7 +1,8 @@
 # Runtime-raised TypeError: `str(e)` carries the class name
 
-**Status:** open (filed 2026-12-09 while landing the maybe-none `+` guard,
-`bugs/CODEGEN_none_add_maybe_none_slot_silent.md`, now fixed).
+**Status:** open (filed 2026-12-09 while landing the maybe-none `+` guard
+(f0f7ed411: a maybe-none list slot added silently instead of raising
+TypeError), now fixed).
 
 ## What
 
