@@ -8753,6 +8753,26 @@ def main():
         print(x.val)
 """, "42\n43\n")
 
+    # The same integer-keyed dict, written AND read inside a compiled
+    # generator body: the set and the get must agree on the key domain (the
+    # `_kw` twins, not a stringified key), and a missing key falls to the
+    # default.
+    test_generator_stdout("generator_int_key_dict_set_then_get", """\
+def gen():
+    d: dict[Int, Int] = {}
+    for i in range(3):
+        d[i] = i * 10
+    for i in range(3):
+        yield d[i]
+    yield d.get(7, -1)
+
+def main():
+    for v in gen():
+        print(v)
+
+main()
+""", "0\n10\n20\n-1\n")
+
     # `cls.method(...)` call inside a compiled @classmethod generator —
     # resolved purely by NAME (the enclosing struct's own real compiled
     # classmethod), mirroring the `self.method(...)` call case's own

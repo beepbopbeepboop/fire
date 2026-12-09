@@ -6256,8 +6256,8 @@ class GimpleGen:
         return gca._cpp_struct_ptr_local(self, name)
     def _cpp_is_callable_value_expr(self, node) -> bool:
         return gca._cpp_is_callable_value_expr(self, node)
-    def _cpp_dict_key_expr(self, idx_node, idx_cpp: str) -> str:
-        return gca._cpp_dict_key_expr(self, idx_node, idx_cpp)
+    def _cpp_dict_key_access(self, idx_node, idx_cpp: str) -> tuple[str, str]:
+        return gca._cpp_dict_key_access(self, idx_node, idx_cpp)
     def _cpp_fresh_name(self, prefix: str='_mg_t') -> str:
         return gca._cpp_fresh_name(self, prefix)
     def _cpp_stmt_with_break_flag(self, s, declared: dict, indent: str, brk_var: str) -> list[Instr]:

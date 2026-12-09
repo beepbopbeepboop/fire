@@ -150,34 +150,36 @@ def _cpp_is_callable_value_expr(gen, node) -> bool:
     return False
 
 
-def _cpp_dict_key_expr(gen, idx_node, idx_cpp: str) -> str:
-    """Coerce a coroutine-body subscript INDEX expression to a real
-    MojoDict* key (always char *), for the SubscriptExpr read/write
-    branches of _cpp_expr/_cpp_stmt. Mirrors the plain (non-generator)
-    GIMPLE path's own _char_to_cstr convention -- a string index is
-    used directly, an int index is stringified via mojo_str_from_int
-    (a real Int dict key, e.g. `Dict[Int, V]`'s `d[k]`) -- but is a
-    fresh, self-contained implementation rather than calling
-    _char_to_cstr itself: that method is stateful (emits GIMPLE lines
-    via self._new_val/self._emit into the PLAIN path's own emission
-    buffer/temp-numbering), incompatible with this coroutine emitter's
-    separate text-line-list-based .cpp translation (_cpp_expr/_cpp_stmt
-    return plain strings, no shared emission state) -- reusing it here
-    would silently interleave two different emitters' internal state.
-    `mojo_str_from_int` itself is a pure runtime call, safe to use
-    inline in a C++ expression position unlike _char_to_cstr's
-    SSA-temp-based emission style.
+def _cpp_dict_key_access(gen, idx_node, idx_cpp: str) -> tuple[str, str]:
+    """The (suffix, key) pair a coroutine-body dict access (the SubscriptExpr
+    read/write branches and the `.get()` arm of _cpp_expr/_cpp_stmt) passes to
+    the runtime. Append `suffix` to the dict helper's base name and pass `key`:
+
+    * a str index (or a `(char *)` spelling, e.g. a range-for over a
+      string-literal tuple, which binds `const char *`) -> ``('', '(char *)(k)')``,
+      the plain `char *` helpers;
+    * anything else -- an Int, a bool, a tuple/container -> ``('_kw',
+      '(int64_t)(k)')``, the `_kw` twin taking the raw key word.
+
+    The second arm is load-bearing. An integer key lives in the runtime's
+    integer domain, which `_dict_lookup` reaches only through a key the
+    integer-text conversion registered (`mojo_int_str_transient`). A fresh
+    `mojo_str_from_int(k)` is an unregistered content string, so it NEVER
+    matches a slot the plain path stored: `cls._value_map.get(k)` inside a
+    compiled generator missed every entry and yielded NULL. The `_kw` twins
+    (`_kw_kind`) classify the word the same way the plain path's
+    `mojo_dict_get_boxed_kw` does, so the two paths read one slot.
+
+    This is a fresh, self-contained helper rather than _char_to_cstr: that
+    method is stateful (it emits GIMPLE lines into the PLAIN path's buffer),
+    incompatible with this emitter's text-line-based .cpp translation.
     """
     self_fields = getattr(gen, '_cpp_gen_self_fields', None)
     ictype = gimple_exprtypes._infer_simple_expr_ctype(
         idx_node, gen._cpp_declared, self_fields, gen._async_api)
     if gimple_ctypes.TypeLattice.is_cstr(ictype):
-        # An explicit (char *) cast: a range-for over a string-literal
-        # tuple (`for k in ("a", "b"):`) binds its target to
-        # `const char *` (C++ braced-init-list element type), and the
-        # runtime dict helpers take plain `char *` keys.
-        return f"(char *)({idx_cpp})"
-    return f"mojo_str_from_int((int64_t)({idx_cpp}))"
+        return "", f"(char *)({idx_cpp})"
+    return "_kw", f"(int64_t)({idx_cpp})"
 
 def _cpp_fresh_name(gen, prefix: str = "_mg_t") -> str:
     """Generate a unique C++ variable name for the generator body."""

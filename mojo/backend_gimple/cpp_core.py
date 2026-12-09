@@ -5481,16 +5481,16 @@ def _cpx_call_member(gen, e) -> Ex:
             if _cls_gname is not None:
                 _dict_val_ct = gen._global_dict_val_types.get(_cls_gname)
         _obj_expr = gen._cpp_expr(e.func.obj)
-        _key_expr = gen._cpp_dict_key_expr(e.args[0], gen._cpp_expr(e.args[0]))
+        _ksfx, _key_expr = gen._cpp_dict_key_access(e.args[0], gen._cpp_expr(e.args[0]))
         if gimple_ctypes.TypeLattice.is_cstr(_dict_val_ct):
-            return _cpp_call_ex("mojo_dict_get_str", [_cpp_as('MojoDict *', _obj_expr), f"{_key_expr}"])
+            return _cpp_call_ex(f"mojo_dict_get_str{_ksfx}", [_cpp_as('MojoDict *', _obj_expr), f"{_key_expr}"])
         if gimple_ctypes.TypeLattice.is_double(_dict_val_ct):
-            return _cpp_call_ex("mojo_dict_get_double", [_cpp_as('MojoDict *', _obj_expr), f"{_key_expr}"])
+            return _cpp_call_ex(f"mojo_dict_get_double{_ksfx}", [_cpp_as('MojoDict *', _obj_expr), f"{_key_expr}"])
         if (isinstance(_dict_val_ct, str) and gimple_ctypes.TypeLattice.ends_in_star(_dict_val_ct)
                 and _dict_val_ct[:-2] in gen.struct_field_types):
-            return _cpp_cast_ex(_dict_val_ct, _cpp_call_ex("mojo_dict_get_int",
+            return _cpp_cast_ex(_dict_val_ct, _cpp_call_ex(f"mojo_dict_get_int{_ksfx}",
                                 [_cpp_as('MojoDict *', _obj_expr), f"{_key_expr}"]))
-        return _cpp_call_ex("mojo_dict_get_int", [_cpp_as('MojoDict *', _obj_expr), f"{_key_expr}"])
+        return _cpp_call_ex(f"mojo_dict_get_int{_ksfx}", [_cpp_as('MojoDict *', _obj_expr), f"{_key_expr}"])
     # `<dict-typed obj>.copy()/.items()/.keys()/.values()` — the
     # zero-argument collection-accessor siblings of the `.get(...)`
     # case just above, same receiver-typing mechanism
@@ -7384,18 +7384,18 @@ def _cpx_subscript_expr(gen, e) -> Ex:
             if _local_shape == 'list':
                 return _cpp_call_ex('mojo_list_get_int', [_cpp_as('MojoList *', obj), f"(int64_t)({idx})"])
             if _local_shape == 'dict':
-                key_expr = gen._cpp_dict_key_expr(e.index, idx)
-                return _cpp_call_ex('mojo_dict_get_int', [_cpp_as('MojoDict *', obj), key_expr])
+                _ksfx, key_expr = gen._cpp_dict_key_access(e.index, idx)
+                return _cpp_call_ex(f'mojo_dict_get_int{_ksfx}', [_cpp_as('MojoDict *', obj), key_expr])
         if gen._cpp_declared is not None and isinstance(e.obj, gimple_ctypes.IdentExpr) \
                 and gimple_ctypes.TypeLattice.is_dict(gen._cpp_declared.get(e.obj.name)):
-            key_expr = gen._cpp_dict_key_expr(e.index, idx)
+            _ksfx, key_expr = gen._cpp_dict_key_access(e.index, idx)
             # A struct-valued dict (`_cpp_local_dict_val_types`) stores the
             # pointer as its int64 word; cast the word back to the struct
             # pointer the reader is typed as (see the prescan above).
             _vct = getattr(gen, '_cpp_local_dict_val_types', {}).get(e.obj.name)
             if _vct is not None:
-                return _cpp_cast_ex(_vct, _cpp_call_ex('mojo_dict_get_int', [_cpp_as('MojoDict *', obj), key_expr]))
-            return _cpp_call_ex('mojo_dict_get_int', [_cpp_as('MojoDict *', obj), key_expr])
+                return _cpp_cast_ex(_vct, _cpp_call_ex(f'mojo_dict_get_int{_ksfx}', [_cpp_as('MojoDict *', obj), key_expr]))
+            return _cpp_call_ex(f'mojo_dict_get_int{_ksfx}', [_cpp_as('MojoDict *', obj), key_expr])
         # A bare identifier that names a real module-level FUNCTION
         # is never a string/container: `Unpack[self]` (typing.py's
         # `_BaseGenericAlias.__iter__`, `Unpack` being an
@@ -7460,8 +7460,8 @@ def _cpx_subscript_expr(gen, e) -> Ex:
     # what a test can exercise without an imported private cache.
     _obj_ct = _cpp_receiver_ctype(gen, e.obj)
     if _obj_ct is not None and gimple_ctypes.TypeLattice.is_dict(_obj_ct):
-        key_expr = gen._cpp_dict_key_expr(e.index, idx)
-        return _cpp_call_ex('mojo_dict_get_int',
+        _ksfx, key_expr = gen._cpp_dict_key_access(e.index, idx)
+        return _cpp_call_ex(f'mojo_dict_get_int{_ksfx}',
                             [_cpp_as('MojoDict *', obj), key_expr])
     _cpp_refuse_str_key_subscript(gen, e)
     if _obj_ct is not None:
@@ -9676,14 +9676,14 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                     return [_cpp_call_line(indent, 'mojo_list_set_double', [f'({obj})', idx64, val])]
                 return [_cpp_call_line(indent, 'mojo_list_set_int', [f'({obj})', idx64, f'(int64_t)({val})'])]
             if gimple_ctypes.TypeLattice.is_dict(obj_ct):
-                key_expr = gen._cpp_dict_key_expr(s.target.index, idx)
+                _ksfx, key_expr = gen._cpp_dict_key_access(s.target.index, idx)
                 vctype = gimple_exprtypes._infer_simple_expr_ctype(
                     s.value, gen._cpp_declared, self_fields, gen._async_api)
                 if gimple_ctypes.TypeLattice.is_cstr(vctype):
-                    return [_cpp_call_line(indent, 'mojo_dict_set_str', [f'({obj})', key_expr, val])]
+                    return [_cpp_call_line(indent, f'mojo_dict_set_str{_ksfx}', [f'({obj})', key_expr, val])]
                 if gimple_ctypes.TypeLattice.is_double(vctype):
-                    return [_cpp_call_line(indent, 'mojo_dict_set_double', [f'({obj})', key_expr, val])]
-                return [_cpp_call_line(indent, 'mojo_dict_set_int', [f'({obj})', key_expr, f'(int64_t)({val})'])]
+                    return [_cpp_call_line(indent, f'mojo_dict_set_double{_ksfx}', [f'({obj})', key_expr, val])]
+                return [_cpp_call_line(indent, f'mojo_dict_set_int{_ksfx}', [f'({obj})', key_expr, f'(int64_t)({val})'])]
             return [_cpp_assign_line(f"*(&({obj}[{idx}]))", val, indent)]
         # sys.stderr/stdout/stdin = val (task #150's remaining
         # non-self-MemberExpr gap, e.g. test_faulthandler.py's

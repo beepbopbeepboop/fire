@@ -1,21 +1,43 @@
-# SUITE: test_gimple_generator_runner.py has 4 failing cases on HEAD
+# SUITE: test_gimple_generator_runner.py has failing cases on master
 
-Found 2026-12-08 while verifying the generator-signature default fix
-for a compiled async function (the companion `.cpp` used to spell such a
-default as the undefined bare csym).
+Status (2026-12-09): **2 of the original 4 remain.** The file is 520 passed,
+2 failed on this branch (master before this change: 518 passed, 3 failed).
 
-## What was run
+## Landed 2026-12-09 (fixed)
 
-    python3 tools/memslot.py --gb 8 --label gen-runner -- python3 test_gimple_generator_runner.py
+- `cls_class_attr_dict_get_yield` (case 1 below) is fixed. Root cause: the
+  coroutine emitter (`mojo/backend_gimple/cpp_async.py`) stringified an Int
+  dict key with `mojo_str_from_int`, which is an unregistered content string.
+  The runtime finds an integer-keyed slot only through a key the int-text
+  conversion registered (`mojo_int_str_transient`), so the lookup missed and
+  `cls._value_map.get(k)` in a compiled generator yielded NULL and crashed on
+  `x.val`. The plain path uses the `_kw` twins. The fix is
+  `_cpp_dict_key_access`, which returns `('_kw', '(int64_t)(k)')` for a
+  non-str key, and the get/subscript/set arms in `cpp_core.py` call the
+  matching `mojo_dict_*_kw` twin. Pinned by the existing case and by
+  `generator_int_key_dict_set_then_get` (set and get in one generator body).
 
-On an untouched export of HEAD (`git archive HEAD`, run from its own dir with a
-`.tmp/` present, since the test writes `.tmp/_part2_open_regression.txt`):
+## Still open
 
-    510 passed, 4 failed
+- `scan_opcodes_nested_tuple_slot` (case 2 below): owned by
+  `bugs/CODEGEN_tagged_nested_tuple_slot_read_as_a_value.md`. That doc calls
+  the fix a design decision for the generator-tuple owner, so it is not done
+  here.
+- `cpp_fsutil_iter_files_walk_tree_glob_tree` (case 4 below): not fixed.
+  Confirmed so far: `iter_files` in the case calls its `get_files` through
+  a lambda wrapper (`get_files = (lambda *a, **k: _walk(*a, walk=_files, **k))`).
+  Its result is consumed by `mojo_iter_word`, which raises
+  `TypeError: object is not iterable` from `mojo_iter_boxed_list`. The word
+  reaches the generic iterator and is not recognised as a generator handle.
+  Not yet confirmed: whether `mojo_dyn_call` returns a generator handle or a
+  plain value. Next step: make a minimal repro that calls a lambda-wrapped
+  generator through a callable local, print the value's word from C, and
+  check it against `mojo_iter_gen_handle`. A non-generator word means the
+  dyn-call of a generator start function with kwargs (`walk=`) is mis-packed.
+  The same shape with a `str` argument is refused in the compiler, which is
+  correct, so that refusal is not the bug.
 
-The same 4 fail on the fixed tree too, so they predate that change.
-
-## The failing cases
+## Original failing cases (for reference)
 
 1. `cls_class_attr_dict_get_yield`: expected `42\n43\n`, compiled output `''`.
 2. `scan_opcodes_nested_tuple_slot`: CPython `mod\nmod\nmod\n2\nmod\nmod\n`,
@@ -31,10 +53,7 @@ The same 4 fail on the fixed tree too, so they predate that change.
 Cases 1, 2 and 4 produce empty compiled output (the program ran but printed
 nothing, or died). Case 3 prints a different value.
 
-## Next step
+## Case 3 (`cpp_coroutine_body_reads_marker_module_constant`)
 
-Not yet diagnosed. For each case: compile the `test_*` source with
-`gimple_codegen.compile_to_gimple_with_cpp` (or the matching build helper),
-run it, and read the stderr/exit code to see whether it is a crash or a
-silent wrong value. Start with case 4, since it is the generator-signature
-default path that is nearest the async-default work.
+Passes on current master (the run above). Nothing to do; it is not in the
+failing set.
