@@ -1355,6 +1355,13 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
             and _read_key not in gen._global_generator_api_poisoned):
         ctype = 'MojoGenerator *'
     t = gen._new_temp(ctype)
+    # This temp IS the read of module global `name` (the name is not a local
+    # here: this is the global path). A list method that refines the element
+    # type of the read-back temp (`append`, emit_methods._refine_list_elem)
+    # must refine the NAME too, or the next read of the global takes the stale
+    # store-time element type. Keyed by the temp, which is unique per gen, so
+    # a same-named local in another function is never touched.
+    gen._global_read_src[t] = _as_str(name)
     # Use the overridden actual type (set during global store, e.g.
     # a MojoDict* stored in an int64_t global field) if available,
     # falling back to the declared gtype.

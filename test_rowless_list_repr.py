@@ -98,6 +98,16 @@ CASES = {
         "for_each([1, ''], lambda x: seen.append(type(x).__name__))\n"
         "print(seen)\n"
     ),
+    # A module-level list refined by a DIRECT append (no lambda). The append
+    # refines the element type of its read-back receiver temp; that must reach
+    # the global NAME, or `print(seen)`'s fresh read takes the store-time
+    # `int64_t` and prints the string pointer as an integer.
+    'module-level-direct-append-int-then-str': (
+        "seen = []\n"
+        "seen.append(1)\n"
+        "seen.append('a')\n"
+        "print(seen)\n"
+    ),
 }
 
 
