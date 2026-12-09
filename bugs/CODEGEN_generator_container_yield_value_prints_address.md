@@ -3,6 +3,8 @@
 **Status (2026-12-09, partial):** the SET case is fixed, both as a scalar
 yield and inside a tuple yield. `yield s` for a set `s` prints `{'q'}` /
 `{1}`, and `yield (s, 'f1')` prints `({'q'}, 'f1')`, not the set's address.
+The scalar DICT case is fixed too (`yield x` for a dict `x` prints
+`{'a': 1}`; see Still open 1). Only the DICT inside a tuple yield remains.
 The fix has four parts, all pinned by `run_generator_container_yield_tests`
 in `test_gimple_generator_runner.py` (each case fails on the prior tree and
 passes now; the file's only other failures are the three
@@ -26,35 +28,38 @@ passes now; the file's only other failures are the three
 
 Still open (this doc stays until these land):
 
-1. **Scalar DICT yield** (the doc's first repro): no runtime renderer exists
-   for a dict. `_mojo_repr_dict` is codegen-emitted per module, and the
-   repr cluster that holds it is dropped by `_repr_cluster_reachable`
-   (module_gen.py) when the consumer never names it, so a runtime arm
-   cannot call it. Options, with the readings:
-   - (A) producer-typed yield: have `_static_env`/`_yield_kind`
-     (mojo/middle/coro.py) report a container kind for a dict-typed local,
-     and have the consumer type `v` as `MojoDict *`, so `print(v)` names
-     `_mojo_repr_dict` and the cluster is reachable by construction. Compile-
-     time, no runtime duplication. Needs the consumer-side ctype plumbing,
-     which today is runtime-decided for every scalar yield (`v` is int64_t).
-   - (B) runtime dict walker: a second copy of `_mojo_repr_dict`. Rejected by
-     CLAUDE.md's no-duplicate rule unless `_mojo_repr_dict` is rewritten to
-     call it.
-   - (C) register a dict-repr hook from the cluster and force the cluster in
-     any module that prints an int64 word: measured cost is every
-     print-of-a-word module carries ~the whole repr cluster. Not recommended.
-   Recommendation: (A). Exact files: mojo/middle/coro.py (`_yield_kind` /
-   `_static_env` dict arm, `_KIND_CTYPE`), the generator consumer's for-target
-   ctype in mojo/backend_gimple (find where `v = _t3` is declared),
-   gimple_codegen `_repr_cluster_reachable` (verify `_mojo_repr_dict` is
-   reached). Test: the scalar dict repro above, oracle-compared.
-2. **Tuple form, DICT only** (`yield (x, 'f1')` with `x` a dict): the set
-   tuple form is fixed (see Status). A dict slot is still classified as
-   `'l'` by `slot_kind_byte`, and it reaches `_word_slot_store` as an
-   int word. Once item 1 gives a dict a renderer, the dict arm goes in the
-   same places as the set arm: `slot_kind_byte`, `_word_slot_store`,
-   `_append_set_element`'s sibling in `emit_exprs.py`, and the generic
-   walker in `module_gen.py`.
+1. **Scalar DICT yield: LANDED 2026-12-09 (option A).** A dict-typed local
+   yields as kind `'dict'`: `_yield_kind` (mojo/middle/coro.py) reports it
+   from the `('dict', ...)` env entry, `_generator_value_kind` gives the
+   generator a `'dict'` value slot (a dict beside any other kind is refused,
+   not truncated), `_KIND_CTYPE` / `_ASYNC_SETRET_SHIM` / `_ASYNC_BITS_SHIM`
+   and `_KIND_TO_SLOT_CTYPE` carry it as `MojoDict *`, and the value unbox
+   casts the word back to `MojoDict *`. The consumer's `print(v)` is then a
+   typed dict print, so `_mojo_repr_dict` is reached by construction and no
+   runtime copy was needed. Pinned by `container_yield_scalar_dict_str_key`
+   and `container_yield_scalar_dict_int_key` in
+   `test_gimple_generator_runner.py`.
+2. **Tuple form, DICT only: OPEN.** `yield (x, 'f1')` with `x` a dict still
+   prints `(4311937712, 'f1')`. The scalar fix above does not reach it: the
+   tuple slot goes through `slot_kind_byte` (classified `'l'`) and
+   `_word_slot_store` stores it as an int word. The set tuple arm is the
+   template: `slot_kind_byte` / `_word_slot_store` (runtime/fire_runtime.c),
+   `_append_set_element` (mojo/backend_gimple/emit_exprs.py), and the
+   generic walker in mojo/backend_gimple/module_gen.py. Next step: add the
+   dict arm to those four places, then pin it with a tuple-yield dict case
+   next to `container_yield_tuple_set`.
+
+## Done when
+
+Both items above land and this quick test passes, with the doc then deleted
+in the same commit (`git rm`, then `python3 tools/dangling_doc_refs.py
+--ratchet`):
+
+    python3 test_gimple_generator_runner.py   # every container_yield_* case passes
+
+(under `python3 tools/memslot.py --gb 8 --label x --`). The file's only
+other failures are the three `bugs/SUITE_gimple_generator_runner_4_failing.md`
+cases.
 
 **Origin:** found 2026-12-09 while fixing the sibling loop-target retype in
 `_emit_generator_tuple_unpack`. It is independent of that retype: the scalar

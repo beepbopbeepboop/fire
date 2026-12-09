@@ -1114,11 +1114,16 @@ def run_generator_container_yield_tests():
     # had no arm for a registered SET, so the set printed as its address
     # (`4349979056`). A set is rendered from its own elements, as
     # `mojo_repr_boxed` already does for a set word. Oracle-compared against
-    # CPython. (A DICT yielded the same way still prints its address: it has
-    # no runtime renderer, see bugs/CODEGEN_generator_container_yield_value_prints_address.md.)
+    # CPython. A DICT local is the other half: its yield is typed by the
+    # producer (`_yield_kind` -> 'dict'), so the consumer declares `MojoDict *`
+    # and `print(v)` renders the dict itself. A dict INSIDE a tuple yield still
+    # prints its address (bugs/CODEGEN_generator_container_yield_value_prints_
+    # address.md, item 2).
     for _case, _yield_src in (
             ('set_str_element', "{'q'}"),
             ('set_int_element', "{1}"),
+            ('dict_str_key', "{'a': 1}"),
+            ('dict_int_key', "{7: 'x', 8: 'y'}"),
     ):
         src = (
             "def gen():\n"
