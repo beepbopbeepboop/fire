@@ -2073,11 +2073,11 @@ def _sgfs_inferred(gen, _inf_cache: dict, _fn):
 def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _self_fn):
     """Hoisted out of `_selfhost_gimplegen_frozen_sigs` — see
     `_sgfs_fn_delegate_target`'s docstring."""
-    if _ann is not None:
+    if not _ann_absent(_ann):
         return _sgfs_resolve_ann(gen, _ann)
     if _tgt_fn is not None and _pos < len(_tgt_fn.params):
         _ta = _tgt_fn.params[_pos][1]
-        if _ta is not None:
+        if not _ann_absent(_ta):
             return _sgfs_resolve_ann(gen, _ta)
     _ct = _sgfs_inferred(gen, _inf_cache, _tgt_fn).get(_tgt_pn) if _tgt_fn is not None else None
     if _ct is None:

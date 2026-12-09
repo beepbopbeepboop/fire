@@ -50,7 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from fire_compiler import (
     AssignStmt, BinaryOp, CallExpr, ExprStmt, FunctionDef, IdentExpr,
-    MemberExpr, NoneLiteral, ReturnStmt, _ann_absent,
+    MemberExpr, NoneLiteral, ReturnStmt, StringLiteral, _ann_absent,
 )
 from mojo.middle import funcs_shared
 from mojo.middle import infra_infer
@@ -245,6 +245,24 @@ def test_selfhost_gen_self_param_ctype_erased_annotation_is_typed():
         f"{outs['erased']!r}, the reference answers {outs['ref']!r}")
 
 
+def test_sgfs_param_ct_erased_annotation_takes_the_default_evidence():
+    """The frozen-sig param type of an UNANNOTATED parameter whose only
+    evidence is its default value (`sentinel=''` is `char *`). The erased word
+    must fall through to the same evidence `None` falls through to, not be
+    resolved as if it were a real annotation."""
+    from mojo.backend_gimple.emit_funcs import _sgfs_param_ct
+    outs = {}
+    for label, pt in (('ref', None), ('erased', ERASED_ABSENT)):
+        gen = DummyGen()
+        fn = _func('m', [('x', None)], [])
+        fn.param_defaults = {'x': StringLiteral(value='')}
+        outs[label] = _sgfs_param_ct(gen, {}, pt, 'x', None, 'x', 0, fn)
+    assert outs['ref'] == 'char *', f"reference spelling drifted: {outs['ref']!r}"
+    assert outs['erased'] == outs['ref'], (
+        f"erased absent annotation: _sgfs_param_ct answered "
+        f"{outs['erased']!r}, the reference answers {outs['ref']!r}")
+
+
 if __name__ == '__main__':
     test_ann_absent_contract()
     test_infer_param_types_erased_annotation_infers_from_usage()
@@ -255,4 +273,5 @@ if __name__ == '__main__':
     test_rebound_param_containers_erased_annotation_is_collected()
     test_signature_ctypes_erased_annotation_takes_the_qualified_lookup()
     test_selfhost_gen_self_param_ctype_erased_annotation_is_typed()
+    test_sgfs_param_ct_erased_annotation_takes_the_default_evidence()
     print("PASS: parameter-annotation gates fire for an erased absent annotation")

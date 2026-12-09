@@ -131,3 +131,21 @@ against the corpus and continue from the parent doc; the `return_type`
 class above is the next candidate to measure. Integrator: run
 `python3 tools/suite.py ab-native` (and the self-host probe) and keep this
 doc until the job is green on master.
+
+## Status 2026-12-09 (round 3) — the frozen-sig parameter reads are converted (2 sites)
+
+The 2026-12-09 entry above claimed the parameter-annotation class was complete, but a re-grep
+for `params[i][1] is not None` after it found two sites in
+`mojo/backend_gimple/emit_funcs.py::_sgfs_param_ct` (the frozen-sig pass's per-parameter type)
+still gated the raw annotation slot with `is not None`: the caller's `_pt = _mparams[_i][1]`
+and the delegate target's `_tgt_fn.params[_pos][1]`. On the compiled path an absent annotation
+is the erased word 0, which `is not None` reads as annotated, so `_sgfs_resolve_ann(gen, 0)`
+answered `int64_t` where the reference falls through to the parameter's default-value evidence
+(`sentinel=''` is `char *`). Both gates now use `_ann_absent(...)`.
+
+Pinned by `test_erased_param_annotation_gates.py::test_sgfs_param_ct_erased_annotation_takes_the_default_evidence`
+(red before: `'int64_t'` vs the reference's `'char *'`; green after). `test_gimple.py` 483 passed /
+0 failed under `tools/memslot.py --gb 8`; both pins pass.
+
+Still open, unchanged: the job itself. `python3 tools/suite.py ab-native` needs a built `mojoc`
+and was not run by this round (light-worker scope). The doc stays until that job is green on master.
