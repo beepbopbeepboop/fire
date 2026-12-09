@@ -1889,6 +1889,16 @@ class GimpleGen:
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.
         self._return_ann_slot_types: dict[str, list] = {}
+        # Fw-returning callee keys (free name or `Struct_method`): every return
+        # in the callee's own body is fixed-width by construction, so a call
+        # to it is fw evidence. See emit_exprs.record_fw_return_fns. Module
+        # scope for the same reason as `_return_ann_slot_types`.
+        self._fw_return_fns: set = set()
+        # The subset of `_fw_return_fns` whose definition was IMPORTED into
+        # this compile (inlined from another module): the only keys a
+        # module-qualified call (`M.f(...)`) may evidence, so an extern
+        # callee can never borrow a same-named own def's registration.
+        self._fw_return_imported_fns: set = set()
         # The protected regions (`try` / `with` bodies) whose exits rewrite
         # emitted lines; see emit_infra.EmitFrame.
         self._emit_frames: list = []

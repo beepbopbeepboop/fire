@@ -22636,6 +22636,26 @@ def gen_module_impl(self, stmts: list):
     _gmh_reconcile_param_container_kinds(self)
     _gmh_reconcile_augmented_param_types(
         self, all_functions, all_structs_for_methods)
+    # CODEGEN_fw_provenance_call_returns: the fw-returning callee registry. Runs
+    # here, after every call-site demotion table above is final, so the
+    # parameter evidence it reads is the evidence body lowering will read.
+    # Over the whole closure (`all_functions` is exactly own + inlined imports
+    # on the do_imports / link_imports paths, own stmts alone otherwise).
+    # Structs come from that same `stmts + imported_stmts` source — NOT from
+    # `all_structs_for_methods`, which also carries `_imported_typedef_structs`
+    # (synthetic typedef copies, not definitions this TU emits) and
+    # `_published_class_defs` (further copies of the same structs under
+    # distinct nodes): both would either register an extern method on a copy's
+    # say-so or, as measured, read as a homonym pair and drop the real
+    # definition. This is `_method_scalar_ann`'s source list verbatim. The
+    # imported subsets tag origin for the module-qualified spelling.
+    from mojo.backend_gimple import emit_exprs as _gex_fw
+    _fw_imp_stmts = imported_stmts if (self.do_imports or self.link_imports) else []
+    _gex_fw.record_fw_return_fns(
+        self, all_functions,
+        [_s for _s in (stmts + _fw_imp_stmts) if isinstance(_s, StructDef)],
+        _fw_imp_stmts,
+        [_s for _s in _fw_imp_stmts if isinstance(_s, StructDef)])
 
     self._param_generator_api: dict[str, dict[str, str]] = {}
     self._fn_returns_generator: dict[str, str] = {}

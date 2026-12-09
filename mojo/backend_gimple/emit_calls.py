@@ -12777,17 +12777,11 @@ def _annotated_call_slots(gen, operand):
     """The `-> tuple[...]` per-slot types of the callee `operand` calls (a
     free function `f(...)` or a method `obj.m(...)` on a struct-typed
     receiver), or None. See funcs_shared.record_annotated_tuple_slots."""
-    if not isinstance(operand, gimple_ctypes.CallExpr):
+    from mojo.backend_gimple import emit_exprs as _gex_fw
+    _key = _gex_fw.callee_ret_key(gen, operand)
+    if _key is None:
         return None
-    fn = operand.func
-    if isinstance(fn, gimple_ctypes.IdentExpr):
-        return gen._return_ann_slot_types.get(_as_str(fn.name))
-    if isinstance(fn, gimple_ctypes.MemberExpr):
-        rt = _as_str(gen._quick_type(fn.obj))
-        if gimple_ctypes.TypeLattice.ends_in_star(rt):
-            sname = rt[:-2].strip()
-            return gen._return_ann_slot_types.get(sname + '_' + _as_str(fn.member))
-    return None
+    return gen._return_ann_slot_types.get(_key)
 
 
 def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, str]:
