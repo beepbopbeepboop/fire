@@ -3,9 +3,10 @@
 Status: open, measured 2026-12-09 on this tree while fixing
 `gate:classattr-comprehension` (that job is green; its `sorted(D)` print
 carries a static int element type, so it never reaches the walker below).
-Filed per the worker rule "file bugs you hit but do not fix." Sibling of
-`bugs/CODEGEN_list_concat_rowless_zeros_print_none.md` (the `0`-slot half of
-the same invariant); different mechanism, different fix site.
+Filed per the worker rule "file bugs you hit but do not fix." Sibling of the
+row-less concat `0`-slot bug (`[0] + [None]` printed `[None, None]`; fixed
+2026-12-09 by deriving a row-less side's slots with prior `'i'` — the same
+invariant, but a different mechanism and a different fix site).
 
 ## Repro (compiled path: `compile_to_gimple` + link `runtime/fire_runtime.c`,
 ## the harness in `test_classattr_comprehension.py`; all exit 139)

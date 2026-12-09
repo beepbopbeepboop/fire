@@ -5061,6 +5061,33 @@ def main():
 main()
 """, "5\n['a', 'bb', 'ccc', 'bb!', 'ccc!']\n", filename='lldplus.py')
 
+    # A `+` result's kinds row derives a ROW-LESS side's slots from the slots
+    # themselves with prior 'i' — never from the OTHER side's kind. The all-'i'
+    # row invariant stores no row for an all-int list, so a real `None` beside
+    # it records the row that resolves every 0 slot there; inheriting the
+    # other side's kind was what labelled `[0]`'s 0 as 'n' and printed it as
+    # `None`, and made a large int beside a float list print as a double
+    # (`[0] + [1.5]` printed `[0.0, 1.5]`, `[100000] + [None]` printed
+    # `[None, None]`). The string/container slots of a row-less side are
+    # classified by value (registry / box kind), which is why `["a"] + [0]`
+    # keeps both slots right. Values are CPython's, measured with
+    # tools/pydiff.py before the fix.
+    test_gimple_stdout("gimple_list_concat_rowless_side_keeps_zero_slots", """\
+def main():
+    print([0] + [None])
+    print([0] + ["a"])
+    print([0, 1] + [None])
+    print(["a"] + [0])
+    print([0] + [1.5])
+    print([100000] + [None])
+    print([2**70] + [None])
+    print([0] + [None] + [0])
+    print([None] + [0, 0])
+main()
+""", "[0, None]\n[0, 'a']\n[0, 1, None]\n['a', 0]\n[0, 1.5]\n"
+      "[100000, None]\n[1180591620717411303424, None]\n"
+      "[0, None, 0]\n[None, 0, 0]\n")
+
     # `StopIteration.value`: the generator's / coroutine's `return` value, the
     # argument of `raise StopIteration(x)`, None when there is none (it printed
     # None in every case).
