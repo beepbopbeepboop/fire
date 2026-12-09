@@ -6028,6 +6028,10 @@ def _gen_stmt_MatchStmt(gen, node):
                 cv = gen._ensure_bool_cond(ict, icv)
                 args = getattr(pattern, 'args', []) or []
                 if args:
+                    _dup = formal_model.class_pattern_duplicate_capture(pattern)
+                    if _dup is not None:
+                        raise formal_model.CodegenError(
+                            f"multiple assignments to name '{_dup}' in pattern")
                     # Only bind when the isinstance guard holds: bail to fail_bb
                     # otherwise, so the attribute read never runs on a non-instance.
                     build.cond_br(gen, f'!{cv}', fail_bb)

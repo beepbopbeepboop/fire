@@ -8983,21 +8983,37 @@ class Interpreter:
                     args = getattr(pattern, 'args', []) or []
                     matched = True
                     if args:
-                        match_args = getattr(class_obj, '__match_args__', None)
-                        if match_args is None:
+                        cls_name = getattr(class_obj, '__name__', class_obj)
+                        match_args = getattr(class_obj, '__match_args__', ())
+                        # CPython: `C(p0, ...)` with more positional sub-patterns
+                        # than `__match_args__` names is a TypeError at match time.
+                        if len(args) > len(match_args):
                             raise TypeError(
-                                f"class '{getattr(class_obj, '__name__', class_obj)}' "
-                                f"does not define __match_args__")
+                                f"{cls_name}() accepts {len(match_args)} positional "
+                                f"sub-patterns ({len(args)} given)")
+                        # CPython rejects one name bound by two positional
+                        # sub-patterns at compile time; `_` may repeat.
+                        _caps = [s.name for s in args
+                                 if self._is_instance(s, 'IdentExpr') and s.name != '_']
+                        _dup = next((c for c in _caps if _caps.count(c) > 1), None)
+                        if _dup is not None:
+                            raise SyntaxError(
+                                f"multiple assignments to name '{_dup}' in pattern")
                         for i, subpat in enumerate(args):
-                            attr_name = match_args[i] if i < len(match_args) else None
-                            if attr_name is None:
-                                raise TypeError("not enough arguments for __match_args__")
-                            attr_val = getattr(subject, attr_name)
-                            if self._is_instance(subpat, 'IdentExpr') and subpat.name != '_' and not self.scope.has(subpat.name):
-                                self.scope.define(subpat.name, attr_val)
-                            elif self.eval_expr(subpat) != attr_val:
-                                matched = False
-                                break
+                            # A bare name in a sub-pattern is an irrefutable
+                            # CAPTURE of `subject.<__match_args__[i]>`, never a
+                            # comparison (PEP 634); `_` binds nothing.
+                            attr_val = getattr(subject, match_args[i])
+                            if self._is_instance(subpat, 'IdentExpr'):
+                                if subpat.name != '_':
+                                    self.scope.define(subpat.name, attr_val)
+                            else:
+                                # Non-capture sub-patterns are refused by the
+                                # formal classifier before reaching here; a
+                                # value compare is the only other reading.
+                                if self.eval_expr(subpat) != attr_val:
+                                    matched = False
+                                    break
                         if not matched:
                             break
                     matched = True
