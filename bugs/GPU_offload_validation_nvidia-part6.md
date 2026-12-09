@@ -75,6 +75,63 @@ is ASan plumbing only — no GPU involvement).
 - A hello-world `--sanitize address` build runs normally (ASan runtime
   linked, no report), proving the flag does not break clean programs.
 
+## Status (2026-12-09)
+
+**Landed (partial, the fire.py step):** `--sanitize <v>` / `--sanitize=<v>`
+is now extracted in `fire.py` (`_extract_sanitize`, next to
+`_extract_gpu_target`) instead of being read as the input filename.
+Unknown values (`thread`, ...) and a missing value exit 2 naming the value.
+`--sanitize address` is REFUSED with exit 2 before any compile: no binary,
+and never a silent non-ASan build. Pinned by `test_sanitize_flag.py` (5 cases;
+the pre-fix `fire.py` exits 1 with `Error reading --sanitize`, so it fails
+there). Nothing in `driver.py` / the CAS keys changed yet.
+
+**Still missing: a working ASan build.** Measured blocker, 2026-12-09:
+
+- The client object is compiled with `-fgimple` (`driver.py:200`,
+  `fire.py` `build_executable`). Apple clang rejects it:
+  `clang: error: unknown argument: '-fgimple'`. So the doc's plan to switch
+  the client compile to clang cannot work; the client stays gcc.
+- gcc-mp-15 (`find_gcc()`) has `libasan.8.dylib`, and an instrumented object
+  compiles, but gcc's ASan runtime HANGS on this macOS (27.2): a clean
+  `int main(){return 0;}` built with `-fsanitize=address` does not exit
+  within 10 s (rc 124), and so does the OOB probe. (The earlier note "no
+  libasan" is stale: the library exists; it does not run.)
+- Mixing the two fails at link: a gcc-instrumented `.o` linked by clang
+  references `___asan_version_mismatch_check_v8`, which clang's runtime does
+  not provide.
+- Clang's own ASan works (`clang -fsanitize=address` catches the heap OOB
+  write), which is why `test_ptr_registry.py` uses it, but only for plain C.
+
+**Decision needed (the next round cannot pick one without it):**
+
+1. Emit plain C (not `-fgimple`) for sanitizer builds, so clang compiles the
+   client with `-fsanitize=address`. This is the only route to a real ASan
+   report on a Mojo raw store. It is a codegen project, not a plumbing change:
+   `gimple_codegen`'s `__GIMPLE` output would need a plain-C twin.
+2. Get a gcc whose libasan runs on this macOS (newer MacPorts gcc build, or a
+   Homebrew gcc). That is outside this repo; if it exists, the plan below
+   applies unchanged with `find_gcc()` returning it.
+
+**Plan once a compiler is chosen (exact files):**
+
+- `build_config.py`: add `find_asan_cc()` next to `find_gcc` (line 30): the
+  ASan-capable compiler, or a clear error naming it when absent.
+- `driver.py` `compile_program`: new `sanitize=None` keyword; when set,
+  `objflags` gains `-fsanitize=address -fno-omit-frame-pointer` and the
+  compiler is `find_asan_cc()`; the same flags go to `_build`'s link line
+  (line 60) and to the runtime units' compile. Add the sanitizer to
+  `_prog_key` (line 314) and every `cas.module_key` call (lines 127, 149,
+  181, 202, 218, 270) so ASan and non-ASan artifacts never collide.
+- `fire.py` `main` (near the `sanitize` refusal): pass `sanitize` to
+  `driver.compile_program`; remove the refusal; in `build_executable` either
+  thread the same flags or refuse explicitly. The `build` branch falls back to
+  `build_executable` when `compile_program` returns None, so an ASan request
+  must NOT fall through silently to a non-ASan build.
+- Tests: replace the refusal assertion in `test_sanitize_flag.py` with the
+  real build; add the cache-distinctness check (ASan build, then plain, then
+  ASan, each output checked for ASan presence).
+
 ## Done when
 
 `python3 test_gpu_offload_validation_nvidia_part6.py` exits 0. The test

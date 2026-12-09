@@ -420,6 +420,44 @@ def _emit_nvidia_asm(src: str, input_file: str, auto_gpu: bool) -> None:
     sys.stdout.write('\n\n'.join(ptx) + '\n')
 
 
+# The only sanitizer `--sanitize` names. Anything else is refused by name.
+_SANITIZERS = ('address',)
+
+
+def _extract_sanitize(args: list):
+    """Pull `--sanitize <v>` (or `--sanitize=<v>`) out of an argument list.
+
+    Returns (sanitize, remaining_args); sanitize is None when the flag is
+    absent. A missing or unrecognised value is an error here, exit 2, naming
+    the value: this flag must never be taken as an input filename (it used to
+    be, and the failure was `Error reading --sanitize`) or silently ignored."""
+    sanitize = None
+    remaining = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '--sanitize':
+            if i + 1 >= len(args) or args[i + 1].startswith('-'):
+                print(f"error: --sanitize needs a value "
+                      f"(one of: {', '.join(_SANITIZERS)})", file=sys.stderr)
+                sys.exit(2)
+            sanitize = args[i + 1]
+            i += 2
+            continue
+        if a.startswith('--sanitize='):
+            sanitize = a.split('=', 1)[1]
+            i += 1
+            continue
+        remaining.append(a)
+        i += 1
+    if sanitize is not None and sanitize not in _SANITIZERS:
+        print(f"error: unknown --sanitize '{sanitize}' "
+              f"(the only sanitizer supported is: {', '.join(_SANITIZERS)})",
+              file=sys.stderr)
+        sys.exit(2)
+    return sanitize, remaining
+
+
 def _extract_formal_flags(args: list):
     """`--formal`, `--no-prove`, `--check-contracts`, `--loop-invariants`,
     `--opt`, and the rest.
@@ -1584,6 +1622,18 @@ def main():
     auto_gpu, rest = _extract_gpu_flags(rest)
     gpu_target, accelerator_given, rest = _extract_gpu_target(rest)
     emit, rest = _extract_emit(rest)
+    sanitize, rest = _extract_sanitize(rest)
+    if sanitize is not None:
+        # Refused, not ignored: no sanitized build exists yet. The generated
+        # client is -fgimple C, which only gcc parses (clang: "unknown
+        # argument"), and gcc's libasan runtime hangs on this platform even on
+        # a clean program, so an ASan binary cannot be produced. See
+        # bugs/GPU_offload_validation_nvidia-part6.md.
+        print(f"error: --sanitize {sanitize} is not available: the generated "
+              "client is -fgimple C (only gcc parses it) and gcc's "
+              f"{sanitize} runtime does not work on this platform; no "
+              "sanitized binary was built", file=sys.stderr)
+        sys.exit(2)
     diagnostic_format, rest = _extract_diagnostic_format(rest)
     rest = _extract_use_mlir_diagnostics(rest, diagnostic_format)
     werror, rest = _extract_werror(rest)
