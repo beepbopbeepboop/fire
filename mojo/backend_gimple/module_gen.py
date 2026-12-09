@@ -6609,7 +6609,7 @@ def _async_value_api(self, c_name):
     `<base>_start/_is_done/_value/_destroy`), so anything that takes its
     VALUE must use `<base>_start` instead: calling the value then constructs
     the coroutine frame without running its body, which is what `_start`
-    does. Three registration maps to scan:
+    does. Four registration maps to scan:
       * `_async_api` — top-level async functions (async methods are keyed
         there by bare name too, carrying the same bare-name collision hazard
         every other `_async_api` consumer already carries; a method's own
@@ -6620,7 +6620,16 @@ def _async_value_api(self, c_name):
         into `_async_api` under the bare name is popped again before
         emission runs, so this map is the only record left;
       * `_async_closure_api` — async closures nested in a struct method (or
-        a comptime-bracket top-level function), keyed `(outer_ctx, inner)`.
+        a comptime-bracket top-level function), keyed `(outer_ctx, inner)`;
+      * `_async_gen_api` — top-level async GENERATORS. Their value
+        constructor is the distinct `int64_t <base>_start(...)` (see
+        `_gen_cpp_async_generator_unit`), whose `params` are already
+        `(name, ctype)` pairs — unlike the plain-async maps' bare ctype
+        strings — and which only exists when the generator yields a word
+        (`agen_word`): a non-word async generator has no `<base>_start`
+        symbol at all (its `async for` consumers drive the impl directly),
+        so it deliberately does not match here, exactly as the direct-call
+        and C-extern consumers already gate on `agen_word`.
     Test doubles legitimately carry `_async_api = None`
     (test_gimple_cpp_core_arms), hence the `or {}` guards.
 
@@ -6645,6 +6654,14 @@ def _async_value_api(self, c_name):
                 return _capi
         except Exception:
             continue
+    for _gfn, _gapi in (getattr(self, '_async_gen_api', None) or {}).items():
+        try:
+            # Only a word-yielding async generator HAS a `<base>_start`
+            # value constructor to redirect to (see the docstring).
+            if _gapi.get('agen_word') and self._func_csym(_gfn) == c_name:
+                return _gapi
+        except Exception:
+            continue
     return None
 
 
@@ -6663,11 +6680,43 @@ def _cpp_resolve_fnvalue_word(self, name):
     definition in the same translation unit."""
     _api = _async_value_api(self, self._func_csym(name))
     if _api is None:
+        # A registered async generator that yields no word has no
+        # `<base>_start` value constructor at all (see `_async_value_api`'s
+        # agen arm), so answering its bare csym — the ordinary-function
+        # fallthrough below — named a symbol defined nowhere (the
+        # companion .cpp failed at LINK with undefined `_agen_...`).
+        # Refuse the whole module honestly instead, the same
+        # cannot-compile shape a direct non-word agen call gets, so the
+        # importer falls back to interpreting from source.
+        for _gfn, _gapi in (getattr(self, '_async_gen_api', None) or {}).items():
+            try:
+                if not _gapi.get('agen_word') and self._func_csym(_gfn) == self._func_csym(name):
+                    raise RuntimeError(
+                        f'cannot compile module: async generator {name!r} '
+                        'used as a value has no value constructor (it '
+                        'yields no int64_t word, so no <base>_start '
+                        'exists); falling back to interpreting this '
+                        'module from source instead')
+            except RuntimeError:
+                raise
+            except Exception:
+                continue
         # An ordinary function: its bare csym, with the extern declaration
         # the preamble consumes (added here, not at the emitter, because
         # the emitter cannot yet tell an async name from an ordinary one).
         self._cpp_module_func_refs.add(name)
         return f'@@CSYM:{name}@@'
+    if _api.get('agen_word'):
+        # An async GENERATOR (only its registration carries `agen_word`):
+        # its value constructor is `int64_t <base>_start(...)` over
+        # `(name, ctype)` param pairs, declared by the preamble's
+        # `_cpp_agen_start_refs` block — NOT the plain-async
+        # `MojoAsync *` extern block, whose bare-ctype param spelling
+        # cannot consume those pairs (and whose return type is wrong).
+        _agen_refs = getattr(self, '_cpp_agen_start_refs', None)
+        if _agen_refs is not None:
+            _agen_refs.setdefault(_api['base'], list(_api.get('params') or []))
+        return f"{_api['base']}_start"
     self._cpp_fnvalue_start_refs.setdefault(
         _api['base'], list(_api.get('params') or []))
     return f"{_api['base']}_start"
@@ -7329,7 +7378,9 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
                     continue
             # A compiled ASYNC function has no ordinary C definition under
             # its bare csym either (see `_async_value_api`), so it is
-            # redirected to `<base>_start` exactly as for a generator above.
+            # redirected to `<base>_start` exactly as for a generator above
+            # — a word-yielding async GENERATOR likewise, whose
+            # `int64_t <base>_start` is its value constructor.
             _aapi = _async_value_api(self, c_name)
             if _aapi is not None:
                 return f"{_aapi['base']}_start"
@@ -18277,17 +18328,19 @@ def gen_module_impl(self, stmts: list):
     self._all_async_fn_names: set[str] = {n.name for n in _async_fns.values()}
     # ...and the subset a coroutine body may name as a bare VALUE. An async
     # METHOD's value is only ever reached as `self.<name>` (a MemberExpr, not
-    # this IdentExpr arm), and an async GENERATOR's value word is its own
-    # `<base>_start`/MojoAgen path rather than the plain async `<base>_start`
-    # extern — so both are excluded, leaving the free functions (top-level,
-    # nested inside an ordinary function, and closures nested in one, the
-    # last two only discoverable by the AST walk this scan is). Read by
-    # `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
+    # this IdentExpr arm), so methods are excluded; everything else is in,
+    # async GENERATORS included — their `<base>_start`/MojoAgen value word
+    # differs only at RESOLUTION time, where `_cpp_resolve_fnvalue_word`
+    # routes an agen registration to the `_cpp_agen_start_refs` extern
+    # instead of the plain-async one (this early scan cannot yet know
+    # which async generators yield a word and so have a `<base>_start` at
+    # all; `_async_value_api` gates that at assembly). The free functions
+    # (top-level, nested inside an ordinary function, and closures nested
+    # in one, the last two only discoverable by the AST walk this scan is).
+    # Read by `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
     self._cpp_async_value_names: set = set()
     for _avn_id, _avn_fn in _async_fns.items():
         if _avn_id in _struct_method_ids:
-            continue
-        if _avn_fn.is_generator:
             continue
         self._cpp_async_value_names.add(_avn_fn.name)
 
@@ -26795,6 +26848,17 @@ def gen_module_impl(self, stmts: list):
     # there is no need for a real set or its intersection at all. Plain `in`
     # checks against `_funcptr_builtins_needed` (already a real, working
     # `set[str]`) sidestep the bug entirely.
+    # A word-yielding async GENERATOR has a C-callable value constructor
+    # (`int64_t <base>_start`) a C-side FUNCTION VALUE may name through
+    # the `_funcptr_` table below, so its extern must be emitted even in
+    # a module with NO plain async function at all — the block below
+    # previously keyed only on those, leaving an agen-only module's
+    # `_funcptr_` initializer naming an undeclared symbol.
+    _has_agen_word = False
+    for _agw_api in self._async_gen_api.values():
+        if _agw_api.get('agen_word'):
+            _has_agen_word = True
+            break
     _needs_async_runtime_h = bool(
         len(self._supported_async) or len(self._supported_async_closures)
         or len(self._nested_async_api)
@@ -26817,11 +26881,11 @@ def gen_module_impl(self, stmts: list):
         or 'AsyncRT_DeviceContext_enqueueHostFunction' in self.func_param_types
         or 'AsyncRT_DeviceContext_enqueueHostFunctionRange' in self.func_param_types)
     if _needs_async_runtime_h and not (self._supported_async or self._supported_async_closures
-                                        or self._nested_async_api):
+                                        or self._nested_async_api or _has_agen_word):
         parts.append('typedef struct MojoAsync MojoAsync;')
         parts.append('#include <fire_async_runtime.h>')
         parts.append('')
-    if self._supported_async or self._supported_async_closures or self._nested_async_api:
+    if self._supported_async or self._supported_async_closures or self._nested_async_api or _has_agen_word:
         parts.append('typedef struct MojoAsync MojoAsync;')
         parts.append('#include <fire_async_runtime.h>')
         for _api in list(self._async_api.values()) + list(self._nested_async_api.values()):

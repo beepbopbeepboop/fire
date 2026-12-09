@@ -3652,8 +3652,10 @@ def _cpx_ident_expr(gen, e) -> Ex:
     # answer the C-side `_funcptr_` table gives for the name.
     # `_cpp_async_value_names` is the early AST scan's set of async FREE
     # functions and closures (no struct methods, whose value is only ever
-    # reached as `self.<name>`, and no async generators, whose value path is
-    # the separate `<base>_start`/MojoAgen one).
+    # reached as `self.<name>`). Async GENERATORS are in it too: the
+    # assembly-time resolution routes their `<base>_start` word to the
+    # separate `int64_t ..._start`/`_cpp_agen_start_refs` extern instead
+    # of the plain-async `MojoAsync *` one.
     if (gen._cpp_declared is not None
             and e.name not in gen._cpp_declared
             and e.name in getattr(gen, '_cpp_async_value_names', ())):
