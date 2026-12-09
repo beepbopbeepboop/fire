@@ -39,7 +39,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set, _ann_absent
+from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
@@ -10514,7 +10514,7 @@ def _definitive_binding_type(gen, name) -> str | None:
                         pann = param_types[i]
                     elif isinstance(p, (list, tuple)) and len(p) > 1:
                         pann = p[1]
-                    if _ann_absent(pann):
+                    if pann is None:
                         # Unannotated/unresolved parameter -> conservative.
                         return None
                     pann_s = _as_str(pann).strip()
@@ -10915,29 +10915,6 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             # mojo_list_contains_mixed_double.
             gen._emit_call('int', ti, 'mojo_list_contains_mixed_double',
                            [('MojoList *', rv), ('double', xv)])
-        elif gimple_ctypes.TypeLattice.is_double(list_elem) and gimple_ctypes.TypeLattice.is_double(xt):
-            # A DOUBLE list (a promoted literal `[1, 2.5]`, an extend-widened
-            # int list, or a plain `[]` + append of floats). The element type
-            # is recorded, so a row-less slot is a double, and an int slot a
-            # row describes is compared in its own domain. The plain
-            # mojo_list_contains_double bit-compared every slot, so
-            # `1.0 in [1, 2.5]` was False where `==` says True.
-            gen._emit_call('int', ti, 'mojo_list_contains_double_in_double_list',
-                           [('MojoList *', rv), ('double', xv)])
-        elif gimple_ctypes.TypeLattice.is_double(list_elem) and gimple_ctypes.TypeLattice.is_int_word_or_bool(xt):
-            # An INT needle over the same double list. The needle's kind is
-            # known unless it is an erased word, which takes the runtime's
-            # kind-classifying path (mojo_list_contains_word) as everywhere
-            # else. The bit-cast into mojo_list_contains_double compared an
-            # int's word against the slots' double bits, so `1 in [1, 2.5]`
-            # and `1 in ds` (for `ds == [1.0]`) were False.
-            xv64 = gen._to_int64(xt, xv)
-            if _set_needle_is_word(gen, xv):
-                gen._emit_call('int', ti, 'mojo_list_contains_word',
-                               [('MojoList *', rv), ('int64_t', xv64)])
-            else:
-                gen._emit_call('int', ti, 'mojo_list_contains_int_in_double_list',
-                               [('MojoList *', rv), ('int64_t', xv64)])
         else:
             suf = gimple_ctypes.TypeLattice.list_suffix(list_elem)
             xv_cast = gen._cast_for_list(xt, xv, suf)
@@ -10963,14 +10940,6 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
     elif gimple_ctypes.TypeLattice.is_set(rt):
         # Route through _emit_call so global/_slit_ args are loaded into locals
         # first (GIMPLE: a call argument must be a local, not a global decl).
-        # A STRUCT needle with value equality is a tag-4 member (its own
-        # `__hash__` + `__eq__`), not an int slot holding a pointer: without
-        # this arm `d in calls` compared ADDRESSES, so an equal-but-distinct
-        # dataclass value was reported absent (and the analyzer's
-        # check_escaping_calls saw a false hit for an unequal one).
-        if gimple_ctypes.TypeLattice.ends_in_star(xt) and gmp.struct_set_eq_shim(gen, xt):
-            if ginf.emit_set_probe_struct(gen, 'contains', rv, xt, xv, ti):
-                return _in_question_result(gen, ti, negate)
         if gimple_ctypes.TypeLattice.is_bytes(xt):
             gen._emit_call('int', ti, 'mojo_set_contains_bytes',
                            [('MojoSet *', rv), ('MojoBytes *', xv)])
@@ -12482,16 +12451,6 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
             gen._emit_call('void', '', 'mojo_set_add_none', [('MojoSet *', t)])
             continue
         et, ev = gen.lower_expr(el)
-        # A struct value joins the set under its value equality (tag 4). Must
-        # come before the generic int arm, which stored the pointer bits and
-        # matched by address.
-        if gimple_ctypes.TypeLattice.ends_in_star(et) and ginf.emit_set_add_struct(gen, t, et, ev):
-            # The set's element type is the struct pointer, so iteration
-            # (`for tok in calls:`) reads each element back as that type.
-            if t not in gen._elem_types:
-                _elem_put(gen, t, et)
-            ginf.note_set_elem_kind(gen, t, 'w')
-            continue
         if gimple_ctypes.TypeLattice.is_bytes(et):
             # A bytes element needs its own set slot domain (tag 2), not the
             # int slot that stores raw pointers — otherwise `{b'a'}` and

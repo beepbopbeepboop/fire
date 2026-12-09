@@ -99,7 +99,4 @@ time is not supported by the compiled path`, from `_lexer_toplevel`.
   lexer any more.
 - `test_module_globals_compiled.py` covers the `globals()` idiom and passes.
 - A separate, real gap found in the same investigation (membership of a frozen
-  dataclass in a set compared identity, not value) is FIXED: the compiled path
-  now synthesizes a `@dataclass`'s `__eq__`/`__hash__` and stores struct values
-  in a set under that value equality. Pinned by
-  `test_dataclass_value_eq_set_membership.py`.
+  dataclass in a set compares identity): `bugs/CODEGEN_frozen_struct_set_membership_by_identity.md`.
