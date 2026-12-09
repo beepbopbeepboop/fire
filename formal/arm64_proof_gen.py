@@ -7407,8 +7407,11 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
 
     The proof is the per-visit closer (`_hcond_closer_lines`) with the block's
     own defs and the entry hypotheses in its simp set, and no `hsid` rewrite:
-    there is no path to unfold.  Nothing is wired to the walk yet; the
-    declaration is emitted beside the summaries it sits with.
+    there is no path to unfold.  The walk's `cbz` arm cites it (the caller
+    records the blocks it emitted in `_cond_fact_blocks`): a visit rewrites
+    with its own `hsid_<bi>` and applies this fact at its entry state, so the
+    closer is paid once per block, not once per path through it.  Shapes the
+    cut above excludes keep the per-path closer at the visit.
     """
     if not run_pcs or not src:
         return ""
@@ -11454,6 +11457,13 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
 
     # --- per-block straight-line runs certificates ---
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
+    # Blocks whose generic branch fact (`_gen_block_cond_fact`) was emitted.
+    # The emission site below is the ONE place that decides that (its cut
+    # excludes short-circuit chains and range-loop heads), and the walk's
+    # `cbz` arm reads this set to cite the fact instead of re-closing the
+    # condition per visit -- one recorded answer, not a second copy of the
+    # cut at the visit.
+    _cond_fact_blocks = set()
     _rli_top = _range_loop_head_info(fn, blocks) if fn is not None else None
     for bi, block in enumerate(blocks):
         if (block["start"] in _branch_trap_targets
@@ -11559,9 +11569,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                   or any(v["s"] == block["start"] for v in _sc_by_merge.values()))
         _cb_loop_head = (_rli_top is not None and _rli_top[0] == block["start"])
         if _cb_src is not None and not _cb_sc and not _cb_loop_head:
-            A(_gen_block_cond_fact(
+            _cfact = _gen_block_cond_fact(
                 name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
-                _var_regs, _tw_defs))
+                _var_regs, _tw_defs)
+            if _cfact:
+                _cond_fact_blocks.add(bi)
+            A(_cfact)
         A("")
     A("")
 
@@ -13134,7 +13147,58 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 IND, chain, _fls, _src, spill(), _tw_defs):
                             A(_ln)
 
-                    if _cset_bi != bi:
+                    # Cite the block's generic `_cond` fact when this block
+                    # emitted one (`_cond_fact_blocks`, decided once at the
+                    # emission site) and this visit is the ordinary branch
+                    # that fact states.  The fact is about the block's exit
+                    # state over its ENTRY state, so the visit rewrites with
+                    # its own `hsid_<bi>` and applies the fact at `state`,
+                    # passing one entry hypothesis per source variable: the
+                    # `hprior_<pb>_<v>` fact for the block this visit's entry
+                    # state is built from.  That entry state reaches this
+                    # block as `s_<pb>` itself (a `seq`/`b` continuation) or
+                    # as `{ s_<pb> with pc := … }` (a branch edge), and a
+                    # pc-only update leaves every other field -- the tested
+                    # register among them -- definitionally `s_<pb>`'s, which
+                    # is what lets the `hprior` term check against the fact's
+                    # `hx_<v> : st.x<R> = <v>` binder.  Any other entry form
+                    # (a call's return local, the initial state) has no such
+                    # fact in scope and keeps the per-path closer below, as
+                    # do the shapes the fact's own cut excludes (a
+                    # short-circuit chain's branch or merge, a range-loop
+                    # head, a branch a prior block decides).
+                    _cite_hx = []
+                    _cite_ok = (bi in _cond_fact_blocks and _sc_self is None
+                                and not (_sc_ctx is not None
+                                         and _sc_ctx["m"] == block["start"])
+                                and _hcond_neg and not is_contract
+                                and cert_name is not None and m_run > 0)
+                    if _cite_ok:
+                        # The fact's binders, in the fact's own order: the
+                        # same comprehension `_gen_block_cond_fact` spells.
+                        _cite_vars = [v for v in _var_regs
+                                      if re.search(rf"\b{re.escape(v)}\b", _src)]
+                        _entry_base = None
+                        _sb = re.fullmatch(r"s_(\d+)", state)
+                        if _sb is not None:
+                            _entry_base = int(_sb.group(1))
+                        else:
+                            _ov = _PC_OVERRIDE_RE.fullmatch(state)
+                            if _ov is not None:
+                                _sb = re.fullmatch(r"s_(\d+)", _ov.group(1))
+                                if _sb is not None:
+                                    _entry_base = int(_sb.group(1))
+                        for _v in _cite_vars:
+                            _hp = f"hprior_{_entry_base}_{_v}"
+                            if _entry_base is None or _hp not in _hpriors:
+                                _cite_ok = False
+                                break
+                            _cite_hx.append(f" {_v} {_hp}")
+                    if _cite_ok:
+                        A(f"{IND}  rw [hsid_{bi}]")
+                        A(f"{IND}  exact {name}_b{bi}_cond ({state}) hpc_{bi}"
+                          f"{''.join(_cite_hx)}")
+                    elif _cset_bi != bi:
                         # The cset is in a PRIOR block on this path, so this
                         # block's own `qT` chain ends in that block's exit local
                         # and every block between has to be unfolded for the

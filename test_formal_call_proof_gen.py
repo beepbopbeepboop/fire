@@ -5982,29 +5982,54 @@ class TestTheBranchFlagLemmaIsTheBranchOwns(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    @staticmethod
+    def _fact_lines(text, hid):
+        """The proof lines of block `bi`'s generic `{S}_cond` fact, or None.
+
+        A visit to a block that decides its own branch closes its `hcond`
+        by CITING that fact (`exact {name}_b{bi}_cond …`, see
+        `test_formal_eval_eq_mojo_bridge.py`'s citation pin), so the closer
+        -- flag rewrite first, then the flags unfold, then
+        `simp [h, …] <;> bv_decide` -- lives in the fact's declaration, one
+        per block, instead of in every visit.  The assertions in this class
+        are about that closer wherever it is emitted, so a cited `hcond`
+        resolves to the fact's lines; the order/naming properties checked
+        are the same ones, read off the text that carries them.
+        """
+        m = re.fullmatch(r"hcond_(\d+)", hid)
+        if m is None:
+            return None
+        fm = re.search(rf"^theorem \w+_b{m.group(1)}_cond\b.*?"
+                       r"(?=^theorem |\Z)", text, re.M | re.S)
+        return fm.group(0).splitlines() if fm else None
+
+    def _proof_lines(self, text, hid, body):
+        """`body` lines, or the cited generic fact's lines when `body` cites it."""
+        bi = hid.split("_", 1)[1] if "_" in hid else ""
+        if any(re.search(rf"\b\w+_b{bi}_cond \(", line) for line in body):
+            fact = self._fact_lines(text, hid)
+            if fact is not None:
+                return fact
+        return body
+
     def _hcond_closers(self, path):
         """The closing `simp [h, …] <;> bv_decide` line of every `hcond`.
 
-        Scanned line by line rather than by one regex over the block, because
-        the block's own extent is not something this file should have to know:
-        `hcond_bi`'s body ends at whatever the walk emits next, and that has
-        changed shape more than once (a `by_cases hc_bi` today, an `exact`
-        before it).  The rule is the two anchors: the `have hcond_` line opens a
-        block and the FIRST `simp [h,` line inside it is the closer, because the
-        body's earlier lines are `rw [hsid_…]` and `simp only […]`.
+        The `have hcond_` line opens a block (extent by indentation, as
+        `_hcond_blocks` spells it) and the FIRST `simp [h,` line inside it is
+        the closer, because the body's earlier lines are `rw [hsid_…]` and
+        `simp only […]`.  A block that cites its generic `_cond` fact has no
+        such line of its own; its closer is the fact's, resolved by
+        `_proof_lines`.
         """
-        out = []
-        pending = None
         with open(path) as fh:
-            for line in fh:
-                if "have hcond_" in line:
-                    pending = line.strip().split()[1]
-                    continue
-                if pending is None:
-                    continue
+            text = fh.read()
+        out = []
+        for hid, body in self._hcond_blocks(text):
+            for line in self._proof_lines(text, hid, body):
                 if "simp [h," in line:
-                    out.append((pending, line.strip()))
-                    pending = None
+                    out.append((hid, line.strip()))
+                    break
         return out
 
     @staticmethod
@@ -6053,12 +6078,23 @@ class TestTheBranchFlagLemmaIsTheBranchOwns(unittest.TestCase):
         the `simp only` that unfolds the flags. This is the `_cond_flag_lines`
         order applied to a branch; it landed 2026-10-09 (`ad54fc2f6`), and this
         is the pin the sibling docstring used to say was not landed.
+
+        A block that decides its own branch now closes its `hcond` by citing
+        its generic `{S}_cond` fact, so for such a block the order is read
+        off the fact's declaration (`_proof_lines`) -- the same closer text
+        (`_hcond_closer_lines`), emitted once per block instead of once per
+        visit.  Uncited shapes keep their inline chain and are read as
+        before.
         """
         with open(self.equal) as fh:
             text = fh.read()
         blocks = self._hcond_blocks(text)
         self.assertTrue(blocks, f"no hcond block in {self.equal}")
         for hid, body in blocks:
+            # A cited hcond carries no chain of its own: the order property
+            # is read off the generic fact it cites, whose proof is the same
+            # closer (`_hcond_closer_lines`) emitted once per block.
+            body = self._proof_lines(text, hid, body)
             flag_at = [k for k, line in enumerate(body)
                        if "try rw [arm64_flag_" in line]
             unfold_at = [k for k, line in enumerate(body)
