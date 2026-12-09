@@ -16819,6 +16819,11 @@ def _lower_struct_constructor(gen, struct_name: str,
                 _ft = _sft[_fnm]
                 at, av = gen.lower_expr(arg)
                 gen._safe_coerce_emit(at, _ft, av, f"{t}->{gimple_ctypes._safe_field(_fnm)}")
+                # BUG CODEGEN_fw_provenance_struct_fields: the constructor
+                # field-store hook — the exact field this argument lands in,
+                # so a bignum argument (`S(2 ** 100)`) demotes its field here
+                # even though the census's static mapping is best-effort.
+                gex._fw_note_field_store(gen, struct_name, _fnm, arg, av)
         # Then assign kwargs by name (may override positional, as in Python)
         for kname, kexpr in (kwargs or []):
             _kn = _as_str(kname)
@@ -16826,6 +16831,7 @@ def _lower_struct_constructor(gen, struct_name: str,
                 ftype = _sft[_kn]
                 at, av = gen.lower_expr(kexpr)
                 gen._safe_coerce_emit(at, ftype, av, f"{t}->{gimple_ctypes._safe_field(_kn)}")
+                gex._fw_note_field_store(gen, struct_name, _kn, kexpr, av)
     if struct_name == 'Span':
         # Span is erased to a hardcoded fat-pointer {_data, _len} struct
         # with no notion of its real element type (see struct_field_types

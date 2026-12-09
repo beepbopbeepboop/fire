@@ -14162,6 +14162,623 @@ def _phase17_apply_augmented_global_types(self, stmts: list) -> None:
         widened.add(_nm)
 
 
+# The binary ops whose two-plain-operand result is a plain int64 word: the
+# native fw arm covers `+ - *` (`_lbt_word_arith_arm` records the fw temp),
+# and the contract-side bitwise recorder covers `& | ^ << >>`. `/` is a
+# double, `//`/`%` route through the checked helper (whose INT64_MIN // -1
+# answer is a bignum) unless the divisor is a LITERAL (`_fw_lit_divmod`), and
+# `**` is a bignum producer — none of those may be claimed plain by the
+# census, so a field stored from one is demoted.
+_FW_CENSUS_NATIVE_OPS = frozenset(('+', '-', '*', '&', '|', '^', '<<', '>>'))
+
+
+def _fw_census_value_plain(gen, node, fw_params, struct, locals_map,
+                           comptime, live, lparams) -> bool:
+    """Is this store VALUE provably a plain int64 word, statically (the
+    census's pre-lowering twin of `_fw_field_store_plain`)?
+
+    `fw_params` — the enclosing function's fixed-width-annotated parameters
+    (already minus every name the may-hold tables ever observed). `struct` —
+    the enclosing struct for `self.<field>` reads ('' outside a method).
+    `locals_map` — name -> struct for locals whose type the body proves
+    (`s = S(...)`, `var s: S`, `s: S` params). `comptime` — module-level
+    comptime int bindings. `live` — the field keys still candidate in the
+    current fixed-point round (a `self.<field>` read is plain exactly when
+    the field is still a candidate: its own stores are all plain, by the
+    induction the greatest fixed point performs). `lparams` — the lambda
+    parameter names of the statement being scanned: a value naming one is
+    NOT claimed plain (the lambda's parameter is a different binding from
+    any enclosing-function parameter of the same name).
+
+    Only shapes that PROVE plainness answer; everything else (call results,
+    bignum producers, `/`/`//`/`%`/`**`, unresolvable receivers, ternaries
+    with an unproven arm) answers False — the census demotes on silence, the
+    same discipline `value_class_of` uses for the refs/scalar question."""
+    # The fw-dtype spelling set lives in emit_exprs (next to the read-side
+    # gates); imported lazily so this module adds no import-cycle edge. The
+    # import is a sys.modules hit after the first call.
+    from mojo.backend_gimple.emit_exprs import _FW_INT_DTYPE_ANN as _fw_anns
+    if node is None:
+        return False
+    if isinstance(node, IntLiteral):
+        # The parser wraps a literal that leaves int64 to the machine word
+        # (both engines), so the stored word IS a plain int64; the range test
+        # is the same guard the evidence gates carry.
+        _iv = node.value
+        return (isinstance(_iv, int) and not isinstance(_iv, bool)
+                and -0x8000000000000000 <= _iv <= 0x7FFFFFFFFFFFFFFF)
+    if isinstance(node, BoolLiteral):
+        return True
+    if isinstance(node, UnaryOp) and _as_str(node.op) in ('-', '+') \
+            and isinstance(node.operand, IntLiteral):
+        return _fw_census_value_plain(gen, node.operand, fw_params, struct,
+                                      locals_map, comptime, live, lparams)
+    if isinstance(node, IdentExpr):
+        _n = _as_str(node.name)
+        if _n in lparams:
+            return False
+        if _n in fw_params:
+            return True
+        if _n in comptime:
+            return True
+        return False
+    if isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr):
+        _on = _as_str(node.obj.name)
+        _sn = ''
+        if _on == 'self':
+            _sn = struct
+        elif _on not in lparams and _on in locals_map:
+            _sn = _as_str(locals_map[_on])
+        if not _sn:
+            return False
+        return (_sn + '.' + _as_str(node.member)) in live
+    if isinstance(node, CallExpr) and isinstance(node.func, IdentExpr):
+        # An fw-dtype CAST is the fixed-width boundary — but ONLY for a plain
+        # argument: `Int64(2 ** 100)` keeps the bignum (measured), so the
+        # cast claims plainness exactly when its one argument does.
+        _fn = _as_str(node.func.name)
+        _args = node.args or []
+        if _fn in _fw_anns and len(_args) == 1 and not (node.kwargs or []):
+            return _fw_census_value_plain(gen, _args[0], fw_params, struct,
+                                          locals_map, comptime, live, lparams)
+        return False
+    if isinstance(node, BinaryOp) and _as_str(node.op) in _FW_CENSUS_NATIVE_OPS:
+        return (_fw_census_value_plain(gen, node.left, fw_params, struct,
+                                       locals_map, comptime, live, lparams)
+                and _fw_census_value_plain(gen, node.right, fw_params, struct,
+                                           locals_map, comptime, live, lparams))
+    if isinstance(node, TernaryExpr):
+        return (_fw_census_value_plain(gen, node.then_val, fw_params, struct,
+                                       locals_map, comptime, live, lparams)
+                and _fw_census_value_plain(gen, node.else_val, fw_params, struct,
+                                           locals_map, comptime, live, lparams))
+    return False
+
+
+def _gmp_fw_field_census(self, stmts) -> None:
+    """BUG CODEGEN_fw_provenance_struct_fields: the pre-lowering demotion
+    census for fixed-width-provenance struct fields.
+
+    `_fw_evidenced_operand`'s source 7 gives an fw-annotated field read
+    native-arithmetic evidence. That is sound only while NO store in the
+    program wrote a value that is not provably a plain int64 word — a bignum
+    stored into an `Int64` field keeps the helper (which answers the bignum);
+    a native add on the box pointer would be the silent-corruption class.
+
+    WHY A PRE-PASS AND NOT ONLY THE LOWERING-TIME HOOKS: a field's stores
+    live in every function of the program, and functions are lowered in
+    source order — a read in an earlier-defined function would be emitted
+    native before a later-defined function's demoting store is seen. The
+    census runs BEFORE the first body emission and sees every store, so the
+    demotion set is complete when the first read is lowered. (The
+    lowering-time hooks in emit_stmts/emit_calls are the defense-in-depth
+    twin — the `_write_dest` central-discard reasoning — for store shapes the
+    static check below cannot model; they only ever ADD demotions.)
+
+    The census is a greatest-fixed-point computation over the fw-annotated
+    fields: a field stays a candidate (its reads keep source-7 evidence)
+    exactly when every store to it carries a statically plain value (a
+    literal, an fw parameter, a comptime binding, a candidate field's read,
+    an fw cast of a plain value, a native op of two plain values, a ternary
+    of two plain values). A field stored from anything else — a call result,
+    a bignum producer, a dynamic expression, an unannotated parameter — is
+    demoted, and so is every field whose value reads a demoted field. The
+    induction is over store EXECUTION order: a candidate field only ever
+    receives plain words, so its reads are plain words. Cycles (`self.x =
+    self.y` beside `self.y = self.x`) are sound for the same reason the
+    greatest fixed point is: neither field ever receives a non-plain word.
+
+    Store receivers that the body does not prove (`obj.f = v` where obj's
+    type is unknown) demote by MEMBER NAME — every fw field named `f`, in
+    any struct. The over-approximation is the sound direction (a demotion
+    costs the native fast path, never correctness), the same name-based
+    posture the setattr dispatch takes. `setattr` with a non-literal member
+    name and a non-plain value demotes EVERY fw field: at run time any name
+    may land there.
+
+    Documented approximations (the same class the `_pv_*` value-class passes
+    carry): module-level comptime bindings only (a function-level `comptime
+    N` is not claimed — demotion is the conservative side); a lambda's
+    parameters are never claimed as the enclosing function's fw parameters;
+    a struct field's own default is checked statically like any other store;
+    a copy-constructor (`T(copy=x)`) needs no record — it copies field f to
+    field f of a same-struct instance, so its effect is the self-referential
+    no-op the fixed point already computes. Cross-module: the census sees
+    THIS module's statements plus whatever `_field_annotations` carries from
+    the imports merged into it; a bignum store into a field DEFINED in a
+    sibling module compiled AFTER this one is a residual (the read was
+    already lowered) — the same ordering boundary every program-scoped table
+    in this file has."""
+    from mojo.backend_gimple import emit_exprs as _gex_fw
+    _fw_anns = _gex_fw._FW_INT_DTYPE_ANN
+    anns = getattr(self, '_field_annotations', None) or {}
+    # The candidate fw fields, and the member-name index for the
+    # name-based demotion of unresolvable receivers.
+    cands: set = set()
+    by_member: dict = {}
+    for _k in anns:
+        _ks = _as_str(_k)
+        _ann = _as_str(anns[_k])
+        if _ann not in _fw_anns:
+            continue
+        cands.add(_ks)
+        _parts = _ks.split('.')
+        if len(_parts) == 2:
+            _mem = _parts[1]
+            if _mem in by_member:
+                by_member[_mem].append(_ks)
+            else:
+                by_member[_mem] = [_ks]
+    if not cands:
+        # No fw-annotated field in scope: the overwhelming common case
+        # (the stdlib's fields are bare `Int`/containers). No walk, no cost.
+        return
+    _all_keys = list(cands)
+    _empty_fw: set = frozenset()
+    # A parameter name the may-hold tables EVER observed holding a str or a
+    # float is not claimed plain for any function (the tables are keyed per
+    # callee and only partly built at this point — the over-approximation is
+    # the sound direction; the lowering-time hook makes the exact per-callee
+    # call with the tables as they are then).
+    _mheld: set = set()
+    for _tbl in (getattr(self, '_int64_may_hold_str', None) or {},
+                 getattr(self, '_int64_may_hold_float', None) or {}):
+        for _cf in _tbl:
+            _pv = _tbl[_cf]
+            for _pn in (_as_set(_pv) if not isinstance(_pv, set) else _pv):
+                _mheld.add(_as_str(_pn))
+    # Module-level comptime int bindings (the `comptime STRIDE: Int = 16`
+    # shape). Function-level comptime is NOT claimed (a name collision with
+    # a runtime local of the same name would be an over-claim).
+    _comptime: set = set()
+    for _cs in (stmts or []):
+        if isinstance(_cs, ComptimeVarStmt) and not (_cs.comptime_params or []):
+            try:
+                _cv = _gex_fw._eval_const_int_fold(self, _cs.value)
+            except Exception:
+                _cv = None
+            if (_cv is not None and isinstance(_cv, int)
+                    and not isinstance(_cv, bool)
+                    and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+                _comptime.add(_as_str(_cs.target))
+
+    # Every collected store: (keys, value_node, kind, ctx) where ctx is
+    # (fw_params, struct, locals_map, lparams) — the plainness check needs
+    # the ENCLOSING function's context, not the census's.
+    _store_list: list = []
+
+    def _add_store(keys, value, kind, fw, struct, locals_map, lparams):
+        if keys:
+            _store_list.append((keys, value, kind,
+                                (fw, struct, locals_map, lparams)))
+
+    def _resolve_struct(obj_node, struct_ctx, locals_map):
+        """The struct a MemberExpr/assignment receiver proves, or ''."""
+        if not isinstance(obj_node, IdentExpr):
+            return ''
+        _on = _as_str(obj_node.name)
+        if _on == 'self':
+            return _as_str(struct_ctx)
+        if _on in locals_map:
+            return _as_str(locals_map[_on])
+        return ''
+
+    def _member_keys(target_me, struct_ctx, locals_map):
+        """The fw keys a `obj.member = v` store can land in: the resolved
+        struct's field when the body proves it AND that field is fw-annotated;
+        otherwise every fw field of that member name (the name-based
+        over-approximation)."""
+        _mem = _as_str(target_me.member)
+        _sn = _resolve_struct(target_me.obj, struct_ctx, locals_map)
+        if _sn:
+            _k = _sn + '.' + _mem
+            if _k in cands:
+                return [_k]
+            return []
+        if _mem in by_member:
+            return by_member[_mem]
+        return []
+
+    def _nested_def_ids(node):
+        """The ids of every node inside a nested FunctionDef/StructDef under
+        `node` (they get their own ctx in the recursive walk, so a flat scan
+        of `node` must skip them)."""
+        _inside: set = set()
+        for _n in _walk_ast(node):
+            if isinstance(_n, (FunctionDef, StructDef)):
+                for _k in _walk_ast(_n):
+                    if _k is not _n:
+                        _inside.add(gimple_exprtypes._nid(_k))
+        return _inside
+
+    def _bind_struct_locals(body, out):
+        """Record `name -> Struct` for the bindings the body proves:
+        `name = S(...)`, `name: S = ...`, `var name: S`, `var name = S(...)`.
+        A name bound to two different structs is dropped (''). One flat walk,
+        skipping nested-def interiors (they get their own ctx)."""
+        _nodes = _walk_ast(body)
+        _inside = _nested_def_ids(body)
+        for _n in _nodes:
+            if gimple_exprtypes._nid(_n) in _inside:
+                continue
+            _nm = ''
+            _ty = ''
+            if isinstance(_n, AssignStmt) and isinstance(_n.target, IdentExpr):
+                _nm = _as_str(_n.target.name)
+                _ta = _n.type_ann
+                if _ta is not None and _as_str(_ta) in self.struct_field_types:
+                    _ty = _as_str(_ta)
+                elif (isinstance(_n.value, CallExpr)
+                        and isinstance(_n.value.func, IdentExpr)
+                        and _as_str(_n.value.func.name) in self.struct_field_types):
+                    _ty = _as_str(_n.value.func.name)
+            elif isinstance(_n, VarDecl):
+                _nm = _as_str(_n.name)
+                _ta = _n.type_ann
+                if _ta is not None and _as_str(_ta) in self.struct_field_types:
+                    _ty = _as_str(_ta)
+                elif (isinstance(_n.value, CallExpr)
+                        and isinstance(_n.value.func, IdentExpr)
+                        and _as_str(_n.value.func.name) in self.struct_field_types):
+                    _ty = _as_str(_n.value.func.name)
+            if not _nm or not _ty:
+                continue
+            if _nm in out and _as_str(out[_nm]) and _as_str(out[_nm]) != _ty:
+                out[_nm] = ''
+            else:
+                out[_nm] = _ty
+
+    def _param_info(fn):
+        """(fw param names, param struct bindings) of a FunctionDef: the
+        fw-annotated parameters minus the may-hold names, and the parameters
+        whose annotation is a struct name."""
+        _pfw: set = set()
+        _pty: dict = {}
+        for _p in (fn.params or []):
+            if not (isinstance(_p, (tuple, list)) and len(_p) > 1):
+                continue
+            _pn = _as_str(_p[0])
+            if _pn.startswith('*') or _ann_absent(_p[1]):
+                continue
+            _pa = _as_str(_p[1])
+            if _pa in _fw_anns and _pn not in _mheld:
+                _pfw.add(_pn)
+            if _pa in self.struct_field_types:
+                _pty[_pn] = _pa
+        return _pfw, _pty
+
+    def _scan_stmt(stmt):
+        """(lambda param names, call stores) of one statement: one flat walk,
+        skipping nested-def interiors. A call store is a constructor call
+        (`S(...)`) or a `setattr(...)` call, recorded as
+        (tag, receiver_node) for `_emit_call_stores` to resolve."""
+        _lparams: set = set()
+        _calls: list = []
+        _nodes = _walk_ast(stmt)
+        _inside = _nested_def_ids(stmt)
+        for _n in _nodes:
+            if gimple_exprtypes._nid(_n) in _inside:
+                continue
+            if isinstance(_n, LambdaExpr):
+                for _p in (_n.params or []):
+                    if isinstance(_p, (tuple, list)) and len(_p) > 0:
+                        _lparams.add(_as_str(_p[0]))
+                    elif isinstance(_p, str):
+                        _lparams.add(_as_str(_p))
+            elif isinstance(_n, CallExpr) and isinstance(_n.func, IdentExpr):
+                _cn = _as_str(_n.func.name)
+                if _cn == 'setattr':
+                    _calls.append(('setattr', _n))
+                elif _cn in self.struct_field_types:
+                    _calls.append(('ctor', _n))
+        return _lparams, _calls
+
+    def _emit_call_stores(tag, call, fw, struct, locals_map, lparams):
+        """Turn one `_scan_stmt` call record into field-store records.
+        `tag` is the kind STRING ('setattr' / 'ctor') `_scan_stmt` recorded;
+        `call` is the CallExpr node."""
+        _kind_name = _as_str(tag)
+        _args = call.args or []
+        if _kind_name == 'setattr':
+            if len(_args) < 3:
+                return
+            _val = _args[2]
+            if isinstance(_args[1], StringLiteral):
+                _mem = _as_str(_args[1].value)
+                _sn = _resolve_struct(_args[0], struct, locals_map)
+                if _sn:
+                    _k = _sn + '.' + _mem
+                    if _k in cands:
+                        _add_store([_k], _val, 'assign',
+                                   fw, struct, locals_map, lparams)
+                    return
+                if _mem in by_member:
+                    _add_store(by_member[_mem], _val, 'assign',
+                               fw, struct, locals_map, lparams)
+                return
+            # A dynamic member name: any fw field may land there.
+            _add_store(_all_keys, _val, 'assign',
+                       fw, struct, locals_map, lparams)
+            return
+        # ('ctor', call) — best-effort positional mapping (the constructor's
+        # own field order, non-init fields filtered as
+        # `_lower_struct_constructor` does) + kwargs by name. A struct with
+        # an `__init__` routes its args through the method's body instead,
+        # which the method walk covers; the mapping here only ever ADDS
+        # demotions, so a mismatch is conservative, never a miss.
+        _sname = _as_str(call.func.name)
+        _sft = self.struct_field_types.get(_sname, {})
+        _fnames: list = []
+        for _fn0 in _sft:
+            _fnames.append(_as_str(_fn0))
+        _nif = getattr(self, '_struct_noninit_fields', None)
+        if _nif is not None and _sname in _nif:
+            _excl = _nif[_sname]
+            if _excl:
+                _fnames2: list = []
+                for _fn in _fnames:
+                    _drop = False
+                    for _en in _excl:
+                        if _fn == _as_str(_en):
+                            _drop = True
+                            break
+                    if not _drop:
+                        _fnames2.append(_fn)
+                _fnames = _fnames2
+        for _i in range(len(_args)):
+            if _i >= len(_fnames):
+                break
+            _k = _sname + '.' + _fnames[_i]
+            if _k in cands:
+                _add_store([_k], _args[_i], 'assign',
+                           fw, struct, locals_map, lparams)
+        for _kp in (call.kwargs or []):
+            if isinstance(_kp, (tuple, list)) and len(_kp) >= 2:
+                _k = _sname + '.' + _as_str(_kp[0])
+                if _k in cands:
+                    _add_store([_k], _kp[1], 'assign',
+                               fw, struct, locals_map, lparams)
+
+    def walk_body(body, fw, struct, locals_map):
+        for _s in (body or []):
+            if isinstance(_s, FunctionDef):
+                _nfw, _npty = _param_info(_s)
+                _nlocals = dict(locals_map)
+                for _pn, _pt in _npty.items():
+                    if (_pn in _nlocals and _as_str(_nlocals[_pn])
+                            and _as_str(_nlocals[_pn]) != _pt):
+                        _nlocals[_pn] = ''
+                    else:
+                        _nlocals[_pn] = _pt
+                _bind_struct_locals(_s.body or [], _nlocals)
+                walk_body(_s.body or [], _nfw, struct, _nlocals)
+            elif isinstance(_s, StructDef):
+                for _m in (_s.methods or []):
+                    _mfw, _mpty = _param_info(_m)
+                    _mlocals: dict = {}
+                    for _pn, _pt in _mpty.items():
+                        _mlocals[_pn] = _pt
+                    _bind_struct_locals(_m.body or [], _mlocals)
+                    walk_body(_m.body or [], _mfw, _as_str(_s.name), _mlocals)
+                # Field defaults: a default that is not statically plain makes
+                # every construction of the field (that omits it) land a
+                # non-plain word.
+                for _fld in (_s.fields or []):
+                    _fname = ''
+                    _fval = None
+                    if isinstance(_fld, VarDecl):
+                        _fname = _as_str(_fld.name)
+                        _fval = _fld.value
+                    elif (isinstance(_fld, AssignStmt)
+                            and isinstance(_fld.target, IdentExpr)
+                            and _fld.type_ann is not None):
+                        _fname = _as_str(_fld.target.name)
+                        _fval = _fld.value
+                    if not _fname:
+                        continue
+                    _k = _as_str(_s.name) + '.' + _fname
+                    if _k in cands and _fval is not None:
+                        _add_store([_k], _fval, 'assign',
+                                   _empty_fw, '', {}, _empty_fw)
+            elif isinstance(_s, AssignStmt):
+                _lps, _calls = _scan_stmt(_s)
+                _t = _s.target
+                if isinstance(_t, MemberExpr):
+                    _add_store(_member_keys(_t, struct, locals_map),
+                               _s.value, 'assign', fw, struct, locals_map, _lps)
+                elif isinstance(_t, (TupleExpr, ListExpr)):
+                    _els = _t.elements
+                    _rv = _s.value
+                    for _ei in range(len(_els)):
+                        _el = _els[_ei]
+                        if not isinstance(_el, MemberExpr):
+                            continue
+                        _pair = None
+                        if (isinstance(_rv, (TupleExpr, ListExpr))
+                                and len(_rv.elements) == len(_els)):
+                            _pair = _rv.elements[_ei]
+                        _add_store(_member_keys(_el, struct, locals_map),
+                                   _pair, 'assign', fw, struct, locals_map, _lps)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            elif isinstance(_s, AugAssignStmt):
+                _lps, _calls = _scan_stmt(_s)
+                _t = _s.target
+                if isinstance(_t, MemberExpr):
+                    # `node.op` is the FULL augmented token (`'+='`); the
+                    # base operator is it without the trailing `=` (the same
+                    # `node.op[:-1]` emit_stmts' AugAssign handler uses).
+                    _op = _as_str(_s.op)
+                    if _op.endswith('='):
+                        _op = _op[:-1]
+                    if _op in ('//', '%'):
+                        # The literal-divisor floor div/mod shape is the only
+                        # plain-producing one (`_fw_lit_divmod`); a non-literal
+                        # divisor routes through the checked helper, whose
+                        # INT64_MIN // -1 answer is a bignum.
+                        try:
+                            _dcv = _gex_fw._eval_const_int_fold(self, _s.value)
+                        except Exception:
+                            _dcv = None
+                        if (_dcv is not None and isinstance(_dcv, int)
+                                and not isinstance(_dcv, bool)
+                                and _dcv not in (0, -1)
+                                and -0x8000000000000000 <= _dcv <= 0x7FFFFFFFFFFFFFFF):
+                            _kind = 'assign'
+                        else:
+                            _kind = 'force'
+                    elif _op in _FW_CENSUS_NATIVE_OPS:
+                        _kind = 'assign'
+                    else:
+                        _kind = 'force'
+                    _add_store(_member_keys(_t, struct, locals_map),
+                               _s.value, _kind, fw, struct, locals_map, _lps)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            elif isinstance(_s, MultiAssignStmt):
+                _lps, _calls = _scan_stmt(_s)
+                for _t in (_s.targets or []):
+                    if isinstance(_t, MemberExpr):
+                        _add_store(_member_keys(_t, struct, locals_map),
+                                   _s.value, 'assign',
+                                   fw, struct, locals_map, _lps)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            elif isinstance(_s, ForStmt):
+                _lps, _calls = _scan_stmt(_s)
+                if isinstance(_s.target, MemberExpr):
+                    # `for obj.f in xs:` — every element lands in the field;
+                    # the elements' kind is unproven -> demote.
+                    _add_store(_member_keys(_s.target, struct, locals_map),
+                               None, 'assign', fw, struct, locals_map, _lps)
+                walk_body(getattr(_s, 'body', None), fw, struct, locals_map)
+                walk_body(getattr(_s, 'else_body', None), fw, struct, locals_map)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            elif isinstance(_s, (WhileStmt, IfStmt, ComptimeIfStmt,
+                                 ComptimeForStmt)):
+                _lps, _calls = _scan_stmt(_s)
+                if isinstance(_s, WhileStmt):
+                    walk_body(getattr(_s, 'body', None), fw, struct, locals_map)
+                    walk_body(getattr(_s, 'else_body', None),
+                              fw, struct, locals_map)
+                elif isinstance(_s, ComptimeForStmt):
+                    walk_body(getattr(_s, 'body', None), fw, struct, locals_map)
+                else:
+                    walk_body(getattr(_s, 'then_body', None),
+                              fw, struct, locals_map)
+                    walk_body(getattr(_s, 'else_body', None),
+                              fw, struct, locals_map)
+                    for _ep in (getattr(_s, 'elifs', None) or []):
+                        if isinstance(_ep, (tuple, list)) and len(_ep) >= 2:
+                            walk_body(_ep[1], fw, struct, locals_map)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            elif isinstance(_s, TryStmt):
+                _lps, _calls = _scan_stmt(_s)
+                walk_body(getattr(_s, 'body', None), fw, struct, locals_map)
+                for _h in (getattr(_s, 'handlers', None) or []):
+                    walk_body(getattr(_h, 'body', None), fw, struct, locals_map)
+                walk_body(getattr(_s, 'else_body', None),
+                          fw, struct, locals_map)
+                walk_body(getattr(_s, 'finally_body', None),
+                          fw, struct, locals_map)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            elif isinstance(_s, WithStmt):
+                _lps, _calls = _scan_stmt(_s)
+                for _it in (getattr(_s, 'items', None) or []):
+                    _al = getattr(_it, 'alias', None)
+                    if isinstance(_al, MemberExpr):
+                        # `with ... as obj.f:` — the bound value's kind is
+                        # unproven -> demote.
+                        _add_store(_member_keys(_al, struct, locals_map),
+                                   None, 'assign',
+                                   fw, struct, locals_map, _lps)
+                walk_body(getattr(_s, 'body', None), fw, struct, locals_map)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            elif isinstance(_s, MatchStmt):
+                _lps, _calls = _scan_stmt(_s)
+                for _case in (getattr(_s, 'cases', None) or []):
+                    _cb = getattr(_case, 'body', None)
+                    if _cb is None and isinstance(_case, (tuple, list)):
+                        for _ce in _case:
+                            if isinstance(_ce, list):
+                                _cb = _ce
+                                break
+                    walk_body(_cb, fw, struct, locals_map)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+            else:
+                # ExprStmt / ReturnStmt / RaiseStmt / AssertStmt / exotic:
+                # expressions only (fire's body-bearing statement kinds are
+                # all handled above) — the call scan covers constructor/
+                # setattr calls nested in them.
+                _lps, _calls = _scan_stmt(_s)
+                for _tag, _call in _calls:
+                    _emit_call_stores(_tag, _call, fw, struct, locals_map, _lps)
+
+    _toplevel_locals: dict = {}
+    _bind_struct_locals(stmts, _toplevel_locals)
+    walk_body(stmts, _empty_fw, '', _toplevel_locals)
+
+    # The greatest fixed point: a field is demoted when some store carries a
+    # value that is not statically plain GIVEN the current candidate set (a
+    # candidate field's read is plain; a demoted field's read is not).
+    # Monotone — stores only ever add demotions — so it converges. `live` is
+    # rebuilt per round with a loop (not the `-` set-difference operator, kept
+    # off the self-hosted path); a Jacobi round (live from the round's start)
+    # converges to the same greatest fixed point as a per-store one, just
+    # possibly in more rounds — `changed` is what terminates it.
+    demoted: set = set()
+    changed = True
+    while changed:
+        changed = False
+        _live: set = set()
+        for _c in cands:
+            if _c not in demoted:
+                _live.add(_c)
+        for (_keys, _vnode, _kind, _ctx) in _store_list:
+            _fw, _struct, _lmap, _lps = _ctx
+            if _kind == 'force' or _vnode is None:
+                _plain = False
+            else:
+                _plain = _fw_census_value_plain(self, _vnode, _fw, _struct,
+                                                _lmap, _comptime,
+                                                _live, _lps)
+            if not _plain:
+                for _k in _keys:
+                    if _k not in demoted:
+                        demoted.add(_k)
+                        changed = True
+    if demoted:
+        self._fw_field_demoted.update(demoted)
+
+
+_FW_EMPTY = frozenset()
+
+
 def _gmp_reconcile_reassigned_globals(self, _mgk: set, _none_init_globals: set, _rgscan: dict) -> None:
     """Widen a module global that is reassigned with a different kind of value.
 
@@ -23729,6 +24346,14 @@ def gen_module_impl(self, stmts: list):
     # reads go native only on the scan's proof, never on lowering order).
     from mojo.backend_gimple import emit_exprs as _gex_fwglob
     _gex_fwglob._fw_scan_module_globals(self, stmts, _phase17_mod)
+
+    # BUG CODEGEN_fw_provenance_struct_fields: the fw-field demotion census —
+    # BEFORE the first body emission, so the demotion set is complete when the
+    # first field read is lowered. A store in a later-defined function must
+    # demote the field for a read in an earlier-defined one (the lowering-time
+    # hooks alone cannot: they fire in source order, after the earlier read's
+    # native arm is already emitted).
+    _gmp_fw_field_census(self, stmts)
 
     func_parts: list[str] = []
 

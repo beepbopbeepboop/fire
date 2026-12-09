@@ -868,6 +868,169 @@ def main():
     print(s.twice(1))
 ''',
      '5\n', [], ['mojo_add_words']),
+    # --- BUG CODEGEN_fw_provenance_struct_fields: struct-field reads --------
+    # An fw-ANNOTATED field read is fw-evidenced (source 7: the annotation is
+    # the field's contract, the same argument annotated parameters make), so
+    # `self.blocks_base + k` goes native. These FAIL before the fix (the field
+    # read matched none of the earlier evidence sources, so the add paid
+    # `mojo_add_words` every iteration) and pass after. The game's `_idx_slot`
+    # probe loop is this shape; bare-`Int` fields stay on the helper (the
+    # merged f36675051 call: `Int` is the interpreter's unbounded int).
+    ("fw_field_read_native", '''\
+struct Store:
+    var blocks_base: Int64
+
+def probe(self: Store, k: Int64) -> Int64:
+    return self.blocks_base + k
+
+def main():
+    var s = Store(512)
+    print(probe(s, 16))
+''',
+     '528\n', ['self->blocks_base'], ['mojo_add_words']),
+    # A real struct METHOD (not a `self: S`-annotated free function): the read
+    # resolves through `_current_struct_name`, same native result. NOTE: a
+    # struct method's C body is `__GIMPLE`-prefixed, which this file's
+    # function-body regex (must_not's scan) does not capture — so the
+    # discrimination here is the must_have native-add spelling `_t1 + k`
+    # (the helper form is `mojo_add_words (_t1, k)`, no `+`), not must_not.
+    ("fw_field_method_native", '''\
+struct Store:
+    var blocks_base: Int64
+
+    def probe(self, k: Int64) -> Int64:
+        return self.blocks_base + k
+
+def main():
+    var s = Store(512)
+    print(s.probe(16))
+''',
+     '528\n', ['self->blocks_base', '_t1 + k'], ['mojo_add_words']),
+    # A field stored from an fw-annotated `__init__` parameter keeps its
+    # evidence (the store is plain), so a later method's read+add is native.
+    ("fw_field_init_native", '''\
+struct S:
+    var n: Int64
+
+    def __init__(self, n: Int64):
+        self.n = n
+
+def add(self: S, k: Int64) -> Int64:
+    return self.n + k
+
+def main():
+    print(add(S(40), 2))
+''',
+     '42\n', ['self->n'], ['mojo_add_words']),
+    # An augmented assignment with a plain RHS keeps the field native.
+    ("fw_field_augassign_native", '''\
+struct S:
+    var n: Int64
+
+def bump(self: S) -> Int64:
+    self.n += 5
+    return self.n
+
+def main():
+    var s = S(10)
+    print(bump(s))
+''',
+     '15\n', [], ['mojo_add_words']),
+    # SOUNDNESS: the demotion set withdraws the evidence when a store writes a
+    # non-plain value. A bignum rebound into the field (assign) loses it — the
+    # next add goes through the helper and answers the bignum. If the evidence
+    # stuck, this is native arithmetic on a box pointer: garbage, not the
+    # bignum. The read is in a function DEFINED BEFORE the demoting store's
+    # function: the pre-lowering census sees every store before any body is
+    # emitted, so the earlier read still sees the demotion (the lowering-time
+    # hooks alone could not — they fire in source order).
+    ("fw_field_bignum_assign_discards", '''\
+struct S:
+    var x: Int64
+
+def g(s: S) -> Int64:
+    return s.x + 1
+
+def f(s: S):
+    s.x = 2 ** 100
+
+def main():
+    var s = S(1)
+    f(s)
+    print(g(s))
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    # The same demotion through each other store path: setattr, the
+    # constructor, and an augmented bignum. Each routes the add through the
+    # helper, which answers the bignum.
+    ("fw_field_bignum_setattr_discards", '''\
+struct S:
+    var x: Int64
+
+def main():
+    var s = S(1)
+    setattr(s, 'x', 2 ** 100)
+    print(s.x + 1)
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    ("fw_field_bignum_ctor_discards", '''\
+struct S:
+    var x: Int64
+
+def main():
+    var s = S(2 ** 100)
+    print(s.x + 1)
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
+    ("fw_field_bignum_augassign_discards", '''\
+struct S:
+    var n: Int64
+
+def bump(self: S) -> Int64:
+    self.n += 2 ** 100
+    return self.n
+
+def main():
+    var s = S(10)
+    print(bump(s))
+''',
+     '1267650600228229401496703205386\n', ['mojo_add_words'], []),
+    # A bare-`Int` field is NOT evidenced (the contract note): the add keeps
+    # the helper. Pinned so a future change does not silently extend source 7
+    # to unbounded `Int` fields.
+    ("fw_field_bare_int_no_evidence", '''\
+struct S:
+    var x: Int
+
+def main():
+    var s = S(1)
+    print(s.x + 1)
+''',
+     '2\n', ['mojo_add_words'], []),
+    # SOUNDNESS: the demotion propagates through a field-to-field store. `b`
+    # takes a bignum (demoted); `a = self.b` reads the demoted `b`, so `a` is
+    # demoted too (the census's greatest fixed point: a field read is plain
+    # only while the field it reads is still a candidate). `a + 1` keeps the
+    # helper and answers the bignum. If the propagation missed, `a` would stay
+    # native and compute on the box pointer.
+    ("fw_field_demoted_read_propagates", '''\
+struct S:
+    var a: Int64
+    var b: Int64
+
+def f(self: S):
+    self.b = 2 ** 100
+    self.a = self.b
+
+def g(self: S) -> Int64:
+    return self.a + 1
+
+def main():
+    var s = S(1, 2)
+    f(s)
+    print(g(s))
+''',
+     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
 ]
 
 

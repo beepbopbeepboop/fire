@@ -6394,6 +6394,138 @@ def _fw_return_call_evidenced(gen, node) -> bool:
     return _mkey in _imp_reg
 
 
+def _fw_member_struct_of(gen, node):
+    """The struct name a MemberExpr receiver PROVES, or '' when it proves
+    none. `self.x` resolves through `_current_struct_name` (the struct whose
+    method body is being lowered); `other.x` resolves through the receiver
+    name's recorded var type (`Store *` -> `Store`). A receiver that is
+    neither (a subscript, a call result, an unbound name) resolves to '' —
+    the caller must then answer the CONSERVATIVE side (a field READ is not
+    evidenced; a field STORE demotes by member name, the census's
+    name-based over-approximation)."""
+    _obj = node.obj
+    if not isinstance(_obj, gimple_ctypes.IdentExpr):
+        return ''
+    _on = _as_str(_obj.name)
+    if _on == 'self':
+        # A real struct method: `_current_struct_name` is the struct whose
+        # body is being lowered. A free function annotated `self: S` (the
+        # game's `_idx_slot` shape) is not a StructDef method, so that is
+        # empty there — fall through to the receiver's recorded var type,
+        # which is `S *` in both spellings.
+        _csn = _as_str(getattr(gen, '_current_struct_name', '') or '')
+        if _csn:
+            return _csn
+    _vt = getattr(gen, 'var_types', None) or {}
+    if _on not in _vt:
+        return ''
+    return gimple_exprtypes._struct_name_of(_as_str(_vt[_on]))
+
+
+def _fw_field_read_evidenced(gen, node) -> bool:
+    """Positive evidence source 7 (BUG CODEGEN_fw_provenance_struct_fields):
+    a read of a struct field whose ANNOTATION is a fixed-width dtype
+    (`_FW_INT_DTYPE_ANN`) and which no store has demoted.
+
+    The annotation is the contract — the same argument `_fw_param_evidenced`
+    makes for annotated parameters: real Mojo refuses an out-of-dtype value
+    at the field store, so a bignum 'I' box never reaches an `Int64`-annotated
+    field in a well-typed program, and the read's word is a plain int64 by
+    contract. The demotion set (`_fw_field_demoted`) is the dynamic-code
+    half of the same contract: a bignum (or any non-plain value) stored into
+    the field by ANY store in the program — the pre-lowering census sees
+    every store before any body is emitted, so a read in an earlier function
+    cannot miss a later function's demoting store — clears the evidence and
+    the read keeps the overflow-checked helper (which answers the bignum).
+
+    Bare-`Int` fields are NOT evidenced (the merged f36675051 semantic call:
+    `Int` is the interpreter's unbounded int), so a `blocks_base: Int` field
+    stays on the helper until it is annotated `Int64`."""
+    _sn = _fw_member_struct_of(gen, node)
+    if not _sn:
+        return False
+    _key = _sn + '.' + _as_str(node.member)
+    _dem = getattr(gen, '_fw_field_demoted', None)
+    if _dem is not None and _key in _dem:
+        return False
+    # A `.get` miss is a boxed None on the self-hosted path (see
+    # `_fw_param_evidenced`); the membership test below is the safe form —
+    # a boxed non-annotation is simply not in the set.
+    _ann = _as_str((getattr(gen, '_field_annotations', None) or {}).get(_key, ''))
+    return _ann in _FW_INT_DTYPE_ANN
+
+
+def _fw_field_store_plain(gen, value_node, v) -> bool:
+    """Is the value being stored into a struct field provably a plain int64
+    word? The field-store hook's predicate — deliberately the SAME evidence
+    vocabulary as the read side (source 7) plus the store hook's own arms:
+
+      * an fw temp (the value was produced by fw arithmetic/cast — the native
+        `+ - *` arm, a contract-side bitwise op, an int-scalar cast);
+      * `_fw_store_evidence` (an fw local or fw-annotated param READ — the
+        stored word IS that proven plain int64);
+      * a source-7 field read (the stored word is another fw field's plain
+        word — the `self.x = self.y` chain);
+      * a compile-time constant that fits int64 (the field's annotation is
+        the contract: an in-dtype literal store keeps it, unlike the locals
+        rule where a constant store drops provenance — a field annotated
+        `Int64` and stored `5` still holds a plain in-contract word, the
+        same way an `Int64` parameter called with `5` does).
+
+    Everything else — a call result, a bignum producer, a dynamic expression,
+    a may-hold-str param — is NOT plain: the hook demotes the field."""
+    if v in gen._fw_temps:
+        return True
+    if _fw_store_evidence(gen, value_node, v):
+        return True
+    if isinstance(value_node, gimple_ctypes.MemberExpr) \
+            and _fw_field_read_evidenced(gen, value_node):
+        return True
+    _cv = _eval_const_int_fold(gen, value_node)
+    if (_cv is not None and isinstance(_cv, int)
+            and not isinstance(_cv, bool)
+            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+        return True
+    return False
+
+
+def _fw_note_field_store(gen, struct_name, member, value_node, v) -> None:
+    """The field-store hook (BUG CODEGEN_fw_provenance_struct_fields step 3):
+    a store whose value is not provably plain demotes the field, so every
+    later read of it loses source-7 evidence and keeps the helper — the
+    `_write_dest` central-discard reasoning applied to fields. MONOTONE: a
+    plain store never re-asserts (the census may have demoted the field on a
+    store this call site cannot see, and an fw name that takes a non-fw store
+    loses its mark until proven again — the same conservative direction the
+    locals hook takes). Gated on the field being fw-ANNOTATED: a demotion of
+    an unannotated field would be a no-op the read side never consults."""
+    _sn = _as_str(struct_name)
+    if not _sn:
+        return
+    _key = _sn + '.' + _as_str(member)
+    _ann = _as_str((getattr(gen, '_field_annotations', None) or {}).get(_key, ''))
+    if _ann not in _FW_INT_DTYPE_ANN:
+        return
+    if not _fw_field_store_plain(gen, value_node, v):
+        gen._fw_field_demoted.add(_key)
+
+
+def _fw_note_field_store_force(gen, struct_name, member) -> None:
+    """Demote the field unconditionally — the AugAssign twin for ops whose
+    result can be a box even with plain operands (`s.f //= a` with
+    `a == -1` and `f == INT64_MIN` answers a bignum through the helper, `s.f
+    /= 2` is a double, `s.f **= 2` is a bignum producer). Gated on the field
+    being fw-ANNOTATED, exactly as `_fw_note_field_store` is."""
+    _sn = _as_str(struct_name)
+    if not _sn:
+        return
+    _key = _sn + '.' + _as_str(member)
+    _ann = _as_str((getattr(gen, '_field_annotations', None) or {}).get(_key, ''))
+    if _ann not in _FW_INT_DTYPE_ANN:
+        return
+    gen._fw_field_demoted.add(_key)
+
+
 def _fw_evidenced_operand(gen, node, ctype: str, val: str,
                           allow_const: bool = True,
                           contract_side: bool = False) -> bool:
@@ -6419,7 +6551,7 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     type is a container/string is a contradiction the dynamic path must keep
     answering).
 
-    POSITIVE -- one of six evidence sources:
+    POSITIVE -- one of seven evidence sources:
       1. a compile-time constant that fits int64 (literal, comptime binding,
          folded comptime arithmetic): `_eval_const_int` is the shared folder,
          so `a * STRIDE` and `a + (N - 1)` qualify, and a too-large fold
@@ -6446,16 +6578,23 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
          `_fw_locals`: the shift arm asks whether an operand sits under a
          FIXED-WIDTH CONTRACT (where wrapping is the semantics), and a
          census-seeded name is a known constant, not a contract — it still
-         shifts unbounded.
+         shifts unbounded;
       5. a module global the whole-module scan proved fw
          (`_fw_global_read`, CODEGEN_fw_provenance_module_globals): an
          annotated fixed-width declaration whose every write in the module
          is fw-preserving. Contract-side like source 4 (it IS an
-         annotation), so it counts under `contract_side=True` too.
-
+         annotation), so it counts under `contract_side=True` too;
       6. a call to a callee `record_fw_return_fns` registered: its
          `-> <fixed-width dtype>` annotation holds because every return in
-         its own body is fw by construction (`_fw_return_call_evidenced`).
+         its own body is fw by construction (`_fw_return_call_evidenced`);
+      7. a read of an fw-ANNOTATED struct field no store has demoted
+         (`_fw_field_read_evidenced`, BUG CODEGEN_fw_provenance_struct_fields):
+         the annotation is the field's contract — the same argument source 2
+         makes for parameters — and `_fw_field_demoted` (the pre-lowering
+         census plus the lowering-time store hooks) withdraws it when any
+         store in the program wrote a value that is not provably plain, so a
+         bignum stored into an `Int64` field keeps the helper and answers the
+         bignum instead of going native on a box pointer.
 
     Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
     literal-initialized locals, which is flow/20's shape), and a call to an
@@ -6518,6 +6657,11 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
             return True
         # Positive evidence 2: a fixed-width-dtype-annotated parameter.
         return _fw_param_evidenced(gen, _n)
+    if isinstance(node, gimple_ctypes.MemberExpr):
+        # Positive evidence 7: an fw-annotated struct field read no store has
+        # demoted (`_fw_field_read_evidenced` — the annotation is the field's
+        # contract, the same argument source 2 makes for parameters).
+        return _fw_field_read_evidenced(gen, node)
     return False
 
 
@@ -6550,6 +6694,12 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
         if _fw_global_read(gen, _n):
             return True
         return _fw_param_evidenced(gen, _n)
+    if isinstance(node, gimple_ctypes.MemberExpr):
+        # Source 7: an fw-annotated struct field read is fixed-width by
+        # ANNOTATION (the contract side), exactly as an annotated parameter
+        # is — the `+ - *` arm's contract gate accepts it, so
+        # `self.blocks_base + base` goes native once the field is undemoted.
+        return _fw_field_read_evidenced(gen, node)
     return False
 
 

@@ -3002,6 +3002,21 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 v, vtype = ginf.box_word_value(gen, node.value, vtype, v)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
+            # BUG CODEGEN_fw_provenance_struct_fields: the field-store hook —
+            # the `_write_dest` central-discard reasoning applied to fields.
+            # A store whose value is not provably a plain int64 word (a bignum
+            # box, a call result, a dynamic expression) demotes the field, so
+            # every later source-7 read of it keeps the overflow-checked helper
+            # and answers the stored bignum instead of going native on a box
+            # pointer. The pre-lowering census is the COMPLETE answer (it saw
+            # this store before any body was lowered); this hook is the
+            # defense-in-depth twin for store shapes the census's static check
+            # cannot model, and it only ever ADDS demotions (a plain store
+            # never re-asserts — the census may have demoted the field on a
+            # store this site cannot see).
+            from mojo.backend_gimple import emit_exprs as _gex_fw
+            _gex_fw._fw_note_field_store(gen, struct_name, node.target.member,
+                                         node.value, v)
             # PART 6 (2026-10-22, family C): the tagged-Optional side-band
             # store — the word store above is the payload; the adjacent
             # `_Bool <f>_is_some` records Some/None so a Some(0) payload is
@@ -3896,6 +3911,36 @@ def _gen_stmt_AugAssignStmt(gen, node):
             field_type = gen.struct_field_types.get(struct_name, {}).get(node.target.member, vtype)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
+            # BUG CODEGEN_fw_provenance_struct_fields: the AugAssign field-
+            # store hook — op-aware, because the stored value is `f op RHS`,
+            # not the RHS alone. For the ops the native fw arm covers, the
+            # result is plain exactly when the RHS is (the field's own read is
+            # evidenced by source 7 while it is undemoted; a demoted field's
+            # read keeps the helper, which preserves the box — so the RHS check
+            # is the whole question). `//`/`%` go native ONLY with a literal
+            # divisor (`_fw_lit_divmod`); a non-literal divisor routes through
+            # the checked helper, whose INT64_MIN // -1 answer is a bignum, so
+            # anything but a literal divisor demotes. Every other op (`/` is a
+            # double, `**` a bignum producer) demotes unconditionally.
+            from mojo.backend_gimple import emit_exprs as _gex_fw
+            # `node.op` is the FULL augmented token (`'+='`); the base
+            # operator is it without the trailing `=` (the `node.op[:-1]`
+            # emit_stmts' own AugAssign handler uses).
+            _fw_aug_op = _as_str(node.op)
+            if _fw_aug_op.endswith('='):
+                _fw_aug_op = _fw_aug_op[:-1]
+            if _fw_aug_op in ('+', '-', '*', '&', '|', '^', '<<', '>>'):
+                _gex_fw._fw_note_field_store(gen, struct_name,
+                                             node.target.member, node.value, v)
+            else:
+                _fw_cv = _gex_fw._eval_const_int_fold(gen, node.value)
+                _fw_ldm = (_fw_cv is not None and isinstance(_fw_cv, int)
+                           and not isinstance(_fw_cv, bool)
+                           and _fw_cv not in (0, -1)
+                           and -0x8000000000000000 <= _fw_cv <= 0x7FFFFFFFFFFFFFFF)
+                if not (_fw_aug_op in ('//', '%') and _fw_ldm):
+                    _gex_fw._fw_note_field_store_force(gen, struct_name,
+                                                       node.target.member)
     elif isinstance(node.target, gimple_ctypes.SubscriptExpr):
         # Fixed-size-array struct field write: `obj.field[idx] = ...` /
         # `obj.field[idx] += ...` (whole-element assignment, e.g. a
