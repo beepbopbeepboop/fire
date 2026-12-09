@@ -25609,6 +25609,16 @@ def gen_module_impl(self, stmts: list):
             _renamed_lines.append(f'{_rb_rt} {_rb_fn}(...);')
     _gmp_emit_utility_stubs(self, _renamed_lines, _util_stubs, parts)
 
+    # A struct-valued imported global (`var A100 = GPUInfo(...)` in a sibling
+    # module) has an accessor whose return type is a struct TYPE, and its
+    # extern is emitted here, ahead of the struct definitions that declare
+    # that type. Forward-declare the typedef first; the struct's own
+    # `typedef struct X {...} X;` repeats it, which C11 allows. Gated on the
+    # struct table, so a scalar accessor (`int64_t`, `char *`) gets none.
+    for _acc_ctype, _acc_csym in self._imported_global_accessors.values():
+        _acc_base = _acc_ctype.rstrip(' *')
+        if _acc_base in self.struct_field_types:
+            parts.append(f'typedef struct {_acc_base} {_acc_base};')
     for _decl in self._link_import_decl_list:
         parts.append(gimple_ctypes.c_client_sanitize_signature_text(_decl))
 
