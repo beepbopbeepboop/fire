@@ -67,6 +67,7 @@ static uintptr_t _gc_lo = ~(uintptr_t)0, _gc_hi;
 static int       _gc_state;          /* 0 uninitialised, 1 enabled, 2 disabled */
 static int       _gc_in_gc;
 static int       _gc_stats;
+static int       _gc_zero = 1;    /* MOJO_GC_ZERO=0 turns off the zero-fill of malloc'd blocks */
 static int       _gc_poison;      /* MOJO_GC_POISON=1: fill dead blocks with 0xDD and keep them (a use-after-free then faults at its first use) */
 static int       _gc_debug;       /* MOJO_GC_DEBUG=1: list every block a collection frees */
 static uint64_t  _gc_stress, _gc_count;
@@ -382,7 +383,13 @@ static void _gc_collect(void) {
                 fprintf(stderr, "mojo-gc free %p size=%zu %s%s\n", (void *)old[i].ptr, sz, txt,
                         (old[i].meta & _GC_F_NOSCAN) ? " [noscan]" : "");
             }
-            if (_gc_poison) memset((void *)old[i].ptr, 0xDD, sz);   /* quarantine: never reused, never freed */
+            if (_gc_poison) {                /* quarantine: never reused, never freed */
+                memset((void *)old[i].ptr, 0xDD, sz);
+                if (sz >= 24) {              /* leave a tombstone: which collection swept it, and its size */
+                    ((uint64_t *)old[i].ptr)[1] = _gc_ncollect + 1;
+                    ((uint64_t *)old[i].ptr)[2] = sz;
+                }
+            }
             else (free)((void *)old[i].ptr);
             fo++;
             fb += sz;
@@ -424,6 +431,8 @@ static void _gc_init(void) {
     _gc_stats = s && *s && *s != '0';
     const char *poi = getenv("MOJO_GC_POISON");
     _gc_poison = poi && *poi && *poi != '0';
+    const char *zer = getenv("MOJO_GC_ZERO");
+    if (zer && *zer == '0') _gc_zero = 0;
     const char *dbg = getenv("MOJO_GC_DEBUG");
     _gc_debug = dbg && *dbg && *dbg != '0';
     if (_gc_stats) atexit(_gc_report);
@@ -444,6 +453,11 @@ size_t mojo_gc_tracked_blocks(void) { return _gc_n; }
 /* MOJO_GC_POISON=1: does `p` point at a block the collector swept (filled with 0xDD, never reused)? */
 int mojo_gc_poison_hit(const void *p) {
     return _gc_poison && *(const uint64_t *)p == 0xDDDDDDDDDDDDDDDDULL;
+}
+
+/* The tombstone of a swept block of `blksz` usable bytes: the collection that swept it (0 if too small to carry one). */
+unsigned long long mojo_gc_poison_gen(const void *p, size_t blksz) {
+    return _gc_poison && blksz >= 24 ? ((const uint64_t *)p)[1] : 0;
 }
 
 void mojo_gc_add_root(const void *lo, const void *hi) {
@@ -480,6 +494,9 @@ static inline void _gc_before_alloc(size_t n) {
 static void *_gc_malloc_flags(size_t n, uint64_t flags) {
     _gc_before_alloc(n);
     void *p = (malloc)(n);
+    /* Compiled code reads malloc'd memory it never wrote (a short string's tail, a struct's unset slots) and
+     * only ever saw fresh zero pages before blocks were recycled; zero it so a recycled block looks the same. */
+    if (p && _gc_zero) memset(p, 0, n);
     if (p) _gc_put(p, n, flags);
     return p;
 }

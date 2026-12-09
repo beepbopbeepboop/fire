@@ -4275,7 +4275,8 @@ static int _mojo_tagged_addr_ok(int64_t addr)
     /* MOJO_GC_POISON=1: a block the collector swept holds 0xDD.. and is never reused, so a LIVE word that
      * reaches it here is a premature free; die with the crash handler's backtrace at the first use. */
     if (mojo_gc_poison_hit((const void *)u)) {
-        fprintf(stderr, "mojo-gc: use of a swept block %p (premature free)\n", (void *)u);
+        fprintf(stderr, "mojo-gc: use of a swept block %p, swept by collection #%llu, %zu usable bytes (premature free)\n",
+                (void *)u, mojo_gc_poison_gen((const void *)u, _mojo_heap_block_size(u)), (size_t)_mojo_heap_block_size(u));
         abort();
     }
 #endif
