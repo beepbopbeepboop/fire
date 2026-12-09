@@ -6685,11 +6685,29 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
 
 
 def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
-    """Is this operand fw-evidenced by FIXED-WIDTH means (annotation or
-    store-proven local), not just by being a constant or fw_temp?
-    This is the CONTRACT gate: only explicitly fixed-width values should
-    use the native C fast path. Regular Python ints (even if they start
-    as literals) must use the runtime helpers for unbounded arithmetic."""
+    """Is this operand CONTRACT-side (fixed-width by annotation or by
+    provenance), rather than merely a value (a compile-time constant)?
+
+    This is the gate the native `+ - *` arm applies on top of
+    `_fw_evidenced_operand`: a constant alone is a VALUE, not a contract
+    (`var x = 5 + 3 * 2` must still box its later multiply), so at least one
+    operand must be fixed-width by construction — an annotated name, a
+    store-proven local, an annotated field read, a call to a proven
+    fw-returning callee, or a temp an earlier contract computation produced.
+
+    An fw TEMP is contract evidence BY CONSTRUCTION
+    (CODEGEN_fw_contract_gate_excludes_fw_temp): `_fw_temps` is recorded only
+    by the native `+ - *` arm (which fires only on proven operands), the
+    contract-side bitwise recorder, the native literal-divisor div/mod arm,
+    the integer scalar cast of a contract-evidenced argument, and a module
+    global the whole-module scan proved fw. A constant fold records nothing,
+    and no unproven site records anything — so the temp's value is a plain
+    int64 word produced under the fixed-width contract, and wrapping is its
+    semantics exactly as it is for the `h * 16` that produced it. Refusing it
+    was the bug: `512 + <fw temp>` paid `mojo_add_words`, the helper's result
+    was marked dyn, and every later add in the chain (including an annotated
+    struct field's, which the may-hold/dyn intercept arm reaches first) was
+    then blocked before its own evidence could apply."""
     # Negative evidence first (same as _fw_evidenced_operand)
     if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
             or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
@@ -6698,6 +6716,13 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
     if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
                 or gimple_ctypes.TypeLattice.is_char(_at)):
         return False
+    # A temp produced by an earlier contract computation: a plain int64 word
+    # by construction (the native arms record nothing else), so it is
+    # contract evidence exactly as the annotated name that seeded the chain
+    # is. This is the same rule the bitwise recorder and the int-scalar cast
+    # already apply with `allow_const=False`.
+    if val in gen._fw_temps:
+        return True
     # A call to a fw-returning callee: its `-> <fixed-width dtype>` return is
     # the callee's contract (`record_fw_return_fns`), exactly as a parameter's
     # annotation is the caller's.
@@ -9587,10 +9612,12 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             and rt not in gimple_ctypes._NARROW_INT_CTYPES
             and _fw_evidenced_operand(gen, left_node, lt, lv)
             and _fw_evidenced_operand(gen, right_node, rt, rv)
-            # CONTRACT gate: at least one operand must be fw-evidenced by
-            # FIXED-WIDTH means (explicit annotation or store-proven local),
-            # not just by being a constant or fw_temp. Regular Python ints
-            # (even if they start as literals) must use runtime helpers.
+            # CONTRACT gate: at least one operand must be fixed-width by
+            # CONSTRUCTION (annotation, store-proven local, annotated field,
+            # proven-fw call, or a temp produced by an earlier contract
+            # computation) — not merely a constant, which is a value, not a
+            # contract. Regular Python ints (even if they start as literals)
+            # must use runtime helpers.
             and (_fw_fixed_width_evidence(gen, left_node, lt, lv)
                  or _fw_fixed_width_evidence(gen, right_node, rt, rv))):
         return _lbt_word_arith_arm(gen, lv, rv, c_op)
