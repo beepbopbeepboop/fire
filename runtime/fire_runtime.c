@@ -1657,11 +1657,15 @@ static struct {
 /* Home slot for `addr`. The one-multiply hash and the high-bit shift are
  * `_PtrReg`'s (_pr_home) for the same reason: a BARE `addr & mask` — which
  * is what this table used — gives every pair of heap MojoLists the same home
- * slot, because `sizeof(MojoList)` is 56 and malloc hands out 64-byte
- * blocks, so consecutive allocations are 64 apart and congruent mod any
+ * slot, because `sizeof(MojoList)` was 56 and malloc handed out 64-byte
+ * blocks, so consecutive allocations were 64 apart and congruent mod any
  * power-of-two table size. Every live kinds row therefore sat in one probe
  * cluster, which is both a linear-time probe and — the bug this fixes — a
- * table whose DELETION could strand its neighbours (see _kinds_forget). */
+ * table whose DELETION could strand its neighbours (see _kinds_forget). The
+ * lists are 40 B in 48-byte blocks since the 2026-12-08 shrink, and a 48-byte
+ * stride still lands on few distinct homes of a power-of-two table (48 shares
+ * the factor 16 with all of them), so the multiplicative hash is what keeps
+ * the clusters apart and stays required. */
 static inline uint64_t _kinds_home(uint64_t addr) {
     return ((addr >> 3) * 0x9E3779B97F4A7C15ULL) >> _reg_kinds.shift;
 }
@@ -11365,7 +11369,7 @@ static int64_t _set_slot_str(MojoSet *s, char *v)
  * guard is kept so a future change to the growth policy degrades to
  * "drop this one entry" rather than to a write past the end of `slots`. */
 static void _set_replay_entry(MojoSet *s, int tag, int64_t val_i,
-                              char *val_s, int64_t seq)
+                              char *val_s, int32_t seq)
 {
     int64_t idx;
     if (tag == 0) idx = _set_slot_int_k(s, val_i, val_s);
@@ -11414,7 +11418,9 @@ void mojo_set_add_int(MojoSet *s, int64_t v)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag = 0; s->slots[idx].val_i = v;
         s->slots[idx].val_s = k;    /* the slot owns the content key */
-        s->slots[idx].seq = s->next_seq++; s->used++;
+        /* the (int32_t) narrows to the slot's 32-bit seq — see _SetSlot's
+         * comment for why the counter cannot wrap in any set that exists */
+        s->slots[idx].seq = (int32_t)s->next_seq++; s->used++;
     } else {
         free(k);
     }
@@ -11428,7 +11434,7 @@ void mojo_set_add_str(MojoSet *s, char *v)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag   = 1;
         s->slots[idx].val_s = strdup(v ? v : "");
-        s->slots[idx].seq   = s->next_seq++;
+        s->slots[idx].seq   = (int32_t)s->next_seq++;
         s->used++;
     }
 }
@@ -11449,7 +11455,7 @@ void mojo_set_add_bytes(MojoSet *s, MojoBytes *b)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag   = 2;
         s->slots[idx].val_s = k;
-        s->slots[idx].seq   = s->next_seq++;
+        s->slots[idx].seq   = (int32_t)s->next_seq++;
         s->used++;
     } else {
         free(k);
@@ -11491,7 +11497,7 @@ void mojo_set_add_none(MojoSet *s)
         s->slots[idx].tag   = 3;
         s->slots[idx].val_s = strdup("");
         s->slots[idx].val_i = 0;
-        s->slots[idx].seq   = s->next_seq++;
+        s->slots[idx].seq   = (int32_t)s->next_seq++;
         s->used++;
     }
 }

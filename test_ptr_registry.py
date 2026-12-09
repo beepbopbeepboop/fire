@@ -26,7 +26,12 @@ runtime is built on (doc/MEMORY.html sections 10 and 3.A):
     round-trips through a real dict;
   * the dict's and set's 8-slot inline first table and the integer key's lazy decimal string: a small stack
     dict/set allocates nothing, growth/pop/copy/iteration/keys stay correct across the boundary;
-  * MojoList's 4-slot inline buffer: growth across the boundary, a stack
+  * a set round-trip across the inline/growth boundary with BOTH member kinds
+    and a tuple: membership, insertion order through every replay, and
+    backward-shift deletion keeping the rest's order — the pin for the 24 B
+    `_SetSlot` (tag + 32-bit seq beside the two value words, which are NOT a
+    union: a tuple's slot keeps its content key beside its word);
+  * MojoList's 2-slot inline buffer: growth across the boundary, a stack
     struct that is init'd/destroyed repeatedly, and (under AddressSanitizer,
     when the toolchain has it) that destroy never frees the inline storage.
 
@@ -74,6 +79,20 @@ HARNESS = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #define N 4096
+
+/* The container shapes the 2026-12-08 shrink pins, as _Static_assert so they
+ * can never be compiled out the way this file's runtime asserts once were
+ * (see `_flags`): a wrong shape fails the BUILD, at every optimisation level.
+ * A set slot is 24 B — `tag` and the insertion `seq` as two 4-byte fields
+ * beside the two value words (which are NOT a union: a tuple's tag-0 slot
+ * keeps its content key in `val_s` beside its word in `val_i`, see
+ * _set_word_key) — and a list header is 40 B over a TWO-slot inline buffer,
+ * so MojoSet (4 count/pointer words + 8 inline slots) is 224 B. */
+_Static_assert(sizeof(_SetSlot) == 24, "set slot is 24 B");
+_Static_assert(sizeof(MojoList) == 40, "list header is 40 B");
+_Static_assert(MOJO_LIST_INLINE == 2, "list inline buffer is 2 slots");
+_Static_assert(sizeof(MojoSet) == 224, "set header + 8 inline slots of 24 B");
+
 static uint64_t model[N]; static int present[N];
 static uint64_t addr(int i) { return 0x100000000ULL + (uint64_t)i * 16; }
 
@@ -113,8 +132,11 @@ static void test_ptrreg(void) {
 /* The per-slot ELEMENT-KINDS side table (`_reg_kinds`), keyed by the live
  * MojoList address like the _PtrReg tables but with a payload. Two of its
  * own properties, both measured: its home function used to be a bare
- * `addr & mask`, and heap MojoLists are 64 bytes apart (sizeof is 56,
- * malloc's size class rounds up), so EVERY row shared one probe cluster;
+ * `addr & mask`, and heap MojoLists were 64 bytes apart (sizeof was 56,
+ * malloc's size class rounding up), so EVERY row shared one probe cluster —
+ * the lists are 40 B in 48-byte blocks since the 2026-12-08 shrink, and 48
+ * still shares the factor 16 with every power-of-two table, so the
+ * multiplicative hash is what keeps the clusters apart and stays required;
  * and its delete cleared the slot instead of closing the probe gap, so one
  * list's free made every later member of the cluster unfindable — a live
  * list silently losing the element kinds that describe it. Checked here
@@ -162,8 +184,11 @@ static void test_kinds_table(void) {
 
     /* The delete, forced. The home function is a multiplicative hash, so two
      * real heap lists no longer collide by construction (that WAS the bug:
-     * a bare `addr & mask` put every row in one cluster because malloc hands
-     * out 64-byte blocks and sizeof(MojoList) is 56). So the deletion rule
+     * a bare `addr & mask` put every row in one cluster because malloc handed
+     * out 64-byte blocks and sizeof(MojoList) was 56 — the lists are 40 B in
+     * 48-byte blocks now, and a 48-byte stride still lands on few distinct
+     * homes of a power-of-two table, so the hash is still what the test's
+     * collision-avoidance rests on). So the deletion rule
      * cannot be pinned by hoping for a collision — find an address that
      * genuinely shares a home slot with a live row, and require that
      * deleting the FIRST leaves the second findable. With the clear-the-slot
@@ -540,6 +565,91 @@ static void test_dict_set_inline(void) {
         assert(t.slots == t.inl && mojo_set_contains_int(&t, 2));
         mojo_set_destroy(&t);
     }
+}
+
+/* The set round-trip the 24 B slot needs: ONE set, BOTH member kinds plus a
+ * TUPLE, built across the inline->heap boundary and several resizes, then
+ * checked for membership AND insertion order. Insertion order is the part a
+ * slot-layout change breaks silently: `seq` is what mojo_set_order_indices
+ * sorts by and _set_grow's replay must carry it across every rehash, and a
+ * tuple's slot is the one shape that holds `val_i` AND `val_s` at once (the
+ * content key beside the word) — the shape a val union would have destroyed,
+ * which is why the two are separate fields and this checks the word back. */
+static void test_set_order_roundtrip(void) {
+    /* 20 ints and 20 strings, interleaved: position p even is ints[p/2], odd
+     * is strs[p/2]; the tuple goes in last (position 40). The inline table is
+     * 8 slots and grows at half full, so the 5th insert leaves the struct and
+     * the table resizes 8->16->32->64->128 mid-build: every entry is replayed
+     * at least once with its seq and both value fields intact. */
+    MojoSet s; mojo_set_init(&s);
+    char *strs[20];
+    for (int i = 0; i < 20; i++) {
+        char buf[16]; snprintf(buf, sizeof buf, "s%d", i);
+        strs[i] = strdup(buf);
+        mojo_set_add_int(&s, i * 2);
+        mojo_set_add_str(&s, strs[i]);
+    }
+    /* A tuple member: a registered list word, keyed by CONTENT. Two
+     * separately-built equal tuples are one element. */
+    MojoList *ta = mojo_list_new();
+    char *tsa = strdup("x");
+    mojo_list_append_str(ta, tsa);
+    mojo_list_append_int(ta, 1);
+    mojo_mark_as_tuple(ta);
+    int64_t wa = (int64_t)(intptr_t)ta;
+    mojo_set_add_int(&s, wa);
+    assert(s.used == 41 && s.slots != s.inl && s.cap > MOJO_SET_INLINE);
+    /* membership, each kind through its own view */
+    for (int i = 0; i < 20; i++) {
+        assert(mojo_set_contains_int(&s, i * 2));
+        assert(mojo_set_contains_str(&s, strs[i]));
+    }
+    assert(!mojo_set_contains_int(&s, 1) && !mojo_set_contains_str(&s, "s20"));
+    MojoList *tb = mojo_list_new();
+    char *tsb = strdup("x");
+    mojo_list_append_str(tb, tsb);
+    mojo_list_append_int(tb, 1);
+    mojo_mark_as_tuple(tb);
+    /* equal content, different address: the probe matches by the stored key */
+    assert(mojo_set_contains_int(&s, (int64_t)(intptr_t)tb));
+    mojo_list_free(tb); free(tsb);
+    /* insertion order across the whole build, through every replay */
+    int64_t *order = mojo_set_order_indices(&s);
+    assert(order != NULL);
+    for (int p = 0; p < 41; p++) {
+        _SetSlot *sl = &s.slots[order[p]];
+        if (p == 40) {
+            assert(sl->tag == 0 && sl->val_i == wa);
+        } else if (p % 2 == 0) {
+            assert(sl->tag == 0 && sl->val_i == (int64_t)(p / 2) * 2);
+        } else {
+            char want[16]; snprintf(want, sizeof want, "s%d", p / 2);
+            assert(sl->tag == 1 && strcmp(sl->val_s, want) == 0);
+        }
+    }
+    free(order);
+    /* backward-shift deletion keeps the rest's order: remove one int and one
+     * string (both the i==3 pair) and the remaining 39 stay in their relative
+     * insertion order — the erase moves whole slots, so this also pins that a
+     * moved slot carries its seq and both value fields with it. */
+    mojo_set_discard_int(&s, 6);
+    mojo_set_discard_str(&s, "s3");
+    assert(s.used == 39);
+    order = mojo_set_order_indices(&s);
+    int p = 0;
+    for (int i = 0; i < 20; i++) {
+        if (i == 3) continue;
+        assert(s.slots[order[p]].tag == 0 && s.slots[order[p]].val_i == (int64_t)i * 2); p++;
+        assert(s.slots[order[p]].tag == 1 && strcmp(s.slots[order[p]].val_s, strs[i]) == 0); p++;
+    }
+    assert(s.slots[order[p]].tag == 0 && s.slots[order[p]].val_i == wa); p++;
+    assert(p == 39);
+    free(order);
+    mojo_set_destroy(&s);
+    /* ASan's exit leak check: every allocation this group made is released —
+     * the set's own copies die with it, the originals and the tuple here. */
+    for (int i = 0; i < 20; i++) free(strs[i]);
+    mojo_list_free(ta); free(tsa);
 }
 
 static void test_dict_float_keys(void) {
@@ -930,6 +1040,7 @@ int main(int argc, char **argv) {
     GROUP("dict_and_itoa", test_dict_and_itoa)
     GROUP("dict_int_keys", test_dict_int_keys)
     GROUP("dict_set_inline", test_dict_set_inline)
+    GROUP("set_order", test_set_order_roundtrip)
     GROUP("dict_float_keys", test_dict_float_keys)
     GROUP("dict_container_keys", test_dict_container_keys)
     GROUP("type_tag", test_type_tag_read)
@@ -1036,7 +1147,7 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
 
 
 # The harness's groups. `ptrreg` (the suite test that runs without `--group`)
-# covers the ten always-green groups; `boxedstr` (a bare int64 in the
+# covers the eleven always-green groups; `boxedstr` (a bare int64 in the
 # pointer-shaped window must render as its decimal, not be dereferenced) is its
 # own dedicated suite test, `ptrreg-boxed-str`, so it is named rather than
 # folded in. It was the one known-failing group, expect-marked until the sound
@@ -1044,8 +1155,8 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
 # made it pass; it stays a separate green test so the case that found the bug
 # is still the case that guards it.
 GREEN_GROUPS = ("ptrreg", "kinds_table", "list_inline", "dict_and_itoa",
-                "dict_int_keys", "dict_set_inline", "dict_float_keys",
-                "dict_container_keys", "type_tag", "boxkinds")
+                "dict_int_keys", "dict_set_inline", "set_order",
+                "dict_float_keys", "dict_container_keys", "type_tag", "boxkinds")
 DEDICATED_GROUPS = ("boxedstr",)
 
 

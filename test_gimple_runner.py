@@ -6427,11 +6427,11 @@ def main():
     print(acc)
 """, "7200000\n", 40)
 
-    # A list starts in a 4-slot inline buffer and is copied to the heap when it
-    # outgrows it; insert/pop/reverse/extend/slice and a returned (escaping)
-    # list all cross that boundary. (The `[10, 20]` argument to extend and the
-    # slice result are call-result containers, which still leak by design, so
-    # this one checks values only.)
+    # A list starts in a small inline buffer (MOJO_LIST_INLINE slots) and is
+    # copied to the heap when it outgrows it; insert/pop/reverse/extend/slice
+    # and a returned (escaping) list all cross that boundary. (The `[10, 20]`
+    # argument to extend and the slice result are call-result containers,
+    # which still leak by design, so this one checks values only.)
     test_gimple_stdout("gimple_list_small_buffer_growth_boundary", """\
 def grow(n: Int) -> Int:
     var t = 0
@@ -11084,11 +11084,14 @@ fn main():
     # address in a runtime side table — and that table's DELETE was clearing
     # the slot outright instead of closing the probe gap, so freeing one list
     # stripped the kinds off every other live list that shared its probe
-    # cluster. Heap MojoLists are 64 bytes apart (sizeof is 56, malloc's
-    # size class rounds up), so a bare `addr & mask` home function put EVERY
+    # cluster. Heap MojoLists were 64 bytes apart (sizeof was 56, malloc's
+    # size class rounds up; the 2026-12-08 shrink made them 40 B in 48-byte
+    # blocks, and 48 still shares the factor 16 with every power-of-two
+    # table, so the multiplicative hash is what keeps the clusters apart and
+    # stays required), and a bare `addr & mask` home function put EVERY
     # kinds row in one cluster and the collision was the norm, not a
     # coincidence: `pick()` below frees its first local on return, and the
-    # list it RETURNS is allocated 64 bytes later, so its repr came back
+    # list it RETURNS is allocated one malloc block later, so its repr came back
     # through the no-kinds fallback — which reads each slot with
     # mojo_list_get_int and hands a double's IEEE-754 bit pattern to
     # strlen. It segfaulted. Both halves are pinned here: the printed repr

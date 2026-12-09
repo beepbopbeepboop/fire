@@ -83,7 +83,7 @@ internal.</p>
 <tr><td>Kind registries</td><td><code>_mojo_{list,dict,set,tuple}_registry</code> (global <code>MojoSet</code>s of every live container address)</td>
     <td><code>_destroy</code> discards its own address (fixed 2026-09-24). A container that is never freed stays registered forever, so the registries grow with every leaked container</td></tr>
 <tr><td>Per-slot element KINDS side table</td><td><code>_reg_kinds</code>: one open-addressed row per live list that has been given per-slot kinds, plus its per-slot box cache</td>
-    <td><code>mojo_list_destroy</code> forgets the row, with BACKWARD-SHIFT deletion and the same one-multiply hash <code>_PtrReg</code> uses (2026-09-30). Both halves were needed and neither alone is enough: the home function was a bare <code>addr &amp; mask</code> and heap MojoLists are 64 bytes apart (<code>sizeof</code> is 56, malloc's size class rounds up), so every row shared one probe cluster; and clearing the slot on delete left a gap that made every LATER member of that cluster unfindable, which silently stripped the kinds off live lists — a heterogeneous list read with no kinds hands a double's IEEE-754 bit pattern to <code>strlen</code>. The BOXES are not freed (a boxed read is a value the program may still hold) and stay registered in <code>_reg_box</code>, so that table grows with every box ever created.</td></tr>
+    <td><code>mojo_list_destroy</code> forgets the row, with BACKWARD-SHIFT deletion and the same one-multiply hash <code>_PtrReg</code> uses (2026-09-30). Both halves were needed and neither alone is enough: the home function was a bare <code>addr &amp; mask</code> and heap MojoLists were 64 bytes apart (<code>sizeof</code> was 56, malloc's size class rounds up), so every row shared one probe cluster; and clearing the slot on delete left a gap that made every LATER member of that cluster unfindable, which silently stripped the kinds off live lists — a heterogeneous list read with no kinds hands a double's IEEE-754 bit pattern to <code>strlen</code>. The BOXES are not freed (a boxed read is a value the program may still hold) and stay registered in <code>_reg_box</code>, so that table grows with every box ever created.</td></tr>
 <tr><td>Bytes / memoryview / struct / file / process helpers</td><td><code>malloc</code></td><td>mostly nobody (not measured; §7)</td></tr>
 </table>
 
@@ -443,7 +443,7 @@ easily; dicts, sets, strings, structs and every escaping container are still far
 established by this section — it is the first benchmark that is not embarrassing.</div>
 
 <h3>10.1 The small buffer</h3>
-<p><code>MojoList</code> carries <code>MOJO_LIST_INLINE</code> (4) slots inline. Invariants (<code>runtime/fire_runtime.h</code>): <code>data</code> is never NULL after init and
+<p><code>MojoList</code> carries <code>MOJO_LIST_INLINE</code> (2) slots inline. Invariants (<code>runtime/fire_runtime.h</code>): <code>data</code> is never NULL after init and
 <code>cap &gt;= MOJO_LIST_INLINE</code>; <code>data == inl</code> iff the elements are still inline, and only <code>_list_grow</code> (copy out, never
 <code>realloc</code>) and <code>mojo_list_destroy</code> (never <code>free</code>) distinguish the two; a list must not be copied or moved by value while inline.
 Dict and set slot arrays could get the same treatment, but a dict/set of strings still <code>strdup</code>s every key, so "no malloc" is not reachable for those
