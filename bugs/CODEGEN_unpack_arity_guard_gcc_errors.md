@@ -57,6 +57,56 @@ macro, or a typedef), not when it is merely undeclared (that gives `implicit
 declaration`, as in item 1). So the open question is what `fire_compiler__detect_generator_815e8f`
 resolves to in the full `stage1/fire.ci`.
 
+## Status 2026-12-08, second pass (light worker; still no closure dump)
+
+New measurements, all at quick-test scale on master ab20f8f62:
+
+4. **The standalone emission is internally consistent.** `compile_to_gimple` of
+   `fire_compiler.py` alone (0.2 GB, `.tmp/probe_dg.py`) emits the prototype
+   `MojoList * _detect_generator_815e8f (MojoList *);` (line 9127, under
+   `#ifndef _MOJO_STUB__detect_generator_815e8f`), the definition (66376), and the
+   three call sites (73741, 97521, plus the 6055 caller) all spelled
+   `_detect_generator_815e8f` with the same `MojoList *` parameter. No second
+   declaration, no macro, no mismatched suffix. The only difference from the closure
+   spelling is the module qualifier (`fire_compiler__`) and the dropped leading
+   underscore, which the closure adds.
+5. **The qualifier is probably correct, which weakens "name absent".** The same-module
+   call takes qualifier tier 1 of `_func_qualifier` (`mojo/backend_gimple/emit_funcs.py:4078`,
+   `_local_top_level_func_names`), which is authoritative for a name the module defines
+   itself. A tier-3 leak would give ANOTHER module's prefix, not `fire_compiler__`. So the
+   prototype the closure emits should carry the same qualified spelling as the call.
+   Outcome 2 below is less likely than the first pass implied.
+6. **A link-mode probe ran but is contaminated; do not read it as a user-code bug.**
+   `.tmp/probe_lm2.py` (`test_link_mode._build_and_run`, the `driver.compile_program` path,
+   0.9 GB) builds a two-module program: `fire_compiler.py` defines `_detect_generator`
+   and `class GenexpDesugarer` whose method calls it; `main.py` does
+   `import fire_compiler` and calls `desugar`. Results:
+   - module named `fire_compiler`: gcc clean, binary built, runtime `AttributeError: desugar`
+     (`_mojo_dispatch_getattr`, exit 1);
+   - same source with the module named `fcx`: prints `1` / `0`, exit 0;
+   - `fire_compiler` module with `detect_generator` (no underscore): same AttributeError.
+   The `fire_compiler`-named case is the only one that is wrong, and the probe scratch
+   dir sits inside this worktree, so `methods_shared._is_compiler_root` (walk-up for
+   `fire_compiler.py` + `gimple_codegen.py`, `mojo/middle/methods_shared.py:183`) and the
+   `fire_compiler` entry of `_SELFHOST_SIBLING_MODULE_PREFIXES` (`methods_shared.py:304`)
+   treat the probe module as the compiler's own sibling. So this is UNRESOLVED: it may be a
+   contamination artifact of the location, or it may be the same self-host sibling gate that
+   runs for the real closure (where `fire_compiler.py` IS in the tree). It is not the gcc
+   error, which does not reproduce here. Next round: decide the question with the closure
+   dump (below), and if the sibling gate turns out to rewrite a same-module call, file the
+   runtime symptom under this doc as its own item.
+
+**Implication for the decision below:** the three outcomes still hold, but outcome 1
+(a non-function declaration or macro for the qualified name) and outcome 3 (declaration
+present and correct, gcc rejects the `lhs = callee (args)` form) are now the likelier ones,
+and outcome 2 is the least likely. Extra greps for the dump, to run with the same command:
+
+    grep -n 'fire_compiler__detect_generator' fire.ci | head -20
+    grep -n '_MOJO_STUB_fire_compiler__detect_generator' fire.ci | head
+
+The first should show a prototype and a definition with the same qualified spelling and
+`MojoList *`. If it shows only the call, that is outcome 2.
+
 ## Decision for the next round (owner's gate, not agents')
 
 The one fact that settles it is in the full closure dump, which is too heavy for a
