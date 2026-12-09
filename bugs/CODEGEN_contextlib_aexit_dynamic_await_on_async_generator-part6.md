@@ -227,3 +227,48 @@ parts.
 Remaining for this part, unchanged: once part 4 compiles this shape, confirm
 `1\n0\n` and `1\nclosed\ncaught\n0\n`, then `git rm` this doc and run
 `python3 tools/dangling_doc_refs.py --ratchet` in the same commit.
+
+## Status (2026-12-08, part6 worker, round 2): root cause found on master; fix verified, not landable on this branch
+
+Part 4 IS on master now (`2bb9f2e56`, "await g.athrow(exc)"; not an ancestor
+of this branch, which is 195 commits behind master). The earlier "blocked on
+unlanded part 4" statements above are stale. This branch still lacks the
+`athrow` lowering, so `test_codegen_contextlib_aexit_asyncgen.py` is red here
+(refused as `__aexit__ ... (got CallExpr)`).
+
+Measured on a `git archive master` export with this branch's test file copied
+in (run under `memslot --gb 8`): BOTH programs are refused by g++, not by the
+codegen:
+
+    prog_async.cpp: error: invalid conversion from 'int64_t' to 'char*'
+      (co_await mojo_agen_athrow((((AGCM *)(intptr_t)(self))->gen),
+        (int64_t)0, (value), ((void *)(value))));
+
+**Root cause.** In `_cpp_athrow_exc_parts` (`mojo/backend_gimple/cpp_core.py`,
+the held-exception-value fallback, ~line 13707) the message slot is built with
+the raw expression `gen._cpp_expr(arg)`. For a held exception value `value`
+(an untyped `__aexit__` parameter, lowered as `int64_t`) that is a word, not a
+`char *`. The message is supposed to be built by the same shared lowering
+`_cpp_raise_stmt` uses (`_cpp_exc_msg_cpp`, which already converts an int
+through `mojo_str_from_int`, a cstr through unchanged, and so on). The fallback
+bypasses it.
+
+**Fix (verified).**
+
+    -    return ("(int64_t)0", _as_ex(gen._cpp_expr(arg)))
+    +    return ("(int64_t)0", _cpp_exc_msg_cpp(gen, arg))
+
+Verified on the master export with that one line changed:
+- `test_codegen_contextlib_aexit_asyncgen.py`: 6/6 PASS (both programs compile,
+  run rc 0, exact stdout `1\n0\n` and `1\nclosed\ncaught\n0\n`), 6.6 s, 0.2 GB.
+- `test_codegen_dyn_await_athrow.py`: 18/18 PASS (no regression in the part-4
+  suite, including the `held value` case), 15.7 s, 0.2 GB.
+
+**Next step (for whoever lands this).** On a branch that contains
+`2bb9f2e56` (i.e. master, or after the integrator merges it), apply the
+one-line change above in `mojo/backend_gimple/cpp_core.py`, add nothing else,
+run `python3 test_codegen_contextlib_aexit_asyncgen.py` and
+`python3 test_codegen_dyn_await_athrow.py` under `tools/memslot.py --gb 8`, then
+`git rm` this doc and run `python3 tools/dangling_doc_refs.py --ratchet` in the
+same commit. Do not delete the doc on a branch where the named test is still
+red.
