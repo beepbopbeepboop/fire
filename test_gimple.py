@@ -6588,6 +6588,72 @@ def main():
     _run_isolated(lambda: test_generator_struct_getitem_dispatch_via_cpp_path(),
                   'test_generator_struct_getitem_dispatch_via_cpp_path')
 
+    # `int(x)` on a local whose type is a USER STRUCT that defines `__int__` is
+    # the dunder protocol: the coroutine emitter must call the struct's own
+    # `__int__` C method — never a pointer-to-integer cast of the struct pointer
+    # (`((int64_t)(v))`, silently wrong) and never a malformed call. Real shape:
+    # libpython.py's `has_values = int(values)` on a gdb.Value
+    # (PyDictObjectPtr.iteritems).
+    def test_generator_struct_int_dispatch_via_cpp_path():
+        global _PASS, _FAIL
+        import gimple_codegen
+        src = """\
+struct Value:
+    var _k: Int
+    def __init__(out self, k: Int):
+        self._k = k
+    def __int__(self) -> Int:
+        return 7
+
+def gen():
+    v = Value(3)
+    yield int(v)
+
+def main():
+    for x in gen():
+        print(x)
+"""
+        try:
+            with _force_cpp_coro():
+                _c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                    src, do_imports=False, filename="gen_struct_int.py")
+        except Exception as e:
+            print(f"FAIL  generator_struct_int_dispatch_via_cpp_path: "
+                  f"raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if "Value___int__(v)" not in cpp_code or "((int64_t)(v))" in cpp_code:
+            print("FAIL  generator_struct_int_dispatch_via_cpp_path: expected a "
+                  "direct `Value___int__(v)` call, not a pointer-to-int cast")
+            _FAIL += 1
+            return
+        # The call text above is what the pin is about: the receiver plus the
+        # (empty) padded argument list used to compose a trailing EMPTY
+        # argument (`Value___int__(v, )`), which is not C++. A text check
+        # alone would miss the next such slip in a different emitter branch,
+        # so compile the generated .cpp the same way the sibling
+        # nested-helper case does.
+        import tempfile, subprocess
+        cp = tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False)
+        cp.write(cpp_code); cp.close()
+        try:
+            from build_config import find_gxx
+            r = subprocess.run([find_gxx(), '-std=c++20', '-fsyntax-only',
+                                f'-I{_RUNTIME_INC}', cp.name],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                print("FAIL  generator_struct_int_dispatch_via_cpp_path: the "
+                      "generated .cpp does not compile")
+                for line in r.stderr.splitlines(): print(f"      {line}")
+                _FAIL += 1
+                return
+        finally:
+            os.unlink(cp.name)
+        print("PASS  generator_struct_int_dispatch_via_cpp_path")
+        _PASS += 1
+    _run_isolated(lambda: test_generator_struct_int_dispatch_via_cpp_path(),
+                  'test_generator_struct_int_dispatch_via_cpp_path')
+
     # A nested NON-capturing sync `def` referenced as a callee inside a
     # generator body IS compiled — as a standalone `static` C++ function
     # emitted ahead of the coroutine `{impl}` — and the whole module
