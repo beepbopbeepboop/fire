@@ -11942,6 +11942,48 @@ def main():
 main()
 """)
 
+    # The STARRED tuple target over a mixed-domain dict. The starless arm
+    # above asks each slot's key OBJECT first; the starred arm used to skip
+    # that and split the key's `T1...` content spelling as text, so
+    # `for a, *rest in {(0, 1, 2): "x"}` printed the tuple's spelling
+    # characters where CPython prints `0 [1, 2]`. A container key binds its
+    # front slots from the tuple, its starred slot from the tuple's middle,
+    # and its end slots from the tuple's end; a str key keeps the character
+    # split (`a ['b', 'c']`); an int key and a too-short tuple keep CPython's
+    # TypeError and ValueError. `rest[0]` reads the boxed middle, not a char.
+    test_gimple_matches_cpython("gimple_dict_tuple_key_starred_loop_target", """\
+def main():
+    grid = {(0, 1, 2): "x"}
+    for a, *rest in grid:
+        print(a, rest)
+    mixed = {}
+    mixed["xyz"] = 1
+    mixed[(3, 4, 5)] = 2
+    for a, *rest in mixed:
+        print("mixed", a, rest, len(rest), rest[0])
+    grid2 = {(0, 1, 2): "x", (7, "q", 9, 10): "y"}
+    for a, *mid, z in grid2:
+        print("both", a, mid, z)
+    for a, *rest in grid2:
+        print("rest", a, rest)
+    for a, *rest in {"abc": 1}:
+        print("str", a, rest)
+    short = {(1,): "one"}
+    try:
+        for a, *rest, z in short:
+            print(a, rest, z)
+    except ValueError:
+        print("short")
+    ints = {}
+    ints[4] = 1
+    try:
+        for a, *rest in ints:
+            print("ints", a, rest)
+    except TypeError:
+        print("intkey")
+main()
+""")
+
     # `min(d)` / `max(d)` iterate the dict's KEYS, in the key domain — the
     # same view `d.keys()` hands back. They used to be answered from the
     # materialized key list typed `char *` unconditionally
