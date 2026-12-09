@@ -28,6 +28,51 @@ What landed on this branch (`work/bug-codegen-globals-subscript-store-new`):
   and its output differs from CPython's on 56 lines, all in one field. That is
   `bugs/CODEGEN_cache_entry_name_garbled_in_analyzer.md`.
 
+## Remaining scope (measured 2026-12-09, planning round)
+
+The symptom in this doc's title is still live for a name the module never binds.
+Reproducer (`.tmp/unbound/prog.py` shape):
+
+    x = 1
+    for name in ["newname"]:
+        globals()[name] = 5
+    print(x)
+    print(newname)
+
+`python3 fire.py build prog.py` succeeds; the binary aborts inside `_toplevel`
+via `mojo_unavailable_callable` (the `lower_module_globals_setitem` `else` arm,
+"creating a new module global at run time is not supported"). CPython prints
+`1` and `5`. The refusal is loud and deliberate, not a silent drop, but it is
+still a wrong result for a valid program.
+
+Why it cannot be a one-line fix: the store key is a run-time string and the
+module namespace is a fixed `_<mod>_globals` C struct, so a name with no field
+has nowhere to live. Decision and plan:
+
+1. **Decision (recommended): an overflow namespace per module.** Give each
+   compiled module a dynamic `mojo_dict` (`_<mod>_globals_extra`, str -> boxed
+   word) that the `else` arm writes to instead of raising. Keep the struct
+   fields as the fast path for every name bound at compile time, so existing
+   codegen does not change for bound names.
+2. **Reads.** A bare-name read of a name with no struct field, and every
+   `globals()` snapshot, must consult the overflow dict after the fields. Without
+   this, `print(newname)` above still fails even if the store succeeds. Locate
+   the unresolved-identifier lowering in `gimple_codegen.py`/`emit_*.py` before
+   choosing the hook.
+3. **Tests.** Add `test_module_globals_compiled.py` cases for the reproducer
+   above (store then read, store then `globals()` enumeration, store of two
+   different value kinds). Each must FAIL at HEAD, which is the check that the
+   refusal really is what they hit.
+4. **Not in scope.** Making `globals()` a live dict view (writes through it,
+   deletions) and the function-scope `globals()` store, which the same dispatch
+   serves but no test covers yet.
+
+Open question for the owner: is a per-module overflow dict acceptable in the
+compiled path, or should a program that creates module globals at run time be
+rejected at compile time (which would need a whole-module scan for
+`globals()[...] =` with a non-constant key, and would refuse the lexer idiom
+that now works)? The plan above assumes the first.
+
 ## Done when
 
 `python3 test_analyzer_build.py` exits 0 (the byte-identical comparison and the
