@@ -9079,6 +9079,24 @@ def _svc_static_x16(words: dict, pc: int, leaders=frozenset()):
     return (prev >> 5) & 0xffff
 
 
+def _svc_static_map(words: dict, entry: int, end: int) -> dict:
+    """Map every `svc` pc in [entry, end) to its static x16 value (None for
+    dynamic).
+
+    The one derivation of the static syscall number, shared by the census
+    test and the generators that thread it into the step lemmas — a second
+    copy of the CFG walk here is a second chance for the two to disagree
+    about what "static" means.  `leaders` are the region's block starts
+    (`_cfg_blocks`): a branch target, or the fall-through after a branch, at
+    the `svc` is a path that never executed the preceding `movz`.
+    """
+    blocks = _cfg_blocks(words, entry, end)
+    leaders = frozenset(b["start"] for b in blocks)
+    return {pc: _svc_static_x16(words, pc, leaders)
+            for pc, w in words.items()
+            if entry <= pc < end and _is_svc(w)}
+
+
 def _is_svc_exit(words: dict, pc: int, leaders=frozenset()) -> bool:
     """Whether the `svc` at `pc` is statically `SYS_exit` (x16 = 1).
 
@@ -9565,7 +9583,16 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         nxt = by_start.get(pc + 4)
         if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
             continue                                   # bounded stop: no return
-        kind = ("opaque" if not (func_entry <= tgt < end) else "intralocal")
+        # A `BL` whose target is its OWN address is the unlinked form of a call
+        # to an external symbol: the emitter leaves the branch's relocation for
+        # the linker, so the bytes this walk reads carry offset 0 and
+        # `_branch_target` answers `pc`.  The linked image has the real target
+        # outside the function (measured: the stack-floor trap's `BL` to the
+        # runtime's write helper, `bl .` here and `0x100058718` after link),
+        # and no program in this image calls itself through a `BL` to its own
+        # address, so it is an opaque call, not a same-image one.
+        kind = ("opaque" if (tgt == pc or not (func_entry <= tgt < end))
+                else "intralocal")
         out.append({"kind": kind, "pc": pc, "target": tgt, "func_end": end})
     return out
 
@@ -12068,7 +12095,10 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # path.  `ret_to` is what carries it: every `RET` the walk reaches
             # below this point jumps there, and the walk carries on into the
             # caller's own code.
-            if _is_intralocal(entry):
+            # A `BL` to its own address is an unresolved external call (see
+            # `_unfollowable_calls`), never a same-image call, so it is not
+            # offered to the same-image arm; it reaches the trap stop below.
+            if entry != bl_pc and _is_intralocal(entry):
                 if not (_intra_returns and bl_pc in _intra_returns):
                     # A same-image call the plan declined.  Refused by name here
                     # rather than left to fall into the recursion arm below,
@@ -14175,20 +14205,28 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
                 hx_type = "arm64_reg 16 s = 1"
                 _lemma = "work_step_svc_exit"
                 concl = "none"
+                _hyp = "hx"
             else:
                 hx_type = "\u00ac arm64_reg 16 s = 1"
                 _lemma = "work_step_svc_write"
                 concl = "some { s with pc := s.pc + 4 }"
+                # A dynamic x16 (no static `movz`) has no provenance for the
+                # write form's hypothesis, so the hypothesis is NAMED and the
+                # caller carries it (`svc_write_assumed`, the theorem-level
+                # binder `_svc_write_assumed_sites` states).  A static x16 = 4
+                # keeps `hx`, which the certificate discharges from the reg-16
+                # chain.
+                _hyp = "hx" if x16 is not None else "svc_write_assumed"
             # `work_step_svc_write` states its successor with the BOUND pc
             # parameter while the right-hand side writes `s.pc` -- the same
             # gap the ADRP comment below closes with `simpa [h]`, and the
             # exit form has no pc in its conclusion, so it keeps `exact`.
-            _closer = (f"simpa [h] using ({_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw hx)"
+            _closer = (f"simpa [h] using ({_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw {_hyp})"
                        if _lemma == "work_step_svc_write" else
-                       f"exact {_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw hx")
+                       f"exact {_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw {_hyp}")
             blocks.append(
                 f"theorem {name}_sr_{i} (s : Arm64State) (h : s.pc = {pc})\n"
-                f"    (hx : {hx_type}) :\n"
+                f"    ({_hyp} : {hx_type}) :\n"
                 f"  arm64_step s {name}_code = {concl} := by\n"
                 f"  {_hinsn_tactic(name, i, pc, w, decoded)}\n"
                 f"  have hw : (({w} : UInt32) &&& 0xffe0001f) = 0xd4000001 := by decide\n"
