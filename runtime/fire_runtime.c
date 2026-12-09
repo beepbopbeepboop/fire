@@ -1557,6 +1557,17 @@ void mojo_str_register(char *s) {
     _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
 }
 
+/* A STATIC C literal the runtime hands back as a Mojo `str` (a type name such
+ * as "bool", "NoneType"). It is neither a heap block nor codegen-pooled, so
+ * `mojo_boxed_is_str` can only recognise it by the registry: register it when
+ * it is returned, idempotently. Returns `s` unchanged, so a caller that keeps
+ * the pointer keeps the same bytes. */
+static const char *_str_lit(const char *s) {
+    if (!_pr_has(&_reg_str, (uint64_t)(uintptr_t)s))
+        _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
+    return s;
+}
+
 /* The type TAGS of every codegen-emitted struct this process has
  * initialised (`_init_<S>` registers its own on first use). A struct instance
  * is a live heap block, so `mojo_boxed_is_str`'s "a live allocation is a
@@ -21373,25 +21384,25 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'n') return "NoneType";
-        if (bx->kind == 'b') return "bool";
-        if (bx->kind == 'd') return "float";
-        if (bx->kind == 'p') return "str";
-        if (bx->kind == 's') return "bytes";
+        if (bx->kind == 'n') return _str_lit("NoneType");
+        if (bx->kind == 'b') return _str_lit("bool");
+        if (bx->kind == 'd') return _str_lit("float");
+        if (bx->kind == 'p') return _str_lit("str");
+        if (bx->kind == 's') return _str_lit("bytes");
         if (bx->kind == 'l') {
             MojoList *l = (MojoList *)(intptr_t)bx->bits;
-            return (l && mojo_is_tuple(l)) ? "tuple" : "list";
+            return _str_lit((l && mojo_is_tuple(l)) ? "tuple" : "list");
         }
-        return "int";   /* kind 'i': an id() token, an int in Python */
+        return _str_lit("int");   /* kind 'i': an id() token, an int in Python */
     }
-    if (w == 0) return "NoneType";
+    if (w == 0) return _str_lit("NoneType");
     if (mojo_is_registered_list(w))
-        return mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list";
+        return _str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
     if (mojo_is_registered_dict(w))
-        return mojo_is_frozen_dict((MojoDict *)(intptr_t)w) ? "frozendict" : "dict";
-    if (mojo_is_registered_set(w)) return "set";
-    if (mojo_is_registered_bytes(w)) return "bytes";
-    if (mojo_boxed_is_str(w)) return "str";
+        return _str_lit(mojo_is_frozen_dict((MojoDict *)(intptr_t)w) ? "frozendict" : "dict");
+    if (mojo_is_registered_set(w)) return _str_lit("set");
+    if (mojo_is_registered_bytes(w)) return _str_lit("bytes");
+    if (mojo_boxed_is_str(w)) return _str_lit("str");
     /* A struct instance (or an erased pointer this compile's tag table can
      * name) is the caller's answer; every other word is an integer. The
      * predicate is the same one `mojo_isinstance_p`'s int arm asks, so the
@@ -23494,23 +23505,23 @@ char *mojo_box_kind_name(int64_t w)
 {
     if (mojo_is_boxed(w)) {
         switch (((MojoBox *)(intptr_t)w)->kind) {
-            case 'n': return (char *)"NoneType";
-            case 'b': return (char *)"bool";
-            case 'd': return (char *)"float";
-            case 'p': return (char *)"str";
-            case 's': return (char *)"bytes";
-            case 'l': return (char *)"list";
+            case 'n': return (char *)_str_lit("NoneType");
+            case 'b': return (char *)_str_lit("bool");
+            case 'd': return (char *)_str_lit("float");
+            case 'p': return (char *)_str_lit("str");
+            case 's': return (char *)_str_lit("bytes");
+            case 'l': return (char *)_str_lit("list");
             default:  break;   /* 'i', 'v', an id() token: integers */
         }
-        return (char *)"int";
+        return (char *)_str_lit("int");
     }
-    if (mojo_is_registered_dict(w)) return (char *)"dict";
-    if (mojo_is_registered_set(w)) return (char *)"set";
-    if (mojo_is_registered_bytes(w)) return (char *)"bytes";
+    if (mojo_is_registered_dict(w)) return (char *)_str_lit("dict");
+    if (mojo_is_registered_set(w)) return (char *)_str_lit("set");
+    if (mojo_is_registered_bytes(w)) return (char *)_str_lit("bytes");
     if (mojo_is_registered_list(w))
-        return mojo_is_tuple((MojoList *)(intptr_t)w) ? (char *)"tuple" : (char *)"list";
-    if (mojo_boxed_is_str(w)) return (char *)"str";
-    return (char *)"int";
+        return (char *)_str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
+    if (mojo_boxed_is_str(w)) return (char *)_str_lit("str");
+    return (char *)_str_lit("int");
 }
 
 /* The return KIND of a first-class callable, keyed by its function pointer

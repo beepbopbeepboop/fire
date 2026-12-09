@@ -52,6 +52,22 @@ CASES = {
         "print(xs)\n"
         "print(xs[0] + 'b')\n"
     ),
+    # The type names the runtime returns are STATIC C literals ("bool",
+    # "NoneType"). They must still print as strings in a row-less list, which
+    # the discriminator can only know by their registration (funcs/34). This is
+    # funcs/34's own shape: the list lives in a function and is appended from a
+    # callback. (At module level the same list is typed list[int] and printed
+    # through the int walker -- a separate codegen gap, not this one.)
+    'type-name-literals-in-list': (
+        "def for_each(items, callback):\n"
+        "    for x in items:\n"
+        "        callback(x)\n"
+        "def main():\n"
+        "    seen = []\n"
+        "    for_each([1, ''], lambda x: seen.append(type(x).__name__))\n"
+        "    print(seen)\n"
+        "main()\n"
+    ),
 }
 
 
