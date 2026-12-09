@@ -3977,6 +3977,11 @@ class GimpleGen:
         # Class prototypes published for the prototype section, and the
         # Struct_method -> parameter-names table they are registered with.
         self._method_param_names: dict = {}
+        # The starred-spelling twin of `_method_param_names` (see
+        # module_gen.gen_module_impl). Written by the method-signature pass,
+        # which the imported-struct path (emit_funcs) can reach before any
+        # gen_module_impl has reset it, so it must exist from construction.
+        self._full_param_names: dict = {}
         self._published_class_defs: list = []
         self._published_class_keys: set = set()
         # Per-module tables that deliberately persist across the modules of
