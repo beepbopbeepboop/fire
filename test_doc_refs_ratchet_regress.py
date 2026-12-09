@@ -129,6 +129,44 @@ def test_gate_doc_refs_red_on_master_is_retired():
         f'ratchet red after the fixture entry landed:\n{result.stdout}{result.stderr}'
 
 
+def test_gate_0751f8cb_gains_are_retargeted():
+    """The 0751f8cb6b gate filing (first bad 1feecbc787): the ratchet was red
+    for two gains, each a citation of a doc deleted with its fix —
+      * a new bug doc filed while landing the maybe-none `+` guard named
+        that guard's doc by its `bugs/` path in the same commit that
+        deleted the doc with the fix (f0f7ed411), and
+      * a bug doc filed in the 0751f8cb6b merge cited the row-less generic
+        repr crash by bare stem; that crash's doc was deleted with its fix
+        (5f82916cc) after the gate ran, stranding the citation.
+    Both citations now name the bug and its fix commit instead of the
+    deleted doc, and both bug docs stay in the queue — they are still open
+    bugs, so deleting them to make the ratchet green would be the shortcut
+    this pin exists to refuse. The deleted stems are assembled below so
+    this file does not itself become the next citation of either."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 0751f8cb6b gains were retargeted:\n{result.stdout}{result.stderr}'
+    cases = (
+        ('RUNTIME_type_error_str_includes_class_name',
+         'CODEGEN_none_add_maybe_none_slot_silent'),
+        ('CODEGEN_subscript_uses_static_kind_on_extend_gained_row',
+         'CODEGEN_rowless_all_int_list_generic_repr_crash'),
+    )
+    for stem, deleted_stem in cases:
+        rel = os.path.join(HERE, 'bugs', stem + '.md')
+        assert os.path.exists(rel), \
+            f'{stem} is gone; its bug is still open, so the citation ' \
+            f'should have been retargeted, not the doc deleted'
+        with open(rel, encoding='utf-8') as f:
+            text = f.read()
+        assert deleted_stem + '.md' not in text, \
+            f'{stem} cites the deleted {deleted_stem} doc again'
+        assert 'bugs/' + deleted_stem + '.md' not in text, \
+            f'{stem} cites the deleted {deleted_stem} doc by path again'
+
+
 def test_doc_refs_job_is_enabled():
     """Deleting the doc is only HALF the retirement: the gate filing at
     `0d832b8d39` also switched the job off with a `disabled=` marker, and a job
@@ -159,5 +197,6 @@ if __name__ == '__main__':
     test_gate_doc_refs_ratchet_red_on_master_fixed()
     test_two_preexisting_gains_are_pinned()
     test_gate_doc_refs_red_on_master_is_retired()
+    test_gate_0751f8cb_gains_are_retargeted()
     test_doc_refs_job_is_enabled()
     print('regression: PASS')

@@ -6,8 +6,9 @@ its pinning case `extend_mixed` in `test_container_subscript_static_kinds.py`
 passes, and fails against the pre-fix runtime with the doc's exact decimal).
 Filed per the worker rule "file bugs you hit but do not fix": the runtime
 row is CORRECT in every repro below — the defect is the accessor the
-codegen chooses for the subscript read. Sibling of
-`CODEGEN_rowless_all_int_list_generic_repr_crash.md`, different mechanism
+codegen chooses for the subscript read. Sibling of the row-less all-int
+list generic-repr crash (the generic walker dereferenced bare ints as
+strings; fixed in 5f82916cc), different mechanism
 (there: no static element type at `print`, generic walker dereferences
 ints; here: a single static element kind exists and is wrong for the
 heterogeneous slots).
