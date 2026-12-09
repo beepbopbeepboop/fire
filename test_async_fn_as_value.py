@@ -74,9 +74,9 @@ def check(name, cond, detail=""):
         _FAIL += 1
 
 
-def _run_case(name, src):
+def _run_case(name, src, want='True'):
     """Build `src` to a real executable and run it; assert exit 0 and
-    stdout exactly `True` — the program prints
+    stdout exactly `want` (default `True`) — the program prints
     `apply(fn, v) != 0`, i.e. the word `mojo_fnptr_call_N` handed back
     from invoking the async value is a non-zero `MojoAsync *` frame
     handle minted by its `_start` entry (see the module docstring for
@@ -93,7 +93,7 @@ def _run_case(name, src):
         check(name, False, f"run failed: {e}")
         return
     out = r.stdout.strip()
-    check(name, r.returncode == 0 and out == 'True',
+    check(name, r.returncode == 0 and out == want,
           f"rc={r.returncode} stdout={out!r} stderr={r.stderr.strip()[:300]!r}")
 
 
@@ -153,6 +153,45 @@ def main():
         ok, detail = False, f"compile failed: {e}"
     check("method_nested_async_closure_as_value_redirects_to_start",
           ok, detail)
+
+    # Generator-signature default that IS a compiled async function (the
+    # bug doc's step 1). The generator's `__attribute__((constructor))`
+    # signature registration stored the bare csym of `known_cb` as the
+    # default word — a symbol defined nowhere, so the link failed. Now the
+    # word is the `_mojoasync_known_cb_start` entry, and calling the
+    # generator VALUE by keyword (`fn(x=7)`) consumes the default `f`
+    # without touching the bare csym. Build+run, output checked against
+    # CPython's (`7`, one yielded value).
+    _gen_default_src = """\
+async def known_cb(x):
+    return x
+
+def g(x, f=known_cb):
+    yield x
+
+def run(fn):
+    for v in fn(x=7):
+        print(v)
+
+def main():
+    run(g)
+"""
+    _run_case("generator_async_fn_default_builds_and_runs",
+              _gen_default_src, want='7')
+
+    # Compile-text pin for the same shape: the signature word is the
+    # `_start` entry, not the bare csym (which is what the link needed).
+    import re as _re
+    try:
+        _c_code, _cpp_code = gimple_codegen.compile_to_gimple_with_cpp(_gen_default_src)
+        _ok = bool(_re.search(
+            r'_df\[1\] = \(int64_t\)\(intptr_t\)\(void \*\)_mojoasync_known_cb_start;',
+            _cpp_code))
+        _detail = "" if _ok else "generator sig default does not target " \
+            "_mojoasync_known_cb_start in the companion .cpp"
+    except Exception as e:
+        _ok, _detail = False, f"compile failed: {e}"
+    check("generator_async_fn_default_targets_start", _ok, _detail)
 
     print(f"\n{_PASS} passed, {_FAIL} failed")
     if _FAIL:

@@ -77,9 +77,38 @@ inspect the generated `.cpp`:
    doc's shape (a top-level async name read in another top-level async
    body) distinct from part 3's (a captured callable).
 
+## Status (2026-12-08)
+
+**Step 1 landed (generator-signature defaults).** A compiled async function
+named as a generator parameter default now answers its `<base>_start` word
+in the companion `.cpp`, not the undefined bare csym:
+
+- `cpp_async._cpp_sig_default_word` no longer decides ordinary-vs-async (the
+  async maps are empty at generator-unit time). It emits a deferred
+  `@@FNVALUE:<name>@@` placeholder.
+- `module_gen._cpp_resolve_fnvalue_placeholders` resolves it in
+  `_gmp_emit_generator_cpp_units`, after every registration pass: an
+  ordinary name becomes `@@CSYM` as before (plus its extern); an async name
+  becomes `<base>_start`, and its `extern "C" MojoAsync *<base>_start (...)`
+  declaration is emitted ahead of the generator units
+  (`gimple_codegen._cpp_fnvalue_start_refs`).
+- The async-registration lookup that `_funcptr_target` (the C-side `_funcptr_`
+  table) carried inline is now `module_gen._async_value_api`, shared by both.
+
+Pinned by `test_async_fn_as_value.py`:
+`generator_async_fn_default_builds_and_runs` (build+run, prints `7`, failed
+before the fix with the link error `_known_cb_9f63a2` undefined) and
+`generator_async_fn_default_targets_start` (compile-text).
+
+**Still open: step 2 (coroutine-body reads, `f = known_cb` inside an async
+body).** Not started: the gate at `cpp_core.py` ~3352 overlaps part 3 of the
+contextlib split (`CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit`,
+claimed by another worker), so it waits for that capture-visibility work.
+Done-when is therefore not yet met and this doc stays.
+
 ## Next step
 
-1. Generator-signature defaults: add the deferred async resolution at the
+1. (Done 2026-12-08, see Status.) Generator-signature defaults: add the deferred async resolution at the
    `@@CSYM@@` assembly point (or a sibling placeholder resolved there),
    audit the call-position `@@CSYM@@` sites, and pin with a build+run
    test in the style of `test_gimple_generator_runner.py` (generator with
