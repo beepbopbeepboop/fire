@@ -43,7 +43,11 @@ __attribute__((constructor)) static void _bm_install(void) {
 #include <errno.h>
 #include <dirent.h>
 #if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/getsect.h>
 #include <malloc/malloc.h>
+#include <pthread.h>   /* BUG-2026-036: the memoized image-range table's lock */
 #elif defined(__linux__)
 #include <link.h>
 #endif
@@ -1626,15 +1630,10 @@ static int _mojo_is_struct_word(int64_t v) {
 typedef struct {
     uint64_t addr;    /* the MojoList address; 0 = empty slot */
     char    *kinds;   /* one byte per slot, or NULL */
-    char     owned;   /* How `kinds` may be written:
-                       * 0 = a SHARED pointer (a string-pool constant handed
-                       * over by mojo_list_set_kinds), 1 = a plain malloc'd
-                       * buffer this row owns and may realloc/grow, 2 =
-                       * `_list_word_push`'s growable buffer, whose `kinds`
-                       * points 8 bytes INTO the allocation (the header holds
-                       * its capacity). Never realloc/free a 2 directly: the
-                       * grow path (`_kinds_append`) copies through the
-                       * capacity header instead. */
+    char     owned;   /* 1 iff `kinds` is a private malloc'd buffer this row
+                       * owns (and may realloc/grow); 0 if it is a shared
+                       * string-pool constant handed over by
+                       * mojo_list_set_kinds. */
     void   **boxes;   /* lazily allocated, one entry per list element */
     /* How to REPR one element of this list, or NULL. Same "the information
      * travels with the value" bargain as `kinds`, and for the same reason: the
@@ -1658,15 +1657,11 @@ static struct {
 /* Home slot for `addr`. The one-multiply hash and the high-bit shift are
  * `_PtrReg`'s (_pr_home) for the same reason: a BARE `addr & mask` — which
  * is what this table used — gives every pair of heap MojoLists the same home
- * slot, because `sizeof(MojoList)` was 56 and malloc handed out 64-byte
- * blocks, so consecutive allocations were 64 apart and congruent mod any
+ * slot, because `sizeof(MojoList)` is 56 and malloc hands out 64-byte
+ * blocks, so consecutive allocations are 64 apart and congruent mod any
  * power-of-two table size. Every live kinds row therefore sat in one probe
  * cluster, which is both a linear-time probe and — the bug this fixes — a
- * table whose DELETION could strand its neighbours (see _kinds_forget). The
- * lists are 40 B in 48-byte blocks since the 2026-12-08 shrink, and a 48-byte
- * stride still lands on few distinct homes of a power-of-two table (48 shares
- * the factor 16 with all of them), so the multiplicative hash is what keeps
- * the clusters apart and stays required. */
+ * table whose DELETION could strand its neighbours (see _kinds_forget). */
 static inline uint64_t _kinds_home(uint64_t addr) {
     return ((addr >> 3) * 0x9E3779B97F4A7C15ULL) >> _reg_kinds.shift;
 }
@@ -2802,21 +2797,7 @@ int64_t mojo_box_none(void)
  * undescribed string slot. */
 static char _slot_kind_derive(int64_t w, char prior)
 {
-    /* Classify the WORD; use `prior` only for a word this cannot name.
-     *
-     * `prior` is the list's STATIC element kind -- the one kind a uniform
-     * list has -- and a heterogeneous list does not have one. Codegen's
-     * `_elem_types` for `xs = []; xs.append(1); xs.append("two");
-     * xs.append([4, 5])` answers 'MojoList *', so the old "trust a non-'i'
-     * prior for every slot" rule labelled the int slot 0 as 'l' the moment
-     * the all-'i' row was pruned and this re-derived it (the kinds-aware
-     * repr then dereferenced slot 0 as a MojoList -- the SIGSEGV in
-     * containers/07's first print). A small word that is none of the pointer
-     * kinds below IS an int whatever `prior` says; the `<= 65536` threshold
-     * is the same one the repr walkers use to tell a pointer from a scalar.
-     * A 0 is the ambiguous None/int word and a large unclassifiable word (a
-     * struct pointer, a raw int) both keep `prior`. For `prior == 'i'` this
-     * is byte-for-byte the old answer, so a uniform list is unchanged. */
+    if (prior != 'i') return prior;
     if (w == 0) return prior;
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
@@ -2833,11 +2814,8 @@ static char _slot_kind_derive(int64_t w, char prior)
     if (mojo_boxed_is_str(w)) return 'p';
     if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
     if (mojo_is_registered_list(w)) return MOJO_KIND_LIST;
-    if ((uint64_t)w <= 0x10000) return 'i';
     return prior;
 }
-
-static void _list_raw_push(MojoList *l, int64_t raw);
 
 static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
 {
@@ -2856,7 +2834,7 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
      * no description, so it creates no row: the list stays all-int. */
     _KindRow *cur = _kinds_row(addr);
     if (kind == 'i' && prior == 'i' && !(cur && cur->kinds)) {
-        _list_raw_push(l, raw);
+        mojo_list_append_int(l, raw);
         return;
     }
     int fresh = 0;
@@ -2888,7 +2866,7 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
     }
     buf[n] = kind;
     buf[n + 1] = '\0';
-    _list_raw_push(l, raw);
+    mojo_list_append_int(l, raw);
     r->kinds = buf;
     r->owned = 2;
     /* A string of 'i's only (an 'i' onto an empty list) is the fallback. */
@@ -3964,17 +3942,14 @@ static int _mojo_ptr_shaped(int64_t addr) {
  *
  * Both requirements are what a C string LITERAL fails and a struct pointer
  * never does, which is exactly why mojo_boxed_is_str must not call this. */
-/* Is `u` inside a PT_LOAD segment of a loaded image? Used only by
- * _mojo_heap_block_size, to keep glibc's malloc_usable_size off addresses that
- * are not heap blocks: it reads the chunk header at p-8, so it can fault or
- * return garbage on a .rodata literal. This is a SAFETY guard for the size
- * API, never a classifier: it does not answer "is this a string". A bare
- * integer that falls inside an image's address span is an integer
- * (mojo_boxed_is_str; the range-based string test that used to live here
- * classified such integers as strings). Mach-O needs no such guard, because
- * malloc_size returns 0 for any non-heap pointer. */
+/* Is `u` inside a segment of a loaded image? Used to keep the size API off
+ * addresses that are not heap blocks. Mach-O (macOS): `malloc_size` returns 0
+ * for a non-heap pointer, so only the read-only string sections matter, and
+ * those are what `ro_only` asks for. ELF (Linux): glibc's `malloc_usable_size`
+ * reads the chunk header at p-8 and so can fault or return garbage on a
+ * .rodata literal; there every PT_LOAD of every image is checked. */
 #if defined(__linux__)
-struct _mojo_img_probe { uint64_t u; int hit; };
+struct _mojo_img_probe { uint64_t u; int ro_only; int hit; };
 static int _mojo_img_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
 {
     struct _mojo_img_probe *p = (struct _mojo_img_probe *)data;
@@ -3982,19 +3957,204 @@ static int _mojo_img_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
         if (ph->p_type != PT_LOAD) continue;
+        if (p->ro_only && (ph->p_flags & PF_W)) continue;
         uint64_t lo = (uint64_t)info->dlpi_addr + ph->p_vaddr;
         if (p->u >= lo && p->u < lo + ph->p_memsz) { p->hit = 1; return 1; }
     }
     return 0;
 }
+#endif
 
-static int _mojo_in_static_image(uint64_t u)
+#if defined(__APPLE__)
+/* BUG-2026-036 memoization: the non-executable `__TEXT` ranges of every
+ * loaded image, snapshotted ONCE instead of re-walked per call.
+ *
+ * The walk this replaces ran `_dyld_image_count()` + per-image
+ * `_dyld_get_image_header`/`_dyld_get_image_vmaddr_slide` (the dyld loader
+ * read-lock + shared-cache image lookup the autotest crawl's stack sample
+ * named) + every image's load commands + each `__TEXT`'s sections, for EVERY
+ * `mojo_boxed_is_str` operand check — ~5.2 µs per dynamic word op on
+ * address-shaped operands (game: `blocks_base + offset`, corpus case24),
+ * with the loader lock serializing concurrent threads on top.
+ *
+ * The snapshot is exactly the old answer, precomputed: per image, its
+ * `__TEXT` segment MINUS its executable sections (a string literal can land
+ * in any non-executable section of `__TEXT`, function text is excluded so a
+ * boxed function pointer is never a string — same rule as the walk, gaps
+ * included). Ranges are disjoint (image address spaces do not overlap) and
+ * sorted by `lo`, so the query is one binary search.
+ *
+ * Rebuild trigger: `_dyld_image_count()` differs from the snapshot's — a
+ * dlopen/dlclose between two checks (the dylib paths DO load images after
+ * launch) must not leave the new image's literals unclassifiable. The one
+ * shape this does not see is a dlclose+dlopen pair that leaves the count
+ * unchanged; the bug doc accepts that ("dyld images don't change after
+ * launch for this use"), and the stale ranges stay valid addresses either
+ * way — the failure would be a missed hit, never a wild one.
+ *
+ * The lock guards build-vs-query (a rebuild frees the old table) and is
+ * held across the whole query so a concurrent rebuild cannot swap the
+ * table mid-scan. An allocation failure mid-build keeps the previous table
+ * (best-effort: the walk's own failure mode was `return 0`), so a failed
+ * rebuild is retried on the next count mismatch, not latched. */
+typedef struct { uint64_t lo, hi; } _mojo_img_range;
+static _mojo_img_range *_mojo_img_ranges = NULL;
+static size_t _mojo_img_nranges = 0;
+static uint32_t _mojo_img_count_seen = 0xFFFFFFFFu;  /* sentinel: never built */
+static pthread_mutex_t _mojo_img_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int _mojo_img_range_cmp(const void *a, const void *b)
 {
-    struct _mojo_img_probe probe = { u, 0 };
+    uint64_t la = ((const _mojo_img_range *)a)->lo;
+    uint64_t lb = ((const _mojo_img_range *)b)->lo;
+    return (la < lb) ? -1 : (la > lb) ? 1 : 0;
+}
+
+/* Append one range; 0 on allocation failure (caller keeps the old table). */
+static int _mojo_img_append(_mojo_img_range **tbl, size_t *n, size_t *cap,
+                            uint64_t lo, uint64_t hi)
+{
+    if (hi <= lo) return 1;
+    if (*n == *cap) {
+        size_t nc = *cap ? *cap * 2 : 256;
+        _mojo_img_range *nt = realloc(*tbl, nc * sizeof(*nt));
+        if (!nt) return 0;
+        *tbl = nt;
+        *cap = nc;
+    }
+    (*tbl)[*n].lo = lo;
+    (*tbl)[*n].hi = hi;
+    (*n)++;
+    return 1;
+}
+
+/* Rebuild the table from scratch. MUST be called with _mojo_img_lock held.
+ * On any allocation failure the previous table is kept untouched. */
+static void _mojo_img_rebuild(uint32_t n_images)
+{
+    _mojo_img_range *tbl = NULL;
+    size_t n = 0, cap = 0;
+    int ok = 1;
+    for (uint32_t i = 0; i < n_images && ok; i++) {
+        const struct mach_header_64 *h =
+            (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!h) continue;
+        uint64_t slide = (uint64_t)_dyld_get_image_vmaddr_slide(i);
+        const struct load_command *lc = (const struct load_command *)(h + 1);
+        for (uint32_t c = 0; c < h->ncmds && ok; c++) {
+            if (lc->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *seg =
+                    (const struct segment_command_64 *)lc;
+                if (strcmp(seg->segname, "__TEXT") == 0) {
+                    uint64_t lo = seg->vmaddr + slide, hi = lo + seg->vmsize;
+                    /* The executable sections of this `__TEXT`, clamped to
+                     * the segment and sorted by lo (insertion sort: a handful
+                     * of entries per image), then the complement of their
+                     * union within [lo, hi) — the ranges a literal may land
+                     * in. Gaps between/around sections are part of the
+                     * complement, exactly as the walk's "in __TEXT, not in
+                     * code" test made them. */
+                    uint64_t *elo = NULL, *ehi = NULL;
+                    size_t ne = 0, ce = 0;
+                    for (uint32_t k = 0; k < seg->nsects; k++) {
+                        const struct section_64 *sec =
+                            (const struct section_64 *)(seg + 1) + k;
+                        uint32_t attr = sec->flags & SECTION_ATTRIBUTES;
+                        if (!(attr & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)))
+                            continue;
+                        uint64_t clo = sec->addr + slide, chi = clo + sec->size;
+                        if (chi <= lo || clo >= hi || clo == chi) continue;
+                        if (clo < lo) clo = lo;
+                        if (chi > hi) chi = hi;
+                        if (ne == ce) {
+                            ce = ce ? ce * 2 : 8;
+                            uint64_t *a = realloc(elo, ce * sizeof(*elo));
+                            uint64_t *b = realloc(ehi, ce * sizeof(*ehi));
+                            if (!a || !b) { free(a); free(b); ok = 0; break; }
+                            elo = a;
+                            ehi = b;
+                        }
+                        elo[ne] = clo;
+                        ehi[ne] = chi;
+                        ne++;
+                    }
+                    for (size_t x = 1; ok && x < ne; x++) {
+                        uint64_t vl = elo[x], vh = ehi[x];
+                        size_t y = x;
+                        while (y > 0 && elo[y - 1] > vl) {
+                            elo[y] = elo[y - 1];
+                            ehi[y] = ehi[y - 1];
+                            y--;
+                        }
+                        elo[y] = vl;
+                        ehi[y] = vh;
+                    }
+                    if (ok) {
+                        uint64_t cur = lo;
+                        for (size_t x = 0; x < ne && ok; x++) {
+                            if (elo[x] > cur)
+                                ok = _mojo_img_append(&tbl, &n, &cap, cur, elo[x]);
+                            if (ehi[x] > cur) cur = ehi[x];
+                        }
+                        if (ok && cur < hi)
+                            ok = _mojo_img_append(&tbl, &n, &cap, cur, hi);
+                    }
+                    free(elo);
+                    free(ehi);
+                }
+            }
+            lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+        }
+    }
+    if (!ok) {
+        /* Keep the previous table (NULL before the first successful build —
+         * the walk's own failure mode), and do NOT record the count: the
+         * next query retries. */
+        free(tbl);
+        return;
+    }
+    qsort(tbl, n, sizeof(*tbl), _mojo_img_range_cmp);
+    free(_mojo_img_ranges);
+    _mojo_img_ranges = tbl;
+    _mojo_img_nranges = n;
+    _mojo_img_count_seen = n_images;
+}
+#endif /* __APPLE__ */
+
+static int _mojo_in_static_image(uint64_t u, int ro_only)
+{
+#if defined(__APPLE__)
+    if (!ro_only) return 0;   /* malloc_size is safe on any address: no check needed */
+    /* A string literal can land in any non-executable section of __TEXT (ASan
+     * places one outside __cstring/__const), so the test is "inside the image's
+     * __TEXT segment and not inside one of its executable sections". Function
+     * text is excluded, so a boxed function pointer is never a string.
+     * Memoized (BUG-2026-036): the snapshot above is this exact test with
+     * the dyld walk precomputed — one count check (rebuild on change) plus
+     * one binary search over disjoint sorted ranges. */
+    pthread_mutex_lock(&_mojo_img_lock);
+    uint32_t n_img = _dyld_image_count();
+    if (n_img != _mojo_img_count_seen) _mojo_img_rebuild(n_img);
+    int hit = 0;
+    if (_mojo_img_nranges > 0) {
+        size_t a = 0, b = _mojo_img_nranges;
+        while (a < b) {
+            size_t m = a + (b - a) / 2;
+            if (_mojo_img_ranges[m].lo <= u) a = m + 1; else b = m;
+        }
+        if (a > 0 && u < _mojo_img_ranges[a - 1].hi) hit = 1;
+    }
+    pthread_mutex_unlock(&_mojo_img_lock);
+    return hit;
+#elif defined(__linux__)
+    struct _mojo_img_probe probe = { u, ro_only, 0 };
     dl_iterate_phdr(_mojo_img_phdr_cb, &probe);
     return probe.hit;
-}
+#else
+    (void)u; (void)ro_only;
+    return 0;
 #endif
+}
 
 /* Stack bounds detection for Linux. Reads /proc/self/maps once at startup
  * to find the stack mapping and caches its bounds. This is used to avoid
@@ -4063,7 +4223,7 @@ static size_t _mojo_heap_block_size(uint64_t u)
         return 0;
     }
     
-    if (_mojo_in_static_image(u)) return 0;
+    if (_mojo_in_static_image(u, 0)) return 0;
     /* Stack addresses: avoid calling malloc_usable_size on them. */
     if (_mojo_is_stack_addr(u)) return 0;
     /* String literals in .rodata are registered in _reg_str. They pass the
@@ -4199,18 +4359,10 @@ int mojo_boxed_is_str(int64_t v) {
      * existed the predicate was the RANGE test alone, so `d[3000000000] = 1`
      * read address 3000000000 as a `char *` and segfaulted; see
      * `_reg_str`'s comment for why a shape/alignment test cannot replace a
-     * positive membership and for the `malloc_size` history.
-     *
-     * There is deliberately NO test over the image's address span here. A
-     * literal's address IS a bare 64-bit integer, so a range over the image's
-     * read-only data classified every integer that happened to fall in that
-     * span as a string: `acc + n` in a loop whose sum passed ~4.3e9 (the
-     * binary's `__TEXT` at 0x100000000) made `mojo_add_words` raise
-     * "unsupported operand type(s) for +: 'int' and 'int'". A runtime or
-     * codegen literal that reaches a word must therefore be REGISTERED
-     * (`mojo_str_register`); the codegen pool already is, from a startup
-     * constructor. */
+     * positive membership and for the `malloc_size` history. */
     if (_pr_has(&_reg_str, (uint64_t)v)) return 1;
+    /* An unregistered string literal lives in the image's read-only data. */
+    if (_mojo_in_static_image((uint64_t)v, 1)) return 1;
     if (_mojo_heap_block_size((uint64_t)v) > 0)
         /* ...unless the live block is a struct instance (see
          * `_reg_struct_tag`): a struct handle is not a string. */
@@ -5065,54 +5217,28 @@ static void _list_grow(MojoList *l)
     l->cap  = nc;
 }
 
-/* Store one slot word, and nothing else: the data half of every append.
- * `_list_word_push` uses it directly, because it writes the row's byte for
- * this slot itself; going through the public appender would extend the row
- * a second time. */
-static void _list_raw_push(MojoList *l, int64_t raw)
-{
-    raw = _int_slot_word(raw);
-    mojo_require_mutable_list(l, "append");
-    if (l->len == l->cap) _list_grow(l);
-    l->data[l->len++] = raw;
-}
-
-/* A plain append of one slot of kind `kind`. A list with NO kinds row is all
- * int by the row invariant, so the word goes in and no row is created (the
- * hot path stays allocation-free). A list that HAS a row must describe the
- * new slot too: otherwise the row falls behind the list, and the next kinded
- * append writes its byte past the row's terminator (see the regression test
- * in test_ptr_registry.py, kinds_table). */
-static void _list_append_described(MojoList *l, int64_t raw, char kind)
-{
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (r && r->kinds) {
-        _list_word_push(l, kind, raw, 'i');
-        return;
-    }
-    _list_raw_push(l, raw);
-}
-
 void mojo_list_append_int(MojoList *l, int64_t v)
 {
-    _list_append_described(l, v, 'i');
+    v = _int_slot_word(v);
+    mojo_require_mutable_list(l, "append");
+    if (l->len == l->cap) _list_grow(l);
+    l->data[l->len++] = v;
 }
 
 void mojo_list_append_double(MojoList *l, double v)
 {
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
-    _list_append_described(l, bits, 'd');
+    mojo_list_append_int(l, bits);
 }
 
 void mojo_list_append_str(MojoList *l, const char *v)
 {
-    _list_append_described(l, (int64_t)(uintptr_t)v, 'p');
+    mojo_list_append_int(l, (int64_t)(uintptr_t)v);
 }
 
-/* Append an INT with its kind recorded. `mojo_list_append_int` extends an
- * existing row as 'i' but creates none (an int list needs none), and a list
- * that MIXES ints with
+/* Append an INT with its kind recorded. `mojo_list_append_int` leaves the
+ * kinds row alone (an int list needs none), but a list that MIXES ints with
  * strings — `d.keys()` over a dict whose keys include both domains — needs
  * the row to say which slots are ints, or a sort/compare/repr reads them by
  * the neighbour's kind. */
@@ -5311,22 +5437,6 @@ int mojo_list_contains_str(MojoList *l, char *v)
         if (kinds) {
             char _k = mojo_list_slot_kind(l, i);
             if (v == NULL ? _k != 'n' : _k != 'p') continue;
-        } else if (v != NULL && !mojo_boxed_is_str(l->data[i])) {
-            /* NO row and a STRING needle: a slot whose word is not a
-             * registered string is not a `char *` either, and strcmp on it
-             * is a wild pointer read. The all-'i' row invariant (be2d55e0e)
-             * stopped storing a row for an int list, so a string needle over
-             * an int list -- `"0" in [3, 0, -12, 40]` -- reached
-             * `strcmp((char *)3, "0")` and SIGSEGVed (containers/04). A
-             * row-less STRING list's slots ARE registered strings
-             * (`mojo_boxed_is_str` is true for a live heap pointer or the
-             * rodata pool, false for a bare integer of any size), so they
-             * still reach the strcmp below and `c in ["a", "c"]` stays
-             * True. And CPython compares a str needle to a non-str slot as
-             * False anyway, so skipping is the right ANSWER, not only a
-             * crash guard. A NULL needle is unaffected: it takes the
-             * `v == NULL` arm below, exactly as a row-less string list did. */
-            continue;
         }
         if (v == NULL) {
             if (s == NULL) return 1;
@@ -5490,21 +5600,6 @@ int64_t mojo_list_count_int(MojoList *l, int64_t v)
     return n;
 }
 
-/* `l.count(<float>)` / `l.index(<float>)`: the double counterparts of
- * mojo_list_count_int / mojo_list_index_int. The needle keeps its double
- * domain, exactly as in mojo_list_remove_double: as an int64_t it was
- * truncated at the call site, so `[1, 2.5, 3].count(2.5)` counted the
- * integer 2 and answered 0 (silently wrong, no exception to notice), and
- * `[1, 2, 3].count(2.5)` answered 1. Each slot is compared in its own
- * kind via _list_slot_equals_double. */
-int64_t mojo_list_count_double(MojoList *l, double v)
-{
-    int64_t n = 0;
-    for (int64_t i = 0; i < l->len; i++)
-        if (_list_slot_equals_double(l, i, v)) n++;
-    return n;
-}
-
 /* `l.count(None)`: a None slot is the one the kinds row names 'n'. The row,
  * not the word, because an int 0 and None share the word -- `[0, None]`
  * answered 2 before this (containers/12_in_tuple_str_dict). */
@@ -5585,7 +5680,7 @@ static void _mojo_list_insert_slot(MojoList *l, int64_t i, int64_t v, char kind)
     if (i < 0) i += n;
     if (i < 0) i = 0;
     if (i > n) i = n;
-    _list_raw_push(l, 0);            /* grow by exactly one slot */
+    mojo_list_append_int(l, 0);      /* grow by exactly one slot */
     for (int64_t k = n; k > i; --k)
         l->data[k] = l->data[k - 1];
     l->data[i] = v;
@@ -10986,26 +11081,12 @@ char *mojo_dict_iter_key(MojoDictIter *it)
 }
 
 /* The current key's DOMAIN (see `_DictSlot.keykind`): 0 = str, 1 = bytes,
-   2 = int, 3 = None. A CONTAINER (tuple) key is filed under domain 0 — its
-   `T1...` content key is the slot's identity — with the tuple OBJECT kept
-   beside it in `keyobj` (see `mojo_dict_iter_key_obj` below), so the domain
-   alone cannot distinguish a tuple key from a str key. Used by the
-   codegen's starless-dict unpack path to refuse non-str/non-container keys,
-   matching CPython's `cannot unpack non-iterable <type> object`. */
+   2 = int, 3+ = container. Used by the codegen's starless-dict unpack
+   path to refuse non-str keys, matching CPython's
+   `cannot unpack non-iterable <type> object`. */
 int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
 {
     return it->dict->slots[it->order[it->pos]].keykind;
-}
-
-/* The current key's OBJECT when the key is a container (a tuple): the
-   slot's owned copy (`_DictSlot.keyobj`), or NULL for a str/bytes/int/None
-   key. This is the object `mojo_dict_keys`/`mojo_dict_items` hand out for
-   the same slot, and what a tuple loop TARGET over the dict unpacks —
-   iterating a dict yields its keys, and a tuple key is itself iterable.
-   Borrowed: the slot owns the copy and frees it with the slot. */
-MojoList *mojo_dict_iter_key_obj(MojoDictIter *it)
-{
-    return (MojoList *)it->dict->slots[it->order[it->pos]].keyobj;
 }
 
 /* The current key as an INTEGER, for a loop over a Dict[Int, V]. An integer
@@ -11284,7 +11365,7 @@ static int64_t _set_slot_str(MojoSet *s, char *v)
  * guard is kept so a future change to the growth policy degrades to
  * "drop this one entry" rather than to a write past the end of `slots`. */
 static void _set_replay_entry(MojoSet *s, int tag, int64_t val_i,
-                              char *val_s, int32_t seq)
+                              char *val_s, int64_t seq)
 {
     int64_t idx;
     if (tag == 0) idx = _set_slot_int_k(s, val_i, val_s);
@@ -11333,9 +11414,7 @@ void mojo_set_add_int(MojoSet *s, int64_t v)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag = 0; s->slots[idx].val_i = v;
         s->slots[idx].val_s = k;    /* the slot owns the content key */
-        /* the (int32_t) narrows to the slot's 32-bit seq — see _SetSlot's
-         * comment for why the counter cannot wrap in any set that exists */
-        s->slots[idx].seq = (int32_t)s->next_seq++; s->used++;
+        s->slots[idx].seq = s->next_seq++; s->used++;
     } else {
         free(k);
     }
@@ -11349,7 +11428,7 @@ void mojo_set_add_str(MojoSet *s, char *v)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag   = 1;
         s->slots[idx].val_s = strdup(v ? v : "");
-        s->slots[idx].seq   = (int32_t)s->next_seq++;
+        s->slots[idx].seq   = s->next_seq++;
         s->used++;
     }
 }
@@ -11370,7 +11449,7 @@ void mojo_set_add_bytes(MojoSet *s, MojoBytes *b)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag   = 2;
         s->slots[idx].val_s = k;
-        s->slots[idx].seq   = (int32_t)s->next_seq++;
+        s->slots[idx].seq   = s->next_seq++;
         s->used++;
     } else {
         free(k);
@@ -11412,7 +11491,7 @@ void mojo_set_add_none(MojoSet *s)
         s->slots[idx].tag   = 3;
         s->slots[idx].val_s = strdup("");
         s->slots[idx].val_i = 0;
-        s->slots[idx].seq   = (int32_t)s->next_seq++;
+        s->slots[idx].seq   = s->next_seq++;
         s->used++;
     }
 }
@@ -16339,10 +16418,6 @@ int64_t mojo_add_words(int64_t a, int64_t b)
  * 'int' and 'str' rather than 'NoneType' and 'str'. */
 static const char *_mojo_arith_type_name(int64_t v)
 {
-    /* The same classification the TypeError was raised on (mojo_word_is_text):
-     * a text word must be named 'str', never 'int', or the message reports a
-     * misclassification as if both operands were integers. */
-    if (mojo_word_is_text(v)) return "str";
     if (!mojo_is_boxed(v)) return "int";
     MojoBox *bx = (MojoBox *)(intptr_t)v;
     switch (bx->kind) {
@@ -19201,18 +19276,6 @@ int64_t mojo_list_index_int(MojoList *l, int64_t v) {
     if (!l) return -1;
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_int(l, i, v)) return i;
-    }
-    return -1;
-}
-/* `l.index(<float>)`: the double counterpart of mojo_list_index_int, with
- * the same needle-domain rule as mojo_list_remove_double /
- * mojo_list_count_double (a call-site truncation made `d.index(2.5)` over
- * `[1, 2.5, 3]` answer -1, and `[2.5, 2].index(2.5)` answer 1, the slot of
- * a different value). */
-int64_t mojo_list_index_double(MojoList *l, double v) {
-    if (!l) return -1;
-    for (int64_t i = 0; i < l->len; i++) {
-        if (_list_slot_equals_double(l, i, v)) return i;
     }
     return -1;
 }
@@ -24338,9 +24401,6 @@ typedef struct MojoClassRec {
     int64_t tag; char *name;
     int64_t bases[8]; int nbases;
     int64_t meta;               /* tag of the metaclass (a run-time class), 0 = plain `type` */
-    int type_subclass;          /* created with a `type` base: calling it with
-                                   (name, bases, ns) CREATES a class (it is a
-                                   metaclass), it does not make an instance */
     int64_t handle;             /* the class handle `mojo_type_new` made for this tag, 0 = a static class */
     MojoDict *attrs;
     struct MojoClassRec *next;
@@ -24576,20 +24636,6 @@ static int64_t _call_words(int64_t fn, int64_t n, const int64_t *a)
     default: return mojo_fnptr_call_8(fp, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
     }
 }
-/* 1 when the class `tag` derives from `type` -- marked at creation with a
-   `type` base, or through a base that carries the mark -- so calling it is
-   class creation, as in CPython (`type(Meta)` is `type` and `Meta`'s bases
-   name `type`). The walk is over the (<=8) recorded bases, depth-bounded
-   like `_class_derives`. */
-static int _class_is_type_subclass(int64_t tag, int depth)
-{
-    MojoClassRec *c = _class_find(tag);
-    if (!c || depth > 32) return 0;
-    if (c->type_subclass) return 1;
-    for (int i = 0; i < c->nbases; i++)
-        if (_class_is_type_subclass(c->bases[i], depth + 1)) return 1;
-    return 0;
-}
 int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6)
 {
     int64_t ctag = ((MojoClassObj *)(intptr_t)cls)->tag;
@@ -24600,16 +24646,6 @@ int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64
             int64_t a[8] = { cls, a0, a1, a2, a3, a4, a5, a6 };
             return _call_words(call_fn, n + 1, a);
         }
-    }
-    /* A metaclass VALUE called as `Meta(name, bases, ns)` creates a class
-       whose metaclass is `cls` -- the direct-call spelling of
-       `type.__new__(Meta, name, bases, ns)` (whose arm records the same
-       meta and invokes no `__new__`/`__init__` of the metaclass either).
-       Only the (string, list, dict) shape takes this arm; any other call
-       of a type-subclass class keeps the instance path below. */
-    if (n == 3 && _class_is_type_subclass(ctag, 0)) {
-        int64_t created;
-        if (mojo_try_type_create3(a0, a1, a2, cls, &created)) return created;
     }
     MojoInstObj *o = (MojoInstObj *)malloc(sizeof *o);
     o->magic = MOJO_INSTOBJ_MAGIC; o->tag = ctag;
@@ -24888,40 +24924,6 @@ int mojo_classobj_lookup(void *obj, char *attr, int64_t *out)
 void mojo_type_set_meta(int64_t cls, int64_t meta)
 {
     _class_get(mojo_classobj_tag(cls))->meta = mojo_classobj_tag(meta);
-}
-/* The builtin `type` VALUE itself, as a word: every spelling of it the
-   compiler materializes (`_funcptr_mojo_type`, `type(x)`'s answer for a
-   class with no recorded metaclass -- see `mojo_type_of`) is this address,
-   so identity here is exact, never a shape guess. */
-int mojo_word_is_type_value(int64_t w)
-{
-    return w == (int64_t)(intptr_t)mojo_type;
-}
-/* Record that the run-time class `cls` was created with a `type` base: it
-   derives from `type`, so calling it as `Meta(name, bases, ns)` creates a
-   class (see the arm in `mojo_classobj_call`). */
-void mojo_class_mark_type_subclass(int64_t cls)
-{
-    _class_get(mojo_classobj_tag(cls))->type_subclass = 1;
-}
-/* `type(name, bases, ns)` arriving as three plain words (a call through a
-   metaclass VALUE, where the compiler could not see the literal spelling):
-   1 and *out set when the words are the (string, list, dict) shape -- the
-   class is made through the same table entries the literal form emits
-   (`mojo_type_new` + bases + namespace fill), with `meta` recorded when
-   nonzero (0 = plain `type`); 0 when they are not, and the caller keeps
-   its previous behaviour for the call. */
-int mojo_try_type_create3(int64_t name, int64_t bases, int64_t ns, int64_t meta, int64_t *out)
-{
-    if (!mojo_boxed_is_str(name)) return 0;
-    if (!mojo_is_registered_list(bases)) return 0;
-    if (!mojo_is_registered_dict(ns)) return 0;
-    int64_t cls = mojo_type_new((char *)(intptr_t)name);
-    mojo_type_add_bases_from_list(cls, (MojoList *)(intptr_t)bases);
-    if (meta) mojo_type_set_meta(cls, meta);
-    mojo_type_fill_from_dict(cls, (MojoDict *)(intptr_t)ns);
-    *out = cls;
-    return 1;
 }
 
 /* Struct reflection across modules: every translation unit registers its own

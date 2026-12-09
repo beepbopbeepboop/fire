@@ -2339,6 +2339,7 @@ STALE_PER_CHILD_BUDGETS = {
     'test_ptr_registry.py': 2,
     'test_python315_frozendict.py': 1,
     'test_python315_sentinel.py': 1,
+    'test_regress_gpu_offload_validation_modular_part1.py': 1,
     'test_regress_gpu_offload_validation_modular_part4.py': 1,
     # Four regression pins gained a literal `timeout=` on 2026-11-15 (a
     # subprocess of the compiler under test). Recorded rather than converted:

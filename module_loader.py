@@ -818,22 +818,6 @@ from stdlib_path import (_STDLIB_CHECKOUTS, _find_stdlib_path,  # noqa: F401  (r
 STDLIB_PATH = _find_stdlib_path()
 TEST_PATH = os.path.join(HERE, 'runtime')  # For test modules
 
-# Canonical stdlib module names the CHECKED-OUT stdlib does not carry as
-# source, mapped to a host-side shim source in this repo. `std.gpu.host` is
-# the canonical spelling of Modular's `max.gpu.host` (see module_aliases.py);
-# the stdlib moved that package to `max` and no longer has a `std/gpu` tree at
-# all, so without this the compiled backend resolved nothing for the name and
-# reported `unable to locate module 'gpu'`. The shim file's BASENAME is
-# deliberately `<canonical name with dots as underscores>.mojo`: it lives
-# outside STDLIB_PATH, so `module_name_for_path` takes its basename as the
-# module qualifier, and that has to equal the qualifier the canonical module
-# spelling produces or an imported symbol's definition and its extern
-# declaration disagree on the C name.
-_HOST_SHIM_SOURCES = {
-    'std.gpu.host': os.path.join(HERE, 'runtime', 'host_shims',
-                                 'std_gpu_host.mojo'),
-}
-
 
 def module_name_for_path(path: str) -> str:
     """Path-relative module name so __init__.mojo files from different
@@ -939,16 +923,6 @@ class ModuleLoader:
         `MOJO_NO_SHIM=1 --dump` compile instead of just skipping that
         one import's externs."""
         parts = module_name.split('.')
-        if module_name in _HOST_SHIM_SOURCES:
-            # A host shim is a LOCAL source module, not a stdlib-dylib member:
-            # answering True here made the compiled path look for its symbols
-            # in the prebuilt stdlib dylib (where they are not) and dispatch
-            # `import std.gpu.host as m; m.DeviceContext` through the runtime's
-            # reflection, which does not know the shim's structs
-            # (`AttributeError: device_id` on the constructed value). False
-            # routes it through the same inline/sibling machinery a project's
-            # own `import helper as h` uses.
-            return False
         if len(parts) == 1 and not parts[0].startswith('std'):
             if os.path.exists(os.path.join(TEST_PATH, parts[0] + '.mojo')):
                 return True
@@ -960,12 +934,7 @@ class ModuleLoader:
         std.memory → .../stdlib/std/memory/__init__.mojo
         std.memory.Pointer → .../stdlib/std/memory/__init__.mojo (same module)
         test_helper → .../runtime/test_helper.mojo (for testing)
-
-        A name in `_HOST_SHIM_SOURCES` resolves to this repo's host-side shim
-        source instead of the (absent) stdlib file — see that table.
         """
-        if module_name in _HOST_SHIM_SOURCES:
-            return _HOST_SHIM_SOURCES[module_name]
         parts = module_name.split('.')
 
         # Check for test modules first (simple names like 'test_helper')

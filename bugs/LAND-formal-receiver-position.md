@@ -34,6 +34,3 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-08 16:20:01: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 2 behind it; task started 2026-12-08 16:11:20)
   Branch: work/bug-formal-receiver-position
   Conflicting files: bugs/OPEN_WORK.md
-- 2026-12-08 23:10:20: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 16 behind it; task started 2026-12-08 19:03:42)
-  Branch: work/bug-land-formal-receiver-position
-  Conflicting files: bugs/OPEN_WORK.md

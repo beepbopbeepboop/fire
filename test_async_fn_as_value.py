@@ -44,12 +44,6 @@ async runner uses):
     return type for a function value is a separate, pre-existing typing
     question — the redirect itself is what this bug is about.
 
-The bug doc's step 2 (the companion-side spelling of the same value) is
-pinned at the bottom: an async function read as a value INSIDE another
-compiled async body used to emit `f = _root_globals.known_cb;` (a field
-the module-globals mirror does not even emit for a function), so the
-companion `.cpp` did not compile at all.
-
 Run: `python3 test_async_fn_as_value.py`
 """
 import os
@@ -80,9 +74,9 @@ def check(name, cond, detail=""):
         _FAIL += 1
 
 
-def _run_case(name, src, want='True'):
+def _run_case(name, src):
     """Build `src` to a real executable and run it; assert exit 0 and
-    stdout exactly `want` (default `True`) — the program prints
+    stdout exactly `True` — the program prints
     `apply(fn, v) != 0`, i.e. the word `mojo_fnptr_call_N` handed back
     from invoking the async value is a non-zero `MojoAsync *` frame
     handle minted by its `_start` entry (see the module docstring for
@@ -99,7 +93,7 @@ def _run_case(name, src, want='True'):
         check(name, False, f"run failed: {e}")
         return
     out = r.stdout.strip()
-    check(name, r.returncode == 0 and out == want,
+    check(name, r.returncode == 0 and out == 'True',
           f"rc={r.returncode} stdout={out!r} stderr={r.stderr.strip()[:300]!r}")
 
 
@@ -159,141 +153,6 @@ def main():
         ok, detail = False, f"compile failed: {e}"
     check("method_nested_async_closure_as_value_redirects_to_start",
           ok, detail)
-
-    # Generator-signature default that IS a compiled async function (the
-    # bug doc's step 1). The generator's `__attribute__((constructor))`
-    # signature registration stored the bare csym of `known_cb` as the
-    # default word — a symbol defined nowhere, so the link failed. Now the
-    # word is the `_mojoasync_known_cb_start` entry, and calling the
-    # generator VALUE by keyword (`fn(x=7)`) consumes the default `f`
-    # without touching the bare csym. Build+run, output checked against
-    # CPython's (`7`, one yielded value).
-    _gen_default_src = """\
-async def known_cb(x):
-    return x
-
-def g(x, f=known_cb):
-    yield x
-
-def run(fn):
-    for v in fn(x=7):
-        print(v)
-
-def main():
-    run(g)
-"""
-    _run_case("generator_async_fn_default_builds_and_runs",
-              _gen_default_src, want='7')
-
-    # Compile-text pin for the same shape: the signature word is the
-    # `_start` entry, not the bare csym (which is what the link needed).
-    import re as _re
-    try:
-        _c_code, _cpp_code = gimple_codegen.compile_to_gimple_with_cpp(_gen_default_src)
-        _ok = bool(_re.search(
-            r'_df\[1\] = \(int64_t\)\(intptr_t\)\(void \*\)_mojoasync_known_cb_start;',
-            _cpp_code))
-        _detail = "" if _ok else "generator sig default does not target " \
-            "_mojoasync_known_cb_start in the companion .cpp"
-    except Exception as e:
-        _ok, _detail = False, f"compile failed: {e}"
-    check("generator_async_fn_default_targets_start", _ok, _detail)
-
-    # The bug doc's step 2: a compiled async function read as a VALUE
-    # inside another compiled async body (`f = known_cb`). The body used
-    # to emit `f = _root_globals.known_cb;` — a module-globals field the
-    # mirror does not carry, and the bare csym is defined nowhere — so the
-    # companion `.cpp` failed to compile. It now answers the
-    # `<base>_start` word, deferred through `@@FNVALUE` and resolved at
-    # assembly, so the source order of the two async functions does not
-    # matter. Build+run: the value is returned out of the async body and
-    # checked non-zero, i.e. it really is the frame-constructing entry
-    # point (the same non-zero check part 1 applies to the value on the C
-    # side), not a globals slot or a dangling symbol.
-    _run_case("coroutine_body_async_fn_value_builds_and_runs", """\
-import asyncio
-
-async def known_cb():
-    return 7
-
-async def caller():
-    f = known_cb
-    return f
-
-def main():
-    x = asyncio.run(caller())
-    print(x != 0)
-""")
-
-    # Compile-text pins for the same shape. Check BOTH source orders: with
-    # `known_cb` first the async registration already exists when
-    # `caller`'s unit is emitted, and with it last it does not — the
-    # placeholder must be resolved from the FINAL registrations at
-    # assembly either way. No `_root_globals.<asyncfn>` read, and the
-    # stored word is the `<base>_start` entry.
-    def _coroutine_body_value_reads_start(src):
-        import gimple_codegen
-        _c, _cpp = gimple_codegen.compile_to_gimple_with_cpp(src)
-        ok_word = 'f = (int64_t)(intptr_t)(void *)_mojoasync_known_cb_start;' in _cpp
-        ok_no_global = '_root_globals.known_cb' not in _cpp
-        return ok_word and ok_no_global, _cpp
-
-    _fwd_src = """\
-async def known_cb(x):
-    return x
-
-async def caller(x):
-    f = known_cb
-    return x
-"""
-    _rev_src = """\
-async def caller(x):
-    f = known_cb
-    return x
-
-async def known_cb(x):
-    return x
-"""
-    for _name, _src in (("coroutine_body_async_fn_value_targets_start",
-                         _fwd_src),
-                        ("coroutine_body_async_fn_value_forward_reference",
-                         _rev_src)):
-        try:
-            _ok, _cpp = _coroutine_body_value_reads_start(_src)
-            _detail = "" if _ok else (
-                "companion .cpp does not store the _start word (or still "
-                "reads _root_globals.known_cb)")
-        except Exception as e:
-            _ok, _detail = False, f"compile failed: {e}"
-        check(_name, _ok, _detail)
-
-    # The same read for an async function NESTED in an ordinary function
-    # (`_nested_async_api`): the bare name is neither a module global nor
-    # a registered top-level async function, and used to lower to a
-    # literal `(int64_t)0`. Compile-text only: driving a nested async
-    # function through `asyncio.run(...)` is a separate, pre-existing
-    # limitation (`asyncio.run` takes a parameter-less compiled async
-    # function), so the redirect itself is what is checked.
-    _nested_src = """\
-def outer():
-    async def nested_cb(x):
-        return x
-
-    async def caller(x):
-        f = nested_cb
-        return x
-"""
-    try:
-        _not_c, _not_cpp = gimple_codegen.compile_to_gimple_with_cpp(_nested_src)
-        _nok = ('f = (int64_t)(intptr_t)(void *)'
-                '_mojoasync_outer_nested_cb_start;' in _not_cpp
-                and '_root_globals.nested_cb' not in _not_cpp)
-        _ndetail = "" if _nok else "nested async value in a coroutine body " \
-            "does not target _mojoasync_outer_nested_cb_start"
-    except Exception as e:
-        _nok, _ndetail = False, f"compile failed: {e}"
-    check("nested_async_fn_value_in_coroutine_body_targets_start",
-          _nok, _ndetail)
 
     print(f"\n{_PASS} passed, {_FAIL} failed")
     if _FAIL:

@@ -445,62 +445,6 @@ def main():
 ''',
      'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
      ['mojo_cmp_ord'], []),
-    # --- bignum through an UNANNOTATED PARAMETER -------------------------
-    # `cmp2(-2 ** 100, 5)` compared the two words NATIVELY inside cmp2: the
-    # 'I' box arriving in the parameter slot was never marked may-be-box
-    # (both arguments classify as plain scalars), so the ordering gate
-    # never fired and the comparison answered by the box's heap ADDRESS
-    # (exit 0) — while arithmetic through `mojo_mul_word` stayed exact.
-    # The call-site evidence pass marks such a parameter boxed (free
-    # function, method and keyword shapes alike), a FORWARDING call keeps
-    # the box verbatim instead of `mojo_unbox_plain`-ing it to its low
-    # 64 bits, and the small-int call beside the big one still answers on
-    # the plain word.
-    ("bignum_param_order_cmp", '''\
-def cmp2(a, b):
-    return a < b
-
-
-def ge0(a):
-    return a >= 0
-
-
-def hole(a):
-    if a > 100:
-        a = 5
-    return a * 2
-
-
-def fwd(a):
-    return cmp2(a, 5)
-
-
-def kw(a=1):
-    return a < 0
-
-
-struct Box:
-    def lt(self, other):
-        return other < 5
-
-
-def main():
-    print(cmp2(-2 ** 100, 5))
-    print(cmp2(5, -2 ** 100))
-    print(ge0(-2 ** 100))
-    print(ge0(2 ** 100))
-    print(hole(-2 ** 100))
-    print(hole(4))
-    print(fwd(-2 ** 100))
-    print(fwd(3))
-    print(Box().lt(-2 ** 100))
-    print(Box().lt(3))
-    print(kw(a=-2 ** 100))
-    print(kw(a=7))
-''',
-     'True\nFalse\nFalse\nTrue\n-2535301200456458802993406410752\n8\n'
-     'True\nTrue\nTrue\nTrue\nTrue\nFalse\n',
-     ['mojo_cmp_ord'], []),
     # --- int-vs-float ordering: operand order must survive the exact
     # comparison routing (the int-float operand-swap bug). The exact
     # int-vs-float arm swapped a double-left comparison to int-first
@@ -812,62 +756,6 @@ def main():
     print(bump())
 ''',
      '6\n11\n', [], ['mojo_add_words']),
-    # --- call-result provenance (CODEGEN_fw_provenance_call_returns) ----------
-    # The corpus case29 shape: the OUTER `+` of two calls to an `-> Int64`
-    # callee whose every return is fw (`x + y` over fw parameters) is native.
-    # Only the outer add is at issue, so the row pins "no dynamic add" in the
-    # function body; the value pins the arithmetic (3+4)+(4+4).
-    ("call_result_fw_native", '''\
-def _helper(x: Int64, y: Int64) -> Int64:
-    return x + y
-
-def case29_nested_calls(a: Int64, b: Int64) -> Int64:
-    return _helper(a, b) + _helper(a + 1, b)
-
-def main():
-    print(case29_nested_calls(3, 4))
-''',
-     '15\n', [], ['mojo_add_words']),
-    # SOUNDNESS: the annotation alone is not trusted. `bigret` is annotated
-    # `-> Int64` but returns `a + z` where `z` is an unbounded local that grew
-    # past 2**63 (a box handle), so it must NOT be registered and the caller's
-    # add stays dynamic. Without that the caller would add two box handles
-    # natively and print garbage. The caller is unannotated so its own result
-    # is not wrapped to int64: the expected value is the exact bignum sum.
-    ("call_result_bignum_callee_dynamic", '''\
-def bigret(a: Int64) -> Int64:
-    var z = 1
-    for _ in range(40):
-        z = z * 3
-    return a + z
-
-def callbig(a: Int64):
-    return bigret(a) + bigret(a)
-
-def main():
-    print(callbig(5))
-''',
-     '24315330918113857612\n', ['mojo_add_words'], []),
-    # A call-result operand from a method on `self`: the registry key is
-    # `Struct_method`, the same key the return-annotation tables use.
-    ("call_result_method_native", '''\
-struct Acc:
-    var k: Int64
-
-    def __init__(out self, k: Int64):
-        self.k = k
-
-    def step(self, a: Int64) -> Int64:
-        return a + 1
-
-    def twice(self, a: Int64) -> Int64:
-        return self.step(a) + self.step(a + 1)
-
-def main():
-    var s = Acc(10)
-    print(s.twice(1))
-''',
-     '5\n', [], ['mojo_add_words']),
 ]
 
 
@@ -876,7 +764,6 @@ def main():
     os.makedirs(tmp, exist_ok=True)
     failures = 0
     for name, src, want, must_have, must_not in CASES:
-        before = failures
         drv = os.path.join(tmp, f'int_native_{name}.mojo')
         with open(drv, 'w') as fh:
             fh.write(src)
@@ -911,7 +798,7 @@ def main():
             if re.search(re.escape(frag) + r' ?\(', body_src):
                 print(f'FAIL {name}: emitted C still contains {frag!r}')
                 failures += 1
-        if failures != before:
+        if failures:
             continue
         # Build + run for the value assertions.
         exe = os.path.join(tmp, f'int_native_{name}')

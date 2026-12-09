@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Regression test for CODEGEN_cross_module_vararg_call_packing.
+"""Regression test for the cross-module vararg call-packing bug (fixed
+upstream in f1955324f, `_adopt_emitted_sig`'s sentinel preservation).
 
 An imported *args function must have its arguments packed into a MojoList
 at the call site. The bug was that func_param_types for the imported function

@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-08 15:15:15: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 35 behind it; task started 2026-12-08 15:06:53)
   Branch: work/bug-codegen-contextlib-aexit-dynamic-awa-3
-  Conflicting files: bugs/hard/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator.md, mojo/backend_gimple/cpp_async.py, mojo/backend_gimple/cpp_core.py, mojo/backend_gimple/module_gen.py, runtime/fire_async_runtime.h, test_codegen_dyn_await_anext.py
+  Conflicting files: bugs/CODEGEN_async_method_unit_name_collides_across_classes.md, bugs/hard/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator.md, mojo/backend_gimple/cpp_async.py, mojo/backend_gimple/cpp_core.py, mojo/backend_gimple/module_gen.py, runtime/fire_async_runtime.h, test_codegen_dyn_await_anext.py

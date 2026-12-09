@@ -90,7 +90,7 @@ def _is_enum_class_def(node):
 # in the wrong direction. Same rule and same precedent as
 # `emit_funcs._struct_method_qualifier`'s function-local
 # `from mojo.middle.module_shared import module_qualifier`.
-from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate, expr_provably_str as _gmi_expr_provably_str, async_method_key
+from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate, expr_provably_str as _gmi_expr_provably_str
 from mojo.middle.boundnames import bound_name_set, global_declared_names
 from mojo.middle.literal_bindings import (
     binding_index as _gmi_binding_index, scope_index as _gmi_scope_index,
@@ -2062,6 +2062,17 @@ def _emit_reflection_fwd_decls(self, parts):
         parts.append("/* Forward decls for generic repr() (mutual struct references) */")
         parts.append("\n".join(repr_fwd_decls))
         parts.append('')
+    field_repr_names = set()
+    for _sn in _emitted:
+        if gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(
+                self._struct_method_csym(_sn, '__repr__', ''))):
+            field_repr_names.add(_sn)
+    field_repr_fwd_decls = [f"static char * _mojo_field_repr_{sn} ({sn} *obj);"
+                            for sn in sorted(field_repr_names)]
+    if field_repr_fwd_decls:
+        parts.append("/* Forward decls for the reflective FIELD dump (no __repr__) */")
+        parts.append("\n".join(field_repr_fwd_decls))
+        parts.append('')
     elem_repr_fwd_decls = [f"static char * _mojo_elem_repr_{sn} (int64_t v);"
                            for sn in _emitted]
     # No `void *` alias of each shim is declared here: inside a `__GIMPLE`-
@@ -2662,22 +2673,13 @@ def _emit_reflection_dispatch(self, parts):
     # list` test is a linear scan of a list that can hold every struct in the
     # closure.
     elem_repr_names = set()
-    # Structs with a user `__repr__` -- the set the field-dump arm below asks
-    # about in order to render a struct-pointer field through the struct's OWN
-    # dumper (`_mojo_repr_<sn>`, which IS the dunder). A field dump only
-    # exists inside a @dataclass's generated repr, and CPython's dataclass
-    # repr spells every field with `!r`, so a field whose struct has a dunder
-    # prints the dunder's answer there: the analyzer's `EscapingCall` shape
-    # prints `call=IDENTIFIER('x')`, not Token's field dump (pinned by the
-    # p3p2 regression's section (a) end-to-end, and by test_gimple_runner.py's
-    # `gimple_dataclass_field_dump_consults_the_field_dunder` at the runner
-    # level). 10009eb4f once routed that arm through a reflective-only
-    # `_mojo_field_repr_*` that bypassed the dunder, on the strength of a
-    # PLAIN class's field dump ("the runtime's own rendering"); the
-    # 2026-12-03 owner decision (52d1c172d) removed plain classes' field
-    # dumps entirely -- they print CPython's `<module.Name object at 0x...>`
-    # -- so the bypass had no caller left whose semantics it served, and the
-    # entry point is gone with it.
+    # Structs whose FIELD dump must NOT consult the user `__repr__` (the
+    # corpus pins `DunderHolder(p=R(x='c'))`, not `R<c>`; see
+    # test_gimple_runner.py's `gimple_struct_field_dump_is_not_an_address`:
+    # "a field dump is this runtime's own rendering ... so the dunder is not
+    # consulted for it, while the CONTAINER case above does consult it").
+    # A CONTAINER element still consults it -- `_mojo_elem_repr_*` is
+    # unchanged -- so this is a second, reflective-only entry point.
     #
     # Computed HERE, before the reflection loop, not accumulated inside it:
     # that loop walks the structs in REVERSE declaration order, so a field
@@ -3035,23 +3037,20 @@ def _emit_reflection_dispatch(self, parts):
                 owned = 'T'
             elif gimple_ctypes.TypeLattice.ends_in_star(ftype):
                 # A field whose declared type is a struct this compile
-                # reflected is rendered through that struct's OWN dumper, not
+                # reflected is rendered through that struct's OWN dump, not
                 # through the tag-based dispatch: the field's type is written
                 # down right here, so there is nothing to discover at runtime,
                 # and `_mojo_dispatch_repr` cannot use it anyway for a
                 # struct-allocated value (no runtime type tag -- the same gap
                 # that made `[p]` print a pointer decimal). A struct with a
-                # user `__repr__` renders through `_mojo_repr_*`, which IS the
-                # dunder: CPython's dataclass repr spells every field with
-                # `!r`, so the field's own dunder is what CPython prints there
-                # (`EscapingCall(call=Token)` -> `call=IDENTIFIER('x')`; see
-                # the `field_repr_names` note above for the `_mojo_field_repr_*`
-                # bypass 10009eb4f added here and why 52d1c172d retired it).
-                # A field of a type with neither keeps the dispatch, which is
-                # what reaches a non-reflected struct's own dumper.
+                # user `__repr__` uses `_mojo_field_repr_*`, which is the
+                # REFLECTIVE dump (the dunder is for a bare `repr()` and for a
+                # container ELEMENT, not for a field). A field of a type with
+                # neither keeps the dispatch, which is what reaches a
+                # non-reflected struct's own dumper.
                 _fsn = ftype[:-2].strip()
                 if _fsn and _fsn in field_repr_names:
-                    val_expr = (f'({fref} ? _mojo_repr_{_fsn}'
+                    val_expr = (f'({fref} ? _mojo_field_repr_{_fsn}'
                                 f'(({_fsn} *)(intptr_t){fref}) : _mojo_repr_none())')
                     owned = 'T'
                 elif _fsn and f'_mojo_elem_repr_{_fsn}' in elem_repr_names:
@@ -3153,6 +3152,7 @@ def _emit_reflection_dispatch(self, parts):
         # struct repr and the element shim below share one gate and cannot
         # drift (they are still emitted as two functions, but both defer to
         # the same user symbol when the gate is open).
+        _refl_body = repr_body
         _erep = self._struct_method_csym(sn, '__repr__', '')
         _erep_ok = gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(_erep))
         # A class with NO `__repr__` and NO `@dataclass` prints CPython's
@@ -3181,6 +3181,16 @@ def _emit_reflection_dispatch(self, parts):
             + repr_body +
             f"}}\n"
         )
+        # The FIELD dump's own entry point: the reflective body, WITHOUT the
+        # dunder override above. Emitted only where the override exists (a
+        # struct whose dunder is absent already renders reflectively through
+        # `_mojo_repr_{sn}` / the element shim).
+        if _erep_ok:
+            refl_parts.append(
+                f"static char * _mojo_field_repr_{sn} ({sn} *obj) {{\n"
+                + _refl_body +
+                f"}}\n"
+            )
         # The ELEMENT REPR shim for a list/tuple of this struct: the walker
         # holds one `char *(*)(int64_t)` for a slot it reads as a word, and
         # this is the typed function behind it. A shim rather than a cast of
@@ -3493,21 +3503,6 @@ def _emit_reflection_dispatch(self, parts):
                "       && mojo_is_tuple((MojoList *)(intptr_t)_e)\n"
                "       && mojo_list_len((MojoList *)(intptr_t)_e) == 2)\n"
                "        ? _mojo_repr_pair((MojoList *)(intptr_t)_e)\n"
-               # A ROW-LESS list's 0 slot is the INTEGER 0, not None. The
-               # all-'i' row invariant stores no row for an all-int list, and
-               # every path that puts a real None in a list records one ('n'
-               # via append_word/append_none, the literal's set_kinds, or a
-               # concat's propagated row), so a 0 in a list with NO row is an
-               # int. `_mojo_generic_elem_repr` answers "None" for a 0 -- the
-               # right guess for an 'o'/dynamic slot, but those carry a row
-               # (`_kinds` is set and an 'o' row is walked by the branch
-               # above), and wrong for a row-less int list codegen had no
-               # element type for -- a function's returned list, a nested
-               # comprehension result: `digits(0, [])` printed `[None]`
-               # (funcs/32, flow/28, containers/20, /39, classes/13). The
-               # `!_kinds` guard keeps this off every row-carrying list, so a
-               # genuine None (which always has one) still prints "None".
-               "        : (!_kinds && _e == 0) ? mojo_repr_int(0)\n"
                "        : _mojo_generic_elem_repr(_e);\n"
                "    _buf = mojo_str_cat_free(_buf, _es);\n"
                "    free(_es);\n"
@@ -6557,98 +6552,10 @@ def _cpp_generator_param_names(fn, receiver: str = '') -> list:
     return names
 
 
-def _async_value_api(self, c_name):
-    """The registration of the compiled ASYNC function whose bare C symbol is
-    `c_name`, or None.
-
-    A compiled async function has no ordinary C definition under its bare
-    csym (its only bodies are the companion `_mojoasync_*` units:
-    `<base>_start/_is_done/_value/_destroy`), so anything that takes its
-    VALUE must use `<base>_start` instead: calling the value then constructs
-    the coroutine frame without running its body, which is what `_start`
-    does. Three registration maps to scan:
-      * `_async_api` — top-level async functions (async methods are keyed
-        there by bare name too, carrying the same bare-name collision hazard
-        every other `_async_api` consumer already carries; a method's own
-        struct-method csym never equals a free-function `_func_csym`, so a
-        method VALUE never matches here);
-      * `_nested_async_api` — async functions nested in an ordinary
-        top-level function, keyed `"<enclosing>::<nested>"`: the scoped push
-        into `_async_api` under the bare name is popped again before
-        emission runs, so this map is the only record left;
-      * `_async_closure_api` — async closures nested in a struct method (or
-        a comptime-bracket top-level function), keyed `(outer_ctx, inner)`.
-    Test doubles legitimately carry `_async_api = None`
-    (test_gimple_cpp_core_arms), hence the `or {}` guards.
-
-    Only valid once every registration pass has run: the generator units are
-    generated before the async maps are populated (see
-    `_cpp_resolve_fnvalue_word`)."""
-    for _afn, _aapi in (getattr(self, '_async_api', None) or {}).items():
-        try:
-            if self._func_csym(_afn) == c_name:
-                return _aapi
-        except Exception:
-            continue
-    for _qfn, _napi in (getattr(self, '_nested_async_api', None) or {}).items():
-        try:
-            if self._func_csym(_napi['nested_name']) == c_name:
-                return _napi
-        except Exception:
-            continue
-    for (_outer_ctx, _inner_name), _capi in (getattr(self, '_async_closure_api', None) or {}).items():
-        try:
-            if self._func_csym(_inner_name) == c_name:
-                return _capi
-        except Exception:
-            continue
-    return None
-
-
-def _cpp_resolve_fnvalue_word(self, name):
-    """The C++ text of the module function `name` used as a VALUE inside a
-    generator's runtime signature (`cpp_async._cpp_sig_default_word`'s
-    `@@FNVALUE:name@@` placeholder) or read inside a coroutine body
-    (`cpp_core._cpx_ident_expr`), answered now that the registrations are
-    final.
-
-    An ordinary function keeps its bare csym (left to the `@@CSYM` pass that
-    follows, which needs the overload suffix). A compiled async function
-    answers its `<base>_start` entry instead — the same word the C-side
-    `_funcptr_` table holds for it — and records the extern declaration the
-    companion TU needs ahead of the units, since a unit can precede the async
-    definition in the same translation unit."""
-    _api = _async_value_api(self, self._func_csym(name))
-    if _api is None:
-        # An ordinary function: its bare csym, with the extern declaration
-        # the preamble consumes (added here, not at the emitter, because
-        # the emitter cannot yet tell an async name from an ordinary one).
-        self._cpp_module_func_refs.add(name)
-        return f'@@CSYM:{name}@@'
-    self._cpp_fnvalue_start_refs.setdefault(
-        _api['base'], list(_api.get('params') or []))
-    return f"{_api['base']}_start"
-
-
-def _cpp_resolve_fnvalue_placeholders(self, text: str) -> str:
-    """Replace every `@@FNVALUE:name@@` in one companion C++ unit's text."""
-    if '@@FNVALUE:' not in text:
-        return text
-    return re.sub(r'@@FNVALUE:([A-Za-z0-9_]+)@@',
-                  lambda _m: _cpp_resolve_fnvalue_word(self, _m.group(1)), text)
-
-
 def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
     """Write the C++ units for the compiled generators and coroutines.
 
     One pass of `gen_module_impl`, which calls this once."""
-    # Resolve the function-value placeholders of the generator units FIRST:
-    # an async function named as a generator-signature default adds an
-    # extern declaration to the preamble below, and an ordinary one adds to
-    # `_cpp_module_func_refs`, which the preamble consumes. Runs here, after
-    # every registration pass (the async maps are final by now).
-    _unit_texts = [_cpp_resolve_fnvalue_placeholders(self, _u)
-                   for _u in self._generator_cpp_units]
     if self._generator_cpp_units:
         _float8_cpp_decls = _float8_dtype.c_typedef_lines()
         cpp_parts = [
@@ -6817,13 +6724,7 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
-            # A word with no registered record is not a compiled async
-            # handle: CPython refuses the value, so it is a catchable
-            # TypeError (the call that produced it has already run).
-            cpp_parts.append('        if (!ops_ptr) throw _MojoCppExc{ (int64_t)%d, (char *)'
-                             '"object is not awaitable: `await` on a value '
-                             'that is not a compiled async handle", nullptr };'
-                             % int(self._exc_type_id('TypeError')))
+            cpp_parts.append('        if (!ops_ptr) throw _MojoCppExc{ (int64_t)0, nullptr, nullptr };')
             cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
             cpp_parts.append('        int64_t _tid = 0; char *_msg = nullptr; void *_obj = nullptr;')
             cpp_parts.append('        if (ops.take_exc(handle, &_tid, &_msg, &_obj)) {')
@@ -7195,23 +7096,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                 cpp_parts.append(f'extern "C" {_xg_vct} {_xg_base}_value (MojoGenerator *);')
                 cpp_parts.append(f'extern "C" void {_xg_base}_destroy (MojoGenerator *);')
             cpp_parts.append('')
-        if self._cpp_fnvalue_start_refs:
-            # Extern "C" declarations of the `<base>_start` entries of compiled
-            # async functions a generator signature names as a default or a
-            # coroutine body reads as a value (`_cpp_resolve_fnvalue_word`).
-            # Their definitions live in this TU's own async units or a linked
-            # sibling's, and come after the units that name them, so the
-            # declaration must precede those units. `MojoAsync` is the typedef
-            # the preamble above already declares.
-            cpp_parts.append('/* Extern declarations for the start entries of')
-            cpp_parts.append('   compiled async functions used as a generator')
-            cpp_parts.append('   signature default or read as a value in a')
-            cpp_parts.append('   coroutine body (defined in the async units). */')
-            for _fb in sorted(self._cpp_fnvalue_start_refs):
-                _fparams = ', '.join(
-                    p.replace('_Bool', 'bool') for p in self._cpp_fnvalue_start_refs[_fb]) or 'void'
-                cpp_parts.append(f'extern "C" MojoAsync *{_fb}_start ({_fparams});')
-            cpp_parts.append('')
         if getattr(self, '_cpp_agen_start_refs', None):
             # Extern "C" declarations of the async-generator value constructors
             # (`{base}_start`, see _gen_cpp_async_generator_unit) a coroutine
@@ -7232,7 +7116,7 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             # the sent word through the runtime's `__mojo_gen_resume` (cpp_core's
             # `_cpp_yield_from`), which this TU otherwise never declares.
             cpp_parts.append('extern "C" int64_t __mojo_gen_resume (int64_t, int64_t);')
-        for unit in _unit_texts:
+        for unit in self._generator_cpp_units:
             cpp_parts.append(unit)
             cpp_parts.append('')
         self.generated_cpp = '\n'.join(cpp_parts)
@@ -7285,11 +7169,51 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
                 except Exception:
                     continue
             # A compiled ASYNC function has no ordinary C definition under
-            # its bare csym either (see `_async_value_api`), so it is
-            # redirected to `<base>_start` exactly as for a generator above.
-            _aapi = _async_value_api(self, c_name)
-            if _aapi is not None:
-                return f"{_aapi['base']}_start"
+            # its bare csym either (only its companion-.cpp
+            # `_mojoasync_*` units: `<base>_start/_is_done/_value/
+            # _destroy`), so a bare `(void *)<csym>` initializer died at
+            # `gcc -fgimple` with "'<csym>' undeclared here" the first
+            # time an async function was used as a VALUE (passed, returned,
+            # stored). Redirect it to `<base>_start` exactly as for a
+            # generator above: calling the value then constructs the
+            # coroutine frame without running its body, which is what
+            # `_start` does. Three registration maps to scan, mirroring
+            # the generator arm's try/except + `base` read:
+            #   * `_async_api` — top-level async functions (async methods
+            #     are keyed there by bare name too, carrying the same
+            #     bare-name collision hazard every other `_async_api`
+            #     consumer already carries; a method's own struct-method
+            #     csym never equals a free-function `_func_csym`, so a
+            #     method VALUE never matches here);
+            #   * `_nested_async_api` — async functions nested in an
+            #     ordinary top-level function, keyed
+            #     `"<enclosing>::<nested>"`: the scoped push into
+            #     `_async_api` under the bare name is popped again before
+            #     this emission runs, so this map is the only record left;
+            #   * `_async_closure_api` — async closures nested in a struct
+            #     method (or a comptime-bracket top-level function), keyed
+            #     `(outer_ctx, inner_name)`.
+            # Test doubles for this generator legitimately carry
+            # `_async_api = None` (test_gimple_cpp_core_arms), hence the
+            # `getattr(...) or {}` guards the generator map does not need.
+            for _afn, _aapi in (getattr(self, '_async_api', None) or {}).items():
+                try:
+                    if self._func_csym(_afn) == c_name:
+                        return f"{_aapi['base']}_start"
+                except Exception:
+                    continue
+            for _qfn, _napi in (getattr(self, '_nested_async_api', None) or {}).items():
+                try:
+                    if self._func_csym(_napi['nested_name']) == c_name:
+                        return f"{_napi['base']}_start"
+                except Exception:
+                    continue
+            for (_outer_ctx, _inner_name), _capi in (getattr(self, '_async_closure_api', None) or {}).items():
+                try:
+                    if self._func_csym(_inner_name) == c_name:
+                        return f"{_capi['base']}_start"
+                except Exception:
+                    continue
             return c_name
         if _new_names:
             # A target whose bare csym is the program ENTRY-POINT name
@@ -17509,21 +17433,6 @@ def gen_module_impl(self, stmts: list):
                for _dv in (getattr(_gf, 'param_defaults', None) or {}).values())
         for _gf in sorted(_generator_fns.values(), key=lambda _x: _as_str(getattr(_x, 'name', ''))))
     self._all_async_fn_names: set[str] = {n.name for n in _async_fns.values()}
-    # ...and the subset a coroutine body may name as a bare VALUE. An async
-    # METHOD's value is only ever reached as `self.<name>` (a MemberExpr, not
-    # this IdentExpr arm), and an async GENERATOR's value word is its own
-    # `<base>_start`/MojoAgen path rather than the plain async `<base>_start`
-    # extern — so both are excluded, leaving the free functions (top-level,
-    # nested inside an ordinary function, and closures nested in one, the
-    # last two only discoverable by the AST walk this scan is). Read by
-    # `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
-    self._cpp_async_value_names: set = set()
-    for _avn_id, _avn_fn in _async_fns.items():
-        if _avn_id in _struct_method_ids:
-            continue
-        if _avn_fn.is_generator:
-            continue
-        self._cpp_async_value_names.add(_avn_fn.name)
 
     for _s in stmts:
         if isinstance(_s, StructDef) and _s.name in _C_KEYWORDS:
@@ -22449,20 +22358,6 @@ def gen_module_impl(self, stmts: list):
                 if isinstance(_nf, FunctionDef):
                     _nested_in_fn_ids.add(id(_nf))
     if _async_fns:
-        # Which struct(s) list each FunctionDef in their `.methods`. A
-        # method's coroutine unit is named after its DEFINING struct and
-        # registered under `<Struct>.<method>` for every struct that carries
-        # it (an inherited method is one unit, reached through each subclass's
-        # key). Built in source order, so the first entry is the definer:
-        # `_merge_struct_inheritance` gives subclasses the same FunctionDef
-        # objects, and a base is always declared before its subclasses.
-        _async_method_structs: dict[int, list] = {}
-        for _sd_m in stmts:
-            if not isinstance(_sd_m, StructDef):
-                continue
-            for _m_sd in _sd_m.methods:
-                if isinstance(_m_sd, FunctionDef):
-                    _async_method_structs.setdefault(id(_m_sd), []).append(_as_str(_sd_m.name))
         for _gm_id, s in sorted(list(_async_fns.items()), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
             if _gm_id in _generator_fns:
                 continue  # async generator — separate path
@@ -22474,27 +22369,15 @@ def gen_module_impl(self, stmts: list):
             self._normalize_await_kwargs(s.body)
             if not _async_quick_eligible(s, frozenset(self._async_api.keys())):
                 continue
-            # Registry key(s) and unit base. A top-level function keeps its
-            # bare name. A struct method is keyed `<Struct>.<name>` and gets
-            # the unit base `_mojoasync_<Struct>_<name>`: the bare name is
-            # shared by every class that defines it, so two classes' `m`
-            # previously emitted two `_mojoasync_m_impl` definitions.
-            _m_owners = _async_method_structs.get(_gm_id)
-            if _m_owners:
-                _api_keys = [async_method_key(_o, s.name) for _o in _m_owners]
-                _base_override = f"{_m_owners[0]}_{s.name}"
-            else:
-                _api_keys = [s.name]
-                _base_override = None
             try:
                 cpp_text, value_ctype, base, param_ctypes = self._gen_cpp_async_unit(
-                    s, struct_name=_struct_name_by_method_id.get(_gm_id),
-                    base_name_override=_base_override)
+                    s, struct_name=_struct_name_by_method_id.get(_gm_id))
             except _UnsupportedGeneratorShape as e:
                 self._cpp_refusal_reasons.setdefault(s.name, str(e))
                 _debug_note(f'async function {s.name!r} not eligible '
                             '(pass 2)', e)
                 continue
+            self._supported_async[s.name] = s
             _astar = None
             _akw = None
             for _i, (_pn, _pt) in enumerate(getattr(s, 'params', None) or []):
@@ -22502,13 +22385,10 @@ def gen_module_impl(self, stmts: list):
                     _akw = _i
                 elif _pn.startswith('*'):
                     _astar = _i
-            _api_entry = {
+            self._async_api[s.name] = {
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
                 'star_slot': _astar, 'kwargs_slot': _akw,
             }
-            for _ak in _api_keys:
-                self._supported_async[_ak] = s
-                self._async_api[_ak] = _api_entry
             self.func_param_types[f"{base}_start"] = param_ctypes
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
@@ -22756,26 +22636,6 @@ def gen_module_impl(self, stmts: list):
     _gmh_reconcile_param_container_kinds(self)
     _gmh_reconcile_augmented_param_types(
         self, all_functions, all_structs_for_methods)
-    # CODEGEN_fw_provenance_call_returns: the fw-returning callee registry. Runs
-    # here, after every call-site demotion table above is final, so the
-    # parameter evidence it reads is the evidence body lowering will read.
-    # Over the whole closure (`all_functions` is exactly own + inlined imports
-    # on the do_imports / link_imports paths, own stmts alone otherwise).
-    # Structs come from that same `stmts + imported_stmts` source — NOT from
-    # `all_structs_for_methods`, which also carries `_imported_typedef_structs`
-    # (synthetic typedef copies, not definitions this TU emits) and
-    # `_published_class_defs` (further copies of the same structs under
-    # distinct nodes): both would either register an extern method on a copy's
-    # say-so or, as measured, read as a homonym pair and drop the real
-    # definition. This is `_method_scalar_ann`'s source list verbatim. The
-    # imported subsets tag origin for the module-qualified spelling.
-    from mojo.backend_gimple import emit_exprs as _gex_fw
-    _fw_imp_stmts = imported_stmts if (self.do_imports or self.link_imports) else []
-    _gex_fw.record_fw_return_fns(
-        self, all_functions,
-        [_s for _s in (stmts + _fw_imp_stmts) if isinstance(_s, StructDef)],
-        _fw_imp_stmts,
-        [_s for _s in _fw_imp_stmts if isinstance(_s, StructDef)])
 
     self._param_generator_api: dict[str, dict[str, str]] = {}
     self._fn_returns_generator: dict[str, str] = {}
