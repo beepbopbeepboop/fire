@@ -892,3 +892,46 @@ argument.
   between runs -- not investigated here.
 - The doc is NOT deleted: the Done-when test does not exist yet and cannot
   pass until step 3 lands.
+
+## Status 2026-12-09 (round 9, `bug-mid-formal-eval-eq-mojo-bridge-red-o-2`):
+## the Done-when test is pinned (known red, `expectedFailure`); the walk is not landed
+
+Landed: `TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`,
+the test named under `## Done when`, asserting clause (a) and clause (c) as
+per-block counts: every `have hcond_{bi} :` and every `have h_adv_{bi} :` occurs
+exactly once in the generated universal proof, for all four fixtures. It is
+marked `@unittest.expectedFailure` so master stays green; removing the marker is
+part of the walk's landing commit.
+
+### Measured (generated at HEAD, the four fixtures in `PROGRAMS`)
+
+- `bigbody`: `hcond_{2,5,8,11,14,17}` occur `1,2,4,8,16,32` times; the
+  `h_adv_*` counts follow the same doubling. This is the exponential.
+- `condassign`: `h_adv_4` occurs 2 times (the one `if` splits the walk).
+- `ifonly`, `elif3`: every `hcond` and `h_adv` occurs once. They pass the
+  pinned test already and are the straight-line / small-K shapes to keep green.
+- The marker was checked by running the body with the marker removed:
+  `2 != 1 : bigbody: hcond_5 is emitted 2 times`, and the same for `condassign`.
+
+### Corrections to the Notes above
+
+- `go_exit_cbz_taken` / `go_exit_cbz_fall` do NOT exist in `lib/` (only in a
+  comment at `formal/arm64_proof_gen.py` ~L10338). The cbz edges are emitted
+  today as two `go_exit_step` applications. Clause (b) of Done-when therefore
+  needs new Lean lemmas (or a decision to pin `go_exit_step`); the pinned test
+  does not assert (b) for that reason.
+
+### Still open, and what the next round must decide
+
+The walk body (step 2 of the list above) cannot be written until one question
+is answered by measurement: whether the per-merge invariant can be stated as
+the `_sum_x{r}` / `_frame_x{R}` facts of the merged state without an `if` over
+the condition. Round 8 recorded this and did not decide it; this round did not
+either. The two-arm merge is the only place a term-exponential emission can
+survive, so the next round should first emit the merge for `condassign` alone
+(one join, one `h_adv_4`) and check that its `h_adv_4` count goes to 1 before
+touching `bigbody`.
+
+Verified this round: `python3 tools/memslot.py --gb 8 --label bridge-base -- python3 -m pytest test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q`
+=> `34 passed, 7 skipped, 1 deselected` on the tree before the test was added
+(6.9 s, peak 0.6 GB). The doc is NOT deleted.
