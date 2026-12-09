@@ -379,41 +379,6 @@ CASES = [
         "    print(e[1])",
         "    print(e[2])",
         "    return 0")),
-    # ── `list.count(<float>)` / `list.index(<float>)` -- same truncation ────
-    # Both fell through to the `_int` helpers, so the needle was truncated to
-    # int64_t at the call site (`mojo_list_count_int (d, 2.5)`): the scan
-    # looked for the integer 2, answered 0 / -1, and did it silently
-    # (CODEGEN_list_count_index_float_needle, FIXED and its doc deleted with
-    # the fix, so these cases are the record). The second list pins the
-    # off-by-slot direction: `[2.5, 2].index(2.5)` answered 1, the slot of a
-    # DIFFERENT value. (A float needle that matches NOTHING cannot be a case
-    # here: CPython's `list.index` raises ValueError on a miss, so the
-    # reference program cannot run -- the missing-needle `count` case below
-    # covers that direction.)
-    ("count-float-needle", _p(
-        "def main() -> Int:",
-        "    var d = [1, 2.5, 3]",
-        "    print(d.count(2.5))",
-        "    print(d.index(2.5))",
-        "    var e = [2.5, 2]",
-        "    print(e.count(2.5))",
-        "    print(e.index(2.5))",
-        "    return 0")),
-    # An integral float needle counts the int slots it equals (2.0 == 2 in
-    # Python), the same cross-kind rule the remove cases above pin.
-    ("count-float-needle-int-slot", _p(
-        "def main() -> Int:",
-        "    var e = [1, 2, 2.5, 2]",
-        "    print(e.count(2.0))",
-        "    print(e.index(2.0))",
-        "    return 0")),
-    # The false-positive direction of the same defect: `[1, 2, 3]` has no
-    # 2.5, but the truncated needle counted the integer 2 and answered 1.
-    ("count-float-needle-missing", _p(
-        "def main() -> Int:",
-        "    var m = [1, 2, 3]",
-        "    print(m.count(2.5))",
-        "    return 0")),
 ]
 
 

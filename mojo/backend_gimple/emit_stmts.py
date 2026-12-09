@@ -3002,21 +3002,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 v, vtype = ginf.box_word_value(gen, node.value, vtype, v)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
-            # BUG CODEGEN_fw_provenance_struct_fields: the field-store hook —
-            # the `_write_dest` central-discard reasoning applied to fields.
-            # A store whose value is not provably a plain int64 word (a bignum
-            # box, a call result, a dynamic expression) demotes the field, so
-            # every later source-7 read of it keeps the overflow-checked helper
-            # and answers the stored bignum instead of going native on a box
-            # pointer. The pre-lowering census is the COMPLETE answer (it saw
-            # this store before any body was lowered); this hook is the
-            # defense-in-depth twin for store shapes the census's static check
-            # cannot model, and it only ever ADDS demotions (a plain store
-            # never re-asserts — the census may have demoted the field on a
-            # store this site cannot see).
-            from mojo.backend_gimple import emit_exprs as _gex_fw
-            _gex_fw._fw_note_field_store(gen, struct_name, node.target.member,
-                                         node.value, v)
             # PART 6 (2026-10-22, family C): the tagged-Optional side-band
             # store — the word store above is the payload; the adjacent
             # `_Bool <f>_is_some` records Some/None so a Some(0) payload is
@@ -3911,36 +3896,6 @@ def _gen_stmt_AugAssignStmt(gen, node):
             field_type = gen.struct_field_types.get(struct_name, {}).get(node.target.member, vtype)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
-            # BUG CODEGEN_fw_provenance_struct_fields: the AugAssign field-
-            # store hook — op-aware, because the stored value is `f op RHS`,
-            # not the RHS alone. For the ops the native fw arm covers, the
-            # result is plain exactly when the RHS is (the field's own read is
-            # evidenced by source 7 while it is undemoted; a demoted field's
-            # read keeps the helper, which preserves the box — so the RHS check
-            # is the whole question). `//`/`%` go native ONLY with a literal
-            # divisor (`_fw_lit_divmod`); a non-literal divisor routes through
-            # the checked helper, whose INT64_MIN // -1 answer is a bignum, so
-            # anything but a literal divisor demotes. Every other op (`/` is a
-            # double, `**` a bignum producer) demotes unconditionally.
-            from mojo.backend_gimple import emit_exprs as _gex_fw
-            # `node.op` is the FULL augmented token (`'+='`); the base
-            # operator is it without the trailing `=` (the `node.op[:-1]`
-            # emit_stmts' own AugAssign handler uses).
-            _fw_aug_op = _as_str(node.op)
-            if _fw_aug_op.endswith('='):
-                _fw_aug_op = _fw_aug_op[:-1]
-            if _fw_aug_op in ('+', '-', '*', '&', '|', '^', '<<', '>>'):
-                _gex_fw._fw_note_field_store(gen, struct_name,
-                                             node.target.member, node.value, v)
-            else:
-                _fw_cv = _gex_fw._eval_const_int_fold(gen, node.value)
-                _fw_ldm = (_fw_cv is not None and isinstance(_fw_cv, int)
-                           and not isinstance(_fw_cv, bool)
-                           and _fw_cv not in (0, -1)
-                           and -0x8000000000000000 <= _fw_cv <= 0x7FFFFFFFFFFFFFFF)
-                if not (_fw_aug_op in ('//', '%') and _fw_ldm):
-                    _gex_fw._fw_note_field_store_force(gen, struct_name,
-                                                       node.target.member)
     elif isinstance(node.target, gimple_ctypes.SubscriptExpr):
         # Fixed-size-array struct field write: `obj.field[idx] = ...` /
         # `obj.field[idx] += ...` (whole-element assignment, e.g. a
@@ -6073,10 +6028,6 @@ def _gen_stmt_MatchStmt(gen, node):
                 cv = gen._ensure_bool_cond(ict, icv)
                 args = getattr(pattern, 'args', []) or []
                 if args:
-                    _dup = formal_model.class_pattern_duplicate_capture(pattern)
-                    if _dup is not None:
-                        raise formal_model.CodegenError(
-                            f"multiple assignments to name '{_dup}' in pattern")
                     # Only bind when the isinstance guard holds: bail to fail_bb
                     # otherwise, so the attribute read never runs on a non-instance.
                     build.cond_br(gen, f'!{cv}', fail_bb)
@@ -6642,27 +6593,6 @@ def _gen_stmt_ContinueStmt(gen, node):
         pass
 
 
-def _free_discarded_call_result(gen, call_node, lowered):
-    """Free what a bare, value-discarding statement call returned, when the
-    lowering PROVED the result is a value nothing else can reference.
-
-    `lowered` is the `(ctype, value)` pair the call lowering returned. The
-    guard is mandatory, not defensive: `owned_free_fn_for` answers for a C
-    TYPE (`char *` -> `free`, a list type -> `mojo_list_free`), not for this
-    value, so asking it directly would free a BORROWED result — a parameter,
-    a container a name already owns, a string literal's pool entry. Every
-    statement-call route that produces a value temp lowers through this
-    (the fresh-returning bare call, the `next`/`list`/`tuple`/builtin arms,
-    and the method-call fall-through), and each would otherwise repeat the
-    test. A `void` result lowers to `('void', '')`, which the guard declines.
-    `free_fresh_container` forgets the value, so a later consumer cannot free
-    it a second time.
-    """
-    _ctype, _val = lowered
-    if ginf.is_fresh_container_operand(gen, call_node, _val):
-        ginf.free_fresh_container(gen, _val, _ctype)
-
-
 def _gen_stmt_ExprStmt(gen, node):
     if isinstance(node.value, gimple_ctypes.CallExpr) and isinstance(node.value.func, gimple_ctypes.IdentExpr):
         raw_name = gen._ident_call_name(node.value.func)
@@ -6685,22 +6615,6 @@ def _gen_stmt_ExprStmt(gen, node):
         # compile-time checker before any other statement lowering.
         _constrained_res = ggc._try_lower_constrained(gen, node.value)
         if _constrained_res:
-            return
-        # A bare, value-discarding call to a function this module's own
-        # ownership analysis proved returns a BRAND-NEW container/string
-        # (`make()` where `make` builds and returns a list). The general
-        # path at the bottom of this function hands `_emit_call` an EMPTY
-        # result slot, so the result was not even named, let alone freed —
-        # `make ();`, a per-call leak of everything such a function built.
-        # The value path binds the result and records it in `gen._fresh_vals`
-        # (`gimple_codegen._lower_call`), so route there and release what it
-        # produced. The guard is `_lower_call`'s own local-shadow test, for
-        # the same reason: a local/parameter named like the module function
-        # is a different value (a function pointer), whose result the
-        # analysis says nothing about.
-        if raw_name in gen._fresh_returning and raw_name not in gen.var_types:
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
             return
         # A bare call to a GENERIC function with inferred parameters
         # (`invalid(Foo())`, no bracket): the instantiation is decided by
@@ -6861,8 +6775,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # form worked and hid the gap).
         if (raw_name == 'next' and 1 <= len(node.value.args) <= 2
                 and not gen._locally_binds_name('next')):
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
+            gen._lower_call(node.value)
             return
         # A bare, value-discarding `list(x)` / `tuple(x)` statement
         # (e.g. `tuple(g())` used to force/drain a generator for its
@@ -6879,8 +6792,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # iterable-conversion lowering; reuse it here and simply discard
         # its result, mirroring the identical `len` fix just above.
         if raw_name in ('list', 'tuple') and len(node.value.args) <= 1:
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_builtin_list(node.value))
+            gen._lower_builtin_list(node.value)
             return
         # A bare call to a Python builtin is value-discarding, but the builtin's
         # dispatch lives in the value form (`_lower_call` -> `_lower_named_call`):
@@ -6891,8 +6803,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # the one value-form builtin path and discard the result; the call is still
         # emitted (every call lowers to a temp). `print` returned above.
         if raw_name in ggc._PY_BUILTIN_NAMES and not gen._locally_binds_name(raw_name):
-            _free_discarded_call_result(gen, node.value,
-                                        gen._lower_call(node.value))
+            gen._lower_call(node.value)
             return
         # A statement `setattr(obj, name, v)` / `delattr(obj, name)`: the same
         # lowering the expression form gets in `_lower_call`, which stores
@@ -7343,8 +7254,7 @@ def _gen_stmt_ExprStmt(gen, node):
                                if len(node.value.args) == len(arg_pairs) else None)
             gen._emit_call(ret_type, '', fname, arg_pairs, _stmt_arg_nodes)
     else:
-        _free_discarded_call_result(gen, node.value,
-                                    gen.lower_expr(node.value))
+        gen.lower_expr(node.value)
 
 
 def _comptime_assert_fail(gen, node, msg):

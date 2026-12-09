@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""The daily-free-tier probe cadences: flat 12 h by default, exponential ONLY where a slot
-configures probe_backoff (nemotron-ultra's 20 s doubling to a 12 h cap — the owner's, and for now
-its alone).
+"""The daily-free-tier probe backoff: 20 s after a refusal, doubling, capped at 12 h.
 
     python3 tools/test_control_probe_backoff.py
 
-A banned daily free tier is asked again on its slot's cadence — the FLAT PROBE_EVERY_S (one word,
-twice a day) for every daily tier, except a slot configuring `"probe_backoff": {"base_s", "cap_s"}`,
-which retries exponentially: base_s after a refusal, doubling per refusal, capped at cap_s. A tier
-whose limit is a burst is ridden out in a minute and keeps working; a spent daily quota converges to
-the flat cadence's pace by itself. The probe is injected, so no network and no CLI: the ledger is a
-temp file under CONTROL_CTL_DIR and the pool is a fixture."""
+A banned daily free tier is asked again on an exponential backoff (owner, 2026-12-08: "a 20 second
+retry, and exponential back off to a cap of 12 hours") — a burst limit is ridden out in a minute and
+the ban lifts the moment the tier answers; a spent daily quota converges to the old once-a-day
+cadence by itself. The probe is injected, so no network and no CLI: the ledger is a temp file under
+CONTROL_CTL_DIR and the pool is a fixture."""
 import json, os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -23,8 +20,7 @@ def check(name, cond):
 
 
 T0 = 1000000.0
-MODEL = "test/backoff-free:free"      # the slot WITH probe_backoff (nemotron's shape)
-LEGACY = "test/flat-free:free"        # a daily tier WITHOUT it — the flat cadence stays
+MODEL = "test/daily-free:free"
 
 
 class Env:
@@ -35,10 +31,6 @@ class Env:
         os.environ["CONTROL_CTL_DIR"] = self.ctl
         self.pool = {"slots": [
             {"name": "daily", "model": MODEL, "count": 1, "kind": "opencode",
-             "recover_hours": 24, "class": "easy",
-             "probe_backoff": {"base_s": 20, "cap_s": 43200},
-             "replenish": {"tz": "UTC", "at": "00:00", "margin_min": 1}},
-            {"name": "flat-daily", "model": LEGACY, "count": 1, "kind": "opencode",
              "recover_hours": 24, "class": "easy",
              "replenish": {"tz": "UTC", "at": "00:00", "margin_min": 1}},
             {"name": "plain", "model": "test/plain-model", "count": 1, "kind": "opencode",
@@ -123,40 +115,20 @@ def test_answer_lifts_at_once(tmp):
         env.close()
 
 
-def test_backoff_is_unique_to_configured_slots(tmp):
-    """The owner's scoping (2026-12-08): the exponential cadence belongs to the slot that configures
-    probe_backoff — nemotron-ultra's, and for now its alone. Every other daily tier keeps the flat
-    12 h cadence, doubling never."""
-    env = Env(tmp)
-    try:
-        env.write_ledger({LEGACY: {"until": T0 + 10**7}})
-        run(env, T0, [False])
-        e = env.ledger()[LEGACY]
-        ok = check("a daily tier WITHOUT probe_backoff keeps the flat cadence",
-                    e["next_probe"] == T0 + C.PROBE_EVERY_S)
-        run(env, T0 + C.PROBE_EVERY_S, [False])
-        e = env.ledger()[LEGACY]
-        ok &= check("and it does NOT double — still flat after a second refusal",
-                    e["next_probe"] == T0 + 2 * C.PROBE_EVERY_S)
-        env.write_ledger({MODEL: {"until": T0 + 10**7}})
-        run(env, T0, [False])
-        ok &= check("the configured slot starts at base_s, not the flat window",
-                    env.ledger()[MODEL]["next_probe"] == T0 + 20)
-        return ok
-    finally:
-        env.close()
-
-
 def test_scope(tmp):
     env = Env(tmp)
     try:
         other = "test/plain-model"
-        env.write_ledger({MODEL: {"until": T0 + 43200}, LEGACY: {"until": T0 + 43200},
-                          other: {"until": T0 + 43200}, "test/gone-model": {"until": T0 + 43200}})
-        lifted, n = run(env, T0, [False, False])
-        ok = check("both daily tiers are probed; the non-daily one is not", n == 2)
+        env.write_ledger({MODEL: {"until": T0 + 43200}, other: {"until": T0 + 43200},
+                          "test/gone-model": {"until": T0 + 43200}})
+        lifted, n = run(env, T0, [False])
+        ok = check("only the daily-replenish tier is probed", n == 1)
+        ok &= check("the probed model is the daily one", MODEL in env.ledger()
+                    and "next_probe" in env.ledger()[MODEL])
+        env.write_ledger({other: {"until": T0 + 43200}, "test/gone-model": {"until": T0 + 43200}})
+        run(env, T0, [])
         ok &= check("a model removed from the pool loses its ledger row",
-                    "test/gone-model" not in env.ledger())
+                   "test/gone-model" not in env.ledger())
         ok &= check("a non-daily banned model is left to its window", other in env.ledger())
         env.write_ledger({MODEL: {"until": T0 - 1}})
         lifted, n = run(env, T0, [True])
@@ -171,7 +143,6 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         ok &= test_backoff_cadence(tmp)
         ok &= test_answer_lifts_at_once(tmp)
-        ok &= test_backoff_is_unique_to_configured_slots(tmp)
         ok &= test_scope(tmp)
     print("all passed" if ok else "FAILURES ABOVE")
     return 0 if ok else 1

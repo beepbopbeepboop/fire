@@ -759,16 +759,7 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
-    # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
-    # `double` in -- word-shaped by the live rule, the exact `int(float)`
-    # conversion) and `mojo_raise_overflow_error` (`char *` argument --
-    # box-shaped, the OverflowError twin of `mojo_raise_value_error`). The
-    # other TEN are pre-existing unledgered drift from master's own commits
-    # (live 1004 on master against this rung's 993) and are not this
-    # landing's; `--fix` wrote the rung and every quoted figure from the
-    # same scan.
-    for header, want in (('fire_runtime.h', 1006),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 993),   # --fix writes the live figure
     # 986 -> 987 (2026-12-05): ONE name, `mojo_os_path_getmtime` (a3f31789e,
     # "compiled os.path.getmtime: runtime mojo_os_path_getmtime + lowering"),
     # which landed without a rung — the drift this check exists to catch. It
@@ -1059,19 +1050,6 @@ CENSUS_QUOTES = (
     ('FORMAL.md',
      r'\| `fire_runtime\.h` (\d+), `fire_sqlite3\.h`',
      ('fire_runtime_h',)),
-    # The per-header breakdown's OTHER moved figure. `fire_runtime_h` above
-    # was the only per-header count in this table, so when
-    # `fire_async_runtime.h` grew 16 -> 19 (the dyn-async registry,
-    # 8bb30c2fe) `--fix` could not write it and `formal-doc-truth` stayed red
-    # on a figure no tool owned: master's own recount (1125 / 550 / 1006,
-    # landed 2026-12-09) moved every figure --fix DOES own and left this one
-    # at 16, the exact gap this row closes. The three new names:
-    # `mojo_dyn_async_register` (the ops struct crosses in) and
-    # `mojo_dyn_async_lookup` (it crosses out as the return) are box-shaped,
-    # `mojo_dyn_async_unregister` (`void *` in, void out) is word-shaped.
-    ('FORMAL.md',
-     r'`fire_async_runtime\.h` (\d+)',
-     ('fire_async_runtime_h',)),
     ('FORMAL.md',
      r'\| \*\*word in, word out\*\* \| \*\*(\d+)\*\* \|',
      ('word',)),
@@ -1222,8 +1200,6 @@ def live_census():
         'sqlite_total': len(sqlite),
         'fire_runtime_h': len(reflect.collect_runtime_exports_h(
             os.path.join(hdr_dir, 'fire_runtime.h'))),
-        'fire_async_runtime_h': len(reflect.collect_runtime_exports_h(
-            os.path.join(hdr_dir, 'fire_async_runtime.h'))),
     }
 
 

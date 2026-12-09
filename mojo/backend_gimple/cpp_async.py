@@ -1794,19 +1794,14 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
         if (_api is not None and dv.name in getattr(gen, '_supported_generators', ())
                 and not gimple_ctypes._as_str(_api['base']).startswith('__mgco_')):
             return f"(int64_t)(intptr_t)(void *){_api['base']}_start"
-        # A module FUNCTION named as a default (`_f=upper`, or a compiled
-        # async function `_f=known_cb`): its word cannot be spelled yet. An
-        # async function's bare csym is defined nowhere (its only bodies are
-        # the companion `_mojoasync_*` units), and the async maps are EMPTY
-        # while generator units are generated — so the choice between the
-        # bare csym and `<base>_start` is deferred to assembly, where
-        # `module_gen._cpp_resolve_fnvalue_placeholders` answers it from the
-        # final registrations (the same answer the C-side `_funcptr_` table
-        # gives for that name).
+        # An ORDINARY module function named as a default (`_f=upper`): its C
+        # symbol, resolved at assembly (the overload suffix is final only
+        # then), with the extern declaration registered for the preamble.
         if (_api is None and dv.name in getattr(gen, 'func_param_types', {})
                 and dv.name not in getattr(gen, '_global_var_types', {})
                 and dv.name not in getattr(gen, 'struct_field_types', {})):
-            return f"(int64_t)(intptr_t)(void *)@@FNVALUE:{dv.name}@@"
+            gen._cpp_module_func_refs.add(dv.name)
+            return f"(int64_t)(intptr_t)(void *)@@CSYM:{dv.name}@@"
         # A builtin with a runtime-callable-word implementation: `_open=open`
         # is Tools/c-analyzer's `read_table` default. One unspellable default
         # drops the generator's whole signature (see `_cpp_generator_sig_lines`),
@@ -2631,20 +2626,7 @@ def _compute_nested_closure_captures(gen, inner: gimple_ctypes.FunctionDef, oute
     _lookup = {}
     for _lk, _lv in outer_scope.items():
         _lookup[_lk] = _lv
-        # A `*args` / `**kwds` enclosing parameter's packed container type
-        # is the capture's real type, not whatever scalar `_resolve_type`
-        # answered for its (absent) annotation: the nested unit reads
-        # `args` as a `MojoList *` (dyn-call spreads) and `kwds` as a
-        # `MojoDict *`, and every consumer of the capture list (the
-        # `_start` signature, the value-closure env, the C-side
-        # `_make_closure` prototype) must agree with the enclosing
-        # function's own packed parameter types.
-        if _lk.startswith('**'):
-            _lookup[_lk.lstrip('*')] = 'MojoDict *'
-        elif _lk.startswith('*'):
-            _lookup[_lk.lstrip('*')] = 'MojoList *'
-        else:
-            _lookup[_lk.lstrip('*')] = _lv
+        _lookup[_lk.lstrip('*')] = _lv
     return [(v, _lookup[v]) for v in sorted(free) if v in _lookup]
 
 
@@ -2719,21 +2701,6 @@ def _enclosing_scope_with_locals(gen, outer_fn: gimple_ctypes.FunctionDef) -> di
          disagreeing with the real one again."""
     scope: dict = {}
     for pname, ptype in (outer_fn.params or []):
-        # A `*args` / `**kwds` parameter keeps its asterisked key and its
-        # PACKED container type here, exactly as the module_gen closure
-        # passes key it: stripping the asterisks first (as this loop did)
-        # made `_param_ctype` answer the scalar box for the bare name, so
-        # a nested def capturing `args`/`kwds` was threaded an `int64_t`
-        # capture while the enclosing parameter (and every consumer of
-        # the capture list) is a `MojoList *` / `MojoDict *`.
-        # `_compute_nested_closure_captures` normalizes the asterisked
-        # key to the bare name the nested body reads.
-        if pname.startswith('**'):
-            scope[pname] = 'MojoDict *'
-            continue
-        if pname.startswith('*'):
-            scope[pname] = 'MojoList *'
-            continue
         pname = pname.lstrip('*')
         # THE SAME resolver the enclosing function's own C signature uses
         # (_gen_cpp_generator_unit's own param loop calls it per param):
@@ -3045,10 +3012,6 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # emitter path never sets (unlike ordinary gen_func/gen_stmt
     # compiles) -- see that AwaitExpr case's own comment.
     gen._cpp_async_enclosing_scope = enclosing_scope
-    # The name of the function whose body this unit emits (`fn` itself, not
-    # its enclosing scope). `_cpx_await_expr` keys a nested `async def` that
-    # this body awaits by `<this name>::<nested>` in `_nested_async_api`.
-    gen._cpp_async_unit_name = fn.name
     gen._cpp_declared = declared
     # Names this unit declared with C++ `auto` (a self-recursive
     # generator's loop target): they have no ctype in `declared`, but a
@@ -3148,7 +3111,6 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         gen._cpp_gen_self_struct = None
         gen._cpp_gen_self_fields = None
         gen._cpp_async_enclosing_scope = None
-        gen._cpp_async_unit_name = None
         gen._cpp_declared = None
         gen._cpp_func_scope_decls = None
         gen._cpp_list_local_elem_types = {}
@@ -3605,66 +3567,6 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"    }}",
         f"}};",
     ]
-    # A nested async def that captures enclosing values and is returned
-    # AS A VALUE (`return _exit_wrapper` in the enclosing sync factory):
-    # its bare `<base>_start` takes the captures as trailing arguments a
-    # call through the value cannot supply, so the value form is a
-    # heap-boxed closure instead -- an env struct holding the captures
-    # plus a trampoline with the bound-method shape
-    # `fn(env, own...)` that re-supplies them, wrapped by
-    # `mojo_bound_method_new`. `{base}_make_closure(captures...)` is the
-    # constructor the value-reference site calls with the capture names
-    # read in the enclosing scope (see `_callable_value_symbol`); the
-    # runtime's bound-method dispatch (`mojo_fnptr_call_N` /
-    # `mojo_dyn_call`) already calls `fn(self, args...)`, so no runtime
-    # change is needed. Mutating captures (threaded by pointer) and a
-    # variadic own signature (the arity the dispatcher would use is
-    # the call site's, not the packed pair `_start` takes) keep the
-    # bare `_start` value -- both already refuse/misbehave there today
-    # and neither is widened here.
-    _own_n = len(param_ctypes) - len(extra_captures or [])
-    _own_variadic = False
-    for _opn, _oct in param_ctypes[:_own_n]:
-        if gimple_ctypes._as_str(_opn).startswith('*'):
-            _own_variadic = True
-    if extra_captures and not mut_capture_names and not _own_variadic:
-        _env_t = f"{base}_closure_env"
-        _cap_sig_parts = []
-        _env_field_lines = []
-        _cap_assign_lines = []
-        for _capn, _capct in param_ctypes[_own_n:]:
-            _cpp_ct = gimple_exprtypes._c_to_cpp_scalar_type(_capct)
-            _cap_sig_parts.append(f"{_cpp_ct} {_sig_pn(_capn)}")
-            _env_field_lines.append(f"    {_cpp_ct} {_sig_pn(_capn)};")
-            _cap_assign_lines.append(f"    _e->{_sig_pn(_capn)} = {_sig_pn(_capn)};")
-        _tramp_sig_parts = ["void *_env"]
-        _tramp_arg_parts = []
-        _tramp_conv_lines = []
-        for _oi in range(_own_n):
-            _opn2, _oct2 = param_ctypes[_oi]
-            _tramp_sig_parts.append(f"int64_t _a{_oi}")
-            if _oct2 == 'double':
-                _tramp_conv_lines.append(f"    double _d{_oi}; memcpy(&_d{_oi}, &_a{_oi}, sizeof(_d{_oi}));")
-                _tramp_arg_parts.append(f"_d{_oi}")
-            else:
-                _tramp_arg_parts.append(
-                    f"({gimple_exprtypes._c_to_cpp_scalar_type(_oct2)})(intptr_t)_a{_oi}")
-        _tramp_call_parts = list(_tramp_arg_parts)
-        for _capn2, _capct2 in param_ctypes[_own_n:]:
-            _tramp_call_parts.append(f"_e->{_sig_pn(_capn2)}")
-        lines.append(f"struct {_env_t} {{")
-        lines.extend(_env_field_lines)
-        lines.append("};")
-        lines.append(f"static int64_t {base}_tramp ({', '.join(_tramp_sig_parts)}) {{")
-        lines.append(f"    {_env_t} *_e = ({_env_t} *)_env;")
-        lines.extend(_tramp_conv_lines)
-        lines.append(f"    return (int64_t)(intptr_t){base}_start ({', '.join(_tramp_call_parts)});")
-        lines.append("}")
-        lines.append(f'extern "C" void *{base}_make_closure ({", ".join(_cap_sig_parts)}) {{')
-        lines.append(f"    {_env_t} *_e = new {_env_t};")
-        lines.extend(_cap_assign_lines)
-        lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
-        lines.append("}")
     return '\n'.join(render_lines(lines)), value_ctype, base, [ct for _, ct in param_ctypes]
 
 
@@ -4153,25 +4055,6 @@ def _compile_nested_async_functions(gen, outer_fn: gimple_ctypes.FunctionDef,
         _captures = gen._compute_nested_closure_captures(n, outer_scope)
         _mut_names = gen._mutated_free_names(n, {_cn for _cn, _ in _captures})
         eligible = gimple_exprtypes._async_quick_eligible(n, frozenset(gen._async_api.keys()))
-        # An enclosing parameter/local the scope resolver could not type (a
-        # `char *` parameter, say) is not threaded as a capture. Without
-        # refusing here the nested body would read that name as an unbound
-        # C identifier that silently evaluates to 0. Refuse this nested def
-        # honestly instead; it then stays unhandled and the module-wide
-        # unhandled-async net reports it.
-        _enclosing_names = ({_pn.lstrip('*') for _pn, _ in (outer_fn.params or [])}
-                            | gimple_codegen._declared_vars_body(outer_fn.body))
-        _own_names = ({_pn.lstrip('*') for _pn, _ in (n.params or [])}
-                      | gimple_codegen._declared_vars_body(n.body))
-        _captured = {_cn for _cn, _ in _captures}
-        _unthreaded = sorted(
-            ((gimple_exprtypes._used_idents_deep(n.body) - _own_names) & _enclosing_names) - _captured)
-        if _unthreaded and eligible:
-            gen._cpp_refusal_reasons.setdefault(n.name, (
-                f"nested async function {n.name!r} reads enclosing name(s) "
-                f"{_unthreaded} that the closure-capture resolver cannot thread "
-                "into its coroutine unit yet"))
-            eligible = False
         if eligible:
             try:
                 cpp_text, value_ctype, base, param_ctypes = \
@@ -4223,14 +4106,8 @@ def _compile_nested_async_functions(gen, outer_fn: gimple_ctypes.FunctionDef,
             if len(refs) == 1 and len(task_refs) == 1:
                 async_fns.pop(id(n), None)
             continue
-        _apnames = []
-        for _pn2, _pt2 in (n.params or []):
-            _apnames.append(_pn2)
-        for _cn2, _ct2 in _captures:
-            _apnames.append(_cn2)
         gen._nested_async_api[qualified] = {
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
-            'param_names': _apnames,
             'nested_name': n.name, 'captures': _captures,
             'mut_capture_names': _mut_names,
         }
@@ -4550,7 +4427,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # the word the thunks hand back IS the yielded value, so any other yield
     # type would be silently truncated. Its absence leaves `g = f()` honestly
     # refused rather than handing out a value that cannot be advanced.
-    gen._cpp_last_agen_word = gimple_ctypes.TypeLattice.is_word(cpp_value_ctype)
+    gen._cpp_last_agen_word = cpp_value_ctype == 'int64_t'
     if gen._cpp_last_agen_word:
         # Plain loop, not a genexpr with a tuple-unpack target joined into a
         # string (the self-hosted trap noted at _gen_sig_params_str above).
@@ -4620,48 +4497,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
             f"    }}",
             f"    __p.closed = true;",
             f"}}",
-            # `athrow`, first half: the caller's exception staged on the
-            # promise's own exc/exc_pending channel and the frame resumed, so
-            # the throw happens at its suspension point
-            # (`{yield_awaiter}::await_resume`) and a matching `except` in the
-            # body catches it exactly like `aclose`'s GeneratorExit. A frame
-            # that never started has no suspension point to throw at: it is
-            # closed without running its body and the staged exception is
-            # rethrown to the caller by `athrow_result` (CPython's behaviour
-            # for `athrow` on a pristine async generator). A finished or
-            # closed frame is not resumed; the caller is woken so
-            # `athrow_result` reports StopAsyncIteration.
-            f"static void {base}_vt_arm_throw (void *__fp, void *__caller, int64_t __type_id, char *__msg, void *__obj) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.closed || __h.done()) {{ mojo_async_schedule_ready(__caller); return; }}",
-            f"    __p.exc = _MojoCppExc{{ __type_id, __msg, __obj }};",
-            f"    __p.exc_pending = true;",
-            f"    if (!__p.started) {{",
-            f"        __p.closed = true;",
-            f"        mojo_async_schedule_ready(__caller);",
-            f"        return;",
-            f"    }}",
-            f"    __p.continuation = std::coroutine_handle<>::from_address(__caller);",
-            f"    mojo_async_schedule_ready(__fp);",
-            f"}}",
-            # `athrow`, second half: the outcome, read off the same promise
-            # fields `anext_result` uses. A staged exception here is one the
-            # generator let escape its body (the injected one, or one its
-            # handler raised) -- `unhandled_exception` staged it -- so it is
-            # rethrown into the awaiting body. No staged exception and a done
-            # frame means the generator caught the throw and returned (or was
-            # already finished): StopAsyncIteration, as `anext` raises on
-            # exhaustion. Otherwise it yielded from its handler and the
-            # yielded word is the result.
-            f"static int64_t {base}_vt_athrow_result (void *__fp) {{",
-            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
-            f"    {promise} &__p = __h.promise();",
-            f"    if (__p.exc_pending) {{ __p.exc_pending = false; throw __p.exc; }}",
-            f"    if (__p.closed || __h.done()) {{ throw _MojoCppExc{{ (int64_t){gen._exc_type_id('StopAsyncIteration')}, nullptr, nullptr }}; }}",
-            f"    return (int64_t)__p.current_value;",
-            f"}}",
-            f"static const MojoAgenVt {base}_vt = {{ &{base}_vt_arm, &{base}_vt_result, &{base}_vt_destroy, &{base}_vt_arm_close, &{base}_vt_close_result, &{base}_vt_arm_throw, &{base}_vt_athrow_result }};",
+            f"static const MojoAgenVt {base}_vt = {{ &{base}_vt_arm, &{base}_vt_result, &{base}_vt_destroy, &{base}_vt_arm_close, &{base}_vt_close_result }};",
             # `{base}_start`: the value constructor, C-ABI so a consumer in
             # any translation unit (or the C side of this one) can call it.
             # The coroutine is created suspended (initial_suspend), so nothing

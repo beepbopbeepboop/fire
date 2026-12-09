@@ -1783,16 +1783,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         else:
             t = gen._new_val(ctype, f'{gen._env_param}->{gimple_ctypes._c_field_name(name)}')
         return ctype, t
-    # A module namespace alias (`import M as A` / `import M`), visible as a
-    # marker in this lexical scope but not a local/capture here. Lifted
-    # closures are emitted before their enclosing function body, so a
-    # function-body import recorded only when that body runs is absent from
-    # the closure's var_types; answer the marker value so member access and
-    # module-qualified calls resolve (see CODEGEN_selfhost_link_two_unqualified_calls).
-    if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
-        t = gen._new_temp('int64_t')
-        gen._emit(f"  {t} = (int64_t)0;  /* module marker: {name} */")
-        return 'int64_t', t
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's
     # own synthesized accessor, instead of falling through to the
@@ -6115,427 +6105,6 @@ def _fw_param_evidenced(gen, name) -> bool:
     return True
 
 
-def callee_ret_key(gen, node):
-    """The key a call site names its callee by in the return-annotation
-    tables (`gen._return_ann_slot_types`, `gen._fw_return_fns`): a free
-    function's bare name, or a struct method's `Struct_method`. None for any
-    other callee shape, and for a name a local binding shadows (a closure or
-    variable named like a function is not that function)."""
-    if not isinstance(node, gimple_ctypes.CallExpr):
-        return None
-    _fn = node.func
-    if isinstance(_fn, gimple_ctypes.IdentExpr):
-        _n = _as_str(_fn.name)
-        if _n in (getattr(gen, 'var_types', None) or {}):
-            return None
-        return _n
-    if isinstance(_fn, gimple_ctypes.MemberExpr):
-        _rt = _as_str(gen._quick_type(_fn.obj))
-        if gimple_ctypes.TypeLattice.ends_in_star(_rt):
-            return _rt[:-2].strip() + '_' + _as_str(_fn.member)
-    return None
-
-
-def _fw_rebound_names(body: list) -> set:
-    """Every name the statement list `body` may (re)bind, anywhere in it,
-    nested defs included. Conservative by construction: a name listed here is
-    never treated as an fw parameter in a return expression. A `match` binds
-    captures this walk does not model, so it reports `'*'` (every name)."""
-    _names: set = set()
-    for _st in body:
-        for _n in gimple_exprtypes._walk_ast(_st):
-            if isinstance(_n, (AssignStmt, AugAssignStmt)):
-                _names |= _idents_in(_n.target)
-            elif isinstance(_n, MultiAssignStmt):
-                for _t in _n.targets:
-                    _names |= _idents_in(_t)
-            elif isinstance(_n, (ForStmt, ComptimeForStmt)):
-                _names |= _idents_in(_n.target)
-            elif isinstance(_n, (VarDecl, WalrusExpr)):
-                _names.add(_as_str(_n.name))
-            elif isinstance(_n, WithItem):
-                _names |= _idents_in(_n.alias)
-            elif isinstance(_n, ExceptHandler):
-                _names.add(_as_str(_n.name))
-            elif isinstance(_n, (GlobalStmt, NonlocalStmt)):
-                for _g in _n.names:
-                    _names.add(_as_str(_g))
-            elif isinstance(_n, FunctionDef):
-                _names.add(_as_str(_n.name))
-                for _pn, _pt in _n.params:
-                    _names.add(_as_str(_pn))
-            elif isinstance(_n, LambdaExpr):
-                for _pn, _pd in _n.params:
-                    _names.add(_as_str(_pn))
-            elif isinstance(_n, Generator):
-                _names.add(_as_str(_n.target))
-            elif isinstance(_n, MatchStmt):
-                _names.add('*')
-    return _names
-
-
-def _idents_in(node) -> set:
-    """Every IdentExpr name inside `node` (a store target, a comprehension
-    clause): the over-approximation the rebinding census wants."""
-    _out: set = set()
-    for _n in gimple_exprtypes._walk_ast(node):
-        if isinstance(_n, gimple_ctypes.IdentExpr):
-            _out.add(_as_str(_n.name))
-    return _out
-
-
-def _fw_return_params(gen, key: str, fd):
-    """The fw-annotated parameters of a function whose return candidacy is
-    worth checking, as `{name: True}`, or None when the function cannot be a
-    fw-returning callee at all: not `-> <fixed-width dtype>`, a generator,
-    async, decorated, or generic. A parameter is excluded when the body
-    rebinds it, a convention is written on it, or the call-site-evidence
-    tables already demoted it (the same demotion `_fw_param_evidenced`
-    applies at lowering)."""
-    if fd.is_generator or fd.is_async or fd.decorators or fd.comptime_params:
-        return None
-    if _as_str(fd.return_type) not in _FW_INT_DTYPE_ANN:
-        return None
-    _rebound = _fw_rebound_names(fd.body)
-    if '*' in _rebound:
-        return None
-    _dem_s = _as_dict(getattr(gen, '_int64_may_hold_str', None) or {})
-    _dem_f = _as_dict(getattr(gen, '_int64_may_hold_float', None) or {})
-    _demoted = set()
-    if key in _dem_s:
-        _demoted |= _as_set(_dem_s[key])
-    if key in _dem_f:
-        _demoted |= _as_set(_dem_f[key])
-    _pm = {}
-    for _pn, _pt in fd.params:
-        _n = _as_str(_pn)
-        if _as_str(_pt) not in _FW_INT_DTYPE_ANN:
-            continue
-        if _n in _rebound or _n in _demoted or (fd.param_convs or {}).get(_n):
-            continue
-        _pm[_n] = True
-    return _pm
-
-
-def _fw_return_expr_ok(node, pm: dict, owner, live: set) -> bool:
-    """Is this `return` value fw by construction, given the parameters `pm`
-    (fw-annotated, unrebound) and the callees `live` (fw-returning under the
-    current fixpoint assumption)? Conservative: a literal that fits int64, an
-    fw parameter, `+ - * &` of two such values, or a call to a live callee.
-    Anything else -- a local, a non-fw operator, a bignum-capable expression --
-    answers False, which keeps the callee OUT of the registry."""
-    if isinstance(node, gimple_ctypes.IntLiteral):
-        return -0x8000000000000000 <= node.value <= 0x7FFFFFFFFFFFFFFF
-    if isinstance(node, gimple_ctypes.IdentExpr):
-        return _as_str(node.name) in pm
-    if isinstance(node, gimple_ctypes.BinaryOp):
-        if _as_str(node.op) not in ('+', '-', '*', '&'):
-            return False
-        return (_fw_return_expr_ok(node.left, pm, owner, live)
-                and _fw_return_expr_ok(node.right, pm, owner, live))
-    if isinstance(node, gimple_ctypes.CallExpr):
-        if node.kwargs:
-            return False
-        _fn = node.func
-        if isinstance(_fn, gimple_ctypes.IdentExpr):
-            return _as_str(_fn.name) in live
-        if (isinstance(_fn, gimple_ctypes.MemberExpr) and owner is not None
-                and isinstance(_fn.obj, gimple_ctypes.IdentExpr)
-                and _as_str(_fn.obj.name) == 'self'):
-            return owner + '_' + _as_str(_fn.member) in live
-    return False
-
-
-def record_fw_return_fns(gen, all_functions: list, all_structs: list,
-                         imported_stmts=(), imported_structs=()) -> None:
-    """BUG-2026-035 follow-up (CODEGEN_fw_provenance_call_returns): publish
-    `gen._fw_return_fns`, the callees whose `-> <fixed-width dtype>` result
-    is a plain int64 word at every call site, so `_fw_evidenced_operand`'s
-    source 6 can treat a call to one as fw evidence (case29's outer `+`).
-
-    The annotation alone is NOT trusted. A body may return a value it built
-    unboxed-unsafe (a local that grew past 2**63 is a box handle), and a
-    native add on that handle is wrong. So a callee is registered only when
-    EVERY `return` in its own body is fw by construction (`_fw_return_expr_ok`),
-    and the set is the greatest fixpoint of that rule: start with every
-    eligible callee, drop any whose returns are not fw under the remaining
-    set, repeat. Sound for terminating calls: by induction on call depth, a
-    returned value of a member of the final set is an int64 word.
-
-    Runs after the call-site demotion tables are complete (`_int64_may_hold_*`)
-    and before any body is lowered, so the parameter evidence it reads is the
-    evidence lowering will read. Keys match `callee_ret_key`.
-
-    `all_functions` / `all_structs` are the whole closure this gen lowers
-    (own module plus, on the do_imports / link_imports paths, every inlined
-    import), so an IMPORTED callee is registered under the same bare key a
-    `from X import f` call site names it by, and an imported struct's method
-    under its `Struct_method` key. `imported_stmts` / `imported_structs` are
-    the imported subsets of those lists: they tag which entries are imported
-    definitions, published separately as `gen._fw_return_imported_fns`. The
-    module-qualified spelling (`M.f(...)`) is evidence ONLY for an imported
-    definition: in a compile that does not inline `M` (a dylib extern, a
-    per-file `--dump`), the bare member name could coincide with an own fw
-    def of the same name, and borrowing that def's evidence for the extern
-    callee would be unsound. A name defined by two distinct nodes (a homonym
-    in another module, a redefinition) is dropped; the same node listed twice
-    (a closure list can repeat a module's statements) is one definition."""
-    _entries = []
-    _by_key: dict = {}
-    # Imported sources first, so a node listed in both an imported list and
-    # the full closure keeps its imported tag. Dedup is by node identity
-    # within the key's bucket: the same FunctionDef object listed twice is
-    # one definition, two distinct nodes under one key are a homonym pair no
-    # call site may evidence.
-    _sources = [(imported_stmts, False, True),
-                (imported_structs, True, True),
-                (all_functions, False, False),
-                (all_structs, True, False)]
-    for _src, _is_structs, _imp in _sources:
-        for _s in _src:
-            _fds = []
-            if _is_structs:
-                _owner = _as_str(_s.name)
-                for _m in (_s.methods or []):
-                    _fds.append((_owner + '_' + _as_str(_m.name), _m, _owner))
-            elif isinstance(_s, FunctionDef):
-                _fds.append((_as_str(_s.name), _s, None))
-            else:
-                continue
-            for _key, _fd, _own in _fds:
-                _bucket = _by_key.setdefault(_key, [])
-                _dup = False
-                for _seen in _bucket:
-                    if _seen is _fd:
-                        _dup = True
-                        break
-                if _dup:
-                    continue
-                _bucket.append(_fd)
-                _entries.append((_key, _fd, _own, _imp))
-    _cand: dict = {}
-    for _key, _fd, _own, _imp in _entries:
-        if len(_by_key[_key]) != 1:
-            continue
-        _pm = _fw_return_params(gen, _key, _fd)
-        if _pm is not None:
-            _cand[_key] = (_fd, _own, _pm, _imp)
-    _changed = True
-    while _changed:
-        _changed = False
-        _live = set(_cand.keys())
-        for _key in list(_cand.keys()):
-            _fd, _own, _pm, _imp = _cand[_key]
-            if not _fw_returns_ok(_fd, _pm, _own, _live):
-                del _cand[_key]
-                _changed = True
-    gen._fw_return_fns = set(_cand.keys())
-    _imp_fns = set()
-    for _key, _val in _cand.items():
-        if _val[3]:
-            _imp_fns.add(_key)
-    gen._fw_return_imported_fns = _imp_fns
-
-
-def _fw_returns_ok(fd, pm: dict, owner, live: set) -> bool:
-    """Every `return` in `fd`'s OWN body (nested defs excluded) is fw, and no
-    bare `return` (a fixed-width function must return a value)."""
-    for _st in fd.body:
-        for _n in gimple_exprtypes._walk_own_body(_st):
-            if isinstance(_n, ReturnStmt):
-                if _n.value is None:
-                    return False
-                if not _fw_return_expr_ok(_n.value, pm, owner, live):
-                    return False
-    return True
-
-
-def _fw_return_module_member_key(gen, node):
-    """The bare member name of a module-qualified call (`M.f(...)`,
-    `pkg.M.f(...)`) whose qualifier is a registered module alias, or None.
-    A root name a local binding shadows is a struct receiver, not a module:
-    `callee_ret_key` owns that spelling. Deliberately separate from
-    `callee_ret_key` (whose bare/struct keys the tuple-slot table also reads):
-    a module member is fw evidence only through the imported-definition set
-    `_fw_return_call_evidenced` consults, never through a same-named own def."""
-    if not isinstance(node, gimple_ctypes.CallExpr):
-        return None
-    _fn = node.func
-    if not isinstance(_fn, gimple_ctypes.MemberExpr):
-        return None
-    _parts = [_as_str(_fn.member)]
-    _obj = _fn.obj
-    while isinstance(_obj, gimple_ctypes.MemberExpr):
-        _parts.append(_as_str(_obj.member))
-        _obj = _obj.obj
-    if not isinstance(_obj, gimple_ctypes.IdentExpr):
-        return None
-    _root = _as_str(_obj.name)
-    if _root in (getattr(gen, 'var_types', None) or {}):
-        return None
-    _parts.append(_root)
-    _parts.reverse()
-    # `_parts` is [root, *intermediate attrs, member]; the qualifier whose
-    # alias registration proves `M` a module namespace is everything but the
-    # final member (`pkg.M` for `pkg.M.f(...)`).
-    _mod = _parts[0]
-    for _pi in range(1, len(_parts) - 1):
-        _mod = _mod + '.' + _parts[_pi]
-    if _mod not in (getattr(gen, '_module_alias_names', None) or ()):
-        return None
-    return _as_str(_fn.member)
-
-
-def _fw_return_call_evidenced(gen, node) -> bool:
-    """Is this CallExpr a call to a callee the fixpoint registered as
-    fw-returning (`record_fw_return_fns`)? The call's result is then a
-    contract value, like a fixed-width parameter."""
-    _key = callee_ret_key(gen, node)
-    if _key is not None:
-        _reg = getattr(gen, '_fw_return_fns', None)
-        if _reg is not None and _key in _reg:
-            return True
-    _mkey = _fw_return_module_member_key(gen, node)
-    if _mkey is None:
-        return False
-    _imp_reg = getattr(gen, '_fw_return_imported_fns', None)
-    if _imp_reg is None:
-        return False
-    return _mkey in _imp_reg
-
-
-def _fw_member_struct_of(gen, node):
-    """The struct name a MemberExpr receiver PROVES, or '' when it proves
-    none. `self.x` resolves through `_current_struct_name` (the struct whose
-    method body is being lowered); `other.x` resolves through the receiver
-    name's recorded var type (`Store *` -> `Store`). A receiver that is
-    neither (a subscript, a call result, an unbound name) resolves to '' —
-    the caller must then answer the CONSERVATIVE side (a field READ is not
-    evidenced; a field STORE demotes by member name, the census's
-    name-based over-approximation)."""
-    _obj = node.obj
-    if not isinstance(_obj, gimple_ctypes.IdentExpr):
-        return ''
-    _on = _as_str(_obj.name)
-    if _on == 'self':
-        # A real struct method: `_current_struct_name` is the struct whose
-        # body is being lowered. A free function annotated `self: S` (the
-        # game's `_idx_slot` shape) is not a StructDef method, so that is
-        # empty there — fall through to the receiver's recorded var type,
-        # which is `S *` in both spellings.
-        _csn = _as_str(getattr(gen, '_current_struct_name', '') or '')
-        if _csn:
-            return _csn
-    _vt = getattr(gen, 'var_types', None) or {}
-    if _on not in _vt:
-        return ''
-    return gimple_exprtypes._struct_name_of(_as_str(_vt[_on]))
-
-
-def _fw_field_read_evidenced(gen, node) -> bool:
-    """Positive evidence source 7 (BUG CODEGEN_fw_provenance_struct_fields):
-    a read of a struct field whose ANNOTATION is a fixed-width dtype
-    (`_FW_INT_DTYPE_ANN`) and which no store has demoted.
-
-    The annotation is the contract — the same argument `_fw_param_evidenced`
-    makes for annotated parameters: real Mojo refuses an out-of-dtype value
-    at the field store, so a bignum 'I' box never reaches an `Int64`-annotated
-    field in a well-typed program, and the read's word is a plain int64 by
-    contract. The demotion set (`_fw_field_demoted`) is the dynamic-code
-    half of the same contract: a bignum (or any non-plain value) stored into
-    the field by ANY store in the program — the pre-lowering census sees
-    every store before any body is emitted, so a read in an earlier function
-    cannot miss a later function's demoting store — clears the evidence and
-    the read keeps the overflow-checked helper (which answers the bignum).
-
-    Bare-`Int` fields are NOT evidenced (the merged f36675051 semantic call:
-    `Int` is the interpreter's unbounded int), so a `blocks_base: Int` field
-    stays on the helper until it is annotated `Int64`."""
-    _sn = _fw_member_struct_of(gen, node)
-    if not _sn:
-        return False
-    _key = _sn + '.' + _as_str(node.member)
-    _dem = getattr(gen, '_fw_field_demoted', None)
-    if _dem is not None and _key in _dem:
-        return False
-    # A `.get` miss is a boxed None on the self-hosted path (see
-    # `_fw_param_evidenced`); the membership test below is the safe form —
-    # a boxed non-annotation is simply not in the set.
-    _ann = _as_str((getattr(gen, '_field_annotations', None) or {}).get(_key, ''))
-    return _ann in _FW_INT_DTYPE_ANN
-
-
-def _fw_field_store_plain(gen, value_node, v) -> bool:
-    """Is the value being stored into a struct field provably a plain int64
-    word? The field-store hook's predicate — deliberately the SAME evidence
-    vocabulary as the read side (source 7) plus the store hook's own arms:
-
-      * an fw temp (the value was produced by fw arithmetic/cast — the native
-        `+ - *` arm, a contract-side bitwise op, an int-scalar cast);
-      * `_fw_store_evidence` (an fw local or fw-annotated param READ — the
-        stored word IS that proven plain int64);
-      * a source-7 field read (the stored word is another fw field's plain
-        word — the `self.x = self.y` chain);
-      * a compile-time constant that fits int64 (the field's annotation is
-        the contract: an in-dtype literal store keeps it, unlike the locals
-        rule where a constant store drops provenance — a field annotated
-        `Int64` and stored `5` still holds a plain in-contract word, the
-        same way an `Int64` parameter called with `5` does).
-
-    Everything else — a call result, a bignum producer, a dynamic expression,
-    a may-hold-str param — is NOT plain: the hook demotes the field."""
-    if v in gen._fw_temps:
-        return True
-    if _fw_store_evidence(gen, value_node, v):
-        return True
-    if isinstance(value_node, gimple_ctypes.MemberExpr) \
-            and _fw_field_read_evidenced(gen, value_node):
-        return True
-    _cv = _eval_const_int_fold(gen, value_node)
-    if (_cv is not None and isinstance(_cv, int)
-            and not isinstance(_cv, bool)
-            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
-        return True
-    return False
-
-
-def _fw_note_field_store(gen, struct_name, member, value_node, v) -> None:
-    """The field-store hook (BUG CODEGEN_fw_provenance_struct_fields step 3):
-    a store whose value is not provably plain demotes the field, so every
-    later read of it loses source-7 evidence and keeps the helper — the
-    `_write_dest` central-discard reasoning applied to fields. MONOTONE: a
-    plain store never re-asserts (the census may have demoted the field on a
-    store this call site cannot see, and an fw name that takes a non-fw store
-    loses its mark until proven again — the same conservative direction the
-    locals hook takes). Gated on the field being fw-ANNOTATED: a demotion of
-    an unannotated field would be a no-op the read side never consults."""
-    _sn = _as_str(struct_name)
-    if not _sn:
-        return
-    _key = _sn + '.' + _as_str(member)
-    _ann = _as_str((getattr(gen, '_field_annotations', None) or {}).get(_key, ''))
-    if _ann not in _FW_INT_DTYPE_ANN:
-        return
-    if not _fw_field_store_plain(gen, value_node, v):
-        gen._fw_field_demoted.add(_key)
-
-
-def _fw_note_field_store_force(gen, struct_name, member) -> None:
-    """Demote the field unconditionally — the AugAssign twin for ops whose
-    result can be a box even with plain operands (`s.f //= a` with
-    `a == -1` and `f == INT64_MIN` answers a bignum through the helper, `s.f
-    /= 2` is a double, `s.f **= 2` is a bignum producer). Gated on the field
-    being fw-ANNOTATED, exactly as `_fw_note_field_store` is."""
-    _sn = _as_str(struct_name)
-    if not _sn:
-        return
-    _key = _sn + '.' + _as_str(member)
-    _ann = _as_str((getattr(gen, '_field_annotations', None) or {}).get(_key, ''))
-    if _ann not in _FW_INT_DTYPE_ANN:
-        return
-    gen._fw_field_demoted.add(_key)
-
-
 def _fw_evidenced_operand(gen, node, ctype: str, val: str,
                           allow_const: bool = True,
                           contract_side: bool = False) -> bool:
@@ -6561,7 +6130,7 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     type is a container/string is a contradiction the dynamic path must keep
     answering).
 
-    POSITIVE -- one of seven evidence sources:
+    POSITIVE -- one of five evidence sources:
       1. a compile-time constant that fits int64 (literal, comptime binding,
          folded comptime arithmetic): `_eval_const_int` is the shared folder,
          so `a * STRIDE` and `a + (N - 1)` qualify, and a too-large fold
@@ -6588,28 +6157,16 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
          `_fw_locals`: the shift arm asks whether an operand sits under a
          FIXED-WIDTH CONTRACT (where wrapping is the semantics), and a
          census-seeded name is a known constant, not a contract — it still
-         shifts unbounded;
+         shifts unbounded.
       5. a module global the whole-module scan proved fw
          (`_fw_global_read`, CODEGEN_fw_provenance_module_globals): an
          annotated fixed-width declaration whose every write in the module
          is fw-preserving. Contract-side like source 4 (it IS an
-         annotation), so it counts under `contract_side=True` too;
-      6. a call to a callee `record_fw_return_fns` registered: its
-         `-> <fixed-width dtype>` annotation holds because every return in
-         its own body is fw by construction (`_fw_return_call_evidenced`);
-      7. a read of an fw-ANNOTATED struct field no store has demoted
-         (`_fw_field_read_evidenced`, BUG CODEGEN_fw_provenance_struct_fields):
-         the annotation is the field's contract — the same argument source 2
-         makes for parameters — and `_fw_field_demoted` (the pre-lowering
-         census plus the lowering-time store hooks) withdraws it when any
-         store in the program wrote a value that is not provably plain, so a
-         bignum stored into an `Int64` field keeps the helper and answers the
-         bignum instead of going native on a box pointer.
+         annotation), so it counts under `contract_side=True` too.
 
     Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
-    literal-initialized locals, which is flow/20's shape), and a call to an
-    UNREGISTERED callee (an unannotated one, or one whose body can return a
-    bignum box -- the annotation alone is not trusted)."""
+    literal-initialized locals, which is flow/20's shape), and call results
+    (the callee's return annotation is not tracked here -- a follow-up)."""
     # Negative evidence first.
     if (gen._word_is_dyn(val) or gen._word_is_tagged(val)
             or gen._word_may_be_box(val) or gen._word_is_mixed_field(val)):
@@ -6627,11 +6184,6 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
             return True
     # Positive evidence 3: an fw-evidenced operation's temp.
     if val in gen._fw_temps:
-        return True
-    # Positive evidence 6: a call to a callee the definer's fixpoint proved
-    # fw-returning (`record_fw_return_fns`): its result is a contract value,
-    # exactly as a fixed-width parameter is.
-    if _fw_return_call_evidenced(gen, node):
         return True
     if isinstance(node, gimple_ctypes.IdentExpr):
         _n = _as_str(node.name)
@@ -6667,11 +6219,6 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
             return True
         # Positive evidence 2: a fixed-width-dtype-annotated parameter.
         return _fw_param_evidenced(gen, _n)
-    if isinstance(node, gimple_ctypes.MemberExpr):
-        # Positive evidence 7: an fw-annotated struct field read no store has
-        # demoted (`_fw_field_read_evidenced` — the annotation is the field's
-        # contract, the same argument source 2 makes for parameters).
-        return _fw_field_read_evidenced(gen, node)
     return False
 
 
@@ -6689,11 +6236,6 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
     if _at and (gimple_ctypes.TypeLattice.ends_in_star(_at)
                 or gimple_ctypes.TypeLattice.is_char(_at)):
         return False
-    # A call to a fw-returning callee: its `-> <fixed-width dtype>` return is
-    # the callee's contract (`record_fw_return_fns`), exactly as a parameter's
-    # annotation is the caller's.
-    if _fw_return_call_evidenced(gen, node):
-        return True
     # Positive evidence 2: a fixed-width-dtype-annotated parameter.
     if isinstance(node, gimple_ctypes.IdentExpr):
         _n = _as_str(node.name)
@@ -6704,12 +6246,6 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
         if _fw_global_read(gen, _n):
             return True
         return _fw_param_evidenced(gen, _n)
-    if isinstance(node, gimple_ctypes.MemberExpr):
-        # Source 7: an fw-annotated struct field read is fixed-width by
-        # ANNOTATION (the contract side), exactly as an annotated parameter
-        # is — the `+ - *` arm's contract gate accepts it, so
-        # `self.blocks_base + base` goes native once the field is undemoted.
-        return _fw_field_read_evidenced(gen, node)
     return False
 
 
@@ -7927,85 +7463,6 @@ def _lbt_word_arith_arm(gen, lv: str, rv: str, c_op: str) -> tuple[str, str]:
     return 'int64_t', _nt
 
 
-def _lbt_ordering_exact(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tuple[str, str]:
-    """`a < b` and the other orderings where a side may be a box or a dynamic word: compares exactly through `mojo_cmp_ord`, so a big int against a float is never rounded.
-
-    One arm of `_lower_binary_tail`, which tests the condition and calls this."""
-    # A STATICALLY-double operand holds IEEE bits in its word, and an
-    # int64_t call parameter would truncate them at the call boundary
-    # (`2 ** 100 > 9007199254740992.0` compared the truncated integer;
-    # a NaN compared as whatever the conversion produced). `mojo_box_from_double`
-    # makes it the 'd' box the helper's exact int-vs-float arm reads —
-    # CPython compares an int and a float exactly, and NaN is False for
-    # every ordering.
-    _olv, _orv = lv, rv
-    # A MAYBE-NONE word (a live-row slot read: `mojo_list_get_boxed` answers a
-    # raw int for an int slot and a None box for a None slot) is admitted to
-    # this arm. Its None box is answered first by `_none_arith_guard`, the
-    # TypeError CPython raises, so a None slot never compares as 0. Without
-    # this the `vals[0] > vals[1]` on `[2**53 + 1, 2.0**53]` fell to the
-    # generic tail and compared the ROUNDED values.
-    if gen._word_is_maybe_none(lv):
-        _olv = _none_arith_guard(gen, op, lv, _numeric_type_name(rt), 1)
-    if gen._word_is_maybe_none(rv):
-        _orv = _none_arith_guard(gen, op, rv, _numeric_type_name(lt), 0)
-    if (gimple_ctypes.TypeLattice.is_double(lt)
-            or gimple_ctypes.TypeLattice.is_c_float(lt)):
-        _olv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                              [('double', lv)])
-    if (gimple_ctypes.TypeLattice.is_double(rt)
-            or gimple_ctypes.TypeLattice.is_c_float(rt)):
-        _orv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                              [('double', rv)])
-    _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                           [('int64_t', _olv), ('int64_t', _orv),
-                            ('int64_t', str(_ORD_CMP_OPS[op]))])
-    _ocmp = gen._new_temp('_Bool')
-    build.assign(gen, f'{_ocmp}', f'{_ordv} != 0')
-    return '_Bool', _ocmp
-
-
-def _lbt_int_float_cmp(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tuple[str, str]:
-    """`a < b` / `a == b` (and the other comparisons) between an integer word and a statically-double operand: routed through `mojo_cmp_ord` / `mojo_box_eq`, which compare exactly.
-
-    One arm of `_lower_binary_tail`, which tests the condition and calls this."""
-    # Keep SOURCE order: `mojo_cmp_ord(a, b, op)` computes a OP b for
-    # either kind layout (its 'd' arm negates the int-first three-way
-    # when the double is on the left), so a double-left source must
-    # reach it double-first. The previous spelling swapped to
-    # int-first while keeping the source operator, inverting every
-    # double-left ordering (`1e-9 > 0` answered False, and the
-    # comprehension filter `v < 0` over double-coerced elements kept
-    # the positives). Each side is prepared in place, exactly as the
-    # may-be-box ordering arm above does: a statically-double operand
-    # becomes the 'd' box the helper's exact arm reads (raw IEEE bits
-    # in an int64_t call parameter would truncate at the boundary),
-    # an int operand is already a word.
-    _lv = lv
-    if gimple_ctypes.TypeLattice.is_double(lt):
-        _lv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
-    elif not gimple_ctypes.TypeLattice.is_word(lt):
-        _lv = gen._cast('int64_t', lv)
-    _rv = rv
-    if gimple_ctypes.TypeLattice.is_double(rt):
-        _rv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
-    elif not gimple_ctypes.TypeLattice.is_word(rt):
-        _rv = gen._cast('int64_t', rv)
-    if op in ('<', '<=', '>', '>='):
-        _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                               [('int64_t', _lv), ('int64_t', _rv),
-                                ('int64_t', str(_ORD_CMP_OPS[op]))])
-        _t = gen._new_temp('_Bool')
-        build.assign(gen, f'{_t}', f'{_ordv} != 0')
-    else:  # ==, !=
-        _eqv = gen._call_expr('int', 'mojo_box_eq',
-                              [('int64_t', _lv), ('int64_t', _rv)])
-        _t = gen._new_temp('_Bool')
-        _cmp = '!= 0' if op == '==' else '== 0'
-        build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
-    return '_Bool', _t
-
-
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -8097,34 +7554,15 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # None box to 0 and keeps a double box as its address, so both answers
     # were wrong (measured: `contains_zero` in
     # flow/12_early_return_loop.py over `[None, 1]` and `[1, 0.0, 2]`).
-    # A boxed word beside a STATICALLY double operand is the same question:
-    # `vals[0] == 9007199254740992.0` on a mixed `[2**53 + 1, 2.0**53]` list
-    # reached the C `==` on the box's double read, which rounded the int slot
-    # and answered True. The double is boxed with `mojo_box_from_double`, so
-    # `mojo_box_eq` compares int against double exactly (CPython's rule). Only
-    # the boxed side may carry the word kinds; a str/container beside a double
-    # is not this arm, and both-double stays out.
-    _eq_dbl_l = (gimple_ctypes.TypeLattice.is_double(lt)
-                 or gimple_ctypes.TypeLattice.is_c_float(lt))
-    _eq_dbl_r = (gimple_ctypes.TypeLattice.is_double(rt)
-                 or gimple_ctypes.TypeLattice.is_c_float(rt))
-    _eq_side_ok_l = (_eq_dbl_l or gimple_ctypes.TypeLattice.is_word(lt)
-                     or gimple_ctypes.TypeLattice.is_int_word_or_bool(lt))
-    _eq_side_ok_r = (_eq_dbl_r or gimple_ctypes.TypeLattice.is_word(rt)
-                     or gimple_ctypes.TypeLattice.is_int_word_or_bool(rt))
     if (op in ('==', '!=')
-            and _eq_side_ok_l and _eq_side_ok_r
-            and not (_eq_dbl_l and _eq_dbl_r)
+            and (gimple_ctypes.TypeLattice.is_word(lt)
+                 or gimple_ctypes.TypeLattice.is_int_word_or_bool(lt))
+            and (gimple_ctypes.TypeLattice.is_word(rt)
+                 or gimple_ctypes.TypeLattice.is_int_word_or_bool(rt))
             and (gen._word_may_be_box(lv) or gen._word_is_tagged(lv)
                  or gen._word_may_be_box(rv) or gen._word_is_tagged(rv))):
-        if _eq_dbl_l:
-            _be_l = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
-        else:
-            _be_l = lv if gimple_ctypes.TypeLattice.is_word(lt) else gen._to_int64(lt, lv)
-        if _eq_dbl_r:
-            _be_r = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
-        else:
-            _be_r = rv if gimple_ctypes.TypeLattice.is_word(rt) else gen._to_int64(rt, rv)
+        _be_l = lv if gimple_ctypes.TypeLattice.is_word(lt) else gen._to_int64(lt, lv)
+        _be_r = rv if gimple_ctypes.TypeLattice.is_word(rt) else gen._to_int64(rt, rv)
         # An untyped list element read keeps its None as the box here (see the
         # subscript arm), so `items[i] == None` compares box with box.
         _keep_map = getattr(gen, '_untyped_keep_none', None) or {}
@@ -8297,13 +7735,35 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                  or gen._word_is_dyn(lv) or gen._word_is_dyn(rv))
             and not gen._is_none_literal(left_node)
             and not gen._is_none_literal(right_node)
-            and not (gen._word_is_refs_none(lv) or gen._word_is_refs_none(rv))
+            and not (gen._word_is_refs_none(lv) or gen._word_is_maybe_none(lv)
+                     or gen._word_is_refs_none(rv) or gen._word_is_maybe_none(rv))
             and not (gimple_ctypes.TypeLattice.is_cstr(lt) or gimple_ctypes.TypeLattice.is_cstr(rt)
                      or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(lv)))
                      or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(rv))))
             and _eq_operand_kind(gen, left_node, lt, lv) is None
             and _eq_operand_kind(gen, right_node, rt, rv) is None):
-        return _lbt_ordering_exact(gen, op, lt, lv, rt, rv)
+        # A STATICALLY-double operand holds IEEE bits in its word, and an
+        # int64_t call parameter would truncate them at the call boundary
+        # (`2 ** 100 > 9007199254740992.0` compared the truncated integer;
+        # a NaN compared as whatever the conversion produced). `mojo_box_from_double`
+        # makes it the 'd' box the helper's exact int-vs-float arm reads —
+        # CPython compares an int and a float exactly, and NaN is False for
+        # every ordering.
+        _olv, _orv = lv, rv
+        if (gimple_ctypes.TypeLattice.is_double(lt)
+                or gimple_ctypes.TypeLattice.is_c_float(lt)):
+            _olv = gen._call_expr('int64_t', 'mojo_box_from_double',
+                                  [('double', lv)])
+        if (gimple_ctypes.TypeLattice.is_double(rt)
+                or gimple_ctypes.TypeLattice.is_c_float(rt)):
+            _orv = gen._call_expr('int64_t', 'mojo_box_from_double',
+                                  [('double', rv)])
+        _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                               [('int64_t', _olv), ('int64_t', _orv),
+                                ('int64_t', str(_ORD_CMP_OPS[op]))])
+        _ocmp = gen._new_temp('_Bool')
+        build.assign(gen, f'{_ocmp}', f'{_ordv} != 0')
+        return '_Bool', _ocmp
     # A tagged word beside an integer under comparison: the comparison
     # counterpart to `_tagged_arith_select` (select by box kind).
     _tcmp_t, _tcmp_v = _tagged_cmp_select(gen, op, left_node, lt, lv, right_node, rt, rv)
@@ -9386,7 +8846,41 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     if (op in gimple_ctypes._CMP_OPS
             and ((gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_double(rt))
                  or (gimple_ctypes.TypeLattice.is_double(lt) and gimple_ctypes.TypeLattice.is_int_word(rt)))):
-        return _lbt_int_float_cmp(gen, op, lt, lv, rt, rv)
+        # Keep SOURCE order: `mojo_cmp_ord(a, b, op)` computes a OP b for
+        # either kind layout (its 'd' arm negates the int-first three-way
+        # when the double is on the left), so a double-left source must
+        # reach it double-first. The previous spelling swapped to
+        # int-first while keeping the source operator, inverting every
+        # double-left ordering (`1e-9 > 0` answered False, and the
+        # comprehension filter `v < 0` over double-coerced elements kept
+        # the positives). Each side is prepared in place, exactly as the
+        # may-be-box ordering arm above does: a statically-double operand
+        # becomes the 'd' box the helper's exact arm reads (raw IEEE bits
+        # in an int64_t call parameter would truncate at the boundary),
+        # an int operand is already a word.
+        _lv = lv
+        if gimple_ctypes.TypeLattice.is_double(lt):
+            _lv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
+        elif not gimple_ctypes.TypeLattice.is_word(lt):
+            _lv = gen._cast('int64_t', lv)
+        _rv = rv
+        if gimple_ctypes.TypeLattice.is_double(rt):
+            _rv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
+        elif not gimple_ctypes.TypeLattice.is_word(rt):
+            _rv = gen._cast('int64_t', rv)
+        if op in ('<', '<=', '>', '>='):
+            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                                   [('int64_t', _lv), ('int64_t', _rv),
+                                    ('int64_t', str(_ORD_CMP_OPS[op]))])
+            _t = gen._new_temp('_Bool')
+            build.assign(gen, f'{_t}', f'{_ordv} != 0')
+        else:  # ==, !=
+            _eqv = gen._call_expr('int', 'mojo_box_eq',
+                                  [('int64_t', _lv), ('int64_t', _rv)])
+            _t = gen._new_temp('_Bool')
+            _cmp = '!= 0' if op == '==' else '== 0'
+            build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
+        return '_Bool', _t
 
     # Type system: Check BIT_WIDTH_PRESERVATION for arithmetic ops
     # `a | b` where either operand is a real MojoDict* is Dict.__or__ (key

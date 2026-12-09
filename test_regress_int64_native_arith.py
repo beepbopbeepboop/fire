@@ -445,62 +445,6 @@ def main():
 ''',
      'True\nFalse\nTrue\n633825300114114700748351602688\n-5\n',
      ['mojo_cmp_ord'], []),
-    # --- bignum through an UNANNOTATED PARAMETER -------------------------
-    # `cmp2(-2 ** 100, 5)` compared the two words NATIVELY inside cmp2: the
-    # 'I' box arriving in the parameter slot was never marked may-be-box
-    # (both arguments classify as plain scalars), so the ordering gate
-    # never fired and the comparison answered by the box's heap ADDRESS
-    # (exit 0) — while arithmetic through `mojo_mul_word` stayed exact.
-    # The call-site evidence pass marks such a parameter boxed (free
-    # function, method and keyword shapes alike), a FORWARDING call keeps
-    # the box verbatim instead of `mojo_unbox_plain`-ing it to its low
-    # 64 bits, and the small-int call beside the big one still answers on
-    # the plain word.
-    ("bignum_param_order_cmp", '''\
-def cmp2(a, b):
-    return a < b
-
-
-def ge0(a):
-    return a >= 0
-
-
-def hole(a):
-    if a > 100:
-        a = 5
-    return a * 2
-
-
-def fwd(a):
-    return cmp2(a, 5)
-
-
-def kw(a=1):
-    return a < 0
-
-
-struct Box:
-    def lt(self, other):
-        return other < 5
-
-
-def main():
-    print(cmp2(-2 ** 100, 5))
-    print(cmp2(5, -2 ** 100))
-    print(ge0(-2 ** 100))
-    print(ge0(2 ** 100))
-    print(hole(-2 ** 100))
-    print(hole(4))
-    print(fwd(-2 ** 100))
-    print(fwd(3))
-    print(Box().lt(-2 ** 100))
-    print(Box().lt(3))
-    print(kw(a=-2 ** 100))
-    print(kw(a=7))
-''',
-     'True\nFalse\nFalse\nTrue\n-2535301200456458802993406410752\n8\n'
-     'True\nTrue\nTrue\nTrue\nTrue\nFalse\n',
-     ['mojo_cmp_ord'], []),
     # --- int-vs-float ordering: operand order must survive the exact
     # comparison routing (the int-float operand-swap bug). The exact
     # int-vs-float arm swapped a double-left comparison to int-first
@@ -586,28 +530,6 @@ main()
      '[-1, -1000]\n[1, 255, 100000000000000000000]\n2\n2\n'
      'True\nFalse\nTrue\nTrue\nFalse\nFalse\nTrue\nTrue\nFalse\nFalse\n',
      ['mojo_cmp_ord'], []),
-    # A live-row slot read is MAYBE-NONE (a None box for a None slot, a raw
-    # word for an int slot): the exact ordering arm must admit it, and must
-    # answer a None slot with the TypeError CPython raises, not a compare
-    # against 0. The first two rows are the same mixed-list shape the
-    # int-float case pins (2**53 + 1 vs 2.0**53, exact ordering), and the
-    # third pins the equality arm's boxed-double compare against the same
-    # slot read (rounding the int slot answered True).
-    ("maybe_none_slot_ordering", '''\
-def main():
-    vals = [9007199254740993, 9007199254740992.0, None]
-    print(vals[0] > vals[1])
-    print(vals[1] < vals[0])
-    print(vals[0] == 9007199254740992.0)
-    try:
-        print(vals[2] < 1)
-    except TypeError:
-        print('TypeError')
-
-
-main()
-''',
-     'True\nTrue\nFalse\nTypeError\n', ['mojo_cmp_ord'], []),
     # --- single-store constant locals (the 2026-12-07 fix):
     # a local whose ONLY store in the function is its
     # declaration (or first straight-line assign) IS that constant
@@ -834,225 +756,6 @@ def main():
     print(bump())
 ''',
      '6\n11\n', [], ['mojo_add_words']),
-    # --- call-result provenance (CODEGEN_fw_provenance_call_returns) ----------
-    # The corpus case29 shape: the OUTER `+` of two calls to an `-> Int64`
-    # callee whose every return is fw (`x + y` over fw parameters) is native.
-    # Only the outer add is at issue, so the row pins "no dynamic add" in the
-    # function body; the value pins the arithmetic (3+4)+(4+4).
-    ("call_result_fw_native", '''\
-def _helper(x: Int64, y: Int64) -> Int64:
-    return x + y
-
-def case29_nested_calls(a: Int64, b: Int64) -> Int64:
-    return _helper(a, b) + _helper(a + 1, b)
-
-def main():
-    print(case29_nested_calls(3, 4))
-''',
-     '15\n', [], ['mojo_add_words']),
-    # SOUNDNESS: the annotation alone is not trusted. `bigret` is annotated
-    # `-> Int64` but returns `a + z` where `z` is an unbounded local that grew
-    # past 2**63 (a box handle), so it must NOT be registered and the caller's
-    # add stays dynamic. Without that the caller would add two box handles
-    # natively and print garbage. The caller is unannotated so its own result
-    # is not wrapped to int64: the expected value is the exact bignum sum.
-    ("call_result_bignum_callee_dynamic", '''\
-def bigret(a: Int64) -> Int64:
-    var z = 1
-    for _ in range(40):
-        z = z * 3
-    return a + z
-
-def callbig(a: Int64):
-    return bigret(a) + bigret(a)
-
-def main():
-    print(callbig(5))
-''',
-     '24315330918113857612\n', ['mojo_add_words'], []),
-    # A call-result operand from a method on `self`: the registry key is
-    # `Struct_method`, the same key the return-annotation tables use.
-    ("call_result_method_native", '''\
-struct Acc:
-    var k: Int64
-
-    def __init__(out self, k: Int64):
-        self.k = k
-
-    def step(self, a: Int64) -> Int64:
-        return a + 1
-
-    def twice(self, a: Int64) -> Int64:
-        return self.step(a) + self.step(a + 1)
-
-def main():
-    var s = Acc(10)
-    print(s.twice(1))
-''',
-     '5\n', [], ['mojo_add_words']),
-    # --- BUG CODEGEN_fw_provenance_struct_fields: struct-field reads --------
-    # An fw-ANNOTATED field read is fw-evidenced (source 7: the annotation is
-    # the field's contract, the same argument annotated parameters make), so
-    # `self.blocks_base + k` goes native. These FAIL before the fix (the field
-    # read matched none of the earlier evidence sources, so the add paid
-    # `mojo_add_words` every iteration) and pass after. The game's `_idx_slot`
-    # probe loop is this shape; bare-`Int` fields stay on the helper (the
-    # merged f36675051 call: `Int` is the interpreter's unbounded int).
-    ("fw_field_read_native", '''\
-struct Store:
-    var blocks_base: Int64
-
-def probe(self: Store, k: Int64) -> Int64:
-    return self.blocks_base + k
-
-def main():
-    var s = Store(512)
-    print(probe(s, 16))
-''',
-     '528\n', ['self->blocks_base'], ['mojo_add_words']),
-    # A real struct METHOD (not a `self: S`-annotated free function): the read
-    # resolves through `_current_struct_name`, same native result. NOTE: a
-    # struct method's C body is `__GIMPLE`-prefixed, which this file's
-    # function-body regex (must_not's scan) does not capture — so the
-    # discrimination here is the must_have native-add spelling `_t1 + k`
-    # (the helper form is `mojo_add_words (_t1, k)`, no `+`), not must_not.
-    ("fw_field_method_native", '''\
-struct Store:
-    var blocks_base: Int64
-
-    def probe(self, k: Int64) -> Int64:
-        return self.blocks_base + k
-
-def main():
-    var s = Store(512)
-    print(s.probe(16))
-''',
-     '528\n', ['self->blocks_base', '_t1 + k'], ['mojo_add_words']),
-    # A field stored from an fw-annotated `__init__` parameter keeps its
-    # evidence (the store is plain), so a later method's read+add is native.
-    ("fw_field_init_native", '''\
-struct S:
-    var n: Int64
-
-    def __init__(self, n: Int64):
-        self.n = n
-
-def add(self: S, k: Int64) -> Int64:
-    return self.n + k
-
-def main():
-    print(add(S(40), 2))
-''',
-     '42\n', ['self->n'], ['mojo_add_words']),
-    # An augmented assignment with a plain RHS keeps the field native.
-    ("fw_field_augassign_native", '''\
-struct S:
-    var n: Int64
-
-def bump(self: S) -> Int64:
-    self.n += 5
-    return self.n
-
-def main():
-    var s = S(10)
-    print(bump(s))
-''',
-     '15\n', [], ['mojo_add_words']),
-    # SOUNDNESS: the demotion set withdraws the evidence when a store writes a
-    # non-plain value. A bignum rebound into the field (assign) loses it — the
-    # next add goes through the helper and answers the bignum. If the evidence
-    # stuck, this is native arithmetic on a box pointer: garbage, not the
-    # bignum. The read is in a function DEFINED BEFORE the demoting store's
-    # function: the pre-lowering census sees every store before any body is
-    # emitted, so the earlier read still sees the demotion (the lowering-time
-    # hooks alone could not — they fire in source order).
-    ("fw_field_bignum_assign_discards", '''\
-struct S:
-    var x: Int64
-
-def g(s: S) -> Int64:
-    return s.x + 1
-
-def f(s: S):
-    s.x = 2 ** 100
-
-def main():
-    var s = S(1)
-    f(s)
-    print(g(s))
-''',
-     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
-    # The same demotion through each other store path: setattr, the
-    # constructor, and an augmented bignum. Each routes the add through the
-    # helper, which answers the bignum.
-    ("fw_field_bignum_setattr_discards", '''\
-struct S:
-    var x: Int64
-
-def main():
-    var s = S(1)
-    setattr(s, 'x', 2 ** 100)
-    print(s.x + 1)
-''',
-     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
-    ("fw_field_bignum_ctor_discards", '''\
-struct S:
-    var x: Int64
-
-def main():
-    var s = S(2 ** 100)
-    print(s.x + 1)
-''',
-     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
-    ("fw_field_bignum_augassign_discards", '''\
-struct S:
-    var n: Int64
-
-def bump(self: S) -> Int64:
-    self.n += 2 ** 100
-    return self.n
-
-def main():
-    var s = S(10)
-    print(bump(s))
-''',
-     '1267650600228229401496703205386\n', ['mojo_add_words'], []),
-    # A bare-`Int` field is NOT evidenced (the contract note): the add keeps
-    # the helper. Pinned so a future change does not silently extend source 7
-    # to unbounded `Int` fields.
-    ("fw_field_bare_int_no_evidence", '''\
-struct S:
-    var x: Int
-
-def main():
-    var s = S(1)
-    print(s.x + 1)
-''',
-     '2\n', ['mojo_add_words'], []),
-    # SOUNDNESS: the demotion propagates through a field-to-field store. `b`
-    # takes a bignum (demoted); `a = self.b` reads the demoted `b`, so `a` is
-    # demoted too (the census's greatest fixed point: a field read is plain
-    # only while the field it reads is still a candidate). `a + 1` keeps the
-    # helper and answers the bignum. If the propagation missed, `a` would stay
-    # native and compute on the box pointer.
-    ("fw_field_demoted_read_propagates", '''\
-struct S:
-    var a: Int64
-    var b: Int64
-
-def f(self: S):
-    self.b = 2 ** 100
-    self.a = self.b
-
-def g(self: S) -> Int64:
-    return self.a + 1
-
-def main():
-    var s = S(1, 2)
-    f(s)
-    print(g(s))
-''',
-     '1267650600228229401496703205377\n', ['mojo_add_words'], []),
 ]
 
 
@@ -1061,7 +764,6 @@ def main():
     os.makedirs(tmp, exist_ok=True)
     failures = 0
     for name, src, want, must_have, must_not in CASES:
-        before = failures
         drv = os.path.join(tmp, f'int_native_{name}.mojo')
         with open(drv, 'w') as fh:
             fh.write(src)
@@ -1096,7 +798,7 @@ def main():
             if re.search(re.escape(frag) + r' ?\(', body_src):
                 print(f'FAIL {name}: emitted C still contains {frag!r}')
                 failures += 1
-        if failures != before:
+        if failures:
             continue
         # Build + run for the value assertions.
         exe = os.path.join(tmp, f'int_native_{name}')

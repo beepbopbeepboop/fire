@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `except ImportError` imports (fixed; its doc was deleted), the part 3 metaclass-value `type(name, bases, namespace)` call (fixed; its doc was deleted), the part 4 container-and-tagged-word local refusal (fixed: a name bound to a container and to a tagged generator word is a box-holding local; its doc was deleted)
+SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `except ImportError` imports (fixed; its doc was deleted), CODEGEN_python_stdlib_closure_compilation-part3, the part 4 container-and-tagged-word local refusal (fixed: a name bound to a container and to a tagged generator word is a box-holding local; its doc was deleted)
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
@@ -83,8 +83,8 @@ Representative shapes (each is a codegen family, not a one-off):
 
 Neither direction is a c-analyzer codegen fix.
 `bugs/C_ANALYZER_REMAINING_PLAN.md` carries the c-analyzer-side status and
-the per-part commits; the async-with gap found on the same path (`async with` lowered as a sync
-`with` on the stack-switch backend) is fixed: see `coro.py::_eligible_async_gen`.
+the per-part commits; the async-with gap found on the same path is scoped in
+`bugs/hard/CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path.md`.
 
 ## Re-measure
 

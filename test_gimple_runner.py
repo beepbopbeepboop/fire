@@ -6427,11 +6427,11 @@ def main():
     print(acc)
 """, "7200000\n", 40)
 
-    # A list starts in a small inline buffer (MOJO_LIST_INLINE slots) and is
-    # copied to the heap when it outgrows it; insert/pop/reverse/extend/slice
-    # and a returned (escaping) list all cross that boundary. (The `[10, 20]`
-    # argument to extend and the slice result are call-result containers,
-    # which still leak by design, so this one checks values only.)
+    # A list starts in a 4-slot inline buffer and is copied to the heap when it
+    # outgrows it; insert/pop/reverse/extend/slice and a returned (escaping)
+    # list all cross that boundary. (The `[10, 20]` argument to extend and the
+    # slice result are call-result containers, which still leak by design, so
+    # this one checks values only.)
     test_gimple_stdout("gimple_list_small_buffer_growth_boundary", """\
 def grow(n: Int) -> Int:
     var t = 0
@@ -11084,14 +11084,11 @@ fn main():
     # address in a runtime side table — and that table's DELETE was clearing
     # the slot outright instead of closing the probe gap, so freeing one list
     # stripped the kinds off every other live list that shared its probe
-    # cluster. Heap MojoLists were 64 bytes apart (sizeof was 56, malloc's
-    # size class rounds up; the 2026-12-08 shrink made them 40 B in 48-byte
-    # blocks, and 48 still shares the factor 16 with every power-of-two
-    # table, so the multiplicative hash is what keeps the clusters apart and
-    # stays required), and a bare `addr & mask` home function put EVERY
+    # cluster. Heap MojoLists are 64 bytes apart (sizeof is 56, malloc's
+    # size class rounds up), so a bare `addr & mask` home function put EVERY
     # kinds row in one cluster and the collision was the norm, not a
     # coincidence: `pick()` below frees its first local on return, and the
-    # list it RETURNS is allocated one malloc block later, so its repr came back
+    # list it RETURNS is allocated 64 bytes later, so its repr came back
     # through the no-kinds fallback — which reads each slot with
     # mojo_list_get_int and hands a double's IEEE-754 bit pattern to
     # strlen. It segfaulted. Both halves are pinned here: the printed repr
@@ -11895,105 +11892,6 @@ def main():
             print(a)
     except TypeError:
         print("unpack refused")
-main()
-""")
-
-    # A tuple TARGET over a dict unpacks each key OBJECT, because iterating a
-    # dict yields its keys and a tuple key is itself iterable. The starless
-    # dict arm used to measure the key TEXT (`T1...` content spelling) against
-    # the target arity, so `for a, b in grid` raised ValueError before the
-    # loop body ran; the same list arm over `.keys()` indexed a str key's
-    # `char *` as a `MojoList *`. The int shapes keep CPython's TypeError, and
-    # the arity shape keeps its ValueError — now measured on the tuple itself.
-    test_gimple_matches_cpython("gimple_dict_tuple_key_unpacks_as_loop_target", """\
-def main():
-    grid = {(0, 1): "origin", (2, 3): "east"}
-    for a, b in grid:
-        print(a, b)
-    for a, b in grid.keys():
-        print("keys", a, b)
-    for a, b in {"xy": 1}.keys():
-        print("strkeys", a, b)
-    mixed = {}
-    mixed["xy"] = 1
-    mixed[(3, 4)] = 2
-    for a, b in mixed:
-        print("mixed", a, b)
-    for a, b in mixed.keys():
-        print("mixedkeys", a, b)
-    try:
-        for a, b, c in grid:
-            print(a, b, c)
-    except ValueError:
-        print("arity")
-    squares = {}
-    for i in range(2):
-        squares[i] = i
-    try:
-        for a, b in squares:
-            print(a, b)
-    except TypeError:
-        print("intkey")
-    try:
-        for a, b in squares.keys():
-            print(a, b)
-    except TypeError:
-        print("intkeys")
-main()
-""")
-
-    # `min(d)` / `max(d)` iterate the dict's KEYS, in the key domain — the
-    # same view `d.keys()` hands back. They used to be answered from the
-    # materialized key list typed `char *` unconditionally
-    # (`_materialize_as_list`'s dict arms), so an integer key was compared
-    # as a string pointer: `max` answered the FIRST key (the string compare
-    # of two non-pointer words is 0, so the extreme never moved), a key in
-    # the pointer window (3000000003) was dereferenced by that compare, and
-    # the boxed-dict arm stamped a uniform 'p' kinds row over the runtime's
-    # per-slot row, giving the plain `mojo_max` the same wrong order. Each
-    # shape below is a different producer of that list — a module global
-    # (boxed word), an inline literal (typed dict), a function local, a
-    # dict built by stores, and a dict that crossed a function boundary
-    # (no store observed, so only the runtime row knows) — for both the
-    # int domain (negative and pointer-window keys included) and the str
-    # domain, with `d.keys()` as the control that always worked.
-    test_gimple_matches_cpython("gimple_min_max_over_dict", """\
-g = {1: 10, 2: 20}
-neg = {-2: 4, -1: 1, 0: 0, 1: 1, 2: 4, 3: 9}
-big = {3000000003: 1, 5: 2}
-words = {"b": 1, "a": 2}
-
-def crossed(d):
-    print(min(d), max(d))
-    return 0
-
-def local():
-    d = {5: 1, -7: 2, 42: 3}
-    s = {"pear": 1, "apple": 2}
-    print(min(d), max(d))
-    print(min(s), max(s))
-    print(min(d.keys()), max(d.keys()))
-    return 0
-
-def main():
-    print(min(g), max(g))
-    print(min(g) + 1, max(g) * 10)
-    print(min(neg), max(neg))
-    print(min(big), max(big))
-    print(min(words), max(words))
-    print(min(words) + "!")
-    print(min({1: 10, 2: 20}), max({1: 10, 2: 20}))
-    print(min({-2: 4, 3: 9}), max({-2: 4, 3: 9}))
-    print(min({"b": 1, "a": 2}), max({"b": 1, "a": 2}))
-    print(max(g, default=99), min(neg, default=99))
-    print(max({}, default="none"))
-    local()
-    crossed({3: 1, -7: 2, 40: 3})
-    crossed({"b": 1, "a": 2})
-    squares = {}
-    for i in range(-2, 4):
-        squares[i] = i * i
-    print(min(squares), max(squares))
 main()
 """)
 
@@ -13063,53 +12961,6 @@ def main():
     print(repr([g]).startswith("[<"))
 main()
 """, "True\nTrue\nTrue\nTrue\nTrue\n")
-
-    # A @dataclass FIELD dump spells a struct-typed field with that field's
-    # OWN repr: CPython's dataclass repr is `!r` on every field, so a field
-    # whose class has a user `__repr__` prints the dunder's answer, not the
-    # field's own dump. This is the analyzer's `EscapingCall(call=Token)`
-    # shape -- p3p2 regression (a), whose build driver compares the whole
-    # source against CPython end-to-end
-    # (test_casesgen_analyzer_p3p2_regressions_build.py). Pre-10009eb4f the
-    # field dump reached `_mojo_repr_Token`, which IS the dunder; 10009eb4f
-    # routed it through a reflective-only `_mojo_field_repr_*` instead, on
-    # the strength of a PLAIN class's field dump -- a rendering the
-    # 2026-12-03 owner decision (52d1c172d) then removed from plain classes
-    # entirely (they print CPython's `<module.Name object at 0x...>`),
-    # leaving the dunder bypass wrong for the only callers it had left:
-    # dataclass field dumps. This row is the runner-level pin, in the shape
-    # this pipeline carries: the field's type comes from a no-arg
-    # constructor call in `__init__` (the pattern
-    # `gimple_printed_struct_repr_does_not_grow` uses), and the instance is
-    # rendered through a container, whose element walker dispatches to the
-    # struct's own dumper.
-    test_gimple_matches_cpython("gimple_dataclass_field_dump_consults_the_field_dunder", """\
-from dataclasses import dataclass
-
-@dataclass
-class Token:
-    kind: str
-    text: str
-
-    def __init__(self):
-        self.kind = "IDENTIFIER"
-        self.text = "x"
-
-    def __repr__(self):
-        return self.kind + "(" + repr(self.text) + ")"
-
-@dataclass
-class EscapingCall:
-    call: Token
-
-    def __init__(self):
-        self.call = Token()
-
-def main():
-    e = EscapingCall()
-    print([e])
-main()
-""")
 
     # The DICT half of the same question, which the list fix above left open:
     # `print({'k': p})` printed the generated field dump `P(x='a')` where
@@ -16461,7 +16312,6 @@ def main():
                   test_none_dict_slot_read_is_none,
                   test_global_dict_word_key_read_escapes_by_kind,
                   test_dict_word_key_identity_truth_and_double_eq_reads,
-                  test_global_dict_read_keeps_its_value_kind,
                   test_none_list_search_sees_kinds,
                   test_textwrap_indent_matches_cpython,
                   test_textwrap_dedent_matches_cpython,
@@ -17783,75 +17633,6 @@ def local_reads(key):
 def main():
     k = 7
     local_reads(k)
-
-main()
-""")
-
-
-def test_global_dict_read_keeps_its_value_kind():
-    """A subscript read of a MODULE-GLOBAL dict took `_ls_scalar_word`'s
-    actual-type-dict branch, which recorded the slot read for the escape
-    re-emission but never called `_record_dict_read_src`. Every kind-aware
-    consumer of that record -- `is None`, `== <double>`, `== <bool>` and the
-    `if d[k]:` truthiness arm -- therefore fell through to word compares,
-    which cannot see a double box's value, a bool box's payload or an empty
-    string's NUL: `g_d[key] == 1.5` printed False and `if g_d[key]:` on an
-    empty string took the truthy arm. The gap was key-shape independent (a
-    str key lost the kind the same way), so both shapes are pinned here; the
-    typed-value arms need no record, and a local dict already took the main
-    path, which is why the wrong answer read as globals-only.
-    """
-    test_gimple_matches_cpython("gimple_global_dict_read_keeps_its_value_kind", """\
-g_w = {}
-g_s = {}
-
-def word_key_reads(key):
-    g_w[key] = 1.5
-    if g_w[key] == 1.5:
-        print("dbl-ok")
-    else:
-        print("dbl-BAD")
-    g_w[key] = True
-    if g_w[key] == True:
-        print("bool-ok")
-    else:
-        print("bool-BAD")
-    g_w[key] = ""
-    if g_w[key]:
-        print("empty-truthy-BAD")
-    else:
-        print("empty-falsy")
-    g_w[key] = None
-    if g_w[key] is None:
-        print("none-ok")
-    else:
-        print("none-BAD")
-
-def str_key_reads():
-    g_s["k"] = 1.5
-    if g_s["k"] == 1.5:
-        print("str-dbl-ok")
-    else:
-        print("str-dbl-BAD")
-    g_s["k"] = True
-    if g_s["k"] == True:
-        print("str-bool-ok")
-    else:
-        print("str-bool-BAD")
-    g_s["k"] = ""
-    if g_s["k"]:
-        print("str-empty-truthy-BAD")
-    else:
-        print("str-empty-falsy")
-    g_s["k"] = None
-    if g_s["k"] is None:
-        print("str-none-ok")
-    else:
-        print("str-none-BAD")
-
-def main():
-    word_key_reads(2305878743352971935)
-    str_key_reads()
 
 main()
 """)
@@ -19768,179 +19549,6 @@ main()
 """)
 
 
-def test_gimple_bignum_chr_bounds_match_cpython():
-    """`chr()` refuses everything outside CPython's code-point range with a
-    CATCHABLE ValueError, and a float argument with TypeError.
-
-    Before the fix `mojo_chr` was `mojo_char_to_str((char)code)` with no check
-    at all: `chr(2 ** 100)` printed the low byte of the bignum box's POINTER
-    and `chr(-5)` printed 0xFB, both exit 0, so a `try/except ValueError:`
-    around either never caught (the 2026-12-07 coercion-site sweep, fixed
-    2026-12-08).
-    `chr(0)` is read back through `ord` because a one-character NUL cannot be
-    printed through the C string path.
-    """
-    test_gimple_matches_cpython("gimple_bignum_chr_bounds", """\
-def main():
-    print(chr(65))
-    print(ord(chr(0)))
-    try:
-        print(chr(2 ** 100))
-    except ValueError:
-        print("huge ValueError")
-    try:
-        print(chr(-5))
-    except ValueError:
-        print("negative ValueError")
-    try:
-        print(chr(0x110000))
-    except ValueError:
-        print("bound ValueError")
-    try:
-        print(chr(2.5))
-    except TypeError:
-        print("float TypeError")
-main()
-""")
-
-
-def test_gimple_int_of_float_bignum_is_exact_and_raises_matches_cpython():
-    """`int(float)` is EXACT past ±2^63 and raises for inf/NaN.
-
-    The compiled conversion was a raw C `(int64_t)` cast, which saturates for
-    an out-of-range double: `int(1e300)` answered INT64_MAX, `int(-1e300)`
-    INT64_MIN and `int(1e30)` lost its last digits, all exit 0. inf/NaN had no
-    raises at all. CPython answers the double's exact integer value (1e300 is
-    301 digits) and raises OverflowError/ValueError respectively
-    (the 2026-12-07 coercion-site sweep, fixed 2026-12-08).
-    """
-    test_gimple_matches_cpython("gimple_int_of_float_bignum_exact", """\
-def main():
-    print(int(2.7), int(-2.7))
-    print(int(1e30))
-    print(int(-1e30))
-    print(int(1e300))
-    print(int(-1e300))
-    try:
-        print(int(float("inf")))
-    except OverflowError:
-        print("inf OverflowError")
-    try:
-        print(int(float("-inf")))
-    except OverflowError:
-        print("-inf OverflowError")
-    try:
-        print(int(float("nan")))
-    except ValueError:
-        print("nan ValueError")
-main()
-""")
-
-
-def test_gimple_range_bignum_bound_refuses_instead_of_materializing():
-    """A range VALUE whose bound cannot be materialized answers a catchable
-    OverflowError instead of OOM/hang, and ordinary ranges keep working.
-
-    `mojo_range` builds a real list, so it read a bignum bound's 'I' box ADDRESS
-    as the stop and started appending ~10^17 elements: `range(2 ** 100)` was
-    OOM-killed pre-merge and still running at a 20 s timeout after it
-    (the 2026-12-07 coercion-site sweep, fixed 2026-12-08). The chosen semantics are a
-    REFUSAL at the materialization site, with the error CPython itself raises
-    when such a range is materialized (`list(range(2**100))` ->
-    OverflowError "Python int too large to convert to C ssize_t"), so this
-    cannot be a CPython-oracle row on the same source: CPython's range is lazy
-    and does not raise until it is materialized. The step shapes are here
-    because a bignum STEP still has an answerable, exact count (`list(range(0,
-    10, 2**100))` is `[0]`), and `range(-2**63, 2**63-1, 2**63)` is the
-    two-element case that proves the 128-bit walk.
-    """
-    test_gimple_stdout("gimple_range_bignum_bound_refuses", """\
-def main():
-    try:
-        r = range(2 ** 100)
-        print("no raise", len(r))
-    except OverflowError:
-        print("OverflowError caught")
-    try:
-        r = range(2 ** 100, 2 ** 100 + 5)
-        print("no raise", len(r))
-    except OverflowError:
-        print("start OverflowError caught")
-    print(list(range(5)))
-    print(list(range(10, 0, -3)))
-    print(list(range(0, 10, 2 ** 100)))
-    print(list(range(10, 0, -(2 ** 100))))
-    print(list(range(-2**63, 2**63-1, 2**63)))
-main()
-""", "OverflowError caught\nstart OverflowError caught\n"
-     "[0, 1, 2, 3, 4]\n[10, 7, 4, 1]\n[0]\n[10]\n"
-     "[-9223372036854775808, 0]\n")
-
-
-def test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython():
-    """A `struct`-shaped field store of a bignum keeps the exact value.
-
-    The bug sweep called this LENIENT (real Mojo refuses an out-of-dtype value
-    at the call site): both engines store the exact box and read it back
-    exactly, so nothing corrupts. The decision recorded with the coercion-site
-    fix is to KEEP the leniency rather than enforce a dtype that would change
-    what the stdlib may store; this pins that chosen behaviour against
-    CPython, which is exact too (the 2026-12-07 coercion-site sweep).
-    """
-    test_gimple_matches_cpython("gimple_struct_field_bignum_lenient", """\
-class P:
-    def __init__(self):
-        self.f = 0
-
-def main():
-    p = P()
-    p.f = 2 ** 100
-    print(p.f)
-    p.f = -(2 ** 100)
-    print(p.f)
-main()
-""")
-
-
-def test_module_scope_mixed_list_slice_reads_slots_as_values():
-    """Module-scope mixed list sliced to a module/global name must preserve per-slot kinds."""
-    test_gimple_matches_cpython("gimple_module_scope_mixed_list_slice", """\
-a = [1, 2.5]
-b = a[:]
-print(b)
-print(b[0])
-print(b[1])
-
-def main():
-    print(b[1])
-
-main()
-""")
-
-
-def test_bytes_keyed_dict_second_struct_repr():
-    """Bytes-keyed dict with a second struct type must use struct repr."""
-    test_gimple_matches_cpython("gimple_bytes_keyed_dict_second_struct_repr", """\
-class R:
-    def __init__(self):
-        self.x = 1
-    def __repr__(self):
-        return "R<a>"
-
-class Q:
-    def __init__(self):
-        self.y = "b"
-    def __repr__(self):
-        return "Q<b>"
-
-def main():
-    d = {b"k": R(), b"p": Q()}
-    print(d)
-
-main()
-""")
-
-
 # Keep the existing main if present; append our test call via module globals not needed
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
@@ -20015,30 +19623,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_tuple_set_slot_survives_sibling_slot_disagreement()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_gimple_bignum_chr_bounds_match_cpython()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_gimple_int_of_float_bignum_is_exact_and_raises_matches_cpython()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_gimple_range_bignum_bound_refuses_instead_of_materializing()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_module_scope_mixed_list_slice_reads_slots_as_values()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_bytes_keyed_dict_second_struct_repr()
     except Exception as e:
         print(f"ERR: {e}")
     main()

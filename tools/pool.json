@@ -51,24 +51,6 @@
       "class": "easy"
     },
     {
-      "name": "nemotron-ultra",
-      "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "count": 1,
-      "kind": "opencode",
-      "recover_hours": 24,
-      "class": "easy",
-      "probe_backoff": {
-        "base_s": 20,
-        "cap_s": 43200
-      },
-      "replenish": {
-        "tz": "UTC",
-        "at": "00:00",
-        "margin_min": 1
-      },
-      "note": "Nemotron 3 Ultra 550B A55B on OpenRouter's FREE tokens — the owner: free tokens there and only there (the nvidia/ provider's same-named model is not the free path); NVIDIA's tokens, independent of opencode's tiers. FREE-TOKENS-GO-FIRST placement (owner, 2026-12-08): the LAST free model — every other free/local slot runs before it and the paid slots after, so the free tokens are always exhausted before any paid one; within free, last, so the established free slots take work first and this is the free reserve before paid. The exponential probe backoff (20 s doubling to a 12 h cap) is UNIQUE to this slot for now — every other daily tier keeps the flat 12 h probe cadence. Mirrors openrouter-free's daily replenish (00:00 UTC). Added 2026-12-08."
-    },
-    {
       "name": "haiku",
       "model": "claude-haiku-5-5",
       "count": 2,
@@ -87,6 +69,20 @@
       "recover_hours": 2.5,
       "long_recover_days": 15,
       "class": "easy"
+    },
+    {
+      "name": "nemotron-ultra",
+      "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "count": 1,
+      "kind": "opencode",
+      "recover_hours": 24,
+      "class": "easy",
+      "replenish": {
+        "tz": "UTC",
+        "at": "00:00",
+        "margin_min": 1
+      },
+      "note": "Nemotron 3 Ultra 550B A55B on OpenRouter's FREE tokens — the owner: free tokens there and only there (the nvidia/ provider's same-named model is not the free path). Mirrors openrouter-free's daily replenish (00:00 UTC); a limit bans it 24 h. Added 2026-12-08."
     },
     {
       "name": "sonnet",

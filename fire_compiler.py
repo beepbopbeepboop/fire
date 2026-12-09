@@ -9,12 +9,6 @@ import sys
 import dataclasses
 from dataclasses import dataclass, field
 
-# The ONE public-spelling -> canonical-module table (see module_aliases.py).
-# Applied HERE, while parsing an import, so every consumer of the AST — the
-# interpreter and the compiled backend alike — sees one spelling for a module
-# and therefore agrees on its qualifier and its host shim.
-import module_aliases as _module_aliases
-
 # ── Mojo pointer type shims ────────────────────────────────────────
 class _MojoPointerBase:
     def __init__(self, value=None): self._value = value
@@ -6052,17 +6046,12 @@ class Parser:
         # (the LSP's diagnostic path) catches a body's SyntaxError and keeps
         # parsing the NEXT statement, so leftover state from the refused body
         # would make every later statement look like it is inside that finally.
-        # The `_lazy_import_blockers` pop rides in the same `finally:` for the
-        # same reason — on the straight-line path after it, a refused body
-        # left a stale "functions" blocker behind, refusing every later legal
-        # top-level `lazy import` (see
-        # test_lazy_import_recovery_does_not_leak_blockers).
         try:
             body = self._parse_block()
         finally:
             self._try_finally_stack = _saved_try_finally
             self._loop_depth = _saved_loop_depth
-            self._lazy_import_blockers.pop()
+        self._lazy_import_blockers.pop()
         is_generator, yield_bearing_node_ids = _detect_generator(body)
         return FunctionDef(name=name, params=params, return_type=ret,
                            body=body, decorators=decorators,
@@ -6330,15 +6319,8 @@ class Parser:
         struct_where, _ = self._parse_where_clauses()
         self._expect("COLON")
         self._lazy_import_blockers.append("classes")
-        # Pop in a `finally:`, not on the straight-line path: a SyntaxError
-        # from the body under `parse_module(recover=True)` propagates past a
-        # straight-line pop and would leave a stale "classes" blocker
-        # refusing every later legal top-level `lazy import` (the
-        # `_parse_funcdef` pattern).
-        try:
-            body = self._parse_block()
-        finally:
-            self._lazy_import_blockers.pop()
+        body = self._parse_block()
+        self._lazy_import_blockers.pop()
         fields  = param_fields + [s for s in body if isinstance(s, (VarDecl, AssignStmt))]
         methods = [s for s in body if isinstance(s, FunctionDef)]
 
@@ -6705,13 +6687,8 @@ class Parser:
                 self._advance()
         self._expect("COLON")
         self._lazy_import_blockers.append("classes")
-        # Exception-safe pop, as in `_parse_struct`: a refused trait body
-        # under `parse_module(recover=True)` must not leak the "classes"
-        # blocker into the statements that follow.
-        try:
-            body = self._parse_block()
-        finally:
-            self._lazy_import_blockers.pop()
+        body = self._parse_block()
+        self._lazy_import_blockers.pop()
         methods = [s for s in body if isinstance(s, FunctionDef)]
         # A trait's `comptime NAME: Type` is a REQUIREMENT; the same spelling
         # with a value (`comptime NAME: Type = default`, e.g. EnumLike's
@@ -6739,128 +6716,118 @@ class Parser:
         line = self._peek().line
         self._expect("KW", "try"); self._expect("COLON")
         self._lazy_import_blockers.append("try/except blocks")
-        # The blocker pop is in a `finally:` spanning the WHOLE try parse
-        # (body, handlers, else, finally), not on the straight-line path
-        # after it: a SyntaxError raised by any of those blocks propagates
-        # out of `_parse_block`, and under `parse_module(recover=True)`
-        # parsing then CONTINUES at the next statement — a straight-line
-        # pop would leave the stale "try/except blocks" blocker refusing
-        # every later legal top-level `lazy import` (the `_parse_funcdef`
-        # pattern; see test_lazy_import_recovery_does_not_leak_blockers).
-        try:
-            body = self._parse_block()
-            handlers = []
-            while self._is_kw("except"):
+        body = self._parse_block()
+        handlers = []
+        while self._is_kw("except"):
+            self._advance()
+            # `except*` exception groups (PEP 654): the star is cosmetic for
+            # our tag-based dispatch — accept and ignore it.
+            if self._peek().kind == "OP" and self._peek().value == "*":
                 self._advance()
-                # `except*` exception groups (PEP 654): the star is cosmetic for
-                # our tag-based dispatch — accept and ignore it.
-                if self._peek().kind == "OP" and self._peek().value == "*":
-                    self._advance()
-                exc_type, exc_name = None, None
-                if self._peek().kind == "LPAREN":
-                    # Parenthesized tuple of exception types:
-                    #   except (ValueError, TypeError):
-                    # Stored as a list of dotted-name strings; codegen ORs the
-                    # tag match across every type in the tuple.
-                    self._advance()
-                    names = []
-                    while self._peek().kind != "RPAREN":
-                        names.append(self._parse_dotted_name())
-                        if self._peek().kind == "COMMA": self._advance()
-                        else: break
-                    self._expect("RPAREN")
-                    exc_type = names
-                    if self._is_kw("as"):
-                        self._advance(); exc_name = self._ident()
-                elif self._peek().kind != "COLON" and not self._is_kw("as"):
-                    # The common case is a single (possibly dotted) exception
-                    # type, e.g. `except ValueError:` / `except
-                    # asyncio.CancelledError:`. Try that fast path first (it's
-                    # stored as a plain string, which the interpreter's and
-                    # gimple_codegen's per-type tag dispatch special-case for
-                    # speed). But real Python's `except` clause actually takes a
-                    # full *expression* — a bare name is just the common
-                    # special case of that — evaluated once and checked against
-                    # the raised exception. So if what follows the dotted name
-                    # isn't the end of the clause (COLON or `as`), it wasn't a
-                    # plain dotted name after all (e.g. a function call like
-                    # `except get_error_types():`) — rewind and reparse it as a
-                    # general expression, using the same "expr but don't
-                    # swallow a following `as`" precedence trick _parse_with
-                    # uses for `with EXPR as alias:`.
-                    #
-                    # The dotted-name fast path only makes sense when the type
-                    # position actually starts with a NAME/KW token; anything
-                    # else (INT/FLOAT/STRING literals, etc. — not unambiguously
-                    # "no type here", but not name-shaped either, e.g. a
-                    # malformed `except 42:`) has no dotted-name shape to try at
-                    # all, so go straight to the general expression parse.
-                    if self._peek().kind in ("NAME", "KW"):
-                        saved = self._pos
-                        name = self._parse_dotted_name()
-                        if self._peek().kind == "COLON" or self._is_kw("as"):
-                            # Mojo's `except <target>:` binds the caught error to a
-                            # target (a bare lowercase name), unlike Python's
-                            # `except <Type>:` type pattern. A single bare
-                            # lowercase NAME with no `as` is a binding; anything
-                            # else (dotted path, uppercase type, `as` form) is a
-                            # type pattern. See modular's ParserStmts.cpp
-                            # parseTryStmt FIXME: `"except Kind" is supposed to be
-                            # a type pattern ... You need to use "except Kind as
-                            # name" to bind the error to a name.`
-                            if (self._peek().kind == "COLON" and '.' not in name
-                                    and name[:1].islower()):
-                                exc_type = None
-                                exc_name = name
-                            else:
-                                exc_type = name
-                        elif self._peek().kind == "COMMA":
-                            exc_type = name
-                            self._advance()
-                            exc_name = self._ident()
+            exc_type, exc_name = None, None
+            if self._peek().kind == "LPAREN":
+                # Parenthesized tuple of exception types:
+                #   except (ValueError, TypeError):
+                # Stored as a list of dotted-name strings; codegen ORs the
+                # tag match across every type in the tuple.
+                self._advance()
+                names = []
+                while self._peek().kind != "RPAREN":
+                    names.append(self._parse_dotted_name())
+                    if self._peek().kind == "COMMA": self._advance()
+                    else: break
+                self._expect("RPAREN")
+                exc_type = names
+                if self._is_kw("as"):
+                    self._advance(); exc_name = self._ident()
+            elif self._peek().kind != "COLON" and not self._is_kw("as"):
+                # The common case is a single (possibly dotted) exception
+                # type, e.g. `except ValueError:` / `except
+                # asyncio.CancelledError:`. Try that fast path first (it's
+                # stored as a plain string, which the interpreter's and
+                # gimple_codegen's per-type tag dispatch special-case for
+                # speed). But real Python's `except` clause actually takes a
+                # full *expression* — a bare name is just the common
+                # special case of that — evaluated once and checked against
+                # the raised exception. So if what follows the dotted name
+                # isn't the end of the clause (COLON or `as`), it wasn't a
+                # plain dotted name after all (e.g. a function call like
+                # `except get_error_types():`) — rewind and reparse it as a
+                # general expression, using the same "expr but don't
+                # swallow a following `as`" precedence trick _parse_with
+                # uses for `with EXPR as alias:`.
+                #
+                # The dotted-name fast path only makes sense when the type
+                # position actually starts with a NAME/KW token; anything
+                # else (INT/FLOAT/STRING literals, etc. — not unambiguously
+                # "no type here", but not name-shaped either, e.g. a
+                # malformed `except 42:`) has no dotted-name shape to try at
+                # all, so go straight to the general expression parse.
+                if self._peek().kind in ("NAME", "KW"):
+                    saved = self._pos
+                    name = self._parse_dotted_name()
+                    if self._peek().kind == "COLON" or self._is_kw("as"):
+                        # Mojo's `except <target>:` binds the caught error to a
+                        # target (a bare lowercase name), unlike Python's
+                        # `except <Type>:` type pattern. A single bare
+                        # lowercase NAME with no `as` is a binding; anything
+                        # else (dotted path, uppercase type, `as` form) is a
+                        # type pattern. See modular's ParserStmts.cpp
+                        # parseTryStmt FIXME: `"except Kind" is supposed to be
+                        # a type pattern ... You need to use "except Kind as
+                        # name" to bind the error to a name.`
+                        if (self._peek().kind == "COLON" and '.' not in name
+                                and name[:1].islower()):
+                            exc_type = None
+                            exc_name = name
                         else:
-                            self._pos = saved
-                            exc_type = self._parse_expr(0)
-                    else:
-                        exc_type = self._parse_expr(0)
-                    if self._is_kw("as"):
-                        self._advance(); exc_name = self._ident()
+                            exc_type = name
                     elif self._peek().kind == "COMMA":
+                        exc_type = name
                         self._advance()
                         exc_name = self._ident()
-                self._expect("COLON")
-                handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
-                                               body=self._parse_block()))
-            else_body = None
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON"); else_body = self._parse_block()
-            finally_body = None
-            _has_finally = False
-            if self._is_kw("finally"):
-                _has_finally = True
-                # Push try-finally context for PEP 765 check BEFORE parsing finally body.
-                # The pop is in a `finally:`, not on the straight-line path after
-                # it — the same exception-safety `_parse_funcdef`'s save/clear/
-                # restore of this stack already relies on. A SyntaxError raised
-                # BY the finally body (the PEP 765 refusal itself, or any other
-                # malformed statement in it) propagates out of `_parse_block`;
-                # under `parse_module(recover=True)` parsing then CONTINUES at
-                # the next statement, and a straight-line pop would leave the
-                # stale entry on the stack, making every later break/continue
-                # in a loop at this depth look like it jumps out of THIS
-                # finally (measured: a legal top-level `for ... break` after a
-                # refused module-level try/finally was refused as inside a
-                # finally that no longer exists).
-                self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
-                try:
-                    self._advance(); self._expect("COLON"); finally_body = self._parse_block()
-                finally:
-                    self._try_finally_stack.pop()
-            return TryStmt(body=body, handlers=handlers,
-                           else_body=else_body, finally_body=finally_body,
-                           line=line)
-        finally:
-            self._lazy_import_blockers.pop()
+                    else:
+                        self._pos = saved
+                        exc_type = self._parse_expr(0)
+                else:
+                    exc_type = self._parse_expr(0)
+                if self._is_kw("as"):
+                    self._advance(); exc_name = self._ident()
+                elif self._peek().kind == "COMMA":
+                    self._advance()
+                    exc_name = self._ident()
+            self._expect("COLON")
+            handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
+                                           body=self._parse_block()))
+        else_body = None
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON"); else_body = self._parse_block()
+        finally_body = None
+        _has_finally = False
+        if self._is_kw("finally"):
+            _has_finally = True
+            # Push try-finally context for PEP 765 check BEFORE parsing finally body.
+            # The pop is in a `finally:`, not on the straight-line path after
+            # it — the same exception-safety `_parse_funcdef`'s save/clear/
+            # restore of this stack already relies on. A SyntaxError raised
+            # BY the finally body (the PEP 765 refusal itself, or any other
+            # malformed statement in it) propagates out of `_parse_block`;
+            # under `parse_module(recover=True)` parsing then CONTINUES at
+            # the next statement, and a straight-line pop would leave the
+            # stale entry on the stack, making every later break/continue
+            # in a loop at this depth look like it jumps out of THIS
+            # finally (measured: a legal top-level `for ... break` after a
+            # refused module-level try/finally was refused as inside a
+            # finally that no longer exists).
+            self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
+            try:
+                self._advance(); self._expect("COLON"); finally_body = self._parse_block()
+            finally:
+                self._try_finally_stack.pop()
+        self._lazy_import_blockers.pop()
+        return TryStmt(body=body, handlers=handlers,
+                       else_body=else_body, finally_body=finally_body,
+                       line=line)
 
     def _parse_with(self):
         self._expect("KW", "with")
@@ -11107,11 +11074,6 @@ class Parser:
         while self._peek().kind == "DOT":
             self._advance()
             module += "." + self._ident()
-        # `import max.gpu.host` — resolve a public alias to the module this
-        # tree implements (see module_aliases.py). The alias keeps both
-        # backends on one spelling, which is what makes their module
-        # qualifiers agree.
-        module = _module_aliases.canonical_module_name(module)
         alias: str = None
         if self._is_kw("as"):
             self._advance(); alias = self._ident()
@@ -11143,10 +11105,6 @@ class Parser:
         elif not module:
             # No dots and no name: error
             self._expect("NAME")  # Will raise error
-        # Resolve a public alias (`from max.gpu.host import DeviceContext`) to
-        # the module this tree implements. See module_aliases.py — the same
-        # table the `import` form above and both backends use.
-        module = _module_aliases.canonical_module_name(module)
         if (self._peek().kind == "NAME" and self._peek().value == "lazy"
                 and self._peek(1).kind == "KW" and self._peek(1).value == "import"):
             raise SyntaxError(
