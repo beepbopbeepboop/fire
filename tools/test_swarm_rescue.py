@@ -15,7 +15,6 @@ outstanding work rebases to the master tip before it lands.
 Uses a temporary git tree and a temporary control registry (CONTROL_CTL_DIR), so the live registry
 and bugs/ are never read or written."""
 import json, os, subprocess, sys, tempfile
-from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import control as C
