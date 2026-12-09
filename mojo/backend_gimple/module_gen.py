@@ -2056,7 +2056,8 @@ def _reflect_emitted_names(self) -> list:
         return _cached
     _out = []
     for _rsn in _reflect_struct_names(self):
-        if len(self.struct_field_types.get(_rsn, {})) > 0:
+        if (len(self.struct_field_types.get(_rsn, {})) > 0
+                or gimple_exprtypes.struct_has_user_repr(self, _rsn)):
             _out.append(_rsn)
     self._reflect_emitted_cache = _out
     return _out
@@ -2756,8 +2757,7 @@ def _emit_reflection_dispatch(self, parts):
     # iteration, so every field fell through to the tag dispatch).
     field_repr_names = set()
     for _sn in reflect_structs:
-        if gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(
-                self._struct_method_csym(_sn, '__repr__', ''))):
+        if gimple_exprtypes.struct_has_user_repr(self, _sn):
             field_repr_names.add(_sn)
     # ONE concatenation of this translation unit's already-emitted text, for
     # the bound-method arm guard below. An arm table is SHARED across the
@@ -2782,7 +2782,7 @@ def _emit_reflection_dispatch(self, parts):
         # there either, or the table dangles on an unemitted helper.
         _dc_arms_sn = (self._getattr_decorated_arms or {}).get(_as_str(sn))
         if (len(fields) == 0 and not _mm_arms_sn and not _pp_arms_sn
-                and not _dc_arms_sn):
+                and not _dc_arms_sn and not gimple_exprtypes.struct_has_user_repr(self, sn)):
             continue
         get_lines = []
         set_lines = []
@@ -3351,10 +3351,10 @@ def _emit_reflection_dispatch(self, parts):
         # (only `@property` name/size/properties): `part.name` on a Flush
         # died `AttributeError: name` while `_mojo_getattr_Flush` sat
         # emitted and uncallable (bugs/COMPILE_FAIL_Tools_cases_generator_
-        # analyzer-part3-part2.md). The REPR tables and the is_dataclass
-        # `_known[]` below stay on `reflect_emitted`: `_mojo_repr_<S>` is
-        # emitted for field-bearing structs alone, and a fieldless class is
-        # not a dataclass in CPython either.
+        # analyzer-part3-part2.md). The REPR tables use `reflect_emitted`,
+        # which now includes a fieldless struct with a user `__repr__` (its
+        # `_mojo_repr_<S>` exists). The is_dataclass `_known[]` does not: a
+        # fieldless class is not a dataclass in CPython either.
         _getattr_emitted = list(reflect_emitted)
         for _sn2 in reflect_structs:
             if _sn2 in _getattr_emitted:
@@ -3380,8 +3380,12 @@ def _emit_reflection_dispatch(self, parts):
             f'  if (_tag == {_struct_type_id(sn)}) {{ {sn} *_n = ({sn} *)malloc(sizeof({sn})); '
             f'memcpy(_n, obj, sizeof({sn})); return (int64_t)(intptr_t)_n; }}'
             for sn in _getattr_emitted)
+        # `_known[]` is is_dataclass's set. A fieldless struct with a user
+        # `__repr__` has a repr helper but is not a dataclass in CPython, so
+        # it stays out of this table (only field-bearing structs are).
         tag_set_literal = ", ".join(
-            str(_struct_type_id(sn)) for sn in reflect_emitted)
+            str(_struct_type_id(sn)) for sn in reflect_emitted
+            if len(self.struct_field_types.get(sn, {})) > 0)
         if len(tag_set_literal) == 0:
             tag_set_literal = "0"
         _gr_sym = _ctor_sym(self, '__mojo_register_getattr')
