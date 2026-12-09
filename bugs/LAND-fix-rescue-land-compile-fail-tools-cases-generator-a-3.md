@@ -33,3 +33,17 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-09 12:43:14: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 5 behind it; task started 2026-12-09 12:33:34)
   Branch: work/fix-rescue-land-compile-fail-tools-cases-generator-a-3
+- 2026-12-09 (rescue worker, a-3 round): assessed, NOT landed; the doc stays open.
+  - Branch content: one commit `2ec19a73e` ("synthesize @dataclass __eq__ in the compiled path, gap 3 step 1"),
+    based on `6343b8d88`, 6 commits behind master. It touches `ast_rewriter.py` (+ `desugar_dataclass_eq`,
+    `_dataclass_options`), `test_dataclass_eq_compiled.py` (new), and `bugs/CODEGEN_dataclass_eq_and_struct_set_membership.md`.
+  - Master does not have it: `grep desugar_dataclass_eq ast_rewriter.py` on master is empty. Master's
+    `ast_rewriter.py` is the same file the branch rewrites; the branch's change is additive, so a merge
+    is not obviously conflicting, but it was NOT merged or tested in this round.
+  - Test: `test_dataclass_eq_compiled.py` is a `fire.py build` of a probe (~3 min cold), so it was not run
+    here; its expected result (fails on master, passes on the branch) is unverified.
+  - Blocker: the change lives in `bug:CODEGEN_dataclass_eq_and_struct_set_membership`, which
+    `tools/control.py claims` shows held by `bug-codegen-dataclass-eq-and-struct-set`. Landing would edit that
+    worker's area. Decision left to the controller: (a) wait for that worker to land its own version and
+    DROP this branch, or (b) hand the branch to that worker to rebase and land under their claim.
+  - Archive ref `refs/archive/work/fix-rescue-land-compile-fail-tools-cases-generator-a-3` is the safety copy.
