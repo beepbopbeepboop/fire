@@ -9681,6 +9681,26 @@ class TestANarrowTypedParameterGetsItsRange(unittest.TestCase):
         self.assertEqual(G._narrow_simp_args(fn), [])
         self.assertEqual(G._narrow_lemma_texts(fn), [])
 
+    def test_the_block_condition_fact_carries_the_range(self):
+        """The per-block branch fact (`{S}_b<k>_cond`) is stated over the
+        parameter's word, and it is FALSE over an unconstrained word: the
+        emitted `sgt8_b2_cond` has the counterexample `n = 2^63-1` (Lean's own
+        report, measured). So every such fact that binds a narrow parameter's
+        word must bind its range too, as the universal theorem does."""
+        for stem, _narrow, bound in self.PROBES:
+            text = self.texts[stem]
+            conds = [l for l in text.splitlines()
+                     if re.match(rf"theorem {stem}_b\d+_cond \(", l)]
+            self.assertTrue(conds,
+                            f"{stem}: no per-block condition fact was emitted, "
+                            f"so there is no branch fact to carry the range")
+            for line in conds:
+                if "(n : UInt64)" in line:
+                    self.assertIn(f"(nw : n < {bound})", line,
+                                  f"{stem}: the condition fact binds the "
+                                  f"narrow parameter without its range, so it "
+                                  f"is stated over out-of-range words: {line}")
+
     def test_lean_accepts_the_three_examples(self):
         lean = _lean()
         if not lean or not os.path.isfile(

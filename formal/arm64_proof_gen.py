@@ -7368,9 +7368,19 @@ def _hcond_closer_lines(ind: str, chain, fls, src: str, spill_lines,
     # Handle CCMP: flags may be of form
     # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
     lines.append(f"{ind}  try (split <;> simp_all)")
+    # The `by_cases` hypothesis `h` is IN SCOPE for `bv_decide`, which reads
+    # every hypothesis, and it still names the source-level terms (`t8s n`,
+    # `UInt64.ofNat 3`).  Those are opaque to bit-blasting, so `bv_decide`
+    # abstracts them as atoms and reports a spurious counterexample (`3 =
+    # 2^64-1`, `t8s n = 2^63-1`) on a goal that is decidable.  So `h` is
+    # UNFOLDED with the same definitions as the goal, not cleared: a clear
+    # drops a real fact (`h : n = 0` is what its goal needs).  The `try split`
+    # pair removes the `if` a narrowing (`t8s`/`t16s`/`t32s`) unfolds to, in the
+    # goal and in `h`; a closer with no `if` (a zero-extend) is unaffected.
     lines.append(f"{ind}  by_cases h : ({src}) <;> simp ["
                  + _simp_list("h", fls, "Arm64State.init", tw_defs)
-                 + "] <;> bv_decide")
+                 + "] <;> (try simp only [" + tw_defs + "] at h)"
+                 + " <;> (try split) <;> (try split at h) <;> bv_decide")
     return lines
 
 
@@ -7383,7 +7393,8 @@ def _block_def_names(S: str, m: int) -> list:
 
 def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
                          run_pcs: list, exit_expr: str, src: str,
-                         var_regs: dict, tw_defs: str) -> str:
+                         var_regs: dict, tw_defs: str,
+                         narrow_bounds: dict = None) -> str:
     """Emit one block's GENERIC condition fact, `{S}_cond` (step 2 of
     `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
 
@@ -7429,8 +7440,17 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
         return ""
     S = f"{name}_{tag}"
     vars_ = [v for v in var_regs if re.search(rf"\b{re.escape(v)}\b", src)]
-    binders = "".join(f" ({v} : UInt64) (hx_{v} : st.x{var_regs[v]} = {v})"
-                      for v in vars_)
+    # A narrow typed parameter carries its range as a binder, exactly as the
+    # universal theorem does (`_narrow_param_hyps`).  Without it the emitted
+    # statement is FALSE for an out-of-range word: Lean's counterexample for
+    # `sgt8_b2_cond` is `n = 2^63-1` (and `2^64-129`), and the closer refused
+    # it correctly.  The bound is the same `1 << (width-1)` the universal
+    # theorem uses, so the two facts agree on what the parameter can be.
+    narrow_bounds = narrow_bounds or {}
+    binders = "".join(
+        f" ({v} : UInt64) (hx_{v} : st.x{var_regs[v]} = {v})"
+        + (f" ({v}w : {v} < {narrow_bounds[v]})" if v in narrow_bounds else "")
+        for v in vars_)
     hx_names = [f"hx_{v}" for v in vars_]
     condtxt = _branch_condtxt(r, f"({exit_expr})", w, bidx)
     fls = _branch_flag_lemmas(block, words)
@@ -11626,7 +11646,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         if _cb_src is not None and not _cb_sc and not _cb_loop_head:
             A(_gen_block_cond_fact(
                 name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
-                _var_regs, _tw_defs))
+                _var_regs, _tw_defs,
+                narrow_bounds=dict(_narrow_param_bound(fn)) if fn else None))
         A("")
     A("")
 

@@ -1,8 +1,10 @@
 # FORMAL: `TestStepOkDerivesFromStepResult.test_the_step_result_of_every_covered_word_is_still_emitted` is red on master — its `svc` row pins the old binder name
 
 **Status: OPEN (measured 2026-12-09 at master `b4d917bd6`).** This is a
-regression on master, not one of the pre-existing reds in
-`bugs/FORMAL_call_proof_gen_reds_behind_the_same_image_fix.md`.
+regression on master, not one of the pre-existing reds that the
+call-proof-gen triage fixed (the unlinked-relocation slice, the unlinked-`BL`
+recursion classification, and the narrow-parameter range binder on the
+per-block condition fact).
 
 ## What I ran
 
