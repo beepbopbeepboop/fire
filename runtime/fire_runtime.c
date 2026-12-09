@@ -6964,15 +6964,15 @@ int mojo_bytes_cmp(MojoBytes *a, MojoBytes *b)
 
 int mojo_bytes_truthy(MojoBytes *b) { return b != NULL && b->len != 0; }
 
-/* The `index`/`rindex` half of the find family over a BYTES needle: the
- * search itself is mojo_bytes_find / _rfind (which answer -1), and only
- * the FAILURE differs — CPython raises ValueError("subsection not found")
- * there. Kept as a wrapper rather than a duplicate search so the two can
- * never drift on where the match is. */
-int64_t _mojo_bytes_index_or_raise(int64_t at) {
+/* The `index` half of every find family (bytes, str, list): the search itself
+ * is the find helper, which answers -1 on a miss, and only the FAILURE differs
+ * — CPython's index raises ValueError there, with a family-specific message
+ * (`detail`: "subsection not found", "substring not found",
+ * "list.index(x): x not in list"). The emitter composes the two, so the find
+ * and the index of each family can never drift on where the match is, and
+ * `find` itself keeps answering -1. */
+int64_t mojo_index_or_raise(int64_t at, char *detail) {
     if (at >= 0) return at;
-    char detail[96];
-    snprintf(detail, sizeof detail, "subsection not found");
     mojo_raise_value_error(detail);
     return -1;  /* unreached */
 }
