@@ -10688,14 +10688,26 @@ def _restore_binding(gen, name, saved):
 
 def _compr_set_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     _iv = _as_str(it_val)   # see _compr_list_loop
-    # A source set of strings (e.g. `frozenset({'a','b'})`) must round-trip
-    # its elements as `char *` — reading them back with mojo_set_iter_val_int
-    # tags the pointer bits 'int', so a later `x in frozenset` via
-    # mojo_set_contains_str misses every element.
+    # The source set's element DOMAIN picks the read, exactly as `_gen_for_set`
+    # (the `for` statement over a set) does for the same three domains:
+    #
+    #  * str (tag 1): must round-trip its elements as `char *` — reading them
+    #    back with mojo_set_iter_val_int tags the pointer bits 'int', so a
+    #    later `x in frozenset` via mojo_set_contains_str misses every element.
+    #  * bytes (tag 2): the slot is a NUL-terminated CONTENT copy, and its
+    #    `val_i` sibling is 0 by construction — `mojo_set_iter_val_int` answers
+    #    the int view of a str slot but has no bytes arm, so it handed back 0
+    #    for every bytes element. Measured: `{x for x in {b'k', b'z'}}` was a
+    #    one-element set of 0 (the filter form `{x for x in g if x == b'k'}`
+    #    was empty), while `for x in g:` was right. Re-materialize the element
+    #    through `mojo_set_val_bytes`, the accessor that exists for this tag.
+    #  * int (tag 0): the bare word.
     _sv_elem = _as_str(gen._elem_of(_iv))
     _sv_is_str = (gimple_ctypes.TypeLattice.is_cstr(_sv_elem))
+    _sv_is_bytes = (gimple_ctypes.TypeLattice.is_bytes(_sv_elem))
     saved_target = _compr_bind_target(gen, _as_str(gen0.target),
-                                    'char *' if _sv_is_str else 'int64_t')
+                                    'MojoBytes *' if _sv_is_bytes
+                                    else ('char *' if _sv_is_str else 'int64_t'))
     iter_t = gen._new_temp('MojoSetIter *')
     more_t = gen._new_temp('int')
     gen._rt_into(iter_t, 'mojo_set_iter_new', [_iv])
@@ -10707,7 +10719,14 @@ def _compr_set_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     cond_t = gen._cmp(more_t, '!=', '0')
     gen._cond_goto(cond_t, bb_body, bb_after)
     gen._emit_label(bb_body)
-    if _sv_is_str:
+    if _sv_is_bytes:
+        # `mojo_set_val_bytes` takes the backing SLOT INDEX, not the iterator,
+        # and the loop body is the only place that index is still the current
+        # one. Same two calls as `_gen_for_set`'s tag-2 arm.
+        _slot = gen._new_temp('int64_t')
+        gen._rt_into(_slot, 'mojo_set_iter_pos', [iter_t])
+        gen._rt_into(gen._cname(gen0.target), 'mojo_set_val_bytes', [_iv, _slot])
+    elif _sv_is_str:
         gen._rt_into(gen._cname(gen0.target), 'mojo_set_iter_val_str', [iter_t])
     else:
         gen._rt_into(gen._cname(gen0.target), 'mojo_set_iter_val_int', [iter_t])
