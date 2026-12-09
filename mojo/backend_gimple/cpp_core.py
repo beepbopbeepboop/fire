@@ -2477,7 +2477,22 @@ def _cpp_generator_call_slot_pairs(gen, call, api, sub_params, defaults, *,
             raise gimple_exprtypes._UnsupportedGeneratorShape(
                 f"{label}: expected {n} argument(s), got {supplied} "
                 f"(no default at slot {_si})")
-        slots[_si] = (ex_text(gen._default_expr_to_pair(_dv, cxx=True)[1]), None)
+        # Pad against the slot's DECLARED ctype, exactly as every other
+        # padding site does (`emit_calls._emit_generator_start_call`,
+        # `_lower_named_call`): a `= None` default on a POINTER slot
+        # (`char *`, `MojoSet *` — the callee body rebinding the parameter
+        # to a set/string widens its slot) must be a null pointer, not
+        # `mojo_box_none()`. The word box is an int64_t, and the
+        # `<base>_start` extern "C" signature — emitted from this same
+        # `api['params']` — takes a real pointer: g++ rejects the
+        # conversion ("invalid conversion from 'int64_t' to 'MojoSet*'"),
+        # and the paths that DO cast it (`_cpp_emit_generator_start_expr`)
+        # silently handed the callee a non-NULL garbage pointer where
+        # Python passes None. Real: `c_common/scriptutil.py`'s
+        # `_iter_filenames` delegating to `fsutil.process_filenames` with
+        # `start`/`include`/`exclude` omitted.
+        slots[_si] = (ex_text(gen._default_expr_to_pair(
+            _dv, param_ctype=sub_params[_si], cxx=True)[1]), None)
     for _si in range(n):
         if slots[_si] is None:
             raise gimple_exprtypes._UnsupportedGeneratorShape(
@@ -2566,7 +2581,12 @@ def _cpp_generator_start_kwargs_expr(gen, call, api, sub_params, defaults):
         cargs.append(ex_text(_gv))
     lines = []
     for _nm, _ct, _gv in lookups:
-        _dval = gen._default_expr_to_pair(defaults_by_name[_nm], cxx=True)[1]
+        # Same declared-ctype padding as `_cpp_generator_call_slot_pairs`:
+        # a `= None` default on a `char *` slot is a null pointer, not the
+        # `mojo_box_none()` word this call site would otherwise cast into
+        # a non-NULL garbage pointer (`(char *)(mojo_box_none())`).
+        _dval = gen._default_expr_to_pair(defaults_by_name[_nm],
+                                          param_ctype=_ct, cxx=True)[1]
         if gimple_ctypes.TypeLattice.is_cstr(_ct):
             lines.append(
                 f'char *{_gv} = mojo_dict_contains({dvar}, "{_nm}") '
