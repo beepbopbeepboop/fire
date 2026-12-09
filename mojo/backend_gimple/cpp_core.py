@@ -7289,6 +7289,23 @@ def _cpx_await_expr(gen, e) -> Ex:
             and _cpp_agen_word_receiver(gen, target.func.obj)):
         return _paren_ex(_cpp_call_ex('co_await mojo_agen_aclose',
                                       [_paren_ex(_cpp_call_arg_expr(gen, target.func.obj))]))
+    # `await g.athrow(exc)` on an async generator VALUE: `exc` is thrown at
+    # the generator's suspension point and the await yields its next yielded
+    # word (runtime's MojoAgenThrow; see `{base}_vt_arm_throw` in
+    # cpp_async.py). The receiver is the same word `aclose`/`anext` take. The
+    # exception's tag/message lowering stays out of the method-call path
+    # (`_cpp_athrow_exc_parts`), exactly as `anext` is parsed before generic
+    # call resolution above.
+    if (isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.MemberExpr)
+            and target.func.member == 'athrow' and len(target.args) == 1
+            and not getattr(target, 'kwargs', None)
+            and _cpp_agen_word_receiver(gen, target.func.obj)):
+        _athrow_tag, _athrow_msg = _cpp_athrow_exc_parts(gen, target.args[0])
+        return _paren_ex(_cpp_call_ex('co_await mojo_agen_athrow', [
+            _paren_ex(_cpp_call_arg_expr(gen, target.func.obj)),
+            _athrow_tag,
+            _paren_ex(_athrow_msg),
+            _paren_ex(_cpp_cast_ex('void *', _paren_ex(_athrow_msg)))]))
     if isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr) \
             and not getattr(target, 'kwargs', None):
         _async_api_map = getattr(gen, '_async_api', {}) or {}
@@ -13565,6 +13582,87 @@ def _cpp_async_for_stmt(gen, s: 'ForStmt', declared: dict, indent: str) -> list[
     return lines
 
 
+def _cpp_exc_msg_cpp(gen, msg_arg) -> Ex:
+    """The `char *` message slot of a tagged `_MojoCppExc` built from one
+    exception-constructor argument (`None` for `Exc()` -> `nullptr`).
+
+    Extracted verbatim from `_cpp_raise_stmt`'s tagged path so `raise
+    Exc(msg)` and `await g.athrow(Exc(msg))` build the identical message
+    expression — a string literal decoded here, a tuple/list literal as its
+    repr (exception messages are consumed as `char *`, so a boxed container
+    cannot be used), anything else evaluated as a `char *` with non-string
+    scalars converted through their repr helpers."""
+    msg_cpp = 'nullptr'
+    if msg_arg is not None:
+        if isinstance(msg_arg, gimple_ctypes.StringLiteral):
+            text, is_fstr = gen._decode_str_literal_text(
+                msg_arg.value, gimple_ctypes._str_literal_interp_flag(msg_arg))
+            if is_fstr:
+                # F-string message: emit the interpolated expression as
+                # the message (best-effort — a static string or a simple
+                # member access on a param).
+                msg_cpp = gen._cpp_expr(msg_arg)
+            else:
+                msg_cpp = f'const_cast<char *>("{gimple_ctypes._c_escape(text)}")'
+        elif isinstance(msg_arg, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
+            # Exception messages are consumed as `char *` (printed/compared).
+            # A tuple/list literal argument is represented by its Python
+            # repr string rather than a boxed container, so mixed-scalar
+            # literals like `raise Exc((header, line))` do not go through
+            # the call-argument list lowering (which cannot produce a
+            # `char *` message).
+            msg_cpp = _cpp_raise_tuple_msg_expr(gen, msg_arg)
+        else:
+            # Variable/expression message: evaluate as char* expression.
+            # For a bare identifier message (e.g., 'item') where the variable
+            # holds an int64_t value, converting the raw word to its string
+            # representation ensures the char* field of _MojoCppExc receives a
+            # real string rather than a raw int64_t word. Use mojo_str_from_int
+            # for int64_t-typed identifiers.
+            msg_cpp = gen._cpp_expr(msg_arg)
+            # Ensure the message is a proper char* string.
+            # For variable/expression messages that are not string literals,
+            # we convert to a string representation.
+            ctype = gimple_exprtypes._infer_simple_expr_ctype(
+                msg_arg, gen._cpp_declared,
+                getattr(gen, '_cpp_gen_self_fields', None),
+                gen._async_api)
+            if gimple_ctypes.TypeLattice.is_cstr(ctype):
+                pass  # already a char* typed expression
+            elif gimple_ctypes.TypeLattice.is_int(ctype):
+                msg_cpp = f"mojo_str_from_int((int64_t)({msg_cpp}))"
+            elif gimple_ctypes.TypeLattice.is_double(ctype):
+                msg_cpp = f"mojo_repr_float((double)({msg_cpp}))"
+            elif gimple_ctypes.TypeLattice.is_bool(ctype):
+                msg_cpp = f'((({msg_cpp})) ? strdup("True") : strdup("False"))'
+            else:
+                msg_cpp = f"mojo_str_from_int((int64_t)({msg_cpp}))"
+    return _as_ex(msg_cpp)
+
+
+def _cpp_athrow_exc_parts(gen, arg):
+    """`(type-tag C text, message Ex)` for the exception `await
+    g.athrow(arg)` injects into the generator — the three `_MojoCppExc`
+    words the runtime's `mojo_agen_athrow` takes (tag, msg, obj; obj is the
+    message again, exactly as `_cpp_raise_stmt` fills it).
+
+    A syntactic exception constructor (`athrow(ValueError("boom"))`) or a
+    bare exception class gets its real tag, mirroring `_cpp_raise_stmt`. A
+    held exception value (`e = ValueError(...); athrow(e)`, the shape
+    contextlib's `__aexit__` passes) has already lost its tag — an exception
+    constructor used as a value is only its message (see
+    `_cpp_exc_ctor_value`) — so it is injected untagged (0), which the
+    established lenient rule lets the generator's first typed handler match.
+    Preserving the tag through an exception-valued variable is the separate
+    exception-model project, not this lowering."""
+    if _cpp_exc_ctor_value(gen, arg):
+        _msg = _cpp_exc_msg_cpp(gen, arg.args[0]) if arg.args else _as_ex('nullptr')
+        return (f"(int64_t){gen._exc_type_id(arg.func.name)}", _msg)
+    if isinstance(arg, gimple_ctypes.IdentExpr) and gen._is_exc_class_name(arg.name):
+        return (f"(int64_t){gen._exc_type_id(arg.name)}", _as_ex('nullptr'))
+    return ("(int64_t)0", _as_ex(gen._cpp_expr(arg)))
+
+
 def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:
     """`raise`/`raise ExcName(...)` inside a generator body — Milestone D.
     Translates to a real C++ `throw` of `_MojoCppExc` (type tag + string
@@ -13694,51 +13792,7 @@ def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:
             "(only `raise ExcName(...)`/`raise ExcName` with a "
             "statically known exception class name is supported)")
     tag = gen._exc_type_id(exc_name)
-    msg_cpp = 'nullptr'
-    if msg_arg is not None:
-        if isinstance(msg_arg, gimple_ctypes.StringLiteral):
-            text, is_fstr = gen._decode_str_literal_text(
-                msg_arg.value, gimple_ctypes._str_literal_interp_flag(msg_arg))
-            if is_fstr:
-                # F-string message: emit the interpolated expression as
-                # the message (best-effort — a static string or a simple
-                # member access on a param).
-                msg_cpp = gen._cpp_expr(msg_arg)
-            else:
-                msg_cpp = f'const_cast<char *>("{gimple_ctypes._c_escape(text)}")'
-        elif isinstance(msg_arg, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
-            # Exception messages are consumed as `char *` (printed/compared).
-            # A tuple/list literal argument is represented by its Python
-            # repr string rather than a boxed container, so mixed-scalar
-            # literals like `raise Exc((header, line))` do not go through
-            # the call-argument list lowering (which cannot produce a
-            # `char *` message).
-            msg_cpp = _cpp_raise_tuple_msg_expr(gen, msg_arg)
-        else:
-            # Variable/expression message: evaluate as char* expression.
-            # For a bare identifier message (e.g., 'item') where the variable
-            # holds an int64_t value, converting the raw word to its string
-            # representation ensures the char* field of _MojoCppExc receives a
-            # real string rather than a raw int64_t word. Use mojo_str_from_int
-            # for int64_t-typed identifiers.
-            msg_cpp = gen._cpp_expr(msg_arg)
-            # Ensure the message is a proper char* string.
-            # For variable/expression messages that are not string literals,
-            # we convert to a string representation.
-            ctype = gimple_exprtypes._infer_simple_expr_ctype(
-                msg_arg, gen._cpp_declared,
-                getattr(gen, '_cpp_gen_self_fields', None),
-                gen._async_api)
-            if gimple_ctypes.TypeLattice.is_cstr(ctype):
-                pass  # already a char* typed expression
-            elif gimple_ctypes.TypeLattice.is_int(ctype):
-                msg_cpp = f"mojo_str_from_int((int64_t)({msg_cpp}))"
-            elif gimple_ctypes.TypeLattice.is_double(ctype):
-                msg_cpp = f"mojo_repr_float((double)({msg_cpp}))"
-            elif gimple_ctypes.TypeLattice.is_bool(ctype):
-                msg_cpp = f'((({msg_cpp})) ? strdup("True") : strdup("False"))'
-            else:
-                msg_cpp = f"mojo_str_from_int((int64_t)({msg_cpp}))"
+    msg_cpp = _cpp_exc_msg_cpp(gen, msg_arg)
     return [_cpp_ir_line(indent, 'throw', ex_cat(f"_MojoCppExc{{ (int64_t){tag}, ", msg_cpp, ', (void *)', msg_cpp, ' }'))]
 
 

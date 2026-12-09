@@ -304,6 +304,21 @@ struct MojoAgenVt {
      * exception its cleanup raised; raises RuntimeError if it yielded instead
      * of finishing. */
     void (*close_result)(void *frame);
+    /* `athrow`, first half: make `caller` the continuation and resume the
+     * frame with the given exception staged at its suspension point, so its
+     * own matching `except` handler runs. The exception travels as the same
+     * three words `_MojoCppExc` carries (type_id / msg / obj), type-erased so
+     * this header needs no knowledge of the generated struct. A frame that is
+     * done or closed is not resumed; `caller` is scheduled at once and
+     * `athrow_result` reports StopAsyncIteration. A frame that never started
+     * is closed without running its body, and `athrow_result` rethrows the
+     * staged exception into the caller. */
+    void (*arm_throw)(void *frame, void *caller, int64_t type_id, char *msg, void *obj);
+    /* `athrow`, second half: the next yielded word when the generator caught
+     * the exception and yielded; rethrows the exception when the generator
+     * let it (or another one) propagate; raises StopAsyncIteration when the
+     * generator finished (caught and returned, already done, or closed). */
+    int64_t (*athrow_result)(void *frame);
 };
 
 struct MojoAgen {
@@ -343,6 +358,24 @@ struct MojoAgenClose {
 
 inline MojoAgenClose mojo_agen_aclose(int64_t word) {
     return MojoAgenClose{ reinterpret_cast<MojoAgen *>(static_cast<intptr_t>(word)) };
+}
+
+/* The awaitable `await g.athrow(exc)` produces, over the word `g` holds and
+ * the exception's three words (see `arm_throw` above). */
+struct MojoAgenThrow {
+    MojoAgen *g;
+    int64_t type_id;
+    char *msg;
+    void *obj;
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> caller) noexcept {
+        g->vt->arm_throw(g->frame, caller.address(), type_id, msg, obj);
+    }
+    int64_t await_resume() { return g->vt->athrow_result(g->frame); }
+};
+
+inline MojoAgenThrow mojo_agen_athrow(int64_t word, int64_t type_id, char *msg, void *obj) {
+    return MojoAgenThrow{ reinterpret_cast<MojoAgen *>(static_cast<intptr_t>(word)), type_id, msg, obj };
 }
 #endif /* __cplusplus */
 

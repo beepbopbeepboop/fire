@@ -697,6 +697,10 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
         return 'int64_t'
     if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and (call.func.member == 'wait') and (not call.args) and (not getattr(call, 'kwargs', None)):
         return 'int64_t'
+    # `await g.athrow(exc)`: the next yielded word of the async generator
+    # VALUE (only int64_t yields have one -- the same gate as `anext` above).
+    if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and (call.func.member == 'athrow') and (len(call.args) == 1) and (not getattr(call, 'kwargs', None)):
+        return 'int64_t'
     if isinstance(call, CallExpr) and isinstance(call.func, IdentExpr) and (call.func.name in ('create_task', 'create_raising_task')) and (len(call.args) == 1) and (not getattr(call, 'kwargs', None)):
         call = call.args[0]
     if not isinstance(call, CallExpr):
