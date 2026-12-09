@@ -1,18 +1,21 @@
 # FORMAL: the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it
 
-**Status: Python side FIXED ON MASTER (`aca4f2bbf`); the regression pin is landed on `work/fix-rescue-formal-arm64-instruction-coverage` (2026-12-09). OPEN for the Lean closure check and the extend-option census.**
+**Status: Python side FIXED ON MASTER (`aca4f2bbf`); the regression pin is landed by the LAND/ADAPT decision on `work/fix-rescue-formal-arm64-instruction-coverage` (2026-12-09, cherry-pick `8cfafccf4` onto master `1a805c4d0`, extended to all ten entries). OPEN for the Lean closure check and the extend-option census.**
 
-Measured 2026-12-09 on master `10dd745fa`, `tools/memslot.py --gb 8`:
+Measured 2026-12-09 on master `1a805c4d0` (before the pin) and on the landed branch (after), `tools/memslot.py --gb 8`:
 
 - Named quick test, `python3 -m pytest -q test_formal_call_proof_gen.py -k "Register31 or StepOkDerivesFromStepResult or fp_scalar_class"`:
-  `1 failed, 19 passed, 287 deselected, 320 subtests passed`. The one failure is
-  `TestStepOkDerivesFromStepResult` entry 35 (`svc`), which pins the old binder
-  name `hx`. It is NOT this bug: the generator deliberately names the binder
-  `svc_write_assumed`. Owned by `bugs/FORMAL_svc_step_result_binder_pin_stale.md`.
+  before `1 failed, 19 passed, 287 deselected, 320 subtests passed`; after
+  `1 failed, 20 passed, 287 deselected, 330 subtests passed`. The one failure in
+  both runs is `TestStepOkDerivesFromStepResult` entry 35 (`svc`), which pins the
+  old binder name `hx`. It is NOT this bug: the generator deliberately names the
+  binder `svc_write_assumed`. Owned by `bugs/FORMAL_svc_step_result_binder_pin_stale.md`.
 - The FP pin `TestRegister31.test_the_fp_scalar_class_is_spelled_as_the_model_is`
-  passes on master (7 subtests), and is non-vacuous: with the `SCVTF` (78) arm
-  mutated to a different helper of `formal/arm64_proof_gen.py::_step_rhs`
-  it fails.
+  passes (10 subtests, one per entry 70-79), and is non-vacuous: with the
+  `SCVTF` (78) arm of `formal/arm64_proof_gen.py::_step_rhs` mutated from
+  `scvtfBits` to `fcvtzsBits` it fails on the `scvtf d0, x1` subtest (re-verified
+  2026-12-09; mutation reverted). `TestRegister31` as a whole: `12 passed,
+  68 subtests passed`.
 
 ## What landed, and where
 
@@ -23,11 +26,15 @@ Measured 2026-12-09 on master `10dd745fa`, `tools/memslot.py --gb 8`:
   Before these arms, `_step_result_plan` dropped each word and `_gen_run_cert`
   refused the block with an `rhs is None` the refusal did not name.
 - `test_formal_call_proof_gen.py::TestRegister31::test_the_fp_scalar_class_is_spelled_as_the_model_is`
-  (this branch): assembles each FP word, requires it to decode to its named
-  entry, requires the full right-hand side, and requires every helper the
+  (this branch): assembles each of the ten FP words (entries 70-79, including
+  `fsub`/`fmul`/`fdiv` added by the landing round), requires it to decode to its
+  named entry, requires the full right-hand side, and requires every helper the
   generator emits to appear in the model's branch for that word. It is a
   regression pin on the landed arms, not a fail-before/pass-after pair: the
-  fix it pins was already on master when it was written.
+  fix it pins was already on master when it was written. It complements, and
+  does not duplicate, `TestStepOkDerivesFromStepResult`'s scalar-double pin
+  from `aca4f2bbf` (helper substring in the RHS plus the `exact` lemma name):
+  this one pins the exact RHS spelling against the model's own branch text.
 
 ## Superseded from the earlier rescue branch (not carried over)
 
