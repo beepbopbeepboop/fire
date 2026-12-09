@@ -73,9 +73,10 @@ class STy:
   3. Two values of the same container kind join elementwise. Tuples of different
      arity give `list_of(join of all slots)`. A `tuple` joined with a `list` gives
      `list_of(join of elements)`.
-  4. Everything else gives `dyn`. That includes `bool` with `int` and `int` with
-     `float`. If shadow measurement (S2) shows the backend picks something more
-     specific, the rule changes here, in one place, with a test.
+  4. `int` joined with `float` gives `float`: Python's numeric promotion, taken
+     when the S2 shadow measurement showed the backend emitting `double` for
+     both corpus rows that reach this join (see Status 2026-12-09). Everything
+     else gives `dyn`. That includes `bool` with `int` and `bool` with `float`.
 - `cap(t)` limits nesting to depth 3 (deeper `args` become `dyn`). `join` applies it,
   so the lattice has finite height and the solver terminates.
 - `from_annotation(text, class_names)`: parses an annotation string into an STy.
@@ -440,3 +441,20 @@ until then each stage has its own acceptance, in order:
     `stage1/fire.ci`, a bootstrap artifact this lane may not build; the `tsolve-report` check job prints the
     report whenever the artifact exists. (2) done — this entry. (3) the 925 `NOT EMITTED` rows still need a dump
     that compiles those modules. S3 can still start on the self-host closure's 141 `refined` rows.
+- 2026-12-09: the S2→S3 lattice decision reserved above is taken: `join(int, float)` is now
+  `float` (§2.1 rule 4, `mojo/tsolve/sty.py::join`, the one place the rule lives). The measurement
+  §2.1 asked for is in: on the pydiff corpus the backend emits `double` for both rows that reach
+  this join — `flow/35`'s `scaled` (`n * SCALE`, `SCALE = 2.5`) and `min/true_division_truncates`'s
+  `g` (`x = 9; x /= 2`) — where the lattice answered `dyn`/boxed. Both are the Python meaning of
+  the programs, so this is the lattice correcting itself, not chasing the backend. Corpus report
+  after: **MATCH 286, CONFLICT 0** (the gate), ERASED 14 → 12, REFINED 8 — exactly those two rows
+  flip, `--explain` on each corpus file now prints `ret=float`. Unit rows in `test_tsolve.py`
+  (`JoinTable.test_int_joined_with_float_is_float`, `IntFloatPromotion` with both corpus shapes,
+  a mixed ternary and an `int | float` annotation; three pre-existing expectations that pinned
+  the old `dyn` — the isinstance-tuple narrowing, `int + float`, and a nested-unpack slot whose
+  `int` fall-through now joins to `float` — updated to the promoted answer). `bool` joins are
+  unchanged: `bool` with `int` or `float` is still `dyn`.
+  - S3 next step, unchanged: the first `refined` row's return taken from the solver under
+    `tools/c_oracle.py check`, then the four `_gmp_infer_return_types*` passes deleted in favour
+    of seeding `_home_def_return_types` from the solution. The self-host half of the S2 gate
+    (the 7 renamed SOLVER ONLY rows, the 925 NOT EMITTED) still waits on a bootstrap dump.

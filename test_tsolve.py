@@ -77,9 +77,22 @@ class JoinTable(unittest.TestCase):
 
     def test_scalars_of_different_kinds_are_dyn(self):
         self.assertIs(join(BOOL, INT), DYN)
-        self.assertIs(join(INT, FLOAT), DYN)
+        self.assertIs(join(BOOL, FLOAT), DYN)
         self.assertIs(join(STR, list_of(STR)), DYN)
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
+
+    def test_int_joined_with_float_is_float(self):
+        # Numeric promotion (bugs/GIR_type_solver.md 2.1 rule 4, as amended by the
+        # S2 shadow measurement): Python promotes int op float to float, and the
+        # backend emits `double` for both corpus rows that reach this join
+        # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
+        # word, so the old rule reported those two returns as `int64_t`.
+        self.assertIs(join(INT, FLOAT), FLOAT)
+        self.assertIs(join(FLOAT, INT), FLOAT)
+        # The promotion applies inside containers too, elementwise.
+        self.assertIs(join(list_of(INT), list_of(FLOAT)), list_of(FLOAT))
+        self.assertIs(join(tuple_of([INT, STR]), tuple_of([FLOAT, STR])),
+                      tuple_of([FLOAT, STR]))
 
     def test_containers_join_elementwise(self):
         self.assertIs(join(list_of(INT), list_of(BOT)), list_of(INT))
@@ -242,8 +255,10 @@ class Origins(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'f'), 'dict[dyn, dyn]')
 
     def test_an_isinstance_tuple_narrows_to_the_join(self):
+        # int joined with float is float (numeric promotion), so the narrowed
+        # branch and the int fall-through both answer float.
         src = 'def f(x):\n    if isinstance(x, (int, float)):\n        return x\n    return 0\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'dyn')
+        self.assertEqual(_ret({'main': src}, 'f'), 'float')
 
     def test_a_rebound_name_is_not_narrowed(self):
         # The soundness guard: `x` is rebound in the branch, so the fact does not apply to it.
@@ -315,9 +330,11 @@ class Origins(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'h'), 'dyn')
 
     def test_nested_and_starred_targets_bind_the_right_slots(self):
+        # c is the 2.0 slot; `f` returns it or falls through to 0, and int joined
+        # with float is float (numeric promotion), so the answer proves the slot.
         src = ('def f(xs):\n    for a, (b, c) in xs:\n        return c\n    return 0\n'
                'def g():\n    return f([(1, ("x", 2.0))])\n')
-        self.assertEqual(_ret({'main': src}, 'g'), 'dyn')
+        self.assertEqual(_ret({'main': src}, 'g'), 'float')
         src2 = ('def h(xs: list[tuple[int, tuple[int, str]]]):\n    for a, (b, c) in xs:\n        return b\n'
                 '    return 0\n')
         self.assertEqual(_ret({'main': src2}, 'h'), 'int')
@@ -656,8 +673,41 @@ class TextArithmetic(unittest.TestCase):
     def test_a_bytes_literal_is_not_text(self):
         self.assertNotEqual(_ret({'main': "def f(y):\n    return b'a' + y\n"}, 'f'), 'str')
 
-    def test_numeric_addition_still_joins(self):
-        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'dyn')
+    def test_numeric_addition_promotes_int_to_float(self):
+        # `int + float` is a float in Python (and `double` in the backend's C):
+        # the join of the operands promotes instead of collapsing to `dyn`.
+        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'float')
+
+
+class IntFloatPromotion(unittest.TestCase):
+    """The two S2 shadow-report rows the lattice decision was reserved for
+    (bugs/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
+    where `join(int, float) = dyn` answered the boxed word (ERASED). Both
+    corpus shapes, plus the ternary and annotation-union forms of the same join."""
+
+    def test_int_times_a_float_global_is_float(self):
+        # pydiff_corpus/flow/35_global_constants.py `scaled`.
+        src = ('SCALE = 2.5\n'
+               'def scaled(n):\n    return n * SCALE\n'
+               'def main():\n    return scaled(4)\n')
+        self.assertEqual(_ret({'main': src}, 'scaled'), 'float')
+
+    def test_int_rebound_by_true_division_is_float(self):
+        # pydiff_corpus/min/true_division_truncates.py `g`: the int assignment
+        # and the `/=` flow join into one variable.
+        src = 'def g():\n    x = 9\n    x /= 2\n    return x\n'
+        self.assertEqual(_ret({'main': src}, 'g'), 'float')
+
+    def test_a_mixed_ternary_is_float(self):
+        src = 'def f(c: bool):\n    return 1 if c else 2.5\n'
+        self.assertEqual(_ret({'main': src}, 'f'), 'float')
+
+    def test_an_int_or_float_annotation_is_float(self):
+        self.assertEqual(_ret({'main': 'def f(x: int | float):\n    return x\n'}, 'f'), 'float')
+
+    def test_pure_int_and_pure_float_are_unchanged(self):
+        self.assertEqual(_ret({'main': 'def f(a: int, b: int):\n    return a + b\n'}, 'f'), 'int')
+        self.assertEqual(_ret({'main': 'def f(a: float, b: float):\n    return a + b\n'}, 'f'), 'float')
 
 
 class DiscardedCalls(unittest.TestCase):
