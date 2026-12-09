@@ -11901,15 +11901,35 @@ def _own_repr(gen, fn: str, value: str, out: list) -> str:
     return value
 
 
+def _peek_returns_niche_word(gen, struct_name: str) -> bool:
+    """True when `<struct>.peek`'s registered C return type is the nullable
+    pointer WORD that lowers `Optional[Pointer[...]]`.
+
+    The return type is what distinguishes the niche from a user method: the
+    peekable iterator's `peek` registers as `int64_t *` (an Optional[Pointer]
+    lowers to a nullable pointer word), while a user's `peek() -> Int`
+    registers as `int64_t`. The receiver's struct merely DEFINING `peek` says
+    nothing — the stdlib `_PeekableIterator` defines the niche method itself,
+    which is how a receiver test made `print(it.peek())` print the address
+    again (CODEGEN_peek_result_prints_raw_address).
+    """
+    _sym = gen._struct_method_csym(struct_name, 'peek', '')
+    _rt = gen.func_return_types.get(_sym)
+    return isinstance(_rt, str) and gimple_ctypes.TypeLattice.ends_with_star(_rt)
+
+
 def _peek_is_user_method(gen, call) -> bool:
     """True when a zero-argument `<obj>.peek()` call is a USER method, not the
     peekable iterator's `Optional[Pointer]` niche that `_gen_print` describes.
 
     The niche is recognised by the method NAME alone, which made a user class
-    with its own `peek()` print `Optional(Some)` for its int result. The receiver
-    settles it: an object of a struct that defines `peek` is that method. An
-    unknown receiver is a user method when any struct in the program defines
-    `peek`, so the niche is only assumed where no such class exists.
+    with its own `peek()` print `Optional(Some)` for its int result. The
+    method's registered return type settles it: a pointer word is the niche, an
+    integer word is the user's method (see `_peek_returns_niche_word`). When the
+    receiver type is not resolvable here (a boxed module global, an untyped
+    container element), fall back to the call's own lowered C type, and only
+    then to "any struct in the program has a non-niche `peek`" — a program that
+    uses `peekable` alone must not be poisoned by a `peek` it does not call.
     """
     fn = getattr(call, 'func', None)
     if not isinstance(fn, gimple_ctypes.MemberExpr):
@@ -11918,8 +11938,20 @@ def _peek_is_user_method(gen, call) -> bool:
     if isinstance(obj, gimple_ctypes.IdentExpr):
         rt = gen._type_of(_as_str(obj.name))
         if isinstance(rt, str) and gimple_ctypes.TypeLattice.ends_in_star(rt):
-            return 'peek' in gen._struct_method_names.get(rt[:-2], ())
-    return any('peek' in ms for ms in gen._struct_method_names.values())
+            sn = rt[:-2]
+            if 'peek' in gen._struct_method_names.get(sn, ()):
+                return not _peek_returns_niche_word(gen, sn)
+            return False
+    try:
+        _crt = gen._quick_type(call)
+    except Exception:
+        _crt = None
+    if isinstance(_crt, str) and _crt:
+        return not gimple_ctypes.TypeLattice.ends_with_star(_crt)
+    for _s, _ms in gen._struct_method_names.items():
+        if 'peek' in _ms and not _peek_returns_niche_word(gen, _s):
+            return True
+    return False
 
 
 def _gen_print(gen, args: list, kwargs: list = None):
