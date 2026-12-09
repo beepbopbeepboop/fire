@@ -1,14 +1,28 @@
 # CODEGEN: a container yielded by a generator prints as its address
 
-**Status (2026-12-09, partial):** the SCALAR SET case is fixed. `yield s`
-for a set `s` now prints `{'q'}` / `{1}` instead of the set's address:
-`mojo_cstr_or_int_str` (runtime/fire_runtime.c) has a registered-set arm that
-renders the set through `mojo_repr_boxed`, and its release path frees that
-fresh string. Pinned by `run_generator_container_yield_tests` in
-`test_gimple_generator_runner.py` (both cases failed before the change,
-both pass after; the full file's only failures are the three
-`bugs/SUITE_gimple_generator_runner_4_failing.md` cases, which fail
-identically on a pristine HEAD export).
+**Status (2026-12-09, partial):** the SET case is fixed, both as a scalar
+yield and inside a tuple yield. `yield s` for a set `s` prints `{'q'}` /
+`{1}`, and `yield (s, 'f1')` prints `({'q'}, 'f1')`, not the set's address.
+The fix has four parts, all pinned by `run_generator_container_yield_tests`
+in `test_gimple_generator_runner.py` (each case fails on the prior tree and
+passes now; the file's only other failures are the three
+`bugs/SUITE_gimple_generator_runner_4_failing.md` cases):
+- `mojo/middle/types.py` `slot_kind_byte`: a set element maps to the `'o'`
+  (kind unknown, dispatch on the value) slot, not `'l'`, which is the
+  nested-list arm and walked a set pointer as a list. `slot_kind_const`
+  knows `'o'`.
+- `runtime/fire_runtime.c` `_word_slot_store`: a registered set word is
+  stored under `'o'` (it was `'i'`), so a tuple built by
+  `mojo_list_append_word` (a generator's `__mojo_tuple_box_N`) records it
+  as a container.
+- `mojo/backend_gimple/emit_exprs.py` `_append_set_element`: a set-typed
+  element of a list or tuple literal goes through `mojo_list_append_word`
+  instead of the typed int append.
+- `mojo/backend_gimple/module_gen.py` `_mojo_generic_elem_repr`: a
+  registered set arm (the codegen-emitted generic walker had list and dict
+  arms only).
+- `mojo_cstr_or_int_str` (runtime) has a registered-set arm, and its release
+  path frees that fresh string.
 
 Still open (this doc stays until these land):
 
@@ -34,24 +48,17 @@ Still open (this doc stays until these land):
    ctype in mojo/backend_gimple (find where `v = _t3` is declared),
    gimple_codegen `_repr_cluster_reachable` (verify `_mojo_repr_dict` is
    reached). Test: the scalar dict repro above, oracle-compared.
-2. **Tuple form** (`yield (x, 'f1')`): the tuple's slots are built by
-   `__mojo_tuple_box_N` -> `mojo_list_append_word` -> `_word_slot_store`
-   (runtime/fire_runtime.c), which classifies a registered dict or set word as
-   kind 'i', so the repr prints it as an integer. The same defect shows in a
-   PLAIN tuple literal (see `bugs/CODEGEN_tuple_literal_container_element_prints_wrong.md`).
-   A fix needs new slot kinds for dict and set in `_word_slot_store`, its
-   sibling classifiers, `mojo_list_get_boxed` (raw word, like LIST), and
-   `mojo_repr_list_kinds`; for a set, the renderer already exists
-   (`mojo_repr_boxed`); for a dict it hits item 1.
+2. **Tuple form, DICT only** (`yield (x, 'f1')` with `x` a dict): the set
+   tuple form is fixed (see Status). A dict slot is still classified as
+   `'l'` by `slot_kind_byte`, and it reaches `_word_slot_store` as an
+   int word. Once item 1 gives a dict a renderer, the dict arm goes in the
+   same places as the set arm: `slot_kind_byte`, `_word_slot_store`,
+   `_append_set_element`'s sibling in `emit_exprs.py`, and the generic
+   walker in `module_gen.py`.
 
-**Status:** open, not started. Found 2026-12-09 while fixing the sibling
-loop-target retype in `_emit_generator_tuple_unpack`. It is an independent,
-pre-existing defect: it reproduces on the unmodified tree and needs no
-reused loop target (the scalar-`yield` repro does not even involve a tuple
-unpack). Re-verified still-open 2026-12-09 against master at the ADAPT
-landing of the c-analyzer remaining-plan branch: both repros below fail
-exactly as described (the dict's address printed, in the scalar and the
-tuple-yield form).
+**Origin:** found 2026-12-09 while fixing the sibling loop-target retype in
+`_emit_generator_tuple_unpack`. It is independent of that retype: the scalar
+`yield` repro does not involve a tuple unpack.
 
 ## Symptom
 

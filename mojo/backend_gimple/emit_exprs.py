@@ -11381,6 +11381,9 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
         # None -> an 'n' slot, a bool -> a bool slot), so every later read of
         # the literal — iteration, repr, a set constructor — sees the value,
         # not the address.
+        if gimple_ctypes.TypeLattice.is_set(et):
+            _append_set_element(gen, t, et, ev)
+            continue
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, el, ev):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
@@ -11833,6 +11836,19 @@ def _is_scalar_elem_kind(elem: str) -> bool:
             or gimple_ctypes.TypeLattice.is_bytes(elem))
 
 
+
+
+def _append_set_element(gen, t: str, et: str, ev: str) -> None:
+    """Append a SET-typed literal element (`({'q'}, 'f2')`, `[{1}]`) to the
+    list/tuple `t`. A set has no slot kind of its own, so the typed int append
+    recorded its pointer as an 'i' slot and the repr printed the address. The
+    runtime classifies a registered set word itself (`_word_slot_store`, which
+    gives it the 'o' kind and renders it from its elements), so the element goes
+    through `mojo_list_append_word`, the same as a word whose kind is not provable."""
+    gen._emit_call('void', '', 'mojo_list_append_word',
+                   [('MojoList *', t), ('int64_t', gen._to_int64(et, ev))])
+    gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+    gen._word_mark_slot_kinds(t)
 
 
 def _provably_int_word(gen, el, ev: str) -> bool:
@@ -12567,6 +12583,9 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
         # `bitcast` list, a `hi, lo = (hilo[1], hilo[0])` element) is NOT a
         # box, and boxing it made the destructured slots boxed words whose
         # arithmetic added a box address (philox.mojo `_incrn`).
+        if gimple_ctypes.TypeLattice.is_set(et):
+            _append_set_element(gen, t, et, ev)
+            continue
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, _el, ev, False):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])

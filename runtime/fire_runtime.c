@@ -2949,6 +2949,15 @@ static char _word_slot_store(int64_t w, int64_t *raw)
     /* a list (or tuple) pointer is a nested container: its own kind, so the element is read and
      * printed as that container (`[1, 2]` inside `([1, 2], 0)`), not as its address, an int */
     if (mojo_is_registered_list(w)) { *raw = w; return MOJO_KIND_LIST; }
+    /* A registered SET is a container too, and a set has no slot kind of its
+     * own. It takes the OBJECT kind: "kind unknown, dispatch on the VALUE",
+     * which mojo_repr_slot_kind hands to mojo_repr_word -> mojo_repr_boxed, the
+     * arm that renders the set from its elements. Left as 'i' it printed the
+     * set's address in a tuple (`(4379077200, 'f1')` for `(s, 'f1')`), the same
+     * defect a generator's yielded set had before mojo_cstr_or_int_str learned
+     * the set arm. Its raw word is the set pointer, which a reader of an 'o'
+     * slot takes bare, as it does an 'i' slot. */
+    if (mojo_is_registered_set(w)) { *raw = w; return MOJO_KIND_OBJ; }
     *raw = w; return 'i';
 }
 

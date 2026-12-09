@@ -3410,6 +3410,10 @@ def _emit_reflection_dispatch(self, parts):
                "      return _mojo_repr_list((MojoList *)(intptr_t)val);\n"
                "    if (mojo_is_registered_dict(val))\n"
                "      return _mojo_repr_dict((MojoDict *)(intptr_t)val);\n"
+               # A registered SET (an 'o' slot holding one, see _word_slot_store):
+               # the runtime renders it from its elements, as mojo_repr_word does.
+               "    if (mojo_is_registered_set(val))\n"
+               "      return mojo_repr_boxed(val);\n"
                "    if (mojo_is_registered_bytes(val))\n"
                "      return mojo_bytes_repr((MojoBytes *)(intptr_t)val);\n"
                # A tagged BOX (a field holding the result of a function that returns

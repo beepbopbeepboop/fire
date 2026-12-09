@@ -1134,6 +1134,48 @@ def run_generator_container_yield_tests():
         test_generator_matches_cpython(
             'container_yield_scalar_' + _case, src, src)
 
+    # A set INSIDE a tuple: the tuple's slot is classified by
+    # _word_slot_store, which had no arm for a set word and stored it as an
+    # int, so `(s, 'f1')` printed the set's address. The same tuple built
+    # without a generator (a plain tuple literal) goes through the same
+    # append path, so it is pinned too. The plain case carries a trivial
+    # generator only because _build_generator_program requires one.
+    test_generator_matches_cpython(
+        'container_yield_tuple_set',
+        "def gen():\n"
+        "    s = {'q'}\n"
+        "    yield (s, 'f1')\n"
+        "\n"
+        "def main():\n"
+        "    for v in gen():\n"
+        "        print(v)\n"
+        "\n"
+        "main()\n",
+        "def gen():\n"
+        "    s = {'q'}\n"
+        "    yield (s, 'f1')\n"
+        "\n"
+        "def main():\n"
+        "    for v in gen():\n"
+        "        print(v)\n"
+        "\n"
+        "main()\n")
+    test_generator_matches_cpython(
+        'container_tuple_literal_set',
+        "def _unused():\n"
+        "    yield 0\n"
+        "\n"
+        "def main():\n"
+        "    t = ({'q'}, 'f2')\n"
+        "    print(t)\n"
+        "\n"
+        "main()\n",
+        "def main():\n"
+        "    t = ({'q'}, 'f2')\n"
+        "    print(t)\n"
+        "\n"
+        "main()\n")
+
 
 def run_next_return_position_tests():
     # `next(<generator>)` in a function's RETURN position used to be typed as
