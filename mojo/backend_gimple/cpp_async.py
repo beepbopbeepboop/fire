@@ -3643,7 +3643,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         for _oi in range(_own_n):
             _opn2, _oct2 = param_ctypes[_oi]
             _tramp_sig_parts.append(f"int64_t _a{_oi}")
-            if _oct2 == 'double':
+            if gimple_ctypes.TypeLattice.is_double(_oct2):
                 _tramp_conv_lines.append(f"    double _d{_oi}; memcpy(&_d{_oi}, &_a{_oi}, sizeof(_d{_oi}));")
                 _tramp_arg_parts.append(f"_d{_oi}")
             else:

@@ -2759,7 +2759,7 @@ def _effective_def_name(gen, module: str, declared_name, symbol) -> str:
     (`<module_qualifier>_<name>_<6 hex>`), which is the spelling the store uses.
     """
     _n = _as_str(declared_name)
-    if _n and _n != 'None' and _n != 'unknown':
+    if _n and not gimple_ctypes.TypeLattice.is_none_type(_n) and _n != 'unknown':
         return _n
     _sym = _as_str(symbol)
     from mojo.middle.module_shared import module_qualifier
