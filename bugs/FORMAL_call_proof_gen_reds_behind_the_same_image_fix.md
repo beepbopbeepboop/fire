@@ -1,34 +1,112 @@
-# FORMAL: `test_formal_call_proof_gen.py` has 23 reds that are not svc-exit defects
+# FORMAL: `test_formal_call_proof_gen.py` reds — triaged 2026-12-09; the stale-pin half is fixed, 4 entries remain behind 3 causes
 
-Status (2026-12-08, rescue of `FORMAL_svc_exit_handling_incomplete`): the svc-exit work is on master; this
-branch ports the x16 census test and two generator fixes. After them, `test_formal_call_proof_gen.py` is
-293 passed / 23 failed, down from 244 passed / 70 failed / 7 errors at master with the same worktree
-(measured with the pre-change `formal/arm64_proof_gen.py` swapped in for one run). None of the 23 is a
-regression: every one of them also fails at base. Each one needs its own triage; they are listed here so
-they are not mistaken for svc-exit reds.
+Status (2026-12-09, this claim): the triage the previous Status asked for is DONE.
+Measured on this tree (code-identical to master) with `lib/ProofLib.olean` built
+— the olean matters: several Lean rows here SKIP without it and were invisible in
+runs that predate `prooflib`'s first build. Baseline measured: **24 failed / 292
+passed** (`python3 tools/memslot.py --gb 8 --label x -- python3 -m pytest -q
+test_formal_call_proof_gen.py`).
 
-## The 23 (all fail at base too)
+## What landed this round (each named test was RED before, GREEN after)
 
-- `TestGuardedValueIdentity::test_triple_normal_path_value_checks_with_no_sorry`
-- `TestCallProofs::test_a_callee_that_calls_out_of_the_image_is_not_called_recursion`
-- `TestFunctionValueCallIsRefusedNotCertified::test_refused_with_proof_and_one_blr_without`
-- `TestAModelRefusalIsABuildRefusalNotATraceback` (3 tests: the message carries the generator's sentence; says
-  the image is not what refused; is a build error, not a bare exception)
-- `TestCfgLeafCensus::test_the_registry_is_exactly_the_pinned_seventeen`
-- `TestTheZeroDivisorGuardIsAFalseGoal` (3 tests: `test_a_literal_divisor_RESTORES_the_classs_subject`,
-  `test_literal_divisor_proof_produces_correct_proof`, `test_the_symbolic_divisor_fixture_still_has_its_subject`)
-- `TestTheZeroDivisorGuardAgainstLean::test_the_residual_is_the_same_with_and_without_the_branch_fact`
-- `TestTheDiv0FixtureHaltsAtTheCompilerTrap::test_the_fixture_emits_the_universal_with_the_trap_closure`
-- `TestTheDivisionExamplesHaveNoProofToCheck::test_both_now_reach_the_universal_theorem`
+Grouped by cause; the generator fixes are in `formal/arm64_proof_gen.py`, the
+rest are test-side pins that had gone stale under deliberate generator changes:
 
-The Div0 row is the one with a measured failure point. With the same-image fix in place the fixture now emits
-the universal theorem, has no reachability substitution, and carries the `hnone_` halt fact. Its last
-assertion, `all_goals (first | done | sorry)` in the tail, is absent: "0 not greater than or equal to 1: no
-terminal value flow for the class above to trace". Next step: inspect the generated `symdiv_proof.lean` tail
-for the trap closure and find where the terminal admit used to be emitted.
+1. **`_same_image_call_plan` called an UNLINKED `BL` a call back into the
+   image** (the real generator bug): `_unfollowable_calls` has classified a
+   `BL` whose target is its own address as `opaque` (the emitter leaves the
+   relocation for the linker), but the plan's again/outside split re-derived
+   the condition and missed the `tgt == pc` case — so a callee containing a
+   `printf` was refused with "RECURSION", the false sentence the test exists
+   to forbid. The rule is now ONE function, `_bl_is_same_image_call`, read by
+   both sites. Tests:
+   `TestCallProofs::test_a_callee_that_calls_out_of_the_image_is_not_called_recursion`
+   and the new unit pin
+   `TestCallProofs::test_an_unlinked_bl_in_the_callee_is_out_of_the_image_not_recursion`.
+2. **`_overflow_normal_path` could not read the emitter's trap arm**: the
+   overflow guard's taken edge is the HEAD of a linear diagnostic block falling
+   through to the `BL` block and the `svc` tail, and `_trap_terminating` marks
+   the tail and the `BL` block but not a linear fall-through head (widening it
+   there would change what the universal walk EXPANDS — a different question).
+   `_taken_edge_leads_to_a_trap` now asks the arm's own question. Test:
+   `TestGuardedValueIdentity::test_triple_normal_path_value_checks_with_no_sorry`
+   (its Lean value-identity probe passes with 0 sorries).  The same fix turns
+   `test_formal_dylib.py::test_an_overflow_trapping_export_makes_no_termination_claim`
+   green (measured: the `traps` export's guard taken edge was NOT in the old
+   trap set, so that row's premise check — `path is not None and path[1]` —
+   was failing on master too; the file runs as a script with its own `shared`
+   setup, not under pytest).
+3. **Stale pins under deliberate generator changes** (the generator moved; the
+   test pinned the old spelling):
+   - `hx` → `svc_write_assumed` (2d4d7aed6's dynamic-x16 rename):
+     `TestStepOkDerivesFromStepResult::test_the_step_result_of_every_covered_word_is_still_emitted`.
+   - CFG-leaf registry grew to 18 (`wp-walk-terminal`, 06b35f103's compositional
+     walk): `TestCfgLeafCensus::test_the_registry_is_exactly_the_pinned_set`
+     (renamed from `…_pinned_seventeen`; the generator's registry comment said
+     "fifteen" and is corrected).
+   - the walk-terminal leaf's tactic chain evolved (f69a4a9c2 gave it two
+     `intro` alternatives), so the bare-string pin
+     `all_goals (first | done | sorry)` went blind: the div0 classes now read
+     the leaf by its REGISTRY TAG (the generator's own `cfg_leaf_census`), and
+     the measurement class patches by site (`_with_traced_walk_terminal`).
+     Tests: `TestTheZeroDivisorGuardIsAFalseGoal` (3),
+     `TestTheZeroDivisorGuardAgainstLean` (3),
+     `TestTheDiv0FixtureHaltsAtTheCompilerTrap::test_the_fixture_emits_the_universal_with_the_trap_closure`,
+     `TestTheDivisionExamplesHaveNoProofToCheck::test_both_now_reach_the_universal_theorem`.
+   - the BLR count scanned the LINKED image, which carries the runtime's own
+     indirect calls (67 measured): the pin is now the program's own bytes
+     (`r["code"]`, exactly one BLR — the function-value call).
+     `TestFunctionValueCallIsRefusedNotCertified::test_refused_with_proof_and_one_blr_without`.
+   - the float-model-gap reproducer is PROVED now (the model grew the float
+     domain): `TestAModelRefusalIsABuildRefusalNotATraceback`'s fixture is a
+     float local inside a `while`, measured to still refuse with the
+     generator's own sentence and the `--no-prove` fact (3 tests).
 
-## Next step for the rest
+## What remains (4 entries, 3 causes — each its own doc now)
 
-Run `python3 -m pytest -q test_formal_call_proof_gen.py` in a worktree at master, take the failure lines
-(`E ` prefixed), group them by cause, and open one bug doc per cause. Do not pin these as `expect=` without a
-reason per test.
+- `bugs/FORMAL_proof_code_slice_unlinked_relocations.md` — the proof's code
+  slice carries pre-link bytes, so every theorem comparing a machine-computed
+  address against a published layout address is FALSE.
+  `TestStringValueInTheModel::test_the_generated_proofs_typecheck_on_both_machines`
+  (3 subtests) and
+  `TestExternCallTheRunDoesNotReach::test_lean_accepts_both_probes_with_no_sorries`
+  (print1).
+- `bugs/FORMAL_narrow_cond_lemma_bv_decide_abstraction.md` — the B.cond
+  condition lemma for a narrow typed parameter is not decidable as emitted
+  (`bv_decide` abstracts `[3, t8s n]`, kernel rejects).
+  `TestANarrowTypedParameterGetsItsRange::test_lean_accepts_the_three_examples`.
+- `bugs/FORMAL_twoparams_frame_bound_omega.md` — the arm64 two-parameter
+  proof's frame-bound obligation is false as emitted (`omega`, x86_64 passes).
+  `TestEntryArity::test_lean_accepts_the_two_parameter_proof_on_both_backends`
+  (arch='arm64').
+
+None of the four is pinned as `expect=` — the previous Status's rule stands:
+a reason per test, or a fix. The suite's own memory-table comment
+(`tools/suite.py`, `formal-call-proofgen` row) quotes one of the fixed failure
+strings ("the fixture generates no `q_compiles_correctly_universal` carrying
+`all_goals (first | done | sorry)`"); that row's red count is stale for the
+same reason this doc's was.
+
+## Done when
+
+- **This round's fixes** — the named tests above are the proof, and they are
+  GREEN: measured with the whole file under memslot, 24 failed / 292 passed
+  before → 6 failed / 306 passed after, and the 6 are exactly the three
+  causes below (none of them a pin). The generator fixes carry a new
+  regression pin,
+  `TestCallProofs::test_an_unlinked_bl_in_the_callee_is_out_of_the_image_not_recursion`,
+  measured RED under the pre-fix classification (monkeypatched back) and GREEN
+  under the consolidated rule.
+- **The remaining four entries** — the three docs' own tests green:
+  `TestStringValueInTheModel::test_the_generated_proofs_typecheck_on_both_machines`,
+  `TestExternCallTheRunDoesNotReach::test_lean_accepts_both_probes_with_no_sorries`,
+  `TestANarrowTypedParameterGetsItsRange::test_lean_accepts_the_three_examples`,
+  `TestEntryArity::test_lean_accepts_the_two_parameter_proof_on_both_backends`
+  — and this doc deleted in the commit where the last of them passes.
+
+## Next step
+
+The three docs above own the remaining reds; each carries its measurement and
+exact next step. This doc's triage mission is complete — delete it when the
+last of the three causes lands, or when the swarm prefers the per-cause docs
+as the only index (they are self-contained).
