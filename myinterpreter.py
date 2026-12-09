@@ -6771,12 +6771,10 @@ class Interpreter:
             cache[module_name] = namespace
             return namespace
 
-        # `max.gpu.host` is Modular's public re-export of the same host
-        # surface (DeviceContext, DeviceBuffer, GPUInfo); it aliases the
-        # std.gpu.host shim so the Modular cases import the one
-        # implementation rather than a parallel copy.
-        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id',
-                           'max.gpu.host'):
+        # Modular's public `max.gpu.host` spelling is canonicalised to
+        # `std.gpu.host` by the PARSER (`module_aliases.py`), so both this
+        # shim branch and the compiled backend's shim see one spelling.
+        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id'):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(
