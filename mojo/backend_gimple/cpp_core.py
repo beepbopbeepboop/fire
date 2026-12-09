@@ -7388,6 +7388,24 @@ def _cpx_await_expr(gen, e) -> Ex:
             # callee's `MojoList *` slot (see _cpp_async_call_args).
             call_args = _cpp_async_call_args(gen, target.args, api_hit)
             return _coawait_ex(f"{callee_base}_Awaiter{{{callee_base}_impl ({call_args}).h}}")
+        # api_hit is None: the callee is NOT a compiled async function this
+        # module knows by name. If it IS a word-typed callable parameter (or
+        # word local), `await cb(*args, **kwds)` is a DYNAMIC awaitable call:
+        # lower it through the one established dynamic-call mechanism
+        # (`_cpp_dyn_call_expr`'s `mojo_dyn_call` lambda, which packs the
+        # `*`/`**` spread at run time exactly as an ordinary non-awaited
+        # `cb(*args, **kwds)` call does) and await the handle it returns with
+        # the generic `_mojoasync_DynAwaiter` the stored-handle path below
+        # uses — the parent doc's "mechanism to drive an arbitrary awaitable
+        # value". Real shape: Lib/contextlib.py's `return await
+        # func(*args, **kwds)`. `_cpp_dyn_call_expr` returns None for any
+        # other callee, so anything not already compilable falls through to
+        # the honest refusal below unchanged.
+        _dyn_await = _cpp_dyn_call_expr(gen, target)
+        if _dyn_await is not None:
+            _dyn_handle = _as_ex(_dyn_await).show()
+            return _coawait_ex(
+                f"_mojoasync_DynAwaiter{{(void *)(intptr_t)({_dyn_handle})}}")
     # Step I (create_task/Task/TaskGroup/RaisingTask project):
     # `await <call to a SIBLING comptime-bracket-parametrized nested
     # async def>` (test_asyncrt.mojo's `test_asyncrt_add[1](a)` --
@@ -7472,6 +7490,26 @@ def _cpx_await_expr(gen, e) -> Ex:
           (target.args or getattr(target, 'kwargs', None))):
         fname = (target.func.name if isinstance(target.func, gimple_ctypes.IdentExpr)
                  else target.func.obj.name)
+        # A WORD-typed callable parameter (or word local) whose callee's own
+        # unit is unknown at this site: `await cb(*args, **kwds)` where `cb`
+        # is an arbitrary runtime awaitable-producing callable. The typed
+        # `{fname}_Awaiter{{{fname}_impl (...)}}` composition below can only
+        # name a callee this module compiled under that base, so it does not
+        # apply to a bare word parameter. Lower the call through the ONE
+        # established dynamic-call mechanism instead -- `_cpp_dyn_call_expr`'s
+        # `mojo_dyn_call` lambda, which packs the `*`/`**` spread at run time
+        # exactly as an ordinary (non-awaited) `cb(*args, **kwds)` call does --
+        # and await the handle it returns with the generic `_mojoasync_DynAwaiter`
+        # the stored-handle path further down uses (the parent doc's "a
+        # corresponding mechanism to drive an arbitrary awaitable value").
+        # Real shape: Lib/contextlib.py's `async def inner(*args, **kwds):
+        # ... return await func(*args, **kwds)`. Returns None (falling through
+        # to the typed path) for anything `_cpp_dyn_call_expr` does not own.
+        _dyn_await = _cpp_dyn_call_expr(gen, target)
+        if _dyn_await is not None:
+            _dyn_handle = _as_ex(_dyn_await).show()
+            return _coawait_ex(
+                f"_mojoasync_DynAwaiter{{(void *)(intptr_t)({_dyn_handle})}}")
         param_ctype = getattr(gen, '_cpp_param_ctype', {}).get(fname)
         if param_ctype is None:
             _fpt = getattr(gen, 'func_param_types', {}).get(fname)
@@ -9991,8 +10029,32 @@ def _cps_return_tail(gen, s, indent: str, value_text: str | None = None) -> list
                 "function this step — a scalar return value is "
                 "required")
         from mojo.ir.instr import Instr, ex_text
+        _val_text = _value()
+        # A bare `return self` in an async METHOD returns the receiver.
+        # The method's `self` PARAMETER keeps the word ctype every caller
+        # already passes (see _gen_cpp_async_unit's self-struct comment),
+        # while the value-ctype walk resolves `self` to the owning
+        # struct's POINTER (self_struct_ctype, threaded through
+        # _generator_yield_ctype's ReturnStmt arm), so the promise's
+        # result slot — and thus `return_value`'s parameter — is
+        # `<Struct> *`. Cast the word back to that pointer, exactly as
+        # `_cpx_member_expr`'s self-field read already does, or the
+        # emitted `co_return self;` is invalid C++ (no int64_t ->
+        # <Struct> * conversion). Real shape: Lib/contextlib.py's
+        # `async def __aenter__(self): return self`.
+        _ret_struct = getattr(gen, '_cpp_gen_self_struct', None)
+        if (_ret_struct
+                and isinstance(s.value, gimple_ctypes.IdentExpr)
+                and s.value.name == 'self'):
+            _self_ct = (gen._cpp_declared or {}).get('self')
+            if (_self_ct is not None
+                    and gimple_ctypes.TypeLattice.is_word(_self_ct)
+                    and not gimple_ctypes.TypeLattice.ends_in_star(_self_ct)):
+                _val_text = _paren_ex(_cpp_cast_ex(
+                    f"{_ret_struct} *",
+                    _cpp_cast_ex('intptr_t', ex_text(_val_text)))).show()
         i = Instr('coreturn')
-        i.rhs = ex_text(_value())
+        i.rhs = ex_text(_val_text)
         i.indent = len(indent)
         return [i]
     if s.value is not None:
