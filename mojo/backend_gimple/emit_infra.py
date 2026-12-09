@@ -85,7 +85,7 @@ from mojo.middle.infra_infer import (
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
 # f-string route (`_stringify_value`, below), so the two spellings of "ask
 # this object to describe itself" cannot disagree about which dunder wins.
-from mojo.middle.calls_shared import user_dunder_repr_call
+from mojo.middle.calls_shared import user_dunder_repr_call, user_dunder_repr_owner
 import mojo.middle.module_shared as msh
 import mojo.middle.itcursor as itc
 import mojo.middle.rt_call as rt_call
@@ -12357,6 +12357,25 @@ def _own_repr(gen, fn: str, value: str, out: list) -> str:
     return value
 
 
+def _repr_owned_by_callee(gen, struct_name: str) -> bool:
+    """True when `struct_name`'s plain `__repr__` is PROVEN to return a string
+    the caller owns: every `return` of its body was a fresh allocation, so the
+    repr shim frees it (`_repr_shim_tail`), and a caller that frees the result
+    is not freeing static or field storage.
+
+    The proof is `gen._repr_returns_fresh`, which `_gen_stmt_ReturnStmt` ANDs
+    down as the body is emitted. Two guards keep a call site from trusting a
+    verdict that is not final: a `__repr__` not yet emitted has no entry (the
+    call site may come before the method, since methods are emitted in module
+    order), and the method currently being emitted is still open, so its
+    entry says nothing yet (a `__repr__` that prints its own struct).
+    """
+    _key = f"{struct_name}___repr__"
+    if _as_str(getattr(gen, 'current_func_name', None)) == _key:
+        return False
+    return bool(gen._repr_returns_fresh.get(_key, False))
+
+
 def _peek_returns_niche_word(gen, struct_name: str) -> bool:
     """True when `<struct>.peek`'s registered C return type is the nullable
     pointer WORD that lowers `Optional[Pointer[...]]`.
@@ -12786,9 +12805,19 @@ def _gen_print(gen, args: list, kwargs: list = None):
         if isinstance(atype, str) and gimple_ctypes.TypeLattice.ends_in_star(atype) and not gimple_ctypes.TypeLattice.is_voidp(atype):
             _psn = atype[:-2].strip()
             if _psn in gen.struct_field_types:
+                _pprefer = ('__str__', '__repr__')
+                # The print owns the dunder's result only when the dunder is
+                # `__repr__` and its body is proven to return fresh strings
+                # (`_repr_owned_by_callee`). Otherwise the result is shared,
+                # and nothing here may free it.
+                _pown = (user_dunder_repr_owner(gen, _psn, _pprefer) == '__repr__'
+                         and _repr_owned_by_callee(gen, _psn))
                 _pcall = user_dunder_repr_call(gen, _psn, atype, aval,
-                                               ('__str__', '__repr__'))
+                                               _pprefer, owned=_pown)
                 if _pcall is not None:
+                    if _pown:
+                        # Freed after the last `mojo_print` that copies it.
+                        _owned_reprs.append(_pcall)
                     resolved_parts.append(('char *', _pcall))
                     continue
         resolved_parts.append((atype, aval))

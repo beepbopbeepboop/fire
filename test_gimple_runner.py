@@ -20391,6 +20391,143 @@ main()
 """)
 
 
+def _run_child_peak_rss_kb(exe_path: str) -> int:
+    """Run `exe_path` in its own process and return ITS peak resident set in
+    KB. A probe interpreter does the running, so `RUSAGE_CHILDREN` holds only
+    the program (this process has already reaped other children that could
+    peak higher). macOS reports `ru_maxrss` in bytes, Linux in KB."""
+    probe = ("import resource, subprocess, sys\n"
+             "subprocess.run([sys.argv[1]], capture_output=True, timeout=float(sys.argv[2]))\n"
+             "print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n")
+    out = subprocess.run([sys.executable, '-c', probe, exe_path, str(RUN_TIMEOUT_S)],
+                         capture_output=True, text=True, timeout=RUN_TIMEOUT_S + 30)
+    rss = int(out.stdout.strip().splitlines()[-1])
+    return rss // 1024 if platform.system() == 'Darwin' else rss
+
+
+def test_struct_repr_fresh_string_is_not_leaked_per_element():
+    """A user `__repr__` that returns a FRESH string (an f-string here) must not
+    leak that string once per element the container walker prints.
+
+    The shim copied the user's result for the walker to free, and never freed
+    the original, so each element leaked ~1 KB: 30000 elements in this program
+    is ~30 MB. Measured on the pre-fix tree: 35 MB peak RSS; with the fix the
+    peak is 4 MB, the same as a `__repr__` that returns a literal. The
+    threshold sits between the two with room on both sides.
+    """
+    global _PASS, _FAIL
+    name = "gimple_struct_repr_fresh_string_not_leaked"
+    exe_path = compile_mojo_to_gimple_exe(
+        'class R:\n'
+        '    def __init__(self):\n'
+        '        self.x = 1\n'
+        '    def __repr__(self):\n'
+        '        return f"R<{self.x}>" + "y" * 1000\n'
+        '\n'
+        'def main():\n'
+        '    xs = [R() for _ in range(100)]\n'
+        '    total = 0\n'
+        '    for i in range(300):\n'
+        '        total = total + len(str(xs))\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n', filename='x.py')
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
+    peak_kb = _run_child_peak_rss_kb(exe_path)
+    ok = got.returncode == 0 and got.stdout.strip() == b'30180000' and peak_kb < 16 * 1024
+    if ok:
+        print(f"PASS  {name}: peak {peak_kb // 1024} MB")
+        _PASS += 1
+    else:
+        print(f"FAIL  {name}: exit {got.returncode} stdout {got.stdout!r} "
+              f"peak {peak_kb // 1024} MB (the fresh __repr__ string is leaked "
+              f"once per element)")
+        _FAIL += 1
+    assert ok, f"{name}: peak {peak_kb // 1024} MB, exit {got.returncode}"
+
+
+def test_struct_repr_fresh_single_value_not_leaked():
+    """A user `__repr__` that returns a FRESH string must not leak that string
+    when the struct is printed by itself (`print(r)`, not inside a container).
+
+    The struct arm of `print` calls the user dunder and never releases its
+    result, so each call leaked one ~1 KB f-string: 30000 prints is ~30 MB on
+    the pre-fix tree. The print site must own the result the same way the
+    container walkers do once the dunder's freshness is proven.
+    """
+    global _PASS, _FAIL
+    name = "gimple_struct_repr_fresh_single_value_not_leaked"
+    exe_path = compile_mojo_to_gimple_exe(
+        'class R:\n'
+        '    def __init__(self):\n'
+        '        self.x = 1\n'
+        '    def __repr__(self):\n'
+        '        return f"R<{self.x}>" + "y" * 1000\n'
+        '\n'
+        'def main():\n'
+        '    r = R()\n'
+        '    for i in range(30000):\n'
+        '        print(r)\n'
+        '\n'
+        'main()\n', filename='x.py')
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
+    peak_kb = _run_child_peak_rss_kb(exe_path)
+    ok = got.returncode == 0 and got.stdout.count(b'R<1>') == 30000 and peak_kb < 16 * 1024
+    if ok:
+        print(f"PASS  {name}: peak {peak_kb // 1024} MB")
+        _PASS += 1
+    else:
+        print(f"FAIL  {name}: exit {got.returncode} peak {peak_kb // 1024} MB "
+              f"(the fresh __repr__ string is leaked once per print)")
+        _FAIL += 1
+    assert ok, f"{name}: peak {peak_kb // 1024} MB, exit {got.returncode}"
+
+
+def test_struct_repr_mixed_return_shapes_matches_cpython():
+    """The repr shim frees the user's result only when EVERY `return` of the
+    `__repr__` was fresh. A method that mixes shapes (a literal, a field, a
+    fresh f-string) must print as CPython does, and the literal and field
+    returns must never be freed: under MallocScribble a `free` of static
+    storage or of a field's string aborts or prints garbage.
+    """
+    global _FAIL
+    before = _FAIL
+    test_gimple_matches_cpython("gimple_struct_repr_mixed_return_shapes", """\
+class A:
+    def __init__(self):
+        self.name = "field"
+    def __repr__(self):
+        if self.name == "":
+            return "A<empty>"
+        return f"A<{self.name}>"
+
+class F:
+    def __init__(self):
+        self.s = "stored"
+    def __repr__(self):
+        return self.s
+
+class L:
+    def __init__(self):
+        self.k = 0
+    def __repr__(self):
+        return "L<lit>"
+
+def main():
+    print([A(), A()])
+    a = A()
+    a.name = ""
+    print([a, A()])
+    print({"k": F(), "j": L()})
+    print([F(), F(), L()])
+
+main()
+""")
+    assert _FAIL == before, "struct repr mixed return shapes diverged from CPython"
+
+
 def test_gimple_bytes_set_element_repr_matches_cpython():
     """A bytes element of a set renders as bytes (`b'a'`), not as its slot's
     never-written int word.
