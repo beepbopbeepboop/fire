@@ -8377,6 +8377,11 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         # that is a fresh container (`l.extend([10, 20])`, `l.extend(s.split())`)
         # is dead once it returns.
         _ext_fresh = gimple_ctypes.TypeLattice.is_list(at) and gen._is_fresh_container_operand(args[0], av)
+        # Remembered BEFORE the `char *` source is converted below: the fold
+        # question at the end of this arm asks whether the source's slots can
+        # mix kinds, and a string's characters are 'p' slots whatever the
+        # converted `MojoList *` temp says about itself.
+        _ext_src_str = gimple_ctypes.TypeLattice.is_cstr(at)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             # `list.extend("ab")` appends the string's CHARACTERS (each a
             # one-character string). `mojo_list_extend` is declared to take a
@@ -8392,6 +8397,30 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         gen._emit_call('void', '', 'mojo_list_extend', [('MojoList *', ov), (at, av)])
         if _ext_fresh:
             gen._free_fresh_container(av, 'MojoList *')
+        # Folding the source's slots in can leave the destination holding
+        # slots its one static element type cannot describe: the runtime
+        # copies each slot under the kind THAT slot has, so a double folded
+        # onto an all-int list gives the result a kinds row while the
+        # codegen side still answers one accessor for every read --
+        # `xs = [1, 2]; xs.extend([3.5]); print(xs[0])` read the int slot
+        # through the double accessor (5e-324) while `print(xs)` was already
+        # correct. Mark the destination the way the append arm marks a
+        # kind-mixing append (`_word_mark_slot_kinds` + the field note), so
+        # later subscript reads ask the runtime row (`_ls_list`'s boxed
+        # arm). Computed BEFORE the `_elem_put` below widens the
+        # destination's element type to the source's: the widened type is
+        # the answer that is wrong for the destination's own slots. A
+        # string source is the same fold with the kinds known -- its
+        # characters are 'p' slots -- so the mark fires unless the
+        # destination is already a string list.
+        _dst_elem = None
+        if ov in gen._elem_types:
+            _dst_elem = gen._elem_types[ov]
+        if (ginf.fold_kinds_may_mix(gen, ov, av)
+                or (_ext_src_str and not (_dst_elem is not None
+                                          and gimple_ctypes.TypeLattice.is_cstr(_dst_elem)))):
+            gen._word_mark_slot_kinds(ov)
+            ginf.note_field_slot_kinds(gen, ov)
         if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
             _elem_put(gen, ov, gen._elem_types[av])
             if av in gen._nested_elem_types:

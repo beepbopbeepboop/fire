@@ -8453,6 +8453,29 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             rv = gen._rt_call('double', 'mojo_box_double', [f"{rv}"])
             rt = 'double'
 
+    def _concat_result_kinds(_t, _a, _b):
+        # The runtime concat lays the two operands' per-slot rows end to end
+        # (fire_runtime.c), so the result describes its own slots. Say so
+        # statically too: without the mark a later `res.append(x)` took the
+        # plain int/str append and left the new slot undescribed, and
+        # `nums = nums + [3]; nums.append([])` printed the nested list's
+        # ADDRESS (`containers/07`). `_RuntimeKinded` makes the repr/readers
+        # ask the value's own row.
+        #
+        # The question is the shared fold predicate -- the same one the
+        # `extend` method and the `*spread` display ask -- not merely "an
+        # operand is marked": `xs + [3.5]` over an all-int `xs` has neither
+        # operand marked (a homogeneous double literal records a runtime row
+        # but no read-side mark), and the result read slot 2 through the int
+        # accessor -- 3.5's IEEE bits as an integer
+        # (4615063718147915776). The predicate also catches the marked
+        # operands the old condition caught. Asked of the OPERANDS' OWN
+        # NAMES: a boxed operand's facts travel with the name, and a cast
+        # temp starts empty.
+        if ginf.fold_kinds_may_mix(gen, _a, _b):
+            gen._word_mark_slot_kinds(_t)
+            gen._struct_slot_kinds[_t] = ginf._RuntimeKinded(['int', 'str'])
+
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
     # records the real MojoList*. Resolve through it so list+list still concats.
@@ -8471,23 +8494,16 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lcast}", f"{rcast}"])
         if lcast in gen._elem_types:
             _elem_put(gen, t, gen._elem_types[lcast])
+        # This arm used to be the one list+list path that did NOT carry the
+        # operands' kinds onto the result -- it shadows the arm below whenever
+        # both sides are statically lists, so `xs + [3.5]` over an all-int
+        # `xs` landed here and read slot 2 through the int accessor.
+        _concat_result_kinds(t, lv, rv)
         if _free_l:
             gen._free_fresh_container(lv, 'MojoList *')
         if _free_r:
             gen._free_fresh_container(rv, 'MojoList *')
         return 'MojoList *', t
-
-    def _concat_result_kinds(_t, _a, _b):
-        # The runtime concat lays the two operands' per-slot rows end to end
-        # (fire_runtime.c), so the result describes its own slots. Say so
-        # statically too: without the mark a later `res.append(x)` took the
-        # plain int/str append and left the new slot undescribed, and
-        # `nums = nums + [3]; nums.append([])` printed the nested list's
-        # ADDRESS (`containers/07`). `_RuntimeKinded` makes the repr/readers
-        # ask the value's own row.
-        if gen._word_has_slot_kinds(_a) or gen._word_has_slot_kinds(_b):
-            gen._word_mark_slot_kinds(_t)
-            gen._struct_slot_kinds[_t] = ginf._RuntimeKinded(['int', 'str'])
 
     # MojoList + MojoList → mojo_list_concat
     if op == '+' and gimple_ctypes.TypeLattice.is_list(lt) and gimple_ctypes.TypeLattice.is_list(rt):
@@ -9254,6 +9270,13 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lv}", f"{rv}"])
         if lv in gen._elem_types:
             _elem_put(gen, t, gen._elem_types[lv])
+        # The same fold propagation as the arms above (a stale
+        # `_actual_types` entry is the only way a list+list reaches here):
+        # the result describes its own slots at run time, so say so
+        # statically too.
+        if ginf.fold_kinds_may_mix(gen, lv, rv):
+            gen._word_mark_slot_kinds(t)
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
         return 'MojoList *', t
 
     # Path joining: Mojo uses `/` as the path-join operator (Path.__truediv__).
@@ -12029,6 +12052,7 @@ def _emit_star_spread(gen, dest: str, et: str, ev: str) -> None:
     inside the `mojo_list_extend` call: a call as another call's argument is
     not a GIMPLE operand this emitter can rely on.
     """
+    _spread_operand = _as_str(ev)
     if gimple_ctypes.TypeLattice.is_cstr(et):
         _chars = gen._new_temp('MojoList *')
         gen._emit_call('MojoList *', _chars, 'mojo_str_chars', [('char *', ev)])
@@ -12037,6 +12061,25 @@ def _emit_star_spread(gen, dest: str, et: str, ev: str) -> None:
         ev = gen._coerce_to_type(_as_str(et), 'MojoList *', ev)
     gen._emit_call('void', '', 'mojo_list_extend',
                    [('MojoList *', dest), ('MojoList *', ev)])
+    # The display inherits the operand's SLOTS, so it inherits the operand's
+    # KINDS: `e = [*s]` over a heterogeneous `s` is built by
+    # `mojo_list_extend`, whose per-slot copy gives the fresh list `s`'s row
+    # byte for byte, but the result value started with no read-side mark of
+    # its own -- a spread-only display records no prefix kinds
+    # (`_literal_slot_kinds` stops at the spread, so the read-side marker's
+    # `_kinds and ...` gate has nothing to fire on) -- and `e[0]` read `s`'s
+    # int slot through the promoted double accessor (5e-324) while
+    # `print(e)` was already correct. Propagate the operand's tracking to the
+    # result: the same fold question the `extend` method and the concat arms
+    # ask (`ginf.fold_kinds_may_mix`). Asked of the OPERAND'S OWN NAME, not
+    # the possibly-coerced `ev`: a boxed operand's facts travel with the
+    # name, and the cast temp starts empty. A `char *` operand is not asked
+    # at all -- its spread-only display infers `char *` and the string
+    # accessor is exact -- and a homogeneous operand's display keeps its
+    # single accessor, as before.
+    if not gimple_ctypes.TypeLattice.is_cstr(et):
+        if ginf.fold_kinds_may_mix(gen, dest, _spread_operand):
+            gen._word_mark_slot_kinds(dest)
 
 
 # The runtime's one-byte kind (`_literal_slot_kinds`) -> `gen._struct_slot_kinds`'

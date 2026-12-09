@@ -3716,7 +3716,7 @@ def _cpx_ident_expr(gen, e) -> Ex:
     # exist (`struct _root_toplev has no member named 'on_exit'`).
     if (gen._cpp_declared is not None
             and e.name not in gen._cpp_declared):
-        _aa_base = ((getattr(gen, '_async_api', None) or {}).get(e.name) or {}).get('base')
+        _aa_base = ((gen._async_api or {}).get(e.name) or {}).get('base')
         if _aa_base:
             return ex_text(f"(int64_t)(intptr_t)(void *){_aa_base}_start")
     if (gen._cpp_declared is not None
