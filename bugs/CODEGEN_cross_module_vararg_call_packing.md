@@ -90,64 +90,13 @@ writer's docstring, and the migration doc was retired with its fix).
   module raise of an imported class DID lower correctly in a 2-module repro, so the trigger is
   something else (nested function, or a class defined in the same module). Unverified.
 
-## Quick test
+## Quick test (to add)
 
-`test_link_mode.py::test_cross_module_star_args_call_packs_every_argument`: a `*args` callee
-reached through a transitively imported module and through a direct `from` import, built with
-`driver.compile_program` and compared to CPython. Added 2026-12-08. It PASSES on this tree and
-the two-module repro above does too, so it is coverage of the working path, not yet a
-fail-before/pass-after proof of the bug. The bug is open until the whole-closure symptom (the
-`fire.ci` errors listed above) is shown gone.
-
-## Done when
-
-1. `test_link_mode.py::test_cross_module_star_args_call_packs_every_argument` passes on the tree
-   (it does today; it is coverage, not the proof).
-2. A FAILING regression, written before the fix, reproduces the `arg-count` shape without the
-   whole closure. Found by the first failing shape in the Status step below, not yet known.
-3. `python3 tools/gimple_lint.py fire.ci --code arg-count` reports zero findings on a full closure
-   dump. Only the owner's whole-closure run can show this, so the doc is deleted by the round
-   that has done it (or by a commit saying it was fixed upstream).
+The two-module repro above, as a `test_*.py` that compiles `main.py` with `--dump-full` and
+asserts the call in `use_cat` passes the packed list as one argument, and that gcc accepts
+the result with `-fgimple`.
 
 ## Status
-
-### 2026-12-08 (worker round): light-scale probes, one more negative, no fix landed
-
-Probes, all run with `python3 fire.py --dump-full` under `tools/memslot.py --gb 8`, and all packed
-correctly (`_t3 = lib_a__hash (_t4)` style, one packed `MojoList *` argument):
-
-- a bare-name homonym: `lib/a.py` `_hash(*parts)` and `lib/b.py` `_hash(x)`, both imported into one
-  caller (`from lib.a import _hash`, `from lib.b import _hash as _one`);
-- the reverse import order, with a second homonym `_hash(x, y)` and a module-qualified
-  `import lib.a as ha; ha._hash(...)` call;
-- the transitive `emit` chain of the quick test.
-
-Instrumented: a temporary print in `emit_infra.py`'s import block (~1920, `gen.func_param_types[sym]
-= ptypes`) never fired for the transitive chain. An inline-compiled callee (in the same unit) is
-defined by its own definition path, not by the import block. So the import block is NOT the
-writer on the inline path; the doc's "funcs_shared.py:2734 writes MojoList *, the import block
-copies it into func_param_types" chain only applies to callees that are imported, not compiled in.
-The temporary print was reverted (`git status` clean).
-
-Mechanisms still unmeasured, in the order to check them:
-
-- `emit_calls._callee_expected_params` (emit_calls.py:175) returns the exact-symbol
-  `_emitted_sym_sigs` record FIRST. A vararg definition's record is written by module_gen.py
-  ~7347 / 13407 from its emitted `param_ctypes`. Whether that record carries `'...'` or the
-  concrete `MojoList *` decides whether the expected-params coercion casts arg 0 to `MojoList *`.
-  This is the one arm that matches the symptom exactly (first arg cast, rest passed through).
-  Check: print `_rec` for a `*args` symbol in `_callee_expected_params` on the transitive repro,
-  and on a whole-closure dump.
-- `emit_infra._emit_call` (~3530-3575) takes `param_types` from `func_param_types[fname]` and
-  falls back to `_mangled_signature_ctypes` only when the list's last entry is not `'...'`. If
-  BOTH have lost the sentinel, nothing packs. Which writer overwrites `func_param_types` after the
-  sentinel is set is the question for the closure.
-
-Next step (needs a whole-closure budget, so for the owner or a heavy lane): dump `fire.ci` once,
-run `python3 tools/gimple_lint.py fire.ci --verbose --code arg-count`, and for the first finding
-print `_emitted_sym_sigs[sym]`, `func_param_types[sym]` and `_mangled_signature_ctypes[sym]` at the
-call site (temporary print, reverted afterwards). The writer that drops the sentinel is the fix
-site; its minimal repro becomes the failing test for item 2 above.
 
 ### 2026-12-03: filed, root cause located, no fix landed
 
@@ -162,32 +111,3 @@ site; its minimal repro becomes the failing test for item 2 above.
 findings, including the two `mojo_ir_instr_ex_cat` sites in `cpp_core.py` (lines 5467 and 5892).
 Every one is a call to an imported or cross-module `*args` function with its arguments unpacked.
 `cas__hash` is one of the same kind; the full list is `--verbose --code arg-count`.
-
-### 2026-12-08: does not reproduce at light scale on this tree; coverage landed
-
-Measured on `work/bug-codegen-cross-module-vararg-call-pac` (master at 86daedd94). Every shape below
-packs its arguments correctly, both in `fire.py --dump-full` output and in a `driver.compile_program`
-link-mode binary (`./main` printed the right value):
-
-- the doc's two-module `lib/instr.py` / `main.py` repro (`--dump-full` and `fire build`; output `amidb`);
-- a module-qualified call `import lib.hashes as h; h._hash('x', a, b)` with typed `*parts: String`;
-- a dotted package, `from mojo.ir.instr import ex_cat` (the `mojo_ir_instr_ex_cat` symbol);
-- a transitive chain: `main.py` imports `cpp_core.py`, which imports `mojo.ir.instr`, and then calls
-  `ex_cat` directly (callee already in `_compiled_modules` when the second caller lowers);
-- `from lib.cas import _hash` with `*parts: bytes` and seven arguments (the `cas__hash` shape).
-
-So the doc's failing `fire.ci` closure is not reproduced by these shapes. The mechanism in
-"Root cause" is not confirmed on the tree: I did not instrument which writer populates
-`func_param_types` for the failing call. `emit_infra.py` (~1855-1920) copies an export's
-`c_parameters` into `func_param_types[sym]`; `module_loader.py` exports `'...'` for `*args`, but
-`funcs_shared.py:2734` (the `_compiled_modules` branch) writes `MojoList *`. Which of the two the
-failing closure takes is still unmeasured.
-
-Landed: the regression coverage named under "Quick test" (passes; not a fail-before proof).
-
-Next step, for a round with the whole-closure budget: dump the closure once, run
-`python3 tools/gimple_lint.py fire.ci --verbose --code arg-count`, and check whether the 19
-`arg-count` findings still exist on this tree. If none remain, the bug is fixed upstream and the
-doc is deleted with a commit saying so. If some remain, take the first one, find the callee's
-`func_param_types` writer with a temporary `sys.stderr` print in `emit_infra.py` (~1920), and add
-the smallest repro that reaches that path to the new test.

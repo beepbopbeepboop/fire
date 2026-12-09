@@ -2,12 +2,8 @@
 star-args, `await cb(*args, **kwds)` inside an `async def`.
 
 Compile-only: the cpp coroutine backend must accept the module (no fallback
-refusal) and emit a co_await. Covers the parameter-callee await defect —
-awaiting a callable-valued PARAMETER (an arbitrary awaitable-producing
-callable, not a compiled async function this module knows by name) with a
-`*`/`**` spread, lowered through the runtime dynamic-call path and the
-generic dynamic awaiter. (The tracking doc was deleted once this test went
-green; the defect is the `await <word-typed parameter>(...)` refusal.)
+refusal) and emit a co_await. Covers the parameter-callee defect in
+bugs/CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit-part2.md.
 """
 import os
 import sys

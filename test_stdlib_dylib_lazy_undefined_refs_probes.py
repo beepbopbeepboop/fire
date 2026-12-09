@@ -372,6 +372,7 @@ def test_p6_bracketed_slice_params_use_the_definers_suffix():
     span = _compile_stdlib('std/collections/string/string_span.mojo')
     unicode_ = _compile_stdlib('std/collections/string/_unicode.mojo')
     utf8 = _compile_stdlib('std/collections/string/_utf8.mojo')
+    amdgpu = _compile_stdlib('std/sys/_amdgpu.mojo')
     debug = _compile_stdlib('std/builtin/debug_assert.mojo')
     for name in ('is_lowercase', 'is_uppercase', 'to_lowercase',
                  'to_uppercase'):
@@ -383,15 +384,10 @@ def test_p6_bracketed_slice_params_use_the_definers_suffix():
         span, 'std/collections/string/string_span.mojo',
         r'std_collections_string__utf8__count_utf8_continuation_bytes_[0-9a-f]{6}\b',
         utf8, 'std/collections/string/_utf8.mojo')
-    # The amdgpu half: debug_assert calls `printf_append_string_n` only inside
-    # `elif is_amd_gpu():`, a target predicate that folds to False on a host
-    # build (part 4), so the macOS host emits no reference to it at all. The
-    # old assertion expected a reference that the correct host lowering does
-    # not produce; what must hold on the host is that no amdgpu-target symbol
-    # is referenced, so a missed fold shows up here.
-    assert not _ref_symbols(debug, r'std_sys__amdgpu_\w+'), (
-        'debug_assert.mojo references an amdgpu-target symbol on a host build: '
-        'the is_amd_gpu() branch was not folded away')
+    _require_resolved(
+        debug, 'std/builtin/debug_assert.mojo',
+        r'std_sys__amdgpu_printf_append_string_n_[0-9a-f]{6}\b',
+        amdgpu, 'std/sys/_amdgpu.mojo')
 
 
 # part 7 (closed): a parameter typed with a struct private to the defining

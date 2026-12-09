@@ -1818,83 +1818,6 @@ def _regression_tables_module_qualified_tuple_for():
         "x,y\na\nb\nc\n")
 
 
-def _regression_scriptutil_omitted_kwonly_pointer_defaults():
-    # COMPILE_FAIL_Tools_c-analyzer_c_common_scriptutil (rescued 2026-12-08):
-    # c_common/scriptutil.py's `_iter_filenames` delegates to
-    # `fsutil.process_filenames(filenames, relroot=relroot)` — the sibling
-    # module's generator taking keyword-only `start=None`, `include=None`,
-    # `exclude=None`, `relroot=USE_CWD` — OMITTING three of them. The
-    # callee's body rebinds `include`/`exclude` to sets and `start` to a
-    # string, so body inference widens its `_start` entry's slots to
-    # `MojoSet *`/`char *`, and the extern "C" declaration emitted for this
-    # very call (from the same api entry) says exactly that. The coroutine
-    # body's shared argument binder (`_cpp_generator_call_slot_pairs`)
-    # padded the omitted slots with `mojo_box_none()` — an int64_t — WITHOUT
-    # consulting the slot's declared ctype (every other padding site passes
-    # `param_ctype`), so g++ rejected the construction:
-    #
-    #     error: invalid conversion from 'int64_t' {aka 'long long int'}
-    #       to 'MojoSet*' [-fpermissive]
-    #
-    # and the one consumer that casts instead of rejecting
-    # (`_cpp_emit_generator_start_expr`) silently handed the callee a
-    # non-NULL garbage pointer where Python passes None. The pad now types
-    # `= None` against the slot's declared ctype: a null pointer on a
-    # pointer slot, the None box on a word slot (unchanged).
-    #
-    # The fixture is the real shape, minimized to ONE module: the foreign-
-    # package harness links only A3-lowered sibling generators (an A3
-    # generator's body lands in the entry's own compile; a cpp-path sibling
-    # is a separate linked object the harness does not build), and an A3
-    # callee types every parameter as an int64_t word — the pointer slots
-    # this bug needs only exist on the cpp path. So both generators live in
-    # the entry: `process_filenames` is cpp-path (the `relroot=USE_CWD`
-    # module-constant default is unrepresentable, exactly as in the real
-    # fsutil.py) with include/exclude widened to `MojoSet *` and `start` to
-    # `char *` by its body, and `_iter_filenames` is cpp-path (its own
-    # `tag=USE_CWD` kwonly default) delegating with only `relroot=`. The
-    # real cross-module spelling (`fsutil.process_filenames(...)`) resolves
-    # through the same shared binder; the padding under test is identical.
-    SRC = """\
-USE_CWD = '.'
-
-
-def process_filenames(filenames, *, start=None, include=None, exclude=None,
-                      relroot=USE_CWD):
-    if start:
-        start = start + '/fixed'
-    if include:
-        include = set(v for v in include)
-    if exclude:
-        exclude = set(v for v in exclude)
-    for filename in filenames:
-        yield filename
-
-
-def _iter_filenames(filenames, process, relroot, *, tag=USE_CWD):
-    if process is None:
-        yield from process_filenames(filenames, relroot=relroot)
-        return
-    for filename in filenames:
-        yield filename
-
-
-def filter_filenames(filenames, relroot):
-    for filename in _iter_filenames(filenames, None, relroot):
-        yield filename
-
-
-def main():
-    for filename in filter_filenames(['a.py', 'b.py'], '.'):
-        print(filename)
-
-
-main()
-"""
-    test_generator_matches_cpython(
-        "scriptutil_omitted_kwonly_pointer_defaults", SRC, SRC)
-
-
 def _cpp_coroutine_builtin_module_constant():
     # A constant read off a module MARKER that is NEVER INLINED — `os` and
     # `signal` bind to an opaque marker with no compiled body in this TU, so
@@ -11040,7 +10963,6 @@ def main():
     _regression_for_over_file_object()
     _regression_raise_mixed_tuple_literal_in_generator()
     _regression_tables_module_qualified_tuple_for()
-    _regression_scriptutil_omitted_kwonly_pointer_defaults()
     _cpp_coroutine_builtin_module_constant()
     _cpp_coroutine_exc_ctor_value()
 

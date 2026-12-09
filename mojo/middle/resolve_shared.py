@@ -1419,20 +1419,13 @@ def _quick_type_raw(gen, node) -> str:
                     _tsi = None
                 if _tsi is not None and 0 <= _tsi < len(_ts):
                     return _as_str(_ts[_tsi])
-            # Presence test then indexed read, never `.get(...)`: an untyped
-            # `.get()` miss in the compiled compiler is the truthy None box,
-            # so `if e:` accepted the miss as an element type.
-            _e_key: str = _as_str(obj.name)
-            if _e_key in gen._elem_types:
-                e = gen._elem_types[_e_key]
-                if e:
-                    return e
+            e = gen._elem_types.get(obj.name)
+            if e:
+                return e
         elif isinstance(obj, gimple_ctypes.SubscriptExpr) and isinstance(obj.obj, gimple_ctypes.IdentExpr):
-            _ne_key: str = _as_str(obj.obj.name)
-            if _ne_key in gen._nested_elem_types:
-                ne = gen._nested_elem_types[_ne_key]
-                if ne:
-                    return ne
+            ne = gen._nested_elem_types.get(obj.obj.name)
+            if ne:
+                return ne
     return 'int64_t'
 
 def _infer_list_elem_type(gen, elements: list) -> str:

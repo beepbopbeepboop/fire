@@ -4285,15 +4285,7 @@ class Elaborator:
             mangled = qualifier + '_' + mangled
         renamed = re.sub(rf'\b(fn|def)\s+{re.escape(fn_name)}\b', rf'\1 {mangled}', src, count=1)
         try:
-            # An overload instance is an isolated unit too, so a module-level
-            # `comptime` constant its body reads must be carried in. Only that
-            # half of the preamble a generic instance gets
-            # (`_instance_import_text` + `_instance_comptime_text`): this path
-            # has never added the home module's imports to its unit, and this
-            # does not change its import resolution.
-            obj, _hit = mm.compile_fn(
-                renamed, gcc=self.gcc,
-                prelude_text=_instance_comptime_text(module_src, renamed))
+            obj, _hit = mm.compile_fn(renamed, gcc=self.gcc)
         except Exception:
             # The extracted single-function source can contain a bracketed call
             # to a SIBLING overload of the same name -- `std/bit/mask.mojo`'s
@@ -4980,47 +4972,18 @@ def _module_comptime_lines(module_src: str, body_src: str) -> list:
     folds it into `gen._comptime_vals` and the IdentExpr read answers its
     value.
 
-    Only declarations whose value FOLDS are spliced (`eval_const` over the
-    parsed node, under the values folded so far), so the unit never gains a
-    name whose value this file cannot state, and a generic comptime alias
-    (one with bracket parameters) is left out — it is a template, not a
-    value.
-
-    A declaration defined from another (`comptime LIMIT2 = LIMIT + 1`) folds
-    only under the earlier declaration's value, and the unit's own pre-fold
-    has the same need, so the dependency is spliced with it: the needed set
-    is the names `body_src` reads plus, transitively, the module comptime
-    names those declarations' texts read, emitted in source order. The
-    closure is computed textually first, so only declarations in it are
-    parsed — the cost stays proportional to what the body uses.
+    Only declarations whose value FOLDS with no other binding are spliced
+    (`eval_const` over the parsed node), so the unit never gains a name whose
+    value this file cannot state, and a generic comptime alias (one with
+    bracket parameters) is left out — it is a template, not a value.
     """
-    decls = []
+    out = []
     for text in _toplevel_statements(module_src):
         m = _TOPLEVEL_COMPTIME_RE.match(text)
-        if m:
-            decls.append((m.group(1), text))
-    if not decls:
-        return []
-    needed = set()
-    for name, _text in decls:
-        if re.search(r'(?<![\w.])%s(?!\w)' % re.escape(name), body_src):
-            needed.add(name)
-    if not needed:
-        return []
-    deps_of = {name: set(re.findall(r'(?<![\w.])([A-Za-z_]\w*)', text))
-               for name, text in decls}
-    changed = True
-    while changed:
-        changed = False
-        for name in list(needed):
-            for dep in deps_of.get(name, ()):
-                if dep in deps_of and dep not in needed:
-                    needed.add(dep)
-                    changed = True
-    out = []
-    values = {}
-    for name, text in decls:
-        if name not in needed:
+        if not m:
+            continue
+        name = m.group(1)
+        if not re.search(r'(?<![\w.])%s(?!\w)' % re.escape(name), body_src):
             continue
         try:
             stmts = Parser(py_tokenize(text + '\n')).parse_module()
@@ -5030,10 +4993,8 @@ def _module_comptime_lines(module_src: str, body_src: str) -> list:
             continue
         if getattr(stmts[0], 'comptime_params', None):
             continue
-        value = eval_const(stmts[0].value, dict(values))
-        if value is None:
+        if eval_const(stmts[0].value, {}) is None:
             continue
-        values[name] = value
         out.append(text)
     return out
 

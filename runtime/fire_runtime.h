@@ -288,17 +288,6 @@ static inline double mojo_bound_method_call_d4(MojoBoundMethod *bm, int64_t a, i
 
 
 /* run-time classes (`type(name, bases, ns)`): a call on a class handle makes an instance */
-/* Calling a metaclass VALUE (`Meta = type; Meta(name, bases, ns)`, a metaclass
-   returned from a function, or a run-time class made with `(type,)` bases):
-   `mojo_word_is_type_value` is exact identity with the builtin `type` value,
-   `mojo_try_type_create3` creates the class when the three words are the
-   (string, list, dict) shape (meta 0 = plain `type`), and
-   `mojo_class_mark_type_subclass` records at creation that a run-time class
-   derives from `type` -- the mark `mojo_classobj_call` keys its
-   class-creation arm on. */
-int mojo_word_is_type_value(int64_t w);
-int mojo_try_type_create3(int64_t name, int64_t bases, int64_t ns, int64_t meta, int64_t *out);
-void mojo_class_mark_type_subclass(int64_t cls);
 int mojo_is_classobj(int64_t w);
 int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6);
 int mojo_instobj_class_lookup(void *obj, char *attr, int64_t *out);
@@ -337,17 +326,6 @@ static inline int64_t mojo_fnptr_call_2(void *fp, int64_t a, int64_t b) {
 }
 static inline int64_t mojo_fnptr_call_3(void *fp, int64_t a, int64_t b, int64_t c) {
     if (mojo_is_vararg_fn(fp)) return mojo_fpret(fp, mojo_vararg_call_3(fp, 0, a, b, c));
-    /* The builtin `type` VALUE called with three arguments is class creation,
-       however the value travelled (a local alias, a function return, a
-       parameter, a chained callee) -- the compiler only sees the literal
-       `type(...)` spelling, so the value reaches here as a plain function
-       word. Exact identity with `mojo_type`'s address decides; a word triple
-       that is not the (name, bases, namespace) shape keeps the old call. */
-    if (mojo_word_is_type_value((int64_t)(intptr_t)fp)) {
-        int64_t _created;
-        if (mojo_try_type_create3(a, b, c, 0, &_created))
-            return mojo_fpret(fp, _created);
-    }
     if (mojo_is_classobj((int64_t)(intptr_t)fp)) return mojo_fpret(fp, mojo_classobj_call((int64_t)(intptr_t)fp, 3, a, b, c, 0, 0, 0, 0));
     if (mojo_is_bound_method(fp)) return mojo_fpret(fp, mojo_bound_method_call_3((MojoBoundMethod *)fp, a, b, c));
     return mojo_fpret(fp, ((int64_t (*)(int64_t, int64_t, int64_t))fp)(a, b, c));
@@ -761,12 +739,7 @@ int  mojo_exc_pending_get(void);
  *   - the struct must not be copied or moved by value while `data == inl`
  *     (the copy's `data` would point into the original). No code does; a
  *     MojoList is only ever used through a `MojoList *`. */
-/* Two slots inline: the header is 40 B (a 48-byte malloc class, from 56 in
- * 64), and a three- or four-element list makes ONE table allocation instead
- * of staying inline — the trade the 2026-12-08 footprint census asked for
- * (85M live lists in 64-byte blocks). Every consumer is symbolic in
- * MOJO_LIST_INLINE; nothing hardcodes the number. */
-#define MOJO_LIST_INLINE 2
+#define MOJO_LIST_INLINE 4
 typedef struct {
     int64_t *data;
     int64_t  len;
@@ -1148,7 +1121,6 @@ void mojo_list_remove_value(MojoList *l, int64_t v);
  * The bytes needle is declared down at the MojoBytes block, which is where
  * that type is first defined. */
 int64_t   mojo_list_count_int(MojoList *l, int64_t v);
-int64_t   mojo_list_count_double(MojoList *l, double v);
 int64_t   mojo_list_count_str(MojoList *l, char *v);
 /* `l.count(None)` / `l.index(None)` / `l.remove(None)`: the kinds row names
  * the None slots, because an int 0 shares the word (see the definitions). */
@@ -2020,11 +1992,9 @@ void        mojo_list_reverse(MojoList *l);
 void        mojo_list_clear(MojoList *l);
 void        mojo_list_remove_str(MojoList *l, const char *v);
 void        mojo_list_remove_int(MojoList *l, int64_t v);
-void        mojo_list_remove_double(MojoList *l, double v);
 void        mojo_list_remove_none(MojoList *l);
 int64_t     mojo_list_index_str(MojoList *l, const char *v);
 int64_t     mojo_list_index_int(MojoList *l, int64_t v);
-int64_t     mojo_list_index_double(MojoList *l, double v);
 int64_t     mojo_list_index_none(MojoList *l);
 int64_t     MojoList_index(MojoList *l, int v);
 
@@ -2204,13 +2174,6 @@ MojoDictIter  *mojo_dict_iter_new(MojoDict *d);
 int            mojo_dict_iter_next(MojoDictIter *it);     /* 1=has entry, 0=done */
 char *mojo_dict_iter_key(MojoDictIter *it);
 int64_t mojo_dict_iter_key_kind(MojoDictIter *it);
-/* The current key's OBJECT for a container (tuple) key — the slot's owned
- * `keyobj` copy — or NULL for every other key domain. A tuple key is filed
- * under the str domain (its `T1...` content key is what `keykind` reports),
- * so this accessor, not the kind, is what tells a tuple-unpacking loop
- * target (`for a, b in grid`) that the iterable item is the tuple object
- * rather than the content-key text. Borrowed: the slot owns it. */
-MojoList *mojo_dict_iter_key_obj(MojoDictIter *it);
 char *mojo_dict_slot_key(MojoDict *d, int64_t i);
 /* The double twin of that one: the emitted dict repr walks slots by index and
  * a double slot's bits are a pointer-shaped word, so reading one back as an
@@ -2234,21 +2197,11 @@ void           mojo_dict_iter_free(MojoDictIter *it);
 
 /* ── Set ──────────────────────────────────────────────────────────────────
  * Hash set over int64_t or string values.                                 */
-/* 24 B per slot: `tag` and the insertion `seq` sit together as two 4-byte
- * fields, then the two value words. The seq counts a set's DISTINCT
- * elements: 2^31 of them in ONE set would need a >= 96 GB slot table (the
- * table doubles at half full), so the machine runs out of memory long before
- * the counter can wrap, and every set that can exist keeps its exact
- * insertion order. `val_i` and `val_s` are NOT a union despite the tag
- * split: a tag-0 slot holding a TUPLE keeps its content key in `val_s`
- * BESIDE the word in `val_i` (see _set_word_key in the .c), so both are
- * live at once for that one shape, and iteration, repr and the set
- * operations read the word back. */
 typedef struct {
-    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None */
-    int32_t seq;   /* insertion order; see mojo_set_order_indices */
+    int     tag;   /* -1 = empty, 0 = int, 1 = str */
     int64_t val_i;
     char   *val_s;
+    int64_t seq;   /* insertion order; see mojo_set_order_indices */
 } _SetSlot;
 
 /* As MojoDict: the first table is inside the struct (`slots == inl` until the

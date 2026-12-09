@@ -127,16 +127,11 @@ class TestHmemProofsAreCheap(unittest.TestCase):
     makes Lean re-normalise the whole `mem_write_bytes` `ite` chain at every
     level and peak at 6-7 GB against the `-M 6144` ceiling, never elaborating.
 
-    The fix collapsed it to `rw [hs{k+1}]; all_goals first | rfl | simp only
+    The fix collapses it to `rw [hs{k+1}]; all_goals first | rfl | simp only
     [_MEM_LEMMAS]` (8 `.mem`-projection lemmas), dropping the per-hmem simp set
-    and using `simp only`.  The register-only memory-invariance is now one named
-    fact per FORM (`x86_mem_fact_<form>`, proved once with the `_MEM_LEMMAS`
-    simp), and each `hmem{k}` is a one-line application of its form's fact: the
-    per-step proof carries no `simp` at all.  This test reads the emitted proof
-    text (it does not build or run Lean) and asserts each `have hmem{k}` block
-    rewrites by `hs{k}` and applies a named fact, with no broad simp and no
-    wrapper set.  The shape is pinned exactly by
-    `test_formal_x86_endtoend_hmem_named_once.py`.
+    and using `simp only`.  This test reads the emitted proof text (it does not
+    build or run Lean) and asserts each `have hmem{k}` block uses `simp only`
+    and carries none of the wrapper definitions or projections.
 
     Fails before the fix (still `try simp [...]`), passes after.
     """
@@ -157,9 +152,9 @@ class TestHmemProofsAreCheap(unittest.TestCase):
             if not m:
                 continue
             k = int(m.group(1))
-            # The next proof lines should be the cheap form:
+            # The next non-empty proof lines should be the cheap form:
             #   rw [hs{k}]
-            #   all_goals exact x86_mem_fact_<form> _ _ ...
+            #   all_goals first | rfl | simp only [<mem lemmas>]
             # and must NOT pull in the full wrapper-def/projection set.
             body = []
             for j in range(i + 1, min(i + 4, len(lines))):
@@ -170,20 +165,17 @@ class TestHmemProofsAreCheap(unittest.TestCase):
             self.assertIn("rw [hs%d]" % (k), blob,
                           "%s: hmem%d proof does not rewrite by hs%d\n%s"
                           % (filename, k, k, blob))
-            self.assertIn("exact x86_mem_fact_", blob,
-                          "%s: hmem%d proof should apply its form's named "
-                          "memory fact\n%s" % (filename, k, blob))
-            self.assertNotIn("simp", blob,
-                             "%s: hmem%d proof should be a fact application, "
-                             "not a simp\n%s" % (filename, k, blob))
+            self.assertIn("simp only [", blob,
+                          "%s: hmem%d proof should use simp only, not a broad simp\n%s"
+                          % (filename, k, blob))
             self.assertNotIn("x86_get_reg, x86_set_reg, x86_set_xmm, x86_mem_addr",
                              blob,
                              "%s: hmem%d proof carries the full wrapper set; it "
                              "should only need _MEM_LEMMAS for .mem projection\n%s"
                              % (filename, k, blob))
-            self.assertNotIn("x86_set_reg_mem", blob,
-                             "%s: hmem%d proof re-lists _MEM_LEMMAS; the named "
-                             "fact owns that proof\n%s" % (filename, k, blob))
+            self.assertIn("x86_set_reg_mem", blob,
+                          "%s: hmem%d proof missing _MEM_LEMMAS\n%s"
+                          % (filename, k, blob))
             checked += 1
         self.assertTrue(
             checked,

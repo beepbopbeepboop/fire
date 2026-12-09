@@ -47,8 +47,8 @@ CASES = [
         'a = [1, 2.5]', 'a.append(7)', 'print(a[2])', 'print(a[1])']),
     ('insert_mixed', [
         'b = [1, 2.5]', 'b.insert(0, 2.5)', 'print(b[0])', 'print(b[1])']),
-    # An int needle. (`remove` with a FLOAT needle truncated the needle to
-    # int64_t and raised; it has its own cases in test_container_membership.py.)
+    # An int needle: `remove` of a FLOAT needle is a separate defect (it
+    # reaches mojo_list_remove_int and raises), filed on its own.
     ('remove_mixed', [
         'c = [1, 2.5, 3]', 'c.remove(3)', 'print(c[0])', 'print(c[1])']),
     ('extend_mixed', [

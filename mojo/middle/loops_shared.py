@@ -225,10 +225,7 @@ def _tuple_unpack_slot_elems(gen, it_val: str, nslots: int) -> list:
     is_dict_items = it_val in gen._dict_items_val_elems
     value_elem = gen._dict_items_val_elems.get(it_val) if is_dict_items else None
     slot_types = gen._tuple_slot_types.get(it_val)
-    # Presence test then indexed read, not `.get(it_val, 'int64_t')`: an
-    # untyped `.get()` miss in the compiled compiler is the truthy None box,
-    # so the default never applied and every slot got the box as its type.
-    pair_elem = gen._nested_elem_types[it_val] if it_val in gen._nested_elem_types else 'int64_t'
+    pair_elem = gen._nested_elem_types.get(it_val, 'int64_t')
     elems = []
     # `_as_str` on every appended slot type: the source metadata dicts
     # (_tuple_slot_types / _nested_elem_types / _dict_items_val_elems)

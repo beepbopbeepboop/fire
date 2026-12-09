@@ -357,63 +357,6 @@ CASES = [
         '    print(lacks(d, "a"))',
         '    print(lacks(d, "z"))',
         "    return 0")),
-    # ── `list.remove(<float>)` -- the needle must keep its double domain ─────
-    # The needle used to be truncated to int64_t at the call site
-    # (`mojo_list_remove_int (c, (int64_t)2.5)`), so the scan looked for the
-    # integer 2, found nothing, and raised ValueError. A double needle matches
-    # a double slot by value.
-    ("remove-float-needle", _p(
-        "def main() -> Int:",
-        "    var c = [1, 2.5, 3]",
-        "    c.remove(2.5)",
-        "    print(c[0])",
-        "    print(c[1])",
-        "    return 0")),
-    # An integral float needle matches an int slot (2.0 == 2 in Python), and
-    # only the first such slot is removed.
-    ("remove-float-needle-int-slot", _p(
-        "def main() -> Int:",
-        "    var e = [1, 2, 2.5, 2]",
-        "    e.remove(2.0)",
-        "    print(e[0])",
-        "    print(e[1])",
-        "    print(e[2])",
-        "    return 0")),
-    # ── `list.count(<float>)` / `list.index(<float>)` -- same truncation ────
-    # Both fell through to the `_int` helpers, so the needle was truncated to
-    # int64_t at the call site (`mojo_list_count_int (d, 2.5)`): the scan
-    # looked for the integer 2, answered 0 / -1, and did it silently
-    # (CODEGEN_list_count_index_float_needle, FIXED and its doc deleted with
-    # the fix, so these cases are the record). The second list pins the
-    # off-by-slot direction: `[2.5, 2].index(2.5)` answered 1, the slot of a
-    # DIFFERENT value. (A float needle that matches NOTHING cannot be a case
-    # here: CPython's `list.index` raises ValueError on a miss, so the
-    # reference program cannot run -- the missing-needle `count` case below
-    # covers that direction.)
-    ("count-float-needle", _p(
-        "def main() -> Int:",
-        "    var d = [1, 2.5, 3]",
-        "    print(d.count(2.5))",
-        "    print(d.index(2.5))",
-        "    var e = [2.5, 2]",
-        "    print(e.count(2.5))",
-        "    print(e.index(2.5))",
-        "    return 0")),
-    # An integral float needle counts the int slots it equals (2.0 == 2 in
-    # Python), the same cross-kind rule the remove cases above pin.
-    ("count-float-needle-int-slot", _p(
-        "def main() -> Int:",
-        "    var e = [1, 2, 2.5, 2]",
-        "    print(e.count(2.0))",
-        "    print(e.index(2.0))",
-        "    return 0")),
-    # The false-positive direction of the same defect: `[1, 2, 3]` has no
-    # 2.5, but the truncated needle counted the integer 2 and answered 1.
-    ("count-float-needle-missing", _p(
-        "def main() -> Int:",
-        "    var m = [1, 2, 3]",
-        "    print(m.count(2.5))",
-        "    return 0")),
 ]
 
 

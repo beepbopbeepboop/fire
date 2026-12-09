@@ -182,5 +182,4 @@ Next step:
 - Quick test: the two-overload case above, asserting one prototype per symbol with the chosen
   overload's return.
 - Separate bug found this round: a call with an int literal binds to a `String` overload of an
-  imported overload set. Fixed in the expression-call path (`emit_calls._lower_named_call`), which
-  now chooses an imported overload by its lowered argument types, as the statement path already did.
+  imported overload set. Filed as `bugs/CODEGEN_imported_overload_literal_binds_wrong_overload.md`.
