@@ -2220,6 +2220,16 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # generic-repr fix (5f82916cc) — and both citations now name the bug and
 # its fix commit instead of the deleted doc.
 #
+# Turned back on again 2026-12-09 after the 34f0a6cb84 gate went red on it
+# (first bad f17e9ae71a, last good 709a2ef119): that merge landed the
+# tagged nested-tuple-slot fix, which deleted its bug doc and retargeted
+# the citation in the generator-runner ledger's case-2 note, but the merge
+# also combined in a newer revision of the same ledger whose still-open
+# section cited the deleted doc by path — the merged tree cited a doc
+# the merge itself had deleted, and listed the fixed case as open. That
+# citation now names the bug, its fix commit (8ccdf68d0) and its
+# regression tests, and the case is recorded landed.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2229,8 +2239,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
