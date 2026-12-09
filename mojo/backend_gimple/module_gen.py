@@ -8173,6 +8173,21 @@ def _gmp_fill_missing_global_decls(self, _declared_global_inits: dict, _declared
                 # (`x = 42` -> `.x = 0` under MOJO_NO_SHIM=1). Kept in sync
                 # into the nested attr too (for any cross-invocation read).
                 _this_mod_inits[_gname_s] = init_code
+                # The nested dict is created ON DEMAND, never assumed: a
+                # global can be registered by paths that run in any order
+                # before this function's own creation guard above, and the
+                # mutation-cell path is one of them. That guard is keyed on
+                # `_module_globals[mod]`, and `_gmi_register_mutable_default_
+                # cells` (def-time, so it can precede ANY registration order)
+                # creates that LIST alone for its `_mojo_dflt_<fn>_<param>`
+                # cell. So a module with BOTH a mutable container default
+                # and another declared global (`CWD = '.'` plus
+                # `def g(x, *, t=[])`) found `_module_globals['root']`
+                # already present, never created `_module_global_inits
+                # ['root']`, and this write died `KeyError: 'root'` at
+                # gen_module time, before any of the module's own codegen.
+                if current_mod_name not in self._module_global_inits:
+                    self._module_global_inits[current_mod_name] = {}
                 self._module_global_inits[current_mod_name][_gname_s] = init_code
                 # A table global this module only from-IMPORTS does not make
                 # it the name's owner. `_global_to_module` is the shared,
@@ -25318,9 +25333,18 @@ def gen_module_impl(self, stmts: list):
     for _decl in self._link_import_decl_list:
         parts.append(gimple_ctypes.c_client_sanitize_signature_text(_decl))
 
+    # The entry module's name, in the SAME spelling `_module_globals` /
+    # `_module_global_inits` are keyed by (`current_mod_name` below): the
+    # declared name, else "root". It must NOT be re-derived from
+    # `_current_filename`: that spelled a `.py` program's entry module by its
+    # file stem here while every registration used "root", so this module
+    # never matched its own `all_modules_to_declare` entry and the loop below
+    # declared it as a FOREIGN one — a complete `_root_toplev` typedef
+    # snapshot taken before the fill pass had registered the ordinary
+    # module-level globals. The real emission then added those fields under an
+    # already-defined `_MOJO_TOPLEV_GUARD_root`, so gcc saw an initializer
+    # (`.CWD = "."`) for a struct that had no such member.
     our_mod = self.module_name if len(self.module_name) > 0 else "root"
-    if not self.module_name and self._current_filename:
-        our_mod = os.path.splitext(os.path.basename(self._current_filename))[0]
 
     # dict not set: `sorted(all_modules_to_declare)` below drives the
     # `extern struct _<mod>_toplev` block order in a --dump-full closure;

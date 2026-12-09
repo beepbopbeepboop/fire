@@ -12718,6 +12718,22 @@ def main():
 main()
 """, "4 2\n")
 
+    # A def-time MUTABLE-DEFAULT CELL alongside an ORDINARY module global.
+    # The two register through different paths and in either order: the cell
+    # (`_gmi_register_mutable_default_cells`, while the `def` statement is
+    # walked) creates `_module_globals[mod]` — its own `_mojo_dflt_<fn>_
+    # <param>` entry — and nothing else, while the later
+    # `_gmp_fill_missing_global_decls` pass creates `_module_global_inits
+    # [mod]` only inside a guard on that same list. With both ingredients the
+    # guard was already false, the second write hit the missing dict and the
+    # build died `KeyError: 'root'` at gen_module time — before any of this
+    # module's own codegen, so no amount of correctness elsewhere could show
+    # through. A second disagreement in the same neighbourhood (the entry
+    # module spelled by its FILE STEM when `_module_globals` keys it "root")
+    # then emitted its `_root_toplev` typedef from a pre-fill snapshot, so the
+    # fill pass's later fields were added under an already-defined guard.
+    test_mutable_default_cell_beside_a_module_global()
+
     # The same conclusion read back through a comprehension and through a
     # method that is not `numel`, so the fix is a real element type on the
     # global rather than one call site happening to work.
@@ -16561,6 +16577,37 @@ main()
     _PASS += 1
     test_gimple_stdout("gimple_scalar_integer_narrow_arithmetic", src,
                        "4\n255\n250\nTrue\n4000000000\n0\n4000000000\n")
+
+
+def test_mutable_default_cell_beside_a_module_global():
+    """A def-time mutable container default AND an ordinary module global.
+
+    The def-site cell and the ordinary module-global registration are two
+    creators of the same `_module_globals[mod]` entry, and the module body
+    plus the later fill pass run them in that order. The cell created only
+    the list, so with a second global present the fill pass's guard was
+    already false, its write into `_module_global_inits['root']` hit a dict
+    nobody had created (`KeyError: 'root'`, at gen_module time, before any of
+    the program's own codegen), and the entry module's name was ALSO spelled
+    two ways (`'root'` for the registration dicts, the file stem for the
+    early toplevel-struct declaration pass) so the first fix alone exposed a
+    pre-fill `_root_toplev` typedef missing the later field.
+
+    `CWD` is the module-level constant that is the second global; `g` is an
+    ordinary compiled generator whose kwonly `t=[]` is the cell. Run alone:
+    `python3 -c "import test_gimple_runner as R;
+    R.test_mutable_default_cell_beside_a_module_global(); print(R._PASS, R._FAIL)"`
+    """
+    test_gimple_matches_cpython(
+        "gimple_mutable_default_cell_beside_a_module_global", """\
+CWD = '.'
+
+def g(x, *, t=[]):
+    yield x
+
+for v in g([1]):
+    print(v)
+""", filename='mutable_default_cell_global.py')
 
 
 def main():
