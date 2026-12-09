@@ -7847,7 +7847,19 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         return value
     if gimple_ctypes.TypeLattice.is_dict(src_type):
         _dk = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', value)])
-        _elem_put(gen, _dk, 'char *')
+        # The list holds key OBJECTS, so it is typed by the dict's KEY DOMAIN
+        # — the one helper `d.keys()` and `sorted(d)` already use — not
+        # `char *` unconditionally. The unconditional claim ordered an
+        # integer key list as strings: `max({1: 10, 2: 20})` answered 1 (the
+        # string compare of two small ints is 0, so the extreme never moved)
+        # and a pointer-window key was dereferenced by that compare. A
+        # proven str domain keeps `char *`; anything less certain is
+        # `int64_t` plus the slot-kinds mark, because `mojo_dict_keys`
+        # records the per-slot kinds row the kind-aware readers consult.
+        _ke, _kk = _dict_key_list_elem(gen, value)
+        _elem_put(gen, _dk, _ke)
+        if _kk:
+            gen._word_mark_slot_kinds(_dk)
         return _dk
     if gimple_ctypes.TypeLattice.is_set(src_type):
         _sl = gen._call_expr('MojoList *', 'mojo_set_to_list', [('MojoSet *', value)])
@@ -7944,13 +7956,18 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         _dp = gen._coerce_to_type('int64_t', 'MojoDict *', it64)
         _dk = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', _dp)])
         gen._copy(result, _dk)
-        # Per-slot runtime typing: dict keys are all char*. The kind byte
-        # marks every slot as 'p' (str) so mojo_list_get_boxed answers
-        # correctly; the _maybe_kinds_vals marker tells loop/accessor
+        # Per-slot runtime typing comes from `mojo_dict_keys` itself, which
+        # records each key under its OWN kind byte ('i' for an integer key,
+        # 'p' for text, 'l' for a tuple, ...) — that row is the truth here,
+        # where the compile-time domain of a boxed dict is unknowable. This
+        # arm used to stamp a uniform 'p' over it ("dict keys are all
+        # char*"), so every runtime consumer that derives its ordering from
+        # the row — `mojo_min`/`mojo_max` over `min(d)`/`max(d)`, the sorted
+        # fallback — compared integer keys as string pointers: `max` never
+        # moved off the first key and a pointer-window key SIGSEGV'd in the
+        # compare. The _maybe_kinds_vals marker below tells loop/accessor
         # readers to ask the runtime rather than trust one compile-time
         # element type (the merged temp also carries set/list/box branches).
-        gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
-                       [('MojoList *', result), ('char', gen._new_val('char', "(char)'p'"))])
         gen._word_mark_slot_kinds(result)
         # NO `gen._elem_types[result]` here, and that is load-bearing rather
         # than an omission. This arm merges FOUR different containers into one
@@ -7963,9 +7980,10 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         # `generator_pops_heterogeneous_tagged_stack` and
         # `generator_pops_stack_two_level_tuple_unpack` both went from `7/99/3`
         # to `4382923312/99/4382923328` on that one line. The
-        # `src_type == 'MojoDict *'` arm above can record `char *` because
-        # there is exactly one arm. An element type that is only knowable per
-        # runtime branch needs a per-slot runtime read (`mojo_list_get_boxed`
+        # `src_type == 'MojoDict *'` arm above can record the key domain's
+        # element type because there is exactly one arm. An element type that
+        # is only knowable per runtime branch needs a per-slot runtime read
+        # (`mojo_list_get_boxed`
         # + the tagged reader `_tagged_dyn_read` consumes), which is the open
         # half — CODEGEN_materialized_container_has_no_element_type
         # (list of a boxed dict reads key addresses instead of strings).

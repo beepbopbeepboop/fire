@@ -11895,6 +11895,61 @@ def main():
 main()
 """)
 
+    # `min(d)` / `max(d)` iterate the dict's KEYS, in the key domain — the
+    # same view `d.keys()` hands back. They used to be answered from the
+    # materialized key list typed `char *` unconditionally
+    # (`_materialize_as_list`'s dict arms), so an integer key was compared
+    # as a string pointer: `max` answered the FIRST key (the string compare
+    # of two non-pointer words is 0, so the extreme never moved), a key in
+    # the pointer window (3000000003) was dereferenced by that compare, and
+    # the boxed-dict arm stamped a uniform 'p' kinds row over the runtime's
+    # per-slot row, giving the plain `mojo_max` the same wrong order. Each
+    # shape below is a different producer of that list — a module global
+    # (boxed word), an inline literal (typed dict), a function local, a
+    # dict built by stores, and a dict that crossed a function boundary
+    # (no store observed, so only the runtime row knows) — for both the
+    # int domain (negative and pointer-window keys included) and the str
+    # domain, with `d.keys()` as the control that always worked.
+    test_gimple_matches_cpython("gimple_min_max_over_dict", """\
+g = {1: 10, 2: 20}
+neg = {-2: 4, -1: 1, 0: 0, 1: 1, 2: 4, 3: 9}
+big = {3000000003: 1, 5: 2}
+words = {"b": 1, "a": 2}
+
+def crossed(d):
+    print(min(d), max(d))
+    return 0
+
+def local():
+    d = {5: 1, -7: 2, 42: 3}
+    s = {"pear": 1, "apple": 2}
+    print(min(d), max(d))
+    print(min(s), max(s))
+    print(min(d.keys()), max(d.keys()))
+    return 0
+
+def main():
+    print(min(g), max(g))
+    print(min(g) + 1, max(g) * 10)
+    print(min(neg), max(neg))
+    print(min(big), max(big))
+    print(min(words), max(words))
+    print(min(words) + "!")
+    print(min({1: 10, 2: 20}), max({1: 10, 2: 20}))
+    print(min({-2: 4, 3: 9}), max({-2: 4, 3: 9}))
+    print(min({"b": 1, "a": 2}), max({"b": 1, "a": 2}))
+    print(max(g, default=99), min(neg, default=99))
+    print(max({}, default="none"))
+    local()
+    crossed({3: 1, -7: 2, 40: 3})
+    crossed({"b": 1, "a": 2})
+    squares = {}
+    for i in range(-2, 4):
+        squares[i] = i * i
+    print(min(squares), max(squares))
+main()
+""")
+
     # SIGSEGV on the tree before, printing nothing at all: `i + 1` computed
     # from a large literal, `-1` (a negative word is outside the predicate's
     # window, so it is the ASSIGNMENT that must recognise it), a

@@ -14359,6 +14359,19 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
             _rv = gen._call_expr(
                 'int64_t', f"mojo_{fname_raw}_kinded", [('void *', lp), ('int', f"'{_kc}'")])
             return _rt, gen._cast(_rt, _rv)
+        if gen._word_has_slot_kinds(_as_str(lp)):
+            # The list's slots are described per slot at RUNTIME — a boxed
+            # dict's key view (`min(d)` over a global or a crossed parameter),
+            # a mixed-domain dict's keys, a `d.keys()` over either. The plain
+            # call below compares by the same runtime row, but answers the
+            # winner as a bare word declared `int64_t`: for a str winner that
+            # is a pointer every consumer must then guess at, and for an int
+            # winner in the pointer window it is indistinguishable from one.
+            # The word answer keeps the winner's own kind (a bare int
+            # verbatim, a str boxed), which is what Python returns — the
+            # winning element itself. (The double arm above already routes
+            # its slot-kinded lists here for the same reason.)
+            return _lnc_minmax_word(gen, fname_raw, lp)
         return 'int64_t', gen._call_expr(
             'int64_t', f"mojo_{fname_raw}", [('void *', lp)])
     if gimple_ctypes.TypeLattice.is_bytes(at):
