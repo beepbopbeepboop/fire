@@ -22278,23 +22278,32 @@ void *mojo_sorted(void *iterable) {
  * different from Python's alphabetical `sorted(...)`. The codegen picks these
  * by its own knowledge of the element type (see _lower_builtin_sorted), so the
  * runtime never has to guess. */
-MojoList *mojo_list_sorted_str(MojoList *src) {
+/* A sorted copy of `src`, ordered by `_mojo_sort_kind`'s answer for the copy
+ * (`caller_kind` is what the entry point believes the elements are, 0 for "no
+ * belief"). A PER-SLOT kinds row, when the copy carries one, outranks that
+ * belief — it is one byte PER SLOT, strictly more informative than a single
+ * call-site element type — and a non-uniform row answers 0 here and is
+ * resolved pair-by-pair from the row by `_mojo_permute_by`, so the STR
+ * fallback below never decides a mixed list on its own. The row is PERMUTED
+ * with the slots rather than dropped — dropping it made a sorted copy's
+ * zero-valued slots print as `None` (`sorted({0: 'a', 1: 'b'}.keys())` was
+ * `[None, 1]`), because a zero word with no kind is this runtime's guess for
+ * None. */
+static MojoList *_mojo_sorted_copy(MojoList *src, int caller_kind) {
     MojoList *dst = mojo_list_copy(src);
-    /* The call site chose this entry point because it believed the elements
-     * were strings, but a PER-SLOT kinds row is strictly more informative
-     * (`d.keys()` over an int-keyed dict now builds one, and the codegen's
-     * `_elem_of` for `d.keys()` still says `char *`): asking
-     * `_mojo_sort_kind` lets a recorded row win, so that list sorts
-     * numerically, and only an unrecorded list falls back to strcmp.
-     *
-     * The row is now PERMUTED by `_mojo_permute_by` rather than dropped —
-     * dropping it made the sorted copy's zero-valued slots print as `None`
-     * (`sorted({0: 'a', 1: 'b'}.keys())` was `[None, 1]`), because a zero
-     * word with no kind is this runtime's guess for None. */
-    int k = _mojo_sort_kind(dst, MOJO_KIND_STR);
+    int k = _mojo_sort_kind(dst, caller_kind);
     if (!k) k = MOJO_KIND_STR;
     _mojo_permute_by(dst, NULL, k, 0);
     return dst;
+}
+
+MojoList *mojo_list_sorted_str(MojoList *src) {
+    /* The call site chose this entry point because it believed the elements
+     * were strings, so its belief is passed through and only a recorded row
+     * overrides it (`_elem_of` for `d.keys()` still says `char *`): an
+     * unrecorded list falls back to strcmp, which is the caller's stated
+     * knowledge, not a guess this entry point may second-guess. */
+    return _mojo_sorted_copy(src, MOJO_KIND_STR);
 }
 
 MojoList *mojo_set_to_list(MojoSet *s);
@@ -22352,7 +22361,25 @@ MojoList *mojo_set_to_list(MojoSet *s) {
 }
 
 MojoList *mojo_dict_sorted_keys(MojoDict *d) {
-    return mojo_list_sorted_str(mojo_dict_keys(d));
+    /* No caller belief here: a dict's key domain is a RUNTIME fact (this
+     * function just built the key objects), and the codegen's `_elem_of` for
+     * a dict it could not type statically says `char *` whatever the keys
+     * are. Routing through the STR-biased `mojo_list_sorted_str` therefore
+     * worked only while `mojo_dict_keys` recorded an all-'i' row for an
+     * int-keyed dict, overriding the bias slot by slot. be2d55e0e stopped
+     * storing that row (an all-int list is the int fallback), so the bias
+     * won: `sorted({100000: 1, 100001: 1})` strcmp'd the bare integers
+     * 100000/100001 as `char *` and segfaulted in
+     * `mojo_dict_sorted_keys` (test_classattr_comprehension), and smaller
+     * int keys sorted by the string comparator's range guard instead of by
+     * value. Asking `_mojo_sort_kind` with no belief restores the recorded
+     * answer where a row exists (str/bytes, tuple, None and mixed keys all
+     * carry one: `mojo_dict_keys` appends every non-int key kinded), and
+     * reaches its discriminator only for the row-less case — every key an
+     * integer, whose slots are bare `ikey` words no sound string test can
+     * mistake for a registered/heap `char *` — where numeric order is the
+     * only possible answer. */
+    return _mojo_sorted_copy(mojo_dict_keys(d), 0);
 }
 
 /* `sorted(d.items())` — a list of (key, value) 2-element sub-lists, sorted by
