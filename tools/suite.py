@@ -2342,8 +2342,7 @@ test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
                              'fire.py', 'cas.py',
                              RUNTIME_SRC, RUNTIME_HDR],
      desc='the silent no-op class: no loop may iterate zero times, read a '
-          'container as another kind, or drop reversed/findall order',
-     disabled='bugs/gate-silentnoop.md')
+          'container as another kind, or drop reversed/findall order')
 # The ORACLE's own suite: myinterpreter vs CPython, on programs written in the
 # subset of syntax that is valid Mojo AND valid Python. Its own test because
 # every other parity test here compares the two ENGINES with each other, which
