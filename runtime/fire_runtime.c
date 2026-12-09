@@ -5454,6 +5454,21 @@ int64_t mojo_list_count_int(MojoList *l, int64_t v)
     return n;
 }
 
+/* `l.count(<float>)` / `l.index(<float>)`: the double counterparts of
+ * mojo_list_count_int / mojo_list_index_int. The needle keeps its double
+ * domain, exactly as in mojo_list_remove_double: as an int64_t it was
+ * truncated at the call site, so `[1, 2.5, 3].count(2.5)` counted the
+ * integer 2 and answered 0 (silently wrong, no exception to notice), and
+ * `[1, 2, 3].count(2.5)` answered 1. Each slot is compared in its own
+ * kind via _list_slot_equals_double. */
+int64_t mojo_list_count_double(MojoList *l, double v)
+{
+    int64_t n = 0;
+    for (int64_t i = 0; i < l->len; i++)
+        if (_list_slot_equals_double(l, i, v)) n++;
+    return n;
+}
+
 /* `l.count(None)`: a None slot is the one the kinds row names 'n'. The row,
  * not the word, because an int 0 and None share the word -- `[0, None]`
  * answered 2 before this (containers/12_in_tuple_str_dict). */
@@ -19150,6 +19165,18 @@ int64_t mojo_list_index_int(MojoList *l, int64_t v) {
     if (!l) return -1;
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_int(l, i, v)) return i;
+    }
+    return -1;
+}
+/* `l.index(<float>)`: the double counterpart of mojo_list_index_int, with
+ * the same needle-domain rule as mojo_list_remove_double /
+ * mojo_list_count_double (a call-site truncation made `d.index(2.5)` over
+ * `[1, 2.5, 3]` answer -1, and `[2.5, 2].index(2.5)` answer 1, the slot of
+ * a different value). */
+int64_t mojo_list_index_double(MojoList *l, double v) {
+    if (!l) return -1;
+    for (int64_t i = 0; i < l->len; i++) {
+        if (_list_slot_equals_double(l, i, v)) return i;
     }
     return -1;
 }

@@ -4564,8 +4564,10 @@ class GimpleGen:
         'mojo_list_remove_str':  ('void',       ['MojoList *', 'char *']),
         'mojo_list_remove_int':  ('void',       ['MojoList *', 'int64_t']),
         'mojo_list_remove_double': ('void',     ['MojoList *', 'double']),
+        'mojo_list_count_double': ('int64_t',   ['MojoList *', 'double']),
         'mojo_list_index_str':   ('int64_t',    ['MojoList *', 'char *']),
         'mojo_list_index_int':   ('int64_t',    ['MojoList *', 'int64_t']),
+        'mojo_list_index_double': ('int64_t',   ['MojoList *', 'double']),
         'MojoList_index':        ('int64_t',    ['MojoList *', 'int']),
         # Scope methods — name is always char*, value is boxed int
         'Scope_define':          ('void',       ['Scope *', 'char *', 'int']),
