@@ -4099,9 +4099,12 @@ char *mojo_repr_boxed(int64_t v)
         for (int64_t oi = 0; oi < st->used; oi++) {
             int64_t i = order[oi];
             if (oi > 0) acc = mojo_str_cat_free(acc, ", ");
-            /* each element by ITS tag: 0 an int, 2 bytes, otherwise a string */
+            /* each element by ITS tag: 0 an int, 2 bytes, 4 a struct value,
+             * 3 None, otherwise a string */
             char *el = st->slots[i].tag == 0 ? mojo_repr_int(st->slots[i].val_i)
                      : st->slots[i].tag == 2 ? mojo_set_bytes_slot_repr(st->slots[i].val_s)
+                     : st->slots[i].tag == 4 ? mojo_set_struct_slot_repr(st, i)
+                     : st->slots[i].tag == 3 ? strdup("None")
                                              : mojo_repr_str(st->slots[i].val_s);
             acc = mojo_str_cat_free(acc, el);
         }
@@ -11611,13 +11614,38 @@ void mojo_set_init(MojoSet *s)
     _pr_add(&_reg_set, (uint64_t)(uintptr_t)s);
 }
 
+/* A struct-valued set element (slot tag 4). Declared up here, with the
+ * set's own lifetime functions, because `mojo_set_destroy`/`clear` must
+ * release the record of every live tag-4 slot. The definition of the probe
+ * and the public entry points lives beside the other slot domains below. */
+typedef struct {
+    void    *ptr;
+    char    *type;
+    int64_t  hash;
+    void    *eq;    /* int (*)(void *, void *) — a typed __eq__ wrapper */
+    void    *repr;  /* char *(*)(int64_t) — the element-repr shim, or NULL */
+} _SetStructElem;
+
+static void _set_struct_free(_SetStructElem *e)
+{
+    if (!e) return;
+    free(e->type);
+    free(e);
+}
+
 void mojo_set_destroy(MojoSet *s)
 {
     _pr_del(&_reg_set, (uint64_t)(uintptr_t)s);
     /* Every live slot's `val_s` is owned: a str/bytes element's copy, or a
-     * tuple element's content key (tag 0; NULL for a plain word). */
-    for (int64_t i = 0; i < s->cap; i++)
+     * tuple element's content key (tag 0; NULL for a plain word). A tag-4
+     * slot owns its record in `val_i` instead. */
+    for (int64_t i = 0; i < s->cap; i++) {
+        if (s->slots[i].tag == 4) {
+            _set_struct_free((_SetStructElem *)(intptr_t)s->slots[i].val_i);
+            continue;
+        }
         if (s->slots[i].tag >= 0 && s->slots[i].val_s) free(s->slots[i].val_s);
+    }
     if (s->slots != s->inl) free(s->slots);
 }
 
@@ -11665,7 +11693,10 @@ void mojo_set_clear(MojoSet *s)
 {
     if (!s) return;
     for (int64_t i = 0; i < s->cap; i++) {
-        if (s->slots[i].tag >= 0 && s->slots[i].val_s) free(s->slots[i].val_s);
+        if (s->slots[i].tag == 4)
+            _set_struct_free((_SetStructElem *)(intptr_t)s->slots[i].val_i);
+        else if (s->slots[i].tag >= 0 && s->slots[i].val_s)
+            free(s->slots[i].val_s);
         s->slots[i].tag = -1;
         s->slots[i].val_i = 0;
         s->slots[i].val_s = NULL;
@@ -11772,6 +11803,131 @@ static int64_t _set_slot_str_tag(MojoSet *s, char *v, int tag)
 static int64_t _set_slot_str(MojoSet *s, char *v)
 { return _set_slot_str_tag(s, v, 1 /* str domain */); }
 
+/* Defined with the set-method block below; `mojo_set_discard_struct` reaches
+ * it before that point. */
+static void _set_erase_slot(MojoSet *s, int64_t i);
+
+/* ── Struct-valued set elements (tag 4) ──────────────────────────────────
+ * `_SetStructElem` is declared beside `mojo_set_destroy`, which frees the
+ * record of every live tag-4 slot. A user struct is a member by VALUE: the
+ * record keeps the element's pointer (borrowed: the program owns the struct,
+ * exactly as Python's set holds a reference), its content hash, the struct's
+ * NAME (the domain, so a probe never calls one type's `__eq__` on another's
+ * layout) and the two function pointers the codegen supplied. */
+static _SetStructElem *_set_struct_new(void *ptr, int64_t hash, char *type,
+                                       void *eq, void *repr)
+{
+    _SetStructElem *e = (_SetStructElem *)malloc(sizeof(_SetStructElem));
+    e->ptr  = ptr;
+    e->type = strdup(type ? type : "");
+    e->hash = hash;
+    e->eq   = eq;
+    e->repr = repr;
+    return e;
+}
+
+/* Same type, same hash, and either the same pointer or the struct's own
+ * `__eq__`. A record with no comparator can only match by pointer, which is
+ * the honest answer for a type the codegen chose not to give value equality. */
+static int _set_struct_equal(_SetStructElem *a, _SetStructElem *b)
+{
+    if (!a || !b) return 0;
+    if (a->hash != b->hash) return 0;
+    if (strcmp(a->type ? a->type : "", b->type ? b->type : "") != 0) return 0;
+    if (a->ptr == b->ptr) return 1;
+    if (!a->eq) return 0;
+    return ((int (*)(void *, void *))a->eq)(a->ptr, b->ptr) != 0;
+}
+
+/* Probe the struct domain. Find-or-insert: an absent needle returns the index
+ * of the first EMPTY slot it reached, so callers test the slot's tag. */
+static int64_t _set_slot_struct(MojoSet *s, _SetStructElem *n)
+{
+    if (!s || !n || s->cap <= 0) return -1;
+    uint64_t h = (uint64_t)n->hash % (uint64_t)s->cap;
+    for (int64_t i = 0; i < s->cap; i++) {
+        int64_t idx = (int64_t)((h + (uint64_t)i) % (uint64_t)s->cap);
+        _SetSlot *sl = &s->slots[idx];
+        if (sl->tag == -1) return idx;
+        if (sl->tag != 4 || !sl->val_i) continue;
+        if (_set_struct_equal(n, (_SetStructElem *)(intptr_t)sl->val_i))
+            return idx;
+    }
+    return -1;
+}
+
+void mojo_set_add_struct(MojoSet *s, void *ptr, int64_t hash,
+                         char *type, void *eq, void *repr)
+{
+    if (!s) return;
+    _SetStructElem probe;
+    probe.ptr = ptr; probe.type = type; probe.hash = hash;
+    probe.eq = eq; probe.repr = repr;
+    if (s->used * 2 >= s->cap) _set_grow(s);
+    int64_t idx = _set_slot_struct(s, &probe);
+    if (idx < 0) { _set_grow(s); idx = _set_slot_struct(s, &probe); }
+    if (idx < 0) return;
+    if (s->slots[idx].tag == -1) {
+        s->slots[idx].tag   = 4;
+        s->slots[idx].val_i = (int64_t)(intptr_t)_set_struct_new(ptr, hash, type, eq, repr);
+        s->slots[idx].val_s = NULL;
+        s->slots[idx].seq   = (int32_t)s->next_seq++;
+        s->used++;
+    }
+}
+
+int mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
+                             char *type, void *eq)
+{
+    if (!s) return 0;
+    _SetStructElem probe;
+    probe.ptr = ptr; probe.type = type; probe.hash = hash;
+    probe.eq = eq; probe.repr = NULL;
+    int64_t idx = _set_slot_struct(s, &probe);
+    return idx >= 0 && s->slots[idx].tag == 4;
+}
+
+void mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
+                             char *type, void *eq)
+{
+    if (!s) return;
+    _SetStructElem probe;
+    probe.ptr = ptr; probe.type = type; probe.hash = hash;
+    probe.eq = eq; probe.repr = NULL;
+    int64_t idx = _set_slot_struct(s, &probe);
+    if (idx < 0 || s->slots[idx].tag != 4) return;
+    _set_erase_slot(s, idx);
+}
+
+/* The fresh spelling of a tag-4 slot, shared by every set renderer. */
+char *mojo_set_struct_slot_repr(MojoSet *s, int64_t idx)
+{
+    if (!s || idx < 0 || idx >= s->cap || s->slots[idx].tag != 4) return NULL;
+    _SetStructElem *se = (_SetStructElem *)(intptr_t)s->slots[idx].val_i;
+    if (se && se->repr) {
+        char *r = ((char *(*)(int64_t))se->repr)((int64_t)(intptr_t)se->ptr);
+        if (r) return r;
+    }
+    char buf[256];
+    snprintf(buf, sizeof buf, "<%s object>",
+             (se && se->type && se->type[0]) ? se->type : "struct");
+    return strdup(buf);
+}
+
+/* `set.remove` semantics for a struct element: discard plus CPython's
+ * KeyError when absent. The message is the struct's own repr when the codegen
+ * supplied one (so it names the value), else its type. */
+void mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
+                            char *type, void *eq)
+{
+    if (!mojo_set_contains_struct(s, ptr, hash, type, eq)) {
+        char buf[256];
+        snprintf(buf, sizeof buf, "%s", type ? type : "struct");
+        mojo_raise_key_error(buf);
+    }
+    mojo_set_discard_struct(s, ptr, hash, type, eq);
+}
+
 /* Place ONE already-owned entry into the freshly-resized table `s`, keeping
  * the caller's original insertion `seq` and taking a PRIVATE copy of any
  * string payload. `_set_grow`'s replay is the only caller.
@@ -11824,13 +11980,17 @@ static void _set_replay_entry(MojoSet *s, int tag, int64_t val_i,
 {
     int64_t idx;
     if (tag == 0) idx = _set_slot_int_k(s, val_i, val_s);
+    else if (tag == 4) idx = _set_slot_struct(s, (_SetStructElem *)(intptr_t)val_i);
     else          idx = _set_slot_str_tag(s, val_s, tag);
     if (idx < 0) return;
     s->slots[idx].tag   = tag;
-    s->slots[idx].val_i = (tag == 0) ? val_i : 0;
-    /* A tag-0 slot's `val_s` is a tuple's content key (or NULL); the caller
-     * hands its ownership over rather than copying it. */
-    s->slots[idx].val_s = (tag == 0) ? val_s : strdup(val_s ? val_s : "");
+    s->slots[idx].val_i = (tag == 0 || tag == 4) ? val_i : 0;
+    /* A tag-0 slot's `val_s` is a tuple's content key (or NULL), and a tag-4
+     * slot's whole value is its record in `val_i`; the caller hands both
+     * over rather than copying. */
+    if (tag == 0)      s->slots[idx].val_s = val_s;
+    else if (tag == 4) s->slots[idx].val_s = NULL;
+    else               s->slots[idx].val_s = strdup(val_s ? val_s : "");
     s->slots[idx].seq   = seq;
     s->used++;
 }
@@ -11851,6 +12011,10 @@ static void _set_grow(MojoSet *s)
     for (int64_t i = 0; i < old_cap; i++) {
         if (old[i].tag == 0) {
             _set_replay_entry(s, 0, old[i].val_i, old[i].val_s, old[i].seq);
+        } else if (old[i].tag == 4) {
+            /* The record itself moves: same pointer, same owned type name,
+             * no free and no copy. */
+            _set_replay_entry(s, 4, old[i].val_i, NULL, old[i].seq);
         } else if (old[i].tag == 1 || old[i].tag == 2 || old[i].tag == 3) {
             _set_replay_entry(s, old[i].tag, 0, old[i].val_s, old[i].seq);
             free(old[i].val_s);
@@ -11978,6 +12142,10 @@ static int64_t _set_home_slot(MojoSet *s, int64_t idx)
     _SetSlot *sl = &s->slots[idx];
     if (sl->tag == 0)
         return (int64_t)(_set_word_hash(sl->val_i, sl->val_s) % (uint64_t)s->cap);
+    if (sl->tag == 4) {
+        _SetStructElem *e = (_SetStructElem *)(intptr_t)sl->val_i;
+        return (int64_t)((uint64_t)(e ? e->hash : 0) % (uint64_t)s->cap);
+    }
     return (int64_t)(_str_hash(sl->val_s ? sl->val_s : "") % (uint64_t)s->cap);
 }
 
@@ -11992,7 +12160,12 @@ static int64_t _set_home_slot(MojoSet *s, int64_t idx)
  * needs each slot's own home position, not its value's type. */
 static void _set_erase_slot(MojoSet *s, int64_t i)
 {
-    if (s->slots[i].val_s) free(s->slots[i].val_s);
+    if (s->slots[i].tag == 4) {
+        _set_struct_free((_SetStructElem *)(intptr_t)s->slots[i].val_i);
+        s->slots[i].val_i = 0;
+    } else if (s->slots[i].val_s) {
+        free(s->slots[i].val_s);
+    }
     s->slots[i].tag = -1;
     s->slots[i].val_s = NULL;
     s->used--;
@@ -12148,6 +12321,33 @@ void mojo_set_add_word(MojoSet *s, int64_t w)
     else mojo_set_add_int(s, w);
 }
 
+/* The slot holding an ERASED struct value `w`, or -1. Only a word that is a
+ * live tagged object can be one: `mojo_read_type_tag_safe` rejects every
+ * other integer, so a plain int/str/id word never reads through a bogus
+ * pointer. The slot's own `__eq__` answers, gated on both objects carrying
+ * the same runtime type tag so one type's comparator never reads another
+ * type's layout. Shared by the erased-member probes (`contains`/`discard`/
+ * `remove`) — a closure parameter is `int64_t` even when the value is a
+ * struct (the analyzer's `def visit(t): if t in calls:`). */
+static int64_t _set_struct_word_slot(MojoSet *s, int64_t w)
+{
+    if (!s || !_mojo_ptr_shaped(w) || (w & 7)) return -1;
+    int64_t tid = mojo_read_type_tag_safe(w);
+    if (tid == 0) return -1;
+    for (int64_t i = 0; i < s->cap; i++) {
+        _SetSlot *sl = &s->slots[i];
+        if (sl->tag != 4 || !sl->val_i) continue;
+        _SetStructElem *e = (_SetStructElem *)(intptr_t)sl->val_i;
+        if (!e->ptr) continue;
+        if (*(int64_t *)(intptr_t)e->ptr != tid) continue;
+        if ((int64_t)(intptr_t)e->ptr == w
+                || (e->eq && ((int (*)(void *, void *))e->eq)(
+                        (void *)(intptr_t)w, e->ptr)))
+            return i;
+    }
+    return -1;
+}
+
 int mojo_set_contains_word(MojoSet *s, int64_t w)
 {
     if (!s) return 0;
@@ -12160,7 +12360,8 @@ int mojo_set_contains_word(MojoSet *s, int64_t w)
         w = bx->bits;
     }
     if (mojo_set_contains_int(s, w)) return 1;
-    return mojo_boxed_is_str(w) && mojo_set_contains_str(s, (char *)(intptr_t)w);
+    if (mojo_boxed_is_str(w) && mojo_set_contains_str(s, (char *)(intptr_t)w)) return 1;
+    return _set_struct_word_slot(s, w) >= 0;
 }
 
 void mojo_set_discard_word(MojoSet *s, int64_t w)
@@ -12174,6 +12375,8 @@ void mojo_set_discard_word(MojoSet *s, int64_t w)
         MojoBox *bx = (MojoBox *)(intptr_t)w;
         if (bx->kind == 'i') { mojo_set_discard_int(s, w); return; }
     }
+    int64_t sidx = _set_struct_word_slot(s, w);
+    if (sidx >= 0) { _set_erase_slot(s, sidx); return; }
     mojo_set_discard_int(s, w);
     if (mojo_boxed_is_str(w)) mojo_set_discard_str(s, (char *)(intptr_t)w);
 }
@@ -12210,6 +12413,12 @@ static void _set_add_entry(MojoSet *dst, _SetSlot *e)
     else if (e->tag == 2)
         mojo_set_add_bytes(dst, mojo_bytes_from_cstr(e->val_s ? e->val_s : ""));
     else if (e->tag == 3) mojo_set_add_none(dst);
+    else if (e->tag == 4) {
+        _SetStructElem *se = (_SetStructElem *)(intptr_t)e->val_i;
+        if (se)
+            mojo_set_add_struct(dst, se->ptr, se->hash, se->type,
+                                se->eq, se->repr);
+    }
 }
 
 /* Forward declaration: the definition sits with the set-method block below,
@@ -12230,6 +12439,10 @@ void mojo_set_print(MojoSet *s)
             char *r = mojo_set_bytes_slot_repr(sl->val_s);
             printf("%s", r);
             free(r);
+        }
+        else if (sl->tag == 4) {
+            char *r = mojo_set_struct_slot_repr(s, i);
+            if (r) { printf("%s", r); free(r); }
         }
         else              printf("\"%s\"", sl->val_s);
         first = 0;
@@ -12298,6 +12511,11 @@ static int _set_contains_entry(MojoSet *s, _SetSlot *e)
     if (!s || !e) return 0;
     if (e->tag == 0) return mojo_set_contains_int(s, e->val_i);
     if (e->tag == 1) return mojo_set_contains_str(s, e->val_s);
+    if (e->tag == 4) {
+        _SetStructElem *se = (_SetStructElem *)(intptr_t)e->val_i;
+        return se ? mojo_set_contains_struct(s, se->ptr, se->hash, se->type,
+                                             se->eq) : 0;
+    }
     int64_t idx = _set_slot_str_tag(s, e->val_s ? e->val_s : "", e->tag);
     return idx >= 0 && s->slots[idx].tag == e->tag;
 }
@@ -12511,6 +12729,10 @@ int64_t mojo_set_iter_val_int(MojoSetIter *it)
 {
     _SetSlot *sl = &it->set->slots[it->order[it->pos]];
     if (sl->tag == 1) return (int64_t)(uintptr_t)sl->val_s;
+    if (sl->tag == 4) {
+        _SetStructElem *se = (_SetStructElem *)(intptr_t)sl->val_i;
+        return (int64_t)(intptr_t)(se ? se->ptr : NULL);
+    }
     return sl->val_i;
 }
 
@@ -16397,6 +16619,89 @@ int64_t mojo_frozendict_hash(MojoDict *d) {
     return (int64_t)x;
 }
 
+/* A TUPLE's value hash. Python hashes a tuple by its contents (that is what
+ * makes `(1, 2)` usable as a dict key / dataclass field), but this runtime
+ * represented a tuple as a tuple-marked MojoList and `mojo_hash` answered its
+ * ADDRESS. Two equal tuples then hashed differently, so a dataclass hash built
+ * from a tuple-valued field was not consistent with `__eq__`, and set
+ * membership missed equal values. `mojo_is_tuple` is the marker that keeps a
+ * plain LIST out of this path (a list is unhashable, and `hash([1])` raises). */
+static int64_t _mojo_tuple_hash(MojoList *l);
+
+static int64_t _mojo_hash_value_word(int64_t w, char k)
+{
+    if (k == 'p') return w ? mojo_hash_str((char *)(intptr_t)w) : 0xFCA86420LL;
+    if (k == 'n') return 0xFCA86420LL;
+    if (k == 'b') return w ? 1 : 0;
+    if (k == 'd') {
+        double d;
+        memcpy(&d, &w, sizeof d);
+        if (d == 0.0) d = 0.0;   /* -0.0 and 0.0 are the same value */
+        if (d == (double)(int64_t)d && d >= -9007199254740991.0
+                && d <= 9007199254740991.0)
+            return (int64_t)d;
+        uint64_t bits;
+        memcpy(&bits, &d, sizeof bits);
+        return (int64_t)bits;
+    }
+    if (k == 's') {
+        if (!_mojo_ptr_shaped(w)) return 0;
+        MojoBytes *b = (MojoBytes *)(intptr_t)w;
+        uint64_t h = 1469598103934665603ULL;
+        for (int64_t i = 0; b && i < b->len; i++) {
+            h ^= (uint64_t)b->data[i];
+            h *= 1099511628211ULL;
+        }
+        return (int64_t)h;
+    }
+    if (k == 'l') {
+        if (!_mojo_ptr_shaped(w)) return w;
+        if (mojo_is_registered_list(w)) return _mojo_tuple_hash((MojoList *)(intptr_t)w);
+        return w;
+    }
+    /* 'i' — and anything the kinds row did not describe. A word big enough to
+     * be a pointer may be a nested container, a boxed value, or a heap string
+     * a homogeneous row could not describe; classify it the way `mojo_hash`
+     * does, recursing for a tuple. */
+    if (w > 65536) {
+        if (mojo_is_registered_list(w)) return _mojo_tuple_hash((MojoList *)(intptr_t)w);
+        if (mojo_is_registered_dict(w)) {
+            MojoDict *d = (MojoDict *)(intptr_t)w;
+            if (d->frozen) return mojo_frozendict_hash(d);
+            mojo_raise_type_error((char *)"unhashable type: 'dict'");
+            return 0;
+        }
+        if (mojo_is_boxed(w)) {
+            MojoBox *bx = (MojoBox *)(intptr_t)w;
+            if (bx->kind == 'n') return 0xFCA86420LL;
+            if (bx->kind == 's') return _mojo_hash_value_word(bx->bits, 's');
+            return bx->bits;
+        }
+        if (mojo_read_type_tag_safe(w) != 0) return w;
+        return mojo_hash_str((char *)(intptr_t)w);
+    }
+    return w;
+}
+
+static int64_t _mojo_tuple_hash(MojoList *l)
+{
+    if (!l) return 0xFCA86420LL;
+    if (!mojo_is_tuple(l)) {
+        mojo_raise_type_error((char *)"unhashable type: 'list'");
+        return 0;
+    }
+    uint64_t h = 0x345678ULL;
+    for (int64_t i = 0; i < l->len; i++) {
+        char k = mojo_list_slot_kind(l, i);
+        int64_t e = _mojo_hash_value_word(l->data[i], k);
+        h = (h ^ (uint64_t)e) * 1000003ULL + (uint64_t)i;
+    }
+    h ^= (uint64_t)l->len + 0x9e3779b97f4a7c15ULL;
+    h ^= h >> 29;
+    if ((int64_t)h == -1) h = (uint64_t)-2;
+    return (int64_t)h;
+}
+
 int64_t mojo_hash(int64_t val) {
     if (val == 0) return 0;
     if (val > 65536) {
@@ -16406,8 +16711,11 @@ int64_t mojo_hash(int64_t val) {
             mojo_raise_type_error((char *)"unhashable type: 'dict'");
             return 0;
         }
-        if (mojo_is_registered_list(val))
+        if (mojo_is_registered_list(val)) {
+            MojoList *l = (MojoList *)(intptr_t)val;
+            if (mojo_is_tuple(l)) return _mojo_tuple_hash(l);
             return val;
+        }
         if (mojo_read_type_tag_safe(val) != 0)
             return val;
         return mojo_hash_str((char *)(intptr_t)val);
@@ -23133,6 +23441,10 @@ MojoList *mojo_set_to_list(MojoSet *s) {
         }
         else if (s->slots[i].tag == 3)
             _list_word_push(out, 'n', 0, 'i');
+        else if (s->slots[i].tag == 4) {
+            _SetStructElem *se = (_SetStructElem *)(intptr_t)s->slots[i].val_i;
+            _list_word_push(out, 'o', (int64_t)(intptr_t)(se ? se->ptr : NULL), 'i');
+        }
         else
             _list_word_push(out, 'p', (int64_t)(uintptr_t)s->slots[i].val_s, 'i');
     }

@@ -2132,6 +2132,17 @@ def _emit_reflection_fwd_decls(self, parts):
                      "(a container of structs) */")
         parts.append("\n".join(elem_repr_fwd_decls))
         parts.append('')
+    # The set-element comparators a lowered `x in <set of structs>` /
+    # `s.add(struct)` named (`gmp.struct_set_eq_shim`): the call sites are in
+    # the spliced module bodies below, the definitions are in the reflection
+    # block after them.
+    _eq_fwd_decls = [f"static int _mojo_struct_eq_{_sn} (void *, void *);"
+                     for _sn in sorted(getattr(self, '_struct_set_eq_needed', ()))]
+    if _eq_fwd_decls:
+        parts.append("/* Forward decls for the per-struct SET VALUE-EQUALITY "
+                     "comparators (a set of struct values) */")
+        parts.append("\n".join(_eq_fwd_decls))
+        parts.append('')
     return elem_repr_fwd_decls
 
 
@@ -3293,6 +3304,24 @@ def _emit_reflection_dispatch(self, parts):
             "static char * _mojo_repr_none (void) {\n"
             "  return strdup(\"None\");\n"
             "}\n")
+        # Per-struct set-element comparators. A typed wrapper rather than a
+        # cast of the `__eq__` symbol: calling a `_Bool f(S *, S *)` through
+        # an `int (*)(void *, void *)` is undefined behaviour even where every
+        # ABI this targets happens to pass it the same way, and the runtime
+        # stores the pointer as the `void *` the `_funcptr_` mechanism can
+        # produce. Emitted from the request set, so the preamble defines
+        # exactly the shims the lowered call sites named.
+        for _esn in sorted(getattr(self, '_struct_set_eq_needed', ())):
+            _esn = _as_str(_esn)
+            _ecsym = _as_str(self._struct_set_eq_csym.get(_esn, '') or '')
+            if not _ecsym:
+                continue
+            _eret = _as_str(self.func_return_types.get(_ecsym) or '_Bool')
+            parts.append(f'extern {_eret} {_ecsym} ({_esn} *, {_esn} *);')
+            parts.append(
+                f"static int _mojo_struct_eq_{_esn} (void *_a, void *_b) {{\n"
+                f"  return (int){_ecsym} (({_esn} *)_a, ({_esn} *)_b);\n"
+                f"}}\n")
         parts.extend(refl_parts)
         # The polymorphic-receiver dispatches (see `poly_dispatch_plan`): one
         # switch per (method, candidate set), on the receiver's tag. Each
@@ -3793,6 +3822,8 @@ def _emit_reflection_dispatch(self, parts):
                "        ? mojo_repr_str(s->slots[_i].val_s)\n"
                "        : s->slots[_i].tag == 2\n"
                "        ? mojo_set_bytes_slot_repr(s->slots[_i].val_s)\n"
+               "        : s->slots[_i].tag == 4\n"
+               "        ? mojo_set_struct_slot_repr(s, _i)\n"
                 "        : (s->slots[_i].tag == 3 ? strdup(\"None\") : mojo_repr_int(s->slots[_i].val_i));\n"
                "    _buf = mojo_str_cat_free(_buf, _s);\n"
                "    free(_s);\n"
@@ -7518,14 +7549,21 @@ def _struct_has_dataclass_decorator(self, sn: str) -> bool:
     _decs = []
     _sd = (getattr(self, '_struct_name_owner', None) or {}).get(_as_str(sn))
     if _sd is not None:
-        _decs = [str(_d) for _d in (getattr(_sd, 'decorators', None) or [])]
-    if not (('dataclass' in _decs) or ('@dataclass' in _decs)):
+        _decs = [ast_rewriter._decorator_name(_d)
+                 for _d in (getattr(_sd, 'decorators', None) or [])]
+    if 'dataclass' not in _decs:
         for _attr in ('_struct_decorators', 'struct_decorators'):
             _dmap = getattr(self, _attr, None) or {}
             if _as_str(sn) in _dmap:
-                _decs = [str(_d) for _d in _dmap[_as_str(sn)]]
+                _decs = [ast_rewriter._decorator_name(_d) for _d in _dmap[_as_str(sn)]]
                 break
-    return ('dataclass' in _decs) or ('@dataclass' in _decs)
+    # `_decorator_name` reads a bare `@dataclass` (a plain string), the
+    # parameterised `@dataclass(...)` (a CallExpr's func) and the dotted
+    # spelling alike. The old `str(_d)` comparison matched only the bare
+    # form, so a `@dataclass(frozen=True)` class was not recognised as a
+    # dataclass here and its repr fell to the `<module.Name object at ...>`
+    # placeholder — a set/dict/print of a frozen dataclass showed addresses.
+    return 'dataclass' in _decs
 
 
 def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_def_names: set) -> None:
@@ -19255,6 +19293,11 @@ def gen_module_impl(self, stmts: list):
                          for _s in _own_struct_stmts
                          if isinstance(_s, StructDef)}
     _merge_struct_inheritance(all_struct_defs, _own_struct_names)
+    # @dataclass value equality/hash: synthesized here, AFTER the merge, so
+    # every dataclass's `fields` is the merged base-first layout (a base in
+    # another module is only visible at this point). See
+    # ast_rewriter.add_dataclass_eq_methods for the CPython rules.
+    ast_rewriter.add_dataclass_eq_methods(all_struct_defs, _own_method_ids)
     # Post-merge: read back, per dataclass struct, the merged-layout names
     # CPython's synthesized __init__/__match_args__ does NOT take a
     # positional parameter for. The provenance is recorded in

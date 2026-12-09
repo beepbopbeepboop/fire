@@ -1032,6 +1032,49 @@ def _struct_method_candidates(gen, sn, method):
     return None
 
 
+def struct_set_eq_shim(gen, ctype):
+    """The `_mojo_struct_eq_<S>` comparator for a struct-pointer `ctype`, or
+    '' when this type cannot be a VALUE element of a set.
+
+    A struct is a set element by value only when it has both an `__eq__` and
+    a `__hash__` — Python's requirement for any hashable value. A
+    `@dataclass` gets both synthesized (`ast_rewriter.
+    add_dataclass_eq_methods`); a hand-written struct with both methods gets
+    the same treatment. Without them the set keeps its old pointer-identity
+    behaviour, which is the correct answer for an identity-comparing type.
+
+    The returned name is written into the generated C, so the request is
+    recorded in `gen._struct_set_eq_needed` and the reflection preamble emits
+    exactly that shim (the `_elem_repr_needed` contract). A unit that emits no
+    reflection preamble of its own (`emit_struct_defs=False`) names no shim —
+    unless it is being spliced into a root that does (`_struct_set_hosted`).
+    """
+    if not (getattr(gen, 'emit_struct_defs', False)
+            or getattr(gen, '_struct_set_hosted', False)):
+        return ''
+    if not gimple_ctypes.TypeLattice.ends_in_star(ctype):
+        return ''
+    sn = gimple_exprtypes._struct_name_of(ctype)
+    if not sn:
+        return ''
+    names = gen._struct_method_names.get(sn, ())
+    if '__eq__' not in names or '__hash__' not in names:
+        return ''
+    cands = _struct_method_candidates(gen, sn, '__eq__')
+    oid = ''
+    if cands:
+        oid = (_pick_overload_by_ctype(cands, [ctype]) or {}).get('overload_id', '') or ''
+    csym = gen._struct_method_csym(sn, '__eq__', oid)
+    ret = gen.func_return_types.get(csym)
+    # A known non-bool `__eq__` cannot be the comparator (the shim casts the
+    # result to int); the identity fallback stays in place for it.
+    if isinstance(ret, str) and ret and not gimple_ctypes.TypeLattice.is_bool(ret):
+        return ''
+    gen._struct_set_eq_needed.add(sn)
+    gen._struct_set_eq_csym[sn] = csym
+    return f'_mojo_struct_eq_{sn}'
+
+
 def _pick_overload_by_ctype(cands, arg_ctypes):
     """The candidate whose declared parameter ctypes best match arg_ctypes.
 
@@ -8723,6 +8766,14 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             ginf.note_set_elem_kind(gen, ov, 'n')
             return gen._void_call('mojo_set_add_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
+        # A struct value is a member by VALUE (tag 4). This arm must precede
+        # the generic int one, which stored the pointer bits and made
+        # `s.add(a)` and `a in s` compare addresses.
+        if (gimple_ctypes.TypeLattice.ends_in_star(at)
+                and ginf.emit_set_add_struct(gen, ov, at, av)):
+            if ov not in gen._elem_types:
+                _elem_put(gen, ov, at)
+            return 'int', gen._new_val('int', '0')
         # Record the set's element type on the RECEIVER the same way a
         # `{...}` literal does (`_lower_set_literal`) — `s = set()` then
         # `s.add(x)` in a loop never went through that literal path, so
@@ -8761,6 +8812,9 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             # the int 0 slot instead. Same predicate as `add` and `remove`.
             return gen._void_call('mojo_set_discard_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
+        if (gimple_ctypes.TypeLattice.ends_in_star(at)
+                and ginf.emit_set_probe_struct(gen, 'discard', ov, at, av)):
+            return 'int', gen._new_val('int', '0')
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_set_discard_str', [('MojoSet *', ov), (at, av)])
@@ -8780,6 +8834,9 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         if is_none_needle(gen, args[0]):
             return gen._void_call('mojo_set_remove_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
+        if (gimple_ctypes.TypeLattice.ends_in_star(at)
+                and ginf.emit_set_probe_struct(gen, 'remove', ov, at, av)):
+            return 'int', gen._new_val('int', '0')
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_set_remove_str', [('MojoSet *', ov), (at, av)])
