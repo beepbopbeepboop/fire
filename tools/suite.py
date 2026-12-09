@@ -929,6 +929,12 @@ MEASURED_PEAK_GB = {
     'sys-utf8-default-encoding':              (0.1, 'measured'),
     # Added by --apply-peaks (see MEASURED_RUN for the run).
     'int64-native-arith':                     (0.3, 'measured'),
+    # Added by --apply-peaks from ONE `python3 tools/suite.py
+    # reg-analyzer-build` run on 2026-11-15 (master c5b8a96ed), not a full
+    # gate: the landing that made the test pass turned the job from a fast
+    # early red into a build of the analyzer closure plus a run of the
+    # compiled analyzer.
+    'reg-analyzer-build':                     (8, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -4858,7 +4864,17 @@ test('reg-align-decorator-parametric-diagnostic', [PY, 'test_align_decorator_par
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-align-decorator-part1-storage', [PY, 'test_align_decorator_part1_storage.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
-test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='tiny',
+test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='module',
+     # The estate backlog registered this at `tiny` on 2026-11-13, when the
+     # analyzer build still FAILED EARLY (a fast red at 0.1-0.6 GB). Once the
+     # landing makes it pass, the job BUILDS the analyzer's whole closure and
+     # then RUNS the compiled analyzer on bytecodes.c: measured 8.0 GB at the
+     # tree peak under this runner (2026-11-15; the same build alone reports
+     # 0.3 GB, and the test's own inner memslot asks for 8 GB), and both the
+     # 4 GB `tiny` and the 8 GB `small` ceiling killed it. Above the 4 GB debt
+     # line, hence the reason; see doc/POLICY_memory_over_4gb.md.
+     memwhy='builds the analyzer closure and runs the analyzer (8.0 GB '
+            'measured); see doc/POLICY_memory_over_4gb.md',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-binding-deferral-diagnostic', [PY, 'test_binding_deferral_diagnostic.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
