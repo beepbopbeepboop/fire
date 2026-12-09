@@ -4488,7 +4488,48 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
             f"    }}",
             f"    __p.closed = true;",
             f"}}",
-            f"static const MojoAgenVt {base}_vt = {{ &{base}_vt_arm, &{base}_vt_result, &{base}_vt_destroy, &{base}_vt_arm_close, &{base}_vt_close_result }};",
+            # `athrow`, first half: the caller's exception staged on the
+            # promise's own exc/exc_pending channel and the frame resumed, so
+            # the throw happens at its suspension point
+            # (`{yield_awaiter}::await_resume`) and a matching `except` in the
+            # body catches it exactly like `aclose`'s GeneratorExit. A frame
+            # that never started has no suspension point to throw at: it is
+            # closed without running its body and the staged exception is
+            # rethrown to the caller by `athrow_result` (CPython's behaviour
+            # for `athrow` on a pristine async generator). A finished or
+            # closed frame is not resumed; the caller is woken so
+            # `athrow_result` reports StopAsyncIteration.
+            f"static void {base}_vt_arm_throw (void *__fp, void *__caller, int64_t __type_id, char *__msg, void *__obj) {{",
+            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
+            f"    {promise} &__p = __h.promise();",
+            f"    if (__p.closed || __h.done()) {{ mojo_async_schedule_ready(__caller); return; }}",
+            f"    __p.exc = _MojoCppExc{{ __type_id, __msg, __obj }};",
+            f"    __p.exc_pending = true;",
+            f"    if (!__p.started) {{",
+            f"        __p.closed = true;",
+            f"        mojo_async_schedule_ready(__caller);",
+            f"        return;",
+            f"    }}",
+            f"    __p.continuation = std::coroutine_handle<>::from_address(__caller);",
+            f"    mojo_async_schedule_ready(__fp);",
+            f"}}",
+            # `athrow`, second half: the outcome, read off the same promise
+            # fields `anext_result` uses. A staged exception here is one the
+            # generator let escape its body (the injected one, or one its
+            # handler raised) -- `unhandled_exception` staged it -- so it is
+            # rethrown into the awaiting body. No staged exception and a done
+            # frame means the generator caught the throw and returned (or was
+            # already finished): StopAsyncIteration, as `anext` raises on
+            # exhaustion. Otherwise it yielded from its handler and the
+            # yielded word is the result.
+            f"static int64_t {base}_vt_athrow_result (void *__fp) {{",
+            f"    {handle_t} __h = {handle_t}::from_address(__fp);",
+            f"    {promise} &__p = __h.promise();",
+            f"    if (__p.exc_pending) {{ __p.exc_pending = false; throw __p.exc; }}",
+            f"    if (__p.closed || __h.done()) {{ throw _MojoCppExc{{ (int64_t){gen._exc_type_id('StopAsyncIteration')}, nullptr, nullptr }}; }}",
+            f"    return (int64_t)__p.current_value;",
+            f"}}",
+            f"static const MojoAgenVt {base}_vt = {{ &{base}_vt_arm, &{base}_vt_result, &{base}_vt_destroy, &{base}_vt_arm_close, &{base}_vt_close_result, &{base}_vt_arm_throw, &{base}_vt_athrow_result }};",
             # `{base}_start`: the value constructor, C-ABI so a consumer in
             # any translation unit (or the C side of this one) can call it.
             # The coroutine is created suspended (initial_suspend), so nothing
