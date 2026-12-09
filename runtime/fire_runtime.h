@@ -3168,7 +3168,14 @@ char **mojo_template_strings(MojoTStrTemplate *t);
 MojoTStrInterpolation **mojo_template_interpolations(MojoTStrTemplate *t);
 int64_t mojo_template_count(MojoTStrTemplate *t);
 
-/* Simplified Template construction from template text and evaluated parts */
+/* Simplified Template construction from template text and evaluated parts.
+ * `{digits}` markers in `template_text` are consumed IN TEXT ORDER: the Nth
+ * marker takes values[N] (and the matching expressions/conversions/
+ * format_specs entries). The number inside a marker is decoration, not an
+ * array index -- the lowering folds some interpolations at compile time, so
+ * the surviving markers keep their original numbers while the arrays are
+ * compacted. Values with no marker are kept after the literal text, in array
+ * order, so the interpolation array is always fully initialized. */
 MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
                                           void **values, char **expressions,
                                           char *conversions, char **format_specs);
