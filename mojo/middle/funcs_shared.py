@@ -308,7 +308,7 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
             # then boxed `'__enter__'` to int64_t at every
             # `self._call_dunder(ctx, '__enter__')` the reference passed bare.
             _msig_ct = None
-            if pt is None and self_struct and hasattr(gen, '_inferred_param_types'):
+            if _ann_absent(pt) and self_struct and hasattr(gen, '_inferred_param_types'):
                 _msig_key = f"{_as_str(self_struct)}_{_as_str(node.name)}"
                 if _msig_key in gen._inferred_param_types:
                     _msig_tbl = _as_dict(gen._inferred_param_types[_msig_key])
@@ -675,24 +675,30 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
     default='summary')`: `int64_t` prototype against a `char *` definition).
     """
     _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+    # `_ann_absent`, not `ptype is None`: an absent annotation is the word 0
+    # in the compiled compiler (`0 is None` is false there), so the
+    # None-only gate let no default evidence fire on the self-hosted path
+    # and an unannotated `prefix=''` parameter came out `int64_t` where the
+    # reference declares `char *` -- the definition/prototype divergence
+    # `_param_ctype`'s own `_ann_absent` gates already avoid.
+    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, StringLiteral)):
         # A `b'...'` default is a `bytes` param; a plain string default is a
         # `str` (char *). bytes must NOT be conflated with str — b[i] is an
         # int, not a 1-char string.
         return 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
-    if (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
+    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_cstr(ctype)
             and isinstance(_pdflt, StringLiteral)
             and getattr(_pdflt, 'is_bytes', False)):
         # A `b'...'` default outranks a usage-inferred `char *` (len(b) is
         # the only body signal for many bytes params and resolves to str).
         return 'MojoBytes *'
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, FloatLiteral)):
         # `scale=0.5` is a float parameter; the int64_t box padded the
         # omitted argument with the literal's bits as an integer.
         return 'double'
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (_ann_absent(ptype) and gimple_ctypes.TypeLattice.is_word(ctype)
             and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
         # A container-literal default states the container kind. A
         # tuple/list is a MojoList (NOT the dict answer): `no_mangle=()`
@@ -835,7 +841,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # and reads are boxed by kind (see `mixed_box_name` and
     # `boxed_param_names`). A same-kind rebinding is not this case and keeps
     # the annotation's real container/string type.
-    if ptype is not None:
+    if not _ann_absent(ptype):
         # Function-local import: `funcs_shared` is imported by the backend,
         # and a top-level edge the other way is the import cycle this file's
         # header describes. The rule itself lives in `infra_infer` so the
@@ -3233,7 +3239,7 @@ def _selfhost_gen_self_param_ctype(gen, pname, ptype, node) -> str | None:
     gen happens to be asking. Using that instead fixes the false rejections
     without weakening the check at all (a name NOT in that index still
     correctly returns None)."""
-    if ptype is not None:
+    if not _ann_absent(ptype):
         return None
     bare = pname.lstrip('*')
     if bare not in ('gen', 'self'):

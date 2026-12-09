@@ -1337,7 +1337,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
         and list(getattr(func, 'decorators', None) or []) == ['classmethod'])
     # For each parameter without a type annotation, infer from usage
     for pname, ptype in func.params:
-        if ptype is None:
+        if _ann_absent(ptype):
             if _is_classmethod and pname == (func.params[0][0]
                                              if func.params else None):
                 inferred[pname] = 'int64_t'
@@ -2684,7 +2684,7 @@ def param_none_test_names(gen, func) -> set:
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann is None:
+        if _ann_absent(_ann):
             _untyped.add(_pn)
     if not _untyped:
         return out
@@ -2751,7 +2751,7 @@ def param_kind_test_names(gen, func) -> set:
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann is None:
+        if _ann_absent(_ann):
             _untyped.add(_pn)
     if not _untyped:
         return out
@@ -2953,7 +2953,7 @@ def param_boxed_names(gen, func, func_key: str = None,
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann is None:
+        if _ann_absent(_ann):
             try:
                 _conf = untyped_param_mixed_kinds(gen, _pn, body)
             except Exception:
@@ -3879,7 +3879,7 @@ def _returned_param_containers(func) -> dict[str, str]:
         return {}
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if ptype is None and not pname.startswith('*') \
+        if _ann_absent(ptype) and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
@@ -3924,7 +3924,7 @@ def _rebound_param_containers(gen, func) -> dict[str, str]:
     recorded here, because no single container type describes it."""
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if ptype is None and not pname.startswith('*') \
+        if _ann_absent(ptype) and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
