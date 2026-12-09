@@ -2269,7 +2269,7 @@ def test_uncompiled_module_marker_raises_from_a_sibling_module() -> bool:
     }
     with tempfile.TemporaryDirectory() as td:
         rc, stdout = _build_and_run(pkg, 'mk/main.py', td)
-    want = ("loud: NotImplementedError: argparse.ArgumentParser: "
+    want = ("loud: argparse.ArgumentParser: "
             "module 'argparse' is not compiled into this binary\n")
     ok = rc == 0 and stdout == want
     if not ok:

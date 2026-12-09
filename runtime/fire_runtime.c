@@ -658,10 +658,71 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
     return (int64_t)(intptr_t)f;
 }
 
+/* Deterministic exception-class tags — the same values
+ * GimpleGen._exc_type_id(name) computes (`(zlib.crc32(b"Name") &
+ * 0x7fffffff) or 1`), computed once in Python and hardcoded here so the
+ * runtime can raise REAL, typed, catchable exceptions (see
+ * mojo_open / mojo_raise_file_not_found below). Defined up here, before
+ * their first user (`_raise_runtime_error` just below, `mojo_raise`'s
+ * uncaught printer), rather than next to each raiser.
+ *
+ * The stored exception message is the BARE detail — `str(e)` — with no
+ * class-name prefix: a compiled `raise TypeError("x")` stores "x", and
+ * the runtime raisers store the same shape so the two producers agree.
+ * The class name belongs only to the uncaught form ("Unhandled
+ * exception: TypeError: x", CPython's traceback last line), which
+ * `mojo_raise` rebuilds from the tag through `_mojo_exc_class_name`.
+ * That mapping lives in this one place so no raiser can pair a message
+ * with the wrong class name. A tag with no entry (a user-defined
+ * exception class, whose crc32 tag this runtime cannot name) prints
+ * the bare message, the behaviour compiled raises always had. */
+#define _MOJO_EXC_TAG_EXCEPTION 2100825294
+#define _MOJO_EXC_TAG_ATTRIBUTEERROR 1471495998
+#define _MOJO_EXC_TAG_TYPEERROR 348628165
+#define _MOJO_EXC_TAG_VALUEERROR 663468903
+#define _MOJO_EXC_TAG_FILENOTFOUND 1834506930
+#define _MOJO_EXC_TAG_OSERROR 2131477727
+#define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
+#define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
+#define _MOJO_EXC_TAG_KEYERROR 1044929265
+#define _MOJO_EXC_TAG_INDEXERROR 635713773
+#define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
+#define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
+#define _MOJO_EXC_TAG_LOOKUPERROR 1982726532
+#define _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR 108472663
+#define _MOJO_EXC_TAG_STOPITERATION 590612416
+#define _MOJO_EXC_TAG_RUNTIMEERROR 1631794787
+#define _MOJO_EXC_TAG_CANCELLEDERROR 760980751
+
+static const char *_mojo_exc_class_name(int64_t tag)
+{
+    switch (tag) {
+        case _MOJO_EXC_TAG_EXCEPTION:             return "Exception";
+        case _MOJO_EXC_TAG_ATTRIBUTEERROR:        return "AttributeError";
+        case _MOJO_EXC_TAG_TYPEERROR:             return "TypeError";
+        case _MOJO_EXC_TAG_VALUEERROR:            return "ValueError";
+        case _MOJO_EXC_TAG_FILENOTFOUND:          return "FileNotFoundError";
+        case _MOJO_EXC_TAG_OSERROR:               return "OSError";
+        case _MOJO_EXC_TAG_ZERODIVISIONERROR:     return "ZeroDivisionError";
+        case _MOJO_EXC_TAG_OVERFLOWERROR:         return "OverflowError";
+        case _MOJO_EXC_TAG_KEYERROR:              return "KeyError";
+        case _MOJO_EXC_TAG_INDEXERROR:            return "IndexError";
+        case _MOJO_EXC_TAG_UNICODEENCODEERROR:    return "UnicodeEncodeError";
+        case _MOJO_EXC_TAG_UNICODEDECODEERROR:    return "UnicodeDecodeError";
+        case _MOJO_EXC_TAG_LOOKUPERROR:           return "LookupError";
+        case _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR:   return "NotImplementedError";
+        case _MOJO_EXC_TAG_STOPITERATION:         return "StopIteration";
+        case _MOJO_EXC_TAG_RUNTIMEERROR:          return "RuntimeError";
+        case _MOJO_EXC_TAG_CANCELLEDERROR:        return "CancelledError";
+        case MOJO_STRUCT_ERROR_TAG:               return "struct.error";
+        default:                                  return NULL;
+    }
+}
+
 static void _raise_runtime_error(const char *msg)
 {
     char *m = strdup(msg);
-    mojo_exc_type_set(1631794787);
+    mojo_exc_type_set(_MOJO_EXC_TAG_RUNTIMEERROR);
     mojo_exc_msg_set(m);
     mojo_exc_obj_set(m);
     mojo_raise();
@@ -673,15 +734,15 @@ void mojo_frame_clear(int64_t w)
     if (!f) return;
     if (f->gen && _mojo_gen_state_hook) {
         int64_t st = _mojo_gen_state_hook(f->gen);
-        if (st == 2) _raise_runtime_error("RuntimeError: cannot clear an executing frame");
-        if (st == 1) _raise_runtime_error("RuntimeError: cannot clear an suspended frame");
+        if (st == 2) _raise_runtime_error("cannot clear an executing frame");
+        if (st == 1) _raise_runtime_error("cannot clear an suspended frame");
         return;
     }
     int n = _mojo_frame_depth < MOJO_FRAME_MAX ? _mojo_frame_depth : MOJO_FRAME_MAX;
     for (int i = 0; i < n; i++) {
         if (_mojo_frames[i].id == f->id) {
-            char *m = strdup("RuntimeError: cannot clear an executing frame");
-            mojo_exc_type_set(1631794787);
+            char *m = strdup("cannot clear an executing frame");
+            mojo_exc_type_set(_MOJO_EXC_TAG_RUNTIMEERROR);
             mojo_exc_msg_set(m);
             mojo_exc_obj_set(m);
             mojo_raise();
@@ -830,7 +891,19 @@ void mojo_raise(void)
      * previously a silent memory corruption that only crashed much later,
      * far from the real cause. Fail loudly and immediately instead. */
     if (_mojo_exc_top < 0) {
-        fprintf(stderr, "Unhandled exception: %s\n", mojo_exc_msg_get());
+        /* The uncaught form is CPython's traceback last line: "<Class>:
+         * <detail>", or the class name alone when the detail is empty
+         * (`raise StopIteration`). The stored message is the bare detail
+         * (`str(e)`), so the class name is rebuilt from the tag here —
+         * the one place the uncaught form is printed. */
+        const char *cls = _mojo_exc_class_name(mojo_exc_type_get());
+        const char *msg = mojo_exc_msg_get();
+        if (cls && msg && *msg)
+            fprintf(stderr, "Unhandled exception: %s: %s\n", cls, msg);
+        else if (cls)
+            fprintf(stderr, "Unhandled exception: %s\n", cls);
+        else
+            fprintf(stderr, "Unhandled exception: %s\n", msg);
         void *_bt[64];
         int _n = backtrace(_bt, 64);
         backtrace_symbols_fd(_bt, _n, 2);
@@ -912,20 +985,8 @@ MojoList *mojo_exc_args(void *obj) {
  * always running the first handler. 0 means untyped/unknown (e.g. a bare
  * `raise` re-raising whatever is already live). */
 
-/* Deterministic exception-class tags — the same values
- * GimpleGen._exc_type_id(name) computes (`(zlib.crc32(b"Name") &
- * 0x7fffffff) or 1`), computed once in Python and hardcoded here so the
- * runtime can raise REAL, typed, catchable exceptions (see
- * mojo_raise_file_not_found / mojo_open below). Defined up here rather
- * than next to their users: mojo_open (line ~319) needs them before the
- * AttributeError section further down. */
-#define _MOJO_EXC_TAG_ATTRIBUTEERROR 1471495998
-#define _MOJO_EXC_TAG_TYPEERROR 348628165
-#define _MOJO_EXC_TAG_VALUEERROR 663468903
-#define _MOJO_EXC_TAG_FILENOTFOUND 1834506930
-#define _MOJO_EXC_TAG_OSERROR 2131477727
-#define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
-#define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
+/* The deterministic tag defines and the tag->class-name mapping live
+ * above `_raise_runtime_error`, before their first user. */
 
 int64_t _mojo_exc_type = 0;
 /* The value a `StopIteration` carries (`raise StopIteration(5)`, a generator's `return 5`, a
@@ -3692,12 +3753,12 @@ int mojo_word_is_bool(int64_t v, int64_t want)
 
 /* Sets the TypeError slots (tag, message, object) for `detail` WITHOUT
  * raising. Both the raising TypeError helpers and the pending-flag guards
- * below share it, so the message and tag have one definition. */
+ * below share it, so the message and tag have one definition. The stored
+ * text is the bare detail (`str(e)`); the uncaught form's class prefix is
+ * rebuilt from the tag by `mojo_raise`'s printer. */
 static void _mojo_type_error_set(const char *detail)
 {
-    char msg[256];
-    snprintf(msg, sizeof msg, "TypeError: %s", detail ? detail : "?");
-    char *heap_msg = strdup(msg);
+    char *heap_msg = strdup(detail ? detail : "?");
     mojo_exc_type_set(_MOJO_EXC_TAG_TYPEERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
@@ -16381,7 +16442,7 @@ void mojo_raise_file_not_found(char *path) {
 
 void mojo_raise_attribute_error(char *attr) {
     char msg[256];
-    snprintf(msg, sizeof msg, "AttributeError: %s", attr ? attr : "?");
+    snprintf(msg, sizeof msg, "%s", attr ? attr : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_ATTRIBUTEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16391,14 +16452,13 @@ void mojo_raise_attribute_error(char *attr) {
 
 /* Real `KeyError: 'k'` — same typed-exception mechanism as
  * mojo_raise_attribute_error just above (the tag is `(zlib.crc32(b"KeyError")
- * & 0x7fffffff) or 1`, computed once in Python and hardcoded here for the
- * same documented stability reason). Raised by mojo_str_format_dict on a
- * missing key, matching real Python's dict-keyed %-formatting. */
-#define _MOJO_EXC_TAG_KEYERROR 1044929265
+ * & 0x7fffffff) or 1`, in the tag block above `_raise_runtime_error`).
+ * Raised by mojo_str_format_dict on a missing key, matching real Python's
+ * dict-keyed %-formatting. */
 
 void mojo_raise_key_error(char *key) {
     char msg[256];
-    snprintf(msg, sizeof msg, "KeyError: %s", key ? key : "?");
+    snprintf(msg, sizeof msg, "%s", key ? key : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_KEYERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16426,11 +16486,11 @@ void mojo_raise_type_error(char *detail) {
     mojo_raise();
 }
 
-/* `ZeroDivisionError: division by zero` — the raiser behind mojo_int_divisor
- * (fire_runtime.h) and the boxed `/ // %` answers below. Same sequence and tag
- * derivation as the siblings here. */
+/* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
+ * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
+ * below. Same sequence and tag derivation as the siblings here. */
 void mojo_raise_zero_division(void) {
-    char *heap_msg = strdup("ZeroDivisionError: division by zero");
+    char *heap_msg = strdup("division by zero");
     mojo_exc_type_set(_MOJO_EXC_TAG_ZERODIVISIONERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
@@ -16443,7 +16503,7 @@ void mojo_raise_zero_division(void) {
  * separator is the live caller. */
 void mojo_raise_value_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "ValueError: %s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16460,7 +16520,7 @@ void mojo_raise_value_error(char *detail) {
  * materialize. */
 void mojo_raise_overflow_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "OverflowError: %s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_OVERFLOWERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16485,15 +16545,15 @@ void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
     char msg[256];
     if (mode == 2)
         snprintf(msg, sizeof msg,
-                 "ValueError: not enough values to unpack (expected at least %lld, got %lld)",
+                 "not enough values to unpack (expected at least %lld, got %lld)",
                  (long long)expected, (long long)got);
     else if (got > expected)
         snprintf(msg, sizeof msg,
-                 "ValueError: too many values to unpack (expected %lld)",
+                 "too many values to unpack (expected %lld)",
                  (long long)expected);
     else
         snprintf(msg, sizeof msg,
-                 "ValueError: not enough values to unpack (expected %lld, got %lld)",
+                 "not enough values to unpack (expected %lld, got %lld)",
                  (long long)expected, (long long)got);
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
@@ -16507,11 +16567,9 @@ void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
  * out-of-range read used to answer a VALUE: `b'abc'[10]` and `b''[0]`
  * printed 0 with exit 0, and 0 is a real byte value, so
  * `if b[i] == 0:` on a short buffer silently took the true branch. */
-#define _MOJO_EXC_TAG_INDEXERROR 635713773
-
 void mojo_raise_index_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "IndexError: %s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_INDEXERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16525,13 +16583,9 @@ void mojo_raise_index_error(char *detail) {
  * UnicodeError) and LookupError is its own base, and the compiled except
  * matching reads those ancestors from _BUILTIN_EXC_PARENT in
  * mojo/middle/types.py, so these tags must stay in step with that table. */
-#define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
-#define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
-#define _MOJO_EXC_TAG_LOOKUPERROR 1982726532
-
 void mojo_raise_unicode_encode_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "UnicodeEncodeError: %s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_UNICODEENCODEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16541,7 +16595,7 @@ void mojo_raise_unicode_encode_error(char *detail) {
 
 void mojo_raise_unicode_decode_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "UnicodeDecodeError: %s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_UNICODEDECODEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -16551,7 +16605,7 @@ void mojo_raise_unicode_decode_error(char *detail) {
 
 void mojo_raise_lookup_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "LookupError: %s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_LOOKUPERROR);
     mojo_exc_msg_set(heap_msg);
@@ -17539,11 +17593,9 @@ MojoList *mojo_iter_boxed_list(int64_t v)
  * still say so. Nothing here is a claim that argparse is unimplementable —
  * it is a whole subsystem, the same size class as the pickle engine judged
  * out of scope in dbpickle.md — only that a silent 0 is the wrong answer. */
-#define _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR 108472663
-
 void mojo_raise_not_implemented(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "NotImplementedError: %s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_NOTIMPLEMENTEDERROR);
     mojo_exc_msg_set(heap_msg);
@@ -26120,14 +26172,13 @@ int64_t mojo_gen_handle_value(int64_t w)
  * `next(x)` where `x` is a word of unknown kind: a generator handle the run time has been told
  * about (`mojo_gen_note*`, `mojo_gen_call_with`, a dynamic call) is stepped one value; anything
  * else is not an iterator. StopIteration (or the default) when it is exhausted. */
-#define _MOJO_EXC_TAG_STOPITERATION 590612416
 int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
 {
     if (mojo_is_listiter(w)) {
         MojoListIter *it = (MojoListIter *)(intptr_t)w;
         if (it->pos >= mojo_list_len(it->l)) {
             if (has_default) return dflt;
-            char *m = strdup("StopIteration");
+            char *m = strdup("");
             mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
             mojo_exc_msg_set(m);
             mojo_exc_obj_set(m);
@@ -26145,7 +26196,7 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
     void *h = (void *)(intptr_t)w;
     if (!((bool (*)(void *))sg->resume)(h)) {
         if (has_default) return dflt;
-        char *m = strdup("StopIteration");
+        char *m = strdup("");
         mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
         mojo_exc_msg_set(m);
         mojo_exc_obj_set(m);
