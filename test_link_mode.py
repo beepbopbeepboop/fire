@@ -485,6 +485,77 @@ def test_generator_string_ordering_compares_content() -> bool:
     return ok
 
 
+def test_companion_registers_its_string_literal_pool() -> bool:
+    """The C++ companion unit registers every string literal it emits as a
+    WORD with the runtime at startup, so the sound discriminator can tell
+    them from bare int64_t words.
+
+    `mojo_boxed_is_str` is sound by provenance — a registered literal or a
+    live heap block (see `_reg_str` in fire_runtime.c) — so a bare __TEXT
+    literal the companion emits as a word that is never registered answers
+    "integer": a container repr prints the literal's own ADDRESS in decimal
+    instead of its text. That is what the two content cases above pin
+    end-to-end (a C++-generator module yielding "SAME"/"DIFF" printed
+    `[4339986208]` where CPython prints `['SAME']`). This case pins the
+    MECHANISM at the codegen-text level, for the hook sites the content
+    cases do not reach: `_cpp_note_str_literal` (cpp_core.py) records each
+    literal at emission — a yielded value, a dict-literal key, a signature
+    default, a raise message, the fixed resume guard's message — and
+    `_gmp_emit_generator_cpp_units` (module_gen.py) appends the startup
+    constructor that registers them. Identical literals merge within one
+    translation unit, so the constructor's re-emission must be the SAME
+    text the body emits; the yield-site assertion below pins that half.
+
+    Codegen only — no gcc: the assertion is on `compile_linked`'s companion
+    text, which is where a dropped hook site shows up first, and the whole
+    case costs one codegen pass inside the linkmode job."""
+    src = (
+        'import csv\n'
+        '\n'
+        'def check(a, b, *, sep=",", _get_reader=csv.reader):\n'
+        '    d = {"key": 1}\n'
+        '    if a != b:\n'
+        '        raise ValueError("boom")\n'
+        '    yield "SAME"\n'
+        '    yield "DIFF"\n'
+        '\n'
+        'def main():\n'
+        '    print(list(check("abc", "abc")))\n'
+        'main()\n'
+    )
+    from gimple_codegen import compile_linked
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'prog.py')
+        with open(path, 'w') as f:
+            f.write(src)
+        os.chdir(td)
+        try:
+            _c, _dylibs, _objects, cpp_code, _needs_cxx = compile_linked(
+                src, filename=path, auto_gpu=True, gpu_target='metal')
+        finally:
+            os.chdir(cwd)
+    problems = []
+    if not cpp_code:
+        problems.append('the module emitted no companion unit at all')
+    else:
+        if '_mojogen_str_pool_reg' not in cpp_code:
+            problems.append('no _mojogen_str_pool_reg startup constructor')
+        for _lit in ('SAME', 'DIFF', ',', 'boom', 'key',
+                     "can't send non-None value to a just-started generator"):
+            if f'mojo_str_register((char *)"{_lit}");' not in cpp_code:
+                problems.append(f'the literal {_lit!r} is not registered')
+        # The registered text must be the text the body emits, or the
+        # registration names a different object than the one that flows.
+        if 'co_yield /*Y:str*/ ("SAME");' not in cpp_code:
+            problems.append('the yield site no longer spells ("SAME")')
+    ok = not problems
+    if not ok:
+        print(f"  ✗ companion_registers_its_string_literal_pool: "
+              f"{'; '.join(problems)}")
+    return ok
+
+
 def test_generator_str_param_concat_is_string_concatenation() -> bool:
     """`root + str(k)` in a generator whose unannotated `root` is only ever
     passed a string literal is string concatenation, not integer addition.
@@ -3394,6 +3465,7 @@ CASES = [
     test_link_inline_cpp_unit_failure_reports_compiler_stderr,
     test_generator_string_equality_compares_content,
     test_generator_string_ordering_compares_content,
+    test_companion_registers_its_string_literal_pool,
     test_imported_function_iterating_a_str_param_does_not_crash,
     test_imported_generator_iterating_a_str_literal_yields_characters,
     test_imported_generator_iterating_a_str_param_yields_characters,

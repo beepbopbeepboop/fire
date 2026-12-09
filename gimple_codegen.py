@@ -1229,6 +1229,18 @@ class GimpleGen:
         # generator, concatenated into self.generated_cpp at the end of
         # gen_module once the common preamble is known.
         self._generator_cpp_units: list[str] = []
+        # String literals THIS module's cpp companion units emit as WORDS
+        # (a yielded value, a dict-literal key, a signature default, an
+        # exception message), recorded by `_cpp_note_str_literal`
+        # (cpp_core.py) at each emission site. A bare __TEXT literal is "an
+        # integer" to `mojo_boxed_is_str` -- sound by provenance: a registered
+        # literal or a live heap block -- so one of these literals that reaches
+        # a container repr or a dict/set kind test prints as its own ADDRESS in
+        # decimal instead of its text. `_gmp_emit_generator_cpp_units`
+        # registers the whole set with the runtime at startup
+        # (`_mojogen_str_pool_reg`), the companion unit's mirror of the
+        # ordinary path's `_str_pool` / `__mojo_register_str_pool`.
+        self._cpp_str_literals: set[str] = set()
         # C temp-var name (as returned by _lower_call's `<base>_start ()`
         # construction) -> that generator's _generator_api entry — lets any
         # later consumer of the resulting 'MojoGenerator *' value (a `for`
