@@ -6249,6 +6249,8 @@ class GimpleGen:
         return gcc_._cpp_hoist_walrus_decls(self, expr, declared, indent)
     def _cpp_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_stmt(self, s, declared, indent)
+    def _cpp_stmt_dispatch(self, s, declared: dict, indent: str) -> list[Instr]:
+        return gcc_._cpp_stmt_dispatch(self, s, declared, indent)
     def _cpp_with_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_with_stmt(self, s, declared, indent)
     def _cpp_for_generator_delegate(self, target, call: 'CallExpr', body: list, declared: dict, indent: str, index_var: str=None, index_start_expr: str='0') -> list[Instr]:
