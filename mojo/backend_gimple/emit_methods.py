@@ -7141,7 +7141,8 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return gen._lower_struct_method_call(ov, ot, method, node)
 
 
-def _dict_key_probe(gen, key_type: str, key_val: str) -> tuple[str, str, bool]:
+def _dict_key_probe(gen, key_type: str, key_val: str,
+                    key_node=None) -> tuple[str, str, bool]:
     """Normalise a dict KEY operand to the domain it is probed in, as
     `(ctype, cvalue, is_bytes)`.
 
@@ -7157,7 +7158,7 @@ def _dict_key_probe(gen, key_type: str, key_val: str) -> tuple[str, str, bool]:
     key. One function, so the next reader cannot forget."""
     if gimple_ctypes.TypeLattice.is_bytes(key_type):
         return 'MojoBytes *', key_val, True
-    kt, kv = gen._char_to_cstr(key_type, key_val, True, True)
+    kt, kv = gen._char_to_cstr(key_type, key_val, True, True, key_node)
     return kt, kv, False
 
 
@@ -7179,7 +7180,7 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
     # subscript store records it.
     _sd_kt, _sd_kv = gen.lower_expr(args[0])
     gen._join_dict_key(ov, args[0], _sd_kt, _sd_kv)
-    key_type, key_val, key_is_bytes = _dict_key_probe(gen, _sd_kt, _sd_kv)
+    key_type, key_val, key_is_bytes = _dict_key_probe(gen, _sd_kt, _sd_kv, args[0])
     if len(args) >= 2:
         dt, dv = gen.lower_expr(args[1])
     else:
@@ -7257,7 +7258,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     # Both are one implementation now: the runtime carries the same three
     # value domains in both key domains, and this picks the domain and
     # hands the default to it.
-    key_type, key_val, key_is_bytes = _dict_key_probe(gen, *gen.lower_expr(args[0]))
+    _ky_t, _ky_v = gen.lower_expr(args[0])
+    key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
     val_type = gen._dict_val_of(ov)
     val_known = gen._dict_val_is_known(ov)
     # A dict whose stores DISAGREE on value type (see `_dict_val_mixed`): its
@@ -7456,7 +7458,8 @@ def _ldm_get(gen, ov: str, args: list) -> tuple:
     """dict.get(key[, default]): reads the slot with the dict's key type and returns the value (converted to the dict's value type), or the default when the key is absent.
 
     One arm of `_lower_dict_method`, which tests the condition and calls this."""
-    key_type, key_val, key_is_bytes = _dict_key_probe(gen, *gen.lower_expr(args[0]))
+    _ky_t, _ky_v = gen.lower_expr(args[0])
+    key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
     default_ty = None
     default_val = None
     if len(args) > 1:

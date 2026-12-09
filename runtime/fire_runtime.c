@@ -1634,7 +1634,7 @@ typedef struct {
                        * `_list_word_push`'s growable buffer, whose `kinds`
                        * points 8 bytes INTO the allocation (the header holds
                        * its capacity). Never realloc/free a 2 directly: the
-                       * grow path (`_list_word_push`) copies through the
+                       * grow path (`_kinds_append`) copies through the
                        * capacity header instead. */
     void   **boxes;   /* lazily allocated, one entry per list element */
     /* How to REPR one element of this list, or NULL. Same "the information
@@ -3463,6 +3463,9 @@ static int _box_spelled_by_kind(int64_t v);
 /* Defined beside the transient-key pool far below; the dict key domain asks it
  * whether a key's text came from the INT-key conversion (strings/19). */
 static int _key_is_int_text(const char *p);
+/* ...and whether that integer text came from a BOOL key object, so the slot
+ * can remember the key is True/False rather than 1/0. */
+static int _key_is_bool_text(const char *p);
 
 /* The BigInt a word stands for: its own vector for an 'I' box, else the word as
  * an int64. NULL only on allocation failure. The 'I' vector is BORROWED —
@@ -4811,7 +4814,7 @@ static char *_slot_key(_DictSlot *sl);
 /* Record the tuple OBJECT a content-keyed store filed under a content key (see
  * `_DictSlot.keyobj`). Also defined with the dict internals; `mojo_dict_update`
  * below carries a source dict's key objects through it. */
-static void _dict_note_key_object(MojoDict *d, char *ck, int64_t kw);
+static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_t kw);
 
 /* Bind positional + keyword arguments to a registered generator's parameters
  * and start it; the handle is recorded so an iteration over the returned word
@@ -5203,6 +5206,25 @@ void mojo_list_append_kinded_none(MojoList *l)
 {
     mojo_require_mutable_list(l, "append");
     _list_word_push(l, MOJO_KIND_NONE, 0, 'i');
+}
+
+/* ...and for a BOOL key (`d[True] = ...`), which is the integer 0/1 word SHARED
+ * with the int kind: the row byte is the only thing that can say the key object
+ * is `True`, and it is the same 'b' a bool VALUE records, so every kinds-aware
+ * reader already renders it. */
+void mojo_list_append_kinded_bool(MojoList *l, int64_t v)
+{
+    mojo_require_mutable_list(l, "append");
+    _list_word_push(l, MOJO_KIND_BOOL, v ? 1 : 0, 'i');
+}
+
+/* ...and for a BYTES key: the `MojoBytes *` under 's', the kind a bytes slot
+ * uses everywhere else, so the key view yields `b'x'` and not its un-prefixed
+ * text. */
+void mojo_list_append_kinded_bytes(MojoList *l, int64_t v)
+{
+    mojo_require_mutable_list(l, "append");
+    _list_word_push(l, MOJO_KIND_BYTES, v, 'i');
 }
 
 /* The LINES of an open-file word, for `for line in <file>:` where the word's
@@ -9765,12 +9787,18 @@ static char *_slot_key(_DictSlot *sl)
 static void _slot_free_key(_DictSlot *sl)
 {
     if (sl->key != _ikey_lazy) free(sl->key);
-    /* ...and the KEY OBJECT of a tuple-keyed slot (see `_DictSlot.keyobj`),
-     * which the slot OWNS. Cleared as well as freed: the callers
-     * (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`) reuse or
-     * inspect the slot afterwards, and a stale pointer there would be freed a
-     * second time. */
-    if (sl->keyobj) { mojo_list_free((MojoList *)sl->keyobj); sl->keyobj = NULL; }
+    /* ...and the key OBJECT, which the slot owns for a tuple and SHARES for a
+     * bytes key (see `_DictSlot.keyobj`). The domain says which: `mojo_list_free`
+     * on a `MojoBytes *` would read the bytes header as a list and crash, and
+     * there is no `mojo_bytes_free` at all (a bytes object's address is never
+     * recycled), so the bytes case is a no-op. Cleared as well as freed: the
+     * callers (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`)
+     * reuse or inspect the slot afterwards, and a stale pointer there would be
+     * freed a second time. */
+    if (sl->keyobj) {
+        if (sl->keykind != 1) mojo_list_free((MojoList *)sl->keyobj);
+        sl->keyobj = NULL;
+    }
 }
 
 /* For generated code (the compiler's dict repr) that used to read
@@ -9778,6 +9806,30 @@ static void _slot_free_key(_DictSlot *sl)
 char *mojo_dict_slot_key(MojoDict *d, int64_t i)
 {
     return _slot_key(&d->slots[i]);
+}
+
+char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i)
+{
+    if (!d || i < 0 || i >= d->cap) return strdup("None");
+    _DictSlot *sl = &d->slots[i];
+    if (sl->keykind == 3) return strdup("None");
+    if (sl->keykind == 2 && !sl->key_from_str) {
+        /* `True`/`False` when the key OBJECT is a bool (see
+         * `_DictSlot.keybool`), the integer decimal otherwise. Same rule the
+         * view's kind byte describes, so `print(d)`, `list(d.keys())` and
+         * `list(d.items())` cannot disagree about the key. */
+        if (sl->keybool) return strdup(mojo_repr_bool((int)sl->ikey));
+        return mojo_repr_int(sl->ikey);
+    }
+    if (sl->keykind == 1) {
+        /* The bytes OBJECT when the store recorded one (every
+         * `mojo_dict_set_bytes_*` does), else the characters the slot kept —
+         * a copy, since `mojo_bytes_repr` does not take ownership of it. */
+        if (sl->keyobj) return mojo_bytes_repr((MojoBytes *)sl->keyobj);
+        const char *bk = _slot_key(sl);
+        return mojo_bytes_repr(mojo_bytes_new_lit(bk, (int64_t)strlen(bk)));
+    }
+    return mojo_repr_str(_slot_key(sl));
 }
 
 /* The DOUBLE twin of `mojo_dict_slot_key`, for the same caller and the same
@@ -9976,7 +10028,7 @@ static _DictSlot *_dict_find(MojoDict *d, char *key)
 { return _dict_find_k(d, key, 0 /* str key */); }
 
 static void _dict_grow(MojoDict *d);
-static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind);
+static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind, int keybool);
 
 /* seq >= 0 preserves an already-assigned insertion sequence number (used
  * only by _dict_grow's rehash, so a key's original insertion order survives
@@ -9993,6 +10045,13 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
     _DictSlot *sl = _dict_find_k(d, key, keykind);
     if (!sl->key) {
         int64_t iv;
+        /* A fresh slot owns no key OBJECT yet, whatever the slot it is reusing
+         * used to hold (`mojo_dict_clear` leaves the tags behind), and the bool
+         * mark is read off the key text's PRODUCER — see `_bool_str_transient`.
+         * FIRST write wins: an overwrite below leaves both alone, which is
+         * CPython's keep-the-first-key-object rule. */
+        sl->keyobj = NULL;
+        sl->keybool = 0;
         if (keykind == 3) {
             sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
             sl->keykind = 3;
@@ -10002,6 +10061,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
             sl->key = _ikey_lazy;
             sl->keykind = 2;
             sl->ikey = iv;
+            sl->keybool = _key_is_bool_text(key);
         } else {
             sl->key = strdup(key ? key : "");
             sl->keykind = keykind;
@@ -10021,7 +10081,14 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
                         * which CPython's last-key-object-wins repr rule makes
                         * quote the key — records the str spelling. keykind 1
                         * (bytes) never touches a keykind-2 slot, so its value
-                        * is inert there. */
+                        * is inert there. A BOOL key's text is the same
+                        * canonical decimal an integer's is, and CPython prints
+                        * it unquoted as `True`, so it must not take the str
+                        * spelling either — the release hook reaches the same
+                        * answer for every store site the codegen emits; this
+                        * covers a store made through `mojo_dict_update`, which
+                        * has no release. */
+    if (sl->keykind == 2 && sl->keybool) sl->key_from_str = 0;
 }
 
 static void _dict_set_raw_seq_kind(MojoDict *d, char *key, int64_t val, int64_t seq, int64_t kind)
@@ -10172,6 +10239,12 @@ static void _dict_set_none_key_raw(MojoDict *d, int64_t v, int64_t kind)
         sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
         sl->keykind = 3;
         sl->ikey = 0;
+        /* A reused slot must not keep the PREVIOUS entry's key OBJECT or bool
+         * mark: `mojo_dict_clear` leaves the tags behind, and a stale `keyobj`
+         * here would be handed out by `.keys()` as this entry's key and freed
+         * with it. */
+        sl->keyobj = NULL;
+        sl->keybool = 0;
         sl->seq = d->next_seq++;
         if (sl->seq >= d->next_seq) d->next_seq = sl->seq + 1;
         d->used++;
@@ -10639,6 +10712,11 @@ static void _dict_set_bytes_raw(MojoDict *d, MojoBytes *key, int64_t val, int64_
     if (!d) return;
     char *k = mojo_bytes_cstr_key(key);
     _dict_set_raw_seq_kind_k(d, k, val, -1, kind, 1 /* bytes key */);
+    /* The bytes OBJECT, beside the characters the store just copied. Without it
+     * `keys()`/`items()` yield the key's TEXT — `{b'x': 1}` read back as
+     * `['x']` where CPython gives `[b'x']`. Shared, not copied: bytes are
+     * immutable and never freed (see `_DictSlot.keyobj`). */
+    _dict_note_key_object(d, k, 1, (int64_t)(intptr_t)key);
     free(k);
 }
 
@@ -11101,15 +11179,27 @@ int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
     return it->dict->slots[it->order[it->pos]].keykind;
 }
 
-/* The current key's OBJECT when the key is a container (a tuple): the
-   slot's owned copy (`_DictSlot.keyobj`), or NULL for a str/bytes/int/None
-   key. This is the object `mojo_dict_keys`/`mojo_dict_items` hand out for
-   the same slot, and what a tuple loop TARGET over the dict unpacks —
-   iterating a dict yields its keys, and a tuple key is itself iterable.
-   Borrowed: the slot owns the copy and frees it with the slot. */
+/* The current key's CONTAINER object: the tuple a starless loop TARGET over
+   the dict unpacks, since iterating a dict yields its keys and a tuple key is
+   itself iterable. The slot's owned copy (`_DictSlot.keyobj`); borrowed, freed
+   with the slot.
+
+   A BYTES key ALSO keeps its `MojoBytes` in `keyobj` — the views hand that
+   object out, and it is a different object from its text — but a `MojoBytes`
+   is not a `MojoList`, so it must never come out of THIS accessor: the caller
+   reads an arity and a per-slot word out of the answer as if it were a list
+   (`mojo_list_len`, `mojo_list_get_boxed`), and a bytes header read that way
+   is a silent wrong value (measured: `for a, b in {b'xy': 1}` printed
+   `31096 0` instead of refusing). CPython does unpack a bytes key into its
+   integer byte values, so refusing is a gap, not the answer — it is
+   `bugs/CODEGEN_dict_bytes_key_loop_target_refused.md`, whose next step gives
+   this path a bytes arm over `mojo_bytes_len`/`mojo_bytes_get`. Until then a
+   NULL here reaches the caller's existing `keykind` refusal, which is loud. */
 MojoList *mojo_dict_iter_key_obj(MojoDictIter *it)
 {
-    return (MojoList *)it->dict->slots[it->order[it->pos]].keyobj;
+    _DictSlot *sl = &it->dict->slots[it->order[it->pos]];
+    if (sl->keykind != 0) return NULL;
+    return (MojoList *)sl->keyobj;
 }
 
 /* The current key as an INTEGER, for a loop over a Dict[Int, V]. An integer
@@ -14625,13 +14715,23 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
         /* The list's own ELEMENT REPR wins over every kind byte below: it is
            the codegen saying what this list's elements actually ARE, which is
            strictly more information than a slot's storage kind ('i' for a
-           struct pointer is as true as 'i' for a small int and as useless). */
-        char *_re = mojo_list_repr_elem(l, mojo_list_get_int(l, _i));
+           struct pointer is as true as 'i' for a small int and as useless).
+           ...EXCEPT slot 0 of a PAIR: the producers that register an element
+           repr on a pair (`mojo_dict_items`/`_int`) store a thunk for the
+           dict's VALUE kind, so it describes slot 1 ONLY. Asking it for slot 0
+           read a key word as a value — a bool key printed as `True` for the
+           integer 1 (and an int key under a bool value the other way). The
+           emitted `_mojo_repr_pair` already asks it for slot 1 and only slot 1
+           for exactly this reason; this is the generic walker's copy of that
+           rule. A dict's `values()` list is not a tuple, so it keeps asking the
+           thunk for every slot, which is right there. */
+        char *_re = ((_is_tup && _n == 2 && _i == 0)
+                     ? NULL
+                     : mojo_list_repr_elem(l, mojo_list_get_int(l, _i)));
         /* ...except a slot the kinds row calls a STRING: an element repr is a
          * thunk for a value word (a struct pointer, or a dict's value kind), and
-         * handing it a char* key printed the key's address. A dict item pair is
-         * the case that set it for slot 1 alone (mojo_dict_items), and this loop
-         * asks every slot. A string slot is spelled by its own kind. */
+         * handing it a char* key printed the key's address. A string slot is
+         * spelled by its own kind. */
         if (_re && _k == MOJO_KIND_STR) { free(_re); _re = NULL; }
         if (_re) {
             _buf = mojo_str_cat_free(_buf, _re);
@@ -17752,7 +17852,9 @@ static int _dict_uniform_val_kind(MojoDict *d)
 /* The per-slot KIND BYTE a `keys()`/`items()` list records for one slot, in the
  * `mojo_list_set_kinds` alphabet (MOJO_KIND_*). The key's storage domain
  * (`_DictSlot.keykind`) is not that alphabet, so this is where they meet — the
- * same role `mojo_dict_kind_byte` plays for values.
+ * same role `mojo_dict_kind_byte` plays for values, and the ONE function every
+ * view of a key object asks (the runtime's `keys()`/`items()` and, through
+ * `mojo_dict_slot_key_repr`, the emitted dict walker too).
  *
  *  - keykind 2 (an integer key) yields the INTEGER, so 'i'. `_slot_key`'s text
  *    is the decimal spelling of the same number, and it is what the dict's own
@@ -17760,16 +17862,19 @@ static int _dict_uniform_val_kind(MojoDict *d)
  *    `sorted(d.keys())` numeric and `[k for k in d.keys()]` print `[-2, -1]`
  *    instead of `['-2', '-1']` (containers/15).
  *  - keykind 3 (the `None` key) yields the None box under 'n'.
- *  - a slot with a `keyobj` (a tuple key) yields that object under 'l', so the
- *    repr, the sort and a loop's boxed read all see the tuple, not its `T1...`
- *    content spelling (containers/16).
- *  - everything else is a str/bytes key whose object IS its text, so 'p'. A
- *    bytes key's text is what this runtime has always handed out for it, and
- *    it stays a str slot: the `MojoBytes` object is not kept on the slot. */
+ *  - a slot with a `keyobj` (a tuple key, or a bytes key — `keykind` 1) yields
+ *    that object — 'l' or 's' respectively — so the repr, the sort and a loop's
+ *    boxed read all see the tuple/bytes value, not its `T1...` content spelling
+ *    or its bare characters (containers/16; `{b'x': 1}.keys()` printed `['x']`
+ *    where CPython gives `[b'x']`).
+ *  - a BOOL key (`keybool`) is the integer domain but the OBJECT is True/False,
+ *    so 'b' — the same byte a bool VALUE records, and the one the views'
+ *    walkers already render as True/False.
+ *  - everything else is a str key whose object IS its text, so 'p'. */
 static char _dict_key_kind_byte(_DictSlot *sl)
 {
-    if (sl->keyobj) return MOJO_KIND_LIST;
-    if (sl->keykind == 2) return MOJO_KIND_INT;
+    if (sl->keyobj) return sl->keykind == 1 ? MOJO_KIND_BYTES : MOJO_KIND_LIST;
+    if (sl->keykind == 2) return sl->keybool ? MOJO_KIND_BOOL : MOJO_KIND_INT;
     if (sl->keykind == 3) return MOJO_KIND_NONE;
     return MOJO_KIND_STR;
 }
@@ -17788,13 +17893,15 @@ MojoList *mojo_dict_keys(MojoDict *d) {
      * dict.keys() guarantee — not raw hash-slot order.
      *
      * Each slot contributes its key OBJECT, not its text spelling: the integer
-     * for an integer-domain slot, the shared None box for the `None` key, the
-     * tuple for a container key, and the key text for a str/bytes key (whose
-     * object IS its text here). That is CPython's contract, and the text
-     * spelling was visibly wrong for the other three: `sorted(squares.keys())`
-     * printed `['-1', '-2', '0']` (sorted as strings, quoted) where CPython
-     * prints `[-2, -1, 0]`, and a tuple key printed its `T1100032...` content
-     * key (containers/15, containers/16).
+     * (or bool) for an integer-domain slot, the shared None box for the `None`
+     * key, the tuple for a container key, the `MojoBytes` value for a bytes
+     * key, and the key text for a str key (whose object IS its text here).
+     * That is CPython's contract, and the text spelling was visibly wrong for
+     * the others: `sorted(squares.keys())` printed `['-1', '-2', '0']` (sorted
+     * as strings, quoted) where CPython prints `[-2, -1, 0]`, a tuple key
+     * printed its `T1100032...` content key (containers/15, containers/16),
+     * `{True: 'x'}.keys()` printed `[1]`, and `{b'x': 1}.keys()` printed
+     * `['x']` where CPython gives `[True]` and `[b'x']`.
      *
      * Returning the objects was tried BEFORE and reverted, because the codegen
      * still typed `d.keys()` as `char *` and a loop read the integer
@@ -17819,8 +17926,14 @@ MojoList *mojo_dict_keys(MojoDict *d) {
      * leaked. */
     for (int64_t oi = 0; oi < d->used; oi++) {
         _DictSlot *sl = &d->slots[order[oi]];
-        if (sl->keyobj) mojo_list_append_list_key(out, (MojoList *)sl->keyobj);
-        else if (sl->keykind == 2) mojo_list_append_kinded_int(out, sl->ikey);
+        if (sl->keyobj) {
+            if (sl->keykind == 1) mojo_list_append_kinded_bytes(out, (int64_t)(intptr_t)sl->keyobj);
+            else mojo_list_append_list_key(out, (MojoList *)sl->keyobj);
+        }
+        else if (sl->keykind == 2) {
+            if (sl->keybool) mojo_list_append_kinded_bool(out, sl->ikey);
+            else mojo_list_append_kinded_int(out, sl->ikey);
+        }
         else if (sl->keykind == 3) mojo_list_append_kinded_none(out);
         else mojo_list_append_str_kinded(out, _slot_key(sl));
     }
@@ -18031,17 +18144,21 @@ void mojo_dict_update(MojoDict *dst, MojoDict *src) {
         _DictSlot *s = &src->slots[order[oi]];
         if (!s->key) continue;
         if (s->keykind == 2 && !s->key_from_str)
-            _dict_set_ik(dst, s->ikey, s->val, s->kind);
+            _dict_set_ik(dst, s->ikey, s->val, s->kind, s->keybool);
         else
             _dict_set_raw_seq_kind_k(dst, _slot_key(s), s->val, -1, s->kind, s->keykind);
-        /* A TUPLE key's OBJECT travels with the entry, or a copy/merge/union of
-         * a tuple-keyed dict would hand out `T1...` strings from `.keys()` where
-         * the original hands out tuples (containers/16's shape, one call away).
-         * Re-recorded through the same helper the setters use, so the COPY in
-         * the destination is the destination's own — the two dicts must not
-         * share one owned object. */
+        /* A key OBJECT travels with the entry, or a copy/merge/union would hand
+         * out `T1...` strings / bare text where the original hands out the
+         * tuple / the bytes value (containers/16's shape, one call away).
+         * Re-recorded through the same helper the setters use, so an owned
+         * tuple in the destination is the destination's own — the two dicts
+         * must not share one owned object. A BOOL key needs no object (it is
+         * the flag), but it does need carrying: `_dict_set_ik` above only
+         * applies it to a slot it created, and a free-list-reused destination
+         * slot could have been created earlier as an int. */
         if (s->keyobj)
-            _dict_note_key_object(dst, _slot_key(s), (int64_t)(intptr_t)s->keyobj);
+            _dict_note_key_object(dst, _slot_key(s), s->keykind,
+                                  (int64_t)(intptr_t)s->keyobj);
     }
     free(order);
     /* The struct REPR travels with the pairs it renders, on the same terms:
@@ -18312,7 +18429,7 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
         default: break;   /* int, container, no metadata: the raw word */
     }
     if (kk == MOJO_KIND_INT || kk == MOJO_KIND_BOOL) {
-        _dict_set_ik(d, kraw, val, kind);
+        _dict_set_ik(d, kraw, val, kind, 0);
         return;
     }
     if (kk == MOJO_KIND_BYTES) {
@@ -18333,7 +18450,7 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
          * caller cannot free its answer without knowing which it got. */
         if (dk >= -9223372036854775808.0 && dk < 9223372036854775808.0
                 && dk == (double)(int64_t)dk) {
-            _dict_set_ik(d, (int64_t)dk, val, kind);
+            _dict_set_ik(d, (int64_t)dk, val, kind, 0);
             return;
         }
         char *fk = mojo_str_from_double(dk);
@@ -18414,11 +18531,11 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
          * dict/frozendict.fromkeys over string-key lists is unchanged. */
         if (kk == MOJO_KIND_INT || kk == MOJO_KIND_BOOL) {
             int64_t ival = kraw;
-            if (vkind == 1) { _dict_set_ik(out, ival, val, 1); }
-            else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2); }
-            else if (vkind == 3) { _dict_set_ik(out, ival, val, 3); }
-            else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4); }
-            else { _dict_set_ik(out, ival, val, 0); }
+            if (vkind == 1) { _dict_set_ik(out, ival, val, 1, 0); }
+            else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, 0); }
+            else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, 0); }
+            else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, 0); }
+            else { _dict_set_ik(out, ival, val, 0, 0); }
             continue;
         }
         if (kk == MOJO_KIND_DOUBLE) {
@@ -18426,11 +18543,11 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
             if (dvk >= -9223372036854775808.0 && dvk < 9223372036854775808.0
                     && (double)(int64_t)dvk == dvk) {
                 int64_t ival = (int64_t)dvk;
-                if (vkind == 1) { _dict_set_ik(out, ival, val, 1); }
-                else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2); }
-                else if (vkind == 3) { _dict_set_ik(out, ival, val, 3); }
-                else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4); }
-                else { _dict_set_ik(out, ival, val, 0); }
+                if (vkind == 1) { _dict_set_ik(out, ival, val, 1, 0); }
+                else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, 0); }
+                else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, 0); }
+                else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, 0); }
+                else { _dict_set_ik(out, ival, val, 0, 0); }
                 continue;
             }
             /* non-integral float key: rare in fromkeys; fall through to string */
@@ -18679,9 +18796,47 @@ int64_t mojo_list_delitem(MojoList *l, int64_t idx) {
     return mojo_list_pop_at(l, idx);
 }
 
+/* Append `n` kind bytes to `r`'s kinds string, growing it. A no-op when the
+ * row has no kinds at all: a list that never recorded any must not start
+ * recording on an append (the runtime's fallback for an undescribed slot is
+ * 'i', and inventing bytes here would describe slots the codegen never
+ * committed to). Copy-on-write: a shared (unowned) buffer is copied first, so
+ * growth only ever touches a private buffer. */
+static void _kinds_append(_KindRow *r, const char *bytes, int64_t n) {
+    if (!r || !r->kinds || !bytes || n <= 0) return;
+    size_t cur = strlen(r->kinds);
+    if (r->owned == 2) {
+        char *buf = r->kinds;
+        int64_t cap = *(int64_t *)(buf - 8);
+        if ((int64_t)cur + n + 1 > cap) {
+            int64_t ncap = cap * 2;
+            if (ncap < (int64_t)cur + n + 1) ncap = (int64_t)cur + n + 1;
+            ncap += 8;
+            char *nb = (char *)malloc((size_t)ncap + 8);
+            if (!nb) return;
+            *(int64_t *)nb = ncap;
+            memcpy(nb + 8, buf, cur);
+            free(buf - 8);
+            r->kinds = nb + 8;
+        }
+    } else if (!r->owned) {
+        char *priv = (char *)malloc(cur + (size_t)n + 1);
+        if (!priv) return;
+        memcpy(priv, r->kinds, cur);
+        r->kinds = priv;
+        r->owned = 1;
+    } else {
+        char *nb = (char *)realloc(r->kinds, cur + (size_t)n + 1);
+        if (!nb) return;
+        r->kinds = nb;
+    }
+    memcpy(r->kinds + cur, bytes, (size_t)n);
+    r->kinds[cur + (size_t)n] = '\0';
+}
+
 void mojo_list_extend(MojoList *dst, MojoList *src) {
     if (!dst || !src) return;
-    /* Checked here rather than left to the copy loop below: an EMPTY
+    /* Checked here rather than left to mojo_list_append_int below: an EMPTY
      * src would otherwise append nothing and return without ever reaching
      * the guard, so `t.extend([])` on a tuple would succeed. */
     mojo_require_mutable_list(dst, "extend");
@@ -18695,44 +18850,33 @@ void mojo_list_extend(MojoList *dst, MojoList *src) {
         mojo_list_free(cp);
         return;
     }
-    /* Copy each slot under the kind THAT SLOT has: the source's own row byte
-     * where it describes the slot, else the kind derived from what the word
-     * holds — `mojo_list_concat`'s rule, applied per append. The old shape
-     * (every slot through a plain `mojo_list_append_int`, then the source's
-     * whole kinds row laid over the result in one bulk inherit) is wrong in
-     * both directions since the row invariants moved: a plain append now
-     * keeps an EXISTING row in step (67466c398), so a dst WITH a row got one
-     * 'i' byte per copied slot AND the source's bytes on top — the row ran
-     * past the list and every copied slot read as 'i', a str slot printing
-     * its pointer decimal (`containers/07`'s `xs.extend([3, ""])`); and an
-     * all-int list records no row (be2d55e0e), so a dst WITHOUT a row got
-     * the source's row VERBATIM, which describes only the source's slots —
-     * `xs = [1]; xs.extend(["z"])` ended with the 1-slot row "p" over 2
-     * slots: slot 0 read as a str pointer, slot 1 as an int.
-     * `_list_word_push` is the aligned append: it grows the private buffer,
-     * copies a shared/pooled row before writing it, derives dst's
-     * pre-existing undescribed slots from what they hold, and its all-int
-     * fast path (kind == prior == 'i' onto a rowless list) keeps an int
-     * extend allocation-free, exactly as the plain-append loop was. */
-    const char *srk = mojo_list_get_kinds(src);
-    size_t srk_len = srk ? strlen(srk) : 0;
-    for (int64_t i = 0; i < src->len; i++) {
-        char kind = ((size_t)i < srk_len && srk[i])
-                    ? srk[i] : _slot_kind_derive(src->data[i], 'i');
-        _list_word_push(dst, kind, src->data[i], 'i');
-    }
+    for (int64_t i = 0; i < src->len; i++)
+        mojo_list_append_int(dst, src->data[i]);
     /* `dst` now holds every slot `src` held, so `src`'s element repr describes
      * it — the same argument as `mojo_list_inherit_kinds`, which extend does
      * not call because the destination is not fresh. Only when `dst` has none:
      * a destination that was built with its own is the better answer, and a
      * mixed result (extend a list of P with a list of Q) has no single one,
-     * which is the pre-existing behaviour. The per-slot kinds above need no
-     * equivalent inherit: dst's row already carries one byte per copied slot,
-     * derived for dst's own pre-existing slots where the row did not describe
-     * them. */
+     * which is the pre-existing behaviour. */
     if (!mojo_list_repr_elem(dst, 0)) {
         _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
         if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
+    }
+    /* Inherit the source's per-slot kinds onto the destination, so a mixed
+     * literal `[0, *s]` ends up described as "i" + "pp..." instead of only
+     * "i" (which made the integer slot 0 print as None), and a pure spread
+     * `[*s]` inherits "pp..." instead of nothing. An undescribed destination
+     * with an undescribed source stays undescribed (no slot invention). */
+    {
+        _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
+        if (sr && sr->kinds) {
+            _KindRow *dr = _kinds_row((uint64_t)(uintptr_t)dst);
+            if (dr && dr->kinds) {
+                _kinds_append(dr, sr->kinds, (int64_t)strlen(sr->kinds));
+            } else {
+                mojo_list_set_kinds(dst, sr->kinds);
+            }
+        }
     }
 }
 
@@ -20734,6 +20878,11 @@ char *mojo_repr_list_elem_bool(int64_t v) {
  * same block instead of a malloc/free pair per access. The pool only ever holds
  * blocks that came from `_int_str_block`. Not thread-safe, like the rest. */
 static char *_int_str_pool;   /* free list; the next pointer lives in a block's first 8 bytes */
+/* The BOOL key-text twin, a separate free list on purpose: a block handed to
+ * `mojo_bool_str_transient` must never come back out of `_int_str_transient`,
+ * or the "this block spells a bool" mark below would describe the next integer
+ * key that reuses it (see `_bool_str_block`). */
+static char *_bool_str_pool;
 
 /* Every pool block ever allocated, so a dict key can ask whether its text came
  * from the INT-key conversion (`mojo_int_str_transient`) or is an ordinary
@@ -20744,10 +20893,19 @@ static char *_int_str_pool;   /* free list; the next pointer lives in a block's 
  * CONCURRENT transient keys, which is a handful. */
 /* Open-addressing pointer set (power-of-two capacity, load <= 1/2): a lookup runs on EVERY
  * str-keyed dict probe, and a linear scan of every block ever registered made a long
- * compile quadratic. Blocks are pooled and never freed, so the set only grows. */
-static char **_int_blocks;
-static size_t _int_blocks_n = 0;
-static size_t _int_blocks_cap = 0;
+ * compile quadratic. Blocks are pooled and never freed, so the set only grows.
+ *
+ * TWO sets, both of process-lifetime blocks, and the pair is what makes a
+ * bool key's DOMAIN survive into the slot: a block in `_int_blocks` is an
+ * integer key's decimal, and one ALSO in `_bool_blocks` is a BOOL key's
+ * decimal ("0"/"1"). A block never moves between them because bool blocks
+ * have their own free list (`_bool_str_pool`) — an integer key can never be
+ * handed a block that used to spell a bool, which a single pool shared with a
+ * per-pointer flag could not guarantee (the flag outlived the reuse and the
+ * next integer key would have printed as True). */
+typedef struct { char **tab; size_t n, cap; } _PtrSet;
+static _PtrSet _int_blocks;
+static _PtrSet _bool_blocks;
 
 static size_t _int_blk_hash(const char *p)
 {
@@ -20756,14 +20914,27 @@ static size_t _int_blk_hash(const char *p)
     return (size_t)x;
 }
 
-static int _key_is_int_text(const char *p)
+static int _pset_has(const _PtrSet *set, const char *p)
 {
-    if (!_int_blocks_cap) return 0;
-    size_t m = _int_blocks_cap - 1;
-    for (size_t i = _int_blk_hash(p) & m; _int_blocks[i]; i = (i + 1) & m)
-        if (_int_blocks[i] == p) return 1;
+    if (!set->cap) return 0;
+    size_t m = set->cap - 1;
+    for (size_t i = _int_blk_hash(p) & m; set->tab[i]; i = (i + 1) & m)
+        if (set->tab[i] == p) return 1;
     return 0;
 }
+
+/* True when a dict key's text is a POOL block spelling an INTEGER (see
+ * `mojo_int_str_transient`) — the dict layer's "this key arrived as an
+ * integer" fact, which is what `_dict_find_k`/`_dict_set_raw_seq_kind_k`
+ * canonicalise on. A bool key's text is one of these too (it IS an integer
+ * key domain); `_key_is_bool_text` says which kind. */
+static int _key_is_int_text(const char *p) { return _pset_has(&_int_blocks, p); }
+
+/* True when that integer text came from a BOOL key object. The two share the
+ * slot's integer storage — `True` and `1` are one entry in CPython, keyed by
+ * whichever object was inserted FIRST — so only the signature of the text's
+ * producer can say the object is a bool. */
+static int _key_is_bool_text(const char *p) { return _pset_has(&_bool_blocks, p); }
 
 static void _int_blk_put(char **tab, size_t cap, char *b)
 {
@@ -20776,20 +20947,20 @@ static void _int_blk_put(char **tab, size_t cap, char *b)
  * than a fixed array holds (a 20000-iteration loop of int-keyed dicts did), and
  * an UNREGISTERED block is treated as a str key — so the insert and the lookup
  * could then disagree about the domain. */
-static void _int_block_register(char *b)
+static void _pset_add(_PtrSet *set, char *b)
 {
-    if ((_int_blocks_n + 1) * 2 > _int_blocks_cap) {
-        size_t ncap = _int_blocks_cap ? _int_blocks_cap * 2 : 128;
+    if ((set->n + 1) * 2 > set->cap) {
+        size_t ncap = set->cap ? set->cap * 2 : 128;
         char **nb = (char **)calloc(ncap, sizeof(char *));
         if (!nb) return;
-        for (size_t i = 0; i < _int_blocks_cap; i++)
-            if (_int_blocks[i]) _int_blk_put(nb, ncap, _int_blocks[i]);
-        free(_int_blocks);
-        _int_blocks = nb;
-        _int_blocks_cap = ncap;
+        for (size_t i = 0; i < set->cap; i++)
+            if (set->tab[i]) _int_blk_put(nb, ncap, set->tab[i]);
+        free(set->tab);
+        set->tab = nb;
+        set->cap = ncap;
     }
-    _int_blk_put(_int_blocks, _int_blocks_cap, b);
-    _int_blocks_n++;
+    _int_blk_put(set->tab, set->cap, b);
+    set->n++;
 }
 
 static char *_int_str_block(void) {
@@ -20799,7 +20970,22 @@ static char *_int_str_block(void) {
         return b;
     }
     b = (char *)malloc(_INT_STR_BLOCK);
-    if (b) _int_block_register(b);
+    if (b) _pset_add(&_int_blocks, b);
+    return b;
+}
+
+/* A block for a BOOL key's text: from its OWN free list, so a block only ever
+ * belongs to one domain, and registered in BOTH sets — the dict layer has to
+ * canonicalise it as an integer key (`_int_blocks`) and the view/repr layer has
+ * to hand out True/False for it (`_bool_blocks`). */
+static char *_bool_str_block(void) {
+    char *b = _bool_str_pool;
+    if (b) {
+        _bool_str_pool = *(char **)b;
+        return b;
+    }
+    b = (char *)malloc(_INT_STR_BLOCK);
+    if (b) { _pset_add(&_int_blocks, b); _pset_add(&_bool_blocks, b); }
     return b;
 }
 
@@ -20807,6 +20993,14 @@ static char *_int_str_transient(int64_t v) {
     char tmp[_INT_STR_BLOCK];
     char *p = _fmt_int(v, tmp);
     char *out = _int_str_block();
+    memcpy(out, p, (size_t)(tmp + sizeof tmp - p));
+    return out;
+}
+
+static char *_bool_str_transient(int64_t v) {
+    char tmp[_INT_STR_BLOCK];
+    char *p = _fmt_int(v ? 1 : 0, tmp);
+    char *out = _bool_str_block();
     memcpy(out, p, (size_t)(tmp + sizeof tmp - p));
     return out;
 }
@@ -20987,6 +21181,24 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
 }
 
 char *mojo_cstr_or_int_str(int64_t v) {
+    /* A kind-'v' box is a real INTEGER VALUE in a tagged word: unbox it to its
+       own decimal in the INT-key pool, so the DICT's canonical normalisation
+       files it under the integer domain. Spelling it through
+       `mojo_repr_boxed` produced the right text but a plain heap string, which
+       the dict layer has no way to tell from a str key — so a key word that
+       came out of a kinded list as a `'v'` box (the integer 0 is the one slot
+       `mojo_list_get_boxed_tagged` boxes) landed in the STR domain, and one
+       dict ended up with `-2, -1, 1, 2, 3` as integers and `0` as the string
+       `'0'`:
+           e = {}
+           for k in squares.keys(): e[k] = k * 10
+           sorted(e.items())  ->  [..., (1, 10), ..., ('0', 0)]
+       Same text, same spelling, and `_key_is_int_text` then makes the read
+       side's lookup and this store agree — which is the whole point of that
+       registry. The kind-'i' id TOKEN is deliberately NOT unboxed: its integer
+       identity is the box word itself (see `mojo_box_int`), not its payload. */
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'v')
+        return _int_str_transient(((MojoBox *)(intptr_t)v)->bits);
     /* A BOX (what mojo_list_get_boxed hands back for every non-int slot of a
        kind-mixed list) is pointer-shaped and not a string, so it fell through
        to the integer arm and printed as the box's own address. Spell it by its
@@ -21003,6 +21215,33 @@ char *mojo_cstr_or_int_str(int64_t v) {
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_list(v)) return _container_key_str(v);
     return _int_str_transient(v);
+}
+
+/* The spelling of a word used as a DICT KEY, which is NOT
+ * `mojo_cstr_or_int_str`'s question: that one answers "what does this word
+ * print as", and a bool box prints `True`. A dict keyed by that bool is keyed
+ * by the INTEGER 1 (CPython: `True == 1`, one entry), so the key spelling has
+ * to be the canonical decimal, MARKED as bool-produced so the slot can record
+ * that the key OBJECT is `True` (`_DictSlot.keybool`). Reading the key back
+ * out of the dict and using it again (`for k in d: d[k] = ...`) is exactly the
+ * round trip that failed with `['True']` — a str key — when this went through
+ * the display spelling.
+ *
+ * The codegen chooses this over `mojo_cstr_or_int_str` at every dict-KEY site
+ * (`_char_to_cstr(..., word_ok=True)`, the same flag that marks a key operand),
+ * so printing and keying a word cannot disagree about which it is doing.
+ *
+ * Ownership is `mojo_cstr_or_int_str`'s exactly — pool block, heap string or
+ * borrowed pointer, released by `mojo_cstr_or_int_release(orig, s)` — because
+ * `'v'`/`'b'` take the pool producers and every other kind is delegated. */
+char *mojo_dict_key_word(int64_t w)
+{
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'v') return _int_str_transient(bx->bits);
+        if (bx->kind == 'b') return _bool_str_transient(bx->bits);
+    }
+    return mojo_cstr_or_int_str(w);
 }
 
 /* `mojo_cstr_or_int_str`'s VALUE sibling: the word is being handed to a
@@ -21066,6 +21305,39 @@ char *mojo_int_str_transient(int64_t v) {
     return _int_str_transient(v);
 }
 
+/* The BOOL twin of the entry above, and the ONE channel that carries "this
+ * key's OBJECT is True/False" into the slot. A Python bool lowers to the same
+ * int64_t 1/0 the integer does, so the codegen is the only layer that still
+ * knows (`is_python_bool_expr`), and it says so by choosing this constructor:
+ * the text is the same canonical decimal the dict layer already normalises into
+ * an integer slot, but its block is registered as bool-produced, so
+ * `_dict_set_raw_seq_kind_k` records `_DictSlot.keybool` on the entry it makes
+ * and `.keys()`/`.items()`/repr/iteration yield True/False.
+ *
+ * FIRST-write-wins semantics live in the dict layer, not here: a later store
+ * under an equal key never changes the existing slot's flag, exactly as CPython
+ * keeps the first key object.
+ *
+ * Same ownership and release protocol as `mojo_int_str_transient`; the block
+ * comes from its own free list so its bool mark cannot leak onto a later
+ * integer key. */
+char *mojo_bool_str_transient(int64_t v) {
+    return _bool_str_transient(v);
+}
+
+/* Give a transient key's TEXT back to the pool it came from, or free it. The
+ * ONE release decision every transient-key consumer makes, because the pool a
+ * block belongs to IS the key's domain (see `_int_blocks`/`_bool_blocks`):
+ * checking the membership is what keeps a bool key's block out of the integer
+ * pool, where the next integer key would inherit the bool mark. */
+static void _release_key_text(char *s)
+{
+    if (!s) return;
+    if (_key_is_bool_text(s)) { *(char **)s = _bool_str_pool; _bool_str_pool = s; return; }
+    if (_key_is_int_text(s)) { *(char **)s = _int_str_pool; _int_str_pool = s; return; }
+    free(s);
+}
+
 /* The other half of mojo_cstr_or_int_str's contract: the result is OWNED by
    the caller exactly when it is not `v` itself. A boxed string comes back as
    the very same address (borrowed -- someone else owns it, never free it);
@@ -21079,6 +21351,14 @@ char *mojo_int_str_transient(int64_t v) {
    the unreleased conversion. See doc/MEMORY.html, "Transient keys". */
 void mojo_cstr_or_int_release(int64_t orig, char *s) {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
+    /* A POOL block is decided FIRST, because `orig` can be a BOX and `s` a pool
+     * block at the same time now: `mojo_cstr_or_int_str` unboxes a kind-'v'
+     * integer to its OWN decimal (`_int_str_transient`) so a boxed integer key
+     * takes the integer key domain instead of the str domain. The box test
+     * below would `free()` that block while the pool's registry still lists
+     * it, and the next malloc to reuse the address would be an unrelated
+     * string that `_key_is_int_text` then treats as an integer key. */
+    if (_key_is_int_text(s)) { _release_key_text(s); return; }
     if (_box_spelled_by_kind(orig)) { free(s); return; } /* a BOX spelled by kind: fresh heap string */
     /* A content key is an ordinary heap string from the repr walker, NOT a
      pool block, and pooling one would hand it out later as an Int key's
@@ -21092,10 +21372,11 @@ void mojo_cstr_or_int_release(int64_t orig, char *s) {
      * like the other two non-integer spellings. */
     if (mojo_is_registered_list(orig) || mojo_is_registered_bytes(orig)
             || mojo_is_re_match(orig)) { free(s); return; }
-    /* `s` is the decimal `mojo_cstr_or_int_str` made through mojo_str_from_int,
-     * i.e. a block from `_int_str_block`: back to the pool it came from. */
-    *(char **)s = _int_str_pool;
-    _int_str_pool = s;
+    /* Anything else is an ordinary heap string of some other producer's (a
+     * content key's repr, a box's repr, a borrowed literal that was copied).
+     * Never pooled: `_release_key_text` is the only place that links a block
+     * onto a free list, and only for a block it has PROVEN came from one. */
+    free(s);
 }
 
 /* `str(v)` for a word the codegen treats as an Int (the int arm of
@@ -21129,35 +21410,44 @@ char *mojo_word_str_or_none(int64_t v)
 
 /* The dict-STORE twin of `mojo_cstr_or_int_release`: the SAME ownership
  * protocol — a borrowed boxed string is left alone, a content key is freed
- * outright, everything else is a block from `_int_str_block` (int decimals,
- * float decimals) back to the pool — plus the one thing only a store needs,
- * which is the key's SPELLING. When `s` is a pooled canonical decimal, the
- * key reached the store AS AN INTEGER, and CPython's repr prints integer
- * keys unquoted while quoting the canonical-decimal STRINGS that take the
- * very same slot (`{5: 1}` prints `1`, `{"5": 1}` prints `'5'` — one slot,
- * two spellings, the last key object written wins). The str-domain setter
- * records the str spelling (`key_from_str = 1`); this walks it back to 0 for
- * the slot the store just wrote — exactly when that slot exists and the next
- * key write (which would record its own spelling) is still to come, because
- * the codegen emits this call right after the one `mojo_dict_set_*` that
- * consumed the key. A pooled float decimal can never match: `%.17g` of a
- * double always keeps its point, so `_canon_int` fails and nothing is
- * marked. The `_kw` twin's integer arm needs no call at all — `_dict_set_ik`
- * records the integer spelling itself. */
+ * outright, a pool block goes back to the pool it came from — plus the one
+ * thing only a store needs, which is the key's SPELLING. When `s` is a pooled
+ * canonical decimal, the key reached the store AS AN INTEGER, and CPython's
+ * repr prints integer keys unquoted while quoting the canonical-decimal
+ * STRINGS that take the very same slot (`{5: 1}` prints `1`, `{"5": 1}` prints
+ * `'5'` — one slot, two spellings, the last key object written wins). The
+ * str-domain setter records the str spelling (`key_from_str = 1`); this walks
+ * it back to 0 for the slot the store just wrote — exactly when that slot
+ * exists and the next key write (which would record its own spelling) is still
+ * to come, because the codegen emits this call right after the one
+ * `mojo_dict_set_*` that consumed the key. A pooled float decimal can never
+ * match: `%.17g` of a double always keeps its point, so `_canon_int` fails and
+ * nothing is marked. The `_kw` twin's integer arm needs no call at all —
+ * `_dict_set_ik` records the integer spelling itself.
+ *
+ * The spelling fix is gated on `_key_is_int_text`, not on which branch of
+ * `mojo_cstr_or_int_str` produced `s`: a kind-'v' BOX operand is unboxed to
+ * its own decimal there, so the store canonicalised it into an integer slot
+ * with the STR-domain setter's `key_from_str = 1`. That is why `e[k] = k * 10`
+ * over a keys() view printed the zero as `'0'` — and it is the same reason
+ * `_DictSlot.keybool` is recorded by the store (`_key_is_bool_text`) and left
+ * alone here: the flag belongs to the FIRST key object, which only slot
+ * creation can observe. */
 void mojo_dict_key_release(MojoDict *d, int64_t orig, char *s)
 {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
-    if (_box_spelled_by_kind(orig)) { free(s); return; } /* a BOX spelled by kind */
-    if (mojo_is_registered_list(orig) || mojo_is_registered_bytes(orig)) { free(s); return; }
-    if (d) {
-        int64_t iv;
-        if (_canon_int(s, &iv)) {
-            _DictSlot *sl = _dict_lookup_ik(d, iv);
-            if (sl) sl->key_from_str = 0;
+    if (_key_is_int_text(s)) {
+        if (d) {
+            int64_t iv;
+            if (_canon_int(s, &iv)) {
+                _DictSlot *sl = _dict_lookup_ik(d, iv);
+                if (sl) sl->key_from_str = 0;
+            }
         }
+        _release_key_text(s);
+        return;
     }
-    *(char **)s = _int_str_pool;
-    _int_str_pool = s;
+    free(s);   /* a content key, a box's repr, a literal — a heap string */
 }
 
 /* ── A CONTAINER used as a dict key: a CONTENT key, not its address ──────────
@@ -21412,6 +21702,16 @@ static int _kw_is_container_key(int64_t kw)
         || mojo_is_registered_set(kw);
 }
 
+/* Is this key word a BOXED Python bool? The one predicate the `_kw` setters'
+ * integer arms ask before recording `_DictSlot.keybool`, so `d[k] = v` with a
+ * `k` that came back from a view as a `'b'` box keeps the key's OBJECT (a bare
+ * 0/1 word cannot be told from `d[0]`/`d[1]`, which is why the flag is needed
+ * at all). A `'v'` value box is a plain integer, not a bool. */
+static int _kw_is_bool_box(int64_t kw)
+{
+    return mojo_is_boxed(kw) && ((MojoBox *)(intptr_t)kw)->kind == 'b';
+}
+
 /* ── Dict operations keyed by a raw machine WORD ───────────────────────────
  * The key is an untracked int64_t: a boxed string pointer or an integer. The
  * decision is exactly `mojo_cstr_or_int_str`'s (`mojo_boxed_is_str`), so nothing
@@ -21443,27 +21743,44 @@ static MojoList *_dict_key_object_copy(int64_t kw)
     return cp;
 }
 
-/* Record the tuple OBJECT that a content-keyed store just filed under `ck`
- * (the `T1...` content key `mojo_dict_key_for` built). Called by every `_kw`
- * setter's `_KW_CONT` arm AFTER the store, so grow and the key-domain
- * normalisation are the ordinary ones and this only adds the object half.
+/* Record the key OBJECT a content-keyed store just filed under `ck` in domain
+ * `keykind`: the tuple/list for a container key (`keykind` 0, the `T1...`
+ * content key `mojo_dict_key_for` built), or the bytes value for a bytes key
+ * (`keykind` 1, the characters `mojo_bytes_cstr_key` copied). Called by the
+ * setters (and by `mojo_dict_update`) AFTER the store, so grow and the
+ * key-domain normalisation are the ordinary ones and this only adds the
+ * object half.
  *
  * The probe reuses `_dict_lookup_k`, the same lookup every reader uses, rather
  * than trusting the slot the store found: `_dict_set_*_kw` delegates to a
- * plain setter which may have grown the table. */
-static void _dict_note_key_object(MojoDict *d, char *ck, int64_t kw)
+ * plain setter which may have grown the table.
+ *
+ * Ownership follows the domain (see `_DictSlot.keyobj`): the tuple is COPIED
+ * because the store's operand belongs to the caller; the bytes object is
+ * SHARED because it is immutable and this runtime never frees one. */
+static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_t kw)
 {
     if (!d || !ck) return;
-    _DictSlot *sl = _dict_lookup_k(d, ck, 0);
+    _DictSlot *sl = _dict_lookup_k(d, ck, keykind);
     if (!sl || !sl->key) return;
-    /* An overwrite of the same key must not leak the object already there. */
-    if (sl->keyobj) { mojo_list_free((MojoList *)sl->keyobj); sl->keyobj = NULL; }
-    sl->keyobj = _dict_key_object_copy(kw);
+    /* An overwrite of the same key must not leak the object already there. An
+     * existing bytes object is not freed (there is no free), and the tuple
+     * case frees its copy. */
+    if (sl->keyobj) {
+        if (sl->keykind != 1) mojo_list_free((MojoList *)sl->keyobj);
+        sl->keyobj = NULL;
+    }
+    sl->keyobj = keykind == 1 ? (void *)(intptr_t)kw : _dict_key_object_copy(kw);
 }
 
 /* Insert or overwrite the entry for integer key `k`. A NEW key allocates
- * nothing: its decimal string is built on first read (`_slot_key`). */
-static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind)
+ * nothing: its decimal string is built on first read (`_slot_key`).
+ *
+ * `keybool` says the key OBJECT is True/False, and is applied only when this
+ * call CREATES the slot: CPython keeps the first key object, so an int store
+ * over a bool-keyed entry must leave it True (and vice versa). */
+static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
+                         int keybool)
 {
     if (!d) return;
     if (d->frozen) {
@@ -21477,6 +21794,8 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind)
         sl->key = _ikey_lazy;
         sl->keykind = 2;
         sl->ikey = k;
+        sl->keybool = keybool ? 1 : 0;
+        sl->keyobj = NULL;
         sl->seq = d->next_seq++;
         d->used++;
     }
@@ -21490,49 +21809,68 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind)
                         * repr rule says. */
 }
 
-/* The three kinds a key WORD can be, and the ONE place that decides which.
+/* The kinds a key WORD can be, and the ONE place that decides which.
  *
- * A word reaching a dict as a key is one of three things: a boxed `char *`, a
- * real integer, or a CONTAINER handle. The third is the one that used to be
- * missing: `_dict_lookup_ik` then looked the tuple's ADDRESS up as an integer,
- * so an equal tuple at a different address missed and re-inserted, and with no
- * GC that leaked the tuple per miss (the ~16 of 19 GB in
- * bugs/PERF_selfhost_memory_leak_hunt.md).
+ * A word reaching a dict as a key is one of: a boxed `char *`, a real integer
+ * (or a BOXED one — `'v'` value / `'b'` bool), or a CONTAINER handle. The
+ * container arm is the one that used to be missing: `_dict_lookup_ik` then
+ * looked the tuple's ADDRESS up as an integer, so an equal tuple at a
+ * different address missed and re-inserted, and with no GC that leaked the
+ * tuple per miss (the ~16 of 19 GB in
+ * bugs/PERF_selfhost_memory_leak_hunt.md). The BOXED-integer arm was missing
+ * too, and for the same reason at the other end of the range: it looked the
+ * entry up under the box's ADDRESS, so a key read out of a kinded list (the
+ * integer 0 is the one int slot `mojo_list_get_boxed_tagged` boxes) could not
+ * be found again under its own value.
  *
  * One dispatch for all of them, in this order, because the order is not
  * arbitrary: `mojo_boxed_is_str` already excludes a live registered list (see
  * its own comment — a container is pointer-shaped and would otherwise be
  * strcmp'd), so the container test could go first, but putting it first would
  * mean a future change to that predicate silently re-classifying container keys
- * as strings. Boxed str, then container, then integer.
+ * as strings. Boxed str, then container, then integer (bare or boxed).
  *
  * `out` receives the CONTENT KEY when the word was a container, and the caller
  * must free it with `mojo_dict_key_free` once its one consuming call returns;
- * `*out` is NULL for the other two kinds, which need no key at all. Every `_kw`
- * twin below follows this same three-arm shape on purpose: the bug was a
+ * `*out` is NULL for the other kinds, which need no key at all. `iword`
+ * receives the INTEGER the word stands for — the word itself, or a `'v'`/`'b'`
+ * box's payload — and every `_KW_INT` arm below must use IT rather than `kw`;
+ * that is the one place a boxed key's address could leak into the key domain.
+ * Every `_kw` twin below follows this same shape on purpose: the bug was a
  * MISSING arm at every site, so adding the arm at one and not the others is
  * precisely the failure mode this shape makes visible. */
 #define _KW_STR 0
 #define _KW_INT 1
 #define _KW_CONT 2
-static int _kw_kind(int64_t kw, char **out)
+static int _kw_kind(int64_t kw, char **out, int64_t *iword)
 {
     *out = NULL;
+    *iword = kw;
     if (mojo_boxed_is_str(kw)) return _KW_STR;
     if (_kw_is_container_key(kw)) { *out = mojo_dict_key_for(kw); return _KW_CONT; }
+    /* A BOXED integer word: a `'v'` VALUE box (what `mojo_list_get_boxed_tagged`
+     * hands back for an integer slot it had to tag) or a `'b'` bool box. The
+     * payload is the key; the box ADDRESS is not, and using it looked the entry
+     * up under a number no store ever wrote. `_int_slot_word`'s extraction, the
+     * same one every int-slot store uses. A kind-'i' id TOKEN is deliberately
+     * left alone: its integer identity IS its word (see `mojo_box_int`). */
+    if (mojo_is_boxed(kw)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)kw;
+        if (bx->kind == 'v' || bx->kind == 'b') { *iword = bx->bits; return _KW_INT; }
+    }
     return _KW_INT;
 }
 
 int64_t mojo_dict_get_int_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_int(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_int(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? sl->val : 0;
 }
 
@@ -21545,67 +21883,67 @@ int64_t mojo_dict_get_int_kw(MojoDict *d, int64_t kw)
  * the char* spelling produces and nothing is formatted to get there. */
 int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_slot_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_slot_boxed(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     return _dict_slot_boxed(sl);
 }
 
 int64_t mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_boxed(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    return _dict_slot_boxed_or_none(_dict_lookup_ik(d, kw));
+    return _dict_slot_boxed_or_none(_dict_lookup_ik(d, iw));
 }
 
 /* The word-key twins of the two defaulted getters above: the same three key kinds as
  * every `_kw` read (a str key, a content key, an integer word). */
 int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_int_or(d, (char *)(intptr_t)kw, dflt); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_int_or(d, ck, dflt);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? sl->val : dflt;
 }
 
 int64_t mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_or_tagged(d, (char *)(intptr_t)kw, dflt); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_or_tagged(d, ck, dflt);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? _dict_slot_tagged(sl) : dflt;
 }
 
 double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_double(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         double v = mojo_dict_get_double(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return 0.0;
     double v;
     memcpy(&v, &sl->val, sizeof(v));
@@ -21614,14 +21952,14 @@ double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)
 
 char *mojo_dict_get_str_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_get_str(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         char *v = mojo_dict_get_str(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     return sl ? (char *)(uintptr_t)sl->val : NULL;
 }
 
@@ -21637,43 +21975,43 @@ char *mojo_dict_get_str_kw(MojoDict *d, int64_t kw)
  * spelling, and the container arm frees the key it allocated. */
 int64_t mojo_dict_subscript_int_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_int(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_int(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
-    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return sl->val;
 }
 
 int64_t mojo_dict_subscript_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_boxed(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
-    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return _dict_slot_boxed(sl);
 }
 
 double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_double(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         double v = mojo_dict_subscript_double(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
-    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     double v;
     memcpy(&v, &sl->val, sizeof(v));
     return v;
@@ -21681,15 +22019,15 @@ double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
 
 char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { return mojo_dict_subscript_str(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         char *v = mojo_dict_subscript_str(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
-    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return (char *)(uintptr_t)sl->val;
 }
 
@@ -21708,28 +22046,28 @@ char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
  * subscript does, with the key's decimal spelling). */
 char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_repr_slot(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         char *r = mojo_dict_repr_slot(d, ck);
         mojo_dict_key_free(ck);
         return r;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return mojo_str_from_int(0);
     return mojo_dict_slot_repr(sl->val, sl->kind);
 }
 
 char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_str_slot(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         char *r = mojo_dict_str_slot(d, ck);
         mojo_dict_key_free(ck);
         return r;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return mojo_str_from_int(0);
     if (sl->kind == 2) return strdup((char *)(intptr_t)sl->val);
     return mojo_dict_slot_repr(sl->val, sl->kind);
@@ -21737,57 +22075,57 @@ char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
 
 int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_subscript_tagged(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_tagged(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
-    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return _dict_slot_tagged(sl);
 }
 
 void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_int(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_int(d, ck, v);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, kw, v, 0);
+    _dict_set_ik(d, iw, v, 0, _kw_is_bool_box(kw));
 }
 
 void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_double(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_double(d, ck, v);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
-    _dict_set_ik(d, kw, bits, 1);
+    _dict_set_ik(d, iw, bits, 1, _kw_is_bool_box(kw));
 }
 
 void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_str(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_str(d, ck, v);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, kw, (int64_t)(uintptr_t)v, 2);
+    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 2, _kw_is_bool_box(kw));
 }
 
 /* The remaining three VALUE KINDS' `_kw` twins, same three-arm shape as the
@@ -21810,28 +22148,28 @@ void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
  * too, on the setter side, for the same reason. */
 void mojo_dict_set_bool_kw(MojoDict *d, int64_t kw, int64_t v)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_bool(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_bool(d, ck, v);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, kw, v, 3);
+    _dict_set_ik(d, iw, v, 3, _kw_is_bool_box(kw));
 }
 
 void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_none(d, (char *)(intptr_t)kw); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_none(d, ck);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, kw, 0, 4);
+    _dict_set_ik(d, iw, 0, 4, _kw_is_bool_box(kw));
 }
 
 /* The `_kw` twin of mojo_dict_set_word, with the same three-arm `_kw_kind`
@@ -21840,60 +22178,60 @@ void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
  * the BOX's (so `d[1] = c.s` reads back the same boxed value). */
 void mojo_dict_set_word_kw(MojoDict *d, int64_t kw, int64_t w)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_word(d, (char *)(intptr_t)kw, w); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_word(d, ck, w);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
     int64_t v;
     int64_t kind = _dict_box_slot_kind(w, &v);
-    _dict_set_ik(d, kw, v, kind);
+    _dict_set_ik(d, iw, v, kind, _kw_is_bool_box(kw));
 }
 
 void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_struct(d, ck, v);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, kw, (int64_t)(uintptr_t)v, 5);
+    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 5, _kw_is_bool_box(kw));
 }
 
 void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_set_other_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_other_struct(d, ck, v);
-        _dict_note_key_object(d, ck, kw);
+        _dict_note_key_object(d, ck, 0, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, kw, (int64_t)(uintptr_t)v, 6);
+    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 6, _kw_is_bool_box(kw));
 }
 
 int mojo_dict_contains_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_contains(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         int hit = mojo_dict_contains(d, ck);
         mojo_dict_key_free(ck);
         return hit;
     }
-    return _dict_lookup_ik(d, kw) != NULL;
+    return _dict_lookup_ik(d, iw) != NULL;
 }
 
 int64_t mojo_dict_pop_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) return mojo_dict_pop_int(d, (char *)(intptr_t)kw, dflt);
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_pop_int(d, ck, dflt);
@@ -21901,7 +22239,7 @@ int64_t mojo_dict_pop_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
         return v;
     }
     if (!d) return dflt;
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
     if (!sl) return dflt;
     int64_t val = sl->val;
     _dict_remove_slot(d, sl);
@@ -21922,18 +22260,18 @@ char *mojo_dict_pop_str_kw(MojoDict *d, int64_t kw, char *dflt)
  * reports its decimal spelling, like the subscript twin. */
 void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) { mojo_dict_del_item(d, (char *)(intptr_t)kw); return; }
     if (k == _KW_CONT) {
         mojo_dict_del_item(d, ck);
         mojo_dict_key_free(ck);
         return;
     }
-    if (!d) { mojo_raise_key_error(mojo_str_from_int(kw)); return; }
+    if (!d) { mojo_raise_key_error(mojo_str_from_int(iw)); return; }
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_ik(d, kw);
-    if (!sl) { mojo_raise_key_error(mojo_str_from_int(kw)); return; }
+    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    if (!sl) { mojo_raise_key_error(mojo_str_from_int(iw)); return; }
     _dict_remove_slot(d, sl);
 }
 /* The same two steps as mojo_dict_pop_double, over whichever key DOMAIN the
@@ -21943,14 +22281,14 @@ void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
  * pop-then-probe ordering cannot tell them apart. */
 double mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt)
 {
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     _DictSlot *sl;
     if (k == _KW_STR) sl = _dict_lookup_k(d, (char *)(intptr_t)kw, 0);
     else if (k == _KW_CONT) {
         sl = _dict_lookup_k(d, ck, 0);
         mojo_dict_key_free(ck);
     }
-    else sl = _dict_lookup_ik(d, kw);
+    else sl = _dict_lookup_ik(d, iw);
     if (!sl) return dflt;
     double v;
     memcpy(&v, &sl->val, sizeof(v));
@@ -21968,7 +22306,7 @@ double mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt)
 int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
     if (!d) return dflt;
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) {
         if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_int_kw(d, kw);
         mojo_dict_set_int_kw(d, kw, dflt);
@@ -21984,7 +22322,7 @@ int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
              * `d.setdefault((1,), 0)` entry whose `.keys()` handed out the
              * `T1...` content spelling would be one assignment with two
              * views. */
-            _dict_note_key_object(d, ck, kw);
+            _dict_note_key_object(d, ck, 0, kw);
             v = dflt;
         }
         mojo_dict_key_free(ck);
@@ -21998,7 +22336,7 @@ int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
 {
     if (!d) return dflt;
-    char *ck; int k = _kw_kind(kw, &ck);
+    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
     if (k == _KW_STR) {
         if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_str_kw(d, kw);
         mojo_dict_set_str_kw(d, kw, dflt);
@@ -22007,7 +22345,7 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
     if (k == _KW_CONT) {
         char *v;
         if (mojo_dict_contains(d, ck)) v = mojo_dict_get_str(d, ck);
-        else { mojo_dict_set_str(d, ck, dflt); _dict_note_key_object(d, ck, kw); v = dflt; }
+        else { mojo_dict_set_str(d, ck, dflt); _dict_note_key_object(d, ck, 0, kw); v = dflt; }
         mojo_dict_key_free(ck);
         return v;
     }

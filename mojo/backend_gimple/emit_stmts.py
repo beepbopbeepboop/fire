@@ -1507,7 +1507,7 @@ def _ost_opaque_list_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
 
 
 def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
-                           it: str, value_node, target_obj) -> None:
+                           it: str, value_node, target_obj, key_node=None) -> None:
     """`<opaque word>[k] = v` as a MojoDict value store.
 
     The ONE store the statically-typed dict arm also uses
@@ -1515,11 +1515,15 @@ def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
     here. It also records the module-global store's value type — a
     module-scope dict is boxed as int64_t, so its store comes through THIS
     shape and not the typed one, and without the record a later read of the
-    same global prints the stored double's bits."""
+    same global prints the stored double's bits.
+
+    `key_node` is the key EXPRESSION, passed on to `_char_to_cstr` so a bool
+    key records its OBJECT (`_DictSlot.keybool`) — the word is an integer 1 at
+    this point and nothing else can tell."""
     ip = gen._new_temp('int64_t')
     gen._cast_into(ip, 'int64_t', f"{obj_v}")
     dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
-    _, key_tmp = gen._char_to_cstr(it, idx_v, True, True)
+    _, key_tmp = gen._char_to_cstr(it, idx_v, True, True, key_node)
     gen._emit_dict_int_value_store(dp, 'char *', key_tmp, vtype, v, value_node)
     if isinstance(target_obj, IdentExpr) and msh.bare_global_read_plan(gen, target_obj.name)[0]:
         _gjoined = _join_dict_store(gen, _as_str(target_obj.name), value_node, vtype)
@@ -3204,7 +3208,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                                 vtype, v, node.value)
                 key_tmp = None
             else:
-                _, key_tmp = gen._char_to_cstr(it, idx_v, True, True)
+                _, key_tmp = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
             if key_tmp is not None:
                 # THE store, for every value kind — `emit_dict_int_value_store`
                 # (whose docstring is this arm's spec: a `char *` through the
@@ -3257,7 +3261,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _is_dict = _static_dict or (_idx_is_str and not _static_other)
                 if _static_dict:
                     _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
-                                           node.value, node.target.obj)
+                                           node.value, node.target.obj,
+                                           node.target.index)
                 elif _static_other:
                     _ost_opaque_list_store(gen, obj_v, idx_v, vtype, v, it)
                 else:
@@ -3283,7 +3288,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     gen._cond_goto(isd, bb_dict, bb_not_dict)
                     gen._emit_label(bb_dict)
                     _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
-                                           node.value, node.target.obj)
+                                           node.value, node.target.obj,
+                                           node.target.index)
                     gen._goto(bb_after)
                     gen._emit_label(bb_not_dict)
                     isl = gen._call_expr('int', 'mojo_is_registered_list', [('int64_t', ip)])
@@ -3304,7 +3310,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     # pre-existing heuristic answer for such a word.
                     if _is_dict:
                         _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
-                                               node.value, node.target.obj)
+                                               node.value, node.target.obj,
+                                               node.target.index)
                     else:
                         _ost_opaque_list_store(gen, obj_v, idx_v, vtype, v, it)
                     gen._goto(bb_after)
@@ -3313,7 +3320,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # `d[k] = v` on a builtin-`dict` subclass with no
                 # `__setitem__` override: store into the backing MojoDict.
                 _dsw_dp = gen._new_val('MojoDict *', f"{obj_v}->_data")
-                _dsw_kt, _dsw_kv = gen._char_to_cstr(it, idx_v, True, True)
+                _dsw_kt, _dsw_kv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
                 # The ONE store, like the two arms above (this one had its own
                 # `char *` line and its own `mojo_dict_set_int` for everything
                 # else, so a float here stored the integer 1 and a bool value
@@ -3331,7 +3338,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             _bft = sft_c[_bf]
                             if isinstance(_bft, str) and gimple_ctypes.TypeLattice.is_dict(_bft):
                                 _bdp = gen._new_val('MojoDict *', f"{obj_v}->{gimple_ctypes._safe_field(_bf)}")
-                                _, _bkv = gen._char_to_cstr(it, idx_v, True, True)
+                                _, _bkv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
                                 gen._emit_dict_int_value_store(_bdp, 'char *', _bkv, vtype, v, node.value)
                                 _backed = True
                                 break
@@ -3350,7 +3357,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             if isinstance(_bft, str):
                                 if gimple_ctypes.TypeLattice.is_dict(_bft):
                                     _bdp = gen._new_val('MojoDict *', f"{obj_v}->{gimple_ctypes._safe_field(_bf)}")
-                                    _, _bkv = gen._char_to_cstr(it, idx_v, True, True)
+                                    _, _bkv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
                                     gen._emit_dict_int_value_store(_bdp, 'char *', _bkv, vtype, v, node.value)
                                     _backed = True
                                     break
@@ -4007,7 +4014,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             # on a dict pointer — invalid GIMPLE, "non-register as LHS of
             # unary operation". Found via mojolib BUG-2026-031: a closure
             # capturing an outer dict and doing `counts[key] += 1` inside it.
-            _, key_tmp = gen._char_to_cstr(it, idx_v, True, True)
+            _, key_tmp = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
             if gimple_ctypes.TypeLattice.is_cstr(vtype):
                 gen._emit_call('void', '', 'mojo_dict_set_str',
                                 [('MojoDict *', obj_v), ('char *', key_tmp), ('char *', v)])
@@ -4041,7 +4048,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 ip = gen._new_temp('int64_t')
                 gen._cast_into(ip, 'int64_t', f"{obj_v}")
                 dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
-                _, key_tmp2 = gen._char_to_cstr(it, idx_v, True, True)
+                _, key_tmp2 = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
                 if gimple_ctypes.TypeLattice.is_cstr(vtype):
                     gen._emit_call('void', '', 'mojo_dict_set_str',
                                     [('MojoDict *', dp), ('char *', key_tmp2), ('char *', v)])
@@ -4075,7 +4082,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             # through the backing MojoDict (the read half already went
             # through _lower_subscript's dict-subclass branch).
             _dsa_dp = gen._new_val('MojoDict *', f"{obj_v}->_data")
-            _dsa_kt, _dsa_kv = gen._char_to_cstr(it, idx_v, True, True)
+            _dsa_kt, _dsa_kv = gen._char_to_cstr(it, idx_v, True, True, node.target.index)
             if gimple_ctypes.TypeLattice.is_cstr(vtype):
                 gen._emit_call('void', '', 'mojo_dict_set_str',
                                 [('MojoDict *', _dsa_dp), ('char *', _dsa_kv),

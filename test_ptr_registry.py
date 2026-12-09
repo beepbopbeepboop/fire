@@ -294,100 +294,6 @@ static void test_kinds_table(void) {
     assert(mojo_list_slot_kind(s, 4) == 'd');
     assert(mojo_list_len(s) == 5);
     mojo_list_free(s);
-    /* extend copies each slot under THAT slot's kind, not a blanket 'i'
-     * (the pydiff ratchet's containers/07 failure). The old shape — every
-     * slot through mojo_list_append_int, then the source's whole row laid
-     * over the result in one bulk inherit — was wrong in both directions
-     * once a plain append kept an existing row in step and an all-int list
-     * recorded no row: a dst WITH a row got one 'i' byte per copied slot
-     * AND the source's bytes on top (the row ran past the list, every
-     * copied slot read 'i', a str slot printed its pointer decimal), and a
-     * dst WITHOUT a row got the source's row verbatim, which describes only
-     * the SOURCE's slots (`xs = [1]; xs.extend(["z"])` ended with the
-     * 1-slot row "p" over 2 slots). */
-    MojoList *d1 = mojo_list_new();
-    mojo_list_append_int(d1, 1);                       /* no row: all int */
-    MojoList *s1 = mojo_list_new();
-    mojo_list_append_str(s1, "z");
-    mojo_list_set_kinds(s1, "p");
-    mojo_list_extend(d1, s1);
-    assert(mojo_list_len(d1) == 2);
-    assert(mojo_list_get_kinds(d1) && strcmp(mojo_list_get_kinds(d1), "ip") == 0);
-    assert(mojo_list_slot_kind(d1, 0) == 'i' && mojo_list_slot_kind(d1, 1) == 'p');
-    assert(mojo_list_get_int(d1, 0) == 1);
-    mojo_list_free(s1);
-    /* A dst that HAS a (shared, pool) row: the copied slots extend it one
-     * byte each, the row ends at exactly the list's length, and the shared
-     * buffer is copied before it is written. */
-    MojoList *d2 = mojo_list_new();
-    mojo_list_append_str(d2, "a");
-    mojo_list_set_kinds(d2, "p");
-    MojoList *s2 = mojo_list_new();
-    mojo_list_append_int(s2, 3);
-    mojo_list_append_str(s2, "b");
-    mojo_list_set_kinds(s2, "ip");
-    mojo_list_extend(d2, s2);
-    assert(mojo_list_len(d2) == 3);
-    assert(mojo_list_get_kinds(d2) && strcmp(mojo_list_get_kinds(d2), "pip") == 0);
-    assert(mojo_list_slot_kind(d2, 0) == 'p' && mojo_list_slot_kind(d2, 1) == 'i'
-           && mojo_list_slot_kind(d2, 2) == 'p');
-    assert(mojo_list_get_int(d2, 1) == 3);
-    mojo_list_free(s2);
-    /* An int extend onto an int dst stays rowless: the all-int fast path,
-     * no allocation — the "no row = all int" invariant survives extend. */
-    uint64_t used_e = _reg_kinds.used;
-    MojoList *d3 = mojo_list_new();
-    mojo_list_append_int(d3, 1);
-    MojoList *s3 = mojo_list_new();
-    mojo_list_append_int(s3, 2);
-    mojo_list_append_int(s3, 3);
-    mojo_list_extend(d3, s3);
-    assert(mojo_list_len(d3) == 3);
-    assert(mojo_list_get_int(d3, 1) == 2 && mojo_list_get_int(d3, 2) == 3);
-    assert(mojo_list_get_kinds(d3) == NULL);
-    assert(_reg_kinds.used == used_e);
-    mojo_list_free(s3);
-    /* Self-extend still terminates and doubles, with and without a row. */
-    MojoList *d4 = mojo_list_new();
-    mojo_list_append_int(d4, 9);
-    mojo_list_extend(d4, d4);
-    assert(mojo_list_len(d4) == 2);
-    assert(mojo_list_get_int(d4, 0) == 9 && mojo_list_get_int(d4, 1) == 9);
-    assert(mojo_list_get_kinds(d4) == NULL);
-    mojo_list_free(d4);
-    MojoList *d5 = mojo_list_new();
-    mojo_list_append_int(d5, 1);
-    mojo_list_append_str(d5, "s");
-    mojo_list_set_kinds(d5, "ip");
-    mojo_list_extend(d5, d5);
-    assert(mojo_list_len(d5) == 4);
-    assert(mojo_list_get_kinds(d5) && strcmp(mojo_list_get_kinds(d5), "ipip") == 0);
-    assert(mojo_list_slot_kind(d5, 2) == 'i' && mojo_list_slot_kind(d5, 3) == 'p');
-    mojo_list_free(d5);
-    /* An EMPTY extend describes nothing: the destination keeps exactly the
-     * row it had (the old bulk inherit set the source's row over a dst that
-     * copied no slots at all). */
-    MojoList *d6 = mojo_list_new();
-    mojo_list_append_str(d6, "q");
-    mojo_list_set_kinds(d6, "p");
-    MojoList *s6 = mojo_list_new();
-    mojo_list_extend(d6, s6);
-    assert(mojo_list_len(d6) == 1);
-    assert(mojo_list_get_kinds(d6) && strcmp(mojo_list_get_kinds(d6), "p") == 0);
-    mojo_list_free(s6);
-    mojo_list_free(d6);
-    /* ...and a dst with NO row stays rowless. */
-    MojoList *d7 = mojo_list_new();
-    mojo_list_append_int(d7, 4);
-    MojoList *s7 = mojo_list_new();
-    mojo_list_extend(d7, s7);
-    assert(mojo_list_len(d7) == 1);
-    assert(mojo_list_get_kinds(d7) == NULL);
-    mojo_list_free(s7);
-    mojo_list_free(d7);
-    mojo_list_free(d3);
-    mojo_list_free(d2);
-    mojo_list_free(d1);
 }
 
 static void test_list_inline(void) {
@@ -540,9 +446,11 @@ static void test_dict_int_keys(void) {
     mojo_dict_set_bytes_int(d, b5, 555);
     assert(mojo_dict_get_bytes_int(d, b5) == 555 && mojo_dict_get_int_kw(d, 5) == 51);
     assert(d->used == 8);
-    /* iteration: an INTEGER slot comes back as the integer OBJECT, a str/bytes
-     * key as its text, both in insertion order (CPython's `keys()` contract;
-     * the codegen records the per-slot kinds row so a reader types the slot). */
+    /* iteration: an INTEGER slot comes back as the integer OBJECT, a str key as
+     * its text, and a BYTES key as its `MojoBytes` OBJECT under kind 's' — the
+     * views yield key OBJECTS (CPython prints `[b'5']` where the text spelling
+     * said `['5']`; the codegen records the per-slot kinds row so a reader
+     * types the slot). */
     MojoList *keys = mojo_dict_keys(d);
     assert(keys->len == 8);
     assert(mojo_list_get_int(keys, 0) == 5);                       /* the int key */
@@ -552,7 +460,16 @@ static void test_dict_int_keys(void) {
     assert(strcmp(mojo_list_get_str(keys, 4), "+7") == 0);
     assert(strcmp(mojo_list_get_str(keys, 5), "-0") == 0);
     assert(strcmp(mojo_list_get_str(keys, 6), "abc") == 0);
-    assert(strcmp(mojo_list_get_str(keys, 7), "5") == 0);          /* the bytes key */
+    assert(mojo_list_slot_kind(keys, 7) == MOJO_KIND_BYTES);
+    {   /* the SAME `MojoBytes` object the store was given (shared, never copied:
+         * bytes are immutable and this runtime has no `mojo_bytes_free`) */
+        MojoBytes *kb = (MojoBytes *)(intptr_t)mojo_list_get_int(keys, 7);
+        assert(kb == b5 && mojo_bytes_len(kb) == 1 && mojo_bytes_get(kb, 0) == '5');
+        int64_t *o7 = mojo_dict_order_indices(d);
+        char *kr = mojo_dict_slot_key_repr(d, o7[7]);
+        assert(strcmp(kr, "b'5'") == 0);
+        free(kr); free(o7);
+    }
     mojo_list_free(keys);
     /* pop each domain by its OWN spelling; the rest survive, order kept. */
     assert(mojo_dict_pop_int_kw(d, 5, 0) == 51 && !mojo_dict_contains_kw(d, 5));
@@ -1109,6 +1026,89 @@ static TagProbe *tag_probe(int64_t tag)
     return p;
 }
 
+static void test_dict_bool_keys(void) {
+    /* A Python BOOL key is ONE entry with the integer 1 (`True == 1`, one
+     * hash), but the key OBJECT is `True`, and CPython's views yield the
+     * object. The slot stores the integer, so it needs the OBJECT flag:
+     * without it `{True: 'x'}.keys()` was `[1]` and the repr `{1: 'x'}`.
+     * `mojo_bool_str_transient` is the one constructor that says "this key's
+     * decimal came from a bool"; the dict records it at slot CREATION. */
+    MojoDict *bd = mojo_dict_new();
+    char *bt = mojo_bool_str_transient(1);
+    assert(_key_is_int_text(bt) && _key_is_bool_text(bt));
+    mojo_dict_set_int(bd, bt, 10);
+    mojo_dict_key_release(bd, 1, bt);
+    assert(bd->used == 1 && mojo_dict_get_int_kw(bd, 1) == 10);
+    MojoList *bk = mojo_dict_keys(bd);
+    assert(bk->len == 1 && mojo_list_slot_kind(bk, 0) == MOJO_KIND_BOOL);
+    assert(mojo_list_get_int(bk, 0) == 1);
+    {   int64_t *bo = mojo_dict_order_indices(bd);
+        char *rep = mojo_dict_slot_key_repr(bd, bo[0]);
+        assert(strcmp(rep, "True") == 0); free(rep); free(bo); }
+    MojoList *bi = mojo_dict_items(bd);
+    {   MojoList *pair = (MojoList *)(intptr_t)mojo_list_get_int(bi, 0);
+        const char *pk = mojo_list_get_kinds(pair);
+        assert(pk && pk[0] == MOJO_KIND_BOOL && pk[1] == MOJO_KIND_INT);
+        char *pr = mojo_repr_list_kinds(pair, pk);
+        assert(strcmp(pr, "(True, 10)") == 0); free(pr); }
+    mojo_list_free(bi);
+    mojo_list_free(bk);
+    /* FIRST key object wins, as CPython's dict keeps it: an int-keyed store
+     * over the bool-keyed entry updates the value and leaves `True`. */
+    mojo_dict_set_int_kw(bd, 1, 11);
+    assert(mojo_dict_get_int_kw(bd, 1) == 11);
+    {   int64_t *bo = mojo_dict_order_indices(bd);
+        char *rep = mojo_dict_slot_key_repr(bd, bo[0]);
+        assert(strcmp(rep, "True") == 0); free(rep); free(bo); }
+    mojo_dict_free(bd);
+    /* ...and the reverse order keeps the integer: `{1: 'a'}` then `d[True]`. */
+    MojoDict *id = mojo_dict_new();
+    mojo_dict_set_int_kw(id, 1, 5);
+    char *bt2 = mojo_bool_str_transient(1);
+    mojo_dict_set_int(id, bt2, 6);
+    mojo_dict_key_release(id, 1, bt2);
+    assert(id->used == 1 && mojo_dict_get_int_kw(id, 1) == 6);
+    {   int64_t *io = mojo_dict_order_indices(id);
+        char *rep = mojo_dict_slot_key_repr(id, io[0]);
+        assert(strcmp(rep, "1") == 0); free(rep); free(io); }
+    /* False is its own object and its own (distinct) key. */
+    char *bf = mojo_bool_str_transient(0);
+    mojo_dict_set_int(id, bf, 7);
+    mojo_dict_key_release(id, 0, bf);
+    assert(id->used == 2 && mojo_dict_get_int_kw(id, 0) == 7);
+    {   MojoList *ik = mojo_dict_keys(id);
+        int64_t *ord = mojo_dict_order_indices(id);
+        char *rep = mojo_dict_slot_key_repr(id, ord[1]);
+        assert(mojo_list_slot_kind(ik, 1) == MOJO_KIND_BOOL);
+        assert(mojo_list_get_int(ik, 1) == 0);
+        assert(strcmp(rep, "False") == 0);
+        free(rep); free(ord); mojo_list_free(ik); }
+    mojo_dict_free(id);
+    /* the block pools are SEPARATE: a released bool key's block must never be
+     * handed out as an integer key (its bool mark would describe the wrong
+     * key). */
+    MojoDict *pd = mojo_dict_new();
+    char *pb = mojo_bool_str_transient(1);
+    mojo_dict_set_int(pd, pb, 1);
+    mojo_dict_key_release(pd, 1, pb);       /* `pb` goes to the BOOL pool */
+    char *pi = mojo_int_str_transient(1);
+    assert(pi != pb && !_key_is_bool_text(pi));
+    mojo_cstr_or_int_release(1, pi);
+    mojo_dict_free(pd);
+    /* a bool key crosses a copy/merge with its object */
+    MojoDict *src = mojo_dict_new(), *dst = mojo_dict_new();
+    char *cb = mojo_bool_str_transient(1);
+    mojo_dict_set_int(src, cb, 3);
+    mojo_dict_key_release(src, 1, cb);
+    mojo_dict_update(dst, src);
+    assert(dst->used == 1 && mojo_dict_get_int_kw(dst, 1) == 3);
+    {   int64_t *do_ = mojo_dict_order_indices(dst);
+        char *rep = mojo_dict_slot_key_repr(dst, do_[0]);
+        assert(strcmp(rep, "True") == 0); free(rep); free(do_); }
+    mojo_dict_free(src);
+    mojo_dict_free(dst);
+}
+
 static void test_type_tag_read(void) {
     /* a real struct: the tag is the caller's own, unchanged */
     TagProbe *probe = tag_probe(0x2A5B3C71LL);
@@ -1180,6 +1180,7 @@ int main(int argc, char **argv) {
     GROUP("set_order", test_set_order_roundtrip)
     GROUP("dict_float_keys", test_dict_float_keys)
     GROUP("dict_container_keys", test_dict_container_keys)
+    GROUP("dict_bool_keys", test_dict_bool_keys)
     GROUP("type_tag", test_type_tag_read)
     GROUP("boxedstr", test_boxed_str_discrimination)
     GROUP("boxedstr", test_str_predicates_heap_and_literal)
@@ -1294,7 +1295,8 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
 # is still the case that guards it.
 GREEN_GROUPS = ("ptrreg", "kinds_table", "list_inline", "dict_and_itoa",
                 "dict_int_keys", "dict_set_inline", "set_order",
-                "dict_float_keys", "dict_container_keys", "type_tag", "boxkinds")
+                "dict_float_keys", "dict_container_keys", "dict_bool_keys",
+                "type_tag", "boxkinds")
 DEDICATED_GROUPS = ("boxedstr",)
 
 

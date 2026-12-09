@@ -3724,7 +3724,13 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # an int key's decimal text length would otherwise answer this
             # check with a ValueError where CPython raises TypeError. The
             # provably-str domain emits none of this and keeps the text path
-            # exactly as it was.
+            # exactly as it was. A BYTES key answers no object here on
+            # purpose: its `keyobj` is a `MojoBytes`, not a `MojoList`, and
+            # the container arm below reads one as the other (a silent wrong
+            # value). CPython DOES unpack a bytes key into its byte values, so
+            # this refusal is a gap with its own doc —
+            # `bugs/CODEGEN_dict_bytes_key_loop_target_refused.md` — and the
+            # kind refusal is the loud answer until that arm exists.
             _bb_done_dc = None
             if mixed_keys and split_key:
                 _bb_cont_dc = gen._new_bb()

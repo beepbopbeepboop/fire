@@ -3133,16 +3133,19 @@ def _copy_dict_metadata(gen, dst: str, src: str) -> None:
 #   _DICT_KEY_INT_MARKER    every key store was a proven integer word (or an
 #                           integral float literal), so `keys()` hands out
 #                           integers and can be typed `int64_t` outright;
-#   _DICT_KEY_STR_MARKER    every key store was a string: `keys()` stays
+#   _DICT_KEY_STR_MARKER    every key store was a STRING: `keys()` stays
 #                           `char *`, exactly as it always was;
 #   _DICT_KEY_MIXED_MARKER  the stores disagree, the key is something whose
 #                           domain only the runtime knows (an untyped word, a
-#                           non-integral float, a tuple), or NOBODY recorded a
-#                           store at all — a dict that crossed a function
-#                           boundary. `keys()` is then a RUNTIME-KINDED list —
-#                           `int64_t` plus `_word_mark_slot_kinds` — because
-#                           the runtime records a per-slot kinds row on every
-#                           key view (`mojo_dict_keys`).
+#                           non-integral float, a tuple, a BYTES value, or a
+#                           BOOL — the last two because their OBJECT is not
+#                           their text / not the integer they share a word
+#                           with), or NOBODY recorded a store at all — a dict
+#                           that crossed a function boundary. `keys()` is then
+#                           a RUNTIME-KINDED list — `int64_t` plus
+#                           `_word_mark_slot_kinds` — because the runtime
+#                           records a per-slot kinds row on every key view
+#                           (`mojo_dict_keys`).
 #
 # `char *` is only ever claimed from EVIDENCE, never by default. A key list
 # typed `char *` whose slots are integers is a SIGSEGV (an integer read as a
@@ -4636,17 +4639,58 @@ def _tagged_dyn_read(gen, val: str, want: str) -> str | None:
     return gen._rt_call('int64_t', 'mojo_tagged_int', [f"(int64_t){box}", f"{pos}"])
 
 
-def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: bool = False) -> tuple[str, str]:
+def _key_word_text(gen, word: str, key_node=None) -> str:
+    """The transient decimal block for an INTEGER-or-BOOL dict key, under the
+    constructor that records WHICH it is.
+
+    A Python bool lowers to the same `int64_t` 0/1 an integer does, so the key
+    expression is the only place the difference survives — `is_python_bool_expr`
+    is the one predicate every consumer asks (print, a bool VALUE's slot kind,
+    this). `mojo_bool_str_transient` spells the same canonical decimal but
+    marks the block as bool-produced, so the dict's canonical normalisation
+    records `_DictSlot.keybool` on the entry it creates and every view yields
+    `True`/`False`; `mojo_int_str_transient` is the plain integer key.
+
+    ONE helper for the two places that need it (the dict store's int arm and
+    `_char_to_cstr`'s), so a bool key cannot be recorded at one and not the
+    other. Same ownership as either constructor: a pool block the release hook
+    returns to its own free list."""
+    fn = ('mojo_bool_str_transient'
+          if key_node is not None
+          and gimple_exprtypes.is_python_bool_expr(gen, key_node)
+          else 'mojo_int_str_transient')
+    return gen._rt_call('char *', fn, [f"{word}"])
+
+
+def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: bool = False,
+                  key_node=None) -> tuple[str, str]:
     """Convert a char-type value to char * for string operations.
     Returns (new_type, new_val) — if typ is 'char', calls mojo_char_to_str.
     If typ is 'int64_t' and actual type isn't a pointer, also converts.
-    Otherwise casts through (char *)(int64_t) for boxed pointers."""
+    Otherwise casts through (char *)(int64_t) for boxed pointers.
+
+    `key_node` is the key EXPRESSION, for the one decision the lowered word
+    cannot carry: a Python bool key (`True`/`a_bool`) is the integer 1 at
+    runtime, and only the expression says the key OBJECT is a bool. It is
+    optional and consulted only on the key path (`word_ok`), so callers
+    without the node behave exactly as before."""
     if gimple_ctypes.TypeLattice.is_char(typ):
         return 'char *', gen._call_expr('char *', 'mojo_char_to_str', [('char', val)])
     if gimple_ctypes.TypeLattice.is_int_word(typ):
         _td = _tagged_dyn_read(gen, val, 'str')
         if _td is not None:
             return 'char *', _td
+        # A Python BOOL key: the same 0/1 word an integer key is, so the
+        # expression is the last place the OBJECT survives — spell it through
+        # the bool-marked constructor (`_key_word_text`) before either the
+        # dyn-word or the untracked-word arm below can hand it back as a plain
+        # decimal or as a raw `_kw` word (`m[True] = 10` printed `{1: 10}`).
+        if (transient and word_ok and key_node is not None
+                and gimple_exprtypes.is_python_bool_expr(gen, key_node)):
+            _bv = gen._cast('int64_t', val)
+            _bk = _key_word_text(gen, _bv, key_node)
+            gen._cstr_key_src[_bk] = val
+            return 'char *', _bk
         # A word whose kind only the runtime knows (a boxed mixed-kind name,
         # a dict-slot read): render it BY KIND before it becomes a key. A
         # str box is a registered `MojoBox`, which the dict layer's
@@ -4655,9 +4699,17 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
         # (`s = 3000000000; s = "sk"; d2[s] = 6; d2["sk"]` missed).
         # `mojo_cstr_or_int_str` answers the same way `print` does; the
         # result is a transient key, released after its one consuming call.
+        # For a DICT KEY (`word_ok`) the answer is `mojo_dict_key_word`
+        # instead: a bool box prints `True` but is KEYED as the integer 1, and
+        # the key spelling has to be the canonical decimal — marked as
+        # bool-produced — or `for k in d: d[k]` looks the entry up in the str
+        # domain. Printing still uses `mojo_cstr_or_int_str`, so it keeps
+        # saying `True`.
         if (gen._word_is_dyn(val)
                 or _as_str(val) in getattr(gen, '_dyn_word_locals', ())):
-            _dk = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+            _dk = gen._call_expr('char *',
+                                 'mojo_dict_key_word' if word_ok
+                                 else 'mojo_cstr_or_int_str',
                                  [('int64_t', val)])
             if transient:
                 gen._cstr_key_src[_dk] = val
