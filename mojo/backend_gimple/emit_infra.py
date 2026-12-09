@@ -8145,7 +8145,26 @@ def _list_repr_fn(gen, rav: str) -> str:
     mojo_repr_list_ints (mirrors mojo_repr_list_doubles's structure,
     no None-sentinel check) whenever the element type is known to be
     int64_t.
+
+    PRECEDENCE: a value whose slot kinds this compile RECORDED
+    (`gen._word_has_slot_kinds`) answers `mojo_repr_list_kinds` before every
+    static branch below. Those branches read `_elem_types` /
+    `_nested_elem_types`, which are GUESSES taken when a literal was built;
+    a mutated list outgrows the guess — `nums = [1, 2]; nums += [3];
+    nums.append([]); print(nums)` still has `_elem_types['nums'] ==
+    'MojoList *'` and `_nested_elem_types['nums'] == 'int64_t'` from the
+    literal, so the nested-intlists branch claimed it and the appended []
+    printed its address. `mojo_repr_list_kinds` reads the recorded per-slot
+    kinds (the value's own row when the static table has no pattern) and
+    falls back to the int accessor for a slot the kinds string does not
+    cover, so it is exact for every list whose kinds are known. The static
+    branches stay for values that carry no kinds at all.
     """
+    # The recorded per-slot kinds describe the list as it is NOW; a literal's
+    # nested-element guess describes only its first, unmutated shape. This is
+    # first, before any `_elem_types`/`_nested_elem_types` read.
+    if gen._word_has_slot_kinds(rav):
+        return 'mojo_repr_list_kinds'
     # A list drained from a tagged-word generator carries its own per-slot kinds.
     if isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded):
         return 'mojo_repr_list_kinds'
@@ -8155,7 +8174,14 @@ def _list_repr_fn(gen, rav: str) -> str:
     # `None` instead of `0`. Route to the pair-aware helpers, choosing the
     # one for the SECOND slot's statically known type (a double and an int
     # are indistinguishable in the raw slot).
-    nested = gen._nested_elem_types.get(rav)
+    #
+    # Presence test then indexed read, never `.get(rav)`: an untyped `.get()`
+    # miss in the compiled compiler is the truthy None box, which this
+    # decision would go on to treat as a recorded value.
+    if rav in gen._nested_elem_types:
+        nested = gen._nested_elem_types[rav]
+    else:
+        nested = None
     if isinstance(nested, list) and len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(nested[0]):
         if gimple_ctypes.TypeLattice.is_double(nested[1]):
             return 'mojo_repr_list_pairs_d'
@@ -8191,14 +8217,6 @@ def _list_repr_fn(gen, rav: str) -> str:
     if _struct_slot_kind_bytes(gen, rav) is not None:
         return 'mojo_repr_list_kinds'
     et = gimple_ctypes._elem_stored(gen, rav)
-    # A value that MAY hold slots of different kinds, whose kinds the codegen
-    # cannot name statically, is a derived list: `list(t)`, `t[:]`, `t + t` of
-    # a mixed `struct.unpack` result, or a copy of a mixed literal. Its kinds
-    # travel on the value (`mojo_list_set_kinds`), so the kinds-aware helper
-    # reads them from the runtime row (see `_list_repr_call`). The single
-    # list-wide ctype below is exact only for a list that really is uniform.
-    if gen._word_has_slot_kinds(rav) and (gimple_ctypes.TypeLattice.is_word(et) or gimple_ctypes.TypeLattice.is_double(et)):
-        return 'mojo_repr_list_kinds'
     if gimple_ctypes.TypeLattice.is_double(et):
         return 'mojo_repr_list_doubles'
     if gimple_ctypes.TypeLattice.is_word(et):
