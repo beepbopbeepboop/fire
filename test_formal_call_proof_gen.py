@@ -3932,8 +3932,20 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
                     # `arm64_step s code ≠ none`, is FALSE for the exit form,
                     # which is why the f03896fff design refuses to state it.
                     # The generic `rw [syn_sr_0 s h]` below is the shape every
-                    # other entry has.
-                    self.assertIn("hx : ¬ arm64_reg 16 s = 1", sr)
+                    # other entry has.  With no `movz` before the svc, x16 is
+                    # dynamic, so the write form's hypothesis is NAMED
+                    # `svc_write_assumed` (provenance is owed by the caller);
+                    # the static-x16 side keeps `hx` -- see
+                    # `test_the_svc_hypothesis_is_named_by_x16_provenance`.
+                    self.assertIn("svc_write_assumed : ¬ arm64_reg 16 s = 1",
+                                  sr)
+                    self.assertNotIn("hx :", sr)
+                    # The closer must pass that SAME binder: the theorem
+                    # header and its proof are generated from one `_hyp`,
+                    # and a header-only rename would emit Lean that
+                    # references an unbound `hx` (or drops the hypothesis).
+                    self.assertIn("hw svc_write_assumed)", sr)
+                    self.assertNotIn("hw hx)", sr)
                     self.assertNotIn(
                         "step_ok", G._gen_step_lemmas("syn", code, 0x1000),
                         "a step-OK lemma for the svc would state "
@@ -3941,6 +3953,52 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
                 else:
                     self.assertIn("rw [syn_sr_0 s h]",
                                   G._gen_step_lemmas("syn", code, 0x1000))
+
+    def test_the_svc_hypothesis_is_named_by_x16_provenance(self):
+        """Both sides of the svc binder branch in `_gen_step_result_lemmas`.
+
+        A `movz x16, #k` directly before the `svc` makes x16 static, and the
+        binder follows the static value: `k = 1` is the exit form under `hx :
+        arm64_reg 16 s = 1`, and `k = 4` is the write form under `hx : ¬ …`,
+        which the certificate discharges from the reg-16 chain.  No `movz`
+        (x16 dynamic) names the write form's hypothesis `svc_write_assumed`,
+        the theorem-level binder the caller must carry."""
+        import struct as _struct
+        import formal.arm64_proof_gen as G
+        svc = 0xd4000001
+        movz = {1: 0xd2800030, 4: 0xd2800090}  # movz x16, #1 / movz x16, #4
+        # (code, header binder, closer argument, forbidden binder, why):
+        # the closer passes the header's binder as its last argument
+        # (`... hw <binder>)`), so pinning only the header would let a
+        # rename that reaches the header but not the proof through --
+        # generated Lean referencing an unbound name.
+        cases = [
+            (_struct.pack("<II", movz[4], svc), "hx : ¬ arm64_reg 16 s = 1",
+             "hx", "svc_write_assumed", "static x16 = 4 keeps `hx`"),
+            (_struct.pack("<II", movz[1], svc), "hx : arm64_reg 16 s = 1",
+             "hx", "svc_write_assumed", "static x16 = 1 is the exit form "
+             "under `hx`"),
+            (_struct.pack("<I", svc), "svc_write_assumed : ¬ arm64_reg 16 s = 1",
+             "svc_write_assumed", "hx",
+             "dynamic x16 names `svc_write_assumed`"),
+        ]
+        for code, binder, closer, forbidden, why in cases:
+            with self.subTest(why=why):
+                sr = G._gen_step_result_lemmas("syn", code, 0x1000)
+                svc_index = len(code) // 4 - 1  # the svc is the last word
+                head = f"theorem syn_sr_{svc_index} "
+                self.assertIn(head, sr)
+                svc_block = sr[sr.index(head):].split("\ntheorem ", 1)[0]
+                self.assertIn(binder, svc_block)
+                # The write form's closer is `(work_step_svc_write ... hw
+                # <binder>)`; the exit form's is `exact ... hw <binder>`
+                # with no closing paren.  Either way the binder is the
+                # closer's last argument.
+                self.assertRegex(svc_block, rf"hw {closer}\)?\s*$",
+                                 "the closer must pass the header binder")
+                self.assertNotIn(f"({forbidden} :", svc_block)
+                self.assertNotRegex(svc_block,
+                                    rf"hw {forbidden}\)?(\s|$)")
 
 
 class TestStepLemmasCoverTheExecutableRegionOnly(unittest.TestCase):
