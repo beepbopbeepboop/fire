@@ -1,4 +1,4 @@
-SPLIT: none open. Part 3a (the `max.gpu.host` module shims, both interpreter and compiled paths) landed 2026-12-08 and its doc was deleted. Part 3b (`DevicePassable`/`DeviceTypeEncoder`) landed 2026-12-08, pinned by `test_gpu_offload_validation_part3b.py`, and its doc was deleted too. Part 3c (enqueue-time argument validation) landed 2026-12-09 on both paths, pinned by `test_gpu_offload_validation_part3c.py`, and its doc was deleted with the fix.
+SPLIT: GPU_offload_validation_nvidia-part1, GPU_offload_validation_nvidia-part2, GPU_offload_validation_nvidia-part3, GPU_offload_validation_nvidia-part4, GPU_offload_validation_nvidia-part5, GPU_offload_validation_nvidia-part6, GPU_offload_validation_nvidia-part7
 # GPU: offload validation for NVIDIA-target modular test cases (category C)
 
 ## Symptom
