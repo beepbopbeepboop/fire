@@ -46,7 +46,6 @@ PROBES = [
     'MojoList *', 'MojoDict *', 'MojoSet *', 'MojoBytes *', 'MojoStr *',
     'MojoGenerator *', 'MojoAsync *', 'MojoBoundMethod *',
     'MojoMemoryView *', 'MojoStructFmt *', '_SIterBytes *', 'ModuleLoader *',
-    'MojoTStrTemplate *', 'MojoTStrInterpolation *',
 ]
 
 # The answer key: each predicate and EXACTLY the members it must accept.
@@ -112,8 +111,6 @@ ANSWER_KEY = {
     'is_struct_fmt': {'MojoStructFmt *'},
     'is_siter_bytes': {'_SIterBytes *'},
     'is_module_loader': {'ModuleLoader *'},
-    'is_tstr_template': {'MojoTStrTemplate *'},
-    'is_tstr_interpolation': {'MojoTStrInterpolation *'},
     'is_word_ptr': {'int64_t *'},
     'is_const_cstr': {'const char *'},
     'is_short': {'short'},
@@ -126,8 +123,7 @@ ANSWER_KEY = {
                        'MojoList *', 'MojoDict *', 'MojoSet *', 'MojoBytes *',
                        'MojoStr *', 'MojoGenerator *', 'MojoAsync *',
                        'MojoBoundMethod *', 'MojoMemoryView *',
-                       'MojoStructFmt *', '_SIterBytes *', 'ModuleLoader *',
-                       'MojoTStrTemplate *', 'MojoTStrInterpolation *'},
+                       'MojoStructFmt *', '_SIterBytes *', 'ModuleLoader *'},
 }
 
 def _members(items):
@@ -327,7 +323,6 @@ def check_type_inputs():
     _tail = (
         'is_generator', 'is_async', 'is_bound_method', 'is_memoryview',
         'is_struct_fmt', 'is_siter_bytes', 'is_module_loader', 'is_word_ptr',
-        'is_tstr_template', 'is_tstr_interpolation',
         'is_const_cstr', 'is_short', 'is_ushort', 'is_unsigned_int',
         'is_fp16', 'is_none_type', 'is_c_int', 'is_i8', 'is_i16', 'is_i32',
         'is_u16', 'is_u32', 'is_c_float',

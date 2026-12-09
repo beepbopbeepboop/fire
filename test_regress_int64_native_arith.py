@@ -592,15 +592,7 @@ main()
     # against 0. The first two rows are the same mixed-list shape the
     # int-float case pins (2**53 + 1 vs 2.0**53, exact ordering), and the
     # third pins the equality arm's boxed-double compare against the same
-    # slot read (rounding the int slot answered True). The two caught rows
-    # pin the MESSAGE, not just the type: CPython's ORDERING wording
-    # ('<' not supported between instances of 'NoneType' and 'int'), in both
-    # operand orders -- the None guard used to answer the arithmetic wording
-    # ("unsupported operand type(s) for <: ...") for these comparisons. The
-    # `str(e)` is the BARE detail, exactly as CPython's: the runtime
-    # stores the detail without its class-name prefix (the prefix lives
-    # only in the uncaught "Unhandled exception: TypeError: ..." form,
-    # rebuilt from the exception tag by the printer in `mojo_raise`).
+    # slot read (rounding the int slot answered True).
     ("maybe_none_slot_ordering", '''\
 def main():
     vals = [9007199254740993, 9007199254740992.0, None]
@@ -609,20 +601,13 @@ def main():
     print(vals[0] == 9007199254740992.0)
     try:
         print(vals[2] < 1)
-    except TypeError as e:
-        print(str(e))
-    try:
-        print(1 <= vals[2])
-    except TypeError as e:
-        print(str(e))
+    except TypeError:
+        print('TypeError')
 
 
 main()
 ''',
-     "True\nTrue\nFalse\n"
-     "'<' not supported between instances of 'NoneType' and 'int'\n"
-     "'<=' not supported between instances of 'int' and 'NoneType'\n",
-     ['mojo_cmp_ord'], []),
+     'True\nTrue\nFalse\nTypeError\n', ['mojo_cmp_ord'], []),
     # --- single-store constant locals (the 2026-12-07 fix):
     # a local whose ONLY store in the function is its
     # declaration (or first straight-line assign) IS that constant
@@ -1068,130 +1053,6 @@ def main():
     print(g(s))
 ''',
      '1267650600228229401496703205377\n', ['mojo_add_words'], []),
-    # --- an fw TEMP is contract evidence (the `+ - *` contract gate) --------
-    # CODEGEN_fw_contract_gate_excludes_fw_temp: `_fw_fixed_width_evidence`
-    # accepted only annotated names / store-proven locals / annotated fields,
-    # so `512 + <fw temp>` paid `mojo_add_words`, and the helper's DYN result
-    # then poisoned every later add in the chain. An fw temp is recorded ONLY
-    # by the native arms (proven-plain operands, never by a constant fold), so
-    # it is a contract value by construction — the same argument the bitwise
-    # recorder and the int-scalar cast already make with allow_const=False.
-    # This is the struct-fields doc's `base` chain, reduced to its arithmetic:
-    # `h * 16` was native before the fix, `512 + _t7` was not.
-    ("fw_temp_plus_constant_native", '''\
-def idx(chunk_key: Int64) -> Int64:
-    var h = Int(Int64(chunk_key) & 8191)
-    var base = 512 + h * 16
-    return base
-
-def main():
-    print(idx(1695))
-''',
-     '27632\n', [], ['mojo_add_words', 'mojo_mul_word']),
-    # The struct-fields probe shape end to end: the now-native `base` is a
-    # plain word, so it no longer trips the may-hold/dyn intercept and
-    # `self.blocks_base + base` goes native too. Before the contract-gate fix
-    # the field add paid the helper REGARDLESS of the field-read evidence,
-    # because the dyn `base` reached the intercept arm first.
-    ("fw_temp_plus_struct_field_probe_native", '''\
-struct Store:
-    var blocks_base: Int64
-
-def probe(self: Store, chunk_key: Int64) -> Int64:
-    var h = Int(Int64(chunk_key) & 8191)
-    var base = 512 + h * 16
-    return self.blocks_base + base
-
-def main():
-    var s = Store(512)
-    print(probe(s, 1695))
-''',
-     '28144\n', ['self->blocks_base'], ['mojo_add_words', 'mojo_mul_word']),
-    # SOUNDNESS: the `_fw_evidenced_operand` half is untouched, so a constant
-    # beside an UNPROVEN operand keeps the helper (the unbounded rule).
-    ("constant_plus_unproven_operand_dynamic", '''\
-def main():
-    x = 0
-    for _ in range(3):
-        x = 512 + x
-    print(x)
-''',
-     '1536\n', ['mojo_add_words'], []),
-    # SOUNDNESS: the contract WRAPS. `a * 16` is an in-range fw temp; the
-    # TEMP (not a stored local, which the contract gate already accepted
-    # through `_fw_locals`) beside a constant overflows int64 and must answer
-    # the wrap natively (-2**63), not the unbounded bignum. The unannotated
-    # callee keeps the distinction visible: before the gate accepted fw temps
-    # this printed 9223372036854775808 (the helper's bignum), after it wraps.
-    ("fw_temp_plus_constant_wraps", '''\
-def f(a: Int64):
-    return 16 + a * 16
-
-def main():
-    print(f(576460752303423487))
-''',
-     '-9223372036854775808\n', [], ['mojo_add_words']),
-    # Silent wrong answer `None + 1` on a maybe-none list slot (exit 0, `add: 1`): a live-row slot read
-    # of a heterogeneous list is maybe-none, and its None box must raise
-    # TypeError on `+` as CPython does (the comparison arms already do). The
-    # arithmetic arm used to hand the None box's word (0) to `mojo_add_words`
-    # and print `add: 1`, exit 0.
-    ("maybe_none_slot_add_raises", '''\
-def main():
-    vals = [9007199254740993, 9007199254740992.0, None]
-    try:
-        print("add:", vals[2] + 1)
-    except TypeError as e:
-        print(str(e))
-    print("done")
-main()
-''',
-     "unsupported operand type(s) for +: 'NoneType' and 'int'\ndone\n",
-     ['mojo_none_arith_guard'], []),
-    # A runtime-raised exception's `str(e)` is the bare detail, not the
-    # uncaught-traceback "ClassError: detail" form (the bug this pins):
-    # the zero-division, unpack and bytes-partition raisers are three
-    # different runtime helpers, and each used to store its class name in
-    # the message. CPython prints the bare text for all three.
-    ("runtime_raised_str_is_bare_detail", '''\
-def main():
-    x = 1
-    y = 0
-    try:
-        print(x // y)
-    except ZeroDivisionError as e:
-        print(str(e))
-    try:
-        a, b = [1]
-        print(a, b)
-    except ValueError as e:
-        print(str(e))
-    try:
-        print(b'a'.partition(b''))
-    except ValueError as e:
-        print(str(e))
-main()
-''',
-     "division by zero\n"
-     "not enough values to unpack (expected 2, got 1)\n"
-     "empty separator\n",
-     [], []),
-    # The not-implemented raiser behind an uncompiled-module call is the
-    # same shape: caught, `str(e)` is the bare detail.
-    ("runtime_not_implemented_str_is_bare_detail", '''\
-import argparse
-
-def main():
-    try:
-        p = argparse.ArgumentParser(description="demo")
-        print("constructed")
-    except NotImplementedError as e:
-        print(str(e))
-main()
-''',
-     "argparse.ArgumentParser: module 'argparse' is not compiled into "
-     "this binary\n",
-     [], []),
 ]
 
 

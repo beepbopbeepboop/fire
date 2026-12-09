@@ -929,12 +929,6 @@ MEASURED_PEAK_GB = {
     'sys-utf8-default-encoding':              (0.1, 'measured'),
     # Added by --apply-peaks (see MEASURED_RUN for the run).
     'int64-native-arith':                     (0.3, 'measured'),
-    # Added by --apply-peaks from ONE `python3 tools/suite.py
-    # reg-analyzer-build` run on 2026-11-15 (master c5b8a96ed), not a full
-    # gate: the landing that made the test pass turned the job from a fast
-    # early red into a build of the analyzer closure plus a run of the
-    # compiled analyzer.
-    'reg-analyzer-build':                     (8, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -2120,8 +2114,7 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
-     disabled='bugs/gate-type-string-ratchet.md')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2221,22 +2214,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fixed by the prose rewrite `--ratchet`'s own message asks for, never by
 # re-adding the marker.
 #
-# Turned back on again 2026-12-09 after the 0751f8cb6b gate went red on it
-# (first bad 1feecbc787): two files had gained citations of docs deleted
-# with their fixes — the maybe-none `+` guard (f0f7ed411) and the row-less
-# generic-repr fix (5f82916cc) — and both citations now name the bug and
-# its fix commit instead of the deleted doc.
-#
-# Turned back on again 2026-12-09 after the 34f0a6cb84 gate went red on it
-# (first bad f17e9ae71a, last good 709a2ef119): that merge landed the
-# tagged nested-tuple-slot fix, which deleted its bug doc and retargeted
-# the citation in the generator-runner ledger's case-2 note, but the merge
-# also combined in a newer revision of the same ledger whose still-open
-# section cited the deleted doc by path — the merged tree cited a doc
-# the merge itself had deleted, and listed the fixed case as open. That
-# citation now names the bug, its fix commit (8ccdf68d0) and its
-# regression tests, and the case is recorded landed.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2263,8 +2240,7 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree',
-     disabled='bugs/gate-formal-doc-truth.md')
+          'agrees with the tree')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -3051,8 +3027,7 @@ test('bootstrap-stage1-transitive',
             'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
             'measured on 2026-11-14, so `module` (24) holds it. See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
-     disabled='bugs/gate-bootstrap-stage1-transitive.md')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -4865,17 +4840,7 @@ test('reg-align-decorator-parametric-diagnostic', [PY, 'test_align_decorator_par
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-align-decorator-part1-storage', [PY, 'test_align_decorator_part1_storage.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
-test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='module',
-     # The estate backlog registered this at `tiny` on 2026-11-13, when the
-     # analyzer build still FAILED EARLY (a fast red at 0.1-0.6 GB). Once the
-     # landing makes it pass, the job BUILDS the analyzer's whole closure and
-     # then RUNS the compiled analyzer on bytecodes.c: measured 8.0 GB at the
-     # tree peak under this runner (2026-11-15; the same build alone reports
-     # 0.3 GB, and the test's own inner memslot asks for 8 GB), and both the
-     # 4 GB `tiny` and the 8 GB `small` ceiling killed it. Above the 4 GB debt
-     # line, hence the reason; see doc/POLICY_memory_over_4gb.md.
-     memwhy='builds the analyzer closure and runs the analyzer (8.0 GB '
-            'measured); see doc/POLICY_memory_over_4gb.md',
+test('reg-analyzer-build', [PY, 'test_analyzer_build.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-binding-deferral-diagnostic', [PY, 'test_binding_deferral_diagnostic.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')

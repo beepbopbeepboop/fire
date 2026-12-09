@@ -1,4 +1,4 @@
-SPLIT: GPU_offload_validation_nvidia-part1, GPU_offload_validation_nvidia-part2, GPU_offload_validation_nvidia-part3, GPU_offload_validation_nvidia-part4, GPU_offload_validation_nvidia-part5, GPU_offload_validation_nvidia-part6, GPU_offload_validation_nvidia-part7
+SPLIT: GPU_offload_validation_nvidia-part3b, GPU_offload_validation_nvidia-part3c. Part 3a (the `max.gpu.host` module shims, both interpreter and compiled paths) landed 2026-12-08 and its doc was deleted. Part 3b (`DevicePassable`/`DeviceTypeEncoder`) landed 2026-12-08, pinned by `test_gpu_offload_validation_part3b.py`, and its doc was deleted too.
 # GPU: offload validation for NVIDIA-target modular test cases (category C)
 
 ## Symptom
@@ -24,8 +24,7 @@ Modular test files exercise GPU offload features (kernel launch, device passable
 - The NVIDIA-specific cases require a real GPU device toolchain (`A100.target`, NVPTX/PTX emission, offload bundling) and MAX host runtime support for device-passable closure arguments — none exist in this worktree.
 
 ## Remaining open work (blocked — infrastructure outside this tree)
-- Part 3c **fixed on both paths** (interpreter half 2026-12-08, compiled half 2026-12-09; its bug doc deleted with the fix): the enqueue-time type-encoding and device/host layout checks run before the launch on the interpreter and in the compiled backend's `device_select` pre-pass, pinned by `test_gpu_offload_validation_part3c.py`. The compiled pass runs before import resolution, so `fire.py <file>` and `fire.py build` on the cases exit non-zero with the `constraint failed` diagnostics themselves.
-- Part 4: `sanitize_address.mojo`, `sanitize_address_inlined.mojo`, `end_to_end_thunk_with_direct_compile.mojo` — blocked on MAX host runtime / sanitizer & GPU backend respectively.
+- Parts 3-4: `enqueue_function_device_passable_closure_arg_error.mojo`, `..._layout_error.mojo`, `sanitize_address.mojo`, `sanitize_address_inlined.mojo`, `end_to_end_thunk_with_direct_compile.mojo` — blocked on MAX host runtime / sanitizer & GPU backend respectively.
 - NVPTX parity for `op_with_unsupported_type_error.mojo` (cross-compile to `--target-accelerator nvidia:sm_90a`).
 - Bundle-order + thunk metadata routing for A100 target (`compile_offload_bundle_order.mojo`).
 
@@ -35,10 +34,8 @@ Modular test files exercise GPU offload features (kernel launch, device passable
 - part4 dispositioned 2026-11-13: `test_regress_gpu_offload_validation_modular_part4.py` pins SIMD-width guards and records ASAN/FP8/NVPTX blockers.
 - part8 fixed 2026-11-15 interpreter + 2026-11-16 compiled host: float8 conversion/operation refusals on both host paths — pinned by `test_regress_gpu_offload_validation_modular_part8.py`. Only the NVPTX half remains, target-specific.
 
-## Replan (2026-11-16): parts 5-8 fixed; remaining work is parts 4
-Parts 5-8 fixed and their docs deleted, and part 3 was finished on both paths
-on 2026-12-09. Remaining open work: part 4 (blocked on MAX host runtime /
-sanitizer+GPU backend).
+## Replan (2026-11-16): parts 5-8 fixed; remaining work is parts 3-4
+Parts 5-8 fixed and their docs deleted. Remaining open work: parts 3-4 (blocked on MAX host runtime / sanitizer+GPU backend).
 
 | part | doc | covers | pinned by |
 |---|---|---|---|
@@ -63,8 +60,8 @@ sanitizer+GPU backend).
 | `compile_offload_unbound_param_error.mojo` | ✅ Fixed (parts 5-6): under-supplied specialization emits `failed to infer parameter 'y'` on both paths. | `feasible-without-gpu-backend` | ✅ done |
 | `compile_offload_missing_symbol_error.mojo` | ✅ Fixed (part 7): `compile_info` refuses unsliceable runtime-pointer kernel with `cannot slice out exported symbol`. | `feasible-without-gpu-backend` | ✅ done |
 | `compile_offload_bundle_order.mojo` | 🎯 `max.gpu.host` resolves (part 3a); needs A100 target + NVPTX/bundling. | `modular-target-specific` | 🎯 see this doc |
-| `enqueue_function_device_passable_closure_arg_error.mojo` | ✅ **Fixed on both paths (part 3c, interpreter 2026-12-08, compiled 2026-12-09):** `enqueue_function[kernel](...)` refuses a capture whose device encoding is not the declared parameter type with `constraint failed: argument #N … is not encodable as the declared function argument type …`; pinned by `test_gpu_offload_validation_part3c.py` on both paths. | `feasible-without-gpu-backend` (validation itself is elaboration-side) | ✅ done (part 3c) |
-| `enqueue_function_device_passable_closure_arg_layout_error.mojo` | ✅ **Fixed on both paths (part 3c, interpreter 2026-12-08, compiled 2026-12-09):** a `DevicePassable` capture whose `DeviceTypeEncoder.size_of` differs from `host_layout_size` is refused with `constraint failed: … encodes to N bytes but the host layout is M bytes; host_args=(...)`; pinned by `test_gpu_offload_validation_part3c.py` on both paths. | `feasible-without-gpu-backend` | ✅ done (part 3c) |
+| `enqueue_function_device_passable_closure_arg_error.mojo` | 🔒 Blocked (part 3c): the `max` import resolves (part 3a) and `DevicePassable`/`DeviceTypeEncoder` give device encoding/layout sizes (part 3b); needs the MAX runtime and enqueue-time argument validation. | `feasible-without-gpu-backend` (validation itself is elaboration-side) | 🔒 blocked |
+| `enqueue_function_device_passable_closure_arg_layout_error.mojo` | 🔒 Blocked (part 3c): `max` import resolves (part 3a); device encoding size vs host layout size are computable via `DeviceTypeEncoder` (part 3b); no enqueue-time layout check yet. | `feasible-without-gpu-backend` | 🔒 blocked |
 | `sanitize_address.mojo` | 🎯 `fire`: exit 245, no ASAN report. Modular marks `UNSUPPORTED: asan`. | `modular-target-specific` | 🎯 see this doc |
 | `sanitize_address_inlined.mojo` | 🎯 `fire`: exit 245, `argv: unavailable in compiled mode`. | `modular-target-specific` | 🎯 see this doc |
 | `op_with_unsupported_type_error.mojo` | ✅ Fixed host paths (part 8): refuses conversion/operation, exit 1, no traceback. 🎯 NVPTX half untested. | host: `feasible-without-gpu-backend`; NVPTX: target-specific | ✅ host done · 🎯 NVPTX |

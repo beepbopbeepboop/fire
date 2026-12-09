@@ -55,17 +55,11 @@ FANOUT_DOC = 'bugs/gate-bootstrap-stage2-dumps.md'
 # (review a8a3eff1c): the same cascade, one per-item duplicate each.
 CLASSES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_classes.mojo.md'
 EDGE_CASES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_edge_cases.mojo.md'
-# VALIDATE_DOC went with 8d5b63bb1: the same cascade. The dead branch
-# (6941eb4e8, work-7804) only corrected that per-item doc and filed the
-# gate-ledger doc whose defects master fixed in 92a4f6560/314030a12 (docs
-# deleted as fixed in 970fa2acd); c274bbb3e DROPped the branch itself.
-VALIDATE_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap-validate.mojo.md'
 
 DELETED_DOCS = [
     'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_expressions.mojo.md',
     CLASSES_DOC,
     EDGE_CASES_DOC,
-    VALIDATE_DOC,
 ]
 
 # A land doc is a question ("should this branch land?"); answering DROP deletes
@@ -87,11 +81,6 @@ DROPPED_LAND_DOCS = [
     # cascade: modify/delete, nothing left to land. The branch's diagnosis is
     # what the parent fanout doc and the pins in this file already carry.
     'bugs/LAND-fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases.md',  # deleted
-    # Same shape: c274bbb3e DROPped work/fix-gate-bootstrap-stage2-dumps-
-    # bootstrap-validate-mojo (6941eb4e8) — its per-item doc was already
-    # deleted by 8d5b63bb1 and its ledger findings already lived in better
-    # docs on master, so there was nothing left to land.
-    'bugs/LAND-bootstrap-stage2-dumps-bootstrap-validate-mojo.md',  # deleted
 ]
 
 
@@ -154,12 +143,9 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
         self.assertGreater(len(items), 10,
                            'the fanout must still be the fifty-file corpus')
         # `bootstrap_test_classes.mojo` is the item this file was extended for;
-        # `bootstrap_test_edge_cases.mojo` the one it landed for;
-        # `bootstrap-validate.mojo` the one pinned here (its own source-list
-        # defect is pinned by test_bootstrap_validate_source_list_regress.py).
+        # `bootstrap_test_edge_cases.mojo` the one it landed for.
         for item in ('bootstrap_test_classes.mojo',
-                     'bootstrap_test_edge_cases.mojo',
-                     'bootstrap-validate.mojo'):
+                     'bootstrap_test_edge_cases.mojo'):
             self.assertIn(item, items, '%s must be one of the fanout items' % item)
 
     def test_the_cleared_item_docs_stay_deleted(self):
@@ -183,10 +169,6 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
             os.path.exists(os.path.join(HERE, CLASSES_DOC)),
             '%s exists: the dropped branch would have something to land'
             % CLASSES_DOC)
-        self.assertFalse(
-            os.path.exists(os.path.join(HERE, VALIDATE_DOC)),
-            '%s exists: the dropped branch would have something to land'
-            % VALIDATE_DOC)
 
 
 if __name__ == '__main__':

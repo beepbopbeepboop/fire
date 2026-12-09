@@ -151,10 +151,8 @@ def check_guard_call_operands():
 
 
 def _normalize(line):
-    """`label message` -> (label, message) with any `<Type>: ` prefix
-    removed, so the wording can be compared with CPython's. (The runtime
-    stores the bare detail now; the strip is kept so the comparison reads
-    the wording either way.)"""
+    """`label message` -> (label, message) with the runtime's `<Type>: `
+    prefix removed, so the wording can be compared with CPython's."""
     label, _, msg = line.partition(' ')
     for pref in ('ValueError: ', 'IndexError: '):
         if msg.startswith(pref):

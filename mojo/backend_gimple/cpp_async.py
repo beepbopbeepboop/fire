@@ -150,36 +150,34 @@ def _cpp_is_callable_value_expr(gen, node) -> bool:
     return False
 
 
-def _cpp_dict_key_access(gen, idx_node, idx_cpp: str) -> tuple[str, str]:
-    """The (suffix, key) pair a coroutine-body dict access (the SubscriptExpr
-    read/write branches and the `.get()` arm of _cpp_expr/_cpp_stmt) passes to
-    the runtime. Append `suffix` to the dict helper's base name and pass `key`:
-
-    * a str index (or a `(char *)` spelling, e.g. a range-for over a
-      string-literal tuple, which binds `const char *`) -> ``('', '(char *)(k)')``,
-      the plain `char *` helpers;
-    * anything else -- an Int, a bool, a tuple/container -> ``('_kw',
-      '(int64_t)(k)')``, the `_kw` twin taking the raw key word.
-
-    The second arm is load-bearing. An integer key lives in the runtime's
-    integer domain, which `_dict_lookup` reaches only through a key the
-    integer-text conversion registered (`mojo_int_str_transient`). A fresh
-    `mojo_str_from_int(k)` is an unregistered content string, so it NEVER
-    matches a slot the plain path stored: `cls._value_map.get(k)` inside a
-    compiled generator missed every entry and yielded NULL. The `_kw` twins
-    (`_kw_kind`) classify the word the same way the plain path's
-    `mojo_dict_get_boxed_kw` does, so the two paths read one slot.
-
-    This is a fresh, self-contained helper rather than _char_to_cstr: that
-    method is stateful (it emits GIMPLE lines into the PLAIN path's buffer),
-    incompatible with this emitter's text-line-based .cpp translation.
+def _cpp_dict_key_expr(gen, idx_node, idx_cpp: str) -> str:
+    """Coerce a coroutine-body subscript INDEX expression to a real
+    MojoDict* key (always char *), for the SubscriptExpr read/write
+    branches of _cpp_expr/_cpp_stmt. Mirrors the plain (non-generator)
+    GIMPLE path's own _char_to_cstr convention -- a string index is
+    used directly, an int index is stringified via mojo_str_from_int
+    (a real Int dict key, e.g. `Dict[Int, V]`'s `d[k]`) -- but is a
+    fresh, self-contained implementation rather than calling
+    _char_to_cstr itself: that method is stateful (emits GIMPLE lines
+    via self._new_val/self._emit into the PLAIN path's own emission
+    buffer/temp-numbering), incompatible with this coroutine emitter's
+    separate text-line-list-based .cpp translation (_cpp_expr/_cpp_stmt
+    return plain strings, no shared emission state) -- reusing it here
+    would silently interleave two different emitters' internal state.
+    `mojo_str_from_int` itself is a pure runtime call, safe to use
+    inline in a C++ expression position unlike _char_to_cstr's
+    SSA-temp-based emission style.
     """
     self_fields = getattr(gen, '_cpp_gen_self_fields', None)
     ictype = gimple_exprtypes._infer_simple_expr_ctype(
         idx_node, gen._cpp_declared, self_fields, gen._async_api)
     if gimple_ctypes.TypeLattice.is_cstr(ictype):
-        return "", f"(char *)({idx_cpp})"
-    return "_kw", f"(int64_t)({idx_cpp})"
+        # An explicit (char *) cast: a range-for over a string-literal
+        # tuple (`for k in ("a", "b"):`) binds its target to
+        # `const char *` (C++ braced-init-list element type), and the
+        # runtime dict helpers take plain `char *` keys.
+        return f"(char *)({idx_cpp})"
+    return f"mojo_str_from_int((int64_t)({idx_cpp}))"
 
 def _cpp_fresh_name(gen, prefix: str = "_mg_t") -> str:
     """Generate a unique C++ variable name for the generator body."""
@@ -1568,11 +1566,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     for _cpn, _cpt in param_ctypes:
         _call_arg_parts.append(_sig_pn(_cpn))
     call_args = ', '.join(_call_arg_parts)
-    # The `_step` template below emits this fixed message as a `char *`
-    # word (`mojo_exc_msg_set`), so it joins the unit's literal pool like
-    # every other literal that can become a word (_cpp_note_str_literal).
-    gcc_._cpp_note_str_literal(
-        gen, "can't send non-None value to a just-started generator")
     lines = [
         f"struct {promise};",
         f"using {handle_t} = std::coroutine_handle<{promise}>;",
@@ -1826,9 +1819,7 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
     if isinstance(dv, gimple_ctypes.IntLiteral):
         return str(dv.value)
     if isinstance(dv, gimple_ctypes.StringLiteral) and not getattr(dv, 'is_bytes', False):
-        _desc = gimple_ctypes._c_escape(dv.value)
-        gcc_._cpp_note_str_literal(gen, _desc)
-        return f'(int64_t)(intptr_t)"{_desc}"'
+        return f'(int64_t)(intptr_t)"{gimple_ctypes._c_escape(dv.value)}"'
     if (isinstance(dv, gimple_ctypes.MemberExpr)
             and isinstance(dv.obj, gimple_ctypes.IdentExpr)):
         _fv = _RUNTIME_CALLABLE_WORDS.get(f'{dv.obj.name}.{dv.member}')
@@ -3652,7 +3643,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         for _oi in range(_own_n):
             _opn2, _oct2 = param_ctypes[_oi]
             _tramp_sig_parts.append(f"int64_t _a{_oi}")
-            if gimple_ctypes.TypeLattice.is_double(_oct2):
+            if _oct2 == 'double':
                 _tramp_conv_lines.append(f"    double _d{_oi}; memcpy(&_d{_oi}, &_a{_oi}, sizeof(_d{_oi}));")
                 _tramp_arg_parts.append(f"_d{_oi}")
             else:
@@ -4396,21 +4387,6 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # body reads `<module marker>.<name>` the same way a plain generator's
     # does.
     gen._cpp_module_global_ctypes = gcc_._cpp_module_global_ctypes(gen)
-    # The per-unit declaration context the plain-async and generator
-    # emitters both establish (`_gen_cpp_async_unit`/
-    # `_gen_cpp_generator_unit`): `_cpp_declared` is the SAME dict
-    # `_cpp_stmt` threads through the body, and `_cpx_ident_expr`/
-    # `_cps_assign_stmt` read declaration state back through it. Without
-    # it every `_cpp_declared is not None` arm (module globals, the
-    # `@@FNVALUE` function-as-value arm above, ordinary function values,
-    # the unknown-name fallback) silently fell through to the bare
-    # identifier — an agen body emitted `f = agen;`/`x = G + y;` — and
-    # `_cpp_func_scope_decls` staying None dropped every local's hoisted
-    # declaration, so the assignment named a never-declared variable.
-    gen._cpp_declared = declared
-    gen._cpp_auto_locals = set()
-    func_decls: list[str] = []
-    gen._cpp_func_scope_decls = []
     try:
         body_lines: list[str] = []
         for s in fn.body:
@@ -4442,13 +4418,10 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         gen._cpp_last_tuple_slot_ctypes = tuple_slot_ctypes if has_tuple_yield else None
         body_lines = _cpp_adapt_word_iter_yields(body_lines, value_ctype)
         gen._cpp_last_mixed_slots = bool(getattr(gen, '_cpp_mixed_list_params', None) or getattr(gen, '_cpp_word_iter_locals', None))
-        func_decls = list(gen._cpp_func_scope_decls)
     finally:
         gen._cpp_emit_kind = 'generator'
         gen._cpp_gen_self_struct = None
         gen._cpp_gen_self_fields = None
-        gen._cpp_declared = None
-        gen._cpp_func_scope_decls = None
         gen._cpp_module_global_ctypes = None
     if value_ctype is None:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
@@ -4538,7 +4511,6 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         f"    if (__p.exc_pending) {{ __p.exc_pending = false; _MojoCppExc __e = __p.exc; throw __e; }}",
         f"}}",
         f"static {task} {impl} ({_gen_sig_params_str}) {{",
-        *(f"    {d}" for d in func_decls),
         *body_lines,
         f"    co_return;",
         f"}}",
@@ -4586,10 +4558,6 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         for _agn, _agc in param_ctypes:
             _agen_arg_names.append(_agn)
         _agen_args = ', '.join(_agen_arg_names)
-        # The aclose template below throws this fixed message as a `char *`
-        # word, so it joins the unit's literal pool like every other literal
-        # that can become a word (_cpp_note_str_literal).
-        gcc_._cpp_note_str_literal(gen, "async generator ignored GeneratorExit")
         lines += [
             # `arm`: resume the frame (or, if it has finished, resume the
             # awaiter so it sees the exhaustion) with `caller` as continuation.

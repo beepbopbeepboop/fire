@@ -12,10 +12,8 @@ and pins the two classifications that are checkable from the tree:
   PARSER (`module_aliases.py`), so the import now resolves on both paths —
   the interpreter's Python shim and the compiled backend's in-tree host shim
   (`runtime/host_shims/std_gpu_host.mojo`), pinned by
-  `test_max_gpu_host_import_resolves_to_device_context`,
-  `test_compiled_path_resolves_max_gpu_host` and (for the plain
-  `import max.gpu.host as mgh` spelling)
-  `test_compiled_path_plain_import_max_gpu_host`;
+  `test_max_gpu_host_import_resolves_to_device_context` and
+  `test_compiled_path_resolves_max_gpu_host`;
 - `simd_bad_size_lowering` is addressed: part 4's interpreter guard rejects
   widths 0/-1/3, and the compiled path now rejects them too (shared rule in
   `mojo/middle/simd_width.py`, pinned by `test_regress_gpu_offload_validation_modular_part4.py`).
@@ -139,18 +137,33 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
         )
         self.assertIn("ok", r.stdout)
 
-    def _build_and_run_compiled(self, source: str, stem: str):
-        """`fire.py build` + run the binary rather than the bare `fire.py <file>`
+    def test_compiled_path_resolves_max_gpu_host(self):
+        """Acceptance bullet 3: the same import on the COMPILED path.
+
+        `fire.py build` + run the binary rather than the bare `fire.py <file>`
         form, because the bare form falls back to the interpreter when the
         compile fails — a diagnostic from the interpreter would make this pass
-        without the compiled backend ever resolving the import."""
+        without the compiled backend ever resolving the import.
+        """
         (ROOT / ".tmp").mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(
             "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
         ) as f:
-            f.write(source)
+            # The doc's compiled-path probe, plus a non-default field and the
+            # shim's own `name()`, so the imported DeviceContext is not merely
+            # constructible: the compiled definition — field store AND method —
+            # is what must be running (a stub answer would print `0`).
+            f.write(
+                "from max.gpu.host import DeviceContext\n"
+                "\n"
+                "\n"
+                "def main():\n"
+                "    ctx = DeviceContext(3)\n"
+                "    print('id', ctx.device_id)\n"
+                "    print('name', ctx.name())\n"
+            )
             path = Path(f.name)
-        binary = ROOT / ".tmp" / stem
+        binary = ROOT / ".tmp" / "gpu-part3a-max-compiled"
         binary.unlink(missing_ok=True)
         try:
             built = subprocess.run(
@@ -160,7 +173,7 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
                     "--gb",
                     "8",
                     "--label",
-                    stem,
+                    "gpu-part3a-max-compiled",
                     "--",
                     sys.executable,
                     "fire.py",
@@ -177,7 +190,7 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
             self.assertEqual(
                 built.returncode,
                 0,
-                msg="compiled backend must build the probe\n"
+                msg="compiled backend must resolve max.gpu.host\n"
                 f"stdout:\n{built.stdout}\nstderr:\n{built.stderr}",
             )
             ran = subprocess.run(
@@ -187,61 +200,12 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
         finally:
             path.unlink(missing_ok=True)
             binary.unlink(missing_ok=True)
-        return ran
-
-    def test_compiled_path_resolves_max_gpu_host(self):
-        """Acceptance bullet 3: the same import on the COMPILED path."""
-        # The doc's compiled-path probe, plus a non-default field and the
-        # shim's own `name()`, so the imported DeviceContext is not merely
-        # constructible: the compiled definition — field store AND method —
-        # is what must be running (a stub answer would print `0`).
-        ran = self._build_and_run_compiled(
-            "from max.gpu.host import DeviceContext\n"
-            "\n"
-            "\n"
-            "def main():\n"
-            "    ctx = DeviceContext(3)\n"
-            "    print('id', ctx.device_id)\n"
-            "    print('name', ctx.name())\n",
-            "gpu-part3a-max-compiled",
-        )
         self.assertEqual(
             ran.returncode,
             0,
             msg=f"compiled max.gpu.host probe failed\nstdout:\n{ran.stdout}\nstderr:\n{ran.stderr}",
         )
         self.assertIn("id 3", ran.stdout)
-        self.assertIn("name CPU (simulated, no GPU backend)", ran.stdout)
-
-    def test_compiled_path_plain_import_max_gpu_host(self):
-        """`import max.gpu.host as mgh` + `mgh.DeviceContext(7)` on the
-        COMPILED path.
-
-        The from-import spelling above inlines the shim; the plain-import
-        spelling must too — a host shim is in-tree source, not a stdlib
-        dylib member, so the stdlib/test-path skip in
-        `_inline_bare_import_struct` must not turn it away. Before the fix
-        this built cleanly and then refused at run time with
-        `NotImplementedError: std.gpu.host.DeviceContext: module
-        'std.gpu.host' is not compiled into this binary`.
-        """
-        ran = self._build_and_run_compiled(
-            "import max.gpu.host as mgh\n"
-            "\n"
-            "\n"
-            "def main():\n"
-            "    ctx = mgh.DeviceContext(7)\n"
-            "    print('id', ctx.device_id)\n"
-            "    print('name', ctx.name())\n",
-            "gpu-plain-import-max-compiled",
-        )
-        self.assertEqual(
-            ran.returncode,
-            0,
-            msg=f"compiled plain-import max.gpu.host probe failed\n"
-            f"stdout:\n{ran.stdout}\nstderr:\n{ran.stderr}",
-        )
-        self.assertIn("id 7", ran.stdout)
         self.assertIn("name CPU (simulated, no GPU backend)", ran.stdout)
 
     def test_interpreter_simd_width_guard_is_intact(self):

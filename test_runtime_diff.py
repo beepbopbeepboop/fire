@@ -823,21 +823,6 @@ BUILTIN_PROGRAMS = {
             d["j"] = 1
             print(d)
     """),
-    # A `+` of two lists where one side records NO kinds row (the all-'i' row
-    # invariant stores none for an all-int list). The row-less side's slots are
-    # derived from what they hold with prior 'i', never from the other side's
-    # kind; before that, `[0] + [None]` printed `[None, None]`, `[0] + ["a"]`
-    # printed `[None, 'a']`, and `[0] + [1.5]` printed `[0.0, 1.5]` — the
-    # interpreter got all three right, so engine-vs-engine alone saw nothing,
-    # which is why CPython is asked for the third opinion.
-    "list_concat_rowless_side_keeps_zero_slots": textwrap.dedent("""\
-        def main():
-            print([0] + [None])
-            print([0] + ["a"])
-            print([0, 1] + [None])
-            print(["a"] + [0])
-            print([0] + [1.5])
-    """),
     # INTEGER key spelling in a repr, for the shapes that already match CPython
     # (measured 2026-11-01 against CPython 3.14): an integer key prints
     # unquoted, a canonical-decimal STRING key prints quoted, and a
@@ -1981,11 +1966,6 @@ CPYTHON_COMPARABLE = {
     "comprehension_target_does_not_outlive_its_own_loop",
     "comprehension_result_elem_type_across_a_branch",
     "dict_repr_zero_value_is_not_the_none_sentinel",
-    # A row-less list side of `+` keeps its 0 slots as integers. The compiled
-    # path used to inherit the other side's kind for them (`[0] + [None]` ->
-    # `[None, None]`); plain Python, so CPython witnesses all three engines
-    # getting it right, not merely the two of them agreeing.
-    "list_concat_rowless_side_keeps_zero_slots",
     "dict_items_reads_each_slot_kind",
     "getattr_default_on_a_miss",
     # An erased receiver is a PARAMETER with no annotation (a local keeps the

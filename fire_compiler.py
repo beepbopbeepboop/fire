@@ -3825,23 +3825,18 @@ def _ast_field_names(node) -> list:
     tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
     per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
     classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
-    # Not a dataclass instance (a string, an int, None, a list): no fields, and NO cache entry.
-    # Compiled, `type(x)` of such a word is its type TAG, which for a string is read from the
-    # string's own first bytes, so every distinct string was a distinct key and the cache grew
-    # one empty list per string node (3,588 entries for ~100 AST classes).
-    if not dataclasses.is_dataclass(node):
-        return []
     _nc = type(node)
     if _nc in _AST_FIELD_NAMES:
         return _as_list(_AST_FIELD_NAMES[_nc])
     _names: list = []
-    for _f in dataclasses.fields(node):
-        _names.append(_f.name if hasattr(_f, 'type') else _f)
+    if dataclasses.is_dataclass(node):
+        for _f in dataclasses.fields(node):
+            _names.append(_f.name if hasattr(_f, 'type') else _f)
     _AST_FIELD_NAMES[_nc] = _names
     return _names
 
 
-def _scan_yield_bearing(node, out_ids, active: set):
+def _scan_yield_bearing(node, out_ids):
     """Walk `node`'s subtree collecting id() of every statement/expression
     node that has a YieldExpr/YieldFromExpr reachable within it, WITHOUT
     crossing into a nested FunctionDef/LambdaExpr body (a `yield` there
@@ -3869,24 +3864,12 @@ def _scan_yield_bearing(node, out_ids, active: set):
     found = False
     if isinstance(node, list):
         for item in node:
-            if _scan_yield_bearing(item, out_ids, active):
+            if _scan_yield_bearing(item, out_ids):
                 found = True
     else:
-        _fnames = _ast_field_names(node)
-        if len(_fnames) == 0:
-            return False
-        # A tree never meets one of its own ancestors, so refusing to re-enter a node that is already
-        # on the walk's current path changes nothing for an AST. It is what keeps a value that is NOT an
-        # AST node (a `Type`, whose canonical spelling's `.cls` is itself) from recursing forever when
-        # a field word turns out to be one: that was an unbounded descent in the compiled compiler.
-        _nid = id(node)
-        if _nid in active:
-            return False
-        active.add(_nid)
-        for _fname in _fnames:
-            if _scan_yield_bearing(getattr(node, _fname), out_ids, active):
+        for _fname in _ast_field_names(node):
+            if _scan_yield_bearing(getattr(node, _fname), out_ids):
                 found = True
-        active.discard(_nid)
     if found:
         out_ids.add(id(node))
     return found
@@ -3896,7 +3879,7 @@ def _detect_generator(body: list):
     """Given a FunctionDef's own body (list of statements), return
     (is_generator, yield_bearing_node_ids frozenset-or-None)."""
     out_ids = set()
-    found = _scan_yield_bearing(body, out_ids, set())
+    found = _scan_yield_bearing(body, out_ids)
     if not found:
         return False, None
     return True, frozenset(out_ids)
@@ -10329,78 +10312,43 @@ class Parser:
         return stmts
 
     def _synchronize_top_level(self, start_pos: int):
-        """Recover after a parse error at module scope by skipping the refused
-        construct entirely and stopping at the start of the next top-level
-        declaration or statement. Must always make progress when not at EOF.
-
-        The refused construct's own indentation is what has to be tracked, not
-        just "the first non-layout token after a NEWLINE": when the error was
-        raised deep inside it (a `def` inside a `def`, a statement in a `try`
-        body), the first such token is still INSIDE the construct's block.
-        Resuming there reparsed the block's remaining statements as
-        module-level ones, invented `ReturnStmt`/`VarDecl` nodes, and made the
-        block's own DEDENT surface as a spurious "Unexpected DEDENT" that
-        swallowed the following legal statement. So skip until the nesting is
-        back to the depth `start_pos` began at, THEN stop — skipping the
-        construct's handler/finally clauses (`except`/`elif`/`else`/
-        `finally`), which sit at that same depth but belong to the statement
-        being abandoned.
-        """
+        """Recover after a parse error at module scope by skipping tokens until
+        the parser is positioned at a plausible start of the next top-level
+        declaration or statement. Must always make progress when not at EOF."""
         if self._pos == start_pos and not self._at_end():
             self._advance()
-        if self._at_end():
-            return
-        # Relative INDENT/DEDENT depth between the refused statement's start
-        # and the failure point, then maintained as layout tokens are skipped:
-        # 0 is the refused statement's own level, >0 is inside its blocks.
-        depth = 0
-        i = start_pos
-        while i < self._pos and i < len(self._tok):
-            k = self._tok[i].kind
-            if k == "INDENT":
-                depth += 1
-            elif k == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-            i += 1
-        # Finish the physical line the parser stopped on.
-        while not self._at_end() and self._peek().kind != "NEWLINE":
-            t = self._peek()
-            if t.kind == "INDENT":
-                depth += 1
-            elif t.kind == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-            self._advance()
-        # Then skip the construct's remaining body lines, the layout climbing
-        # back to its own level, and its own clause headers.
+        # Skip to a NEWLINE at module level, then consume layout/newlines until
+        # we reach a token that is not inside an indented block we failed in.
         while not self._at_end():
             t = self._peek()
-            k = t.kind
-            if k == "NEWLINE":
+            if t.kind == "NEWLINE":
                 self._advance()
+                # Consume blank lines and dedents back to module scope.
+                while not self._at_end():
+                    t2 = self._peek()
+                    if t2.kind in ("NEWLINE", "DEDENT"):
+                        self._advance()
+                        continue
+                    if t2.kind == "INDENT":
+                        # Still inside/entering an indented region (e.g. we
+                        # failed mid-block); consume and keep seeking module
+                        # level.
+                        self._advance()
+                        continue
+                    break
+                # At module scope now? A top-level token follows (no INDENT
+                # pending). Stop so the main loop can parse it.
+                if self._at_end():
+                    return
+                if self._peek().kind not in ("INDENT", "DEDENT"):
+                    return
                 continue
-            if k == "INDENT":
-                depth += 1
+            if t.kind == "DEDENT":
                 self._advance()
+                if not self._at_end() and self._peek().kind not in ("INDENT", "DEDENT", "NEWLINE"):
+                    return
                 continue
-            if k == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-                self._advance()
-                continue
-            if depth > 0:
-                # Still inside the refused construct's block body.
-                self._advance()
-                continue
-            if k == "KW" and t.value in ("except", "elif", "else", "finally"):
-                # A clause of the refused compound statement: drop its header
-                # line; the loop above then drops its indented body.
-                self._advance()
-                while not self._at_end() and self._peek().kind != "NEWLINE":
-                    self._advance()
-                continue
-            return
+            self._advance()
 
     def _parse_stmt_into(self, stmts: list):
         """Parse one statement and append it to `stmts`.

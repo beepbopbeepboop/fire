@@ -23,7 +23,6 @@ import threading
 from dataclasses import dataclass, Field, MISSING
 import fire_compiler as N
 from mojo.middle.simd_width import is_valid_width as _simd_width_is_valid
-import mojo.middle.device_encoding as _mojo_device_encoding
 from mojo.middle.float8_dtype import FLOAT8_TYPE_NAMES as _FLOAT8_DTYPE_NAMES
 from mojo.middle.float8_dtype import SCALAR_TYPE_SPELLINGS as _SCALAR_DTYPE_SPELLINGS
 from mojo.middle.float8_dtype import conversion_message as _float8_conversion_message
@@ -64,16 +63,6 @@ _GENEXP_ITER_NAME = '__mojo_genexp_iter__'
 # `types.new_class` path) still gets the decorator applied for real; see the
 # `isinstance(bound, MojoClass)` guard in `_apply_function_decorators`.
 _DATACLASS_DECORATORS = frozenset({'dataclass', 'dataclasses.dataclass'})
-
-# id(MojoClass) -> (field_names, frozen) for a struct decorated `@dataclass`
-# with eq=True (CPython's default). CPython's transform synthesizes `__eq__`
-# over the fields, and `__hash__` from the fields when frozen=True (None
-# otherwise); MojoInstance answers `==`, `!=`, `in` and set/dict membership
-# from this record. The eq/hash behaviour lives in this module table, not on
-# MojoClass, for the same reason as _DATACLASS_NONINIT's: the self-hosted
-# compiler hardcodes MojoClass's field table, so a new attribute there would
-# need mirroring by hand.
-_DATACLASS_EQ_SPECS = {}
 
 # id(MojoFunction) -> (filename, line) of its `def`, recorded by
 # execute_FunctionDef. Kept in a module table (not a field on MojoFunction)
@@ -4007,48 +3996,6 @@ class MojoInstance:
             return None
         return method(self._mojo_class.interpreter, self)
 
-    def _dataclass_values(self):
-        """The field values of a `@dataclass` instance, in declaration order."""
-        names, _frozen = _DATACLASS_EQ_SPECS[id(self._mojo_class)]
-        return tuple(self.__dict__.get(n) for n in names)
-
-    def __eq__(self, other):
-        # A user-defined `__eq__` (Mojo's spelling of a value comparison) is
-        # what `==` must call; before this, `==` and every set/dict lookup
-        # fell back to Python's identity comparison, so two equal structs
-        # were distinct members of a set and `x in s` answered False.
-        method = self._mojo_class.methods.get('__eq__')
-        if method is not None:
-            return method(self._mojo_class.interpreter, self, other)
-        if id(self._mojo_class) in _DATACLASS_EQ_SPECS:
-            if not (isinstance(other, MojoInstance)
-                    and other._mojo_class is self._mojo_class):
-                return NotImplemented
-            return self._dataclass_values() == other._dataclass_values()
-        return self is other
-
-    def __ne__(self, other):
-        method = self._mojo_class.methods.get('__ne__')
-        if method is not None:
-            return method(self._mojo_class.interpreter, self, other)
-        result = self.__eq__(other)
-        if result is NotImplemented:
-            return result
-        return not result
-
-    def __hash__(self):
-        method = self._mojo_class.methods.get('__hash__')
-        if method is not None:
-            return method(self._mojo_class.interpreter, self)
-        spec = _DATACLASS_EQ_SPECS.get(id(self._mojo_class))
-        if spec is None:
-            return object.__hash__(self)
-        if not spec[1]:
-            # CPython: a dataclass that defines `__eq__` without `frozen=True`
-            # sets `__hash__ = None`, so it is unhashable.
-            raise TypeError(f"unhashable type: '{self._mojo_class.name}'")
-        return hash(self._dataclass_values())
-
     def __str__(self):
         # CPython's `str()` prefers `__str__`, then falls back to `__repr__`
         # (via `repr(self)` below) before the default object repr.
@@ -4897,10 +4844,6 @@ class _MojoEnqueueFunctionCall:
     def __call__(self, *args, grid_dim=1, block_dim=1, **kwargs):
         interpreter = self.interpreter
         kernel = self.kernel
-        # Elaboration-time argument validation (part 3c): the two passable-
-        # capture constraints are checked before the first simulated thread,
-        # so a bad argument never starts a launch.
-        _mojo_check_enqueue_arguments(kernel, args, kwargs)
         grid = _mojo_as_dim3(grid_dim)
         block = _mojo_as_dim3(block_dim)
         thread_idx = interpreter.scope.get('thread_idx')
@@ -5002,41 +4945,14 @@ class _MojoDeviceContext:
             dst[i] = value
 
 
-class _MojoGPUTarget:
-    """Stand-in for the `target` of a `std.gpu.host.info` descriptor: the
-    vendor and architecture a `compile_info[..., target=...]` names. Renders
-    as `vendor:arch`, e.g. `nvidia:sm_80`."""
-
-    def __init__(self, vendor, arch):
-        self.vendor = vendor
-        self.arch = arch
-
-    def __str__(self):
-        return f"{self.vendor}:{self.arch}"
-
-    __repr__ = __str__
-
-
 class _MojoGPUInfo:
     """Stand-in for `std.gpu.host.info.GPUInfo` — real per-architecture GPU
-    capability lookup. `from_name[arch]()` always returns the generic
-    placeholder (no real accelerator here to describe); the named descriptors
-    (`A100`) carry their own `name`, `api` and `target`."""
-
-    def __init__(self, name="cpu", api="cpu", target=None):
-        self.name = name
-        self.api = api
-        self.target = target if target is not None else _MojoGPUTarget("cpu", "simulated")
+    capability lookup. `from_name[arch]()` always returns this same generic
+    placeholder, since there's no real accelerator here to describe."""
+    api = "cpu"
 
     def __repr__(self):
-        return f"GPUInfo({self.name}, {self.target.arch})"
-
-
-# Modular's A100 descriptor: the NVIDIA target `compile_offload_bundle_order`
-# passes as `compile_info[..., target=A100.target]`. Mirrored by the compiled
-# path's `runtime/host_shims/std_gpu_host_info.mojo`; keep the two in step.
-_MOJO_A100 = _MojoGPUInfo(name="A100", api="cuda",
-                          target=_MojoGPUTarget("nvidia", "sm_80"))
+        return "GPUInfo(cpu, simulated)"
 
 
 class _MojoGPUInfoType:
@@ -5368,13 +5284,18 @@ def _mojo_simd_width_of(t):
 # that declared the trait (`struct S(DevicePassable):`, transitively).
 # Asking for the encoding size of anything else is a TypeError naming the
 # type, never a guessed number.
-# The scalar size table and pointer spellings live in the shared leaf
-# (`mojo/middle/device_encoding.py`) so the interpreter and the compiled
-# backend's part-3c validation size a type identically; the names here are
-# kept for the existing call sites below.
-_MOJO_SCALAR_SIZES_BY_NAME = _mojo_device_encoding.SCALAR_SIZES_BY_NAME
+_MOJO_SCALAR_SIZES_BY_NAME = {
+    'Bool': 1, 'Int8': 1, 'UInt8': 1, 'Float8_e3m4': 1,
+    'Int16': 2, 'UInt16': 2, 'Float16': 2, 'BFloat16': 2,
+    'Int32': 4, 'UInt32': 4, 'Float32': 4,
+    'Int': 8, 'UInt': 8, 'Int64': 8, 'UInt64': 8, 'Float64': 8,
+    'Int128': 16, 'UInt128': 16,
+    'Int256': 32, 'UInt256': 32,
+}
 
-_MOJO_POINTER_TYPE_NAMES = _mojo_device_encoding.POINTER_TYPE_NAMES
+_MOJO_POINTER_TYPE_NAMES = (
+    'UnsafePointer', 'MutUnsafePointer', 'ImmutUnsafePointer', 'DeviceBuffer',
+)
 
 
 def _mojo_device_type_name(t):
@@ -5493,10 +5414,23 @@ def _mojo_annotation_int(text, cls, what):
 
 def _mojo_split_annotation_args(inner):
     """Split a subscript's argument text on top-level commas (nested
-    brackets stay together, e.g. `SIMD[DType.float32, 4]`). The splitter
-    itself is the shared leaf's (`mojo/middle/device_encoding.py`), so
-    both engines cut an annotation the same way."""
-    return _mojo_device_encoding.split_annotation_args(inner)
+    brackets stay together, e.g. `SIMD[DType.float32, 4]`)."""
+    args = []
+    depth = 0
+    current = ''
+    for ch in inner:
+        if ch == '[':
+            depth += 1
+        elif ch == ']':
+            depth -= 1
+        if ch == ',' and depth == 0:
+            args.append(current.strip())
+            current = ''
+        else:
+            current += ch
+    if current.strip():
+        args.append(current.strip())
+    return args
 
 
 def _mojo_annotation_layout_size(text, cls, field_name):
@@ -5632,8 +5566,8 @@ class _MojoDeviceTypeEncoder:
     per interpreter (like `DeviceContext`'s constructor binding), shared
     by both module spellings."""
     def __init__(self):
-        # `_MojoTypeInfoFn` is the query shape the `size_of` builtin has:
-        # subscript in `[T]()` spelling, or call with a type/instance.
+        # `_MojoTypeInfoFn` is the same query shape the `size_of` builtin
+        # has: subscript in `[T]()` spelling, or call with a type/instance.
         self.size_of = _MojoTypeInfoFn(_mojo_device_encoding_size)
         self.device_encoding_size = self.size_of
         self.host_layout_size = _MojoTypeInfoFn(_mojo_host_layout_size)
@@ -5643,299 +5577,6 @@ class _MojoDeviceTypeEncoder:
         return 'DeviceTypeEncoder'
 
     __str__ = __repr__
-
-
-# --- enqueue-time argument validation (GPU offload validation part 3c) ---
-#
-# `ctx.enqueue_function[kernel](args...)` ships every argument to the device
-# as a closure capture, so the two elaboration-time constraints Modular's
-# `enqueue_function_device_passable_closure_arg_*` cases exercise are
-# answerable here, from the part-3b `DeviceTypeEncoder` size model above:
-#
-#   1. a capture's DEVICE ENCODING must be the encoding of the declared
-#      parameter type -- a Float32 where the kernel declares Int is not
-#      encodable as that argument type (`..._arg_error.mojo`), and
-#   2. a `DevicePassable` capture whose device encoding differs in size from
-#      its host layout would cross to the device truncated or padded, so the
-#      two sizes must agree (`..._arg_layout_error.mojo`'s "encodes to 16
-#      bytes but ... is 32 bytes", plus the host argument list as a hint).
-#
-# Both checks are deliberately CONSERVATIVE: an unannotated parameter, an
-# annotation this interpreter cannot resolve, or a value with no modelled
-# encoding is skipped rather than guessed at. A false diagnostic on a good
-# program would be worse than a missing one, and it is what keeps the
-# stdlib's own GPU kernels -- `enqueue_function[_kernel](Int64(...))`, a
-# DeviceBuffer passed to an `UnsafePointer` parameter -- launching normally.
-
-
-def _mojo_scalar_encoding_kind(t):
-    """'bool'/'int'/'uint'/'float' for a scalar type or scalar value, else
-    None. The size is compared separately; the kind is what stops a
-    same-width Float32 from being accepted where Int32 is declared."""
-    if t is bool or isinstance(t, bool):
-        return 'bool'
-    if t is int or isinstance(t, int):
-        return 'int'
-    if t is float or isinstance(t, float):
-        return 'float'
-    if isinstance(t, _MojoBoolType):
-        return 'bool'
-    if isinstance(t, _MojoIntType):
-        return 'int'
-    if isinstance(t, _MojoUIntType):
-        return 'uint'
-    if isinstance(t, _MojoScalarType):
-        if t._is_float:
-            return 'float'
-        if t.name == 'Bool':
-            return 'bool'
-        if t.name.startswith('UInt'):
-            return 'uint'
-        return 'int'
-    return None
-
-
-def _mojo_scalar_encoding_size(t):
-    """The byte size of a scalar `_mojo_scalar_encoding_kind` accepted, or
-    None when it is not modelled. A plain Python scalar VALUE carries no
-    width here (`Int8(5)` is just `5`), so its slice is unknown rather than
-    a guessed 8 -- see `_mojo_encoding_compatible`."""
-    if t is bool or isinstance(t, (bool, _MojoBoolType)):
-        return 1
-    if isinstance(t, _MojoScalarType):
-        return t.size_bytes
-    if isinstance(t, _MojoFloat8Value):
-        return 1
-    return None
-
-
-def _mojo_encoding_compatible(actual, expected):
-    """Whether a capture's device encoding `actual` is encodable as the
-    declared type's `expected`. Delegates to the shared leaf
-    (`mojo/middle/device_encoding.py`) so the interpreter and the compiled
-    backend apply one compatibility rule: same kind of thing is required,
-    and for a scalar the KIND is decisive while a size is required to
-    match only when both sides state one -- an argument's plain-Python
-    scalar value has no width to compare, so an `Int8(5)` capture must
-    not be refused because the value looks eight bytes wide."""
-    return _mojo_device_encoding.encoding_compatible(actual, expected)
-
-
-def _mojo_device_encoding_descriptor(t, _seen=None):
-    """A comparable description of the bytes `t` crosses to a device as:
-    ('scalar', kind, size), ('simd', kind, element_size, width),
-    ('pointer',), or ('struct', name, size) for an identity-encoded struct.
-    A struct that declares `comptime DeviceType` describes THAT type, which
-    is exactly the encoding a device sees. None when this interpreter cannot
-    model the value at all -- the caller then skips the check.
-
-    `_seen` breaks a `comptime DeviceType = Self` cycle back to the identity
-    encoding, the same fallback `_mojo_device_encoding_size` uses."""
-    t = _mojo_device_resolve_type(t)
-    if isinstance(t, _MojoSIMD):
-        return _mojo_device_encoding_descriptor(_MojoSIMDCtor(t.dtype, t.width))
-    if isinstance(t, _MojoSIMDCtor):
-        kind = _mojo_scalar_encoding_kind(t.dtype)
-        if kind is None:
-            return None
-        return ('simd', kind, _mojo_scalar_encoding_size(t.dtype), int(t.width))
-    if isinstance(t, (_MojoUnsafePointerType, _MojoPointer)):
-        return ('pointer',)
-    kind = _mojo_scalar_encoding_kind(t)
-    if kind is not None:
-        return ('scalar', kind, _mojo_scalar_encoding_size(t))
-    if isinstance(t, MojoClass):
-        if _seen is None:
-            _seen = []
-        if 'DeviceType' in t.comptime_aliases and id(t) not in _seen:
-            return _mojo_device_encoding_descriptor(
-                t.comptime_aliases['DeviceType'], _seen + [id(t)])
-        try:
-            return ('struct', t.name, _mojo_host_layout_size(t))
-        except TypeError:
-            return None
-    return None
-
-
-def _mojo_function_type_scopes(fn):
-    """The scopes an annotation on `fn` resolves against, nearest first:
-    the scope the function was defined in, then the interpreter's globals
-    (where the builtin scalar types live)."""
-    scopes = []
-    closure = getattr(fn, 'closure_scope', None)
-    if closure is not None:
-        scopes.append(closure)
-    interpreter = getattr(fn, '_interp', None)
-    if interpreter is not None:
-        scope = getattr(interpreter, 'scope', None)
-        if scope is not None:
-            scopes.append(scope)
-    return scopes
-
-
-def _mojo_lookup_type_name(name, scopes):
-    """The value `name` is bound to in the first scope that has it, or
-    None. `Scope.get` raises NameError (rather than answering None) for a
-    miss, so an unbound name is caught and the next scope tried."""
-    for scope in scopes:
-        try:
-            return scope.get(name)
-        except NameError:
-            continue
-    return None
-
-
-def _mojo_resolve_annotation_value(text, scopes):
-    """The type object an annotation spells, or None when it cannot be
-    resolved here. Handles a bare name (`Int`, a struct), a dotted member
-    (`DType.float32`), and a bracketed application (`SIMD[DType.float32, 4]`,
-    `UnsafePointer[Int, MutAnyOrigin]`)."""
-    if not isinstance(text, str):
-        return None
-    text = text.strip()
-    bracket = text.find('[')
-    if bracket >= 0 and text.endswith(']'):
-        owner = _mojo_resolve_annotation_value(text[:bracket], scopes)
-        if owner is None:
-            return None
-        values = []
-        for arg in _mojo_split_annotation_args(text[bracket + 1:-1]):
-            value = _mojo_resolve_annotation_value(arg, scopes)
-            if value is None:
-                # A comptime count/bit-width argument (`4`), not a type.
-                try:
-                    value = int(arg.strip())
-                except ValueError:
-                    value = arg
-            values.append(value)
-        try:
-            if len(values) == 1:
-                return owner[values[0]]
-            return owner[tuple(values)]
-        except (TypeError, KeyError, IndexError, ValueError):
-            return owner
-    if '.' in text:
-        head, tail = text.split('.', 1)
-        owner = _mojo_resolve_annotation_value(head, scopes)
-        if owner is None:
-            return None
-        return getattr(owner, tail.strip(), None)
-    return _mojo_lookup_type_name(text, scopes)
-
-
-def _mojo_annotation_device_encoding(text, scopes):
-    """The device encoding descriptor of an annotation's type, or None when
-    the annotation does not resolve to something this engine can model."""
-    resolved = _mojo_resolve_annotation_value(text, scopes)
-    if resolved is None:
-        return None
-    return _mojo_device_encoding_descriptor(resolved)
-
-
-def _mojo_declared_positional_params(kernel):
-    """`kernel`'s declared positional parameter names, in order, up to the
-    first `*` (a variadic catch-all or a bare keyword-only separator). An
-    argument past that point has no single declared type to compare with."""
-    names = []
-    params = getattr(kernel, 'params', None)
-    if not params:
-        return names
-    for param in params:
-        if not isinstance(param, str) or param.startswith('*'):
-            break
-        names.append(param)
-    return names
-
-
-def _mojo_host_args_hint(args, kwargs):
-    """The `host_args=(...)` list of the enqueue's argument types, the hint
-    the layout diagnostic carries so the offending capture is identifiable
-    when several arguments are passed."""
-    parts = []
-    for value in args:
-        parts.append(_mojo_device_type_name(value))
-    for name in kwargs:
-        parts.append(name + '=' + _mojo_device_type_name(kwargs[name]))
-    if len(parts) == 1:
-        return 'host_args=(' + parts[0] + ',)'
-    return 'host_args=(' + ', '.join(parts) + ')'
-
-
-def _mojo_check_enqueue_layout(value, index, kernel_name, args, kwargs):
-    """The `..._arg_layout_error` constraint: a DevicePassable struct whose
-    DEVICE encoding size differs from its HOST layout size would arrive on
-    the device with bytes missing or invented, so the enqueue is refused
-    before the launch. Scalars, pointers and identity-encoded structs have
-    equal sizes and fall straight through."""
-    t = _mojo_device_resolve_type(value)
-    if not isinstance(t, MojoClass):
-        return
-    if not _mojo_is_device_passable(t):
-        return
-    try:
-        device = _mojo_device_encoding_size(t)
-        host = _mojo_host_layout_size(t)
-    except TypeError:
-        return
-    if device == host:
-        return
-    raise RuntimeError(
-        f"constraint failed: argument #{index} of '{kernel_name}' "
-        f"('{t.name}') encodes to {device} bytes but the host layout is "
-        f"{host} bytes; {_mojo_host_args_hint(args, kwargs)}")
-
-
-def _mojo_check_enqueue_arguments(kernel, args, kwargs):
-    """Validate an `enqueue_function[kernel](...)` call's captures before a
-    single simulated thread runs (the launch must not start on an argument
-    the device cannot accept). Raises the interpreter's `constraint failed`
-    diagnostic for a PROVABLE violation and returns None otherwise; a
-    kernel whose declaration is not visible here (a bound method, a
-    compiled-kernel value) is left unchecked."""
-    if not isinstance(kernel, MojoFunction):
-        return
-    scopes = _mojo_function_type_scopes(kernel)
-    if not scopes:
-        return
-    declared = _mojo_declared_positional_params(kernel)
-    param_types = getattr(kernel, 'param_types', None) or {}
-    kernel_name = getattr(kernel, 'name', None) or '<kernel>'
-    checked = []
-    index = 0
-    while index < len(args) and index < len(declared):
-        checked.append((index, declared[index], args[index]))
-        index += 1
-    for position in range(len(declared)):
-        name = declared[position]
-        if name in kwargs:
-            checked.append((position, name, kwargs[name]))
-    for index, param_name, value in checked:
-        # The layout constraint is a property of the CAPTURE itself (its
-        # device encoding vs its host bytes), so it holds whether or not the
-        # parameter is annotated.
-        _mojo_check_enqueue_layout(value, index, kernel_name, args, kwargs)
-        annotation = param_types.get(param_name)
-        if not annotation:
-            continue
-        expected = _mojo_annotation_device_encoding(annotation, scopes)
-        if expected is None:
-            continue
-        arg_type = _mojo_device_resolve_type(value)
-        if isinstance(arg_type, MojoClass) and not _mojo_is_device_passable(arg_type):
-            raise RuntimeError(
-                f"constraint failed: argument #{index} of '{kernel_name}' "
-                f"('{_mojo_device_type_name(arg_type)}') is not encodable as "
-                f"the declared function argument type '{annotation}': it "
-                f"does not conform to DevicePassable")
-        actual = _mojo_device_encoding_descriptor(arg_type)
-        if actual is None:
-            continue
-        if not _mojo_encoding_compatible(actual, expected):
-            raise RuntimeError(
-                f"constraint failed: argument #{index} of '{kernel_name}' "
-                f"of type '{_mojo_device_type_name(arg_type)}' is not "
-                f"encodable as the declared function argument type "
-                f"'{annotation}'")
 
 
 class _MojoCompilationTarget:
@@ -6422,6 +6063,39 @@ class MojoTemplate:
         return (f"Template(strings={self.strings}, "
                 f"interpolations={self.interpolations})")
 
+    def to_string(self, interpreter) -> str:
+        """Evaluate the template to a string using the given interpreter."""
+        # Evaluate each interpolation and build the final string
+        # self.strings and self.interpolations are tuples that alternate
+        # self.strings[0] is the first literal, then interpolation[0], then strings[1], etc.
+        parts = []
+        for i in range(len(self.strings)):
+            # Add the literal string part
+            parts.append(self.strings[i])
+            # Add the interpolation if there is one
+            if i < len(self.interpolations):
+                interp = self.interpolations[i]
+                # Evaluate the interpolation value
+                value = interp.value
+                # If the value is another MojoTemplate, evaluate it recursively
+                if isinstance(value, MojoTemplate):
+                    value = value.to_string(interpreter)
+                # Apply conversion
+                conv = getattr(interp, 'conversion', None)
+                spec = getattr(interp, 'format_spec', '')
+                if conv == 'r':
+                    display = repr(value)
+                elif conv == 'a':
+                    from myinterpreter import _ascii_repr
+                    display = _ascii_repr(value)
+                else:
+                    display = str(value)
+                # Apply format spec
+                if interp.format_spec:
+                    display = self._apply_fstring_format_spec(display, interp.format_spec)
+                parts.append(display)
+        return ''.join(parts)
+    
     def __repr__(self):
         return str(self)
     
@@ -7428,19 +7102,7 @@ class Interpreter:
         # Modular's public `max.gpu.host` spelling is canonicalised to
         # `std.gpu.host` by the PARSER (`module_aliases.py`), so both this
         # shim branch and the compiled backend's shim see one spelling.
-        # The per-architecture descriptor submodule: `A100` is a real
-        # descriptor (not the auto-stub integer `0` an unknown name binds to).
-        if module_name == 'std.gpu.host.info':
-            if module_name in cache:
-                return cache[module_name]
-            namespace = types.SimpleNamespace(
-                GPUInfo=self.scope.get('GPUInfo'),
-                A100=_MOJO_A100,
-            )
-            cache[module_name] = namespace
-            return namespace
-
-        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.id'):
+        if module_name in ('std.gpu', 'std.gpu.host', 'std.gpu.host.info', 'std.gpu.id'):
             if module_name in cache:
                 return cache[module_name]
             namespace = types.SimpleNamespace(
@@ -8446,48 +8108,9 @@ class Interpreter:
                          comptime_aliases=comptime_aliases, static_methods=static_methods,
                          class_methods=class_methods, def_scope=self.scope,
                          keywords=kw_dict)
-        self._record_dataclass_eq(cls, node, base_classes, actual_fields)
         cls = self._apply_function_decorators(node, cls)
         self.scope.define(node.name, cls)
         return cls
-
-    def _record_dataclass_eq(self, cls, node, base_classes, actual_fields):
-        """Record `cls`'s dataclass eq/hash spec in _DATACLASS_EQ_SPECS when it
-        is decorated `@dataclass` with eq=True.
-
-        The field list is CPython's: fields inherited from dataclass bases
-        first, then the class's own annotated fields in declaration order (a
-        bare `NAME = value` class attribute is not a field). `eq=False` keeps
-        identity equality, as CPython does."""
-        dc_decorator = None
-        for d in getattr(node, 'decorators', None) or []:
-            if _decorator_dotted_name(d) in _DATACLASS_DECORATORS:
-                dc_decorator = d
-                break
-        if dc_decorator is None:
-            return
-        opts = {}
-        if isinstance(dc_decorator, N.CallExpr):
-            for kw_name, kw_expr in dc_decorator.kwargs:
-                opts[kw_name] = bool(self.eval_expr(kw_expr))
-        if not opts.get('eq', True):
-            return
-        names = []
-        for base in base_classes:
-            base_spec = _DATACLASS_EQ_SPECS.get(id(base))
-            if base_spec is not None:
-                names.extend(n for n in base_spec[0] if n not in names)
-        for f in actual_fields:
-            if self._is_instance(f, 'VarDecl'):
-                field_name = f.name
-            elif (self._is_instance(f, 'AssignStmt') and f.type_ann is not None
-                    and self._is_instance(f.target, 'IdentExpr')):
-                field_name = f.target.name
-            else:
-                continue
-            if field_name not in names:
-                names.append(field_name)
-        _DATACLASS_EQ_SPECS[id(cls)] = (tuple(names), opts.get('frozen', False))
 
     def execute_TraitDef(self, node):
         """Traits are a compile-time/structural-typing construct (bound
@@ -10585,9 +10208,11 @@ class Interpreter:
                 if is_selfdoc:
                     conv = 'r' if not spec else ''
                 
-                # A nested MojoTemplate value is formatted as an object (its
-                # repr via str()/repr() below), matching CPython's Template.
-
+                # If the value is a MojoTemplate, keep it as is (will be evaluated later)
+                # The outer template's to_string method will handle nested templates
+                # if isinstance(value, MojoTemplate):
+                #     value = value.to_string(self)
+                
                 # Apply conversion if specified
                 if conv == 'r':
                     display_value = repr(value)
@@ -10738,10 +10363,10 @@ class Interpreter:
         # and silently fail once compiled.
         expr_text, conv, spec = self._split_fstring_field(field)
         value = self._eval_fstring_expr(expr_text)
-        # A MojoTemplate is NOT rendered here: like CPython's Template (which
-        # defines only __repr__), str()/repr() of it is its
-        # Template(strings=..., interpolations=...) text, so the field
-        # formats the object itself, exactly as str(t) does.
+        # Handle MojoTemplate objects by converting to string
+        from myinterpreter import MojoTemplate
+        if isinstance(value, MojoTemplate):
+            value = value.to_string(self)
         if conv == 'r':
             text = repr(value)
         elif conv == 'a':

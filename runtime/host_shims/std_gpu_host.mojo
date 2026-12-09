@@ -15,11 +15,14 @@ using them is a compile error rather than a silent no-op. That is part 3's
 work (MAX host runtime), not part 3a's; part 3a's contract is only that the
 `max.gpu.host` import RESOLVES and the host types are constructible.
 
-Supported spellings on the compiled path: `from max.gpu.host import NAME`
-and the plain `import max.gpu.host as m` + `m.NAME`. The compiled backend
-inlines a shim source in both forms (a host shim is in-tree source, keyed
-by `module_loader.host_shim_source`, not a stdlib-dylib member), so field
-stores and methods are the real definitions either way.
+Supported spelling on the compiled path: `from max.gpu.host import NAME`.
+The compiled backend inlines a `from ... import` of a shim source, so field
+stores and methods are the real definitions. A plain
+`import max.gpu.host as m` still reaches this module as an "uncompiled
+module" marker and its attribute access is REFUSED loudly at run time
+(`module 'std.gpu.host' is not compiled into this binary`); that is the
+general plain-import-of-a-host-shim gap (see
+bugs/GPU_host_shim_plain_import_not_inlined.md), not a silent value.
 """
 
 
