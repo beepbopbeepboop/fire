@@ -2233,6 +2233,24 @@ def _cpp_dyn_call_expr(gen, e):
                  or e.func.name in getattr(gen, '_cpp_unpacked_call_words', ()))):
         return None
     _fname = e.func.name
+    # Inside a coroutine body a string argument does not survive this
+    # packing: it travels as an int-kinded word, and the callee that takes
+    # `char *` reads it back as a number (`await cb("exited", 7)` through a
+    # captured callable printed `4335942120 7`). Refuse it honestly until the
+    # packing carries string-kinded slots (see
+    # bugs/CODEGEN_dyn_call_string_argument_packing.md). Synchronous callers
+    # keep their existing behaviour.
+    if gen._cpp_emit_kind == 'async':
+        for _sa in e.args:
+            if isinstance(_sa, gimple_ctypes.UnaryOp) and _sa.op in ('*', '**'):
+                continue
+            _sct = _cpp_receiver_ctype(gen, _sa) or _cpp_expr_static_ctype(gen, _sa)
+            if isinstance(_sa, gimple_ctypes.StringLiteral) or (
+                    _sct is not None and gimple_ctypes.TypeLattice.is_cstr(_sct)):
+                raise gimple_exprtypes._UnsupportedGeneratorShape(
+                    f"a call through the callable value {_fname!r} passes a "
+                    "string argument inside a coroutine body, which the dynamic-"
+                    "call packing does not deliver yet")
     parts = []
     for _fa in e.args:
         _op = _fa.operand if (isinstance(_fa, gimple_ctypes.UnaryOp)
@@ -3430,6 +3448,17 @@ def _cpx_ident_expr(gen, e) -> Ex:
     # name and answer the same `<base>_start` word the defining name
     # answers — the runtime's signature table is keyed by that word, so a
     # call through the value works unchanged.
+    # A compiled top-level ASYNC function referenced as a value (`run_cb(on_exit,
+    # ...)`, an argument to a coroutine's own awaited call): its word is the
+    # `<base>_start` address, exactly as for a generator above and as
+    # `calls_shared._callable_value_symbol` answers it on the C side. Without
+    # this the bare name fell through to a module-global field that does not
+    # exist (`struct _root_toplev has no member named 'on_exit'`).
+    if (gen._cpp_declared is not None
+            and e.name not in gen._cpp_declared):
+        _aa_base = ((gen._async_api or {}).get(e.name) or {}).get('base')
+        if _aa_base:
+            return ex_text(f"(int64_t)(intptr_t)(void *){_aa_base}_start")
     if (gen._cpp_declared is not None
             and e.name not in gen._cpp_declared):
         _ia_target = getattr(gen, '_cpp_import_fn_aliases', {}).get(e.name)
@@ -7244,6 +7273,26 @@ def _cpp_async_call_args(gen, args, api, receiver: str | None = None) -> str:
     return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, args[n_fixed:])])
 
 
+def _cpp_async_capture_args(gen, api, skip: int = 0) -> list:
+    """C argument texts for the trailing captured free variables of a compiled
+    async callee's unit: `api['captures']` past its first `skip` entries (the
+    comptime bracket params, which come first in `extra_captures`).
+
+    Every capture is passed BY VALUE, read by name in the awaiting scope. A
+    mutably captured variable needs its address passed instead, which this
+    coroutine emitter does not produce yet, so it is refused here rather than
+    passed as a value the callee would dereference."""
+    _mut = api.get('mut_capture_names') or frozenset()
+    out = []
+    for _cap_name, _cap_ctype in (api.get('captures') or [])[skip:]:
+        if _cap_name in _mut:
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                f"awaiting a compiled async callee that mutably captures "
+                f"{_cap_name!r} is not supported in a coroutine body")
+        out.append(gen._cpp_expr(gimple_ctypes.IdentExpr(name=_cap_name)))
+    return out
+
+
 def _cpp_agen_word_receiver(gen, recv) -> bool:
     """True when `recv` is a word-typed async generator value: a local whose
     declared ctype is int64_t, or `<obj>.<field>` where the field of the
@@ -7449,6 +7498,14 @@ def _cpx_await_expr(gen, e) -> Ex:
                                         break
                     except Exception:
                         pass
+        if api_hit is None and getattr(gen, '_cpp_async_unit_name', None):
+            # An `async def` nested directly in THIS coroutine's own function
+            # (`async def run_cb(...): async def _ex(...): ...; await _ex(...)`).
+            # Registered by _compile_nested_async_functions under the qualified
+            # key `<enclosing>::<nested>`, where <enclosing> is the function
+            # whose body is being emitted now.
+            api_hit = (getattr(gen, '_nested_async_api', None) or {}).get(
+                f"{gen._cpp_async_unit_name}::{tname}")
         if api_hit is not None:
             # The callee's own cpp unit (promise/handle/task/`_impl`/
             # `_Awaiter` — see _gen_cpp_async_unit) must already have
@@ -7459,7 +7516,16 @@ def _cpx_await_expr(gen, e) -> Ex:
             # Step H: thread the call's own argument expressions through
             # to `{callee_base}_impl(...)`, packing a `*args` tail into the
             # callee's `MojoList *` slot (see _cpp_async_call_args).
-            call_args = _cpp_async_call_args(gen, target.args, api_hit)
+            # The unit's signature is `fn.params` THEN `extra_captures`
+            # (see _gen_cpp_async_unit), so a nested async callee that
+            # captures free variables takes them as trailing arguments.
+            # Forward them here exactly as the bracket-call branch below
+            # does -- dropping them left `_impl` reading garbage (a silent
+            # miscompile: `await inner(x)` printed `(null) 0` for a
+            # captured string and int).
+            call_args = ', '.join(
+                x for x in [_cpp_async_call_args(gen, target.args, api_hit),
+                            *_cpp_async_capture_args(gen, api_hit)] if x)
             return _coawait_ex(f"{callee_base}_Awaiter{{{callee_base}_impl ({call_args}).h}}")
         # api_hit is None: the callee is NOT a compiled async function this
         # module knows by name. If it IS a word-typed callable parameter (or
@@ -7546,8 +7612,7 @@ def _cpx_await_expr(gen, e) -> Ex:
                     _bc9_args.append(gen._cpp_expr(_bc9_a))
                 for _bc9_e in _bc9_elems:
                     _bc9_args.append(gen._cpp_expr(_bc9_e))
-                for _bc9_cap_name, _bc9_cap_ctype in _bc9_api['captures'][len(_bc9_cps):]:
-                    _bc9_args.append(gen._cpp_expr(gimple_ctypes.IdentExpr(name=_bc9_cap_name)))
+                _bc9_args.extend(_cpp_async_capture_args(gen, _bc9_api, skip=len(_bc9_cps)))
                 _bc9_base = _bc9_api['base']
                 _bc9_joined = ', '.join(_bc9_args)
                 return _coawait_ex(f"{_bc9_base}_Awaiter"

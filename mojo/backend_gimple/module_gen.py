@@ -23061,7 +23061,20 @@ def gen_module_impl(self, stmts: list):
         # Idempotent, so a double application is a no-op.
         gimple_gen_coro.hoist_awaits_from_call_args(s)
         self._normalize_await_kwargs(s.body)
-        if not _async_quick_eligible(s, frozenset(self._async_api.keys())):
+        # An `async def` nested INSIDE this async function is compiled
+        # (with its captured free variables threaded as trailing
+        # parameters) BEFORE this function, so that the `await <nested>(...)`
+        # in this body resolves to a registered unit. Left to pass 2 it was
+        # compiled as a stand-alone unit with no captures, and its free
+        # names silently read as 0.
+        self._compile_nested_async_functions(s, _async_fns)
+        # The nested units this body may await are known callees too, so
+        # they count toward the eligibility pre-filter alongside the
+        # module's own async functions.
+        _known_async = set(self._async_api.keys()) | {
+            _k.split('::', 1)[1] for _k in self._nested_async_api
+            if _k.startswith(s.name + '::')}
+        if not _async_quick_eligible(s, frozenset(_known_async)):
             continue
         try:
             cpp_text, value_ctype, base, param_ctypes = self._gen_cpp_async_unit(s)
@@ -23088,11 +23101,13 @@ def gen_module_impl(self, stmts: list):
         _async_fns.pop(id(s), None)
     _nested_in_fn_ids: set = set()
     for _st in stmts:
-        if not (isinstance(_st, FunctionDef)
-                and id(_st) not in _async_fns
-                and id(_st) not in _generator_fns):
+        # Every ordinary top-level function's nested defs belong to the
+        # nested-closure pass, async enclosing functions included. Only
+        # the BODY is walked, so an async top-level function is not
+        # claimed as "nested" in its own right.
+        if not (isinstance(_st, FunctionDef) and id(_st) not in _generator_fns):
             continue
-        for _nf in _walk_ast(_st):
+        for _nf in _walk_ast(_st.body):
             if isinstance(_nf, FunctionDef):
                 _nested_in_fn_ids.add(id(_nf))
     for _st in stmts:

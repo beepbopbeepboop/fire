@@ -3017,6 +3017,10 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # emitter path never sets (unlike ordinary gen_func/gen_stmt
     # compiles) -- see that AwaitExpr case's own comment.
     gen._cpp_async_enclosing_scope = enclosing_scope
+    # The name of the function whose body this unit emits (`fn` itself, not
+    # its enclosing scope). `_cpx_await_expr` keys a nested `async def` that
+    # this body awaits by `<this name>::<nested>` in `_nested_async_api`.
+    gen._cpp_async_unit_name = fn.name
     gen._cpp_declared = declared
     # Names this unit declared with C++ `auto` (a self-recursive
     # generator's loop target): they have no ctype in `declared`, but a
@@ -3116,6 +3120,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         gen._cpp_gen_self_struct = None
         gen._cpp_gen_self_fields = None
         gen._cpp_async_enclosing_scope = None
+        gen._cpp_async_unit_name = None
         gen._cpp_declared = None
         gen._cpp_func_scope_decls = None
         gen._cpp_list_local_elem_types = {}
@@ -4060,6 +4065,25 @@ def _compile_nested_async_functions(gen, outer_fn: gimple_ctypes.FunctionDef,
         _captures = gen._compute_nested_closure_captures(n, outer_scope)
         _mut_names = gen._mutated_free_names(n, {_cn for _cn, _ in _captures})
         eligible = gimple_exprtypes._async_quick_eligible(n, frozenset(gen._async_api.keys()))
+        # An enclosing parameter/local the scope resolver could not type (a
+        # `char *` parameter, say) is not threaded as a capture. Without
+        # refusing here the nested body would read that name as an unbound
+        # C identifier that silently evaluates to 0. Refuse this nested def
+        # honestly instead; it then stays unhandled and the module-wide
+        # unhandled-async net reports it.
+        _enclosing_names = ({_pn.lstrip('*') for _pn, _ in (outer_fn.params or [])}
+                            | gimple_codegen._declared_vars_body(outer_fn.body))
+        _own_names = ({_pn.lstrip('*') for _pn, _ in (n.params or [])}
+                      | gimple_codegen._declared_vars_body(n.body))
+        _captured = {_cn for _cn, _ in _captures}
+        _unthreaded = sorted(
+            ((gimple_exprtypes._used_idents_deep(n.body) - _own_names) & _enclosing_names) - _captured)
+        if _unthreaded and eligible:
+            gen._cpp_refusal_reasons.setdefault(n.name, (
+                f"nested async function {n.name!r} reads enclosing name(s) "
+                f"{_unthreaded} that the closure-capture resolver cannot thread "
+                "into its coroutine unit yet"))
+            eligible = False
         if eligible:
             try:
                 cpp_text, value_ctype, base, param_ctypes = \
