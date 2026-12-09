@@ -5747,9 +5747,8 @@ int mojo_list_contains_none(MojoList *l)
  * `in`, `count`, `index` and `remove` cannot disagree about a slot: `0`
  * counted the `None` slot of `[3, 0, 0, None]` before this
  * (containers/09_list_remove_index_count). */
-static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
+static int _slot_equals_int_as(MojoList *l, int64_t i, int64_t v, char k)
 {
-    char k = mojo_list_slot_kind(l, i);
     if (k == 'i' || k == 'b') return l->data[i] == v;
     if (k == 'd') {
         double d = mojo_double_from_bits(l->data[i]);
@@ -5759,19 +5758,28 @@ static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
     return 0;
 }
 
+static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
+{
+    return _slot_equals_int_as(l, i, v, mojo_list_slot_kind(l, i));
+}
+
 /* One slot against a DOUBLE needle, in the slot's own domain (the double
  * counterpart of _list_slot_equals_int; see mojo_list_contains_mixed_double for
  * the rules): an int slot is equal only when the needle is integral, in int64_t
  * range, and that integer is the slot's word; a double slot is ordinary
  * floating equality (NaN equals nothing); every other kind is never a number. */
-static int _list_slot_equals_double(MojoList *l, int64_t i, double v)
+static int _slot_equals_double_as(MojoList *l, int64_t i, double v, char k)
 {
-    char k = mojo_list_slot_kind(l, i);
     if (k == 'i')
         return v >= -9223372036854775808.0 && v < 9223372036854775808.0
                && (double)(int64_t)v == v && l->data[i] == (int64_t)v;
     if (k == 'd') return mojo_double_from_bits(l->data[i]) == v;
     return 0;
+}
+
+static int _list_slot_equals_double(MojoList *l, int64_t i, double v)
+{
+    return _slot_equals_double_as(l, i, v, mojo_list_slot_kind(l, i));
 }
 
 /* Remove slot `i`: the kinds row shifts with the data (see mojo_list_remove_none
@@ -5845,6 +5853,43 @@ int mojo_list_contains_mixed_double(MojoList *l, double v)
 {
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_double(l, i, v)) return 1;
+    return 0;
+}
+
+/* The kind of slot `i` in a list whose ELEMENT TYPE the codegen recorded as
+ * double. A list with a kinds row describes its own slots (a promoted literal
+ * `[1, 2.5]` marks its int slot 'i'), and a slot the row does not cover is the
+ * row's fallback as everywhere else. A list with NO row, whose element type is
+ * double, holds only doubles: a double appended to a row-less list stores its
+ * bits with no row (_list_append_described), so for THIS reader "no row" does
+ * not mean "all int" the way it does for an untyped one. Reading such a slot
+ * by the int fallback made `1 in ds` False for a list whose only slot is 1.0. */
+static char _list_slot_kind_in_double_list(MojoList *l, int64_t i)
+{
+    return mojo_list_get_kinds(l) ? mojo_list_slot_kind(l, i) : 'd';
+}
+
+/* `x in <list>` for an INT needle when the codegen knows the list's element
+ * type is double. Each slot is compared in its own domain (see
+ * _slot_equals_int_as); `1 in [1, 2.5]` and `1 in ds` for `ds == [1.0]` are
+ * True, as CPython's `==` says. */
+int mojo_list_contains_int_in_double_list(MojoList *l, int64_t v)
+{
+    for (int64_t i = 0; i < l->len; i++)
+        if (_slot_equals_int_as(l, i, v, _list_slot_kind_in_double_list(l, i)))
+            return 1;
+    return 0;
+}
+
+/* `x in <list>` for a DOUBLE needle when the codegen knows the list's element
+ * type is double. A row-less slot is a double, so it is compared by floating
+ * equality (`-0.0 in [0.0]` is True, as in CPython), not by the bits the word
+ * compare in mojo_list_contains_double used. */
+int mojo_list_contains_double_in_double_list(MojoList *l, double v)
+{
+    for (int64_t i = 0; i < l->len; i++)
+        if (_slot_equals_double_as(l, i, v, _list_slot_kind_in_double_list(l, i)))
+            return 1;
     return 0;
 }
 

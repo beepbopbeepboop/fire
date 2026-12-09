@@ -502,6 +502,67 @@ CASES = [
         "    print(s.rindex(\"b\"))",
         "    print(s.rindex(\"b\", 0, 3))",
         "    return 0")),
+
+    # ── a needle over a list whose element type is `double` ─────────────────
+    # (Membership over a double-element list, the symptom behind the
+    # in-membership-ignores-the-kinds-row defect; the int needle is the one that
+    # failed.) A heterogeneous
+    # literal promotes its element type to double, and an int-only list that
+    # gained a float via extend() is widened to double too. The needle then
+    # fell to mojo_list_contains_double, which bit-casts the int and compares
+    # WORDS: the int slot's word (1) never equals the needle's double bits, so
+    # `1 in [1, 2.5]` answered False where CPython's `==` says True. The
+    # runtime's per-slot compare (mojo_list_contains_mixed_int) is the right
+    # answer for every such list, so each shape is pinned here against CPython.
+    ("int-needle-promoted-double-list", _p(
+        "def main() -> Int:",
+        "    var xs = [1, 2.5]",
+        "    print(1 in xs)",
+        "    print(2 in xs)",
+        "    print(2.5 in xs)",
+        "    print(9 in xs)",
+        "    return 0")),
+    ("int-needle-literal-double-control", _p(
+        "def main() -> Int:",
+        "    var xs = [1, 2.5]",
+        "    print(1 in [1, 2.5])",
+        "    print(2.5 in [1, 2.5])",
+        "    print(9 in [1, 2.5])",
+        "    print(1 in xs)",
+        "    return 0")),
+    ("int-needle-uniform-int-control", _p(
+        "def main() -> Int:",
+        "    var xs = [1, 2]",
+        "    print(1 in xs)",
+        "    print(3 in xs)",
+        "    return 0")),
+    ("int-needle-extend-widened-double", _p(
+        "def main() -> Int:",
+        "    var xs = [1, 2]",
+        "    xs.extend([3.5])",
+        "    print(1 in xs)",
+        "    print(3.5 in xs)",
+        "    print(9 in xs)",
+        "    return 0")),
+    ("int-needle-homogeneous-double-control", _p(
+        "def main() -> Int:",
+        "    var ds = [1.5, 2.5]",
+        "    print(1 in ds)",
+        "    print(2 in ds)",
+        "    print(1.5 in ds)",
+        "    return 0")),
+    # The FLOAT needle over the same promoted list: a double needle was
+    # bit-compared against an int slot's word, so `1.0 in [1, 2.5]` was False.
+    # `-0.0 in [0.0]` pins the double-list compare as floating equality (CPython
+    # says True; the bits of -0.0 and 0.0 differ).
+    ("float-needle-promoted-double-list", _p(
+        "def main() -> Int:",
+        "    var xs = [1, 2.5]",
+        "    print(1.0 in xs)",
+        "    print(2.0 in xs)",
+        "    print(2.5 in xs)",
+        "    print(-0.0 in [0.0, 1.5])",
+        "    return 0")),
 ]
 
 
