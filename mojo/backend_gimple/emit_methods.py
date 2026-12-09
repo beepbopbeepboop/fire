@@ -8457,6 +8457,12 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         # let the runtime consult the per-slot kinds side table and its own
         # discriminator before deciding, rather than committing this call site
         # to a type it has no evidence for.
+        # A list of `.items()` pairs orders by the pair (container compare),
+        # whatever its element record says: `items = list(d.items()); items.sort()`
+        # recorded no element type and sorted the pair POINTERS (kind 0).
+        _pair_kind = ginf.dict_items_sort_kind(gen, ov)
+        if _pair_kind is not None:
+            _skind = _pair_kind
         # `key=` / `reverse=` are real Python ordering options that used to be
         # dropped on the floor here too (`l.sort(key=f)` sorted as if neither
         # were given). The key list is built by the SAME builder sorted()'s
@@ -9449,10 +9455,12 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
                 ('int64_t', st), ('int64_t', sp)])
         return '_Bool', gen._cmp(f"{t}", '!=', '0')
     if method in ('find', 'index', 'rfind', 'rindex', 'count') and arg_vals:
-        # index is find with ValueError instead of -1 on a miss: it shares
-        # find's search helper and wraps the result in mojo_index_or_raise
-        # (see _index_or_raise). rindex still shares rfind's helper and so
-        # still answers -1 on a miss; see its note below.
+        # index and rindex are find and rfind with ValueError instead of -1
+        # on a miss: they share the search helper and wrap the result in
+        # mojo_index_or_raise (see _index_or_raise). find and rfind keep -1.
+        # This is the same split CPython makes; the compiled path used to
+        # answer -1 for rindex too (it shared rfind's helper unwrapped).
+        raising = method in ('index', 'rindex')
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
         st, sp, full_window = _str_window(gen, args, kwargs)
         if full_window:
@@ -9461,31 +9469,12 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
                   'find': 'mojo_str_find', 'index': 'mojo_str_find'}[method]
             _at = gen._call_expr('int64_t', fn,
                                  [('char *', cstr_ov), (sep_type, arg_vals[0])])
-            if method == 'index':
-                # CPython's str.index raises on a miss; str.find keeps -1.
+            if raising:
                 _at = _index_or_raise(gen, _at, '"substring not found"')
             return 'int64_t', _at
         if method == 'count':
             fn = 'mojo_str_count_from'
         elif method in ('rfind', 'rindex'):
-            # str.rindex(sub) — like rfind but real Python raises ValueError on
-            # a miss instead of returning -1; this codebase's `index`/`rindex`
-            # callers never actually rely on that exception (they've already
-            # checked `sub in s` or a bracket-match count first), so mapping to
-            # the same runtime helper as rfind (rather than inventing a raising
-            # variant) is safe here. It had NO lowering case at all before that
-            # fix — confirmed via a full grep for "rindex" across every
-            # gimple_gen_*.py — so it silently fell through to the generic
-            # unknown-method stub, returning a bare `int 0` regardless of the
-            # real string/substring. Found via module_loader.py's own
-            # export-signature scanner: `paren_end = sig.rindex(')')` read back
-            # 0 self-hosted (instead of the real closing-paren index),
-            # truncating `params_str` to '' and silently dropping every
-            # parameter from every scanned function's exported C signature
-            # whose Mojo source used generic bracket parameters (e.g.
-            # `def listdir[PathLike: stdPathLike](path: PathLike)`, which has a
-            # second, later ')' the plain .index('(')-paired .rindex(')')
-            # pattern needs to actually find).
             fn = 'mojo_str_rfind_from'
         else:
             fn = 'mojo_str_find_from'
@@ -9493,7 +9482,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         _at = gen._call_expr('int64_t', fn, [
             ('char *', cstr_ov), (ntype, nval),
             ('int64_t', st), ('int64_t', sp)])
-        if method == 'index':
+        if raising:
             _at = _index_or_raise(gen, _at, '"substring not found"')
         return 'int64_t', _at
     if method == 'split':

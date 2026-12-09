@@ -58,7 +58,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
+| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling.md` | **unclaimed** | three generated proofs exceed the per-process `-M 6144` memory ceiling |
 
 ### `unclassified` — 1 document, 0 claimed

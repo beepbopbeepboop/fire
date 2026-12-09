@@ -2816,6 +2816,45 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
     _emit_cf(gen, kind, line, val, level - 1)
 
 
+def carry_dict_items_pair_shape(gen, dst: str, src: str) -> None:
+    """`dst` is a list of the same `.items()` PAIRS as `src`: copy the pair
+    shape across as ONE record -- the value type and both key sets together.
+
+    The KEY half travels with the value half: `_tuple_unpack_slot_elems` types
+    slot 0 `char *` exactly when the value record is present and NEITHER key
+    set is, so carrying `_dict_items_val_elems` alone turned a saved
+    `items = d.items()` over a tuple/bool/int-keyed dict into a str-keyed one
+    (slot 0 read through `mojo_list_get_str`; a `True` key came back as `1`).
+    The creation sites, the sorted() paths and every list-building copy
+    (`list(...)`, `tuple(...)`, a plain assignment) go through here, so a
+    new copy site cannot carry one half and not the other.
+    """
+    if src == dst:
+        return
+    if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
+        gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
+    if src in gen._dict_items_int_keys:
+        gen._dict_items_int_keys.add(dst)
+    if src in gen._dict_items_mixed_keys:
+        gen._dict_items_mixed_keys.add(dst)
+
+
+def dict_items_sort_kind(gen, name: str):
+    """The slot-kind constant that makes the runtime order a list of `.items()`
+    pairs by CONTAINER compare (MOJO_KIND_LIST), or None when `name` is not a
+    dict-items list.
+
+    A pair's elements are not a word the element type can describe -- the
+    items record holds the dict's VALUE type, not the list's element type --
+    so `_elem_of` cannot select the kind. Every sort consumer asks here: the
+    `.sort()` method arm and sorted()'s generic branch. CPython orders pairs
+    lexicographically, which is exactly the compare MOJO_KIND_LIST selects.
+    """
+    if name in gen._dict_items_val_elems:
+        return gimple_ctypes.TypeLattice.slot_kind_const('l')
+    return None
+
+
 def carry_value_info(gen, dst: str, src: str) -> None:
     """`dst` now holds the same VALUE as `src` (a plain copy, same declared
     type): everything this backend knows about the value is true of `dst`.
@@ -2905,22 +2944,7 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     # because a scalar elem type is replaced whole, never appended to.
     if src in gen._set_elem_kinds and dst not in gen._set_elem_kinds:
         gen._set_elem_kinds[dst] = gen._set_elem_kinds[src]
-    if src in gen._dict_items_val_elems and dst not in gen._dict_items_val_elems:
-        gen._dict_items_val_elems[dst] = gen._dict_items_val_elems[src]
-    # The KEY half of a dict-items pair list travels with the value half, as
-    # one record: `_tuple_unpack_slot_elems` types slot 0 `char *` exactly
-    # when the value record is present and NEITHER key set is, so carrying
-    # `_dict_items_val_elems` alone (the pre-2026-12-09 behaviour) turned a
-    # saved `items = d.items()` over a tuple/bool/int-keyed dict into a
-    # str-keyed one — slot 0 read through `mojo_list_get_str` handed the
-    # tuple's header bytes to `print` as text and a `True` key back as `1`,
-    # while the direct `for k, v in d.items():` loop (whose temp still had
-    # its key set) was correct. The creation sites and the keyed-sorted
-    # path already record/propagate all three together; a copy must too.
-    if src in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(dst)
-    if src in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(dst)
+    carry_dict_items_pair_shape(gen, dst, src)
     # The per-temp value record (mojo/middle/valueinfo.py): what KIND the word
     # is (plain int / erased pointer / dynamic word / box) and the facts that
     # are not a kind (tagged, per-slot kinds, an unknown-kind container). They

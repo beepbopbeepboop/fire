@@ -488,6 +488,20 @@ CASES = [
         "    print(s.find(\"z\"))",
         "    print(s.index(\"c\"))",
         "    return 0")),
+    # `rindex` is `index`'s mirror: a miss raises ValueError, and `rfind` on
+    # the same miss keeps answering -1. The compiled path answered -1 for
+    # rindex too (it shared rfind's helper, unwrapped).
+    ("str-rindex-miss-raises", _p(
+        "def main() -> Int:",
+        "    var s = \"abcabc\"",
+        "    try:",
+        "        print(s.rindex(\"z\"))",
+        "    except ValueError as e:",
+        "        print('substring miss raised')",
+        "    print(s.rfind(\"z\"))",
+        "    print(s.rindex(\"b\"))",
+        "    print(s.rindex(\"b\", 0, 3))",
+        "    return 0")),
 ]
 
 

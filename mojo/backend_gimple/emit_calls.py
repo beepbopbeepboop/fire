@@ -9390,16 +9390,8 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
     # slot types of a list of tuples ride along, so `for k, v in sorted(
     # d.items(), key=...)` unpacks with the same accessors `for k, v in
     # d.items()` does.
-    if av in gen._dict_items_val_elems:
-        gen._dict_items_val_elems[res] = gen._dict_items_val_elems[av]
-    # ...and the KEY half of the pair shape, on the same route: slot 0's
-    # accessor is decided from these two sets (`_tuple_unpack_slot_elems`), so
-    # a keyed sort of an int- or tuple-keyed `.items()` list must carry them or
-    # the unpack reads an integer key as a `char *`.
-    if av in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(res)
-    if av in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(res)
+    # (`carry_dict_items_pair_shape`: the value half and both key sets, as one.)
+    ginf.carry_dict_items_pair_shape(gen, res, av)
     if av in gen._nested_elem_types:
         gen._nested_elem_types[res] = gen._nested_elem_types[av]
     return 'MojoList *', res
@@ -9674,8 +9666,9 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             # above) and `sorted([(...)])` (a literal, told MOJO_KIND_LIST)
             # both sorted. CPython orders pairs lexicographically, which is
             # exactly the container compare MOJO_KIND_LIST selects.
-            if av in gen._dict_items_val_elems:
-                _ekind = gimple_ctypes.TypeLattice.slot_kind_const('l')
+            _pair_kind = ginf.dict_items_sort_kind(gen, av)
+            if _pair_kind is not None:
+                _ekind = _pair_kind
             t = gen._call_expr('MojoList *', 'mojo_sorted_kind',
                                [(at, av), ('int', _ekind)])
     # sorted() only reorders — the result keeps the input's element /
@@ -9689,12 +9682,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # the result as ONE record — value type and key sets together, the same
     # propagation the keyed path above does. Carrying the value half alone
     # would re-create the str-keyed misread of a tuple/bool key slot.
-    if av in gen._dict_items_val_elems:
-        gen._dict_items_val_elems[t] = gen._dict_items_val_elems[av]
-    if av in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(t)
-    if av in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(t)
+    ginf.carry_dict_items_pair_shape(gen, t, av)
     return 'MojoList *', t
 
 
@@ -10232,6 +10220,11 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
     # hash the word, never find the source, and the copy lost its element type
     # (`a == list((1, 2, 3))` compared with the 'unknown elements' code).
     _copy_src: str = ''
+    # The source's `.items()` pair shape, for BOTH constructors: a list OR a
+    # tuple of pairs is still a list of the same pairs. `_copy_src` cannot
+    # stand in for it -- it is list-only, because a tuple must be MARKED after
+    # the fill, and the `mojo_list_copy` shortcut returns before any mark.
+    _items_src: str = ''
     if kind == 'list' or kind == 'tuple':
         _ct, _cv = gen.lower_expr(_arg0)
         if gimple_ctypes.TypeLattice.is_list(_ct):
@@ -10241,6 +10234,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # itself with this ctype.
             _var_put(gen, _cv, _ct)
             _arg0 = gimple_ctypes.IdentExpr(_cv, node.line, node.col)
+            _items_src = _cv
             if kind == 'list':
                 _copy_src = _cv
         elif ((gen._get_actual_type(_ct, _cv) or _ct)
@@ -10278,6 +10272,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
         _cp = gen._call_expr('MojoList *', 'mojo_list_copy',
                              [('MojoList *', _copy_src)])
         gen._word_mark_slot_kinds(_cp)
+        ginf.carry_dict_items_pair_shape(gen, _cp, _items_src)
         return 'MojoList *', _cp
     gen.temp_counter += 1
     var = f"_ctor_elem{gen.temp_counter}"
@@ -10296,6 +10291,11 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
     compr = gimple_ctypes.Comprehension(kind=_compr_kind, element=gimple_ctypes.IdentExpr(var, node.line, node.col),
                            generators=[synth_gen], line=node.line, col=node.col)
     res_type, res = gen._lower_comprehension(compr)
+    # The comprehension rebuilds the pairs into a FRESH list, and its element
+    # record says nothing about them being `.items()` pairs: the pair shape is
+    # the source's, so it is copied across by hand (`list(d.items())` used to
+    # sort by pair POINTERS, kind 0, for every key domain).
+    ginf.carry_dict_items_pair_shape(gen, res, _items_src)
     # The two hand-offs below are on disjoint kinds — `_copy_src` is only
     # ever set for 'list' (see above), the marker only for 'tuple' — so
     # neither order could be observed; they are written kinds-alphabetical
