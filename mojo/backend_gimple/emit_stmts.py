@@ -8043,12 +8043,12 @@ def _raise_unpack_value_error(gen, msg: str) -> None:
     """Raise `ValueError(msg)` with `str(e)` EXACTLY `msg`.
 
     The runtime's `mojo_raise_unpack_error` helper builds the same two texts
-    and likewise stores the bare detail (the "ValueError: " prefix belongs
-    only to the uncaught form, rebuilt from the tag by `mojo_raise`'s
-    printer), so the two spellings agree on `str(e)`. This emits the same
-    sequence a program's own `raise ValueError("...")` lowers to
-    (`_gen_stmt_RaiseStmt`), which is prefix-free and keeps the message
-    owned for the handler."""
+    but prefixes them with "ValueError: " (its message slot is the
+    runtime-convention text), so `print(e)` on the compiled path printed
+    `ValueError: too many values to unpack (expected 2)` where CPython prints
+    `too many values to unpack (expected 2)`. This emits the same sequence a
+    program's own `raise ValueError("...")` lowers to (`_gen_stmt_RaiseStmt`),
+    which is prefix-free and keeps the message owned for the handler."""
     _mv = gen._call_expr('char *', 'mojo_str_dup_registered',
                          [('char *', gen._intern_string(
                              gimple_ctypes._c_escape(msg)))])

@@ -2116,9 +2116,8 @@ void        mojo_raise_key_error(char *key);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
  * mojo_raise_key_error above (typed via the class-name CRC32 tag).
- * `detail` is the bare message (`str(e)`), e.g. "'str' object is not
- * callable" — the class name appears only in the uncaught form.
- * Used by the codegen for a call on a non-callable
+ * `detail` is the text CPython puts after "TypeError: ", e.g. "'str' object
+ * is not callable". Used by the codegen for a call on a non-callable
  * attribute of a type whose attribute namespace it models as closed
  * (struct.Struct's `format`/`size`), which it previously answered with a
  * silent 0. */
@@ -2157,7 +2156,7 @@ void        mojo_raise_lookup_error(char *detail);
 /* Raises a real, catchable NotImplementedError for `detail` — the sixth typed
  * raiser, same mechanism and same tag derivation as the five above. */
 void        mojo_raise_not_implemented(char *detail);
-/* Raises a real, catchable ZeroDivisionError (bare detail "division by
+/* Raises a real, catchable ZeroDivisionError ("ZeroDivisionError: division by
  * zero") — the same mechanism and tag derivation as the raisers above. Reached
  * only through mojo_int_divisor below, which every integer `/`, `%` and `//`
  * lowering routes its divisor through. */

@@ -139,19 +139,18 @@ def test_gate_0751f8cb_gains_are_retargeted():
         repr crash by bare stem; that crash's doc was deleted with its fix
         (5f82916cc) after the gate ran, stranding the citation.
     Both citations now name the bug and its fix commit instead of the
-    deleted doc. The second bug doc stays in the queue — it is still an
-    open bug, so deleting it to make the ratchet green would be the shortcut
-    this pin exists to refuse. The first doc's own bug (the runtime-raised
-    exception's class-name prefix in `str(e)`) has since been fixed, so
-    that doc was deleted with its fix and only the second case remains
-    below. The deleted stems are assembled below so this file does not
-    itself become the next citation of either."""
+    deleted doc, and both bug docs stay in the queue — they are still open
+    bugs, so deleting them to make the ratchet green would be the shortcut
+    this pin exists to refuse. The deleted stems are assembled below so
+    this file does not itself become the next citation of either."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
     assert result.returncode == 0, \
         f'ratchet red after the 0751f8cb6b gains were retargeted:\n{result.stdout}{result.stderr}'
     cases = (
+        ('RUNTIME_type_error_str_includes_class_name',
+         'CODEGEN_none_add_maybe_none_slot_silent'),
         ('CODEGEN_subscript_uses_static_kind_on_extend_gained_row',
          'CODEGEN_rowless_all_int_list_generic_repr_crash'),
     )
