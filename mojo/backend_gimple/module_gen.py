@@ -22777,6 +22777,15 @@ def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list,
         gen._global_to_module[_cell] = _mod
         if _mod not in gen._module_globals:
             gen._module_globals[_mod] = []
+        # The paired inits table must gain the module too: creating only
+        # `_module_globals[mod]` here makes `gen_module_impl`'s guard
+        # (`if mod not in _module_globals`) skip creating
+        # `_module_global_inits[mod]`, and `_gmp_fill_missing_global_decls`
+        # then dies with `KeyError: '<mod>'` on the first global it fills
+        # (reached by any top-level mutable-container default in a module
+        # whose globals block runs after this registration).
+        if _mod not in gen._module_global_inits:
+            gen._module_global_inits[_mod] = {}
         gen._module_globals[_mod].append((_cell, _ctype, _ctype))
         gen._dflt_cells[id(_dv)] = (_ctype, f"_{_safe}_globals.{_cell}")
         _ln = getattr(fd, 'line', 0)
@@ -34469,6 +34478,11 @@ def gen_module_impl(self, stmts: list):
     current_mod_name = self.module_name if len(self.module_name) > 0 else "root"
     if current_mod_name not in self._module_globals:
         self._module_globals[current_mod_name] = []
+    # Independent of the guard above: `_gmi_register_mutable_default_cells`
+    # can pre-create the `_module_globals` entry for this module (a mutable
+    # container default cell), and the chained inits write in
+    # `_gmp_fill_missing_global_decls` needs its pair present regardless.
+    if current_mod_name not in self._module_global_inits:
         self._module_global_inits[current_mod_name] = {}
     # Set of composite "name\0ctype\0mtype" strings mirroring
     # `_module_globals[mod]`, so the registration loop below can test
