@@ -2599,8 +2599,7 @@ test('int64-native-arith', [PY, 'test_regress_int64_native_arith.py'],
      mem='tiny', cache=True, deps=['preflight'],
      extra=GIMPLE_SOURCES + ['test_regress_int64_native_arith.py'],
      desc='constant folding + fixed-width-evidenced native integer arithmetic; '
-          'unbounded-int sites keep the overflow-checked helpers',
-     disabled='bugs/gate-int64-native-arith.md')
+          'unbounded-int sites keep the overflow-checked helpers')
 
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '

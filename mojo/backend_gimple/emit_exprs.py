@@ -7929,6 +7929,16 @@ def _lbt_ordering_exact(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tup
     # CPython compares an int and a float exactly, and NaN is False for
     # every ordering.
     _olv, _orv = lv, rv
+    # A MAYBE-NONE word (a live-row slot read: `mojo_list_get_boxed` answers a
+    # raw int for an int slot and a None box for a None slot) is admitted to
+    # this arm. Its None box is answered first by `_none_arith_guard`, the
+    # TypeError CPython raises, so a None slot never compares as 0. Without
+    # this the `vals[0] > vals[1]` on `[2**53 + 1, 2.0**53]` fell to the
+    # generic tail and compared the ROUNDED values.
+    if gen._word_is_maybe_none(lv):
+        _olv = _none_arith_guard(gen, op, lv, _numeric_type_name(rt), 1)
+    if gen._word_is_maybe_none(rv):
+        _orv = _none_arith_guard(gen, op, rv, _numeric_type_name(lt), 0)
     if (gimple_ctypes.TypeLattice.is_double(lt)
             or gimple_ctypes.TypeLattice.is_c_float(lt)):
         _olv = gen._call_expr('int64_t', 'mojo_box_from_double',
@@ -8077,15 +8087,34 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # None box to 0 and keeps a double box as its address, so both answers
     # were wrong (measured: `contains_zero` in
     # flow/12_early_return_loop.py over `[None, 1]` and `[1, 0.0, 2]`).
+    # A boxed word beside a STATICALLY double operand is the same question:
+    # `vals[0] == 9007199254740992.0` on a mixed `[2**53 + 1, 2.0**53]` list
+    # reached the C `==` on the box's double read, which rounded the int slot
+    # and answered True. The double is boxed with `mojo_box_from_double`, so
+    # `mojo_box_eq` compares int against double exactly (CPython's rule). Only
+    # the boxed side may carry the word kinds; a str/container beside a double
+    # is not this arm, and both-double stays out.
+    _eq_dbl_l = (gimple_ctypes.TypeLattice.is_double(lt)
+                 or gimple_ctypes.TypeLattice.is_c_float(lt))
+    _eq_dbl_r = (gimple_ctypes.TypeLattice.is_double(rt)
+                 or gimple_ctypes.TypeLattice.is_c_float(rt))
+    _eq_side_ok_l = (_eq_dbl_l or gimple_ctypes.TypeLattice.is_word(lt)
+                     or gimple_ctypes.TypeLattice.is_int_word_or_bool(lt))
+    _eq_side_ok_r = (_eq_dbl_r or gimple_ctypes.TypeLattice.is_word(rt)
+                     or gimple_ctypes.TypeLattice.is_int_word_or_bool(rt))
     if (op in ('==', '!=')
-            and (gimple_ctypes.TypeLattice.is_word(lt)
-                 or gimple_ctypes.TypeLattice.is_int_word_or_bool(lt))
-            and (gimple_ctypes.TypeLattice.is_word(rt)
-                 or gimple_ctypes.TypeLattice.is_int_word_or_bool(rt))
+            and _eq_side_ok_l and _eq_side_ok_r
+            and not (_eq_dbl_l and _eq_dbl_r)
             and (gen._word_may_be_box(lv) or gen._word_is_tagged(lv)
                  or gen._word_may_be_box(rv) or gen._word_is_tagged(rv))):
-        _be_l = lv if gimple_ctypes.TypeLattice.is_word(lt) else gen._to_int64(lt, lv)
-        _be_r = rv if gimple_ctypes.TypeLattice.is_word(rt) else gen._to_int64(rt, rv)
+        if _eq_dbl_l:
+            _be_l = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
+        else:
+            _be_l = lv if gimple_ctypes.TypeLattice.is_word(lt) else gen._to_int64(lt, lv)
+        if _eq_dbl_r:
+            _be_r = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
+        else:
+            _be_r = rv if gimple_ctypes.TypeLattice.is_word(rt) else gen._to_int64(rt, rv)
         # An untyped list element read keeps its None as the box here (see the
         # subscript arm), so `items[i] == None` compares box with box.
         _keep_map = getattr(gen, '_untyped_keep_none', None) or {}
@@ -8258,8 +8287,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                  or gen._word_is_dyn(lv) or gen._word_is_dyn(rv))
             and not gen._is_none_literal(left_node)
             and not gen._is_none_literal(right_node)
-            and not (gen._word_is_refs_none(lv) or gen._word_is_maybe_none(lv)
-                     or gen._word_is_refs_none(rv) or gen._word_is_maybe_none(rv))
+            and not (gen._word_is_refs_none(lv) or gen._word_is_refs_none(rv))
             and not (gimple_ctypes.TypeLattice.is_cstr(lt) or gimple_ctypes.TypeLattice.is_cstr(rt)
                      or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(lv)))
                      or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(rv))))
