@@ -20718,7 +20718,29 @@ def gen_module_impl(self, stmts: list):
     for _cb_s in all_functions:
         if isinstance(_cb_s, FunctionDef):
             _caller_bodies.append((_as_str(_cb_s.name), _cb_s.body))
-    _caller_bodies.append((_TOPLEVEL_CALLER, stmts))
+    # Each struct method is its own caller, scanned with its own locals, named
+    # `Struct.method` so no free function can share the key. The `.` is what
+    # keeps it out of the free-caller copy in `_method_caller_bodies` below.
+    for _cb_st in all_structs_for_methods:
+        if isinstance(_cb_st, StructDef):
+            _cb_st = _as_structdef_node(_cb_st)
+            for _cb_m in _cb_st.methods:
+                _cb_m = _as_funcdef_node(_cb_m)
+                _caller_bodies.append(
+                    (f"{_as_str(_cb_st.name)}.{_as_str(_cb_m.name)}", _cb_m.body))
+    # The module-level entry covers only the module's OWN statements. Every
+    # function and method body has its own entry, scanned with that body's own
+    # locals. Handing the whole `stmts` list here made this entry re-walk every
+    # definition with ONE module-wide, name-keyed element map: a local `inputs:
+    # list[StackItem]` in one function then typed the bare `inputs` passed by
+    # a different function's `analyze_caches(inputs)` call, so that callee's
+    # parameter was recorded as `StackItem *` and its `i.name` read the wrong
+    # struct layout (Tools/cases_generator/analyzer.py's CacheEntry names
+    # came back as pointer bytes).
+    _caller_bodies.append((_TOPLEVEL_CALLER, [
+        _tl_s for _tl_s in stmts
+        if not isinstance(_tl_s, (FunctionDef, StructDef))
+    ]))
 
     # Pass 1.3e: struct-METHOD cross-call scalar contract — the same
     # unanimity-over-call-sites refinement Pass 1.3d below provides for
@@ -20775,6 +20797,8 @@ def gen_module_impl(self, stmts: list):
             m = _as_funcdef_node(m)
             _method_caller_bodies.append((f"{_as_str(s.name)}_{_as_str(m.name)}", _as_str(s.name), m.body))
     for name, body in _caller_bodies:
+        if '.' in name:
+            continue   # a `Struct.method` body: listed above with its struct
         _method_caller_bodies.append((name, None, body))
 
     # The method-call scalar observations, FLATTENED. This used to be
