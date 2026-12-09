@@ -3493,6 +3493,21 @@ def _emit_reflection_dispatch(self, parts):
                "       && mojo_is_tuple((MojoList *)(intptr_t)_e)\n"
                "       && mojo_list_len((MojoList *)(intptr_t)_e) == 2)\n"
                "        ? _mojo_repr_pair((MojoList *)(intptr_t)_e)\n"
+               # A ROW-LESS list's 0 slot is the INTEGER 0, not None. The
+               # all-'i' row invariant stores no row for an all-int list, and
+               # every path that puts a real None in a list records one ('n'
+               # via append_word/append_none, the literal's set_kinds, or a
+               # concat's propagated row), so a 0 in a list with NO row is an
+               # int. `_mojo_generic_elem_repr` answers "None" for a 0 -- the
+               # right guess for an 'o'/dynamic slot, but those carry a row
+               # (`_kinds` is set and an 'o' row is walked by the branch
+               # above), and wrong for a row-less int list codegen had no
+               # element type for -- a function's returned list, a nested
+               # comprehension result: `digits(0, [])` printed `[None]`
+               # (funcs/32, flow/28, containers/20, /39, classes/13). The
+               # `!_kinds` guard keeps this off every row-carrying list, so a
+               # genuine None (which always has one) still prints "None".
+               "        : (!_kinds && _e == 0) ? mojo_repr_int(0)\n"
                "        : _mojo_generic_elem_repr(_e);\n"
                "    _buf = mojo_str_cat_free(_buf, _es);\n"
                "    free(_es);\n"
