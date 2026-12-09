@@ -62,6 +62,18 @@ def _type_of(gen, name: str) -> str:
     # view every expression-type consumer still needs.
     return gimple_ctypes._elem_name(gen.var_types.get(name, 'int64_t'))
 
+def _is_stdlib_source(gen) -> bool:
+    """True when the module being compiled is a file under STDLIB_PATH (the
+    same prefix test `closures.py` uses to tell a stdlib file from a user's)."""
+    import os as _os
+    import module_loader as _ml
+    _path = getattr(gen, '_current_filename', '') or ''
+    if not _path:
+        return False
+    _pfx = _os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
+    return _os.path.abspath(str(_path)).startswith(_pfx)
+
+
 def _resolve_type(gen, ann: str | None) -> str:
     if ann == '_MojoFloat8Value':
         return 'int64_t'
@@ -87,6 +99,32 @@ def _resolve_type(gen, ann: str | None) -> str:
                 if not _ann_s:
                     break
             ann = _ann_s
+    # Scope of the generic-struct annotation materializer. It is for a USER
+    # module's own annotations (`def read(b: Box[Int])` where `Box` is the
+    # program's generic struct): without it the parameter erased to `int64_t`
+    # and `b.get()` read a dict-shaped fallback, so the program printed 0 with
+    # exit 0. A STDLIB source keeps `_mojo_type`'s answer: its annotations name
+    # imported generic structs whose elaboration is not part of that module's
+    # contract, and materializing them there recurses — measured:
+    # build_stdlib_dylib's module compile -> _resolve_type -> elaborate ->
+    # instantiate -> a nested module compile -> _resolve_type again, without
+    # end, on `import re`.
+    #
+    # The ERASED fat-pointer family (`Span`, `ImmSpan`, `MutSpan`,
+    # `StringSlice`) is also left alone: its mentions stay the builtin `Span *`
+    # C type, and the instance is recorded as a receiver by
+    # funcs_shared._erased_note_param_instance (decision A). Materializing it
+    # here turned `sort`'s `span: Span[T, origin]` into a struct pointer and
+    # the prelude sort printed its input unchanged.
+    if (isinstance(ann, str) and '[' in ann
+            and not _is_stdlib_source(gen)
+            and not any(re.search(r'(?<![\w.])' + _f + r'\s*\[', ann)
+                        for _f in gimple_ctypes.ERASED_SPAN_STRUCTS)):
+        _mg = getattr(gen, '_materialize_generic_struct_mentions', None)
+        if _mg is not None:
+            _mat = _mg(ann)
+            if _mat != ann:
+                ann = _mat
     # Cross-module collision, local-first: when THIS module defines a struct
     # under `ann`'s bare name and that struct is the collision LOSER (its C
     # name is qualified — recorded in `_local_cname_map`), a bare annotation

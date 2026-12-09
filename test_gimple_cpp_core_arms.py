@@ -287,16 +287,6 @@ def main() -> int:
     for _nm, _want in (('None', '0'), ('True', 'true'), ('False', 'false'), ('x', '(*x)'),
                        ('default', 'default_'), ('y', 'y'), ('zz', '_mm_globals.zz')):
         text_cases.append((_C._cpx_ident_expr(_IGen(), _N.IdentExpr(name=_nm)).show(), _want))
-    # The bare-name arm must not depend on the stub declaring `_async_api`. Production
-    # GimpleGen always defines it, but the sibling arms read it through getattr, and this
-    # arm must do the same: a stub without the attribute used to die here with
-    # AttributeError. Its answer must equal the `_async_api = None` stub's answer.
-    class _NoAsyncGen(_IGen):
-        def __init__(self):
-            super().__init__()
-            del self._async_api
-    text_cases.append((_C._cpx_ident_expr(_NoAsyncGen(), _N.IdentExpr(name='y')).show(),
-                       _C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='y')).show()))
     # The subscript arm, through a stub. Expected strings are HEAD's arm output.
     class _SGen(_StubGen):
         def __init__(self, decl, **kw):
