@@ -1023,6 +1023,7 @@ def run_tests():
                test_bracket_param_default_is_captured,
                test_comptime_rhs_misparse_is_refused,
                test_pep765_finally_loop_nesting,
+               test_pep765_recovery_does_not_leak_finally_context,
                test_comptime_type_constraint_ampersand):
         print(f"\n--- {fn.__name__}")
         fn()
@@ -1141,6 +1142,58 @@ def test_pep765_finally_loop_nesting():
         check("pep765_break_in_loop_in_nested_def_in_finally", True)
     except SyntaxError as e:
         check("pep765_break_in_loop_in_nested_def_in_finally", False, str(e))
+
+
+def test_pep765_recovery_does_not_leak_finally_context():
+    """A refused `finally` body must not leak its PEP 765 context into the
+    statements `parse_module(recover=True)` goes on to parse (the LSP's
+    diagnostic path).
+
+    `_parse_try` pushed its `_try_finally_stack` entry, parsed the finally
+    body, and popped it on the straight-line path only — so the very
+    SyntaxError the push exists to raise skipped the pop. At module level
+    (where no enclosing `_parse_funcdef` restore cleans up afterwards) the
+    stale entry then made `parse_module(recover=True)` refuse the NEXT,
+    perfectly legal loop's `break`/`continue` as though it were still
+    inside that finally: a file with one real PEP 765 error acquired a
+    second, spurious one, and the parser was left believing it was still
+    inside a finally at end of module. The entry now pops in a `finally:`,
+    the same pattern `_parse_funcdef`'s save/clear/restore already uses
+    for this stack.
+    """
+    src = ("for x in xs:\n"
+           "    try:\n"
+           "        pass\n"
+           "    finally:\n"
+           "        break\n"
+           "for z in zs:\n"
+           "    break\n")
+    p = N.Parser(N.py_tokenize(src))
+    stmts = p.parse_module(recover=True)
+    errors = [str(e) for e in getattr(p, "errors", [])]
+    check("pep765_recovery_records_only_the_real_error",
+          len(errors) == 1 and "'break' not allowed inside a 'finally' block" in errors[0],
+          repr(errors))
+    check("pep765_recovery_keeps_following_loop",
+          any(isinstance(s, N.ForStmt) for s in stmts), repr(stmts))
+    check("pep765_recovery_leaves_finally_stack_empty",
+          p._try_finally_stack == [], repr(p._try_finally_stack))
+
+    src = ("while x:\n"
+           "    try:\n"
+           "        pass\n"
+           "    finally:\n"
+           "        continue\n"
+           "while z:\n"
+           "    continue\n")
+    p = N.Parser(N.py_tokenize(src))
+    p.parse_module(recover=True)
+    errors = [str(e) for e in getattr(p, "errors", [])]
+    check("pep765_recovery_continue_records_only_the_real_error",
+          len(errors) == 1 and "'continue' not allowed inside a 'finally' block" in errors[0],
+          repr(errors))
+    check("pep765_recovery_continue_leaves_finally_stack_empty",
+          p._try_finally_stack == [], repr(p._try_finally_stack))
 
 
 
