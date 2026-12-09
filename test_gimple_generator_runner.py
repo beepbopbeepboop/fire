@@ -9980,6 +9980,101 @@ def main():
 main()
 """)
 
+    # The nested-tuple slot used as a VALUE, not only destructured
+    # (bug:CODEGEN_tagged_nested_tuple_slot_read_as_a_value). The producer's
+    # slot word is a private `[tag, word, ...]` pair list, so an ordinary use
+    # of the slot leaked the layout: printing `row` spelled `[0, 1, 0, 2]`
+    # instead of `(1, 2)`, and `a, b = row` read the 4-slot pair list as the
+    # tuple and raised ValueError. `_emit_generator_tuple_unpack` now converts
+    # the box ONCE into an ordinary tuple-marked `MojoList *`
+    # (`mojo_tagged_tuple_unbox`), so printing, `len`, iteration and
+    # destructuring are the plain tuple consumers.
+    test_generator_matches_cpython("nested_tuple_slot_prints_and_destructures_as_a_tuple", """\
+def gen():
+    yield ((1, 2), 'f1')
+
+def main():
+    for row, fname in gen():
+        print(row, fname)
+        a, b = row
+        print(a, b)
+        print(len(row))
+main()
+""", """\
+def gen():
+    yield ((1, 2), 'f1')
+
+def main():
+    for row, fname in gen():
+        print(row, fname)
+        a, b = row
+        print(a, b)
+        print(len(row))
+main()
+""")
+
+    # The same VALUE view when the inner kinds (and the arity, via the
+    # `scan_opcodes` case above) vary per site: a str, a float, a None and a
+    # nested list must each keep its own kind through print, `len`,
+    # iteration and a destructuring bind.
+    test_generator_matches_cpython("nested_tuple_slot_value_view_mixed_kinds", """\
+def gen():
+    yield (1, 2), 'a'
+    yield ('x', 2.5), 'b'
+    yield (None, [1, 2]), 'c'
+
+def main():
+    for row, tag in gen():
+        print(row, tag)
+        print(len(row))
+        for x in row:
+            print(x)
+        a, b = row
+        print(a, b)
+main()
+""", """\
+def gen():
+    yield (1, 2), 'a'
+    yield ('x', 2.5), 'b'
+    yield (None, [1, 2]), 'c'
+
+def main():
+    for row, tag in gen():
+        print(row, tag)
+        print(len(row))
+        for x in row:
+            print(x)
+        a, b = row
+        print(a, b)
+main()
+""")
+
+    # The value view with the arity varying across sites (modulefinder's
+    # real `(name,)` / `(name, name)` / `(level, name, name)` shapes): the
+    # converted tuple's own length is what print/repr walks, so each row
+    # keeps the shape its yield site produced.
+    test_generator_matches_cpython("nested_tuple_slot_value_view_arity_varies", """\
+def scan():
+    yield 'store', ('mod',)
+    yield 'absolute_import', ('mod', 'mod')
+    yield 'relative_import', (2, 'mod', 'mod')
+
+def main():
+    for what, args in scan():
+        print(what, args)
+main()
+""", """\
+def scan():
+    yield 'store', ('mod',)
+    yield 'absolute_import', ('mod', 'mod')
+    yield 'relative_import', (2, 'mod', 'mod')
+
+def main():
+    for what, args in scan():
+        print(what, args)
+main()
+""")
+
     # str | None slot: `is None` on the nil slot must test true.
     test_generator_stdout("gen_tuple_slot_str_or_none", """\
 def parse(n: Int):

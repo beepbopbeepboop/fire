@@ -416,6 +416,17 @@ extern void    mojo_list_append_int(void *, int64_t);
 extern int64_t mojo_list_get_int(void *, int64_t);
 extern int64_t mojo_list_len(void *);
 
+/* The VALUE-view conversion's append/read-back entry points (see
+   mojo_tagged_tuple_unbox below): each one records the slot's kind on the
+   list it builds, which is what makes the result an ordinary Python tuple
+   rather than a flat word array. */
+extern void    mojo_list_append_str_kinded(void *, const char *);
+extern void    mojo_list_append_double_kinded(void *, double, char);
+extern void    mojo_list_append_kinded(void *, int64_t, char, char);
+extern void    mojo_list_append_kinded_none(void *);
+extern void    mojo_mark_as_tuple(void *);
+extern double  mojo_double_from_bits(int64_t);
+
 static int64_t
 tuple_box_tagged(const int64_t *pairs, int k)
 {
@@ -476,6 +487,53 @@ double mojo_tagged_double(int64_t box, int64_t p)
     int64_t w = _tagged_word(box, p);
     double d; __builtin_memcpy(&d, &w, 8);
     return d;
+}
+
+/* The Python-VALUE view of a tagged nested-tuple box: a fresh, tuple-marked
+   `MojoList *` whose every slot is appended under its OWN kind, so print/repr,
+   `len`, indexing, iteration and destructuring all see an ordinary tuple and
+   need to know nothing about the `[tag, word, ...]` layout.
+
+   This is the ONE conversion, done where the box is consumed
+   (`_emit_generator_tuple_unpack`'s nested-slot arm); the alternative — teaching
+   every ordinary tuple consumer about the private layout — is what the flat
+   tag list used to leak into, and it printed `[0, 1, 0, 2]` for `(1, 2)`.
+   `mojo_tagged_*` stay as the raw accessors for callers that read a box
+   element-by-element; this hands back a value they can stop needing.
+
+   Returns the tuple's bits as an int64_t, matching the rest of this seam. */
+int64_t
+mojo_tagged_tuple_unbox(int64_t box)
+{
+    void *out = mojo_list_new();
+    int64_t pairs = box ? mojo_list_len((void *)(uintptr_t)box) / 2 : 0;
+    for (int64_t i = 0; i < pairs; i++) {
+        int64_t t = _tagged_tag(box, i);
+        int64_t w = _tagged_word(box, i);
+        switch (t) {
+        case MOJO_TAG_STR:
+            mojo_list_append_str_kinded(out, (const char *)(uintptr_t)w);
+            break;
+        case MOJO_TAG_DOUBLE:
+            mojo_list_append_double_kinded(out, mojo_double_from_bits(w), 'i');
+            break;
+        case MOJO_TAG_LIST:
+            /* A nested container travels as its pointer word; the slot's kind
+               is what makes the repr recurse into it instead of printing the
+               address as a decimal. */
+            mojo_list_append_kinded(out, w, 'l' /* MOJO_KIND_LIST */, 'i');
+            break;
+        case MOJO_TAG_NONE:
+            mojo_list_append_kinded_none(out);
+            break;
+        case MOJO_TAG_INT:
+        default:
+            mojo_list_append_int(out, w);
+            break;
+        }
+    }
+    mojo_mark_as_tuple(out);
+    return (int64_t)(uintptr_t)out;
 }
 
 /* resume: 1 = produced a value (read via __mojo_gen_value), 0 = done. On an

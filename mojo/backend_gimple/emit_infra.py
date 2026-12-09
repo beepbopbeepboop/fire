@@ -465,18 +465,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # only AT the address-of statement itself left that earlier read
     # unprotected -- a real regression this whole-body pre-pass fixes).
     gen._addressed_locals: set = set()
-    # Locals bound to a TAGGED nested generator-tuple slot (see
-    # _emit_generator_tuple_unpack's nested path). Reset per function.
-    gen._tagged_gen_tuple_locals: set = set()
-    # name -> (tagged_box_cvar, pos_literal): a destructured element of a
-    # tagged nested generator tuple whose STATIC type is genuinely unknown
-    # (`name`/`fromlist`/`level` all land in slot 0 across Lib/modulefinder's
-    # yield sites). Reads of the name dispatch at RUNTIME via the tag stored
-    # in the box (see emit_exprs._lower_IdentExpr + the mojo_tagged_* callers).
-    gen._tagged_dyn_src: dict = {}
-    # temp-name -> (box, pos) for reads of a _tagged_dyn_src local, consulted
-    # by use-site dispatch (_tagged_dyn_read / print). Reset per function.
-    gen._tagged_dyn_vals: dict = {}
     # key-temp -> the int64_t local it was converted from, for a dict key /
     # comparison operand `_char_to_cstr(..., transient=True)` heap-formatted:
     # `_emit_call` frees it right after the one call that consumes it. Temp
@@ -900,6 +888,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     # Names bound from an unpack slot whose kind is `none` (the shared None
     # box): the bind keeps the box instead of unwrapping it to 0.
     gen._tuple_none_targets: set = set()
+    # Lowered temps read for DESTRUCTURING out of a kind-carrying container
+    # (`_tuple_elem_value`'s boxed arm): the binder keeps a None box among
+    # them instead of flattening it (see `mojo_unbox_keep_none`). Reset per
+    # function because temps are.
+    gen._keep_none_unbox_vals: set = set()
     # Any callable VALUE (a lambda's `_funcptr_X` static, a bound-method
     # handle, a struct method taken as a value) -> that callee's real return
     # type. The `mojo_fnptr_call_N` / `mojo_maybe_bound_call_N` helpers are
@@ -1175,9 +1168,6 @@ class FuncState:
         self.fs_boxed_mut_locals: dict = {}
         self.fs_mut_boxed_param_c: dict = {}
         self.fs_addressed_locals: set = set()
-        self.fs_tagged_gen_tuple_locals: set = set()
-        self.fs_tagged_dyn_src: dict = {}
-        self.fs_tagged_dyn_vals: dict = {}
         self.fs_owned_str_elem_vals: set = set()
         self.fs_owned_str_elem_names: set = set()
         self.fs_closure_vals: set = set()
@@ -1226,6 +1216,7 @@ class FuncState:
         self.fs_tuple_slot_tagged: dict = {}
         self.fs_container_callable_tagged: dict = {}
         self.fs_tuple_none_targets: set = set()
+        self.fs_keep_none_unbox_vals: set = set()
         self.fs_callable_ret_types: dict = {}
         self.fs_container_callable_ret: dict = {}
         # The per-(container, key) half of the same record, reset beside
@@ -1308,9 +1299,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_boxed_mut_locals = gen._boxed_mut_locals
     st.fs_mut_boxed_param_c = gen._mut_boxed_param_c
     st.fs_addressed_locals = gen._addressed_locals
-    st.fs_tagged_gen_tuple_locals = gen._tagged_gen_tuple_locals
-    st.fs_tagged_dyn_src = gen._tagged_dyn_src
-    st.fs_tagged_dyn_vals = gen._tagged_dyn_vals
     st.fs_owned_str_elem_vals = gen._owned_str_elem_vals
     st.fs_owned_str_elem_names = gen._owned_str_elem_names
     st.fs_closure_vals = gen._closure_vals
@@ -1360,6 +1348,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_tuple_slot_tagged = gen._tuple_slot_tagged
     st.fs_container_callable_tagged = gen._container_callable_tagged
     st.fs_tuple_none_targets = gen._tuple_none_targets
+    st.fs_keep_none_unbox_vals = gen._keep_none_unbox_vals
     st.fs_callable_ret_types = gen._callable_ret_types
     st.fs_container_callable_ret = gen._container_callable_ret
     st.fs_dict_key_callable_ret = gen._dict_key_callable_ret
@@ -1450,9 +1439,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._boxed_mut_locals = st.fs_boxed_mut_locals
     gen._mut_boxed_param_c = st.fs_mut_boxed_param_c
     gen._addressed_locals = st.fs_addressed_locals
-    gen._tagged_gen_tuple_locals = st.fs_tagged_gen_tuple_locals
-    gen._tagged_dyn_src = st.fs_tagged_dyn_src
-    gen._tagged_dyn_vals = st.fs_tagged_dyn_vals
     gen._owned_str_elem_vals = st.fs_owned_str_elem_vals
     gen._owned_str_elem_names = st.fs_owned_str_elem_names
     gen._closure_vals = st.fs_closure_vals
@@ -1502,6 +1488,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._tuple_slot_tagged = st.fs_tuple_slot_tagged
     gen._container_callable_tagged = st.fs_container_callable_tagged
     gen._tuple_none_targets = st.fs_tuple_none_targets
+    gen._keep_none_unbox_vals = st.fs_keep_none_unbox_vals
     gen._callable_ret_types = st.fs_callable_ret_types
     gen._container_callable_ret = st.fs_container_callable_ret
     gen._dict_key_callable_ret = st.fs_dict_key_callable_ret
@@ -4636,26 +4623,6 @@ def _ensure_local(gen, ctype: str, val: str) -> str:
     return t
 
 
-def _tagged_dyn_read(gen, val: str, want: str) -> str | None:
-    """If `val` is a temp read from a tagged nested generator-tuple slot
-    (registered in `gen._tagged_dyn_vals` by `_lower_IdentExpr`), return the
-    `mojo_tagged_*` read of the requested kind (`'str'`/`'list'`/`'int'`/
-    `'double'`); else None. The tag stored in the box decides at runtime
-    whether the raw word is actually that kind (mismatch yields NULL/0)."""
-    _tdv = getattr(gen, '_tagged_dyn_vals', None)
-    if not _tdv or val not in _tdv:
-        return None
-    box, pos = _tdv[val]
-    if want == 'str':
-        return gen._rt_call('char *', 'mojo_tagged_str', [f"(int64_t){box}", f"{pos}"])
-    if want == 'list':
-        _raw = gen._rt_call('int64_t', 'mojo_tagged_list', [f"(int64_t){box}", f"{pos}"])
-        return gen._coerce_to_type('int64_t', 'MojoList *', _raw)
-    if gimple_ctypes.TypeLattice.is_double(want):
-        return gen._rt_call('double', 'mojo_tagged_double', [f"(int64_t){box}", f"{pos}"])
-    return gen._rt_call('int64_t', 'mojo_tagged_int', [f"(int64_t){box}", f"{pos}"])
-
-
 def _key_word_text(gen, word: str, key_node=None) -> str:
     """The transient decimal block for an INTEGER-or-BOOL dict key, under the
     constructor that records WHICH it is.
@@ -4694,9 +4661,6 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
     if gimple_ctypes.TypeLattice.is_char(typ):
         return 'char *', gen._call_expr('char *', 'mojo_char_to_str', [('char', val)])
     if gimple_ctypes.TypeLattice.is_int_word(typ):
-        _td = _tagged_dyn_read(gen, val, 'str')
-        if _td is not None:
-            return 'char *', _td
         # A Python BOOL key: the same 0/1 word an integer key is, so the
         # expression is the last place the OBJECT survives — spell it through
         # the bool-marked constructor (`_key_word_text`) before either the
@@ -8278,9 +8242,6 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         _elem_put(gen, res, 'char *')
         return res
     if gimple_ctypes.TypeLattice.is_int_word_or_voidp(src_type) or gimple_ctypes.TypeLattice.ends_in_star(src_type):
-        _td = _tagged_dyn_read(gen, value, 'list')
-        if _td is not None:
-            return _td
         it64 = gen._to_int64(src_type, value)
         result = gen._new_temp('MojoList *')
         bb_dict = gen._new_bb(); bb_not_dict = gen._new_bb()
@@ -8320,9 +8281,8 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         # `src_type == 'MojoDict *'` arm above can record the key domain's
         # element type because there is exactly one arm. An element type that
         # is only knowable per runtime branch needs a per-slot runtime read
-        # (`mojo_list_get_boxed`
-        # + the tagged reader `_tagged_dyn_read` consumes), which is the open
-        # half — CODEGEN_materialized_container_has_no_element_type
+        # (`mojo_list_get_boxed`), which is the open half —
+        # CODEGEN_materialized_container_has_no_element_type
         # (list of a boxed dict reads key addresses instead of strings).
         gen._goto(bb_after)
         gen._emit_label(bb_not_dict)
@@ -9280,9 +9240,6 @@ def struct_instance_truthiness(gen, sn: str, ctype: str, val: str):
 
 def _to_int64(gen, ctype: str, val: str) -> str:
     """Cast val to int64_t; emits to a temp so the result is always an lvalue."""
-    _td = _tagged_dyn_read(gen, val, 'int')
-    if _td is not None:
-        return _td
     # A value read out of a heterogeneous container at an index that is not a
     # compile-time constant may be a BOX (see mojo_list_get_boxed) — a heap
     # cell, because a float has no int64_t spelling. Every int64_t consumer
@@ -12587,50 +12544,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
             resolved_parts.append(
                 ('char *', gen._call_expr('char *', 'mojo_repr_bool',
                                          [('_Bool', _bv)])))
-            continue
-        # A DYNAMIC tagged nested-generator-tuple element (see
-        # _lower_IdentExpr's _tagged_dyn_src branch): the real kind is only
-        # known at runtime, so emit a tag-dispatched repr — str passes the
-        # pointer straight through, list/dict go through their repr helpers,
-        # everything else formats the int/double word. Without this the
-        # generic numeric path printed the raw boxed word (modulefinder's
-        # `print(nm)` printed a pointer address).
-        _tdv = getattr(gen, '_tagged_dyn_vals', None)
-        if _tdv and aval in _tdv and gimple_ctypes.TypeLattice.is_int_word(atype):
-            box, pos = _tdv[aval]
-            _res = gen._new_temp('char *')
-            bb_str = gen._new_bb(); bb_chk3 = gen._new_bb()
-            bb_list = gen._new_bb(); bb_chk2 = gen._new_bb()
-            bb_dbl = gen._new_bb(); bb_int = gen._new_bb()
-            bb_done = gen._new_bb()
-            _tag = gen._rt_call('int64_t', 'mojo_tagged_tag_dyn', [f"(int64_t){box}", f"{pos}"])
-            _sp = gen._rt_call('char *', 'mojo_tagged_str', [f"(int64_t){box}", f"{pos}"])
-            _lp = gen._coerce_to_type(
-                'int64_t', 'MojoList *',
-                gen._rt_call('int64_t', 'mojo_tagged_list', [f"(int64_t){box}", f"{pos}"]))
-            _dp = gen._rt_call('double', 'mojo_tagged_double', [f"(int64_t){box}", f"{pos}"])
-            gen._cond_goto(f"{_tag} == 1", bb_str, bb_chk3)
-            gen._emit_label(bb_str)
-            gen._copy(_res, _sp)
-            gen._goto(bb_done)
-            gen._emit_label(bb_chk3)
-            gen._cond_goto(f"{_tag} == 3", bb_list, bb_chk2)
-            gen._emit_label(bb_list)
-            _lrfn, _lrargs = gen._list_repr_call(_lp)
-            _lrepr = gen._call_expr('char *', _lrfn, _lrargs)
-            gen._copy(_res, _lrepr)
-            gen._goto(bb_done)
-            gen._emit_label(bb_chk2)
-            gen._cond_goto(f"{_tag} == 2", bb_dbl, bb_int)
-            gen._emit_label(bb_dbl)
-            _sd = _sprintf_one(gen, '%g', _dp)
-            gen._copy(_res, f"{_sd}")
-            gen._goto(bb_done)
-            gen._emit_label(bb_int)
-            _s = _sprintf_one(gen, '%ld', aval)
-            gen._copy(_res, f"{_s}")
-            gen._emit_label(bb_done)
-            resolved_parts.append(('char *', _res))
             continue
         if (gimple_ctypes.TypeLattice.is_int_word(atype)
                 and gen._word_is_refs_none(aval)):

@@ -346,7 +346,14 @@ def _assign_target(gen, tgt, et, ev):
             gen._dyn_word_locals.add(_as_str(tgt.name))
         elif gimple_ctypes.TypeLattice.is_word(et) and gen._word_bind_box(ev):
             _un = gen._new_temp('int64_t')
-            gen._rt_into(_un, 'mojo_unbox_plain', [f"{ev}"])
+            # A boxed element read out of a kind-carrying container keeps its
+            # None as the shared None box (`_tuple_elem_value` flags those
+            # reads); every other bind flattens as before. See
+            # `mojo_unbox_keep_none`.
+            _unbox_fn = ('mojo_unbox_keep_none'
+                         if _as_str(ev) in getattr(gen, '_keep_none_unbox_vals', ())
+                         else 'mojo_unbox_plain')
+            gen._rt_into(_un, _unbox_fn, [f"{ev}"])
             if gen._word_is_dyn(ev):
                 gen._word_mark_dyn(_un)
             gen._word_mark_boxed(_un)

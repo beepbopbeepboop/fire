@@ -4460,13 +4460,12 @@ def _retype_slot_local(gen, vn: str, ctype: str) -> str:
     a slot rebind resets a target."""
     gen._declare_var(vn, ctype, force=True)
     gen._actual_types.pop(vn, None)
-    if getattr(gen, '_tagged_gen_tuple_locals', None):
-        gen._tagged_gen_tuple_locals.discard(vn)
     _elem_put(gen, vn, None)
     return gen._cname(vn)
 
 
-def _bind_list_slot_pointer(gen, vn: str, list_ptr: str, i: int) -> None:
+def _bind_list_slot_pointer(gen, vn: str, list_ptr: str, i: int,
+                            tagged: bool = False) -> None:
     """Bind target `vn` to the `MojoList *` held in slot `i` of the boxed tuple
     at `list_ptr` (the nested-tuple and list-valued slot arms of
     `_emit_generator_tuple_unpack`).
@@ -4476,17 +4475,34 @@ def _bind_list_slot_pointer(gen, vn: str, list_ptr: str, i: int) -> None:
     `for row, f in gen():`) fixed its C type, and the pointer store would be
     an incompatible assignment into it (`char *`, or a boxed word that then
     prints the raw pointer). A name already holding a list keeps its
-    declaration."""
+    declaration.
+
+    `tagged` is the nested-tuple slot: the slot's word is a private
+    `[tag, word, ...]` pair list (see runtime/fire_coro_gen.c's
+    `tuple_box_tagged`), so the name is bound to its Python VALUE view — the
+    ordinary tuple-marked `MojoList *` from `mojo_tagged_tuple_unbox` — and
+    marked as carrying per-slot kinds. Converted ONCE here, at the unpack
+    site, so print/repr, destructuring, iteration, `len` and indexing all use
+    the ordinary tuple consumers; exposing the flat tag list as the slot's
+    value is what made `print(row)` spell `[0, 1, 0, 2]`."""
     _cur = gimple_ctypes._var_of(gen, vn)
     if _cur is not None and not gimple_ctypes.TypeLattice.is_list(_cur):
         cvn = _retype_slot_local(gen, vn, 'MojoList *')
     else:
         gen._declare_var(vn, 'MojoList *')
         cvn = gen._cname(vn)
-    pv = gen._coerce_to_type(
-        'int64_t', 'MojoList *',
-        gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"]))
+    raw = gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"])
+    if tagged:
+        # The box conversion is its own call (a runtime call's arguments are
+        # VALUES, never a nested call expression — see `_rt_call`).
+        raw = gen._rt_call('int64_t', 'mojo_tagged_tuple_unbox', [raw])
+    pv = gen._coerce_to_type('int64_t', 'MojoList *', raw)
     gen._copy(f"{cvn}", pv)
+    if tagged:
+        # Per-slot kinds are the tuple's own record of each element's kind, so
+        # a destructuring read (`a, b = <vn>`) takes the boxed element read
+        # (a str/float/None slot stays itself) instead of `mojo_list_get_int`.
+        gen._word_mark_slot_kinds(cvn)
 
 
 def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_ptr: str,
@@ -4521,16 +4537,14 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
     boxed word as a C string, or a string/int slot through a `MojoList *`."""
     for i, vn in enumerate(var_names):
         slot_elem = slot_types[i] if i < len(slot_types) else 'int64_t'
-        # A slot that is a nested tuple: read the boxed pointer and mark the
-        # local as a TAGGED nested tuple, so a later `a, b = <vn>` unpack
-        # reads its elements via `mojo_tagged_*` (see the tagged-unpack path
-        # in stmts_shared._assign_target / emit_stmts' tuple-target branch),
-        # not as a plain list of int64 slots.
+        # A slot that is a nested tuple: read the boxed slot word, which is
+        # the private tagged pair list (`[tag, word, ...]`), and bind the name
+        # to its Python VALUE view — an ordinary tuple-marked `MojoList *`
+        # with per-slot kinds (see `_bind_list_slot_pointer`'s `tagged` arm).
+        # Converting here, once, is what keeps every consumer of the value a
+        # plain tuple read: `print(row)` used to print the raw tag list.
         if nested_flags and i < len(nested_flags) and nested_flags[i]:
-            _bind_list_slot_pointer(gen, vn, list_ptr, i)
-            if not hasattr(gen, '_tagged_gen_tuple_locals'):
-                gen._tagged_gen_tuple_locals = set()
-            gen._tagged_gen_tuple_locals.add(vn)
+            _bind_list_slot_pointer(gen, vn, list_ptr, i, tagged=True)
             continue
         if gimple_ctypes.TypeLattice.is_list(slot_elem):
             # A list-valued slot (`coro._tuple_slot_kind`'s 'list:<elem>'):
