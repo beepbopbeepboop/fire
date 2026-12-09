@@ -3268,6 +3268,13 @@ class GimpleGen:
         # `_char_to_cstr`'s word_ok branch, the one consumer.
         self._fresh_str_tmps: set = set()  # see emit_infra._emit_str_cat
         self._fresh_vals: set = set()  # see emit_infra.is_fresh_container_operand
+        # `current_func_name` -> whether every `return` of that struct's
+        # `__repr__` so far handed back a FRESH string. The repr shim reads it
+        # to decide if the user's result is ours to free (module_gen's
+        # `_repr_shim_tail`). Keyed by the method's own C-side function name;
+        # ANDed by `_gen_stmt_ReturnStmt`, so a single non-fresh path (a
+        # literal, a field, a bare `return`) keeps the whole method unowned.
+        self._repr_returns_fresh: dict = {}
         # TEMP names holding a FRESH CLOSURE a vetted call returned (the
         # caller-side counterpart of `_closure_vals`'s local lambdas): the callee
         # passed returns_fresh_closure, so the local bound to the result may own

@@ -2678,6 +2678,26 @@ def _mixed_field_fn(gen, sn, fname) -> bool:
     return _mei.mixed_field_read(gen, sn, fname)
 
 
+def _repr_shim_tail(call: str, owned: bool) -> str:
+    """The C tail of a struct repr shim that returns a user `__repr__`'s result.
+
+    The container walkers free every string a shim returns, so the shim must
+    return memory it owns. It always copies the user's result (the user's
+    string may be a literal or a field, and the copy is what the walker frees).
+    When `owned` (every `return` of that `__repr__` was a fresh allocation,
+    `gen._repr_returns_fresh`), the user's own allocation is freed after the
+    copy, so the walker's free is not the only release it gets and nothing
+    leaks one string per element. When it is not owned, the original is left
+    alone: freeing it could be a `free` of static storage.
+    """
+    if not owned:
+        return f"  return strdup({call});\n"
+    return (f"  char *_r = {call};\n"
+            f"  char *_c = strdup(_r);\n"
+            f"  free(_r);\n"
+            f"  return _c;\n")
+
+
 def _emit_reflection_dispatch(self, parts):
     """Emit the generic reflection dispatch (getattr/setattr/repr/
     dataclasses.fields/asdict). Extracted from gen_module_impl so its
@@ -3192,6 +3212,11 @@ def _emit_reflection_dispatch(self, parts):
         # the same user symbol when the gate is open).
         _erep = self._struct_method_csym(sn, '__repr__', '')
         _erep_ok = gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(_erep))
+        # Whether the user `__repr__` owns every string it returns (every
+        # `return` was a fresh allocation, `_note_repr_return`). Only then may
+        # the shim free the user's result after copying it; see
+        # `_repr_shim_tail`.
+        _erep_owned = bool(self._repr_returns_fresh.get(f"{sn}___repr__", False))
         # A class with NO `__repr__` and NO `@dataclass` prints CPython's
         # default `<module.Name object at 0x...>`; the reflective field dump
         # it used to print is dataclass-shaped text (`Plain(v=5)`) that only
@@ -3212,7 +3237,7 @@ def _emit_reflection_dispatch(self, parts):
                 f"  return strdup(_b);\n")
         if _erep_ok:
             repr_body = (f"  if (!obj) return strdup(\"None\");\n"
-                         f"  return strdup({_erep} (obj));\n")
+                         + _repr_shim_tail(f"{_erep} (obj)", _erep_owned))
         refl_parts.append(
             f"static char * _mojo_repr_{sn} ({sn} *obj) {{\n"
             + repr_body +
@@ -3247,7 +3272,7 @@ def _emit_reflection_dispatch(self, parts):
             f"static char * _mojo_elem_repr_{sn} (int64_t v) {{\n"
             f"  {sn} *o = ({sn} *)(intptr_t)v;\n"
             f"  if (!o) return strdup(\"None\");\n"
-            + (f"  return strdup({_erep} (o));\n" if _erep_ok
+            + (_repr_shim_tail(f"{_erep} (o)", _erep_owned) if _erep_ok
                else f"  return _mojo_repr_{sn} (o);\n")
             + f"}}\n"
         )

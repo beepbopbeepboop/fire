@@ -6642,6 +6642,12 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # Key by overload so overloaded methods don't share closure state (each
     # overload's lifted closures + capture env are distinct).
     gen.current_func_name = f"{struct_name}_{node.name}{overload_id}"
+    # A `__repr__` starts out owning its result, and every `return` in its body
+    # can revoke that (see `_gen_stmt_ReturnStmt`). The repr shim reads the
+    # answer once the body is done. Only the plain overload is the shim's
+    # `__repr__`; an overloaded one never gets this entry.
+    if _as_str(node.name) == '__repr__' and not overload_id:
+        gen._repr_returns_fresh[gen.current_func_name] = True
     gen._current_func_node = node
     gimple_exprtypes.record_bool_params(gen, node)
     gen._current_struct_name = struct_name  # for Self() constructor call lowering

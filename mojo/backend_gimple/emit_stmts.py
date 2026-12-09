@@ -4539,6 +4539,24 @@ def _join_return_slot_types(prev: list, new: list) -> list | None:
     return _joined
 
 
+def _note_repr_return(gen, fresh: bool) -> None:
+    """Record one `return` of the function being generated against its
+    `__repr__` freshness answer (`gen._repr_returns_fresh`, see gimple_codegen).
+
+    A `__repr__` owns the string it returns only when EVERY return hands back
+    a fresh allocation: the repr shim frees the user's result, and a literal,
+    a field, or a bare `return` (`None`) would be a `free` of memory nobody
+    allocated. Only ever ANDed down, so a return the proof cannot see leaves
+    the method unowned, which is the safe direction (the shim then copies and
+    keeps the original, exactly as before). Any other function is not in the
+    table and is untouched.
+    """
+    _rf = gen._repr_returns_fresh
+    _cur = _as_str(getattr(gen, 'current_func_name', None))
+    if _cur in _rf and not fresh:
+        _rf[_cur] = False
+
+
 def _gen_stmt_ReturnStmt(gen, node):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
@@ -4565,6 +4583,7 @@ def _gen_stmt_ReturnStmt(gen, node):
     # its call site (below, in the `if node.value is None` branch) is
     # unaffected and unchanged.
     if node.value is None:
+        _note_repr_return(gen, False)
         ginf.emit_return_frees(gen)
         gmp._cattr_leave(gen)
         # A bare `return` is `return None`, and in a tagged function a None is
@@ -4664,6 +4683,7 @@ def _gen_stmt_ReturnStmt(gen, node):
             if _rk:
                 gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
                                [('MojoList *', _as_str(v)), ('char', "'" + _rk + "'")])
+        _note_repr_return(gen, v in gen._fresh_vals or v in gen._fresh_str_tmps)
         # See this function's own top comment: must run AFTER the value is
         # computed, not before — a candidate can still be legitimately
         # READ from (subscript/member/method) while computing `v` above.
