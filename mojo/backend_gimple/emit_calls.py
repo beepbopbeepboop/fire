@@ -14844,18 +14844,15 @@ def _imported_overload_home_module(gen, fname_raw: str):
     return None
 
 
-def _imported_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.CallExpr, arg_ctypes=None):
-    """The C symbol for a call to an IMPORTED free function that its home module
-    defines more than once, or None when the name is not such an overload set.
+def _imported_overload_set(gen, fname_raw: str):
+    """(home module, plain overloads) when FNAME_RAW is an IMPORTED free function
+    its home module defines more than once, or None when it is not such a set.
 
     The import scan keeps one entry per name, and a name defined more than once
     is recorded as a variadic `name(...)` stub, so the caller had no signature to
-    name the overload by (`stdlib/std/collections/bitset.mojo` calls
-    `unsafe_memset_zero(ptr, count)` and got the bare stub). The overloads are
-    read from the home module's own parsed statements instead. A generic template
-    (`comptime_params`) is not a plain callee, so it is left out of the choice; a
-    name with a single plain overload and a generic one still chooses the plain
-    one, since the generic cannot be called without its brackets."""
+    name the overload by. The overloads are read from the home module's own parsed
+    statements. A generic template (`comptime_params`) is not a plain callee, so it
+    is left out; the caller decides which plain overload a call selects."""
     # Only where the import scan gave up on the name and emitted the variadic stub
     # (that is the case that leaves the call with no overload to name), and never
     # for a name with a builtin mapping (`abort`, `print`): those keep their builtin.
@@ -14879,6 +14876,21 @@ def _imported_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.Call
     _plain = [h for h in _all if not getattr(h, 'comptime_params', None)]
     if not _plain or len(_all) < 2:
         return None
+    return _mod, _plain
+
+
+def _imported_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.CallExpr, arg_ctypes=None):
+    """The C symbol for a call to an IMPORTED free function that its home module
+    defines more than once, or None when the name is not such an overload set.
+
+    The overloads come from `_imported_overload_set`. A generic template
+    (`comptime_params`) is not a plain callee, so it is left out of the choice; a
+    name with a single plain overload and a generic one still chooses the plain
+    one, since the generic cannot be called without its brackets."""
+    _set = _imported_overload_set(gen, fname_raw)
+    if _set is None:
+        return None
+    _mod, _plain = _set
     _fit = [h for h in _plain if len(h.params) == len(node.args)]
     if arg_ctypes is None:
         # Without the argument C types only a single arity match is decided: two
@@ -14893,20 +14905,52 @@ def _imported_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.Call
     # `(Float64)` and `(Int)`. Anything else (none, or two) keeps the stub.
     if len(_fit) == 1:
         return _choose_overload_symbol(gen, fname_raw, node, _fit, _mod)
-    def _norm(t):
-        # A literal lowers to C `int`; Mojo's Int (and every integer parameter) is
-        # the 64-bit word. Both are the same argument for this choice.
-        _c = gimple_ctypes.c_client_callable_ctype(t)
-        return 'int64_t' if gimple_ctypes.TypeLattice.is_c_int(_c) else _c
-    _want = [_norm(t) for t in arg_ctypes]
-    _exact = []
+    _pts_of = []
     for h in _fit:
-        _pts = [_norm(t) for t in gen._home_signature_ctypes(_mod, h)]
-        if _pts == _want:
-            _exact.append(h)
-    if len(_exact) != 1:
+        _pts_of.append([_overload_choice_ctype(t) for t in gen._home_signature_ctypes(_mod, h)])
+    _want = [_overload_choice_ctype(t) for t in arg_ctypes]
+    _exact_ix = []
+    for _i in range(len(_fit)):
+        if _pts_of[_i] == _want:
+            _exact_ix.append(_i)
+    if len(_exact_ix) != 1:
+        # No exact match is decisive: an argument whose C type is the `int64_t` word may
+        # be an argument the caller does not resolve (an annotated parameter of a struct
+        # it imports, `gen: GimpleGen`, lowers to that word), and the word fits any
+        # parameter. Only then is it silence rather than evidence, so the choice is the
+        # one candidate every argument fits, and the literal beside the unknown
+        # argument decides it (`adopt_emitted_sig(gen, 3)` binds to the `Int` overload).
+        # Two candidates that both fit still leave the stub.
+        _exact_ix = []
+        for _i in range(len(_fit)):
+            if _unknown_or_fits(gen, arg_ctypes, _pts_of[_i]):
+                _exact_ix.append(_i)
+    if len(_exact_ix) != 1:
         return None
-    return _choose_overload_symbol(gen, fname_raw, node, _exact, _mod)
+    return _choose_overload_symbol(gen, fname_raw, node, [_fit[_exact_ix[0]]], _mod)
+
+
+def _overload_choice_ctype(t) -> str:
+    """The C type an overload choice compares a parameter or argument by. A literal
+    lowers to C `int`; Mojo's Int (and every integer parameter) is the 64-bit word.
+    Both are the same argument for this choice."""
+    _c = gimple_ctypes.c_client_callable_ctype(t)
+    return 'int64_t' if gimple_ctypes.TypeLattice.is_c_int(_c) else _c
+
+
+def _unknown_or_fits(gen, arg_ctypes, pts) -> bool:
+    """True when every argument C type is the `int64_t` word (unknown to the caller)
+    or the same choice C type as the parameter at its position. See
+    `_imported_overload_call_symbol` for why the unknown word is accepted here."""
+    if len(pts) != len(arg_ctypes):
+        return False
+    for _j in range(len(arg_ctypes)):
+        _a = arg_ctypes[_j]
+        if gimple_ctypes.c_client_callable_ctype(_a) == 'int64_t':
+            continue
+        if _overload_choice_ctype(_a) != pts[_j]:
+            return False
+    return True
 
 
 def _choose_overload_symbol(gen, fname_raw: str, node, nodes, home):
@@ -15370,8 +15414,22 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # A sole local definition: name the symbol its own emitter chose, not
         # the name-keyed suffix a foreign homonym may have poisoned.
         _over_sym = _sole_local_def_symbol(gen, fname_raw)
+    # The arguments lowered early for the argument-typed choice below; reused by the
+    # call's own argument lowering so no argument is lowered twice.
+    _pre_args = None
     if _over_sym is None:
         _over_sym = _imported_overload_call_symbol(gen, fname_raw, node)
+        # Several arity matches: the overload is the one whose parameter C types are
+        # the arguments' own, so the arguments are lowered first. The statement-level
+        # call (emit_stmts) makes the same choice. A `**` spread is bound by name
+        # elsewhere (and lowers its arguments itself), so it is left to that path, and
+        # a body with an erased type parameter keeps the variadic stub.
+        if (_over_sym is None and _imported_overload_set(gen, fname_raw) is not None
+                and not _call_has_double_star_spread(node)
+                and ginf._erasure_free_context(gen)):
+            _pre_args = lower_call_args(gen, node.args)
+            _over_sym = _imported_overload_call_symbol(
+                gen, fname_raw, node, [_t for _t, _v in _pre_args])
     if _over_sym:
         fname = _over_sym
     elif fname_raw in gen.BUILTIN_VALUE_MAP and gen._locally_binds_name(fname_raw):
@@ -15604,6 +15662,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             kwslot=_sb_kwslot, for_generator_start=False)
     if _spread_bound is not None:
         arg_pairs = _spread_bound
+    elif _pre_args is not None:
+        arg_pairs = _pre_args
     else:
         arg_pairs = lower_call_args(gen, _args)
     # CPython's own argument-binding errors, for the shapes whose arity is a
