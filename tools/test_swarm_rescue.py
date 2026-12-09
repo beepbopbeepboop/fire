@@ -352,10 +352,11 @@ def test_helpers_unit(tmp):
         head = env.branch("work/x", paths=("tests/test_x.py", "src/y.py", "doc.md"))
         tests = T.branch_test_files("work/x")
         ok &= check("only the test file is offered", tests == ["tests/test_x.py"])
-        text = T.rescue_plan("work/x", 3, "/tmp/wt", "CODEGEN_foo", [docpath("CODEGEN_foo_v2")],
+        wt = os.path.join(tmp, "wt")
+        text = T.rescue_plan("work/x", 3, wt, "CODEGEN_foo", [docpath("CODEGEN_foo_v2")],
                              ["tests/test_x.py"], False)
         ok &= check("the plan names the branch, the commits and the worktree",
-                    "work/x" in text and "3 commit" in text and "/tmp/wt" in text)
+                    "work/x" in text and "3 commit" in text and wt in text)
         ok &= check("the plan names the evidence", "CODEGEN_foo_v2" in text and "tests/test_x.py" in text)
     finally:
         C.MAIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
