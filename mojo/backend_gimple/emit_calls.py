@@ -9662,6 +9662,17 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             if not gimple_ctypes.TypeLattice.is_word(_ek) or gen._elem_types.get(av):
                 _eb = gimple_ctypes.TypeLattice.slot_kind_byte(gimple_ctypes._elem_type_of(gen, av))
                 _ekind = gimple_ctypes.TypeLattice.slot_kind_const(_eb)
+            # A dict-items list's elements are PAIRS, whatever the key domain:
+            # `_elem_type_of(av)` cannot say so (the items record holds the
+            # dict's VALUE type, not the list's element type), so a saved
+            # `items = d.items()` reached here with kind 0 and sorted the
+            # pair POINTERS — `sorted(items)` kept insertion order for every
+            # key domain while `sorted(d.items())` (the syntactic fast path
+            # above) and `sorted([(...)])` (a literal, told MOJO_KIND_LIST)
+            # both sorted. CPython orders pairs lexicographically, which is
+            # exactly the container compare MOJO_KIND_LIST selects.
+            if av in gen._dict_items_val_elems:
+                _ekind = gimple_ctypes.TypeLattice.slot_kind_const('l')
             t = gen._call_expr('MojoList *', 'mojo_sorted_kind',
                                [(at, av), ('int', _ekind)])
     # sorted() only reorders — the result keeps the input's element /
@@ -9671,6 +9682,16 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         gen._nested_elem_types[t] = gen._nested_elem_types[av]
     if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
         _elem_put(gen, t, gen._elem_types[av])
+    # sorted() only reorders, so a dict-items input's pair record travels to
+    # the result as ONE record — value type and key sets together, the same
+    # propagation the keyed path above does. Carrying the value half alone
+    # would re-create the str-keyed misread of a tuple/bool key slot.
+    if av in gen._dict_items_val_elems:
+        gen._dict_items_val_elems[t] = gen._dict_items_val_elems[av]
+    if av in gen._dict_items_int_keys:
+        gen._dict_items_int_keys.add(t)
+    if av in gen._dict_items_mixed_keys:
+        gen._dict_items_mixed_keys.add(t)
     return 'MojoList *', t
 
 
