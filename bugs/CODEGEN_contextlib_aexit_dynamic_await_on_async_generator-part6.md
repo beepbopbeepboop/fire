@@ -193,3 +193,37 @@ items). All measurements are compile+run probes via
    `python3 tools/dangling_doc_refs.py --ratchet` in the same commit. No code
    change is expected to be needed in this step — the probes above already
    run both programs modulo the one `athrow` await.
+
+## Status (2026-12-08, part6 worker): regression test landed; doc stays open
+
+Landed: `test_codegen_contextlib_aexit_asyncgen.py`, the Acceptance programs
+verbatim, using `_build_async_program`. Run under `memslot --gb 8` on this
+branch it FAILS for the reason the doc predicts: both programs are refused
+with the parent `__aexit__` `(got CallExpr)` refusal plus the
+`async with requires compiled` cascade. It is not registered in
+`tools/suite.py`.
+
+Blocker finding, measured in a scratch detached worktree of
+`work/bug-codegen-contextlib-aexit-dynamic-awa-4` (part 4, unmerged, claimed by
+another lane; worktree removed afterwards): part 4 does NOT yet make the
+acceptance programs compile. Both fail in g++:
+
+    prog_async.cpp: In function '_mojoasync___aexit___...':
+    error: invalid conversion from 'int64_t' to 'char*' [-fpermissive]
+      (co_await mojo_agen_athrow((((AGCM *)(intptr_t)(self))->gen),
+        (int64_t)0, (value), ((void *)(value))));
+    note: initializing argument 3 of 'mojo_agen_athrow(int64_t, int64_t,
+      char*, void*)'
+
+The `athrow` lowering passes the exception object `value` in the `char *msg`
+slot of `mojo_agen_athrow(word, type_id, msg, obj)`. The `obj` argument is
+already there, so the `msg` argument is wrong for a non-string exception
+value (the `type_id`/`msg`/`obj` argument mapping in part 4's emitter).
+Next step for whoever owns part 4: fix the emitted argument list so `value`
+goes in `obj` (and `msg` is the message string, or null), then re-run
+`test_codegen_contextlib_aexit_asyncgen.py`. That test is the gate for both
+parts.
+
+Remaining for this part, unchanged: once part 4 compiles this shape, confirm
+`1\n0\n` and `1\nclosed\ncaught\n0\n`, then `git rm` this doc and run
+`python3 tools/dangling_doc_refs.py --ratchet` in the same commit.
