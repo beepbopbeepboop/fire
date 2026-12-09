@@ -403,6 +403,70 @@ def main() raises:
         _PASS += 1
 
 
+def test_user_generic_struct_parameter_reads_the_instance():
+    """A user generic struct as a PARAMETER annotation resolves to the
+    monomorphized instance, so its methods and fields read the real value.
+
+    `def read(b: Box[Int])` erased `Box[Int]` to a bare word (`int64_t`) in the
+    callee: `b.get()` then lowered to a dict-shaped fallback and the program
+    printed `0` with exit 0 — no diagnostic. The instance itself was emitted
+    (`var b = Box[Int](7)` in `main` registers `Box_1_T_3_Int`), so the bug was
+    purely the annotation: `_resolve_type` never materialized a generic-struct
+    mention, and the generic struct's layout was not registered before the
+    callee's body was lowered. Two shapes are pinned: a method call through the
+    parameter (the doc's repro) and a method reading two fields through it.
+    """
+    global _PASS, _FAIL
+    name = 'user_generic_struct_parameter_reads_the_instance'
+    cases = [
+        ("""\
+struct Box[T: AnyType]:
+    var v: T
+    def __init__(out self, v: T):
+        self.v = v
+    def get(self) -> T:
+        return self.v
+
+def read(b: Box[Int]) -> Int:
+    return b.get()
+
+def main() raises:
+    var b = Box[Int](7)
+    print(read(b))
+""", '7'),
+        ("""\
+struct Pair[T: AnyType]:
+    var a: T
+    var b: T
+    def __init__(out self, a: T, b: T):
+        self.a = a
+        self.b = b
+    def sum(self) -> T:
+        return self.a + self.b
+
+def total(p: Pair[Int]) -> Int:
+    return p.sum()
+
+def main() raises:
+    var p = Pair[Int](30, 12)
+    print(total(p))
+""", '42'),
+    ]
+    problems = []
+    for src, want in cases:
+        got, c_src, err = program_stdout_linked(src)
+        if got is None:
+            problems.append(err or 'the program did not build and run')
+        elif got.strip() != want:
+            problems.append(f'stdout {got!r}, want {want + chr(10)!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
 def test_dotted_base_does_not_graft_a_later_local_class():
     """`class K(enum.Enum)` beside this module's own `class Enum`.
 
@@ -17750,6 +17814,8 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
+    _run_isolated(test_user_generic_struct_parameter_reads_the_instance,
+                  'user_generic_struct_parameter_reads_the_instance')
     _run_isolated(test_dotted_base_does_not_graft_a_later_local_class,
                   'dotted_base_does_not_graft_a_later_local_class')
     _run_isolated(test_preseeded_ast_struct_tables_match_the_dataclasses,
