@@ -16131,6 +16131,19 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if fname_raw in getattr(gen, '_ret_may_hold_mixed', ()):
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
+        # ...but when the callee's returned local (or parameter) is bound to
+        # containers of MORE THAN ONE kind, the box may also hold a container,
+        # and the callee has recorded that in `_multi_kind_return_funcs`
+        # (`emit_stmts._gen_stmt_ReturnStmt`). The print path only asks the
+        # runtime registries (`_repr_boxed_container`: dict / set / list) for
+        # a word marked as a boxed container, so without this mark a dict in
+        # the box fell through to `mojo_repr_boxed`, which has no dict arm and
+        # printed its address (`probe(None, 2)` printed `4310952608`, where
+        # CPython prints `{'a': 1}`). Same fact, same mark, as the non-mixed
+        # path below; the early return still skips the element-type records,
+        # which are meaningless for a word of unknown kind.
+        if gen._multi_kind_return_funcs.get(fname_raw):
+            gen._word_mark_boxed_container(t)
         return ret_type, t
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
             and fname_raw in getattr(gen, '_ret_struct_union', ())):
