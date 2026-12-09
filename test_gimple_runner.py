@@ -12300,6 +12300,53 @@ def main():
 main()
 """)
 
+    # A `list(...)` / `tuple(...)` rebuild of a `.items()` list is still a list
+    # of PAIRS, and sorting it must order by the pair (CPython's container
+    # compare), not by the pair POINTERS. The constructor's comprehension
+    # route records no pair shape, so the `.sort()` method arm and sorted()'s
+    # generic branch both answered kind 0 for `list(d.items())` for every key
+    # domain. Measured with `tools/pydiff.py`: `items = list(d.items());
+    # items.sort()` printed `b 2 / a 1 / c 3` (input order). The reversed and
+    # keyed-by-int/tuple forms pin the same boundary through the other routes.
+    test_gimple_matches_cpython("gimple_list_of_dict_items_sort_keeps_the_pair_kind", """\
+def str_keys():
+    d = {"b": 2, "a": 1, "c": 3}
+    items = list(d.items())
+    items.sort()
+    for k, v in items:
+        print(k, v)
+    for k, v in sorted(list(d.items())):
+        print(k, v)
+    for k, v in sorted(list(d.items()), reverse=True):
+        print(k, v)
+    t = tuple(d.items())
+    for k, v in sorted(t):
+        print(k, v)
+    p = [kv for kv in d.items()]
+    for k, v in sorted(p):
+        print(k, v)
+
+def int_keys():
+    n = {3: "x", 1: "y", 2: "z"}
+    ni = list(n.items())
+    ni.sort()
+    for k, v in ni:
+        print(k, v)
+
+def tuple_keys():
+    tk = {(2, 1): "p", (1, 9): "q"}
+    tl = list(tk.items())
+    tl.sort()
+    for k, v in tl:
+        print(k, v)
+
+def main():
+    str_keys()
+    int_keys()
+    tuple_keys()
+main()
+""", filename='x.py')
+
     # The loop-TARGET arm for a bytes key. Once a bytes key keeps its
     # `MojoBytes` in `_DictSlot.keyobj`, the starless target's container test
     # read that bytes header as a MojoList and printed `31096 0` with exit 0 —
