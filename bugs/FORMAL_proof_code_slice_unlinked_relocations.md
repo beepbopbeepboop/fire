@@ -9,6 +9,15 @@ Three test entries in `test_formal_call_proof_gen.py` are red on this one cause:
 - `TestExternCallTheRunDoesNotReach::test_lean_accepts_both_probes_with_no_sorries`
   (probe `print1`/arm64)
 
+Status (2026-12-09, round 2): a second manifestation is measured and it has the
+same root. The overflow trap's unlinked `BL` (target = its own address) makes
+the arm64 walk's `go_exit_step` hypothesis `tgt ≠ b_pc` false, which is what
+`FORMAL_twoparams_frame_bound_omega.md`'s `omega` failure is. It also hits the
+one-parameter `return n + 1` proof (`line 3909`). The plan that makes the
+slice's relocations agree with the link is in
+`bugs/FORMAL_call_proof_gen_reds_behind_the_same_image_fix.md`'s Status
+(Option A). Not yet implemented.
+
 ## What was run
 
 ```

@@ -8,6 +8,22 @@ One test entry in `test_formal_call_proof_gen.py` is red on this cause:
   (subtest `arch='arm64'`; the `x86_64` subtest PASSES — the asymmetry is the
   finding)
 
+Status (2026-12-09, round 2): the step this doc asked for is located — it is NOT
+a missing hypothesis on `n`/`sp`. `twoparams_proof.lean:3966` is
+`have hgbl_5 := go_exit_step s_4 … 4294969272 4294969272 hbl_5 (by rfl) hpcb_5
+(by omega) (by omega)` in the arm64 `bl` arm (`formal/arm64_proof_gen.py`
+~12577). The `BL` at `4294969272` is the overflow trap call, UNLINKED (its
+target is its own address), so `tgt = b_pc` and the `(by omega)` for
+`hne : tgt ≠ b_pc` is the false literal `4294969272 ≠ 4294969272`. The `omega`
+counterexample shown is the context's `sp` constraints, which is why it
+looks like a frame bound. Same root as
+`FORMAL_proof_code_slice_unlinked_relocations.md`; the fix is that doc's Option
+A (relocation-applied bytes), with the plan in
+`bugs/FORMAL_call_proof_gen_reds_behind_the_same_image_fix.md`'s Status.
+Also measured: `def main(n: Int) -> Int: return n + 1` fails the same `omega`
+(line 3909), so the arity-1 proofs do not "carry it by accident" — they share
+the defect. The x86_64 twin has no call step in its walk at all.
+
 ## What was run
 
 ```

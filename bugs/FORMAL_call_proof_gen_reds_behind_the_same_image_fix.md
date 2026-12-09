@@ -7,6 +7,69 @@ runs that predate `prooflib`'s first build. Baseline measured: **24 failed / 292
 passed** (`python3 tools/memslot.py --gb 8 --label x -- python3 -m pytest -q
 test_formal_call_proof_gen.py`).
 
+Status (2026-12-09, round 2, planning): the three causes were measured one
+more time and the mechanism of the arity-2 one is now pinned down, so the next
+round can start on the fix instead of re-investigating.
+
+- The two-parameter `omega` failure (`twoparams_proof.lean:3966`) is the
+  overflow trap's `BL` in the arm64 walk. The `BL` is UNLINKED: its target is
+  its own address (`entry == bl_pc`), so `_unfollowable_calls` classifies it
+  opaque. `formal/arm64_proof_gen.py`'s `bl` arm (~line 12577) emits the
+  `hgbl_N := go_exit_step … tgt=entry b_pc=bl_pc … (by omega)` step BEFORE the
+  `ret in _trap` arm, so for `entry == bl_pc` it applies a lemma whose
+  hypothesis `hne : tgt ≠ b_pc` is the literal `4294969272 ≠ 4294969272`.
+  Only the unlinked case has this shape; the trap-stop arm's own `hnone` leaf
+  comment ("the `BL`'s target decodes to a real instruction in the code slice")
+  is describing this exact case.
+- It is the SAME defect as `FORMAL_proof_code_slice_unlinked_relocations.md`
+  (the slice carries pre-link bytes), not a separate omega problem. The doc
+  `FORMAL_twoparams_frame_bound_omega.md` is updated to say so.
+- The arity-1 premise is wrong: `def main(n: Int) -> Int: return n + 1`
+  (`prove=True`) emits the same self-target `hgbl_5` (line 3909) and FAILS
+  Lean at the same `omega` (measured with `test_formal_call_proof_gen._check_proof`,
+  0 sorries, `FAIL`). The one-parameter corpus is not "carrying it by accident";
+  it has the defect too, and the corpus tests that pass do so for another reason.
+- The x86_64 twin of the arity-2 program has NO call step at all (its proof has
+  no `hgbl`/`go_exit_step`, no `BL`-shaped walk), so the asymmetry is that x86
+  never walks the trap call, not that it proves the same obligation.
+
+Decision (for the next round): **Option A** from the proof-slice doc — feed the
+generator the relocation-APPLIED code bytes. Reason: with the slice linked, an
+external `BL`'s target is outside the slice and decodes to no word, so
+`hne : tgt ≠ b_pc` is TRUE (the `entry != bl_pc` branch the walk already
+assumes), and the existing trap-stop `hnone` argument is the one that was
+meant to apply. Option B (suppress the theorem) would turn the arity-2 red into
+a sorry-carrying file, which `TestEntryArity` forbids (it pins 0 sorries on
+arm64), so it is not a fix for this test.
+
+Implementation plan (for the next round; not yet done):
+1. `formal/build.py` (`compile_formal`): find where the proof generator gets
+   `code` and where the link layout (image base, `info["str_addrs"]`, the
+   runtime symbol addresses) is decided; the relocation values must come from
+   the SAME layout the linker is given (`-Wl,0x100400000` for `__DATA`, the
+   text base), not re-derived. Measure first: dump the pre-link slice bytes of
+   `main` in `twoparams` and the linked image's bytes at the same offsets, and
+   check that the `BL` displacement and the `ADRP`/`ADD` pairs agree after
+   applying the relocations to the pre-link bytes.
+2. `formal/arm64_proof_gen.py`: the `bl` arm (~12577) must still be able to
+   refuse a self-target `BL` by name if one survives relocation (an
+   unresolved external the layout cannot name); keep the `entry != bl_pc`
+   guard as the one rule, and state it in the `_unfollowable_calls` comment.
+3. Re-measure `print1` (arm64), `return_literal` (both backends), the
+   two-parameter and one-parameter `n+1` programs through `_check_proof`.
+   Expected: the one-parameter and two-parameter files typecheck with the
+   trap-stop `hnone` leaves as the only holes that the existing test contract
+   already allows; if a `hnone` leaf now shows up as a `sorry` on arm64, that
+   is the trust boundary the design names and the test must be updated to
+   say so (not silently widened).
+4. Quick tests to run on the change: `test_formal_call_proof_gen.py::TestEntryArity`,
+   `TestStringValueInTheModel`, `TestExternCallTheRunDoesNotReach`,
+   and the `ProofLib`-free unit pins in the same file (they must stay green).
+
+Still open and NOT attempted this round: the narrow-cond `bv_decide` doc
+(`FORMAL_narrow_cond_lemma_bv_decide_abstraction.md`) is a separate ProofLib
+closer problem; nothing measured here changes its next step.
+
 ## What landed this round (each named test was RED before, GREEN after)
 
 Grouped by cause; the generator fixes are in `formal/arm64_proof_gen.py`, the
