@@ -7203,7 +7203,7 @@ def _cpp_async_star_list_expr(gen, elems) -> str:
             raise gimple_exprtypes._UnsupportedAsyncShape(
                 "cannot determine the static type of an argument packed into a "
                 "compiled async callee's `*args`")
-        if _ct in ('double', 'float'):
+        if gimple_ctypes.TypeLattice.is_float(_ct):
             raise gimple_exprtypes._UnsupportedAsyncShape(
                 "a float argument packed into a compiled async callee's `*args` "
                 "is not supported in a coroutine body")
@@ -7243,11 +7243,12 @@ def _cpp_agen_word_receiver(gen, recv) -> bool:
     declared ctype is int64_t, or `<obj>.<field>` where the field of the
     enclosing struct method's `self` is int64_t. Anything else is not one."""
     if isinstance(recv, gimple_ctypes.IdentExpr):
-        return (gen._cpp_declared or {}).get(recv.name) == 'int64_t'
+        return gimple_ctypes.TypeLattice.is_word(
+            (gen._cpp_declared or {}).get(recv.name))
     if (isinstance(recv, gimple_ctypes.MemberExpr) and isinstance(recv.obj, gimple_ctypes.IdentExpr)
             and recv.obj.name == 'self'):
         _sf = getattr(gen, '_cpp_gen_self_fields', None) or {}
-        return _sf.get(recv.member) == 'int64_t'
+        return gimple_ctypes.TypeLattice.is_word(_sf.get(recv.member))
     return False
 
 
