@@ -20,3 +20,7 @@ deleted in the same commit, as for any bug.
 | `FORMAL_eval_eq_mojo_bridge_red_on_head.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling.md` | see doc | workers |
 | `GIR_selfhost_compiled_output_diverges.md` | see doc | workers |
+| `CODEGEN_contextlib_aexit_dynamic_await_on_async_generator.md` | see doc | workers |
+| `CODEGEN_contextlib_exit_wrapper_captured_callback.md` | see doc | workers |
+| `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` | see doc | workers |
+| `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
