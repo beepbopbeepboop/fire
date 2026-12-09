@@ -76,7 +76,7 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
     _seed_addressed_locals, _type_of
@@ -2476,14 +2476,6 @@ _OWNS_STR_ELEMS = frozenset([
 # mojo_char_to_str's table entry, so both must stay off this list.
 _FRESH_STRING_RETURNS = frozenset([
     'mojo_str_cat', 'mojo_str_from_int', 'mojo_cstr_slice',
-    # The codepoint/stepped/length-aware slice twins of `mojo_cstr_slice`:
-    # every return in each body is a fresh malloc (an empty-string malloc on
-    # the degenerate paths, a malloc+memcpy copy otherwise), and none can
-    # return its argument (runtime/fire_runtime.c `mojo_cstr_slice_cp` /
-    # `mojo_cstr_slice_step` / `mojo_cstr_slice_n`). They were absent, so a
-    # printed or otherwise consumed `s[a:b]` / `s[::k]` temp was never
-    # marked fresh and no consumer could free it.
-    'mojo_cstr_slice_cp', 'mojo_cstr_slice_step', 'mojo_cstr_slice_n',
     'mojo_cstr_repeat', 'mojo_cstr_reverse', 'mojo_repr_str', 'mojo_repr_str_or_none',
     # `!a`'s ascii-escape pass: copies its input into a fresh allocation on
     # every path, so a cat may free its result like any other conversion temp.
@@ -11336,7 +11328,7 @@ def _mg_arm_guard(field_t: str, val_t: str):
     field_t = _as_str(field_t)
     val_t = _as_str(val_t)
     _ints = gimple_ctypes._SCALAR_INT_TYPES
-    if val_t in _ints and gimple_ctypes.TypeLattice.is_cstr(field_t):
+    if val_t in _ints and field_t == 'char *':
         return 'text-word'
     if val_t in _ints and field_t in _ints:
         return 'int-word'
@@ -12726,49 +12718,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
                     continue
         resolved_parts.append((atype, aval))
     parts = resolved_parts
-    # Printed arguments that are FRESH temps whose only consumer is this
-    # print (`print(s[1:4])`, `print(str(12))`, an f-string's final cat, a
-    # `str.replace` result, a list literal, ...): owed a free once the last
-    # `mojo_print` has copied out of them. Judged HERE, on the resolved
-    # parts index-aligned with `args`, with the same predicate every other
-    # consumer uses (`is_fresh_container_operand`): the node must be an
-    # expression that PRODUCES the value (never a name -- `t = s[1:4];
-    # print(t)` keeps its owner) and the value must still be in
-    # `_fresh_vals`. Values already owed a different release are excluded:
-    # the pooled transients in `_cstr_held` (released with
-    # `mojo_cstr_or_int_release`, never `free`d) and the repr buffers in
-    # `_owned_reprs` / `_owned_boxed_reprs` (freed below; some of those
-    # arms REPLACED `aval` with the repr temp, which is in `_fresh_vals`
-    # because the repr walkers are in `_FRESH_STRING_RETURNS`, and freeing
-    # it here too would be a double free). The frees themselves are emitted
-    # after the argument loop, before `_emit_end` -- after the LAST print
-    # that reads each value, separators included.
-    _fresh_print_args = []
-    for _fp_i in range(len(parts)):
-        if _fp_i >= len(args):
-            break
-        _fpt = parts[_fp_i][0]
-        _fpv = _as_str(parts[_fp_i][1])
-        _fp_skip = False
-        for _sk_i in range(len(_cstr_held)):
-            if _fpv == _as_str(_cstr_held[_sk_i][0]) or _fpv == _as_str(_cstr_held[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_boxed_reprs)):
-            if _fpv == _as_str(_owned_boxed_reprs[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_reprs)):
-            if _fpv == _as_str(_owned_reprs[_sk_i]):
-                _fp_skip = True
-        if _fp_skip:
-            continue
-        if not is_fresh_container_operand(gen, args[_fp_i], _fpv):
-            continue
-        _fp_dup = False
-        for _dp_i in range(len(_fresh_print_args)):
-            if _fpv == _fresh_print_args[_dp_i][1]:
-                _fp_dup = True
-        if not _fp_dup:
-            _fresh_print_args.append((_fpt, _fpv))
     # The `sep=` keyword's string, resolved ONCE before the argument loop
     # (the loop prints it between every pair of arguments). The default
     # (no sep given) keeps printing the ' ' literal it always did.
@@ -13006,36 +12955,6 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # separator prints in between read the previous argument's buffer too.
     for _or_i in range(len(_owned_reprs)):
         gen._rt_void('free', [f"{_owned_reprs[_or_i]}"])
-    # The printed arguments' own fresh temps (snapshotted above, after the
-    # resolution loop): every `mojo_print` that read one -- argument,
-    # separator and repr prints alike -- is emitted by now, and
-    # `mojo_print` copies out of its argument and never stores the pointer,
-    # so the free is safe here (before `_emit_end`, whose newline/literal
-    # reads none of them). Re-checked against the release lists as they
-    # stand NOW (the emission loop appended repr temps to `_owned_reprs`)
-    # and against `_fresh_vals` itself, so a value claimed or already
-    # released by an emission arm is never freed a second time; the
-    # `sep=` temp, already freed after `_emit_end` when `_sep_owned`, is
-    # likewise left to that release.
-    for _fp_i in range(len(_fresh_print_args)):
-        _fpt = _fresh_print_args[_fp_i][0]
-        _fpv = _as_str(_fresh_print_args[_fp_i][1])
-        if _fpv not in gen._fresh_vals:
-            continue
-        if sep_var is not None and _sep_owned and _fpv == _as_str(sep_var):
-            continue
-        _fp_skip = False
-        for _sk_i in range(len(_cstr_held)):
-            if _fpv == _as_str(_cstr_held[_sk_i][0]) or _fpv == _as_str(_cstr_held[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_boxed_reprs)):
-            if _fpv == _as_str(_owned_boxed_reprs[_sk_i][1]):
-                _fp_skip = True
-        for _sk_i in range(len(_owned_reprs)):
-            if _fpv == _as_str(_owned_reprs[_sk_i]):
-                _fp_skip = True
-        if not _fp_skip:
-            free_fresh_container(gen, _fpv, _fpt)
     _emit_end(print_fn)
     if _sep_owned:
         gen._rt_void('free', [f"{sep_var}"])

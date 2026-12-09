@@ -3,7 +3,7 @@
 **Status: open, unclaimed here — this is the `bug:COMPILE_FAIL_Tools_cases_generator_analyzer`
 area (the compiled analyzer must build and behave like CPython; that claim is held by
 `fix-rescue-compile-fail-tools-cases-generator-analyzer`). Filed by the
-rescue round for the compile-fail tools-cases generator analyzer bug (its doc was retired by 22adbe73a), which hit it while
+LAND-compile-fail-tools-cases-generator-a rescue round, which hit it while
 running the bug family's own acceptance test and did not fix it (different
 claim).**
 
@@ -61,7 +61,7 @@ regressed is either what REACHES the guard or what `module_globals_bound_names`
 
 1. **Dict iteration feeds the store a non-key.** `for op in operators`
    iterates a dict literal. If iteration yields something other than the key
-   (the shape behind the module-globals-compiled gate job, fixed by a60a8f773 — that gate job
+   (the shape behind `bugs/gate-module-globals-compiled.md` — that gate job
    is red with first-bad `4278b1105f`, "integrate
    bug-codegen-dict-iteration-yields-key-te-2", 2026-12-08, the same window),
    the stored key matches no bound name and the guard fires. Distinguishing
@@ -85,7 +85,7 @@ regressed is either what REACHES the guard or what `module_globals_bound_names`
    whether hypothesis 1 or 2 is live.
 2. If the key reaching the raise is a real module-level name (COMMA etc.),
    it is hypothesis 1 (iteration) — coordinate with
-   the module-globals-compiled gate bug (fixed by a60a8f773; same window, same area; if that
+   `bugs/gate-module-globals-compiled.md` (same window, same area; if that
    fix covers this, delete this doc and note it there).
 3. If the key is a compiler-injected name, the fix is on the enumeration or
    the bound-name census side (`module_globals_bound_names` /
@@ -98,7 +98,7 @@ regressed is either what REACHES the guard or what `module_globals_bound_names`
 ## Notes
 
 - Found 2026-12-08 by the rescue round for
-  the compile-fail tools-cases generator rescue doc (that doc was already
+  `bugs/LAND-compile-fail-tools-cases-generator-a.md` (that doc was already
   retired on master by `02b355924`/`22adbe73a`; the rescue's own finding —
   the dataclass field-dump dunder bypass — is fixed separately in
   `mojo/backend_gimple/module_gen.py` with the

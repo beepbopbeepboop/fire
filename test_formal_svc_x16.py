@@ -7,7 +7,7 @@ takes the `0xD4000001` arm of `lib/ProofLib.lean` to `none`), 4 is
 `SYS_write` (the machine continues at the next instruction).  Which of the
 two an `svc` is depends on x16, which is machine state — so the proof
 generator can only emit an exit or write step lemma for an `svc` whose x16
-is statically known, and the svc-exit-handling bug (its doc was removed by ebb1d2766)
+is statically known, and the doc (`bugs/FORMAL_svc_exit_handling_incomplete.md`)
 orders the static analysis first: measure the corpus, and fail on a dynamic
 `svc` rather than default it.
 

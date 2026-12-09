@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-codegen-dict-key-slot-loses-key-2 land?
+# Land: should finished branch bug-gpu-offload-validation-nvidia-part3b land?
 
-**Branch:** `work/bug-land-codegen-dict-key-slot-loses-key-2` (task `bug-land-codegen-dict-key-slot-loses-key-2`; its tip is also saved as `refs/archive/work/bug-land-codegen-dict-key-slot-loses-key-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 8 behind it; task started 2026-12-09 01:24:28
-**Original work:** Fix the bug in bugs/LAND-codegen-dict-key-slot-loses-key.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or rep
-**Original claims:** bug:LAND-codegen-dict-key-slot-loses-key
+**Branch:** `work/bug-gpu-offload-validation-nvidia-part3b` (task `bug-gpu-offload-validation-nvidia-part3b`; its tip is also saved as `refs/archive/work/bug-gpu-offload-validation-nvidia-part3b`, so dropping it loses nothing).
+**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-08 20:11:02
+**Original work:** Fix the bug in bugs/GPU_offload_validation_nvidia-part3b.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or rep
+**Original claims:** bug:GPU_offload_validation_nvidia-part3b
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 01:49:45: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 8 behind it; task started 2026-12-09 01:24:28)
-  Branch: work/bug-land-codegen-dict-key-slot-loses-key-2
-  Conflicting files: FORMAL.md
+- 2026-12-08 23:10:20: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-08 20:11:02)
+  Branch: work/bug-gpu-offload-validation-nvidia-part3b
+  Conflicting files: bugs/GPU_offload_validation_nvidia-part3a.md, myinterpreter.py, test_regress_gpu_offload_validation_modular_part1.py

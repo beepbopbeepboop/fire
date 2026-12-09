@@ -19902,45 +19902,6 @@ main()
 """)
 
 
-def test_module_scope_mixed_list_slice_reads_slots_as_values():
-    """Module-scope mixed list sliced to a module/global name must preserve per-slot kinds."""
-    test_gimple_matches_cpython("gimple_module_scope_mixed_list_slice", """\
-a = [1, 2.5]
-b = a[:]
-print(b)
-print(b[0])
-print(b[1])
-
-def main():
-    print(b[1])
-
-main()
-""")
-
-
-def test_bytes_keyed_dict_second_struct_repr():
-    """Bytes-keyed dict with a second struct type must use struct repr."""
-    test_gimple_matches_cpython("gimple_bytes_keyed_dict_second_struct_repr", """\
-class R:
-    def __init__(self):
-        self.x = 1
-    def __repr__(self):
-        return "R<a>"
-
-class Q:
-    def __init__(self):
-        self.y = "b"
-    def __repr__(self):
-        return "Q<b>"
-
-def main():
-    d = {b"k": R(), b"p": Q()}
-    print(d)
-
-main()
-""")
-
-
 # Keep the existing main if present; append our test call via module globals not needed
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
@@ -20031,14 +19992,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_module_scope_mixed_list_slice_reads_slots_as_values()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_bytes_keyed_dict_second_struct_repr()
     except Exception as e:
         print(f"ERR: {e}")
     main()

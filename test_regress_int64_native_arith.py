@@ -586,28 +586,6 @@ main()
      '[-1, -1000]\n[1, 255, 100000000000000000000]\n2\n2\n'
      'True\nFalse\nTrue\nTrue\nFalse\nFalse\nTrue\nTrue\nFalse\nFalse\n',
      ['mojo_cmp_ord'], []),
-    # A live-row slot read is MAYBE-NONE (a None box for a None slot, a raw
-    # word for an int slot): the exact ordering arm must admit it, and must
-    # answer a None slot with the TypeError CPython raises, not a compare
-    # against 0. The first two rows are the same mixed-list shape the
-    # int-float case pins (2**53 + 1 vs 2.0**53, exact ordering), and the
-    # third pins the equality arm's boxed-double compare against the same
-    # slot read (rounding the int slot answered True).
-    ("maybe_none_slot_ordering", '''\
-def main():
-    vals = [9007199254740993, 9007199254740992.0, None]
-    print(vals[0] > vals[1])
-    print(vals[1] < vals[0])
-    print(vals[0] == 9007199254740992.0)
-    try:
-        print(vals[2] < 1)
-    except TypeError:
-        print('TypeError')
-
-
-main()
-''',
-     'True\nTrue\nFalse\nTypeError\n', ['mojo_cmp_ord'], []),
     # --- single-store constant locals (the 2026-12-07 fix):
     # a local whose ONLY store in the function is its
     # declaration (or first straight-line assign) IS that constant

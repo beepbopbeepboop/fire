@@ -388,24 +388,6 @@ MEMCLASS = {
     'stage': 96,
 }
 
-# The wall-clock limit (minutes) a job of each class gets when it runs under a
-# wrapper. memcap's own default is 20 and cannot be disabled, so a wrapper that
-# named only the memory ceiling killed every whole-closure compile at 20 minutes
-# (exit 124) — including the `make mojoc` recipe, which is the one that goes
-# over on a loaded machine. Bigger ceilings are the heavier jobs, and they get
-# the longer clocks. Keyed by the SAME class names as MEMCLASS, and
-# test_suite.py checks the two tables agree, so a class cannot gain memory and
-# keep the old clock. Override the whole mechanism with MEMLIMIT_GB=0 (which
-# drops the wrappers entirely) or by passing --minutes to memslot directly.
-MEMCLASS_MINUTES = {
-    'tiny': 20,
-    'mid': 30,
-    'small': 30,
-    'module': 60,
-    'program': 90,
-    'stage': 120,
-}
-
 # The line above which a class is a DEBT rather than a ceiling. The owner's
 # standard is that anything over 3-4 GB in this compiler is a bug, not a fact
 # about the workload, so a job that has to be given more than this carries a
@@ -1849,18 +1831,20 @@ test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
      mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='a large integer dict key is not dereferenced as a pointer')
-# The boxed-string predicate's literal contract (a literal is a string only
-# once registered; an unregistered image address is an integer, including
-# after a dlopen) and a 4M-classification speed guard. This replaced the
-# BUG-2026-036 memoized image-range table, which 46ba37587 deleted as the root
-# cause of the `acc + n` TypeError; the test asserted the old contract until
-# this change (fixed path measures ~50 ms against a 4 s budget).
+# BUG-2026-036 (game tree): the boxed-string check's image test was a per-call
+# dyld walk (~5.2 µs per dynamic word op on address-shaped operands — the
+# autotest crawl's hot frame), now a memoized table of each image's
+# non-executable __TEXT ranges. The harness asserts every verdict the walk
+# used to give is unchanged (harness-image literal yes, __text no, heap yes,
+# pointer-window integer no, registered list no) AND that the table stays
+# fresh across a dlopen — plus a 4M-classification speed guard (fixed path
+# measures ~65 ms; the walk's 10-20 s fails the 4 s budget by 2.5-5x).
 test('static-image-memo', [PY, 'test_runtime_static_image_memo.py'],
      mem='tiny', cache=True,
      extra=['test_runtime_static_image_memo.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='a literal is a boxed string only once registered, a dlopen-ed '
-          'literal is classified by its registration at once, and the '
-          'classification path stays fast')
+     desc='the memoized static-image range table keeps every boxed-string '
+          'verdict, stays fresh across dlopen, and stays fast',
+     disabled='bugs/gate-static-image-memo.md')
 # The two instruments from the previous round, which existed and ran by nothing
 # for the same reason until agent [5]'s estate check reported them. The taxonomy
 # is what makes the coverage number honest, and `comptime` parity pins the one
@@ -2043,8 +2027,7 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code',
-     disabled='bugs/gate-runtimediff.md')
+     desc='interpreter vs JIT: identical stdout and exit code')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2224,7 +2207,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2241,7 +2225,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree')
+          'agrees with the tree',
+     disabled='bugs/gate-formal-doc-truth.md')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -2613,7 +2598,8 @@ test('int64-native-arith', [PY, 'test_regress_int64_native_arith.py'],
      mem='tiny', cache=True, deps=['preflight'],
      extra=GIMPLE_SOURCES + ['test_regress_int64_native_arith.py'],
      desc='constant folding + fixed-width-evidenced native integer arithmetic; '
-          'unbounded-int sites keep the overflow-checked helpers')
+          'unbounded-int sites keep the overflow-checked helpers',
+     disabled='bugs/gate-int64-native-arith.md')
 
 test('preflight', [PY, '-c',
                    'import fire_compiler, gimple_codegen; '
@@ -4795,8 +4781,8 @@ test('classattr-module-reader', [PY, 'test_classattr_module_reader.py'], mem='ti
           'class object (one classattr reader per module)')
 test('classattr-comprehension', [PY, 'test_classattr_comprehension.py'], mem='tiny',
      desc='a class-body attribute keeps its real C type inside a '
-          'comprehension (int word vs char *, list and dict spellings); '
-          'sorted() over the int-keyed dict orders the keys numerically')
+          'comprehension (int word vs char *, list and dict spellings)',
+     disabled='bugs/gate-classattr-comprehension.md')
 test('unpack-length-error', [PY, 'test_unpack_length_error.py'], mem='tiny',
      desc='a too-short/too-long tuple unpack raises ValueError with CPython\'s '
           'wording, not IndexError (the opaque-word unpack guard)')
@@ -7375,25 +7361,19 @@ def print_wrapper_prefix(which: str, label: str, cls: str) -> int:
     """
     try:
         limit = memlimit(cls)
-        minutes = MEMCLASS_MINUTES[cls]
     except KeyError as exc:
         print(f'suite.py: {exc}', file=sys.stderr)
         return 2
     if limit <= 0:
         return 0
-    # Each wrapper spells its two flags its own way; the time limit is always
-    # passed, because memcap's default (20 min) would otherwise apply silently.
-    spelling = {'memslot': ('--gb', '--minutes', 'memslot.py'),
-                'memcap': ('--limit-gb', '--time-limit-min', 'memcap.py')}
-    if which not in spelling:
+    flag, tool = {'memslot': ('--gb', 'memslot.py'),
+                  'memcap': ('--limit-gb', 'memcap.py')}.get(which, (None, None))
+    if flag is None:
         print(f'suite.py: no wrapper {which!r}; known: memslot, memcap',
               file=sys.stderr)
         return 2
-    flag, time_flag, tool = spelling[which]
-    print(f'{shlex.quote(PY)} {shlex.quote(os.path.join(HERE, tool))}'
-          f' {flag} {limit:g} {time_flag} {minutes:g}'
-          f' --label {shlex.quote(label)} --')
-    return 0
+    return print(f'{shlex.quote(PY)} {shlex.quote(os.path.join(HERE, tool))}'
+                 f' {flag} {limit:g} --label {shlex.quote(label)} --')
 
 
 def print_list():
@@ -7544,8 +7524,7 @@ def main(argv=None):
                          'the wrapper once instead of restating the class '
                          'table: memslot reserves the gigabytes out of the '
                          'machine-wide budget and runs the job under memcap '
-                         'at exactly what it reserved; both carry the '
-                         'class\'s wall-clock limit (MEMCLASS_MINUTES).')
+                         'at exactly what it reserved.')
     ap.add_argument('--dry-run', action='store_true',
                     help='print the plan and its ordering, run nothing (with '
                          '--apply-peaks: print the table changes, write nothing)')

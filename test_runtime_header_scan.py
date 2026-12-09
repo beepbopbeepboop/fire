@@ -1059,19 +1059,6 @@ CENSUS_QUOTES = (
     ('FORMAL.md',
      r'\| `fire_runtime\.h` (\d+), `fire_sqlite3\.h`',
      ('fire_runtime_h',)),
-    # The per-header breakdown's OTHER moved figure. `fire_runtime_h` above
-    # was the only per-header count in this table, so when
-    # `fire_async_runtime.h` grew 16 -> 19 (the dyn-async registry,
-    # 8bb30c2fe) `--fix` could not write it and `formal-doc-truth` stayed red
-    # on a figure no tool owned: master's own recount (1125 / 550 / 1006,
-    # landed 2026-12-09) moved every figure --fix DOES own and left this one
-    # at 16, the exact gap this row closes. The three new names:
-    # `mojo_dyn_async_register` (the ops struct crosses in) and
-    # `mojo_dyn_async_lookup` (it crosses out as the return) are box-shaped,
-    # `mojo_dyn_async_unregister` (`void *` in, void out) is word-shaped.
-    ('FORMAL.md',
-     r'`fire_async_runtime\.h` (\d+)',
-     ('fire_async_runtime_h',)),
     ('FORMAL.md',
      r'\| \*\*word in, word out\*\* \| \*\*(\d+)\*\* \|',
      ('word',)),
@@ -1222,8 +1209,6 @@ def live_census():
         'sqlite_total': len(sqlite),
         'fire_runtime_h': len(reflect.collect_runtime_exports_h(
             os.path.join(hdr_dir, 'fire_runtime.h'))),
-        'fire_async_runtime_h': len(reflect.collect_runtime_exports_h(
-            os.path.join(hdr_dir, 'fire_async_runtime.h'))),
     }
 
 

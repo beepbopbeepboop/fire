@@ -471,171 +471,6 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
     return out
 
 
-def _cpp_variadic_call_args(gen, e, names, ptypes, defaults, arg_texts,
-                            drop_receiver=False, first_arg_index=0):
-    """C argument texts for a call in a coroutine/generator body to a SYNC
-    callee (module function or struct method) whose signature declares
-    `*args` and/or `**kwargs`, or None when the callee is not variadic (or
-    its signature cannot be aligned), leaving the caller's existing
-    padding/casting path untouched.
-
-    `names` is the callee's full parameter names (`_full_param_names`:
-    the receiver first for a method, `*`/`**` spellings kept) and
-    `ptypes` its C signature (`func_param_types` under the called
-    symbol), aligned one-to-one once the receiver slot is dropped
-    (`drop_receiver`, for an ordinary method whose C signature carries
-    it). `arg_texts` are the already-lowered texts of
-    `e.args[first_arg_index:]`. Trailing positional arguments are packed
-    into the `MojoList *` the callee's `*args` slot takes (`_cpp_async_
-    star_list_expr`, the compiled-async callee's own packing) and
-    keywords no named parameter binds into the `MojoDict *` its
-    `**kwargs` slot takes (`_cpp_async_kwargs_dict_expr`) -- instead of
-    passing the raw values where the callee declares containers, which
-    is not valid C++ (and a `_mj_w` word cast would have made them
-    garbage container pointers instead: a silent miscompile, the
-    `_create_async_cb_wrapper(on_exit, "exited", 7)` shape). Fixed slots
-    are cast to their declared C type exactly as
-    `_cpp_pad_struct_method_call_args` casts them; an unfilled named
-    slot takes its registered default, and a binding Python itself
-    would refuse (a missing required argument, an unknown keyword, a
-    value bound twice) refuses here too rather than guessing."""
-    if not names or not ptypes:
-        return None
-    names = [_as_str(_n) for _n in names]
-    ptypes = list(ptypes)
-    if drop_receiver:
-        names = names[1:]
-        ptypes = ptypes[1:]
-    if not names or len(names) != len(ptypes):
-        return None
-    star_i = None
-    kw_i = None
-    for _i, _nm in enumerate(names):
-        if _nm.startswith('**'):
-            if kw_i is None:
-                kw_i = _i
-        elif _nm.startswith('*'):
-            if star_i is None:
-                star_i = _i
-    if star_i is None and kw_i is None:
-        return None
-    _nodes = list(e.args)[first_arg_index:]
-    _texts = [t.show() if isinstance(t, Ex) else t for t in arg_texts]
-    _pos_nodes = []
-    _pos_texts = []
-    _spreads = []
-    for _node, _text in zip(_nodes, _texts):
-        if isinstance(_node, gimple_ctypes.UnaryOp) and _as_str(_node.op) == '**':
-            _spreads.append(_node.operand)
-        elif isinstance(_node, gimple_ctypes.UnaryOp) and _as_str(_node.op) == '*':
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                "a `*` unpack into a variadic sync callee is not "
-                "supported in a compiled generator/coroutine body")
-        else:
-            _pos_nodes.append(_node)
-            _pos_texts.append(_text)
-    _slots = [None] * len(names)
-    # Positional arguments may fill only the fixed slots BEFORE the `*args`
-    # slot (or, with no `*args`, before the `**kwargs` slot): a value landing
-    # in the `**kwargs` slot itself would be silently overwritten by the
-    # dict built for it below.
-    _n_before_star = (star_i if star_i is not None
-                      else (kw_i if kw_i is not None else len(names)))
-    if len(_pos_nodes) > _n_before_star and star_i is None:
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            "too many positional arguments for a callee with no `*args` "
-            "slot in a compiled generator/coroutine body")
-    for _j in range(min(len(_pos_texts), _n_before_star)):
-        _slots[_j] = _pos_texts[_j]
-    _tail_nodes = _pos_nodes[_n_before_star:] if star_i is not None else []
-    _kw_items = []
-    for _kn, _kv in (getattr(e, 'kwargs', None) or []):
-        _kn_s = _as_str(_kn)
-        if _kn_s in ('**', '*'):
-            _spreads.append(_kv)
-            continue
-        if _kn_s in names and names.index(_kn_s) not in (star_i, kw_i):
-            _ki = names.index(_kn_s)
-            if _slots[_ki] is not None:
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"call passes a value for parameter '{_kn_s}' both "
-                    "positionally and by keyword in a compiled "
-                    "generator/coroutine body")
-            _slots[_ki] = _cpp_call_arg_expr(gen, _kv).show()
-        else:
-            _kw_items.append((_kn_s, _kv))
-    if (_kw_items or _spreads) and kw_i is None:
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            "call passes keyword arguments to a callee with no "
-            "`**kwargs` slot in a compiled generator/coroutine body")
-    # Defaults are looked up by parameter NAME first: a keyword-only slot
-    # after a `*args` is not in the trailing run `_trailing_default_at`
-    # assumes (`def g(a, *args, sep=' ', **kw)`), so the positional
-    # arithmetic alone would refuse a call Python accepts. The trailing
-    # lookup stays as the fallback for a registry whose entries carry no
-    # usable name.
-    _dmap = {}
-    for _de in (defaults or []):
-        if isinstance(_de, (list, tuple)) and len(_de) >= 2:
-            _dmap[_as_str(_de[0])] = _de[1]
-    for _i in range(len(names)):
-        if _slots[_i] is None and _i not in (star_i, kw_i):
-            _dv = _dmap.get(names[_i])
-            if _dv is None and defaults:
-                _dv = gimple_exprtypes._trailing_default_at(
-                    defaults, len(ptypes), _i)
-            if _dv is None:
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"call omits required argument '{names[_i]}' of a "
-                    "variadic callee in a compiled generator/coroutine body")
-            _slots[_i] = gen._default_expr_to_pair(_dv, cxx=True)[1]
-    if star_i is not None:
-        _slots[star_i] = _cpp_async_star_list_expr(gen, _tail_nodes)
-    if kw_i is not None:
-        _slots[kw_i] = _cpp_async_kwargs_dict_expr(gen, _kw_items, _spreads)
-    _out = []
-    for _i, _txt in enumerate(_slots):
-        if _i in (star_i, kw_i):
-            _out.append(_txt)
-            continue
-        _pt = ptypes[_i]
-        if (gimple_ctypes.TypeLattice.is_c_scalar(_pt)
-                or (isinstance(_pt, str)
-                    and gimple_ctypes.TypeLattice.ends_in_star(_pt))):
-            _out.append(f"({_pt})({_txt})")
-        else:
-            _out.append(_txt)
-    return _out
-
-
-def _cpp_variadic_method_call_args(gen, e, sym, bare, raw, arg_texts,
-                                   first_arg_index=0):
-    """`_cpp_variadic_call_args` for a struct-method call: resolve the
-    method's full parameter names / C signature / defaults under every key
-    the registries use (the `_struct_method_csym` symbol, the `_safe_name`
-    bare mangling the padding helper reads, and the raw `Struct_method`
-    key `_full_param_names` is filled under), and drop the receiver slot
-    exactly when the method's C signature carries one — a non-static
-    method whose first declared parameter is `self`/`cls`. A
-    `@staticmethod` has no receiver slot even if its first parameter is
-    (pathologically) named `self`. Returns None when the method is not
-    variadic, leaving the caller's padding path untouched."""
-    _full = getattr(gen, '_full_param_names', {}) or {}
-    _names = _full.get(raw) or _full.get(bare) or _full.get(sym)
-    if not _names:
-        return None
-    _drop = (raw not in getattr(gen, '_static_methods', ())
-             and _as_str(_names[0]) in ('self', 'cls'))
-    return _cpp_variadic_call_args(
-        gen, e, _names,
-        (gen.func_param_types.get(sym) or gen.func_param_types.get(bare)
-         or gen.func_param_types.get(raw) or []),
-        (gen._func_param_defaults.get(sym)
-         or gen._func_param_defaults.get(bare)
-         or gen._func_param_defaults.get(raw) or []),
-        arg_texts, drop_receiver=_drop, first_arg_index=first_arg_index)
-
-
 def _cpp_try_kwargs_forward_call(gen, e):
     """Real runtime-lookup-based `**kwargs` forwarding for a compiled
     generator/coroutine body call `f(pos..., **kwargs_var)`, where `f`
@@ -2227,36 +2062,6 @@ def _cpp_fn_returns_closure(gen, name) -> bool:
     return True
 
 
-def _cpp_method_call_returns_closure(gen, call) -> bool:
-    """Is `call` a struct-method call (`CbWrap.make(...)`, `obj.make(...)`)
-    whose every return hands back a closure (usually a nested `async def`
-    such as `_exit_wrapper`)? The method twin of `_cpp_fn_returns_closure`:
-    the receiver's struct is the obj name itself for a class-qualified
-    call, `self`'s unit struct inside a method body, or the declared
-    `<Struct> *` type of a local otherwise. Resolution goes through
-    `_closure_returning_methods` (built whole-module at gen init, static
-    and class methods included); an unresolvable receiver is simply not
-    a closure return, the conservative default."""
-    _func = getattr(call, 'func', None)
-    if not isinstance(_func, gimple_ctypes.MemberExpr):
-        return False
-    _obj = _func.obj
-    if not isinstance(_obj, gimple_ctypes.IdentExpr):
-        return False
-    _struct = None
-    if _obj.name in getattr(gen, 'struct_field_types', ()):
-        _struct = _obj.name
-    elif _obj.name == 'self' and getattr(gen, '_cpp_gen_self_struct', None):
-        _struct = gen._cpp_gen_self_struct
-    else:
-        _ct = (getattr(gen, '_cpp_declared', None) or {}).get(_obj.name)
-        if _ct and gimple_ctypes.TypeLattice.ends_in_star(_ct) and _ct[:-2] in getattr(gen, 'struct_field_types', ()):
-            _struct = _ct[:-2]
-    if _struct is None:
-        return False
-    return (_struct, _func.member) in (getattr(gen, '_closure_returning_methods', None) or {})
-
-
 def _cpp_assign_cast_type(gen, val):
     """The C type an assigned value expression is KNOWN to have, read off its
     emitted text: a typed lambda (`[&]() -> T {`) or a call to a module function
@@ -2428,17 +2233,6 @@ def _cpp_dyn_call_expr(gen, e):
                  or e.func.name in getattr(gen, '_cpp_unpacked_call_words', ()))):
         return None
     _fname = e.func.name
-    # A string argument is packed STRING-kinded below (`mojo_list_append_str`
-    # / `mojo_dict_set_str`, the same pointer bits under kind 'p'), never as
-    # an int word: it used to travel int-kinded, and the callee that takes
-    # `char *` read it back as a number (`await cb("exited", 7)` through a
-    # captured callable printed `4335942120 7`). The callee's own parameter
-    # declaration is the other half of delivery: the call-site kind scan
-    # (`_scan_callsite_param_kinds`) attributes the string kind to the
-    # parameter through alias/parameter callable values too, so the `_start`
-    # being called declares that slot `char *` and the pointer bits land in
-    # the register it reads. (A refusal here was the stopgap while neither
-    # half existed.)
     parts = []
     for _fa in e.args:
         _op = _fa.operand if (isinstance(_fa, gimple_ctypes.UnaryOp)
@@ -2459,17 +2253,10 @@ def _cpp_dyn_call_expr(gen, e):
             _fct = 'char *'
         if _fct is None and isinstance(_op, (gimple_ctypes.BoolLiteral, gimple_ctypes.IntLiteral)):
             _fct = 'int64_t'
-        if _fct is None and (isinstance(_op, gimple_ctypes.NoneLiteral)
-                             or (isinstance(_op, gimple_ctypes.IdentExpr)
-                                 and gimple_ctypes.TypeLattice.is_none_type(_op.name))):
-            _fct = 'int64_t'
         if _fct is None and isinstance(_op, gimple_ctypes.FloatLiteral):
             _fct = 'double'
         if gimple_ctypes.TypeLattice.is_double(_fct) and not _spread:
             parts.append(f"mojo_list_append_double_kinded(_a, (double)({gen._cpp_expr(_op)}), 'i'); ")
-            continue
-        if gimple_ctypes.TypeLattice.is_cstr(_fct) and not _spread:
-            parts.append(f"mojo_list_append_str(_a, (char *)({gen._cpp_expr(_op)})); ")
             continue
         if not gimple_ctypes.TypeLattice.is_word_value(_fct):
             try:
@@ -2480,8 +2267,7 @@ def _cpp_dyn_call_expr(gen, e):
                 "a call through the callable-valued parameter "
                 f"'{_fname}' passes an argument whose C type is not "
                 "statically a word, string or container")
-        _op_txt = '0' if isinstance(_op, gimple_ctypes.NoneLiteral) else gen._cpp_expr(_op)
-        _txt = f"(int64_t)(intptr_t)({_op_txt})"
+        _txt = f"(int64_t)(intptr_t)({gen._cpp_expr(_op)})"
         if isinstance(_fa, gimple_ctypes.UnaryOp) and _fa.op == '*':
             parts.append(f"mojo_args_extend_word(_a, {_txt}); ")
         elif isinstance(_fa, gimple_ctypes.UnaryOp) and _fa.op == '**':
@@ -2503,19 +2289,11 @@ def _cpp_dyn_call_expr(gen, e):
             _kct = 'char *'
         if _kct is None and isinstance(_kv, (gimple_ctypes.BoolLiteral, gimple_ctypes.IntLiteral)):
             _kct = 'int64_t'
-        if _kct is None and (isinstance(_kv, gimple_ctypes.NoneLiteral)
-                             or (isinstance(_kv, gimple_ctypes.IdentExpr)
-                                 and gimple_ctypes.TypeLattice.is_none_type(_kv.name))):
-            _kct = 'int64_t'
         if _kct is None and isinstance(_kv, gimple_ctypes.FloatLiteral):
             _kct = 'double'
         if gimple_ctypes.TypeLattice.is_double(_kct):
             parts.append(f'mojo_dict_set_double(_k, (char *)"{_kn}", '
                          f"(double)({gen._cpp_expr(_kv)})); ")
-            continue
-        if gimple_ctypes.TypeLattice.is_cstr(_kct):
-            parts.append(f'mojo_dict_set_str(_k, (char *)"{_kn}", '
-                         f"(char *)({gen._cpp_expr(_kv)})); ")
             continue
         if not gimple_ctypes.TypeLattice.is_word_value(_kct):
             try:
@@ -2526,9 +2304,8 @@ def _cpp_dyn_call_expr(gen, e):
                 "a call through the callable-valued parameter "
                 f"'{_fname}' passes a keyword argument whose C type is not "
                 "statically a word, string or container")
-        _kv_txt = '0' if isinstance(_kv, gimple_ctypes.NoneLiteral) else gen._cpp_expr(_kv)
         parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
-                     f"(int64_t)(intptr_t)({_kv_txt})); ")
+                     f"(int64_t)(intptr_t)({gen._cpp_expr(_kv)})); ")
     _cpp_fname = gen._cpp_kw_param_renames.get(_fname, _fname)
     return _cpp_dyn_word_lambda(gen, f"(int64_t)(intptr_t)({_cpp_fname})", parts)
 
@@ -3653,17 +3430,6 @@ def _cpx_ident_expr(gen, e) -> Ex:
     # name and answer the same `<base>_start` word the defining name
     # answers — the runtime's signature table is keyed by that word, so a
     # call through the value works unchanged.
-    # A compiled top-level ASYNC function referenced as a value (`run_cb(on_exit,
-    # ...)`, an argument to a coroutine's own awaited call): its word is the
-    # `<base>_start` address, exactly as for a generator above and as
-    # `calls_shared._callable_value_symbol` answers it on the C side. Without
-    # this the bare name fell through to a module-global field that does not
-    # exist (`struct _root_toplev has no member named 'on_exit'`).
-    if (gen._cpp_declared is not None
-            and e.name not in gen._cpp_declared):
-        _aa_base = ((gen._async_api or {}).get(e.name) or {}).get('base')
-        if _aa_base:
-            return ex_text(f"(int64_t)(intptr_t)(void *){_aa_base}_start")
     if (gen._cpp_declared is not None
             and e.name not in gen._cpp_declared):
         _ia_target = getattr(gen, '_cpp_import_fn_aliases', {}).get(e.name)
@@ -5052,14 +4818,10 @@ def _cpx_call_member(gen, e) -> Ex:
         args = [gen._cpp_expr(a) for a in e.args]
         _sym = gen._struct_method_csym(_cpp_self_struct, e.func.member, '')
         gen._cpp_struct_method_refs.add((_cpp_self_struct, e.func.member))
-        _bare_m = f"{_cpp_self_struct}_{gimple_ctypes._safe_name(e.func.member)}"
-        _raw_m = f"{_cpp_self_struct}_{e.func.member}"
-        _packed_m = _cpp_variadic_method_call_args(
-            gen, e, _sym, _bare_m, _raw_m, args)
-        if _packed_m is not None:
-            args = _packed_m
-        else:
-            args = _cpp_pad_struct_method_call_args(gen, _sym, _bare_m, args)
+        args = _cpp_pad_struct_method_call_args(
+            gen, _sym,
+            f"{_cpp_self_struct}_{gimple_ctypes._safe_name(e.func.member)}",
+            args)
         if f"{_cpp_self_struct}_{e.func.member}" in gen._static_methods:
             return _cpp_call_ex(_sym, list(args))   # a staticmethod takes no receiver
         return _cpp_call_ex(_sym, ['self'] + list(args))
@@ -5102,14 +4864,10 @@ def _cpx_call_member(gen, e) -> Ex:
             args = [gen._cpp_expr(a) for a in e.args]
             _sym = gen._struct_method_csym(_cpp_self_struct, _cls_method, '')
             gen._cpp_struct_method_refs.add((_cpp_self_struct, _cls_method))
-            _bare_c = f"{_cpp_self_struct}_{gimple_ctypes._safe_name(_cls_method)}"
-            _packed_c = _cpp_variadic_method_call_args(
-                gen, e, _sym, _bare_c, _cls_mangled, args)
-            if _packed_c is not None:
-                args = _packed_c
-            else:
-                args = _cpp_pad_struct_method_call_args(
-                    gen, _sym, _bare_c, args)
+            args = _cpp_pad_struct_method_call_args(
+                gen, _sym,
+                f"{_cpp_self_struct}_{gimple_ctypes._safe_name(_cls_method)}",
+                args)
             return _cpp_call_ex(_sym, ['cls'] + list(args))
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             f"cls.{_cls_method}(...): only a call to a real "
@@ -5127,14 +4885,10 @@ def _cpx_call_member(gen, e) -> Ex:
             _sym = gen._struct_method_csym(_obj_struct, e.func.member, '')
             gen._cpp_struct_method_refs.add((_obj_struct, e.func.member))
             _cpp_note_dynamic_word_args(gen, _obj_struct, e.func.member, e.args)
-            _bare_o = f"{_obj_struct}_{gimple_ctypes._safe_name(e.func.member)}"
-            _packed_o = _cpp_variadic_method_call_args(
-                gen, e, _sym, _bare_o, f"{_obj_struct}_{e.func.member}", args)
-            if _packed_o is not None:
-                args = _packed_o
-            else:
-                args = _cpp_pad_struct_method_call_args(
-                    gen, _sym, _bare_o, args)
+            args = _cpp_pad_struct_method_call_args(
+                gen, _sym,
+                f"{_obj_struct}_{gimple_ctypes._safe_name(e.func.member)}",
+                args)
             if f"{_obj_struct}_{e.func.member}" in gen._static_methods:
                 return _cpp_call_ex(_sym, list(args))   # a staticmethod takes no receiver
             return _cpp_call_ex(_sym, [e.func.obj.name] + list(args))
@@ -5163,6 +4917,7 @@ def _cpx_call_member(gen, e) -> Ex:
     # cross-class classmethod call needs a receiver-class VALUE
     # this scalar body model has no representation for).
     if isinstance(e.func.obj, gimple_ctypes.IdentExpr) \
+            and not getattr(e, 'kwargs', None) \
             and e.func.obj.name not in (gen._cpp_declared or ()) \
             and e.func.member in gen._struct_method_names.get(
                 e.func.obj.name, ()):
@@ -5182,7 +4937,6 @@ def _cpx_call_member(gen, e) -> Ex:
                 "@classmethod called through its class name is not "
                 "supported in a compiled generator/coroutine body")
         args = [gen._cpp_expr(a) for a in e.args]
-        _first_arg = 0
         if _cls_mangled not in gen._static_methods:
             # Ordinary method in unbound form: the FIRST argument is
             # the instance (real Python `Cls.method(inst, ...)`
@@ -5195,34 +4949,14 @@ def _cpx_call_member(gen, e) -> Ex:
                     "instance as its first argument")
             _recv = args[0]
             args = args[1:]
-            _first_arg = 1
         else:
             _recv = None
         _sym = gen._struct_method_csym(_cls_struct, e.func.member, '')
         gen._cpp_struct_method_refs.add((_cls_struct, e.func.member))
-        # A variadic method (`def make(callback, /, *args, **kwds)`) packs
-        # its trailing arguments into the container slots its signature
-        # declares; the padding path below cannot bind keywords at all,
-        # so a keyword call it does not pack keeps the honest refusal
-        # this arm's old `not e.kwargs` guard used to give by falling
-        # through. (`_cls_mangled` is the raw key `_full_param_names`
-        # registers; the bare safe-name form is computed alongside it.)
-        _packed_q = _cpp_variadic_method_call_args(
-            gen, e, _sym,
-            f"{_cls_struct}_{gimple_ctypes._safe_name(e.func.member)}",
-            _cls_mangled, args, first_arg_index=_first_arg)
-        if _packed_q is not None:
-            args = _packed_q
-        elif getattr(e, 'kwargs', None):
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"{_cls_struct}.{e.func.member}(...): keyword arguments "
-                "to a non-variadic method called through its class name "
-                "are not supported in a compiled generator/coroutine body")
-        else:
-            args = _cpp_pad_struct_method_call_args(
-                gen, _sym,
-                f"{_cls_mangled}",
-                args)
+        args = _cpp_pad_struct_method_call_args(
+            gen, _sym,
+            f"{_cls_mangled}",
+            args)
         return _cpp_call_ex(_sym, ([_recv] + list(args)) if _recv is not None else list(args))
     # A member call on a MODULE-GLOBAL object whose member isn't a
     # statically-known function (os.py's `sys.audit(...)`,
@@ -5622,8 +5356,12 @@ def _cpx_call_ident(gen, e) -> Ex:
         # exactly as the `await <call>` composition site does).
         _aapi = (getattr(gen, '_async_api', {}) or {}).get(fname)
         if _aapi is not None:
-            _acall_args = _cpp_async_call_args(gen, e.args, _aapi,
-                                               kwargs=getattr(e, 'kwargs', None) or ())
+            if getattr(e, 'kwargs', None):
+                raise gimple_exprtypes._UnsupportedGeneratorShape(
+                    f"'{fname}(...)': keyword arguments are not "
+                    "supported when constructing a compiled async "
+                    "coroutine handle as a value in a coroutine body")
+            _acall_args = _cpp_async_call_args(gen, e.args, _aapi)
             _start_call = _cpp_call_ex(f"{_aapi['base']}_start", [_acall_args] if _acall_args else [])
             # The handle as a VALUE is the opaque int64_t word every
             # stored-handle consumer uses (an assignment target is
@@ -6498,13 +6236,6 @@ def _cpx_call_ident(gen, e) -> Ex:
     # linkage problem exists there.
     if _cpp_is_struct_ctor_call(gen, e):
         gen._cpp_ctor_struct_names.add(fname)
-        # The C unit must reflect every struct this body constructs: the
-        # `_mojo_getattr_<S>`/`_mojo_repr_<S>` helpers are gated on
-        # `_struct_allocs_needed` (module_gen._reflect_struct_names). The
-        # gimple path records it in `_lower_struct_constructor`; this path
-        # never did, so `s.tables[0].title` in a generator's caller hit the
-        # generic dispatch and raised AttributeError at run time.
-        gen._struct_allocs_needed.add(fname)
         class_attrs = gen._class_attrs.get(fname, {})
         field_map = gen.struct_field_types.get(fname, {})
         # …and every global this seed READS is registered with the preamble's
@@ -6530,14 +6261,8 @@ def _cpx_call_ident(gen, e) -> Ex:
             # _current=None)` must carry the trailing default, exactly as
             # the struct-method call branches above do (g++ "too few
             # arguments" otherwise).
-            _packed_i = _cpp_variadic_method_call_args(
-                gen, e, init_sym, f"{fname}___init__", f"{fname}___init__",
-                list(args))
-            if _packed_i is not None:
-                init_call_args = _packed_i
-            else:
-                init_call_args = _cpp_pad_struct_method_call_args(
-                    gen, init_sym, f"{fname}___init__", list(args))
+            init_call_args = _cpp_pad_struct_method_call_args(
+                gen, init_sym, f"{fname}___init__", list(args))
             init_args = ', '.join(['_t'] + init_call_args)
             init_stmt = f" {init_sym}({init_args});"
         else:
@@ -6597,22 +6322,6 @@ def _cpx_call_ident(gen, e) -> Ex:
                 _mf_ptypes = [gimple_ctypes.c_client_callable_ctype(_dp)
                               for _dp in _mf_eff]
         _mf_pnames = list(getattr(gen, '_func_param_names', {}).get(fname) or [])
-        # A variadic callee (`def make(callback, /, *args, **kwds)`) takes
-        # CONTAINERS in its `*args`/`**kwargs` slots: pack the trailing
-        # arguments into them here, before the binding below wraps every
-        # argument in `_mj_w` (which anti-converts a string's pointer bits
-        # into a garbage `MojoList *`). Alignment is checked against the
-        # full (starred) name list; a non-variadic callee returns None and
-        # keeps the binding below untouched.
-        _mf_full = (getattr(gen, '_full_param_names', {}) or {}).get(fname)
-        if _mf_ptypes and _mf_full and len(_mf_full) == len(_mf_ptypes):
-            _packed_f = _cpp_variadic_call_args(
-                gen, e, _mf_full, _mf_ptypes,
-                (gen._func_param_defaults.get(gen._func_csym(fname))
-                 or gen._func_param_defaults.get(fname) or []),
-                list(args))
-            if _packed_f is not None:
-                return _cpp_call_ex(f"@@CSYM:{fname}@@", _packed_f)
         _mf_kw = list(getattr(e, 'kwargs', None) or [])
         _mf_args = list(args)
         if _mf_ptypes and (_mf_kw or len(_mf_args) < len(_mf_ptypes)):
@@ -7493,9 +7202,7 @@ def _cpp_async_star_list_expr(gen, elems) -> str:
                 "is not supported in a coroutine body (the element count is "
                 "not known at compile time)")
         if isinstance(el, (gimple_ctypes.IntLiteral, gimple_ctypes.BoolLiteral,
-                           gimple_ctypes.StringLiteral, gimple_ctypes.NoneLiteral)):
-            continue
-        if isinstance(el, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(el.name):
+                           gimple_ctypes.StringLiteral)):
             continue
         _ct = _cpp_expr_static_ctype(gen, el)
         if _ct is None:
@@ -7510,31 +7217,7 @@ def _cpp_async_star_list_expr(gen, elems) -> str:
         gen, gimple_ctypes.ListExpr(elements=list(elems))).show()
 
 
-def _cpp_async_kwargs_dict_expr(gen, items, spreads) -> str:
-    """The `MojoDict *` a compiled async callee's `**kwargs` slot receives,
-    built as an immediately-invoked lambda from the call site's explicit
-    keyword items (`items`, `(name, expr)` pairs that no named parameter of
-    the callee binds) and `**spread` operands (`spreads`, expressions).
-
-    Values travel as int words (`mojo_dict_set_int`), the same convention the
-    dynamic-call packing (`_cpp_dyn_call_expr`) uses for keyword arguments:
-    a string's pointer bits, an int, a container pointer all ride the one
-    word slot, and the callee body reads the entry back through whichever
-    dict getter matches its own use of the value."""
-    parts = ["MojoDict *_k = mojo_dict_new(); "]
-    for _kn, _kv in items:
-        _kv_txt = '0' if isinstance(_kv, gimple_ctypes.NoneLiteral) else gen._cpp_expr(_kv)
-        parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
-                     f"(int64_t)(intptr_t)({_kv_txt})); ")
-    for _sp in spreads:
-        parts.append("mojo_kwargs_merge_word(_k, "
-                     f"(int64_t)(intptr_t)({gen._cpp_expr(_sp)})); ")
-    parts.append("return _k;")
-    return "[&]() { " + ''.join(parts) + " }()"
-
-
-def _cpp_async_call_args(gen, args, api, receiver: str | None = None,
-                         kwargs=()) -> str:
+def _cpp_async_call_args(gen, args, api, receiver: str | None = None) -> str:
     """The C argument list for a compiled async callee's `<base>_impl(...)`.
 
     `receiver` is the C text of a leading `self` word for a method (None for a
@@ -7543,126 +7226,22 @@ def _cpp_async_call_args(gen, args, api, receiver: str | None = None,
     positional arguments from that slot on are packed into the one `MojoList *`
     it takes, exactly as the sync `_pack_generator_star_args` does for the
     `_start` shim. Without that packing the call passed the raw values where
-    the callee declares a `MojoList *`, which is not valid C++.
-
-    A `**kwargs` slot (`api['kwargs_slot']`, counted the same way) receives a
-    `MojoDict *` built from the call's keywords that no named parameter binds
-    plus any `**spread` operand (see `_cpp_async_kwargs_dict_expr`); keywords
-    naming a fixed or keyword-only parameter bind that slot, in declaration
-    order. A call with neither keywords nor a `**kwargs` callee keeps the
-    exact arg list it built before."""
+    the callee declares a `MojoList *`, which is not valid C++."""
     lead = [] if receiver is None else [receiver]
     star = api.get('star_slot')
-    kwslot = api.get('kwargs_slot')
-    # Split `**spread` operands out of both argument lists: the parser puts a
-    # `**expr` in `args` as a UnaryOp and may also spell one among `kwargs`.
-    _pos_args = []
-    _spreads = []
-    for _a in args:
-        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '**':
-            _spreads.append(_a.operand)
-        else:
-            _pos_args.append(_a)
-    _named_kw = []
-    for _kn, _kv in (kwargs or []):
-        if isinstance(_kv, gimple_ctypes.UnaryOp) and _as_str(_kv.op) == '**':
-            _spreads.append(_kv.operand)
-        elif _as_str(_kn) in ('**', '*'):
-            _spreads.append(_kv)
-        else:
-            _named_kw.append((_kn, _kv))
-    if not _named_kw and not _spreads and kwslot is None:
-        if star is None:
-            return ', '.join(lead + [gen._cpp_expr(a) for a in _pos_args])
-        n_fixed = star - len(lead)
-        if n_fixed < 0 or len(_pos_args) < n_fixed:
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                "the positional arguments do not reach a compiled async callee's "
-                "`*args` slot")
-        fixed = [gen._cpp_expr(a) for a in _pos_args[:n_fixed]]
-        return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, _pos_args[n_fixed:])])
-    if _spreads and kwslot is None:
+    if star is None:
+        return ', '.join(lead + [gen._cpp_expr(a) for a in args])
+    if api.get('kwargs_slot') is not None:
         raise gimple_exprtypes._UnsupportedAsyncShape(
-            "a `**` spread cannot be bound at compile time to a compiled async "
-            "callee that declares no `**kwargs` slot")
-    _params = api.get('params') or []
-    _n_own = len(_params) - len(api.get('captures') or [])
-    _n_lead = len(lead)
-    _fixed_end = star if star is not None else (kwslot if kwslot is not None else _n_own)
-    # `api['params']` holds ctype STRINGS for an async unit (its return
-    # collapses the (name, ctype) pairs), so the names come from the
-    # registration's `param_names` when present; a generator api whose
-    # params are still (name, ctype) pairs answers from the pair itself.
-    _pnames = api.get('param_names') or []
-    _by_name = {}
-    for _si in range(_n_lead, _n_own):
-        if _si == star or _si == kwslot:
-            continue
-        _nm = _pnames[_si] if _si < len(_pnames) else None
-        if _nm is None and isinstance(_params[_si], (list, tuple)):
-            _nm = _params[_si][0]
-        if _nm is not None:
-            _by_name[_as_str(_nm)] = _si
-    _bound = {}
-    _tail = []
-    for _i, _a in enumerate(_pos_args):
-        _slot = _n_lead + _i
-        if _slot < _fixed_end:
-            _bound[_slot] = _a
-        elif star is not None:
-            _tail.append(_a)
-        else:
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                "too many positional arguments for a compiled async callee "
-                "with a `**kwargs` slot at this call")
-    _extra_kw = []
-    for _kn, _kv in _named_kw:
-        _slot = _by_name.get(_as_str(_kn))
-        if _slot is None:
-            if kwslot is None:
-                raise gimple_exprtypes._UnsupportedAsyncShape(
-                    f"a compiled async callee takes no keyword argument "
-                    f"{_as_str(_kn)!r} and declares no `**kwargs` slot")
-            _extra_kw.append((_kn, _kv))
-        elif _slot in _bound:
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                f"a compiled async callee's parameter {_as_str(_kn)!r} is "
-                "bound both positionally and by keyword")
-        else:
-            _bound[_slot] = _kv
-    _out = list(lead)
-    for _si in range(_n_lead, _n_own):
-        if star is not None and _si == star:
-            _out.append(_cpp_async_star_list_expr(gen, _tail))
-        elif kwslot is not None and _si == kwslot:
-            _out.append(_cpp_async_kwargs_dict_expr(gen, _extra_kw, _spreads))
-        elif _si in _bound:
-            _out.append(gen._cpp_expr(_bound[_si]))
-        else:
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                "a required parameter of a compiled async callee is not "
-                "supplied by this call (no default is recorded for it)")
-    return ', '.join(_out)
-
-
-def _cpp_async_capture_args(gen, api, skip: int = 0) -> list:
-    """C argument texts for the trailing captured free variables of a compiled
-    async callee's unit: `api['captures']` past its first `skip` entries (the
-    comptime bracket params, which come first in `extra_captures`).
-
-    Every capture is passed BY VALUE, read by name in the awaiting scope. A
-    mutably captured variable needs its address passed instead, which this
-    coroutine emitter does not produce yet, so it is refused here rather than
-    passed as a value the callee would dereference."""
-    _mut = api.get('mut_capture_names') or frozenset()
-    out = []
-    for _cap_name, _cap_ctype in (api.get('captures') or [])[skip:]:
-        if _cap_name in _mut:
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                f"awaiting a compiled async callee that mutably captures "
-                f"{_cap_name!r} is not supported in a coroutine body")
-        out.append(gen._cpp_expr(gimple_ctypes.IdentExpr(name=_cap_name)))
-    return out
+            "a compiled async callee that takes `**kwargs` cannot be awaited "
+            "in a coroutine body")
+    n_fixed = star - len(lead)
+    if n_fixed < 0 or len(args) < n_fixed:
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            "the positional arguments do not reach a compiled async callee's "
+            "`*args` slot")
+    fixed = [gen._cpp_expr(a) for a in args[:n_fixed]]
+    return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, args[n_fixed:])])
 
 
 def _cpp_agen_word_receiver(gen, recv) -> bool:
@@ -7777,7 +7356,8 @@ def _cpx_await_expr(gen, e) -> Ex:
             _athrow_tag,
             _paren_ex(_athrow_msg),
             _paren_ex(_cpp_cast_ex('void *', _paren_ex(_athrow_msg)))]))
-    if isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr):
+    if isinstance(target, gimple_ctypes.CallExpr) and isinstance(target.func, gimple_ctypes.IdentExpr) \
+            and not getattr(target, 'kwargs', None):
         _async_api_map = getattr(gen, '_async_api', {}) or {}
         _async_gen_api_map = getattr(gen, '_async_gen_api', {}) or {}
         _coro_cap = getattr(gen, '_coro_body_callable_param_apis', None) or {}
@@ -7869,14 +7449,6 @@ def _cpx_await_expr(gen, e) -> Ex:
                                         break
                     except Exception:
                         pass
-        if api_hit is None and getattr(gen, '_cpp_async_unit_name', None):
-            # An `async def` nested directly in THIS coroutine's own function
-            # (`async def run_cb(...): async def _ex(...): ...; await _ex(...)`).
-            # Registered by _compile_nested_async_functions under the qualified
-            # key `<enclosing>::<nested>`, where <enclosing> is the function
-            # whose body is being emitted now.
-            api_hit = (getattr(gen, '_nested_async_api', None) or {}).get(
-                f"{gen._cpp_async_unit_name}::{tname}")
         if api_hit is not None:
             # The callee's own cpp unit (promise/handle/task/`_impl`/
             # `_Awaiter` — see _gen_cpp_async_unit) must already have
@@ -7887,17 +7459,7 @@ def _cpx_await_expr(gen, e) -> Ex:
             # Step H: thread the call's own argument expressions through
             # to `{callee_base}_impl(...)`, packing a `*args` tail into the
             # callee's `MojoList *` slot (see _cpp_async_call_args).
-            # The unit's signature is `fn.params` THEN `extra_captures`
-            # (see _gen_cpp_async_unit), so a nested async callee that
-            # captures free variables takes them as trailing arguments.
-            # Forward them here exactly as the bracket-call branch below
-            # does -- dropping them left `_impl` reading garbage (a silent
-            # miscompile: `await inner(x)` printed `(null) 0` for a
-            # captured string and int).
-            call_args = ', '.join(
-                x for x in [_cpp_async_call_args(gen, target.args, api_hit,
-                                                 kwargs=getattr(target, 'kwargs', None) or ()),
-                            *_cpp_async_capture_args(gen, api_hit)] if x)
+            call_args = _cpp_async_call_args(gen, target.args, api_hit)
             return _coawait_ex(f"{callee_base}_Awaiter{{{callee_base}_impl ({call_args}).h}}")
         # api_hit is None: the callee is NOT a compiled async function this
         # module knows by name. If it IS a word-typed callable parameter (or
@@ -7984,7 +7546,8 @@ def _cpx_await_expr(gen, e) -> Ex:
                     _bc9_args.append(gen._cpp_expr(_bc9_a))
                 for _bc9_e in _bc9_elems:
                     _bc9_args.append(gen._cpp_expr(_bc9_e))
-                _bc9_args.extend(_cpp_async_capture_args(gen, _bc9_api, skip=len(_bc9_cps)))
+                for _bc9_cap_name, _bc9_cap_ctype in _bc9_api['captures'][len(_bc9_cps):]:
+                    _bc9_args.append(gen._cpp_expr(gimple_ctypes.IdentExpr(name=_bc9_cap_name)))
                 _bc9_base = _bc9_api['base']
                 _bc9_joined = ', '.join(_bc9_args)
                 return _coawait_ex(f"{_bc9_base}_Awaiter"
@@ -8031,17 +7594,21 @@ def _cpx_await_expr(gen, e) -> Ex:
     # as _cpx_async_with passes it. Eligibility already accepts this shape
     # (exprtypes._async_quick_eligible's MemberExpr arm).
     if (isinstance(target, gimple_ctypes.CallExpr)
-            and isinstance(target.func, gimple_ctypes.MemberExpr)):
+            and isinstance(target.func, gimple_ctypes.MemberExpr)
+            and not getattr(target, 'kwargs', None)):
         _m_recv_ct = gimple_exprtypes._infer_simple_expr_ctype(
             target.func.obj, gen._cpp_declared, getattr(gen, '_cpp_gen_self_fields', None),
             gen._async_api, known_structs=frozenset(gen.struct_field_types.keys()))
         _m_api = gimple_exprtypes.resolve_async_method_api(
             getattr(gen, '_async_api', {}) or {}, target.func.member, _m_recv_ct)
         if _m_api is not None:
+            if _m_api.get('kwargs_slot') is not None:
+                raise gimple_exprtypes._UnsupportedAsyncShape(
+                    "awaiting a compiled async method that takes `**kwargs` "
+                    "is not supported in a coroutine body")
             _m_base = _m_api['base']
             _m_recv = f"(int64_t)(intptr_t)({gen._cpp_expr(target.func.obj)})"
-            _m_args = _cpp_async_call_args(gen, target.args, _m_api, receiver=_m_recv,
-                                           kwargs=getattr(target, 'kwargs', None) or ())
+            _m_args = _cpp_async_call_args(gen, target.args, _m_api, receiver=_m_recv)
             return _coawait_ex(f"{_m_base}_Awaiter{{{_m_base}_impl ({_m_args}).h}}")
     if gimple_exprtypes._is_asyncio_sleep_call(target):
         raise gimple_exprtypes._UnsupportedAsyncShape(
@@ -9983,16 +9550,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             # as a callable WORD, so a later `anon(x)` dispatches through
             # `mojo_dyn_call` (see `_cpp_dyn_call_expr`) like a call through a
             # callable parameter, not an "unresolved callee".
-            ctype = 'int64_t'
-            gen._cpp_word_locals.add(name)
-        elif (isinstance(s.value, gimple_ctypes.CallExpr)
-                and _cpp_method_call_returns_closure(gen, s.value)):
-            # `w = CbWrap.create_cb_wrapper(cb, ...)`: a struct-method
-            # factory whose every return hands back a nested closure (the
-            # `_exit_wrapper` shape). Same word treatment as the
-            # module-function arm above: the local holds the closure as a
-            # callable word, so `await w(...)` dispatches through
-            # `mojo_dyn_call` like a word-local callee.
             ctype = 'int64_t'
             gen._cpp_word_locals.add(name)
         elif (name == 'fix_row'

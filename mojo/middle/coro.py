@@ -6650,53 +6650,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         describe themselves in terms of UNANNOTATED params."""
         return pann is None or pann == ''
 
-    # Facts about calls THROUGH callable values (`await callback(...)` where
-    # `callback` is a parameter, `w(...)` where `w = on_exit`), which the
-    # literal-name resolution below cannot see -- so a string passed that way
-    # typed the callee's parameter `int64_t` and printed the pointer as a
-    # number (`await callback("exited", 7)` -> `4335942120 7`).
-    #   * `_param_callables[(gname, pname)]`: callee names observed bound to
-    #     that parameter at `gname`'s call sites. Only a SINGLETON is ever
-    #     used to resolve an inner call: two different callees observed for
-    #     one parameter stay unresolved (a hole, the pre-existing answer).
-    #   * `_star_elem_kinds[(gname, '*args')]`: positional index -> kinds
-    #     observed for that `*args` element at `gname`'s call sites;
-    #     `_kw_elem_kinds` the same by keyword name for a `**kwargs` slot.
-    #     "Known" (in *_clean and not in *_spread) means at least one call
-    #     site fed the slot only explicit values -- its contents are then
-    #     EXACTLY the observed elements (possibly none) -- and no call site
-    #     ever spread an opaque iterable/dict into it. A covered spread of
-    #     a known slot at an inner call records those per-position kinds
-    #     into the resolved callee instead of the generic spread hole.
-    # All four are monotonic unions across the fixpoint passes (like the
-    # registries pass 2 reads), never reset per pass.
-    _FNFACT_KEY = '\x00callable-facts'
-    _param_callables: dict = {}
-    _star_elem_kinds: dict = {}
-    _kw_elem_kinds: dict = {}
-    _star_clean: set = set()
-    _star_spread: set = set()
-    _kw_clean: set = set()
-    _kw_spread: set = set()
-
-    def _resolve_callee_expr(a, cenv):
-        """The registered callee name an ARGUMENT expression resolves to as
-        a callable value: a bare registered function/method name, or a
-        local/parameter the caller scope's facts (`_FNFACT_KEY` in its env)
-        resolve to one. None when it cannot be told."""
-        if isinstance(a, N.IdentExpr):
-            _nm = a.name
-            if _nm in gen_names or _nm in plain_names:
-                return _nm
-            _f = cenv.get(_FNFACT_KEY) if isinstance(cenv, dict) else None
-            if _f is not None:
-                return _f.get('fnref', {}).get(_nm)
-            return None
-        if isinstance(a, N.MemberExpr):
-            if a.member in gen_names or a.member in plain_names:
-                return a.member
-        return None
-
     def _visit_call(node, caller_env, callee=None):
         # `callee` is the name the call resolves to in THIS module, given by a
         # closure caller whose spelling is an alias (`from m import gen as g`
@@ -6713,21 +6666,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         elif gname in plain_names:
             pinfo = plain_params[gname]
             fd = plain_fdefs.get(gname)
-        if pinfo is None and callee is None and isinstance(fn, N.IdentExpr):
-            # A call through a callable VALUE (`callback(...)`, `w(...)`):
-            # resolve through the caller scope's facts, when they name
-            # exactly one registered callee for that local/parameter.
-            _f = (caller_env.get(_FNFACT_KEY)
-                  if isinstance(caller_env, dict) else None)
-            _r = _f.get('fnref', {}).get(fn.name) if _f is not None else None
-            if _r is not None:
-                gname = _r
-                if gname in gen_names:
-                    pinfo = gen_params[gname]
-                    fd = gen_fdefs.get(gname)
-                elif gname in plain_names:
-                    pinfo = plain_params[gname]
-                    fd = plain_fdefs.get(gname)
         if pinfo is None:
             return
         cenv = caller_env
@@ -6773,34 +6711,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # unanimous element kind. A container element, or one whose kind is
         # not statically known, poisons the slot (a refusal, not a guess).
         _star_pi = _star_slot(pinfo, 0)
-        # Covered spreads: a `*<name>` / `**<name>` argument whose operand is
-        # a `*args` / `**kwargs` PARAMETER of the enclosing scope (recorded
-        # in the caller env's facts) whose contents this scan knows exactly
-        # (see the fact tables above). At most one of each is covered: a
-        # second spread's offset in the callee's parameter list is not
-        # statically known. An uncovered spread keeps the hole behaviour
-        # below, unchanged.
-        _star_cov = None   # (arg index, (fnname, star pname)) when covered
-        _kw_cov = None     # (fnname, kw pname) when covered
-        _cfacts = (caller_env.get(_FNFACT_KEY)
-                   if isinstance(caller_env, dict) else None)
-        _varfacts = _cfacts.get('var', {}) if _cfacts is not None else {}
-        for _ci, _ca in enumerate(node.args):
-            if not (isinstance(_ca, N.UnaryOp) and _ca.op in ('*', '**')):
-                continue
-            _cop = getattr(_ca, 'operand', None)
-            if not isinstance(_cop, N.IdentExpr):
-                continue
-            _vent = _varfacts.get(_cop.name)
-            if _vent is None:
-                continue
-            _vkey = (_vent[0], _vent[1])
-            if _ca.op == '*' and _vent[2] == 'star' and _star_cov is None \
-                    and _vkey in _star_clean and _vkey not in _star_spread:
-                _star_cov = (_ci, _vkey)
-            elif _ca.op == '**' and _vent[2] == 'kw' and _kw_cov is None \
-                    and _vkey in _kw_clean and _vkey not in _kw_spread:
-                _kw_cov = _vkey
         for i, a in enumerate(node.args):
             if _star_pi is not None and i >= _star_pi:
                 pname, pann = pinfo[_star_pi]
@@ -6815,10 +6725,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _ek = _argkind(a, cenv)
                 slot.setdefault(pname, set()).add(
                     ('list', _ek) if isinstance(_ek, str) else None)
-                # Per-position element kind, for a covered `*that *args`
-                # spread at an inner call through a callable value.
-                _star_elem_kinds.setdefault((gname, pname), {}).setdefault(
-                    i - _star_pi, set()).add(_ek)
                 continue
             if i >= len(pinfo):
                 break
@@ -6835,37 +6741,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             _cf = _container_facts_of(a, cenv)
             if _cf is not None:
                 cslot.setdefault(pname, set()).add(_cf)
-            _rc = _resolve_callee_expr(a, cenv)
-            if _rc is not None:
-                _param_callables.setdefault((gname, pname), set()).add(_rc)
-        if _star_cov is not None:
-            # A covered `*args` spread: each positional parameter from the
-            # spread's index takes the per-position element kinds observed
-            # at the definer's call sites (the headline shape:
-            # `make(on_exit, "exited", 7)` feeding `callback(*args)` ->
-            # on_exit.tag 'p', on_exit.n 'i'). A position never observed is
-            # a hole, exactly as the generic rule below records it.
-            _cov_i, _cov_key = _star_cov
-            _cov_elems = _star_elem_kinds.get(_cov_key, {})
-            for _j in range(_cov_i, _n_positional):
-                if _j >= len(pinfo):
-                    break
-                _pn, _pa = pinfo[_j]
-                if not _unannotated(_pa):
-                    continue
-                _ekinds = _cov_elems.get(_j - _cov_i)
-                if _ekinds:
-                    for _k in _ekinds:
-                        if _j == _star_pi:
-                            # The callee's own `*args` slot: the covered
-                            # elements ARE its elements, in list form.
-                            slot.setdefault(_pn, set()).add(
-                                ('list', _k) if isinstance(_k, str) else None)
-                        else:
-                            slot.setdefault(_pn, set()).add(_k)
-                else:
-                    slot.setdefault(_pn, set()).add(None)
-        elif _star_i is not None:
+        if _star_i is not None:
             # From the spread's own index to the end of the POSITIONAL
             # parameters, every one is now untypable.
             for _j in range(_star_i, _n_positional):
@@ -6876,59 +6752,18 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     slot.setdefault(_pn, set()).add(None)
         kw = {p: a for p, a in getattr(node, 'kwargs', []) or []}
         by_name = {p: pa for p, pa in pinfo}
-        _kw_pi = None
-        for _kpi, (_kpn, _kpa) in enumerate(pinfo):
-            if _kpn.startswith('**'):
-                _kw_pi = _kpi
-                break
         for pname, a in kw.items():
-            if pname in by_name and _unannotated(by_name[pname]):
-                slot.setdefault(pname, set()).add(_call_observation(a, cenv))
-                _cf = _container_facts_of(a, cenv)
-                if _cf is not None:
-                    cslot.setdefault(pname, set()).add(_cf)
-                _rc = _resolve_callee_expr(a, cenv)
-                if _rc is not None:
-                    _param_callables.setdefault((gname, pname), set()).add(_rc)
-            elif pname not in by_name and _kw_pi is not None \
-                    and pname not in ('**', '*'):
-                # An explicit keyword no named parameter binds: one entry
-                # of the callee's `**kwargs` dict, by name -- the fact a
-                # covered `**that **kwargs` spread at an inner call
-                # through a callable value records from.
-                _kw_elem_kinds.setdefault(
-                    (gname, pinfo[_kw_pi][0]), {}).setdefault(
-                        pname, set()).add(_call_observation(a, cenv))
-        if _kw_cov is not None:
-            # A covered `**kwargs` spread: parameters the known dict
-            # provably does not carry are NOT holes (the generic rule's
-            # whole point is an opaque spread's unknown contents); each
-            # observed entry records its kinds by name.
-            for _kwn, _kinds in _kw_elem_kinds.get(_kw_cov, {}).items():
-                if _kwn in by_name and _unannotated(by_name[_kwn]):
-                    for _k in _kinds:
-                        slot.setdefault(_kwn, set()).add(_k)
-        elif _has_kwargs_spread:
+            if pname not in by_name or not _unannotated(by_name[pname]):
+                continue
+            slot.setdefault(pname, set()).add(_call_observation(a, cenv))
+            _cf = _container_facts_of(a, cenv)
+            if _cf is not None:
+                cslot.setdefault(pname, set()).add(_cf)
+        if _has_kwargs_spread:
             for _pn, _pa in pinfo:
                 if not _unannotated(_pa) or _pn in _kw_names:
                     continue
                 slot.setdefault(_pn, set()).add(None)
-        # Known-slot bookkeeping for THIS call site (see the fact tables
-        # above): any `*`/`**` spread anywhere in the call makes the
-        # corresponding slot's contents opaque at this site, whatever the
-        # explicit arguments recorded; only a spread-free call can prove
-        # a slot's contents are exactly its observed elements.
-        _any_star = any(isinstance(_a, N.UnaryOp) and _a.op == '*'
-                        for _a in node.args)
-        _any_kwsp = any(isinstance(_a, N.UnaryOp) and _a.op == '**'
-                        for _a in node.args) or any(
-            _p in ('**', '*') for _p, _v in (getattr(node, 'kwargs', []) or []))
-        if _star_pi is not None:
-            (_star_spread if _any_star else _star_clean).add(
-                (gname, pinfo[_star_pi][0]))
-        if _kw_pi is not None:
-            (_kw_spread if _any_kwsp else _kw_clean).add(
-                (gname, pinfo[_kw_pi][0]))
 
     # per callee: param name -> set of kinds seen (a None poisons the slot)
     seen: dict = {}
@@ -7002,19 +6837,13 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         if _callee is not None:
             _visit_call(node, caller_env, _callee)
 
-    def _wants_call(closure, node, cands=()):
+    def _wants_call(closure, node):
         # Whether the visitor would do anything with `node`: the same two tests the
         # visitors make before they touch the caller's env, so `_collect_from` can
         # skip building that env (see there) without changing what is recorded.
-        # `cands` are the scope's callable-value names (its parameters and
-        # locally bound names): a call through one is wanted too, because
-        # `_visit_call` may resolve it through the scope's callable facts --
-        # building the env for such a scope is the price, paid only there.
         if closure:
             return _closure_callee(node) is not None
         fn = node.func
-        if isinstance(fn, N.IdentExpr) and fn.name in cands:
-            return True
         gname = (fn.name if isinstance(fn, N.IdentExpr) else
                  (fn.member if isinstance(fn, N.MemberExpr) else None))
         return gname in gen_names or gname in plain_names
@@ -7032,40 +6861,13 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         nested: list = []
         _dead_ids: set = set()
         _dead_branch_calls(getattr(fn, 'body', None), _dead_ids)
-        # Callable-value candidates and local bindings of THIS scope,
-        # collected in the same one-scope walk: parameters (called through
-        # a value) and every name bound here (an alias `w = on_exit` is
-        # resolved from its bindings below).
-        _cands: set = set()
-        _binds: dict = {}
-        # Names captured from the enclosing scope arrive through the
-        # parent env's facts (`callback`/`args`/`kwds` inside a nested def
-        # are neither its parameters nor its locals) -- a call through one
-        # is wanted exactly as one through an own parameter is.
-        if isinstance(parent_env, dict):
-            _pf0 = parent_env.get(_FNFACT_KEY)
-            if _pf0 is not None:
-                _cands.update(_pf0.get('fnref', {}))
-                _cands.update(_pf0.get('var', {}))
-        for _pp in (getattr(fn, 'params', []) or []):
-            _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
-            _cands.add(_pn)
-            _cands.add(_pn.lstrip('*') if isinstance(_pn, str) else _pn)
-        _nodes = _walk(fn, True)
-        for n in _nodes:
+        for n in _walk(fn, True):
             if n is fn:
                 continue
             if isinstance(n, N.FunctionDef):
                 nested.append(n)
-            elif isinstance(n, N.AssignStmt) and isinstance(n.target, N.IdentExpr):
-                _cands.add(n.target.name)
-                _binds.setdefault(n.target.name, []).append(n.value)
-            elif isinstance(n, N.VarDecl):
-                _cands.add(n.name)
-                _binds.setdefault(n.name, []).append(n.value)
-        for n in _nodes:
-            if (isinstance(n, N.CallExpr) and _wants_call(closure, n, _cands)
-                    and id(n) not in _dead_ids):
+            elif (isinstance(n, N.CallExpr) and _wants_call(closure, n)
+                  and id(n) not in _dead_ids):
                 calls.append(n)
         if not calls and not nested:
             return
@@ -7073,61 +6875,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             env = _static_env(fn, sdef)
         else:
             env = _nested_scope_env(parent_env, fn, sdef)
-        # This scope's callable facts, carried in its env under a key no
-        # identifier can collide with: inherited entries for names this
-        # scope does not rebind, overlaid with this function's own --
-        # parameter callables observed at its call sites so far (singleton
-        # only), unanimous local aliases, and its `*`/`**` parameters by
-        # their in-code names. A nested def inherits the enclosing scope's
-        # facts for the names it captures (`callback`, `args`, `kwds`).
-        _bound = _scope_bound_names(fn)
-        _pfacts = env.get(_FNFACT_KEY) or {'fnref': {}, 'var': {}}
-        _fnref = {_k: _v for _k, _v in _pfacts.get('fnref', {}).items()
-                  if _k not in _bound}
-        _varf = {_k: _v for _k, _v in _pfacts.get('var', {}).items()
-                 if _k not in _bound}
-        _own_params: set = set()
-        for _pp in (getattr(fn, 'params', []) or []):
-            _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
-            if not isinstance(_pn, str):
-                continue
-            _own_params.add(_pn)
-            _pcs = _param_callables.get((fn.name, _pn))
-            if _pcs is not None and len(_pcs) == 1:
-                _fnref[_pn] = list(_pcs)[0]
-            if _pn.startswith('**'):
-                _varf[_pn[2:]] = (fn.name, _pn, 'kw')
-            elif _pn.startswith('*'):
-                _varf[_pn[1:]] = (fn.name, _pn, 'star')
-        # Unanimous local aliases: every binding of the name resolves to
-        # the SAME registered callee (directly, or through a fact already
-        # carried: `w = callback` where `callback` is a resolved
-        # parameter). A name rebound to anything unresolvable, or to two
-        # callees, gets no fact -- the call stays a hole, as before.
-        # Two rounds so an alias of an alias defined later in the body
-        # still resolves through the earlier round's fact.
-        for _round in range(2):
-            for _nm, _vals in _binds.items():
-                if _nm in _own_params or _nm in _fnref:
-                    continue
-                _targets: set = set()
-                _ok = True
-                for _v in _vals:
-                    if isinstance(_v, N.IdentExpr) and (
-                            _v.name in gen_names or _v.name in plain_names):
-                        _targets.add(_v.name)
-                    elif isinstance(_v, N.IdentExpr) and _v.name in _fnref:
-                        _targets.add(_fnref[_v.name])
-                    elif isinstance(_v, N.MemberExpr) and (
-                            _v.member in gen_names
-                            or _v.member in plain_names):
-                        _targets.add(_v.member)
-                    else:
-                        _ok = False
-                        break
-                if _ok and len(_targets) == 1:
-                    _fnref[_nm] = list(_targets)[0]
-        env[_FNFACT_KEY] = {'fnref': _fnref, 'var': _varf}
         for c in calls:
             visit(c, env)
         for d in nested:

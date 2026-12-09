@@ -1634,7 +1634,7 @@ typedef struct {
                        * `_list_word_push`'s growable buffer, whose `kinds`
                        * points 8 bytes INTO the allocation (the header holds
                        * its capacity). Never realloc/free a 2 directly: the
-                       * grow path (`_list_word_push`) copies through the
+                       * grow path (`_kinds_append`) copies through the
                        * capacity header instead. */
     void   **boxes;   /* lazily allocated, one entry per list element */
     /* How to REPR one element of this list, or NULL. Same "the information
@@ -18679,9 +18679,47 @@ int64_t mojo_list_delitem(MojoList *l, int64_t idx) {
     return mojo_list_pop_at(l, idx);
 }
 
+/* Append `n` kind bytes to `r`'s kinds string, growing it. A no-op when the
+ * row has no kinds at all: a list that never recorded any must not start
+ * recording on an append (the runtime's fallback for an undescribed slot is
+ * 'i', and inventing bytes here would describe slots the codegen never
+ * committed to). Copy-on-write: a shared (unowned) buffer is copied first, so
+ * growth only ever touches a private buffer. */
+static void _kinds_append(_KindRow *r, const char *bytes, int64_t n) {
+    if (!r || !r->kinds || !bytes || n <= 0) return;
+    size_t cur = strlen(r->kinds);
+    if (r->owned == 2) {
+        char *buf = r->kinds;
+        int64_t cap = *(int64_t *)(buf - 8);
+        if ((int64_t)cur + n + 1 > cap) {
+            int64_t ncap = cap * 2;
+            if (ncap < (int64_t)cur + n + 1) ncap = (int64_t)cur + n + 1;
+            ncap += 8;
+            char *nb = (char *)malloc((size_t)ncap + 8);
+            if (!nb) return;
+            *(int64_t *)nb = ncap;
+            memcpy(nb + 8, buf, cur);
+            free(buf - 8);
+            r->kinds = nb + 8;
+        }
+    } else if (!r->owned) {
+        char *priv = (char *)malloc(cur + (size_t)n + 1);
+        if (!priv) return;
+        memcpy(priv, r->kinds, cur);
+        r->kinds = priv;
+        r->owned = 1;
+    } else {
+        char *nb = (char *)realloc(r->kinds, cur + (size_t)n + 1);
+        if (!nb) return;
+        r->kinds = nb;
+    }
+    memcpy(r->kinds + cur, bytes, (size_t)n);
+    r->kinds[cur + (size_t)n] = '\0';
+}
+
 void mojo_list_extend(MojoList *dst, MojoList *src) {
     if (!dst || !src) return;
-    /* Checked here rather than left to the copy loop below: an EMPTY
+    /* Checked here rather than left to mojo_list_append_int below: an EMPTY
      * src would otherwise append nothing and return without ever reaching
      * the guard, so `t.extend([])` on a tuple would succeed. */
     mojo_require_mutable_list(dst, "extend");
@@ -18695,44 +18733,33 @@ void mojo_list_extend(MojoList *dst, MojoList *src) {
         mojo_list_free(cp);
         return;
     }
-    /* Copy each slot under the kind THAT SLOT has: the source's own row byte
-     * where it describes the slot, else the kind derived from what the word
-     * holds — `mojo_list_concat`'s rule, applied per append. The old shape
-     * (every slot through a plain `mojo_list_append_int`, then the source's
-     * whole kinds row laid over the result in one bulk inherit) is wrong in
-     * both directions since the row invariants moved: a plain append now
-     * keeps an EXISTING row in step (67466c398), so a dst WITH a row got one
-     * 'i' byte per copied slot AND the source's bytes on top — the row ran
-     * past the list and every copied slot read as 'i', a str slot printing
-     * its pointer decimal (`containers/07`'s `xs.extend([3, ""])`); and an
-     * all-int list records no row (be2d55e0e), so a dst WITHOUT a row got
-     * the source's row VERBATIM, which describes only the source's slots —
-     * `xs = [1]; xs.extend(["z"])` ended with the 1-slot row "p" over 2
-     * slots: slot 0 read as a str pointer, slot 1 as an int.
-     * `_list_word_push` is the aligned append: it grows the private buffer,
-     * copies a shared/pooled row before writing it, derives dst's
-     * pre-existing undescribed slots from what they hold, and its all-int
-     * fast path (kind == prior == 'i' onto a rowless list) keeps an int
-     * extend allocation-free, exactly as the plain-append loop was. */
-    const char *srk = mojo_list_get_kinds(src);
-    size_t srk_len = srk ? strlen(srk) : 0;
-    for (int64_t i = 0; i < src->len; i++) {
-        char kind = ((size_t)i < srk_len && srk[i])
-                    ? srk[i] : _slot_kind_derive(src->data[i], 'i');
-        _list_word_push(dst, kind, src->data[i], 'i');
-    }
+    for (int64_t i = 0; i < src->len; i++)
+        mojo_list_append_int(dst, src->data[i]);
     /* `dst` now holds every slot `src` held, so `src`'s element repr describes
      * it — the same argument as `mojo_list_inherit_kinds`, which extend does
      * not call because the destination is not fresh. Only when `dst` has none:
      * a destination that was built with its own is the better answer, and a
      * mixed result (extend a list of P with a list of Q) has no single one,
-     * which is the pre-existing behaviour. The per-slot kinds above need no
-     * equivalent inherit: dst's row already carries one byte per copied slot,
-     * derived for dst's own pre-existing slots where the row did not describe
-     * them. */
+     * which is the pre-existing behaviour. */
     if (!mojo_list_repr_elem(dst, 0)) {
         _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
         if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
+    }
+    /* Inherit the source's per-slot kinds onto the destination, so a mixed
+     * literal `[0, *s]` ends up described as "i" + "pp..." instead of only
+     * "i" (which made the integer slot 0 print as None), and a pure spread
+     * `[*s]` inherits "pp..." instead of nothing. An undescribed destination
+     * with an undescribed source stays undescribed (no slot invention). */
+    {
+        _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
+        if (sr && sr->kinds) {
+            _KindRow *dr = _kinds_row((uint64_t)(uintptr_t)dst);
+            if (dr && dr->kinds) {
+                _kinds_append(dr, sr->kinds, (int64_t)strlen(sr->kinds));
+            } else {
+                mojo_list_set_kinds(dst, sr->kinds);
+            }
+        }
     }
 }
 
@@ -20445,32 +20472,30 @@ MojoTStrInterpolation *mojo_interpolation_new(void *value, char *expression, cha
 }
 
 MojoTStrTemplate *mojo_template_new(char **strings, MojoTStrInterpolation **interpolations, int64_t count) {
-    if (count < 0) count = 0;
     MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
+    
     t->count = count;
-    /* calloc: the error paths call mojo_template_free, which walks every slot,
-     * so a half-built template must not carry uninitialized pointers. */
-    t->strings = (char **)calloc((size_t)count + 1, sizeof(char *));
-    t->interpolations = count > 0
-        ? (MojoTStrInterpolation **)calloc((size_t)count,
-                                           sizeof(MojoTStrInterpolation *))
-        : NULL;
-    if (!t->strings || (count > 0 && !t->interpolations)) {
-        mojo_template_free(t);
-        return NULL;
-    }
+    
+    // Allocate and copy strings array (count + 1 strings)
+    t->strings = (char **)malloc((count + 1) * sizeof(char *));
+    if (!t->strings) { free(t); return NULL; }
     for (int64_t i = 0; i <= count; i++) {
-        const char *s = (strings && strings[i]) ? strings[i] : "";
-        t->strings[i] = strdup(s);
-        if (!t->strings[i]) { mojo_template_free(t); return NULL; }
+        t->strings[i] = strings[i] ? strdup(strings[i]) : strdup("");
     }
-    /* The Template takes OWNERSHIP of the Interpolation structs (the header
-     * documents that; mojo_template_free releases them). */
+    
+    // Allocate and copy interpolations array
+    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
+    if (!t->interpolations) { 
+        for (int64_t i = 0; i <= count; i++) free(t->strings[i]);
+        free(t->strings);
+        free(t); 
+        return NULL; 
+    }
     for (int64_t i = 0; i < count; i++) {
-        t->interpolations[i] = (interpolations && interpolations[i])
-            ? interpolations[i] : NULL;
+        t->interpolations[i] = interpolations[i];
     }
+    
     return t;
 }
 
@@ -20509,132 +20534,121 @@ int64_t mojo_template_count(MojoTStrTemplate *t) {
 }
 
 /* ── Simplified Template construction from evaluated parts ──────────────────
- * Builds a Template from the template text the gimple lowering emits and the
- * evaluated interpolation values it passes alongside it. This is easier to
- * call from GIMPLE than the full mojo_template_new, which requires the caller
- * to build the `strings` array itself.
- *
- * template_text: literal text with `{N}` markers where each runtime
- *                interpolation goes, e.g. "hello {0} world"
- * count: number of interpolations (the arrays below have exactly this length)
- * values: evaluated interpolation values (void* boxed words)
- * expressions: expression texts (copied; the caller keeps ownership)
- * conversions: conversion chars, or 0 for none
- * format_specs: format-spec strings (copied; may be "")
- *
- * CONTRACT: the Nth `{digits}` marker IN TEXT ORDER takes `values[N]`. The
- * NUMBER INSIDE the marker is decoration, not an array index.
- *
- * That distinction is the whole bug this shape used to have. The lowering
- * folds an interpolation at compile time when it can (`t"a {1 + 1} b {x}"`
- * becomes the literal "a 2 b {x}"), so the surviving markers keep their
- * ORIGINAL numbers while the value arrays are compacted to just the runtime
- * ones: "a 2 b {1} c" arrives with count == 1 and one value at index 0. Using
- * the marker's number as the array index read `values[1]` (out of bounds) and
- * skipped creating the interpolation because `1 < 1` was false, leaving the
- * `interpolations[]` slot uninitialized for mojo_template_free to free as if
- * it were a real pointer.
- *
- * A value with no marker at all is still kept, after the literal text, in
- * array order (the self-documenting shape `t"x={x=}"` reaches the runtime as
- * "x=x=" with one value and no marker); dropping it silently is never right.
- * The interpolation array is therefore always fully initialized, whatever the
- * text contains.
- *
- * The one thing this text encoding cannot express is a LITERAL `{digits}`
- * sequence in a t-string: it is indistinguishable from a marker (a source
- * `t"{{0}} {x}"` arrives as "{0} {0}"). The arrays API (mojo_template_new) is
- * the shape that has no such ambiguity; this builder exists for the current
- * lowering, which has the ambiguity. */
-MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count,
+ * Builds a Template from a template text with numbered placeholders and
+ * evaluated interpolation values. This is easier to call from GIMPLE than
+ * the full mojo_template_new which requires pre-built arrays.
+ * 
+ * template_text: the full template with numbered placeholders like "hello {0} world"
+ * count: number of interpolations
+ * values: array of evaluated interpolation values (void* boxed words)
+ * expressions: array of expression texts (owned, will be strdup'd)
+ * conversions: array of conversion chars (or 0 for none)
+ * format_specs: array of format spec strings (owned, will be strdup'd)
+ * 
+ * The function parses template_text to find {0}, {1}, etc. placeholders and
+ * builds the strings array and interpolations array accordingly. */
+MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
                                           void **values, char **expressions,
                                           char *conversions, char **format_specs) {
-    if (!template_text) template_text = "";
-    if (count < 0) count = 0;
-
     MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
-    t->count = count;
-    /* calloc, not malloc: on either error path below `mojo_template_free`
-     * walks every slot, and a half-built template must not contain
-     * uninitialized pointers. */
-    t->strings = (char **)calloc((size_t)count + 1, sizeof(char *));
-    t->interpolations = count > 0
-        ? (MojoTStrInterpolation **)calloc((size_t)count,
-                                           sizeof(MojoTStrInterpolation *))
-        : NULL;
-    if (!t->strings || (count > 0 && !t->interpolations)) {
-        mojo_template_free(t);
-        return NULL;
+    
+    // Parse template_text to extract string parts and placeholder positions
+    // Format: "literal {0} literal {1} literal"
+    // We need to split on {N} patterns
+    
+    // Count placeholders first
+    int64_t placeholder_count = 0;
+    for (char *p = template_text; *p; p++) {
+        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
+            placeholder_count++;
+        }
     }
-
-    int64_t str_idx = 0;      /* next strings[] slot */
-    int64_t interp_idx = 0;   /* next interpolations[] slot */
+    
+    if (placeholder_count != count) {
+        // Mismatch - fall back to simple split
+        // For now, just treat the whole thing as one string
+        t->count = 0;
+        t->strings = (char **)malloc(sizeof(char *));
+        t->strings[0] = strdup(template_text);
+        t->interpolations = NULL;
+        return t;
+    }
+    
+    t->count = count;
+    
+    // Extract string parts between placeholders
+    t->strings = (char **)malloc((count + 1) * sizeof(char *));
+    if (!t->strings) { free(t); return NULL; }
+    
+    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
+    if (!t->interpolations) { free(t->strings); free(t); return NULL; }
+    
     char *p = template_text;
     char *start = p;
-    while (*p && interp_idx < count) {
-        if (p[0] != '{' || p[1] < '0' || p[1] > '9') { p++; continue; }
-        char *q = p + 1;
-        while (*q >= '0' && *q <= '9') q++;
-        if (*q != '}') { p++; continue; }
-        /* `p..q` is a complete {digits} marker: the literal before it is
-         * strings[str_idx] and the marker is interpolations[interp_idx]. */
-        size_t len = (size_t)(p - start);
+    int64_t str_idx = 0;
+    int64_t interp_idx = 0;
+    
+    while (*p) {
+        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
+            // Found a placeholder
+            int placeholder_num = p[1] - '0';
+            // Check for multi-digit
+            char *p2 = p + 2;
+            while (*p2 >= '0' && *p2 <= '9') {
+                placeholder_num = placeholder_num * 10 + (*p2 - '0');
+                p2++;
+            }
+            if (*p2 == '}') {
+                // Found complete placeholder {N}
+                size_t len = p - start;
+                if (len > 0 || str_idx == 0) {
+                    t->strings[str_idx] = (char *)malloc(len + 1);
+                    memcpy(t->strings[str_idx], start, len);
+                    t->strings[str_idx][len] = '\0';
+                } else {
+                    t->strings[str_idx] = strdup("");
+                }
+                str_idx++;
+                
+                // Create interpolation
+                if (placeholder_num < count) {
+                    MojoTStrInterpolation *interp = (MojoTStrInterpolation *)malloc(sizeof(MojoTStrInterpolation));
+                    if (!interp) { continue; }
+                    
+                    interp->value = values ? values[placeholder_num] : NULL;
+                    interp->expression = expressions ? strdup(expressions[placeholder_num]) : strdup("");
+                    interp->conversion = conversions ? conversions[placeholder_num] : 0;
+                    interp->format_spec = format_specs ? strdup(format_specs[placeholder_num]) : strdup("");
+                    
+                    t->interpolations[interp_idx] = interp;
+                    interp_idx++;
+                }
+                
+                p = p2 + 1;
+                start = p;
+                continue;
+            }
+        }
+        p++;
+    }
+    
+    // Last string part
+    size_t len = p - start;
+    if (len > 0 || str_idx == 0) {
         t->strings[str_idx] = (char *)malloc(len + 1);
-        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
         memcpy(t->strings[str_idx], start, len);
         t->strings[str_idx][len] = '\0';
-        str_idx++;
-
-        /* One construction path: mojo_interpolation_new owns the copies. */
-        MojoTStrInterpolation *interp = mojo_interpolation_new(
-            values ? values[interp_idx] : NULL,
-            (expressions && expressions[interp_idx]) ? expressions[interp_idx] : "",
-            conversions ? conversions[interp_idx] : 0,
-            (format_specs && format_specs[interp_idx]) ? format_specs[interp_idx] : "");
-        if (!interp) { mojo_template_free(t); return NULL; }
-        t->interpolations[interp_idx] = interp;
-        interp_idx++;
-
-        p = q + 1;
-        start = p;
-    }
-
-    /* The final literal: everything from the last consumed marker (or the
-     * whole text when there was none) to the END OF THE TEXT. It must be
-     * measured against the end, not against `p`: the marker loop stops as
-     * soon as the last value is consumed, leaving `p` in the middle of the
-     * trailing literal. Writing it at str_idx and THEN padding from str_idx
-     * (rather than str_idx + 1) is what used to overwrite it with "" and drop
-     * every trailing literal ("x={x} tail" lost " tail"). */
-    {
-        size_t len = (size_t)((template_text + strlen(template_text)) - start);
-        t->strings[str_idx] = (char *)malloc(len + 1);
-        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
-        memcpy(t->strings[str_idx], start, len);
-        t->strings[str_idx][len] = '\0';
-        str_idx++;
-    }
-
-    /* Values the text had no marker for (self-documenting interpolations):
-     * keep them, each followed by an empty literal slot, so the Template
-     * carries every value and every slot is initialized. */
-    while (interp_idx < count) {
-        /* One construction path: mojo_interpolation_new owns the copies. */
-        MojoTStrInterpolation *interp = mojo_interpolation_new(
-            values ? values[interp_idx] : NULL,
-            (expressions && expressions[interp_idx]) ? expressions[interp_idx] : "",
-            conversions ? conversions[interp_idx] : 0,
-            (format_specs && format_specs[interp_idx]) ? format_specs[interp_idx] : "");
-        if (!interp) { mojo_template_free(t); return NULL; }
-        t->interpolations[interp_idx] = interp;
-        interp_idx++;
-
+    } else {
         t->strings[str_idx] = strdup("");
-        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
+    }
+    
+    // Fill any missing strings
+    while (str_idx <= count) {
+        t->strings[str_idx] = strdup("");
         str_idx++;
     }
-
+    
     return t;
 }
 
@@ -22264,32 +22278,23 @@ void *mojo_sorted(void *iterable) {
  * different from Python's alphabetical `sorted(...)`. The codegen picks these
  * by its own knowledge of the element type (see _lower_builtin_sorted), so the
  * runtime never has to guess. */
-/* A sorted copy of `src`, ordered by `_mojo_sort_kind`'s answer for the copy
- * (`caller_kind` is what the entry point believes the elements are, 0 for "no
- * belief"). A PER-SLOT kinds row, when the copy carries one, outranks that
- * belief — it is one byte PER SLOT, strictly more informative than a single
- * call-site element type — and a non-uniform row answers 0 here and is
- * resolved pair-by-pair from the row by `_mojo_permute_by`, so the STR
- * fallback below never decides a mixed list on its own. The row is PERMUTED
- * with the slots rather than dropped — dropping it made a sorted copy's
- * zero-valued slots print as `None` (`sorted({0: 'a', 1: 'b'}.keys())` was
- * `[None, 1]`), because a zero word with no kind is this runtime's guess for
- * None. */
-static MojoList *_mojo_sorted_copy(MojoList *src, int caller_kind) {
+MojoList *mojo_list_sorted_str(MojoList *src) {
     MojoList *dst = mojo_list_copy(src);
-    int k = _mojo_sort_kind(dst, caller_kind);
+    /* The call site chose this entry point because it believed the elements
+     * were strings, but a PER-SLOT kinds row is strictly more informative
+     * (`d.keys()` over an int-keyed dict now builds one, and the codegen's
+     * `_elem_of` for `d.keys()` still says `char *`): asking
+     * `_mojo_sort_kind` lets a recorded row win, so that list sorts
+     * numerically, and only an unrecorded list falls back to strcmp.
+     *
+     * The row is now PERMUTED by `_mojo_permute_by` rather than dropped —
+     * dropping it made the sorted copy's zero-valued slots print as `None`
+     * (`sorted({0: 'a', 1: 'b'}.keys())` was `[None, 1]`), because a zero
+     * word with no kind is this runtime's guess for None. */
+    int k = _mojo_sort_kind(dst, MOJO_KIND_STR);
     if (!k) k = MOJO_KIND_STR;
     _mojo_permute_by(dst, NULL, k, 0);
     return dst;
-}
-
-MojoList *mojo_list_sorted_str(MojoList *src) {
-    /* The call site chose this entry point because it believed the elements
-     * were strings, so its belief is passed through and only a recorded row
-     * overrides it (`_elem_of` for `d.keys()` still says `char *`): an
-     * unrecorded list falls back to strcmp, which is the caller's stated
-     * knowledge, not a guess this entry point may second-guess. */
-    return _mojo_sorted_copy(src, MOJO_KIND_STR);
 }
 
 MojoList *mojo_set_to_list(MojoSet *s);
@@ -22347,25 +22352,7 @@ MojoList *mojo_set_to_list(MojoSet *s) {
 }
 
 MojoList *mojo_dict_sorted_keys(MojoDict *d) {
-    /* No caller belief here: a dict's key domain is a RUNTIME fact (this
-     * function just built the key objects), and the codegen's `_elem_of` for
-     * a dict it could not type statically says `char *` whatever the keys
-     * are. Routing through the STR-biased `mojo_list_sorted_str` therefore
-     * worked only while `mojo_dict_keys` recorded an all-'i' row for an
-     * int-keyed dict, overriding the bias slot by slot. be2d55e0e stopped
-     * storing that row (an all-int list is the int fallback), so the bias
-     * won: `sorted({100000: 1, 100001: 1})` strcmp'd the bare integers
-     * 100000/100001 as `char *` and segfaulted in
-     * `mojo_dict_sorted_keys` (test_classattr_comprehension), and smaller
-     * int keys sorted by the string comparator's range guard instead of by
-     * value. Asking `_mojo_sort_kind` with no belief restores the recorded
-     * answer where a row exists (str/bytes, tuple, None and mixed keys all
-     * carry one: `mojo_dict_keys` appends every non-int key kinded), and
-     * reaches its discriminator only for the row-less case — every key an
-     * integer, whose slots are bare `ikey` words no sound string test can
-     * mistake for a registered/heap `char *` — where numeric order is the
-     * only possible answer. */
-    return _mojo_sorted_copy(mojo_dict_keys(d), 0);
+    return mojo_list_sorted_str(mojo_dict_keys(d));
 }
 
 /* `sorted(d.items())` — a list of (key, value) 2-element sub-lists, sorted by

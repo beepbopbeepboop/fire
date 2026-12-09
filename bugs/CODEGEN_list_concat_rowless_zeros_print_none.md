@@ -53,7 +53,7 @@ arm trades one ambiguity for another:
 - But `_slot_kind_derive(0, prior)` cannot know the list is row-less, and in
   `_list_word_push`'s re-derivation of an UNCOVERED slot of a list that DOES
   have a row (the desync case, see
-  the list-kinds row desync on the plain-append path, fixed by 67466c398) a `0` could be a
+  bugs/CODEGEN_list_kinds_row_desyncs_on_plain_append.md) a `0` could be a
   None. Blanketing `w == 0 -> 'i'` there would mislabel it.
 
 ## Candidate directions (pick one, then verify)

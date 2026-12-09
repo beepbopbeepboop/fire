@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_compiled_output_diverges-part1, GIR_selfhost_compiled_output_diverges-part2, GIR_selfhost_compiled_output_diverges-part4 (part3 landed: no `_KindRow` for an all-`i` list, pinned by `test_ptr_registry.py --group kinds_table`; part4 landed: a bare value-discarding statement call frees a fresh result, pinned by `test_statement_call_result_free.py`; part5 landed: `print(x)` frees a fresh argument temp, pinned by `test_print_frees_fresh_temp.py`)
+SPLIT: GIR_selfhost_compiled_output_diverges-part1, GIR_selfhost_compiled_output_diverges-part2, GIR_selfhost_compiled_output_diverges-part5 (part3 landed: no `_KindRow` for an all-`i` list, pinned by `test_ptr_registry.py --group kinds_table`; part4 landed: a bare value-discarding statement call frees a fresh result, pinned by `test_statement_call_result_free.py`)
 
 # GIR: the self-hosted compiler's output diverges from the reference's
 
