@@ -13479,11 +13479,17 @@ char *mojo_word_as_text(int64_t w)
 static int _str_affix_word(char *s, int64_t p, int ends)
 {
     if (!s) return 0;
+    /* A str argument that reached an untyped word (a parameter the call site
+     * passed through `mojo_box_from_str`) is a kind-'p' STRING BOX. Its text
+     * is the box's bits; `mojo_boxed_is_str` rejects every box, so the bare
+     * test below answered 0 for `x.endswith(suffix)` on a boxed suffix and a
+     * filter that should keep every `.h` file kept none. */
+    p = mojo_str_box_word(p);
     if (mojo_is_registered_list(p)) {
         MojoList *l = (MojoList *)(intptr_t)p;
         int64_t n = mojo_list_len(l);
         for (int64_t i = 0; i < n; i++) {
-            int64_t w = mojo_list_get_int(l, i);
+            int64_t w = mojo_str_box_word(mojo_list_get_int(l, i));
             if (!mojo_boxed_is_str(w)) continue;
             char *a = (char *)(intptr_t)w;
             if (ends ? mojo_str_endswith(s, a) : mojo_str_startswith(s, a)) return 1;
@@ -14558,6 +14564,11 @@ char *mojo_str(void *obj) {
         registered = 1;
     }
     if (obj == NULL) return none;
+    /* A kind-'p' STRING BOX (a str that reached an untyped word, see
+     * `mojo_box_from_str`) is its text: answer the text, not the box's own
+     * bytes. Read as a C string the box printed as "" and a glob pattern built
+     * from a boxed suffix matched nothing. */
+    obj = (void *)(intptr_t)mojo_str_box_word((int64_t)(intptr_t)obj);
     /* If it looks like a valid string pointer (high address), return as-is */
     intptr_t val = (intptr_t)obj;
     if (val > 65536) {  /* Likely a heap/stack pointer */
