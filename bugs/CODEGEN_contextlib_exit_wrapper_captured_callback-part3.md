@@ -142,10 +142,11 @@ tools/suite.py is a follow-up, not part of this part.]
 
 ## Dependencies
 
-Requires parts 1 AND 2 (part 1 landed: the async-function-as-value
+Requires parts 1 AND 2, both LANDED (part 1: the async-function-as-value
 redirect in `_funcptr_target` / `calls_shared._callable_value_symbol`,
-pinned by `test_async_fn_as_value.py`; part 2:
-`CODEGEN_contextlib_exit_wrapper_captured_callback-part2`): the value
-redirect (part 1) and the dyn-call routing + generic awaiter (part 2)
-are the mechanism this part points at the captured shape.
+pinned by `test_async_fn_as_value.py`; part 2: the dyn-call routing and
+the generic awaiter for `await <call through a callable word>`, pinned by
+`test_await_callable_param.py`): the value redirect (part 1) and the
+dyn-call routing + generic awaiter (part 2) are the mechanism this part
+points at the captured shape.
 Land part 3 last.
