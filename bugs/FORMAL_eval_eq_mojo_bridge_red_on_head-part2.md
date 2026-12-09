@@ -941,10 +941,11 @@ Verified on the merged tree (2026-12-08, light lane):
 - Bridge file `-k "not BridgeTypechecks"`: 25 passed, 10 failed.
   Pure master at `a5f19dd20` measured identically-shaped:
   23 passed, 8 failed.  The 8 shared failures are one pre-existing
-  master regression — `bigbody` generation now refuses with
+  master regression — `bigbody` generation refused with
   `same-image call: the call at 0x100000984 -> 0x100000984 cannot be
-  followed by this walk` — filed separately as
-  `bugs/FORMAL_bigbody_generation_refuses_same_image_call.md`.
+  followed by this walk`.  Root cause: an unlinked `bl .` (the linker
+  applies the relocation) read as a same-image self-call; fixed by
+  2d4d7aed6, pinned by `TestBigbodyIsNotRefusedAsASameImageCall`.
   The 2 extra merged-tree failures are the landed `_adv`/`_sum_x0`
   pins, which fail only at `_read(self.proofs["bigbody"])` (the same
   refusal) before any assertion; the same assertions applied to the
@@ -958,9 +959,9 @@ Verified on the merged tree (2026-12-08, light lane):
 NOT re-verified here: Lean elaboration of the newly emitted
 theorems against today's master (the branch verified it on its
 2026-11-23 base; this lane has no `lib/ProofLib.olean` and building
-it is the integrator's `prooflib`/`formal-sweep` jobs).  Until
-`FORMAL_bigbody_generation_refuses_same_image_call` is fixed, the
-`bigbody` pins cannot reach their assertions on any tree.
+it is the integrator's `prooflib`/`formal-sweep` jobs).  Until the
+`bigbody` same-image refusal was lifted (2d4d7aed6), the `bigbody`
+pins could not reach their assertions on any tree.
 
 Still open, unchanged: step 4 (the single-chain walk; `_sum_x0`,
 `_cond` and `_frame_x{R}` are emitted beside the certificates and

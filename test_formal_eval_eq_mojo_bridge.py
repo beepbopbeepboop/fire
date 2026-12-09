@@ -1833,5 +1833,24 @@ class TestTheNestedExprRoutes(unittest.TestCase):
                       "\n" + out)
 
 
+class TestBigbodyIsNotRefusedAsASameImageCall(unittest.TestCase):
+    """`bigbody` has no call in its source, but the stack-floor trap that every
+    compiled function carries ends in an unlinked `bl .` (the relocation is
+    applied by the linker).  Before `2d4d7aed6` the walk read that as a
+    same-image call to itself and refused the whole program ("same-image
+    call: the call at 0x... -> 0x... cannot be followed").  Pins that
+    `bigbody` generates a proof with no such refusal, so the bridge's
+    bigbody-reading pins can reach their assertions."""
+
+    def test_bigbody_generates_without_a_same_image_refusal(self):
+        tmp = tempfile.mkdtemp(prefix="bigbody-refusal-")
+        try:
+            proof, err = _generate(tmp, PROGRAMS["bigbody"], "bigbody")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertIsNone(err, f"bigbody refused: {err}")
+        self.assertIsNotNone(proof)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
