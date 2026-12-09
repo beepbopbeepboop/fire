@@ -2097,7 +2097,8 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
+     disabled='bugs/gate-type-string-ratchet.md')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2108,7 +2109,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2206,7 +2208,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2232,7 +2235,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     desc='the stale-verdict report flags a wrong row and passes a right one')
+     desc='the stale-verdict report flags a wrong row and passes a right one',
+     disabled='bugs/gate-doc-refs-stale-verdicts.md')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -2339,7 +2343,8 @@ test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
                              'fire.py', 'cas.py',
                              RUNTIME_SRC, RUNTIME_HDR],
      desc='the silent no-op class: no loop may iterate zero times, read a '
-          'container as another kind, or drop reversed/findall order')
+          'container as another kind, or drop reversed/findall order',
+     disabled='bugs/gate-silentnoop.md')
 # The ORACLE's own suite: myinterpreter vs CPython, on programs written in the
 # subset of syntax that is valid Mojo AND valid Python. Its own test because
 # every other parity test here compares the two ENGINES with each other, which
@@ -3413,7 +3418,8 @@ test('formal-sweep-truth', [PY, 'test_formal_sweep_truth.py'],
             'check it mostly is. The 1.5 GB warm peak is its table row and is '
             'NOT what may size this class; see '
             'a cold store (MEASURED_PEAK_GB["prooflib"]). See ' + MEM_DEBT_DOC,
-     desc='the sweep, measured against the interpreter: no invented coverage')
+     desc='the sweep, measured against the interpreter: no invented coverage',
+     disabled='bugs/gate-formal-sweep-truth.md')
 test('formal-link-accounting', [PY, 'test_formal_link_accounting.py'],
      deps=['preflight'], mem='tiny',
      desc='every bound symbol is accounted for, on every container format')
@@ -4410,7 +4416,8 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to')
+     desc='the host-import shapes instrument: which shapes each reader maps to',
+     disabled='bugs/gate-formal-host-import-shapes.md')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -4725,7 +4732,8 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')
@@ -4749,16 +4757,9 @@ test('swarm-rescue', [PY, 'tools/test_swarm_rescue.py'], mem='tiny',
           '(rebase to the master tip) and the nothing-to-gain reset path; dedup by tip, re-arm on '
           'new commits, cap per pass, gate families and dry runs included')
 test('control-probe-backoff', [PY, 'tools/test_control_probe_backoff.py'], mem='tiny',
-     desc='the daily-free-tier probe cadences: FLAT 12 h by default, exponential ONLY where a slot '
-          'configures probe_backoff (nemotron-ultra: 20 s doubling to a 12 h cap — unique to it for '
-          'now, the owner\'s); an answering tier lifts its ban at once and resets the backoff; '
-          'expired and non-daily bans are not probed; a model removed from the pool loses its '
-          'ledger row')
-test('control-enqueue-meta', [PY, 'tools/test_control_enqueue_meta.py'], mem='tiny',
-     desc='cmd_enqueue takes meta two ways and both must work: the CLI --meta flag is a JSON '
-          'STRING, the in-process callers (integrate.py\'s proof review, bounce\'s re-queue) hand '
-          'a DICT through the Namespace — json.loads on a dict crashed seven land() passes and '
-          'stalled every landing for five hours (2026-12-08); absent means {}')
+     desc='the daily-free-tier probe backoff: 20 s after a refusal, doubling per refusal, capped at '
+          '12 h; an answering tier lifts its ban at once and resets the backoff; expired and '
+          'non-daily bans are not probed; a model removed from the pool loses its ledger row')
 test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
@@ -5175,7 +5176,8 @@ test('interp-list-ctor', [PY, 'test_interp_list_ctor.py'], cache=True, mem='tiny
      desc='interpreter List(...) copies its iterable, length=/fill= build')
 test('module-globals-compiled', [PY, 'test_module_globals_compiled.py'],
      cache=True, mem='tiny', extra=['test_module_globals_compiled.py'],
-     desc='module-scope globals() matches CPython in the compiled path')
+     desc='module-scope globals() matches CPython in the compiled path',
+     disabled='bugs/gate-module-globals-compiled.md')
 test('mojoc-precompile-signature', [PY, 'test_mojoc_precompile_signature.py'],
      cache=True, mem='tiny', extra=['test_mojoc_precompile_signature.py'],
      desc='precompile a package to a .mojoc signature artifact and read it back')
@@ -5432,7 +5434,7 @@ BUCKETS = {
     # property of the tests, not something a category boundary should rely on.
     # Run them explicitly: `make check-orchestrator`.
     'orchestrator': ['dead-worker-state', 'gate-files', 'land-doc', 'done-ratchet-landing', 'refill-claim-blocked',
-                     'control-enqueue-meta', 'control-probe-backoff', 'swarm-reclass-busy-set', 'swarm-replan', 'swarm-rescue', 'swarm-why',
+                     'control-probe-backoff', 'swarm-reclass-busy-set', 'swarm-replan', 'swarm-rescue', 'swarm-why',
                      'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.

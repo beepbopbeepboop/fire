@@ -920,14 +920,7 @@ def _resolve_import_module_qualifier(gen, mod: str) -> str:
             inline_key = os.path.abspath(inline_path)
             if inline_key in gen._inline_module_qualifiers:
                 mod_key = mod.lstrip('.').replace('.', '_').replace('-', '_')
-                # A bare relative import (`from . import x`) sanitizes to
-                # the empty key -- the root compile's own module name.
-                # Planting '' -> <package> there remaps every root-defined
-                # function through the importing package. Never write it;
-                # the empty-name reader guard is defence in depth, not
-                # the invariant.
-                if mod_key:
-                    gen._inline_module_qualifiers[mod_key] = gen._inline_module_qualifiers[inline_key]
+                gen._inline_module_qualifiers[mod_key] = gen._inline_module_qualifiers[inline_key]
     path = None
     if mod.startswith('.'):
         fn = getattr(gen, '_current_filename', '') or ''
@@ -2715,11 +2708,7 @@ def _local_sibling_module_exports(gen, module: str):
     path_key = os.path.abspath(path)
     if gen.do_imports and path_key in gen._inline_module_qualifiers:
         module_key = module.lstrip('.').replace('.', '_').replace('-', '_')
-        # See _resolve_import_module_qualifier: a bare relative import
-        # (`from . import x`) sanitizes to the empty key, which is the
-        # root compile's own module name -- never write '' -> <package>.
-        if module_key:
-            gen._inline_module_qualifiers[module_key] = gen._inline_module_qualifiers[path_key]
+        gen._inline_module_qualifiers[module_key] = gen._inline_module_qualifiers[path_key]
     if gen.do_imports and module in gen._compiled_modules:
         exports = dict(exports)
         for fn in (_stmts or []):

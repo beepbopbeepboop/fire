@@ -6506,37 +6506,12 @@ def _lean_paren_end(s: str, i: int) -> int:
     return -1
 
 
-def _lean_brace_end(s: str, i: int) -> int:
-    """Index just past the `}` matching the `{` at `s[i]`, or -1 if unbalanced."""
-    depth = 0
-    while i < len(s):
-        if s[i] == "{":
-            depth += 1
-        elif s[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return -1
-
-
 def _lean_term_end(s: str, i: int) -> int:
-    """Index just past the Lean term starting at `s[i]` (one paren group, one
-    brace group or one atom).
-
-    The brace group is the `Arm64State` record update the flag-setting forms
-    spell their state as -- `arm64_set_reg 0 { s with nzcv := … } <value>` --
-    so a reader that only handled the paren group read the value of an
-    `arm64_set_reg` whose state argument is a record update as a `{ … }`
-    atom and returned garbage for it (measured on `bnot_align`'s block 2).
-    """
+    """Index just past the Lean term starting at `s[i]` (one paren group or atom)."""
     while i < len(s) and s[i] == " ":
         i += 1
     if i < len(s) and s[i] == "(":
         end = _lean_paren_end(s, i)
-        return len(s) if end < 0 else end
-    if i < len(s) and s[i] == "{":
-        end = _lean_brace_end(s, i)
         return len(s) if end < 0 else end
     j = i
     while j < len(s) and s[j] not in " )":
@@ -7280,361 +7255,6 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
             A("    exact hk")
     def_names = [f"{S}_qS0", f"{S}_qT0"] + [f"{S}_qS{k}" for k in range(1, m)] + [f"{S}_qT{k}" for k in range(1, m)]
     return "\n".join(L), f"{S}_runs", f"{S}_mid", exit_expr, def_names, (idx_last == 0)
-
-
-def _branch_condtxt(r: int, state: str, w: int, bidx: int) -> str:
-    """The proposition a conditional branch's taken edge means, in `state`.
-
-    ONE function for the bit test, because the word is in two places: the
-    proposition `hcbz` states and the `hcond` about the source condition. Two
-    spellings of "bit b of register r" that could disagree is how a proof ends
-    up about a different instruction.
-    """
-    if bidx in (52, 53):
-        return _bit_test_condtxt(r, state, w, bidx)
-    if bidx == 51:
-        return f"arm64_matches_condition {w & 0xf} {state}.nzcv = true"
-    if bidx == 17:
-        return f"arm64_reg {r} {state} ≠ 0"
-    return f"arm64_reg {r} {state} = 0"
-
-
-def _branch_flag_lemmas(cset_blk, words: dict) -> list:
-    """The `arm64_flag_*` lemmas that turn a branch's flag test into an order.
-
-    A block that holds CSETs keeps the CSET-derived list: those name the
-    operands a short-circuit `and`/`or` cset-ed, and mixing the branch's own
-    field in would claim a flag the predicate is not.  A block with NO CSET (a
-    `B.cond` after a `cmp`) reads the flag predicate off its terminator
-    (`_cset_cond`), which is the same value the hardware tests.
-    """
-    fls = [_COND_LEMMA.get(c) for c in _cset_conds(cset_blk, words)]
-    fls = [f for f in fls if f is not None]
-    if not fls:
-        fl = _COND_LEMMA.get(_cset_cond(cset_blk, words))
-        if fl is not None:
-            fls = [fl]
-    return fls
-
-
-def _rw_spill_lines(ind: str, tolerant: bool, line_instrs, cur_instrs,
-                    state: str, words: dict) -> list:
-    """The `rw` that resolves a branch's spill reads, as proof lines.
-
-    Emitted only when there IS a read to resolve. A path that spills nothing --
-    which is every path of a bit-test condition whose operands are already in
-    registers -- has an empty rewrite list, and `rw []` is a rewrite with no
-    lemmas: it closes no goal and reads in the generated file as a mistake
-    rather than as "nothing to do here".
-    """
-    rws = _hcond_mem_rws(line_instrs, cur_instrs, words, state)
-    if not rws:
-        return []
-    return [f"{ind}  {'try rw' if tolerant else 'rw'} [{', '.join(rws)}]"]
-
-
-def _hcond_closer_lines(ind: str, chain, fls, src: str, spill_lines,
-                        tw_defs: str) -> list:
-    """The shared closer of a conditional branch's `hcond`, as proof lines.
-
-    **The order is the whole of it, and it is why the flag lemma `fls` is
-    emitted as an explicit `rw` rather than left to the closing `simp`.**
-    `simp only` is IRREVERSIBLE: the moment `arm64_subs_flags` /
-    `arm64_matches_condition` are unfolded, the predicate is a raw bitvector
-    order and the `arm64_flag_*` lemma whose LHS is `arm64_matches_condition
-    cc (arm64_subs_flags a b)` can never match again -- so a closer whose `simp`
-    set names that lemma still hands `bv_decide` an opaque term, which is the
-    "potentially spurious counterexample" the `B.cond`-with-no-`CSET` defect
-    produced.  The lemma has to fire FIRST, which is the order
-    `_cond_flag_lines` already uses for a loop's exit test.
-
-    `try` and not `rw` is what makes it safe when the operands have not
-    reduced: the rewrite is a no-op and the following `simp only` unfolds as
-    before.  `spill_lines` are the proof lines that resolve the spill reads
-    (`_rw_spill_lines`).
-    """
-    lines = [f"{ind}  simp only ["
-             + ', '.join(list(chain) + ['arm64_reg', 'arm64_set_reg']) + "]"]
-    lines.extend(spill_lines)
-    if fls:
-        lines.append(f"{ind}  try rw [{', '.join(fls)}]")
-    # `try` because the `rw` above may have already rewritten the predicate: on
-    # a path where the operands HAD reduced, the flag lemma fires and this
-    # `simp only` has nothing left to unfold.  The two steps are alternatives,
-    # not a sequence.
-    lines.append(f"{ind}  try (simp only [arm64_subs_flags, "
-                 f"arm64_matches_condition])")
-    # Handle CCMP: flags may be of form
-    # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
-    lines.append(f"{ind}  try (split <;> simp_all)")
-    lines.append(f"{ind}  by_cases h : ({src}) <;> simp ["
-                 + _simp_list("h", fls, "Arm64State.init", tw_defs)
-                 + "] <;> bv_decide")
-    return lines
-
-
-def _block_def_names(S: str, m: int) -> list:
-    """The `_qS`/`_qT` def names of a block's run of `m` steps, in order."""
-    return ([f"{S}_qS0", f"{S}_qT0"]
-            + [f"{S}_qS{k}" for k in range(1, m)]
-            + [f"{S}_qT{k}" for k in range(1, m)])
-
-
-def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
-                         run_pcs: list, exit_expr: str, src: str,
-                         var_regs: dict, tw_defs: str) -> str:
-    """Emit one block's GENERIC condition fact, `{S}_cond` (step 2 of
-    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
-
-    The per-visit `hcond_<bi>` is stated about the path's state and closed per
-    path by `rw [hsid_<bi>]`.  When the branch's own block decides it -- the
-    flags or the tested register are written by THIS block's run -- the fact is
-    a statement about the block's exit state over the entry state `st` alone,
-    with one entry hypothesis `hx_<v> : st.x<R> = <v>` per source variable the
-    condition reads:
-
-        theorem {S}_cond (st : Arm64State) (hpc : st.pc = <entry>)
-            (<v> : UInt64) (hx_<v> : st.x<R> = <v>) ... :
-            (<branch proposition over (<exit_expr>)>) ↔ ¬(<src>)
-
-    Only the shapes whose truth does not depend on the path are emitted:
-    * a `B.cond` (bit 51) whose block's own run writes `nzcv`;
-    * a `CBZ`/`CBNZ` whose tested register is a CSET destination of this block.
-    Anything else returns "" -- the cut is stated here, not left to the caller,
-    so a block's fact is never emitted with a hypothesis it cannot have.  The
-    caller also excludes short-circuit chains and range-loop heads, whose
-    `hcond` is path-dependent (`_sc_self`/`_sc_ctx`, `_range_loop_head_info`).
-
-    The proof is the per-visit closer (`_hcond_closer_lines`) with the block's
-    own defs and the entry hypotheses in its simp set, and no `hsid` rewrite:
-    there is no path to unfold.  Nothing is wired to the walk yet; the
-    declaration is emitted beside the summaries it sits with.
-    """
-    if not run_pcs or not src:
-        return ""
-    w = words[block["instrs"][-1]]
-    bidx = _step_branch_index(w)
-    r = w & 0x1f
-    if bidx == 51:
-        wrote_flags = any(
-            "nzcv" in (_step_rhs(words[pc], _step_branch_index(words[pc])) or "")
-            for pc in run_pcs)
-        if not wrote_flags:
-            return ""
-    elif bidx in (16, 17):
-        if r not in _cset_registers(block, words):
-            return ""
-    else:
-        return ""
-    S = f"{name}_{tag}"
-    vars_ = [v for v in var_regs if re.search(rf"\b{re.escape(v)}\b", src)]
-    binders = "".join(f" ({v} : UInt64) (hx_{v} : st.x{var_regs[v]} = {v})"
-                      for v in vars_)
-    hx_names = [f"hx_{v}" for v in vars_]
-    condtxt = _branch_condtxt(r, f"({exit_expr})", w, bidx)
-    fls = _branch_flag_lemmas(block, words)
-    spill = _rw_spill_lines("", False, block["instrs"], block["instrs"],
-                            "st", words)
-    chain = _block_def_names(S, len(run_pcs)) + hx_names
-    out = []
-    A = out.append
-    A(f"/-- The block's branch fact: the condition its own run decides, over "
-      f"the entry state. -/")
-    A(f"theorem {S}_cond (st : Arm64State) (hpc : st.pc = {run_pcs[0]})"
-      f"{binders} :")
-    A(f"    ({condtxt}) ↔ ¬({src}) := by")
-    out.extend(_hcond_closer_lines("", chain, fls, src, spill, tw_defs))
-    A("")
-    return "\n".join(out)
-
-
-def _gen_block_state_summaries(name: str, words: dict, tag: str,
-                               run_pcs: list, exit_expr: str,
-                               regs=(0,)) -> str:
-    """Emit one `{S}_sum_x{r}` theorem per register the block writes.
-
-    The per-block state summary the compositional walk composes (step 1 of
-    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`): a fact about the
-    value the block leaves in a register, generic in the entry state, proved
-    from the block's OWN `_qS/_qT` defs -- no path, no `hsid` chain.  A
-    summary the terminal value flow can cite is a constant-size fact about
-    the block's effect, where today's flow re-spells the whole path.
-
-    The statement is `arm64_reg {r} ({exit_expr}) = <last-writer expr>`, where
-    `<last-writer expr>` is the text of the LAST step of the block whose
-    effect writes `r` (`_written_expr` reads the `_step_rhs` spelling), with
-    its `({S}_qS{k} st)` references kept as they are.  A register the block
-    writes but `_written_expr` cannot read is SKIPPED, not stated falsely --
-    a summary the walk cannot use would be worse than none.  Nothing is
-    emitted when no register is summarised, so a block with nothing to say
-    gets no dead declarations.
-
-    `regs` is the set of registers to summarise.  The terminal value flow
-    reads x0, so the walk asks for exactly that today; the helper is generic
-    over registers so a later step can add one without a second
-    implementation.  `exit_expr` is `_gen_run_cert`'s run-exit state
-    expression, used verbatim -- it is already generic in `st`.
-
-    Deliberately NOT wired to the walk yet: the DFS still re-emits the value
-    flow per leaf, so these declarations are unused by the proof body.  They
-    are emitted beside the certificate and the `_adv`/`_eq` pair they are the
-    preparation for; the walk (step 4) cites them instead of re-unfolding the
-    path.
-    """
-    S = f"{name}_{tag}"
-    m = len(run_pcs)
-    last_writer = {}
-    for k, pc in enumerate(run_pcs):
-        w = words[pc]
-        idx = _step_branch_index(w)
-        rhs = _step_rhs(w, idx)
-        if rhs is None:
-            continue
-        wr = _regs_written(w, idx)
-        if wr is None:
-            continue
-        for r in wr:
-            if r not in regs:
-                continue
-            expr = _written_expr(rhs, r)
-            if expr is None:
-                continue
-            expr = re.sub(r"\bs\b", f"({S}_qS{k} st)", expr)
-            last_writer[r] = expr
-    if not last_writer:
-        return ""
-    def_names = _block_def_names(S, m)
-    out = []
-    A = out.append
-    for r in sorted(last_writer):
-        A("/-- The block's x" + str(r) + " summary: the value the block "
-          "leaves in x" + str(r) + ". -/")
-        A(f"theorem {S}_sum_x{r} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
-        A(f"    arm64_reg {r} ({exit_expr}) = {last_writer[r]} := by")
-        A("  simp only [" + ", ".join(def_names) + ", arm64_reg, arm64_set_reg, "
-          "arm64_set_reg_reg_eq]")
-        A("")
-    return "\n".join(out)
-
-
-def _gen_block_frame_facts(name: str, tag: str, words: dict, run_pcs: list,
-                           exit_expr: str, regs, svc_assumed: bool) -> str:
-    """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (step 2, rest, of
-    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
-
-    A condition's register hypothesis `hx_<v> : st.x<R> = <v>` is about the
-    state a branch is decided in, which is generally a LATER block's entry
-    state.  To carry the value of `<v>` across a block that does not touch its
-    register, the walk needs the fact that the block leaves `x<R>` alone:
-
-        theorem {S}_frame_x{R} (st : Arm64State) (hpc : st.pc = <entry>) :
-            arm64_reg {R} (<exit_expr>) = arm64_reg {R} st
-
-    emitted for each register in `regs` the block's own run does not write.
-    A register the block writes is not framed: its value is the block's
-    `{S}_sum_x{R}` (`_gen_block_state_summaries`), and the walk composes the
-    two.  The fact is proved from the block's OWN `_qS/_qT` defs, as the
-    summaries are, so it is generic in `st` and names no path.
-
-    Emitted only when every instruction's write set is known (`_regs_written`
-    answers for all of them); an unknown write set returns "" rather than a
-    frame that might be false.  A block with an assumed `svc` write
-    (`svc_assumed`) returns "" for the same reason: the assumption is a
-    hypothesis the proof would need and this fact does not carry.
-    """
-    if svc_assumed or not run_pcs or not regs:
-        return ""
-    written = set()
-    for pc in run_pcs:
-        w = words[pc]
-        wr = _regs_written(w, _step_branch_index(w))
-        if wr is None:
-            return ""
-        written |= wr
-    keep = sorted(r for r in set(regs) if r not in written)
-    if not keep:
-        return ""
-    S = f"{name}_{tag}"
-    def_names = _block_def_names(S, len(run_pcs))
-    out = []
-    A = out.append
-    for r in keep:
-        A(f"/-- The block leaves x{r} as it found it: a frame fact over the "
-          f"entry state. -/")
-        A(f"theorem {S}_frame_x{r} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
-        A(f"    arm64_reg {r} ({exit_expr}) = arm64_reg {r} st := by")
-        A("  simp only [" + ", ".join(def_names) + ", arm64_reg, arm64_set_reg, "
-          "arm64_set_reg_reg_eq]")
-        A("")
-    return "\n".join(out)
-
-
-def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
-                           run_pcs: list, exit_pc: int, code_name: str,
-                           is_ret: bool, svc_hyp: tuple | None) -> str:
-    """Emit one block's GENERIC advance and identity lemmas.
-
-    `_gen_run_cert` proves the block's run certificate at an arbitrary entry
-    state but the universal walk then re-applies `rec1_glue_gen`/`_mid` at
-    every VISIT of the block -- once per CFG path, which is 894 applications on
-    `bigbody`.  Its statements are already generic in the state (and `_mid` in
-    the exit address), so both halves fold into ONE theorem per block:
-
-      {S}_adv  arm64_go_exit st code exit (m + g)
-                 = arm64_go_exit (exit_expr) code exit g
-      {S}_eq   arm64_runs code m st = some s' -> s' = (exit_expr)
-
-    `_adv` is the compositional step (a caller prepends it to its own fuel
-    chain), `_eq` is the run's identity: the walk binds a run-exit state by
-    `rcases` and then has to say it IS `exit_expr`, which it did per visit with
-    `injection hrun.symm.trans hcert`; one `injection` per block is the same
-    fact.  Both are stated at `exit_pc`, the only exit address this walk has
-    (see `emit_block`'s `EXIT`).
-
-    `svc_hyp` is the `(name, type)` of the one `svc_write_assumed` binder the
-    certificate carries when a step of this run uses an assumed write; it is
-    threaded through both lemmas so a visit cites them with the same argument
-    the certificate itself took.  `is_ret` adds the RET jump side condition as
-    a premise: the address in `x30` is a fact about the entry state that only
-    the caller's path knows, so it cannot be stated here.
-
-    The two proofs are the certificate's own applications and nothing else: no
-    block defs are unfolded, so the cost is the one `rec1_glue_gen`/`_mid`
-    instantiation the visit used to pay, now paid once.
-    """
-    m = len(run_pcs)
-    pcs = ", ".join(str(pc) for pc in run_pcs)
-    entry = run_pcs[0]
-    svc_binder = (f"\n    ({svc_hyp[0]} : {svc_hyp[1]})" if svc_hyp else "")
-    svc_arg = f" {svc_hyp[0]}" if svc_hyp else ""
-    hjump_binder = ""
-    hjump_arg = ""
-    if is_ret:
-        hjump_binder = (f"\n    (hjump : ({S}_qS{m - 1} st).x30.toNat "
-                        f"≠ {run_pcs[-1]})")
-        hjump_arg = " hjump"
-    out = []
-    A = out.append
-    A("/-- The block's advance: one `rec1_glue_gen` application for every "
-      "visit. -/")
-    A(f"theorem {S}_adv (st : Arm64State) (g : Nat) (hpc : st.pc = {entry})"
-      f"{hjump_binder}{svc_binder} :")
-    A(f"    arm64_go_exit st {code_name} {exit_pc} ({m} + g) =")
-    A(f"      arm64_go_exit ({exit_expr}) {code_name} {exit_pc} g := by")
-    A(f"  have hexit : ∀ p ∈ [{pcs}], p ≠ {exit_pc} := by simp")
-    A(f"  exact rec1_glue_gen {code_name} {exit_pc} {m} g st ({exit_expr})")
-    A(f"    ({cert_name} st hpc{hjump_arg}{svc_arg})")
-    A(f"    ({mid_name} {exit_pc} st hpc hexit{svc_arg})")
-    A("")
-    A("/-- The block's identity: the run-exit state a visit binds is "
-      "`exit_expr`. -/")
-    A(f"theorem {S}_eq (st : Arm64State) (s' : Arm64State) (hpc : st.pc = {entry})"
-      f"{hjump_binder}{svc_binder}")
-    A(f"    (h : arm64_runs {code_name} {m} st = some s') :")
-    A(f"    s' = ({exit_expr}) := by")
-    A(f"  have hcert := {cert_name} st hpc{hjump_arg}{svc_arg}")
-    A("  exact (Option.some.inj (hcert.symm.trans h)).symm")
-    return "\n".join(out)
 
 
 def _gen_halt_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
@@ -9459,24 +9079,6 @@ def _svc_static_x16(words: dict, pc: int, leaders=frozenset()):
     return (prev >> 5) & 0xffff
 
 
-def _svc_static_map(words: dict, entry: int, end: int) -> dict:
-    """Map every `svc` pc in [entry, end) to its static x16 value (None for
-    dynamic).
-
-    The one derivation of the static syscall number, shared by the census
-    test and the generators that thread it into the step lemmas — a second
-    copy of the CFG walk here is a second chance for the two to disagree
-    about what "static" means.  `leaders` are the region's block starts
-    (`_cfg_blocks`): a branch target, or the fall-through after a branch, at
-    the `svc` is a path that never executed the preceding `movz`.
-    """
-    blocks = _cfg_blocks(words, entry, end)
-    leaders = frozenset(b["start"] for b in blocks)
-    return {pc: _svc_static_x16(words, pc, leaders)
-            for pc, w in words.items()
-            if entry <= pc < end and _is_svc(w)}
-
-
 def _is_svc_exit(words: dict, pc: int, leaders=frozenset()) -> bool:
     """Whether the `svc` at `pc` is statically `SYS_exit` (x16 = 1).
 
@@ -9963,16 +9565,7 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         nxt = by_start.get(pc + 4)
         if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
             continue                                   # bounded stop: no return
-        # A `BL` whose target is its OWN address is the unlinked form of a call
-        # to an external symbol: the emitter leaves the branch's relocation for
-        # the linker, so the bytes this walk reads carry offset 0 and
-        # `_branch_target` answers `pc`.  The linked image has the real target
-        # outside the function (measured: the stack-floor trap's `BL` to the
-        # runtime's write helper, `bl .` here and `0x100058718` after link),
-        # and no program in this image calls itself through a `BL` to its own
-        # address, so it is an opaque call, not a same-image one.
-        kind = ("opaque" if (tgt == pc or not (func_entry <= tgt < end))
-                else "intralocal")
+        kind = ("opaque" if not (func_entry <= tgt < end) else "intralocal")
         out.append({"kind": kind, "pc": pc, "target": tgt, "func_end": end})
     return out
 
@@ -11445,16 +11038,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # nested-condition value flow can name the prior-block register carrying a
     # variable instead of unfolding that block inline (kernel-depth).
     _var_regs = var_register_map(fn) if fn is not None else {}
-    # The registers a condition reads: the frame facts below are emitted for
-    # these (and only these), so a block's frame set is what the walk needs to
-    # carry a condition variable's value across it, not every register.
-    _frame_regs = sorted({_var_regs[_v] for _src in _cbz_src_map.values()
-                          for _v in _var_regs
-                          if re.search(rf"\b{re.escape(_v)}\b", _src)})
 
     # --- per-block straight-line runs certificates ---
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
-    _rli_top = _range_loop_head_info(fn, blocks) if fn is not None else None
     for bi, block in enumerate(blocks):
         if (block["start"] in _branch_trap_targets
                 and fuel is None and frame is None):
@@ -11528,40 +11114,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(f"/-- Block {bi}: start={block['start']:#x} kind={block['kind']} "
           f"({len(block['instrs'])} instructions, run={len(run_pcs)}) -/")
         A(defs_text)
-        # The block's generic advance and identity, beside the certificate they
-        # are made of.  One pair per block, not per visit: `emit_block` cites
-        # them instead of re-applying `rec1_glue_gen`/`_mid` at every path.  The
-        # certificate binds the walk's `svc_write_assumed` hypothesis when a step
-        # of this run uses an assumed write, and the lemmas carry the same
-        # binder (they are proved BY that certificate, so they need it too).
-        A(_gen_block_walk_lemmas(
-            f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
-            code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None))
-        # The block's register summaries, beside the advance/identity they
-        # prepare: one `_sum_x{r}` per written register the walk reads (x0
-        # today), generic in the entry state, proved from the block's own defs.
-        # Not wired to the walk yet -- the DFS still re-emits the value flow.
-        A(_gen_block_state_summaries(
-            name, words, f"b{bi}", run_pcs, exit_expr))
-        # The block's frame facts for the condition registers it does not
-        # write (step 2, rest): the other half of carrying a condition variable
-        # across a block, beside its summary.  Not wired to the walk yet.
-        A(_gen_block_frame_facts(
-            name, f"b{bi}", words, run_pcs, exit_expr, _frame_regs,
-            _svc_assumed_for(run_pcs) is not None))
-        # The block's generic branch fact, for a condition its own run decides
-        # (step 2 of the part2 doc).  Skipped for a short-circuit chain's own
-        # branch or merge (their `hcond` is per path) and for a range-loop head
-        # (its counter is pinned per path); `_gen_block_cond_fact` states the
-        # rest of the cut.
-        _cb_src = _cbz_src_map.get(block["start"]) if block["kind"] == "cbz" else None
-        _cb_sc = (block["start"] in _sc_by_merge
-                  or any(v["s"] == block["start"] for v in _sc_by_merge.values()))
-        _cb_loop_head = (_rli_top is not None and _rli_top[0] == block["start"])
-        if _cb_src is not None and not _cb_sc and not _cb_loop_head:
-            A(_gen_block_cond_fact(
-                name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
-                _var_regs, _tw_defs))
         A("")
     A("")
 
@@ -12025,12 +11577,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # `[]` for every function whose parameters are 64 bits wide, which is
         # all of the corpus but `sgt8`/`sle8`/`ug8`/`n8`.
         _narrow_simp = list(ctx.get("narrow_simp") or ())
-        # The walk's exit address.  This used to be a `ctx` knob, but nothing
-        # ever set it, and the per-block advance/identity lemmas are stated at
-        # `exit_pc` (they are emitted beside the certificates, before any path
-        # context exists), so the walk has exactly one exit address and this
-        # reads it from the one place that defines it.
-        EXIT = exit_pc
+        EXIT = ctx.get("exit", exit_pc)
         is_contract = ctx.get("is_contract", False)
         exit_cond = "by omega"
         block = blocks[bi]
@@ -12140,12 +11687,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"arm64_runs {C} {m_run} ({state}) = some s := "
               f"⟨({exit_state}), hcert_{bi}⟩")
             A(f"{IND}rcases hrun_ex_{bi} with ⟨s_{bi}, hrun_{bi}⟩")
-            # The run's identity is the block's `_eq`, proved once with the one
-            # `injection` the certificate needs; per visit it is an application.
-            _hjump_arg = f" hjump_{bi}" if is_ret else ""
-            A(f"{IND}have hsid_{bi} : s_{bi} = ({exit_state}) :=")
-            A(f"{IND}  {name}_b{bi}_eq ({state}) s_{bi} hpc_{bi}"
-              f"{_hjump_arg}{_svc_arg} hrun_{bi}")
+            A(f"{IND}have hsid_{bi} : s_{bi} = ({exit_state}) := by")
+            A(f"{IND}  injection hrun_{bi}.symm.trans hcert_{bi}")
             # Make this block's identity/unfolding available to the
             # continuation's value-flow proofs (path-scoped).
             #
@@ -12173,22 +11716,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{IND}  rw [hx30_{bi}]")
                 A(f"{IND}  rfl")
                 s_pc_facts[bi] = f"hpc_r_{bi}"
-            # The advance is the block's `_adv` lemma, emitted once beside its
-            # certificate: the `rec1_glue_gen`/`_mid` application, and the
-            # `hexit` `simp` that discharges the exit-avoidance premise, used to
-            # be re-derived at every visit (`bigbody` pays them 894 times on 64
-            # paths).  The fuel split is `m + g` on the LEMMA and folded onto the
-            # visit's fuel here, in the lemma's own hypothesis: rewriting the
-            # GOAL's fuel would also hit the `(fuel - m)` occurrence nested
-            # inside it (`fuel = 200000 + 41*n` occurs in `200000 + 41*n - 11`),
-            # which is what `rw [show fuel = m + (fuel - m)]` did -- measured as
-            # an unsolved `arm64_go_exit … = arm64_go_exit …` on `sgt8`.
+            hexit_ty = f"∀ p ∈ [{', '.join(str(pc) for pc in run_pcs)}], p ≠ {EXIT}"
+            A(f"{IND}have hexit_{bi} : {hexit_ty} := by simp "
+              f"-- value flow: return address not among block addresses")
             A(f"{IND}have h_adv_{bi} : arm64_go_exit ({state}) {C} {EXIT} {fuel_n}")
             A(f"{IND}    = arm64_go_exit s_{bi} {C} {EXIT} {fuel_next} := by")
-            A(f"{IND}  have hg := {name}_b{bi}_adv ({state}) {fuel_next} hpc_{bi}"
-              f"{_hjump_arg}{_svc_arg}")
+            A(f"{IND}  have hg := rec1_glue_gen {C} {EXIT} {m_run} {fuel_next} "
+              f"({state}) s_{bi} hrun_{bi} ({mid_name} {EXIT} ({state}) hpc_{bi} hexit_{bi}{_svc_arg})")
             A(f"{IND}  rw [show {m_run} + {fuel_next} = {fuel_n} from by omega] at hg")
-            A(f"{IND}  rw [hg, hsid_{bi}]")
+            A(f"{IND}  exact hg")
             A(f"{IND}rw [h_adv_{bi}]")
         else:
             s_bi = state
@@ -12532,10 +12068,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # path.  `ret_to` is what carries it: every `RET` the walk reaches
             # below this point jumps there, and the walk carries on into the
             # caller's own code.
-            # A `BL` to its own address is an unresolved external call (see
-            # `_unfollowable_calls`), never a same-image call, so it is not
-            # offered to the same-image arm; it reaches the trap stop below.
-            if entry != bl_pc and _is_intralocal(entry):
+            if _is_intralocal(entry):
                 if not (_intra_returns and bl_pc in _intra_returns):
                     # A same-image call the plan declined.  Refused by name here
                     # rather than left to fall into the recursion arm below,
@@ -12886,7 +12419,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # the proposition `hcbz` states and the `hcond` about the source
             # condition. Two spellings of "bit b of register r" that could
             # disagree is how a proof ends up about a different instruction.
-            _condtxt = _branch_condtxt(r, s_cur, w, _bidx)
+            if _bidx in (52, 53):
+                _condtxt = _bit_test_condtxt(r, s_cur, w, _bidx)
+            elif _bidx == 51:
+                _condtxt = (f"arm64_matches_condition {w & 0xf} "
+                            f"{s_cur}.nzcv = true")
+            elif _bidx == 17:
+                _condtxt = f"arm64_reg {r} {s_cur} ≠ 0"
+            else:
+                _condtxt = f"arm64_reg {r} {s_cur} = 0"
             hpcb_proof = _pc_fact_lookup(s_cur)
             if hpcb_proof is None:
                 A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {cbz_pc} := by change {cbz_pc} = {cbz_pc}; rfl")
@@ -12969,7 +12510,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # reads for a LOOP's exit test, and a conditional branch's flag
                 # predicate is the same question, so the local copy is gone rather
                 # than reconciled.
-                _fls = _branch_flag_lemmas(_cset_blk, words)
+                _fls = [_COND_LEMMA.get(c) for c in _cset_conds(_cset_blk, words)]
+                _fls = [f for f in _fls if f is not None]
                 _fl = _COND_LEMMA.get(_cnd)
                 # **A `B.cond` BLOCK HAS NO CSET, so `_fls` came out EMPTY for it
                 # while `_fl` did not — and that asymmetry was a real defect:
@@ -12992,6 +12534,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # list: that one names the operands a short-circuit `and`/`or`
                 # cset-ed, and mixing the branch's own field in would claim a flag
                 # the predicate is not.
+                if not _fls and _fl is not None:
+                    _fls = [_fl]
                 # A BIT TEST is the fourth question and the only one with no
                 # flag half at all: `TBZ`/`TBNZ` read one bit of a register and
                 # branch, so there is no cset that wrote the register (the
@@ -13116,10 +12660,18 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         "(frame/flag unavailable)")
 
                 def _rw_spills(tolerant, line_instrs, cur_instrs, state):
-                    """The `rw` that resolves this path's spill reads, if any
-                    (as proof lines, see `_rw_spill_lines`)."""
-                    return _rw_spill_lines(IND, tolerant, line_instrs,
-                                           cur_instrs, state, words)
+                    """The `rw` that resolves this path's spill reads, if any.
+
+                    Emitted only when there IS a read to resolve. A path that
+                    spills nothing — which is every path of a bit-test
+                    condition whose operands are already in registers — has an
+                    empty rewrite list, and `rw []` is a rewrite with no lemmas:
+                    it closes no goal and reads in the generated file as a
+                    mistake rather than as "nothing to do here"."""
+                    rws = _hcond_mem_rws(line_instrs, cur_instrs, words, state)
+                    if rws:
+                        A(f"{IND}  {'try rw' if tolerant else 'rw'} "
+                          f"[{', '.join(rws)}]")
 
                 if _src is not None:
                     _hcond_stmt = (f"({_condtxt}) ↔ ¬({_src})" if _hcond_neg
@@ -13127,12 +12679,52 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     A(f"{IND}have hcond_{bi} : {_hcond_stmt} := by")
 
                     def _hcond_close(chain, spill):
-                        """The shared closer of a conditional branch's `hcond`
-                        (the proof text is `_hcond_closer_lines`, which the
-                        generic per-block `_cond` fact shares)."""
-                        for _ln in _hcond_closer_lines(
-                                IND, chain, _fls, _src, spill(), _tw_defs):
-                            A(_ln)
+                        """The shared closer of a conditional branch's `hcond`.
+
+                        **The order is the whole of it, and it is why the flag
+                        lemma `_fls` below is emitted as an explicit `rw` rather
+                        than left to the closing `simp`.**  `simp only` is
+                        IRREVERSIBLE: the moment `arm64_subs_flags` /
+                        `arm64_matches_condition` are unfolded, the predicate is
+                        a raw bitvector order and the `arm64_flag_*` lemma whose
+                        LHS is `arm64_matches_condition cc (arm64_subs_flags a
+                        b)` can never match again — so a closer whose `simp` set
+                        names that lemma still hands `bv_decide` an opaque
+                        `arm64_reg`/`arm64_matches_condition` term, which is the
+                        "potentially spurious counterexample" the `B.cond`-with-
+                        no-`CSET` defect produced on a conditional branch.
+                        The lemma has to fire FIRST, which is the order
+                        `_cond_flag_lines` already uses for a loop's exit test,
+                        and this is the same recipe for a branch.
+
+                        `try` and not `rw` is what makes it safe when the
+                        operands have not reduced: the rewrite is a no-op, the
+                        following `simp only` unfolds exactly as before, and the
+                        closing line is the one emitted without this step.  So a
+                        chain that closed on the old route closes on this one.
+                        """
+                        A(f"{IND}  simp only ["
+                          + ', '.join(list(chain) + ['arm64_reg',
+                                                     'arm64_set_reg'])
+                          + "]")
+                        spill()
+                        if _fls:
+                            A(f"{IND}  try rw [{', '.join(_fls)}]")
+                        # `try` because the `rw` above may have already
+                        # rewritten the predicate: on a path where the operands
+                        # HAD reduced, the flag lemma fires and this `simp only`
+                        # has nothing left to unfold, and Lean reports an
+                        # unperformed `simp only` on a goal it did not change as
+                        # "`simp` made no progress" rather than as a no-op.  The
+                        # two steps are alternatives, not a sequence.
+                        A(f"{IND}  try (simp only [arm64_subs_flags, "
+                          f"arm64_matches_condition])")
+                        # Handle CCMP: flags may be of form
+                        # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
+                        A(f"{IND}  try (split <;> simp_all)")
+                        A(f"{IND}  by_cases h : ({_src}) <;> simp ["
+                          + _simp_list("h", _fls, "Arm64State.init", _tw_defs)
+                          + "] <;> bv_decide")
 
                     if _cset_bi != bi:
                         # The cset is in a PRIOR block on this path, so this
@@ -14583,28 +14175,20 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
                 hx_type = "arm64_reg 16 s = 1"
                 _lemma = "work_step_svc_exit"
                 concl = "none"
-                _hyp = "hx"
             else:
                 hx_type = "\u00ac arm64_reg 16 s = 1"
                 _lemma = "work_step_svc_write"
                 concl = "some { s with pc := s.pc + 4 }"
-                # A dynamic x16 (no static `movz`) has no provenance for the
-                # write form's hypothesis, so the hypothesis is NAMED and the
-                # caller carries it (`svc_write_assumed`, the theorem-level
-                # binder `_svc_write_assumed_sites` states).  A static x16 = 4
-                # keeps `hx`, which the certificate discharges from the reg-16
-                # chain.
-                _hyp = "hx" if x16 is not None else "svc_write_assumed"
             # `work_step_svc_write` states its successor with the BOUND pc
             # parameter while the right-hand side writes `s.pc` -- the same
             # gap the ADRP comment below closes with `simpa [h]`, and the
             # exit form has no pc in its conclusion, so it keeps `exact`.
-            _closer = (f"simpa [h] using ({_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw {_hyp})"
+            _closer = (f"simpa [h] using ({_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw hx)"
                        if _lemma == "work_step_svc_write" else
-                       f"exact {_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw {_hyp}")
+                       f"exact {_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw hx")
             blocks.append(
                 f"theorem {name}_sr_{i} (s : Arm64State) (h : s.pc = {pc})\n"
-                f"    ({_hyp} : {hx_type}) :\n"
+                f"    (hx : {hx_type}) :\n"
                 f"  arm64_step s {name}_code = {concl} := by\n"
                 f"  {_hinsn_tactic(name, i, pc, w, decoded)}\n"
                 f"  have hw : (({w} : UInt32) &&& 0xffe0001f) = 0xd4000001 := by decide\n"

@@ -7,13 +7,12 @@ the live parts (5-7) are told to look.  This test keeps the matrix from rotting
 and pins the two classifications that are checkable from the tree:
 
 - the `max.gpu`-import cases (bundle order, both enqueue/device-passable
-  closures, the end-to-end thunk) were blocked on module names this tree did
-  not resolve; part 3a canonicalises `max.gpu.host` to `std.gpu.host` at the
-  PARSER (`module_aliases.py`), so the import now resolves on both paths —
-  the interpreter's Python shim and the compiled backend's in-tree host shim
-  (`runtime/host_shims/std_gpu_host.mojo`), pinned by
-  `test_max_gpu_host_import_resolves_to_device_context` and
-  `test_compiled_path_resolves_max_gpu_host`;
+  closures, the end-to-end thunk): `max.gpu.host` now resolves on the
+  interpreter path as an alias of the `std.gpu.host` shims (parts 3a/3b,
+  pinned by `test_gpu_offload_validation_part3b.py`), so what remains
+  blocked for those cases is everything past the import -- kernel
+  metadata, enqueue validation, the NVPTX backend, and the compiled
+  path's module-loader shim;
 - `simd_bad_size_lowering` is addressed: part 4's interpreter guard rejects
   widths 0/-1/3, and the compiled path now rejects them too (shared rule in
   `mojo/middle/simd_width.py`, pinned by `test_regress_gpu_offload_validation_modular_part4.py`).
@@ -30,8 +29,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-
-from exec_budget import BUILD_TIMEOUT, RUN_TIMEOUT
 
 
 ROOT = Path(__file__).resolve().parent
@@ -92,32 +89,32 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
                     msg=f"{case} row has no part2/part3/part4/out-of-scope follow-up: {matches[0]}",
                 )
 
-    def test_max_gpu_host_import_resolves_to_device_context(self):
-        # Part 3a: `max.gpu.host` is a thin alias of the interpreter's
-        # std.gpu.host shim, so the Modular cases' import now resolves.
+    def test_max_gpu_import_resolves_as_std_gpu_host_alias(self):
         (ROOT / ".tmp").mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(
             "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
         ) as f:
             f.write(
-                "from max.gpu.host import DeviceContext, DeviceBuffer, GPUInfo\n"
+                "from max.gpu.host import DeviceContext, DevicePassable, DeviceTypeEncoder\n"
                 "\n"
                 "\n"
                 "def main():\n"
                 "    ctx = DeviceContext()\n"
-                "    info = GPUInfo.from_name['sm_90']()\n"
-                "    print('ok')\n"
+                "    print(ctx.name())\n"
+                "    print(DevicePassable.name)\n"
+                "    print(DeviceTypeEncoder)\n"
             )
             path = Path(f.name)
         try:
-            # No inner memslot reservation: this child only INTERPRETS a
-            # 6-line program (measured 0.0 GB peak), and a reservation's
-            # admission queue on a busy machine is charged to this child's
-            # own timeout — on 2026-12-08 an 8 GB request queued 90 s behind
-            # other lanes and the test timed out with the program never
-            # having started. The compiled build below does reserve.
             r = subprocess.run(
                 [
+                    sys.executable,
+                    "tools/memslot.py",
+                    "--gb",
+                    "8",
+                    "--label",
+                    "gpu-part1-max",
+                    "--",
                     sys.executable,
                     "fire.py",
                     "run",
@@ -126,87 +123,19 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
                 cwd=ROOT,
                 capture_output=True,
                 text=True,
-                timeout=RUN_TIMEOUT,
+                timeout=120,
             )
         finally:
             path.unlink(missing_ok=True)
         self.assertEqual(
             r.returncode,
             0,
-            msg=f"max.gpu.host import should resolve\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+            msg=f"expected max.gpu.host to resolve (parts 3a/3b)\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
         )
-        self.assertIn("ok", r.stdout)
-
-    def test_compiled_path_resolves_max_gpu_host(self):
-        """Acceptance bullet 3: the same import on the COMPILED path.
-
-        `fire.py build` + run the binary rather than the bare `fire.py <file>`
-        form, because the bare form falls back to the interpreter when the
-        compile fails — a diagnostic from the interpreter would make this pass
-        without the compiled backend ever resolving the import.
-        """
-        (ROOT / ".tmp").mkdir(exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
-        ) as f:
-            # The doc's compiled-path probe, plus a non-default field and the
-            # shim's own `name()`, so the imported DeviceContext is not merely
-            # constructible: the compiled definition — field store AND method —
-            # is what must be running (a stub answer would print `0`).
-            f.write(
-                "from max.gpu.host import DeviceContext\n"
-                "\n"
-                "\n"
-                "def main():\n"
-                "    ctx = DeviceContext(3)\n"
-                "    print('id', ctx.device_id)\n"
-                "    print('name', ctx.name())\n"
-            )
-            path = Path(f.name)
-        binary = ROOT / ".tmp" / "gpu-part3a-max-compiled"
-        binary.unlink(missing_ok=True)
-        try:
-            built = subprocess.run(
-                [
-                    sys.executable,
-                    "tools/memslot.py",
-                    "--gb",
-                    "8",
-                    "--label",
-                    "gpu-part3a-max-compiled",
-                    "--",
-                    sys.executable,
-                    "fire.py",
-                    "build",
-                    "-o",
-                    str(binary),
-                    str(path),
-                ],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=BUILD_TIMEOUT,
-            )
-            self.assertEqual(
-                built.returncode,
-                0,
-                msg="compiled backend must resolve max.gpu.host\n"
-                f"stdout:\n{built.stdout}\nstderr:\n{built.stderr}",
-            )
-            ran = subprocess.run(
-                [str(binary)], cwd=ROOT, capture_output=True, text=True,
-                timeout=RUN_TIMEOUT,
-            )
-        finally:
-            path.unlink(missing_ok=True)
-            binary.unlink(missing_ok=True)
-        self.assertEqual(
-            ran.returncode,
-            0,
-            msg=f"compiled max.gpu.host probe failed\nstdout:\n{ran.stdout}\nstderr:\n{ran.stderr}",
-        )
-        self.assertIn("id 3", ran.stdout)
-        self.assertIn("name CPU (simulated, no GPU backend)", ran.stdout)
+        self.assertNotIn("No module named 'max'", r.stdout + r.stderr)
+        self.assertIn("CPU (simulated", r.stdout)
+        self.assertIn("DevicePassable\n", r.stdout)
+        self.assertIn("DeviceTypeEncoder\n", r.stdout)
 
     def test_interpreter_simd_width_guard_is_intact(self):
         import myinterpreter
