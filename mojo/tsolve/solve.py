@@ -129,7 +129,21 @@ class _Solver:
         if op == 'join':
             out = sty.BOT
             for a in t.args:
-                out = sty.join(out, self.ev(a))
+                v = self.ev(a)
+                if v.kind == 'bot':
+                    # An operand whose value is unknown: the term's value WAITS for it
+                    # (4.2d). `join`'s bot identity is sound for a variable's state
+                    # ("nothing arrived yet"), but an evaluated operand that is `bot`
+                    # means "a value of unknown type flows here" -- joining it away
+                    # answers with the other operands alone. `x // y if y else None`
+                    # (no call-site evidence) then answered `none`, lowered to `void`,
+                    # and an import-cycle back-edge froze that `void`: the definition
+                    # was emitted returning nothing and the caller read a zero word
+                    # where python prints the number (bugs/GIR_type_solver.md,
+                    # Status 2026-12-09). The `has_bot_return` guard (4.3) exists to
+                    # refuse such an answer; absorption hid it from the guard.
+                    return sty.BOT
+                out = sty.join(out, v)
             return out
         if op == 'cont':
             return self.cont(t)
@@ -178,12 +192,12 @@ class _Solver:
         if t.name == 'set':
             return sty.cap(sty.set_of(join_all(vals)))
         if t.name == 'dict':
-            k = sty.BOT
-            v = sty.BOT
+            ks = []
+            vs = []
             for i in range(0, len(vals) - 1, 2):
-                k = sty.join(k, vals[i])
-                v = sty.join(v, vals[i + 1])
-            return sty.cap(sty.dict_of(k, v))
+                ks.append(vals[i])
+                vs.append(vals[i + 1])
+            return sty.cap(sty.dict_of(join_all(ks), join_all(vs)))
         if t.name == 'tuple':
             return sty.cap(sty.tuple_of(vals))
         return sty.DYN
@@ -205,13 +219,19 @@ class _Solver:
             return self.read(v)
         if recv.kind == 'dyn':
             # The receiver's class is unknown: the field name is unanimous over
-            # every class that declares it, so join those classes' fields.
+            # every class that declares it, so join those classes' fields. A class
+            # whose field type is not yet known (`bot`) makes the join wait: the
+            # reader may be reading that class, and answering with the resolved
+            # classes alone would drop it (the `ev` join rule).
             found = self.prog.field_index.get(t.name)
             if not found:
                 return sty.DYN
             out = sty.BOT
             for v in found:
-                out = sty.join(out, self.read(v))
+                fv = self.read(v)
+                if fv.kind == 'bot':
+                    return sty.BOT
+                out = sty.join(out, fv)
             return out
         return sty.DYN
 
@@ -255,34 +275,45 @@ class _Solver:
             return sty.BOT
         name = t.name
         if name == 'append' and cont.kind == 'list':
-            x = self.ev(t.args[1])
-            # A `bot` element value means "unknown type" not "no value";
-            # treat it as `dyn` so the list element type widens rather than
-            # collapsing to `bot`.
-            if x.kind == 'bot':
-                x = sty.DYN
+            x = _grown(self.ev(t.args[1]))
             return sty.cap(sty.list_of(sty.join(cont.args[0], x)))
         if name == 'add' and cont.kind == 'set':
-            x = self.ev(t.args[1])
+            x = _grown(self.ev(t.args[1]))
             return sty.cap(sty.set_of(sty.join(cont.args[0], x)))
         if name == 'extend' and cont.kind in ('list', 'set'):
-            x = elem_of(self.ev(t.args[1]))
+            x = _grown(elem_of(self.ev(t.args[1])))
             if cont.kind == 'list':
                 return sty.cap(sty.list_of(sty.join(cont.args[0], x)))
             return sty.cap(sty.set_of(sty.join(cont.args[0], x)))
         if name == 'setitem' and cont.kind == 'list':
-            v = self.ev(t.args[2])
+            v = _grown(self.ev(t.args[2]))
             return sty.cap(sty.list_of(sty.join(cont.args[0], v)))
         if name == 'setitem' and cont.kind == 'dict':
-            k = self.ev(t.args[1])
-            v = self.ev(t.args[2])
+            k = _grown(self.ev(t.args[1]))
+            v = _grown(self.ev(t.args[2]))
             return sty.cap(sty.dict_of(sty.join(cont.args[0], k), sty.join(cont.args[1], v)))
         return cont
 
 
+def _grown(x):
+    """An element flowing INTO a resolved container's element type. A `bot` value
+    means "unknown type" not "no value" (the append rule, f783d429a): treat it as
+    `dyn` so the element type widens rather than the unknown being joined away --
+    here the container's kind and its resolved element are facts, so the answer
+    cannot wait; the unknown widens them."""
+    if x.kind == 'bot':
+        return sty.DYN
+    return x
+
+
 def join_all(types: list):
+    """The join of every type in `types`. A `bot` member is an unknown VALUE (not an
+    empty accumulator), so the join waits for it instead of answering with the
+    resolved members alone -- the same rule as the `join` term in `ev`."""
     out = sty.BOT
     for t in types:
+        if t.kind == 'bot':
+            return sty.BOT
         out = sty.join(out, t)
     return out
 
@@ -373,9 +404,20 @@ def builtin_method(recv, name: str, t: Term, solver: _Solver):
         return sty.DYN
     if recv.kind == 'dict':
         if name == 'get':
+            # `get` answers the stored value or the default: an unknown side of
+            # either makes the answer wait (the `ev` join rule) instead of the
+            # unknown being joined away -- `d.get("k")` on a dict of unknown
+            # contents answered `none`, i.e. `void`, for a function that returns
+            # the stored value.
+            val = recv.args[1]
+            if val.kind == 'bot':
+                return sty.BOT
             if len(t.args) >= 3:
-                return sty.join(recv.args[1], solver.ev(t.args[2]))
-            return sty.join(recv.args[1], sty.NONE)
+                got = solver.ev(t.args[2])
+                if got.kind == 'bot':
+                    return sty.BOT
+                return sty.join(val, got)
+            return sty.join(val, sty.NONE)
         if name == 'pop' or name == 'setdefault':
             return recv.args[1]
         if name == 'keys':
