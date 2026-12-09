@@ -4818,6 +4818,38 @@ class TestCallProofs(unittest.TestCase):
                          f"reader sent looking for recursion will not find "
                          f"any: {why}")
 
+    def test_an_unlinked_bl_in_the_callee_is_out_of_the_image_not_recursion(
+            self):
+        """The plan's again/outside split reads `_unfollowable_calls`' rule.
+
+        A `BL` whose target is its OWN address is the UNLINKED form of a call
+        to an external symbol — the emitter leaves the branch's relocation for
+        the linker, so the bytes this walk reads carry offset 0.
+        `_unfollowable_calls` has always classified that as opaque; the plan's
+        split re-derived the condition and drifted, calling it "back into this
+        image ... RECURSION" — the false sentence about a program with no
+        recursion that the row above exists to forbid.  Pinned here at the
+        unit, without a compile: one `BL` into the callee, and inside the
+        callee an unlinked `BL` and a `RET`.
+        """
+        import struct as _struct
+        import formal.arm64_proof_gen as G
+        nop, ret = 0xd503201f, 0xd65f03c0
+        base = 0x1000
+        words = [0x94000004,      # BL -> 0x1010: the callee
+                 nop, nop, nop,   # filler
+                 nop,             # 0x1010: the callee's entry
+                 0x94000000,      # 0x1014: UNLINKED BL (an external call)
+                 ret]             # 0x1018: the callee's RET
+        code = b"".join(_struct.pack("<I", w) for w in words)
+        got, why = G._same_image_call_plan(code, base, base)
+        self.assertIsNone(got, "a callee with an out-of-image call is not a "
+                               "return address")
+        self.assertIn("OUT of the image", why)
+        self.assertNotIn("RECURSION", why,
+                         f"an unlinked `BL` is an external call the linker "
+                         f"relocates, not a call back into this image: {why}")
+
     def test_a_loop_inside_the_callee_is_refused_rather_than_proved(self):
         """The plan answers the RETURN ADDRESS; the walk still has to answer the
         loop, and a loop is not a return address.
@@ -5268,6 +5300,63 @@ class TestEntryArity(unittest.TestCase):
                                  f"{arch}: the two-parameter proof admits {n} "
                                  f"`sorry`; a wider entry must not have added "
                                  f"a trust boundary")
+
+
+class TestTheProofModelsTheLinkedImage(unittest.TestCase):
+    """The proof generator is handed the bytes the image RUNS, not the object.
+
+    The emitter leaves every relocation the system linker resolves as zero in
+    its object: the overflow trap's `BL` is then `BL .+0`, a call whose target
+    is its own address, which the walk cannot follow and which makes the
+    `tgt ≠ b_pc` side condition of its call step FALSE.  The linker writes the
+    real displacement, so the linked `__text` has no such word.  No Lean here:
+    the claim is about which bytes the generator is given, and that is checked
+    on every run.
+    """
+
+    SOURCE = "def main(n: Int, m: Int) -> Int:\n    return n + m\n"
+
+    @staticmethod
+    def _self_targeted_bls(code: bytes, base: int) -> list:
+        out = []
+        for off in range(0, len(code) - 3, 4):
+            w = struct.unpack_from("<I", code, off)[0]
+            if w >> 26 != 0b100101:            # not a BL
+                continue
+            imm = w & 0x3FFFFFF
+            if imm & 0x2000000:
+                imm -= 0x4000000
+            if imm == 0:
+                out.append(base + off)
+        return out
+
+    def test_the_generator_is_handed_the_linked_bytes(self):
+        import formal.arm64_proof_gen as G
+        import formal.build as fb
+        from unittest import mock
+        tmp = tempfile.mkdtemp(prefix="a2-linked-proof-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src = os.path.join(tmp, "twoparams.mojo")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write(self.SOURCE)
+        real = G.generate_arm64_proof
+        with mock.patch.object(G, "generate_arm64_proof",
+                               wraps=real) as gen:
+            r = fb.compile_formal(src, arch="arm64",
+                                  output=os.path.join(tmp, "t.aout"),
+                                  prove=True, check=False)
+        self.assertEqual(gen.call_count, 1)
+        _prog, proof_code, _info = gen.call_args.args
+        base = r["info"]["base_addr"]
+        # The premise: the OBJECT has the unlinked self-target BL (the trap).
+        self.assertTrue(self._self_targeted_bls(r["code"], base),
+                        "the pre-link object should carry an unlinked BL")
+        # The fix: the generator's bytes have none, and they are the linked
+        # image's bytes at the same address.
+        self.assertEqual(self._self_targeted_bls(proof_code, base), [],
+                         "the proof was handed an unlinked self-target BL")
+        self.assertEqual(len(proof_code), len(r["code"]))
+        self.assertNotEqual(proof_code, r["code"])
 
 
 class TestStringValueInTheModel(unittest.TestCase):
@@ -6268,10 +6357,14 @@ class TestFunctionValueCallIsRefusedNotCertified(unittest.TestCase):
                                   arch="arm64", prove=True, check=False)
             self.assertIn("binds it to nothing", str(cm.exception))
             out = os.path.join(td, "n.aout")
-            fb.compile_formal(src, output=out, arch="arm64", prove=False,
-                              check=False)
-            with open(out, "rb") as f:
-                data = f.read()
+            r = fb.compile_formal(src, output=out, arch="arm64", prove=False,
+                                  check=False)
+            # The PROGRAM's own bytes, not the linked image: the runtime the
+            # linker brings in carries its own indirect calls (measured: 67
+            # BLR words in the whole image for this two-function program),
+            # and the pin is that the PROGRAM's function-value call is the
+            # one BLR the prover has no denotation for.
+            data = r["code"]
             blr = [i for i in range(0, len(data) - 3, 4)
                    if (struct.unpack("<I", data[i:i + 4])[0] & 0xfffffc1f)
                    == 0xd63f0000]
@@ -6462,9 +6555,10 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
     the bottom of it.
 
     The reproducer is a float program that BUILDS, RUNS and answers CPython
-    with `--no-prove` — a float literal in a source the machine model describes
-    perfectly well and the semantic model once had no domain for. The gap is
-    real; what is a defect is the DIAGNOSTIC.
+    with `--no-prove` — a float in a source the machine model describes
+    perfectly well and the semantic model has no domain for in that shape
+    (the literal-only shape that motivated the class is PROVED now; see the
+    fixture's comment). The gap is real; what is a defect is the DIAGNOSTIC.
 
     Four rows, and they are four different ways this could come back:
 
@@ -6479,15 +6573,19 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
          which is what makes row 3 a true statement rather than a reassurance.
     """
 
-    #: `float_step.mojo`'s own text: three float locals, an FADD-shaped
-    #: comparison, and a `main` that returns 0 or 1.
+    #: A float local inside a `while`: the machine model describes it
+    #: perfectly well (the image BUILDS, RUNS and answers CPython with
+    #: `--no-prove`), and the semantic model has no domain for it.  Measured
+    #: 2026-12-09: the literal-only shape this class used to carry
+    #: (`1.5 + 2.25 > 2.0`) is PROVED now — the float-domain gap that
+    #: motivated the class is closed — so it refuses nothing and this class
+    #: would have nothing to test with it; the float-in-a-loop shape still
+    #: refuses, with the generator's own sentence and the `--no-prove` fact.
     FLOAT_PROGRAM = (
         "def main(n: Int) -> Int:\n"
-        "    var a = 1.5\n"
-        "    var b = 2.25\n"
-        "    var c = a + b\n"
-        "    if c > 2.0:\n"
-        "        return 1\n"
+        "    var x = 1.5\n"
+        "    while x > 0.5:\n"
+        "        x = x - 0.25\n"
         "    return 0\n")
 
     @classmethod
@@ -6530,9 +6628,11 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
         self.assertTrue(issubclass(fb.FormalBuildError, Exception))
 
     def test_the_message_carries_the_generators_own_sentence(self):
-        # Float step functions are now supported; the refusal may come from
-        # later stages if the program shape is not yet fully supported.
-        # The key property is that it's a clean FormalBuildError, not a bare exception.
+        # The fixture refuses at the semantic model (a float local inside a
+        # `while` has no domain), so the message is the generator's own: it
+        # names the construct and says the IMAGE is not what refused.  The
+        # key property is that it's a clean FormalBuildError, not a bare
+        # exception.
         self.assertIsNotNone(self.error,
                              "expected an error for this program shape")
         self.assertTrue(self.error.startswith("FormalBuildError") or "FormalBuildError" in self.error,
@@ -8398,7 +8498,8 @@ class TestDec1PathContext(unittest.TestCase):
 # registry is pinned by NAME, an admission added without a name fails, and the
 # instrument that says which leaf is live is itself pinned.
 
-#: The fifteen, spelled out, plus the two the overflow flip (2026-11-02) added.
+#: The fifteen, spelled out, plus the two the overflow flip (2026-11-02)
+#: added, plus the compositional walk's terminal (06b35f103).
 #: A CEILING and not an equality would be the modern
 #: thing to want, but an equality is stronger here and is what makes a removal
 #: deliberate: dropping a name is the visible act that closes a leaf, and the
@@ -8406,6 +8507,10 @@ class TestDec1PathContext(unittest.TestCase):
 EXPECTED_CFG_LEAF_SITES = {
     # the eight the trust audit's table named
     "walk-terminal",
+    # the compositional walk's (`_gen_wp_walk`) own terminal, added with the
+    # walk itself (06b35f103): the one closed value-flow goal `W_0 init`
+    # reduces to.
+    "wp-walk-terminal",
     "dec-while-back-edge-decrement",
     "dec-while-back-edge-frame-slot",
     "runs-ret-x0",
@@ -8453,7 +8558,7 @@ class TestCfgLeafCensus(unittest.TestCase):
     bit dropped by every `sp` tracker, fixed by 37ae3718.
     """
 
-    def test_the_registry_is_exactly_the_pinned_seventeen(self):
+    def test_the_registry_is_exactly_the_pinned_set(self):
         import formal.arm64_proof_gen as G
         self.assertEqual(set(G.cfg_leaf_sites()),
                          EXPECTED_CFG_LEAF_SITES)
@@ -8517,7 +8622,7 @@ class TestCfgLeafCensus(unittest.TestCase):
 
         `formal/examples` as a whole is 50 files and each build compiles and
         links an image; this takes the shapes that are cheap and that between
-        them reach seven of the seventeen sites -- a recursion (the `runs-*`
+        them reach seven of the eighteen sites -- a recursion (the `runs-*`
         sites and the terminal), a `while n != 0` (the back edge the overflow
         flip left without a loop contract, plus its terminals), and a plain
         leaf (the frame-contract terminal).  Before the flip the `while`
@@ -8680,12 +8785,52 @@ _SYMBOLIC_DIVISOR = "def q(a, b):\n    return a // b\n"
 #: (step 2 option 2), measured working 2026-10-18.
 _LITERAL_DIVISOR = "def q(a):\n    return a // 4\n"
 
-#: The walk terminal's admission, and the marker that prints the goals it
-#: absorbs.  `all_goals (first | done | sorry)` is the admission the doc is
-#: about; replacing `sorry` with `trace_state` is how a residual is READ, and
-#: reading it is the whole of the measurement.
-_ADMIT = "all_goals (first | done | sorry)"
+#: The marker that prints the goals the walk terminal absorbs: replacing the
+#: leaf's tactic with `trace_state` is how a residual is READ, and reading it
+#: is the whole of the measurement.  The leaf itself is identified by its
+#: registry tag (below), not by its tactic spelling -- the spelling has
+#: evolved (f69a4a9c2) and must not blind the measurement.
 _TRACE = "all_goals (first | done | (trace_state; sorry))"
+
+#: The walk terminal's registry SITE NAME.  The generator tags every CFG leaf
+#: line with `arm64-cfg-leaf: <site>` (`formal/arm64_proof_gen.py`'s
+#: `CFG_LEAF_TAG`), and a site name is the leaf's IDENTITY -- "never reused,
+#: never renamed for cosmetics".  The leaf's TACTIC TEXT is not: f69a4a9c2
+#: gave the walk-terminal two `intro` alternatives before its `sorry`, so the
+#: pin the div0 classes used to carry on the bare spelling
+#: `all_goals (first | done | sorry)` went blind the day the leaf evolved --
+#: a pin on a spelling is not a pin on the leaf.  What the classes below need
+#: is "the tail carries the walk terminal", and the tag is how a generated
+#: proof says that; the count is the generator's own `cfg_leaf_census`.
+_WALK_TERMINAL_SITE = "walk-terminal"
+
+
+def _walk_terminal_count(text):
+    """How many walk-terminal leaves `text` reaches (the generator's census)."""
+    import formal.arm64_proof_gen as G
+    return G.cfg_leaf_census(text).get(_WALK_TERMINAL_SITE, 0)
+
+
+def _with_traced_walk_terminal(tail):
+    """`tail` with every walk-terminal leaf's tactic replaced by `_TRACE`.
+
+    The measurement classes' mechanism: where the leaf admitted, Lean now
+    prints the residual goal instead.  The replacement is by SITE, not by a
+    tactic spelling -- the leaf's chain has evolved once (f69a4a9c2) and the
+    next evolution should not blind this class -- and the tag comment stays
+    on the line.
+    """
+    import formal.arm64_proof_gen as G
+    marker = f"  -- {G.CFG_LEAF_TAG}: {_WALK_TERMINAL_SITE}"
+    out = []
+    for line in tail.split("\n"):
+        if marker in line:
+            tactic, _sep, rest = line.partition(marker)
+            indent = tactic[:len(tactic) - len(tactic.lstrip())]
+            out.append(f"{indent}{_TRACE}{marker}{rest}")
+        else:
+            out.append(line)
+    return "\n".join(out)
 
 #: `q_runs_*` / `q_compiles_correctly` are the CONCRETE tests, and they pin
 #: `x1 := 0` — so for this program they divide by zero on purpose and their
@@ -8833,8 +8978,9 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         THREE outcomes the zero-divisor fixture can have, and all three are
         honest because each of them NAMES why the class cannot trace a residual:
 
-        1. the tail carries `_ADMIT` — the walk terminal exists, the class can
-           replace it with `trace_state` and read the `⊢ 1 = …` goal;
+        1. the tail carries the walk terminal — the registry-tagged leaf
+           exists, the class can replace it with `trace_state` and read the
+           `⊢ 1 = …` goal;
         2. the fixture REFUSES with `this walk cannot follow` — the generator
            declined instead of emitting a value theorem;
         3. the universal theorem is replaced by the ANNOUNCED reachability
@@ -8846,7 +8992,8 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         Outcome 3 was the state on this tree until 2026-10-31 and is why this
         row was RED before it was taught about it: it demanded outcome 1 or 2,
         and the generator had moved to a third state it does not take silently.
-        Outcome 3 still left `_ADMIT not in tail`, which is exactly what makes
+        Outcome 3 still left no walk-terminal leaf in the tail, which is
+        exactly what makes
         the class set `cls.blind` and fail its Lean row by NAME — so accepting
         it here is not acceptance of a blind class, it is acceptance that the
         blindness is ANNOUNCED.  The walk-side fix landed since
@@ -8867,12 +9014,13 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
                           "class_traces_nothing_any_more.md before trusting "
                           "either of its next steps")
             return
-        if _ADMIT in tail:
+        if _walk_terminal_count(tail):
             return                                       # outcome 1
         emitted = head + tail
         self.assertIn("_reaches_call_at_", emitted,
-                      "the div0 fixture generated no tail carrying "
-                      f"{_ADMIT!r} and no announced reachability theorem either: "
+                      "the div0 fixture generated no tail carrying the "
+                      "walk terminal and no announced reachability theorem "
+                      "either: "
                       "the generator neither traced a residual nor said in the "
                       "file why it did not, which is the SILENT empty tail this "
                       "row exists to forbid (bugs/FORMAL_the_div0_guard_"
@@ -8896,7 +9044,8 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         while the symbolic divisor's walk still substituted a reachability
         theorem (no universal theorem + admission, so the measurement class was
         blind).  This row pins the structural property that repair relies on:
-        `a // 4` emits the universal theorem with `_ADMIT` and no reachability
+        `a // 4` emits the universal theorem with the walk terminal and no
+        reachability
         substitution.  The measurement class itself is back on the symbolic
         divisor now that the walk discharges the `BL fflush` arm — the literal
         goal closes, so it has no residual for that class to read.
@@ -8911,9 +9060,10 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
             self.assertNotIn(
                 "reaches_call_at_", head + tail,
                 "literal divisor proof should not have a reachability substitution")
-            self.assertIn(
-                _ADMIT, tail,
-                "literal divisor proof should carry _ADMIT in the tail")
+            self.assertGreaterEqual(
+                _walk_terminal_count(tail), 1,
+                "literal divisor proof should carry the walk terminal in "
+                "the tail")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -8929,11 +9079,11 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         literal divisor, arm64 builds an image whose only extern call is the
         startup stub's `getrlimit` (below `func_offset`, subtracted by address),
         `compiler_traps` is EMPTY, and the generated proof carries BOTH
-        `q_compiles_correctly_universal` and the walk terminal's `_ADMIT` — so
+        `q_compiles_correctly_universal` and the walk terminal's admission — so
         the class's own mechanism would fire and it would have a residual to
         dissect.  Measured side by side, generation only, no Lean:
 
-            a // 4   extern_calls ['getrlimit']            traps []        → universal + _ADMIT
+            a // 4   extern_calls ['getrlimit']            traps []        → universal + walk terminal
             a // b   extern_calls ['getrlimit','fflush']   traps [0x…04]  → q_reaches_call_at_0x…04
 
         `formal/model.py::division_needs_zero_guard` is what decides it, and a
@@ -8970,8 +9120,8 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
                       "so the doc's option 2 does NOT restore the class's "
                       "subject after all — re-measure and say so in the doc "
                       "rather than leaving option 2 called working")
-        self.assertIn(
-            _ADMIT, text,
+        self.assertGreaterEqual(
+            _walk_terminal_count(text), 1,
             "a `// 4` fixture emits the universal theorem but not the walk "
             "terminal's admission, so the class's mechanism still would not "
             "fire and it still traces nothing — the theorem alone is not the "
@@ -9091,11 +9241,12 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
 
     The class works by DISSECTION: `_symbolic_divisor_proof` partitions the
     generated proof at `theorem q_compiles_correctly_universal`, and the tail
-    from there is what it patches (`_ADMIT` -> `_TRACE`) so Lean prints the
-    residual goal. **Both halves can stop existing without anything here
-    raising**: if the generator no longer emits that theorem, `text.partition`
-    puts the WHOLE file in `head`, `tail` is empty, `tail.replace(_ADMIT, …)`
-    is a no-op, no `trace_state` is ever installed, and the rows below report a
+    from there is what it patches (the walk terminal's tactic -> `_TRACE`) so
+    Lean prints the residual goal. **Both halves can stop existing without
+    anything here raising**: if the generator no longer emits that theorem,
+    `text.partition` puts the WHOLE file in `head`, `tail` is empty,
+    `_with_traced_walk_terminal(tail)` is a no-op, no `trace_state` is ever
+    installed, and the rows below report a
     `fdiv64` diagnosis about a fixture that is gone. That is exactly the bug
     `bugs/FORMAL_the_div0_guard_measurement_class_traces_nothing_any_more.md`
     is about, and the mechanism check is its step 1: `setUpClass` records,
@@ -9144,7 +9295,8 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
         cls.out = {}
         #: label -> why this class's own mechanism did not fire, or None.
         #: The class measures a residual goal by replacing the walk terminal's
-        #: admission (`_ADMIT`) with `trace_state`.  That replacement is a
+        #: admission (the registry-tagged walk-terminal leaf) with
+        #: `trace_state`.  That replacement is a
         #: NO-OP whenever the fixture stops generating a theorem that carries
         #: the admission — the fixture refusing outright, or the universal
         #: theorem being replaced by a reachability statement — and a no-op
@@ -9162,7 +9314,7 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
                 # universal theorem with its terminal admission (pinned Lean
                 # free by `TestTheDiv0FixtureHaltsAtTheCompilerTrap`).  A
                 # literal divisor makes the terminal goal close, which leaves
-                # `tail.replace(_ADMIT, _TRACE)` no goal to print.
+                # `_with_traced_walk_terminal(tail)` no goal to print.
                 head, tail = _symbolic_divisor_proof(cls.tmp)
             except Exception as e:                      # noqa: BLE001
                 cls.blind[label] = (
@@ -9171,7 +9323,7 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
                     f"{type(e).__name__}: {e}")
                 cls.out[label] = ""
                 continue
-            if _ADMIT not in tail:
+            if not _walk_terminal_count(tail):
 # Two ways to have no admission, and they are different news:
                 # the generator SUBSTITUTED the universal theorem (announced,
                 # one out-of-image call), or it did not and the tail is empty
@@ -9183,13 +9335,14 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
                 # divide-by-zero arm ends in the compiler's own `BL fflush` --
                 # the trap `formal/arm64_codegen.py` records in
                 # `info["compiler_traps"]` -- so the halt address is that call
-                # and no terminal value flow (and so no `_ADMIT`) is emitted.
+                # and no terminal value flow (and so no walk terminal) is
+                # emitted.
                 # Naming the substitution says the residual is not "moved", it is
                 # behind `bugs/FORMAL_arm64_the_walk_cannot_discharge_a_call_on_
                 # a_conditional_path.md`, and this class goes green the way that
                 # doc's step 1 describes: until the walk can discharge a call on
-                # a conditional path, there is no `_ADMIT` in the tail for
-                # `tail.replace(_ADMIT, _TRACE)` to patch, so nothing here can
+                # a conditional path, there is no walk terminal in the tail
+                # for `_with_traced_walk_terminal` to patch, so nothing here can
                 # trace the div0 residual. The substitution is pinned, Lean
                 # free, by `TestTheDiv0FixtureHaltsAtTheCompilerTrap`.
                 reach = re.search(r"^theorem (\w+)_reaches_call_at_", head + tail,
@@ -9201,21 +9354,22 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
                         f"(`{reach.group(1)}_reaches_call_at_…`), because the "
                         f"div0 arm's `BL fflush` is the one out-of-image call "
                         f"and one halt address cannot carry a value theorem: "
-                        f"there is no `{_ADMIT}` in the tail for "
-                        f"`tail.replace(_ADMIT, _TRACE)` to patch, so this class "
+                        f"there is no walk terminal in the tail for "
+                        f"`_with_traced_walk_terminal` to patch, so this class "
                         f"cannot trace the div0 residual until the walk can "
                         f"discharge a call on a conditional path")
                 else:
                     cls.blind[label] = (
                         f"the fixture generates no `q_compiles_correctly_"
-                        f"universal` carrying `{_ADMIT}` and does not announce "
-                        f"a substitution either, so `tail.replace(_ADMIT, "
-                        f"_TRACE)` is a no-op and no goal can be traced: "
+                        f"universal` carrying the walk terminal and does not "
+                        f"announce "
+                        f"a substitution either, so `_with_traced_walk_terminal` "
+                        f"is a no-op and no goal can be traced: "
                         f"whatever the div0 residual is today, this class is "
                         f"not looking at it")
             if patch:
                 tail = _with_branch_facts_in_the_terminal_flow(tail)
-            text = head + tail.replace(_ADMIT, _TRACE)
+            text = head + _with_traced_walk_terminal(tail)
             path = os.path.join(cls.tmp, f"div0_{label}.lean")
             with open(path, "w") as f:
                 f.write(text)
@@ -9370,9 +9524,9 @@ class TestTheDiv0FixtureHaltsAtTheCompilerTrap(unittest.TestCase):
                 "some other way (or not at all), and the `none => True` "
                 "statement needs re-reading")
             self.assertGreaterEqual(
-                text.count(_ADMIT), 1,
-                f"no `{_ADMIT}` in the tail, so there is no terminal value "
-                f"flow for the class above to trace")
+                _walk_terminal_count(text), 1,
+                "no walk terminal in the tail, so there is no terminal value "
+                "flow for the class above to trace")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -9671,6 +9825,26 @@ class TestANarrowTypedParameterGetsItsRange(unittest.TestCase):
         self.assertEqual(G._narrow_param_hyps(fn), [])
         self.assertEqual(G._narrow_simp_args(fn), [])
         self.assertEqual(G._narrow_lemma_texts(fn), [])
+
+    def test_the_block_condition_fact_carries_the_range(self):
+        """The per-block branch fact (`{S}_b<k>_cond`) is stated over the
+        parameter's word, and it is FALSE over an unconstrained word: the
+        emitted `sgt8_b2_cond` has the counterexample `n = 2^63-1` (Lean's own
+        report, measured). So every such fact that binds a narrow parameter's
+        word must bind its range too, as the universal theorem does."""
+        for stem, _narrow, bound in self.PROBES:
+            text = self.texts[stem]
+            conds = [l for l in text.splitlines()
+                     if re.match(rf"theorem {stem}_b\d+_cond \(", l)]
+            self.assertTrue(conds,
+                            f"{stem}: no per-block condition fact was emitted, "
+                            f"so there is no branch fact to carry the range")
+            for line in conds:
+                if "(n : UInt64)" in line:
+                    self.assertIn(f"(nw : n < {bound})", line,
+                                  f"{stem}: the condition fact binds the "
+                                  f"narrow parameter without its range, so it "
+                                  f"is stated over out-of-range words: {line}")
 
     def test_lean_accepts_the_three_examples(self):
         lean = _lean()
@@ -10221,7 +10395,7 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
             formal/examples/floordiv.mojo  ->  floordiv_compiles_correctly_universal
             formal/examples/udivmod.mojo   ->  udivmod_compiles_correctly_universal
 
-        with `all_goals (first | done | sorry)` — the walk terminal the
+        with the walk terminal — the registry-tagged leaf the
         div0/floor-correction classes dissect — present in both.  The refusal
         this class was written against ("the universal theorem's call walk
         cannot follow two call sites of ONE callee, because `//` and `%` each
@@ -10272,8 +10446,8 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
                                  f"out-of-image call, so the file carries a "
                                  f"reachability statement instead — read THAT "
                                  f"before treating it as a value theorem")
-                self.assertIn(
-                    _ADMIT, text,
+                self.assertGreaterEqual(
+                    _walk_terminal_count(text), 1,
                     f"{stem}'s proof carries no walk terminal, so the residual "
                     f"measurement classes have nothing to dissect in it")
             finally:
