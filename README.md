@@ -103,8 +103,12 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
   exposed by the list-ordering fix). FIXED 2026-12-08: a value with a
   live kinds row reads its slots through the runtime, and slice-assign
   and `del x[a:b]` keep the row in step (`test_container_subscript_static_kinds.py`).
-- `CODEGEN_list_remove_float_needle` — `list.remove(<float>)` raises
-  ValueError where CPython removes the element (measured, open).
+- `list.remove(<float>)` raised ValueError where CPython removes the element:
+  the float needle was truncated to int64_t at the call site. FIXED
+  2026-12-08: `mojo_list_remove_double` compares each slot in its own kind
+  (`test_container_membership.py`). The same truncation still hits
+  `list.count` / `list.index` with a float needle:
+  `bugs/CODEGEN_list_count_index_float_needle.md`.
 
 ### Maintenance
 - Runtime build repair (7404d898a): the merged int-float exactness work

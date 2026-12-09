@@ -357,6 +357,28 @@ CASES = [
         '    print(lacks(d, "a"))',
         '    print(lacks(d, "z"))',
         "    return 0")),
+    # ── `list.remove(<float>)` -- the needle must keep its double domain ─────
+    # The needle used to be truncated to int64_t at the call site
+    # (`mojo_list_remove_int (c, (int64_t)2.5)`), so the scan looked for the
+    # integer 2, found nothing, and raised ValueError. A double needle matches
+    # a double slot by value.
+    ("remove-float-needle", _p(
+        "def main() -> Int:",
+        "    var c = [1, 2.5, 3]",
+        "    c.remove(2.5)",
+        "    print(c[0])",
+        "    print(c[1])",
+        "    return 0")),
+    # An integral float needle matches an int slot (2.0 == 2 in Python), and
+    # only the first such slot is removed.
+    ("remove-float-needle-int-slot", _p(
+        "def main() -> Int:",
+        "    var e = [1, 2, 2.5, 2]",
+        "    e.remove(2.0)",
+        "    print(e[0])",
+        "    print(e[1])",
+        "    print(e[2])",
+        "    return 0")),
 ]
 
 
