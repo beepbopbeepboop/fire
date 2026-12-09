@@ -1,0 +1,123 @@
+"""Float8 refusals for the two device emitters (PTX and MSL).
+
+A device kernel that touches a float8 value has no honest lowering: neither
+backend has a storage type for it, and the compiled path's private C typedef
+(`__mojo_f8e3m4`, see `mojo.middle.float8_dtype`) names a C `double`, not a
+device type. So the emitters refuse, and the refusal must say what Modular
+says. Modular words the refusal by the USE, not the parameter: a kernel that
+converts an `Float8_e3m4` to `Float32` is "conversion from 'f8e3m4' to 'f32' is
+not implemented", and one that adds two is "operation with a type 'f8e3m4' is
+not implemented". So a float8 parameter is recorded here and refused at the
+first use that has a rule, and a float8 parameter that no use refuses is
+refused as a whole once the body has been read (`_f8_finish`). Either way no
+device source is emitted for the kernel.
+
+The messages, and which conversions are refused, come from the one table in
+`mojo.middle.float8_dtype`; this module only decides where a use is. Both
+emitters mix this in, so the wording cannot drift between them.
+"""
+
+from __future__ import annotations
+
+from fire_compiler import IdentExpr, SubscriptExpr, UnaryOp, _as_str
+import mojo.middle.float8_dtype as _f8
+
+
+class Float8DeviceRefusals:
+    """Mixin for a device emitter. The host class must set ``name`` and call
+    ``_f8_init()`` from its constructor, pass each parameter through
+    ``_f8_note_param`` while it resolves the signature, and call ``_f8_finish``
+    once the body has been lowered.
+
+    Subclasses set ``_f8_backend`` (the device's name, for the message) and
+    ``_f8_refusal`` (the exception class their other refusals use).
+    """
+
+    _f8_backend = 'device'
+    _f8_refusal: type = RuntimeError
+
+    def _f8_init(self) -> None:
+        # param name -> (lowered float8 spelling, annotation as written)
+        self._f8params: dict = {}
+        # param name -> C type of the resolved annotation, for the target of a
+        # store (a pointer's element type, or a scalar parameter's own type)
+        self._pctypes: dict = {}
+
+    def _f8_note_param(self, pname, ann, c_type) -> bool:
+        """Record one parameter. True when it is a float8 value; the caller
+        then gives it a placeholder type, which ``_f8_finish`` makes sure is
+        never emitted."""
+        self._pctypes[pname] = c_type
+        sp = _f8.float8_spelling(ann) or _f8.float8_spelling_of_ctype(c_type)
+        if sp is None:
+            return False
+        self._f8params[pname] = (sp, ann)
+        return True
+
+    def _f8_refuse(self, message: str):
+        raise self._f8_refusal(f'kernel {self.name}: error: {message}')
+
+    def _f8_operand(self, node):
+        """The lowered spelling when ``node`` is a float8 parameter (possibly
+        negated), else None."""
+        while isinstance(node, UnaryOp):
+            node = node.operand
+        if isinstance(node, IdentExpr):
+            ent = self._f8params.get(_as_str(node.name))
+            if ent is not None:
+                return ent[0]
+        return None
+
+    def _f8_check_operation(self, *operands) -> None:
+        """Refuse a binary or augmented operation with a float8 operand: no
+        dtype here has an arithmetic rule for one (see `has_arithmetic`)."""
+        for node in operands:
+            sp = self._f8_operand(node)
+            if sp is not None:
+                self._f8_refuse(_f8.operation_message(sp))
+
+    def _f8_check_store(self, dst_ctype, value) -> None:
+        """Refuse a store of a float8 value into a location of another dtype
+        (a conversion). ``dst_ctype`` is the C type of the destination itself,
+        e.g. ``float`` for an element of a ``float *`` buffer."""
+        sp = self._f8_operand(value)
+        if sp is None:
+            return
+        dst = _f8.spelling_of_ctype(dst_ctype)
+        if dst == sp:
+            return
+        if not _f8.has_float_conversion(sp, dst):
+            self._f8_refuse(_f8.conversion_message(sp, dst))
+        # Modular has this conversion (e3m4 -> bf16); the device emitter does
+        # not lower it. Refused, not emitted as a plain copy.
+        self._f8_refuse(
+            f"conversion from '{sp}' to '{dst}' has no {self._f8_backend} "
+            'lowering yet')
+
+    def _f8_target_ctype(self, tgt):
+        """The C type a store to ``tgt`` writes: the element type of a pointer
+        parameter for a subscript, the parameter's own type for a name. None
+        when the target is not a parameter."""
+        if isinstance(tgt, SubscriptExpr):
+            if not isinstance(tgt.obj, IdentExpr):
+                return None
+            pt = self._pctypes.get(_as_str(tgt.obj.name))
+            if pt and pt.endswith('*'):
+                return pt[:-1].strip()
+            return None
+        if isinstance(tgt, IdentExpr):
+            pt = self._pctypes.get(_as_str(tgt.name))
+            if pt and not pt.endswith('*'):
+                return pt
+        return None
+
+    def _f8_finish(self) -> None:
+        """Called once the body is lowered. A float8 parameter that no use
+        refused is still a parameter the device cannot hold, so the kernel as
+        a whole is refused."""
+        if not self._f8params:
+            return
+        pname, (_sp, ann) = next(iter(self._f8params.items()))
+        self._f8_refuse(
+            f'parameter {pname!r} is {ann!r}, a float8 value; the '
+            f'{self._f8_backend} backend has no storage type for it')
