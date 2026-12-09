@@ -9307,15 +9307,35 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
             return res
         res_t, res_v = res
         out = gen._call_expr('MojoList *', 'mojo_list_reversed', [(res_t, res_v)])
-        if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-            _elem_put(gen, out, elem)
+        # `mojo_list_reversed` answers a FRESH list, so the element type the
+        # keyless sort recorded on `res_v` does not ride along on its own. Carry
+        # it -- presence test, every recorded type including a word -- or a
+        # reversed int list reaches `_list_repr_fn` with no element type and
+        # falls to the generic repr's 0-as-None sentinel, the same gap the keyed
+        # path below closes (`sorted([3, 0, 1], reverse=True)` printed
+        # `[3, None, 1]`).
+        if res_v in gen._elem_types:
+            _elem_put(gen, out, gen._elem_types[res_v])
         return 'MojoList *', out
 
     res = gen._call_expr('MojoList *', 'mojo_sorted_by_keys',
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if reverse else '0')])
-    if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        _elem_put(gen, res, elem)
+    # sorted() only reorders: the result keeps the input's element type, so a
+    # later `print(res)` / `for x in res:` reads the slots with the right
+    # accessor. Carry it for EVERY recorded element type, a word (int64_t)
+    # included. The keyless path below already does exactly this (its
+    # `_elem_put(gen, t, gen._elem_types[av])` has no is_word gate), and
+    # `_list_repr_fn` routes a word-element list to `mojo_repr_list_ints`.
+    # Skipping the word case left an int sorted result with NO element type,
+    # so it fell through `_list_repr_fn` to the generic `_mojo_repr_list`,
+    # whose 0 slot is the None sentinel: `sorted([3, -7, 2, 0, -1], key=abs)`
+    # printed `[None, -1, 2, 3, -7]` (min/sort_key, funcs/10, funcs/15,
+    # containers/40). The presence test (not `_elem_of`, which answers an
+    # 'int64_t' DEFAULT for an untyped source) keeps an opaque source untyped
+    # rather than guessing it is a list of ints.
+    if av in gen._elem_types:
+        _elem_put(gen, res, gen._elem_types[av])
     # sorted() only reorders: the pair shape of a `d.items()` list and the
     # slot types of a list of tuples ride along, so `for k, v in sorted(
     # d.items(), key=...)` unpacks with the same accessors `for k, v in
