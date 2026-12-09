@@ -163,9 +163,49 @@ def _check_user_token_takes_selfhost_layout(failures: list) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _check_root_sibling_token_takes_its_layout(failures: list) -> None:
+    """(c) the sibling itself sits at the compiler root, beside fire_compiler.py.
+
+    The root is on the default MOJO_PATH, so the sibling resolves as a dylib
+    provider, and its class layout must still come from the sibling's own
+    source. Before the fix the dylib's reflection gave `struct Token { }` (it
+    encodes only annotated fields, and a Python class's `self.x = ...` fields
+    have none), and the compiler's hardcoded `Token` row (`kind,value,line,col`,
+    no `text`) was written over that. The importer then read `t.text` as a
+    missing field. Compiled `linked`, the `fire.py build` path."""
+    stem = f'selfhost_root_sibling_{os.getpid()}_tok'
+    sib_path = os.path.join(HERE, stem + '.py')
+    try:
+        with open(sib_path, 'w') as f:
+            f.write(TOKEN_SIBLING)
+        root_src = (f'from {stem} import Token\n\n'
+                    'def main() -> int:\n'
+                    '    t = Token()\n'
+                    '    return len(t.kind)\n')
+        try:
+            c_src = _compile_as_selfhost_root(root_src, 'linked')
+        except Exception as e:
+            failures.append(f'root sibling: compile_to_gimple_linked raised {e!r}')
+            return
+        body = _struct_body(c_src, 'Token')
+        if body is None:
+            failures.append('root sibling: no `typedef struct Token` in the C')
+            return
+        for field in ('kind', 'text'):
+            if not re.search(r'\b%s;' % field, body):
+                failures.append(f'root sibling: Token typedef lacks field {field!r}')
+        for field in COMPILER_TOKEN_ONLY_FIELDS:
+            if re.search(r'\b%s;' % field, body):
+                failures.append(f'root sibling: Token typedef carries the compiler-'
+                                f'only field {field!r}')
+    finally:
+        os.unlink(sib_path)
+
+
 def main() -> int:
     user_failures: list = []
     _check_user_token_takes_selfhost_layout(user_failures)
+    _check_root_sibling_token_takes_its_layout(user_failures)
     if user_failures:
         for msg in user_failures:
             print(f'FAIL  test_sibling_ast_name_collision  selfhost-layout: {msg}')

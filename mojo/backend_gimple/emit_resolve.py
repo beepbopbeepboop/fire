@@ -2265,6 +2265,21 @@ def _register_link_imports(gen, stmts: list) -> list:
                     # comptime call to it can be evaluated at compile time.
                     if source:
                         gen._imported_fn_sources.setdefault(name, source)
+                    # A struct TYPE from a `.py` provider is not reflectable.
+                    # `reflect._struct_layout_sig` encodes only annotated
+                    # fields, and a Python class's `self.x = ...` fields have
+                    # none, so the dylib's descriptor is `struct Token { }`
+                    # and the importer would register an empty (or, for a
+                    # compiler-root name, the compiler's hardcoded) layout
+                    # for it. Drop the reflected entry and fall through to the
+                    # source classification below, which inlines the module
+                    # and so brings the class's real StructDef -- exactly the
+                    # route a `.py` sibling outside MOJO_PATH already takes.
+                    # Functions from the same module still come from the
+                    # dylib (the `info` of kind 1/2 is untouched).
+                    if (info and info.get('kind') == 3
+                            and source and source.endswith('.py')):
+                        info = None
                     if not info:
                         # Not a concrete export — if this is a bare `from
                         # PKG import SUBMODULE` (module marker, not a
