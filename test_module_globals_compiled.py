@@ -38,6 +38,8 @@ opmap = {pattern.replace("\\", "") or "\\": op for op, pattern in operators.item
 print(sorted(operators))
 print(ASSIGN, PLUS, LPAREN)
 print(sorted(opmap.items()))
+for name in ["not_upper"]:
+    globals()[name] = 7
 print(not_upper)
 '''
 
