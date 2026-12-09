@@ -51,6 +51,21 @@ Blocked on part 6, and the clang-level premise is not what breaks.
   non-renamed function that reaches the binary's symbol table at `-O3`. That
   needs part 6's sanitizer build to measure end-to-end.
 
+- Measurement (2026-12-09, Mojo emitter, no sanitizer): the same two-function
+  shape written as Mojo (`def step_b(p: UnsafePointer[Int], i: Int)` stores
+  through the pointer, `def step_a` calls it, `main` allocs/calls/frees) built
+  with `python3 fire.py build probe.mojo -O3 -o probe_o3` (about 4 minutes
+  wall-clock). The binary runs and prints the stored value. `nm` shows both
+  helpers as external (`T`) symbols: `_step_a_743522` and `_step_b_743522`.
+  So the default `-O3` path keeps the helper's name in the symbol table with a
+  per-definition numeric suffix (`_<name>_<id>`), and the name is not renamed
+  away or localised. The acceptance check should match the substring
+  `step_b`, not the exact symbol. Still unmeasured: whether `step_b` is inlined
+  into `step_a` at `-O3` in this probe (it is kept as a symbol either way), and
+  whether an `always_inline`/`static` helper loses its symbol. That needs a
+  probe that forces inlining and the generated C, which the next round can
+  produce with the part-6 `--sanitize address -O3` build.
+
 **Next step (after part 6 lands):** build the part-7 probe through
 `fire.py build --sanitize address -O3` and `-O0`, and grep the stderr for
 `heap-buffer-overflow` and `step_b`. If `step_b` is missing at `-O3` only,
