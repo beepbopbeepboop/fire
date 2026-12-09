@@ -16315,6 +16315,7 @@ def main():
                   test_none_dict_slot_read_is_none,
                   test_global_dict_word_key_read_escapes_by_kind,
                   test_dict_word_key_identity_truth_and_double_eq_reads,
+                  test_global_dict_read_keeps_its_value_kind,
                   test_none_list_search_sees_kinds,
                   test_textwrap_indent_matches_cpython,
                   test_textwrap_dedent_matches_cpython,
@@ -17636,6 +17637,75 @@ def local_reads(key):
 def main():
     k = 7
     local_reads(k)
+
+main()
+""")
+
+
+def test_global_dict_read_keeps_its_value_kind():
+    """A subscript read of a MODULE-GLOBAL dict took `_ls_scalar_word`'s
+    actual-type-dict branch, which recorded the slot read for the escape
+    re-emission but never called `_record_dict_read_src`. Every kind-aware
+    consumer of that record -- `is None`, `== <double>`, `== <bool>` and the
+    `if d[k]:` truthiness arm -- therefore fell through to word compares,
+    which cannot see a double box's value, a bool box's payload or an empty
+    string's NUL: `g_d[key] == 1.5` printed False and `if g_d[key]:` on an
+    empty string took the truthy arm. The gap was key-shape independent (a
+    str key lost the kind the same way), so both shapes are pinned here; the
+    typed-value arms need no record, and a local dict already took the main
+    path, which is why the wrong answer read as globals-only.
+    """
+    test_gimple_matches_cpython("gimple_global_dict_read_keeps_its_value_kind", """\
+g_w = {}
+g_s = {}
+
+def word_key_reads(key):
+    g_w[key] = 1.5
+    if g_w[key] == 1.5:
+        print("dbl-ok")
+    else:
+        print("dbl-BAD")
+    g_w[key] = True
+    if g_w[key] == True:
+        print("bool-ok")
+    else:
+        print("bool-BAD")
+    g_w[key] = ""
+    if g_w[key]:
+        print("empty-truthy-BAD")
+    else:
+        print("empty-falsy")
+    g_w[key] = None
+    if g_w[key] is None:
+        print("none-ok")
+    else:
+        print("none-BAD")
+
+def str_key_reads():
+    g_s["k"] = 1.5
+    if g_s["k"] == 1.5:
+        print("str-dbl-ok")
+    else:
+        print("str-dbl-BAD")
+    g_s["k"] = True
+    if g_s["k"] == True:
+        print("str-bool-ok")
+    else:
+        print("str-bool-BAD")
+    g_s["k"] = ""
+    if g_s["k"]:
+        print("str-empty-truthy-BAD")
+    else:
+        print("str-empty-falsy")
+    g_s["k"] = None
+    if g_s["k"] is None:
+        print("str-none-ok")
+    else:
+        print("str-none-BAD")
+
+def main():
+    word_key_reads(2305878743352971935)
+    str_key_reads()
 
 main()
 """)
