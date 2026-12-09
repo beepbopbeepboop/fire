@@ -739,7 +739,12 @@ int  mojo_exc_pending_get(void);
  *   - the struct must not be copied or moved by value while `data == inl`
  *     (the copy's `data` would point into the original). No code does; a
  *     MojoList is only ever used through a `MojoList *`. */
-#define MOJO_LIST_INLINE 4
+/* Two slots inline: the header is 40 B (a 48-byte malloc class, from 56 in
+ * 64), and a three- or four-element list makes ONE table allocation instead
+ * of staying inline — the trade the 2026-12-08 footprint census asked for
+ * (85M live lists in 64-byte blocks). Every consumer is symbolic in
+ * MOJO_LIST_INLINE; nothing hardcodes the number. */
+#define MOJO_LIST_INLINE 2
 typedef struct {
     int64_t *data;
     int64_t  len;
@@ -2197,11 +2202,21 @@ void           mojo_dict_iter_free(MojoDictIter *it);
 
 /* ── Set ──────────────────────────────────────────────────────────────────
  * Hash set over int64_t or string values.                                 */
+/* 24 B per slot: `tag` and the insertion `seq` sit together as two 4-byte
+ * fields, then the two value words. The seq counts a set's DISTINCT
+ * elements: 2^31 of them in ONE set would need a >= 96 GB slot table (the
+ * table doubles at half full), so the machine runs out of memory long before
+ * the counter can wrap, and every set that can exist keeps its exact
+ * insertion order. `val_i` and `val_s` are NOT a union despite the tag
+ * split: a tag-0 slot holding a TUPLE keeps its content key in `val_s`
+ * BESIDE the word in `val_i` (see _set_word_key in the .c), so both are
+ * live at once for that one shape, and iteration, repr and the set
+ * operations read the word back. */
 typedef struct {
-    int     tag;   /* -1 = empty, 0 = int, 1 = str */
+    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None */
+    int32_t seq;   /* insertion order; see mojo_set_order_indices */
     int64_t val_i;
     char   *val_s;
-    int64_t seq;   /* insertion order; see mojo_set_order_indices */
 } _SetSlot;
 
 /* As MojoDict: the first table is inside the struct (`slots == inl` until the
