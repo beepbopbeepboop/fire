@@ -7259,15 +7259,16 @@ def _write_tsolve_ledger(gen) -> None:
     path = os.environ.get('FIRE_TSOLVE_LEDGER', '')
     if not path:
         return
-    counts = {'early': 0, 'conflict': 0, 'undecided': 0, 'shadow': 0}
+    counts = {'early': 0, 'conflict': 0, 'undecided': 0, 'shadow': 0, 'adopted': 0}
     with open(path, 'w') as f:
         for line in gen._tsolve_ledger:
             kind = line.split(' ', 1)[0]
             if kind in counts:
                 counts[kind] += 1
             f.write(line + '\n')
-        f.write('summary early=%d conflict=%d undecided=%d shadow=%d\n'
-                % (counts['early'], counts['conflict'], counts['undecided'], counts['shadow']))
+        f.write('summary early=%d conflict=%d undecided=%d shadow=%d adopted=%d\n'
+                % (counts['early'], counts['conflict'], counts['undecided'], counts['shadow'],
+                   counts['adopted']))
 
 
 def coro_lower_imported(stmts: list, call_stmts: list, module_name: str, abspath: str) -> list:

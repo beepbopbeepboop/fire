@@ -739,10 +739,53 @@ class ShadowReportMatching(unittest.TestCase):
             self.assertFalse(self.r.is_generated_symbol(h), h)
 
 
+class AdoptRefinement(unittest.TestCase):
+    """S3: the backend takes the solver's type only for a `refined` row."""
+
+    class _Sol:
+        def __init__(self, answer, annotated=False):
+            self.answer, self.annotated = answer, annotated
+        def knows(self, path, name):
+            return True
+        def is_annotated(self, path, name):
+            return self.annotated
+        def ret_ctype(self, gen, path, name):
+            return self.answer
+
+    class _Gen:
+        def __init__(self, sol):
+            self._tsolve = sol
+            self._current_filename = '/tmp/m.py'
+            self._tsolve_logged = {}
+            self._tsolve_ledger = []
+
+    def _adopt(self, answer, measured, annotated=False):
+        from mojo.backend_gimple import emit_funcs
+        gen = self._Gen(self._Sol(answer, annotated))
+        return emit_funcs._adopt_solver_refinement(gen, 'f', 'm', measured), gen._tsolve_ledger
+
+    def test_pointer_refines_boxed_word(self):
+        got, ledger = self._adopt('char *', 'int64_t')
+        self.assertEqual(got, 'char *')
+        self.assertEqual(len(ledger), 1)
+
+    def test_bool_refines_boxed_word(self):
+        self.assertEqual(self._adopt('_Bool', 'int64_t')[0], '_Bool')
+
+    def test_weak_and_conflict_keep_measured(self):
+        self.assertEqual(self._adopt('int64_t', 'char *')[0], 'char *')
+        self.assertEqual(self._adopt('double', 'char *')[0], 'char *')
+        self.assertEqual(self._adopt('MojoList *', 'char *')[0], 'char *')
+
+    def test_annotated_and_unsolved_keep_measured(self):
+        self.assertEqual(self._adopt('char *', 'int64_t', annotated=True)[0], 'int64_t')
+        self.assertEqual(self._adopt(None, 'int64_t')[0], 'int64_t')
+
+
 def main():
     suite = unittest.TestSuite()
     loader = unittest.TestLoader()
-    for case in (JoinTable, FromAnnotation, LowerRows, Origins, Externs, KindPins, Summaries, SelfHostable, Slices, TextArithmetic, ShadowReportMatching):
+    for case in (JoinTable, FromAnnotation, LowerRows, Origins, Externs, KindPins, Summaries, SelfHostable, Slices, TextArithmetic, ShadowReportMatching, AdoptRefinement):
         suite.addTests(loader.loadTestsFromTestCase(case))
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     return 0 if result.wasSuccessful() else 1
