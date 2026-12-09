@@ -1721,6 +1721,41 @@ def test_a_make_recipe_never_asks_for_more_than_its_job_reserved():
           f'no registered job runs: {orphans}')
 
 
+def test_a_make_recipe_wrapper_names_its_time_limit():
+    """Every `$(call memslot,...)` recipe carries a per-class wall-clock limit.
+
+    memcap's default is 20 minutes and cannot be disabled, so a recipe that
+    passed only `--gb` (`suite.py --prefix`) was killed at 20 minutes with
+    exit 124 — a whole-closure `make mojoc` on a loaded machine is the case
+    that goes over. The limit lives next to MEMCLASS in `tools/suite.py`, and
+    the prefix must carry it, for both wrappers, so the Makefile never restates
+    a number.
+    """
+    failures = []
+    for cls in sorted(suite.MEMCLASS):
+        want = suite.MEMCLASS_MINUTES.get(cls)
+        if want is None:
+            failures.append(f'{cls}: no MEMCLASS_MINUTES entry')
+            continue
+        for which, flag in (('memslot', '--minutes'),
+                            ('memcap', '--time-limit-min')):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = suite.print_wrapper_prefix(which, 'lbl', cls)
+            text = buf.getvalue()
+            if rc != 0:
+                failures.append(f'{which} {cls}: rc={rc}')
+            elif suite.memlimit(cls) <= 0:
+                if text.strip():
+                    failures.append(f'{which} {cls}: MEMLIMIT_GB=0 must print '
+                                    f'nothing, printed {text.strip()!r}')
+            elif f' {flag} {want:g} ' not in f' {text.strip()} ':
+                failures.append(f'{which} {cls}: expected "{flag} {want:g}" in '
+                                f'{text.strip()!r}')
+    check('recipe time limit: every class has a limit and the prefix carries it',
+          not failures, '; '.join(failures))
+
+
 # ── admission: memory is allocated to a job BEFORE it starts ─────────────────
 # A ceiling bounds one process tree and says nothing about how many may run at
 # once, which is not a bound on the machine: on 2026-09-29 the
@@ -7554,6 +7589,7 @@ def main():
                test_an_expect_marker_count_is_checked_against_the_run,
                test_a_doc_that_states_a_tests_status_agrees_with_the_registry,
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
+               test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it):
         fn()
     print()
