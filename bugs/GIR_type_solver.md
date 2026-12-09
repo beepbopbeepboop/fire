@@ -211,8 +211,12 @@ Builtin calls: `str repr format chr ''.join → STR`; `int len ord hash id → I
    vars it read during evaluation in `depends: dict[int, list[int]]` (var → flow ids).
 3. Term evaluation:
    - `method`: on `struct_of(C)`, look up `C.m`, walking `bases`. The result is its
-     `ret` var. The first time a given (flow, C) pair resolves, add arg → param
-     flows; this is the only place flows are created during solving. On a `str`
+     `ret` var. The first time a given call-site term resolves to `C.m`, add arg → param
+     flows — keyed by the term, not the flow, because every method term is also the src of
+     a flow into one shared variable nothing reads (`Program.discarded_var`): a call whose
+     value is discarded (a bare statement, a `print(...)` argument) is evaluated anyway,
+     so its arguments still flow, and a term read by several flows flows them once. This
+     is the only place flows are created during solving. On a `str`
      receiver use the str-method table (`strip lstrip rstrip replace lower upper
      join format → STR`, `startswith endswith isdigit ... → BOOL`,
      `split splitlines → list_of(STR)`, `find index count → INT`). On `list`:
@@ -305,6 +309,24 @@ Pure unit tests, with no compile:
 - determinism: solving twice gives identical `vars`;
 - `ret_ctype` over every row of §2.4.
 
+## Done when
+
+The doc is the roadmap for `mojo/tsolve` and is deleted only when S6 lands;
+until then each stage has its own acceptance, in order:
+
+- **S1 (landed):** `python3 test_import_cycle_sigs.py` passes — an import-cycle
+  back-edge gets the solver's return type, output matches python, no conflicts.
+- **S2:** the shadow report agrees with the backend on BOTH corpora it names,
+  with CONFLICT = 0 (the report's exit code is the gate):
+  `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (no artifact
+  needed; it generates each program's C in process), and the self-host closure
+  report `python3 tools/tsolve_report.py fire.py stage1/fire.ci` (the
+  `tsolve-report` check job runs it whenever the bootstrap artifact exists).
+  The unit rows behind both live in `python3 test_tsolve.py`.
+- **S3:** the four `_gmp_infer_return_types*` passes are deleted, returns come
+  from the solution, and `tools/c_oracle.py check` is identical.
+- **S4-S6:** as specified in §3, each with its own acceptance test.
+
 ## Status
 
 - 2026-11-24: designed. Nothing implemented. S1 is specified together with its
@@ -377,3 +399,44 @@ Pure unit tests, with no compile:
   - S3 can start on the 141 `refined` rows (the first function whose return the backend takes from the solver, under
     `tools/c_oracle.py check`), since the gate it names is met on the corpus measured.
 
+- 2026-12-08 (S2, second corpus): the report now covers the pydiff corpus — the S3 gate's second corpus — as
+  `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: each program's C translation unit is generated
+  in process (no gcc, no dump artifact), solved, matched and classified by the SAME tally as the single-dump mode
+  (one `tally_matches`/`print_summary`, not a parallel count). On all 292 corpus programs, 0 compile/solve errors:
+  **MATCH 284, CONFLICT 0** (the gate), REFINED 8, ENTRY 275, ERASED 14, SOLVER ONLY 0, NOT EMITTED 0. The first
+  run had 8 SOLVER ONLY rows and one real precision gap; both are fixed below, each with a unit test in
+  `test_tsolve.py` (`DiscardedCalls`, `ShadowReportMatching`).
+  - **Solver fix — a discarded method call now flows its arguments.** A method's arg→param flows are made when the
+    solver EVALUATES the `method` term, and the solver only evaluates flow sources — so a call whose value goes
+    nowhere (a bare statement, a `print(...)` argument) was never evaluated and its arguments never flowed:
+    `print(c.open(42))` left `open`'s param `bot`, a field written from it stayed `none` where the honest answer
+    is the join with the argument's type (`classes/03`'s `Connection.close` came out `void`, the backend `int64_t`;
+    `classes/41`'s bare `c.open(42)` the same). Every method term is now the src of a flow into one shared variable
+    nothing reads (`Program.discarded_var`), so it is always evaluated; the solve-time resolution key moved from
+    (flow, method) to (call-site term, method) so a term read by both its sink flow and a real flow flows its
+    arguments exactly once. §2.3 step 3 updated to match.
+  - **Report fix — the backend's `_safe_name` rename.** The backend emits a C keyword or reserved C function as
+    `mojo_<name>` (`_func_csym`/`_struct_method_csym` call `mojo.middle.types._safe_name`): a method `open` is
+    `Cls_mojo_open`, a free function `double` is `mojo_double` (+ overload id). The matcher tried only the plain
+    spelling, so every such row was SOLVER ONLY — all 8 corpus rows were this class (`Connection.open`,
+    `Inventory.remove`, `double`, `remainder`, `rename`, ...). `symbol_variants` now offers the renamed spelling
+    too, importing the backend's own `_safe_name` (the one source of truth, not a copy of its frozensets).
+  - **Parser fix — a weak collision stub is not an emitted return type.** The `#ifndef _MOJO_STUB_<name>` preamble
+    declares `T name(...);` for names the program does NOT define (a collision guard; 83% of the corpus's old
+    BACKEND ONLY rows). The parser recorded it, which could FALSE-match a solver row for a module the dump never
+    compiled (the row belongs to a not-emitted module and must stay SOLVER ONLY). `...`-parameter declarations are
+    now skipped; BACKEND ONLY over the corpus fell 24,819 → 3,505, the remainder verified as synthesized symbols
+    (runtime externs like `copysign`/`getpid`, the `_gimple_main`/`_toplevel` wrappers, `main_func`) — no row names
+    a function the corpus defines.
+  - The 8 REFINED and 14 ERASED corpus rows were triaged with `--explain`: none is a solver bug. The refined rows
+    are the backend boxing (S3 adopts the solver's type); the erased rows are honest joins the backend erased to a
+    pointer (mixed-type lists like `Queue.dequeue`, closure factories like `make_greeter`, int∪float). Two rows
+    (`flow/35`'s `scaled`: `n * SCALE` with `SCALE = 2.5`; `min/true_division_truncates`'s `g`: `x = 9; x /= 2`)
+    are the measurement §2.1 rule 4 asks for — the backend says `double` where the lattice's `join(int, float) =
+    dyn` says `dyn`; changing that rule is a lattice decision with its own test, reserved to S2→S3, not a patch
+    smuggled in here.
+  - Remaining S2 work, updated: (1) the self-host closure's 7 SOLVER ONLY rows were the same rename class
+    (`close`/`write`/`free`/`read` are all reserved names) — the matcher fix covers them, but confirming needs
+    `stage1/fire.ci`, a bootstrap artifact this lane may not build; the `tsolve-report` check job prints the
+    report whenever the artifact exists. (2) done — this entry. (3) the 925 `NOT EMITTED` rows still need a dump
+    that compiles those modules. S3 can still start on the self-host closure's 141 `refined` rows.

@@ -1565,7 +1565,14 @@ class _Summarizer:
                     self._flow(op_term('grow', func.member, grow_args), v)
             all_args = [recv] + args + kwvals
             kwnames = [''] * len(args) + names
-            return op_term('method', func.member, all_args, kwnames)
+            mterm = op_term('method', func.member, all_args, kwnames)
+            # Every method term is the src of a flow, so the solver always evaluates it: its
+            # arg-to-param flows are made during evaluation (solve `flow_arguments`), and a call
+            # whose value is discarded — a bare statement, a `print(...)` argument — would
+            # otherwise never be evaluated and its arguments would never flow. The result joins
+            # a variable nothing reads (`Program.discarded_var`).
+            self._flow(mterm, self.prog.discarded_var())
+            return mterm
         self._term(scope, func)
         return const_term(sty.DYN)
 
