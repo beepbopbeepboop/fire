@@ -26,7 +26,7 @@ import cas
 import build_stdlib_dylib as bsd
 import gimple_codegen
 from gimple_codegen import compile_linked
-from build_config import (find_gcc, find_gxx,
+from build_config import (find_gcc, find_gxx, find_asan_cc,
                           optional_unit_cc, optional_unit_cc_flags,
                           optional_unit_compile_failed, optional_unit_libs,
                           optional_unit_source,
@@ -37,7 +37,7 @@ RUNTIME = os.path.join(HERE, 'runtime')
 _CPP_FLAGS = ('-std=c++20', '-fPIC', f'-I{RUNTIME}')
 
 
-def _prog_key(c_code, link_files, gcc, flags, link_driver):
+def _prog_key(c_code, link_files, gcc, flags, link_driver, link_flags=()):
     # Everything that shapes the linked binary is in the key: the client C
     # (which already encodes imported signatures), the toolchain, and the
     # *content* of every dylib/object on the link line.  Hashing contents —
@@ -50,15 +50,19 @@ def _prog_key(c_code, link_files, gcc, flags, link_driver):
     # driver can plausibly produce a different binary (different libstdc++
     # linkage), so a program that flips between needing/not-needing C++
     # must not collide on a stale cache entry from the other shape.
+    # `link_flags` carries the sanitizer (`-fsanitize=address`) that is a
+    # final-LINK property, not just a compile one: an ASan and a plain build
+    # of identical source must never share a program artifact.
     return 'prog/' + cas._hash(
         'mojo-prog-v2', cas.ABI_VERSION, cas.compiler_fingerprint(),
         cas.toolchain_fingerprint(gcc, flags), c_code, link_driver,
+        '\x1f'.join(link_flags),
         '\0'.join(f'{os.path.basename(p)}={cas.file_digest(p)}'
                   for p in sorted(link_files)))
 
 
 def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
-           extra_libs=()):
+           extra_libs=(), link_flags=()):
     """Compile the client object (cached) and link it against the runtime dylib +
     the import dylibs `import` recorded + the objects elaboration produced
     (generic instantiations, possibly including a C++-compiled coroutine
@@ -89,7 +93,8 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
     link_dylibs = list(dict.fromkeys(list(dylibs) + [stdlib]))
     rpaths = sorted({os.path.dirname(d) for d in link_dylibs})
 
-    link = [link_driver, '-o', target, client_o] + list(objects) + link_dylibs
+    link = ([link_driver, '-o', target] + list(link_flags)
+            + [client_o] + list(objects) + link_dylibs)
     link += list(extra_libs)
     link += ['-lm']  # math library for floor, pow, fmod, etc.
     for rp in rpaths:
@@ -191,13 +196,41 @@ def _compile_optional_unit(unit, src, plain, gcc):
 
 def compile_program(input_file, src, output=None, run=True,
                     opt_flag=None, debug_flag=None, program_args=None,
-                    auto_gpu=True, gpu_target="metal"):
+                    auto_gpu=True, gpu_target="metal", sanitize=None):
     """Compile (and optionally run) a Mojo program through the module-cache system.
     Returns the program's exit code when run / 0 on a successful build, or None if
-    the build failed (caller decides the fallback)."""
+    the build failed (caller decides the fallback).
+
+    `sanitize`: None, or a sanitizer name. Only 'address' is supported today,
+    and it selects the plain-C/clang path -- gcc accepts the compile flags but
+    its ASan runtime hangs on this platform (see find_asan_cc). The client is
+    emitted as the plain-C twin (`gimple_codegen.to_plain_c`) because clang
+    cannot parse `-fgimple`/`__GIMPLE`; the sanitizer is in BOTH the compile
+    and link flags and in every CAS key, so an ASan build and a plain build of
+    the same source never share an artifact. On any failure this returns None
+    and the CALLER must not fall back to an unsanitized build."""
     gcc = find_gcc()
     flags = (opt_flag or '-O0', debug_flag or '-g3')
     objflags = ('-fgimple', '-fPIC', f'-I{RUNTIME}') + flags
+    asan_cc = ''
+    link_flags = ()
+    if sanitize is not None:
+        if sanitize != 'address':
+            raise ValueError(f"unsupported sanitizer: {sanitize!r}")
+        asan_cc = find_asan_cc()
+        if not asan_cc:
+            print("error: --sanitize address needs an AddressSanitizer-capable "
+                  "C compiler, and clang was not found on PATH. This build "
+                  "uses clang's ASan runtime (gcc's libasan hangs on the macOS "
+                  "this tree targets), so no sanitized binary was built",
+                  file=sys.stderr)
+            return None
+        # clang parses neither -fgimple nor the __GIMPLE tag, so the client is
+        # emitted in its plain-C twin below; the compile flags carry ASan and
+        # the frame-pointer requirement so the report has a usable stack.
+        objflags = ('-fPIC', f'-I{RUNTIME}') + flags + (
+            '-fsanitize=address', '-fno-omit-frame-pointer')
+        link_flags = ('-fsanitize=address',)
 
     # `import` resolves dylibs and elaboration produces instantiation objects,
     # both recorded as a side effect of compiling. `cpp_code`/`needs_cxx`:
@@ -206,6 +239,20 @@ def compile_program(input_file, src, output=None, run=True,
     # it calls.
     c_code, dylibs, objects, cpp_code, needs_cxx = compile_linked(
         src, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+    if sanitize is not None:
+        if needs_cxx:
+            # The companion/generic C++ objects are built by g++ (find_gxx),
+            # i.e. against libstdc++, while the ASan runtime and the final
+            # link would have to be clang/libc++. Mixing the two is the
+            # measured `___asan_version_mismatch_check` link failure, and
+            # compiling those objects with clang++ is a separate change.
+            # Refuse, with a name, rather than emit a broken link.
+            print("error: --sanitize address does not support a program that "
+                  "needs the C++ coroutine/generator path (its objects are "
+                  "libstdc++; the working AddressSanitizer runtime is clang's)",
+                  file=sys.stderr)
+            return None
+        c_code = gimple_codegen.to_plain_c(c_code)
     objects = list(objects)
     if cpp_code:
         objects.append(_build_client_cpp_object(cpp_code, gcc, objflags))
@@ -298,7 +345,15 @@ def compile_program(input_file, src, output=None, run=True,
     # verified repro (g++ final link + client's own coroutine .o, linked
     # only against the existing stdlib dylib, no separately-recompiled
     # mojo_async_runtime.o, ran correctly).
+    # `client_cc` is the compiler that builds the client translation unit,
+    # which is gcc for every ordinary build and clang for an ASan build (see
+    # the sanitize branch above). It — not `gcc` — is what the client object's
+    # CAS key and the program key must record, and what `_build` must run.
+    client_cc = gcc
     link_driver = find_gxx() if needs_cxx else gcc
+    if sanitize is not None:
+        client_cc = asan_cc
+        link_driver = asan_cc
     target = os.path.abspath(output or os.path.splitext(os.path.basename(input_file))[0])
 
     # Stdlib dylib: monolithic, CAS-built on first use; runtime folded in, so
@@ -311,14 +366,15 @@ def compile_program(input_file, src, output=None, run=True,
 
     # Warm path: the whole program is content-addressed — a cache hit is a copy.
     link_files = list(dict.fromkeys(list(dylibs) + [stdlib])) + list(objects)
-    pkey = _prog_key(c_code, link_files, gcc, objflags, link_driver)
+    pkey = _prog_key(c_code, link_files, client_cc, objflags, link_driver,
+                     link_flags)
     hit = cas.lookup(pkey, '')
     if hit:
         shutil.copy(hit, target)
         os.chmod(target, 0o755)
     else:
-        if not _build(c_code, stdlib, dylibs, objects, target, gcc, objflags,
-                      link_driver, extra_libs):
+        if not _build(c_code, stdlib, dylibs, objects, target, client_cc,
+                      objflags, link_driver, extra_libs, link_flags):
             return None
         cas.publish(pkey, '', open(target, 'rb').read())
 
