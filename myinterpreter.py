@@ -64,6 +64,16 @@ _GENEXP_ITER_NAME = '__mojo_genexp_iter__'
 # `isinstance(bound, MojoClass)` guard in `_apply_function_decorators`.
 _DATACLASS_DECORATORS = frozenset({'dataclass', 'dataclasses.dataclass'})
 
+# id(MojoClass) -> (field_names, frozen) for a struct decorated `@dataclass`
+# with eq=True (CPython's default). CPython's transform synthesizes `__eq__`
+# over the fields, and `__hash__` from the fields when frozen=True (None
+# otherwise); MojoInstance answers `==`, `!=`, `in` and set/dict membership
+# from this record. The eq/hash behaviour lives in this module table, not on
+# MojoClass, for the same reason as _DATACLASS_NONINIT's: the self-hosted
+# compiler hardcodes MojoClass's field table, so a new attribute there would
+# need mirroring by hand.
+_DATACLASS_EQ_SPECS = {}
+
 # id(MojoFunction) -> (filename, line) of its `def`, recorded by
 # execute_FunctionDef. Kept in a module table (not a field on MojoFunction)
 # because the self-hosted compiler hardcodes that class's field table. Read
@@ -3995,6 +4005,48 @@ class MojoInstance:
         if method is None:
             return None
         return method(self._mojo_class.interpreter, self)
+
+    def _dataclass_values(self):
+        """The field values of a `@dataclass` instance, in declaration order."""
+        names, _frozen = _DATACLASS_EQ_SPECS[id(self._mojo_class)]
+        return tuple(self.__dict__.get(n) for n in names)
+
+    def __eq__(self, other):
+        # A user-defined `__eq__` (Mojo's spelling of a value comparison) is
+        # what `==` must call; before this, `==` and every set/dict lookup
+        # fell back to Python's identity comparison, so two equal structs
+        # were distinct members of a set and `x in s` answered False.
+        method = self._mojo_class.methods.get('__eq__')
+        if method is not None:
+            return method(self._mojo_class.interpreter, self, other)
+        if id(self._mojo_class) in _DATACLASS_EQ_SPECS:
+            if not (isinstance(other, MojoInstance)
+                    and other._mojo_class is self._mojo_class):
+                return NotImplemented
+            return self._dataclass_values() == other._dataclass_values()
+        return self is other
+
+    def __ne__(self, other):
+        method = self._mojo_class.methods.get('__ne__')
+        if method is not None:
+            return method(self._mojo_class.interpreter, self, other)
+        result = self.__eq__(other)
+        if result is NotImplemented:
+            return result
+        return not result
+
+    def __hash__(self):
+        method = self._mojo_class.methods.get('__hash__')
+        if method is not None:
+            return method(self._mojo_class.interpreter, self)
+        spec = _DATACLASS_EQ_SPECS.get(id(self._mojo_class))
+        if spec is None:
+            return object.__hash__(self)
+        if not spec[1]:
+            # CPython: a dataclass that defines `__eq__` without `frozen=True`
+            # sets `__hash__ = None`, so it is unhashable.
+            raise TypeError(f"unhashable type: '{self._mojo_class.name}'")
+        return hash(self._dataclass_values())
 
     def __str__(self):
         # CPython's `str()` prefers `__str__`, then falls back to `__repr__`
@@ -8108,9 +8160,48 @@ class Interpreter:
                          comptime_aliases=comptime_aliases, static_methods=static_methods,
                          class_methods=class_methods, def_scope=self.scope,
                          keywords=kw_dict)
+        self._record_dataclass_eq(cls, node, base_classes, actual_fields)
         cls = self._apply_function_decorators(node, cls)
         self.scope.define(node.name, cls)
         return cls
+
+    def _record_dataclass_eq(self, cls, node, base_classes, actual_fields):
+        """Record `cls`'s dataclass eq/hash spec in _DATACLASS_EQ_SPECS when it
+        is decorated `@dataclass` with eq=True.
+
+        The field list is CPython's: fields inherited from dataclass bases
+        first, then the class's own annotated fields in declaration order (a
+        bare `NAME = value` class attribute is not a field). `eq=False` keeps
+        identity equality, as CPython does."""
+        dc_decorator = None
+        for d in getattr(node, 'decorators', None) or []:
+            if _decorator_dotted_name(d) in _DATACLASS_DECORATORS:
+                dc_decorator = d
+                break
+        if dc_decorator is None:
+            return
+        opts = {}
+        if isinstance(dc_decorator, N.CallExpr):
+            for kw_name, kw_expr in dc_decorator.kwargs:
+                opts[kw_name] = bool(self.eval_expr(kw_expr))
+        if not opts.get('eq', True):
+            return
+        names = []
+        for base in base_classes:
+            base_spec = _DATACLASS_EQ_SPECS.get(id(base))
+            if base_spec is not None:
+                names.extend(n for n in base_spec[0] if n not in names)
+        for f in actual_fields:
+            if self._is_instance(f, 'VarDecl'):
+                field_name = f.name
+            elif (self._is_instance(f, 'AssignStmt') and f.type_ann is not None
+                    and self._is_instance(f.target, 'IdentExpr')):
+                field_name = f.target.name
+            else:
+                continue
+            if field_name not in names:
+                names.append(field_name)
+        _DATACLASS_EQ_SPECS[id(cls)] = (tuple(names), opts.get('frozen', False))
 
     def execute_TraitDef(self, node):
         """Traits are a compile-time/structural-typing construct (bound
