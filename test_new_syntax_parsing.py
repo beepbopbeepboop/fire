@@ -1024,6 +1024,7 @@ def run_tests():
                test_comptime_rhs_misparse_is_refused,
                test_pep765_finally_loop_nesting,
                test_pep765_recovery_does_not_leak_finally_context,
+               test_lazy_import_recovery_does_not_leak_blockers,
                test_comptime_type_constraint_ampersand):
         print(f"\n--- {fn.__name__}")
         fn()
@@ -1195,6 +1196,103 @@ def test_pep765_recovery_does_not_leak_finally_context():
     check("pep765_recovery_continue_leaves_finally_stack_empty",
           p._try_finally_stack == [], repr(p._try_finally_stack))
 
+
+def test_lazy_import_recovery_does_not_leak_blockers():
+    """A refused body must not leak its `_lazy_import_blockers` entry into the
+    statements `parse_module(recover=True)` goes on to parse (the twin bug of
+    `test_pep765_recovery_does_not_leak_finally_context`, for the PEP 810
+    lazy-import stack rather than the PEP 765 finally stack).
+
+    All four sites that append to `_lazy_import_blockers` — `_parse_funcdef`,
+    `_parse_struct`, `_parse_trait`, `_parse_try` — popped on the straight-line
+    path only, so a SyntaxError raised by the block they guard (which under
+    recovery propagates to `parse_module`) skipped the pop. The stale blocker
+    then refused every later, perfectly legal top-level `lazy import` as
+    though it were still inside the construct that failed, and the parser
+    finished the module believing it still was. Each append/pop pair now pops
+    in a `finally:`, the same pattern `_parse_while` uses for `_loop_depth`.
+    """
+    def _recover(src):
+        p = N.Parser(N.py_tokenize(src))
+        stmts = p.parse_module(recover=True)
+        errors = [str(e) for e in getattr(p, "errors", [])]
+        lazy = [s.module for s in stmts
+                if isinstance(s, N.ImportStmt) and s.lazy]
+        return p, errors, lazy
+
+    # The filed repro: the PEP 765 refusal inside the `finally` body must be
+    # the ONLY error, the legal lazy import after the try must survive, and
+    # no "try/except blocks" blocker may leak.
+    p, errors, lazy = _recover(
+        "try:\n"
+        "    pass\n"
+        "finally:\n"
+        "    return 1\n"
+        "lazy import os\n")
+    check("lazy_recovery_try_finally_records_only_the_real_error",
+          len(errors) == 1
+          and "'return' not allowed inside a 'finally' block" in errors[0],
+          repr(errors))
+    check("lazy_recovery_try_finally_keeps_following_lazy_import",
+          lazy == ["os"], repr(lazy))
+    check("lazy_recovery_try_finally_leaves_blockers_empty",
+          p._lazy_import_blockers == [], repr(p._lazy_import_blockers))
+
+    # A raise from a handler body pops the same `_parse_try` blocker: the
+    # append precedes the whole try parse, not just the finally body.
+    p, errors, lazy = _recover(
+        "try:\n"
+        "    pass\n"
+        "except ValueError:\n"
+        "    lazy import os\n"
+        "lazy import sys\n")
+    check("lazy_recovery_try_handler_records_only_the_real_error",
+          len(errors) == 1
+          and "lazy import not allowed inside try/except blocks" in errors[0],
+          repr(errors))
+    check("lazy_recovery_try_handler_keeps_following_lazy_import",
+          lazy == ["sys"], repr(lazy))
+    check("lazy_recovery_try_handler_leaves_blockers_empty",
+          p._lazy_import_blockers == [], repr(p._lazy_import_blockers))
+
+    # A refused nested `def` body leaks neither the inner nor the outer
+    # "functions" blocker (both `_parse_funcdef` frames unwind through the
+    # same raise). Retention of the following statement is NOT asserted here:
+    # recovery resynchronizes at top level from inside the outer body, and
+    # that resync's own artifacts (a spurious "Unexpected DEDENT", the
+    # outer `return` reparsed at module level) are pre-existing and
+    # unrelated to the blocker stack — the plain-`def` case below pins
+    # retention where resync reaches the next statement cleanly.
+    p, errors, lazy = _recover(
+        "def outer():\n"
+        "    def inner():\n"
+        "        lazy import os\n"
+        "    return 1\n"
+        "lazy import sys\n")
+    check("lazy_recovery_nested_def_leaves_no_functions_blocker",
+          "functions" not in p._lazy_import_blockers,
+          repr(p._lazy_import_blockers))
+    check("lazy_recovery_nested_def_leaves_blockers_empty",
+          p._lazy_import_blockers == [], repr(p._lazy_import_blockers))
+
+    # The remaining two append sites, each refused by a lazy import in its
+    # own body (the very construct the blocker exists to refuse).
+    for label, src, where in (
+            ("def", "def f():\n    lazy import os\nlazy import sys\n",
+             "functions"),
+            ("struct", "struct S:\n    lazy import os\nlazy import sys\n",
+             "classes"),
+            ("trait", "trait T:\n    lazy import os\nlazy import sys\n",
+             "classes")):
+        p, errors, lazy = _recover(src)
+        check(f"lazy_recovery_{label}_records_only_the_real_error",
+              len(errors) == 1
+              and f"lazy import not allowed inside {where}" in errors[0],
+              repr(errors))
+        check(f"lazy_recovery_{label}_keeps_following_lazy_import",
+              lazy == ["sys"], repr(lazy))
+        check(f"lazy_recovery_{label}_leaves_blockers_empty",
+              p._lazy_import_blockers == [], repr(p._lazy_import_blockers))
 
 
 # The ampersand case joins the run list here rather than in __main__, which
