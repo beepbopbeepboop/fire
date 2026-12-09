@@ -37,6 +37,10 @@
 #else
 #error "Unsupported platform: need kqueue or epoll"
 #endif
+/* Track this unit's allocations with the collector (the coroutine records and generator
+   handles hold the only reference to live values while parked): fire_gc.inc. */
+#define MOJO_GC_WEAK_FALLBACK 1
+#include "fire_alloc_census.h"
 
 /* ── ready queue: a simple growable FIFO of MojoCoro* ─────────────────── */
 static MojoCoro **g_ready;

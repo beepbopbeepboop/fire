@@ -25,6 +25,46 @@
 #define HEAP_MALLOC_USED __attribute__((used))
 
 #define HEAP_MALLOC_USED __attribute__((used))
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <sys/ucontext.h>
+/* Crash backtrace. Runs on a sigaltstack, so a STACK OVERFLOW (the fault that used to take the handler down
+ * with it and end the process as a bare SIGILL) still reports. The trace is walked from the faulting
+ * frame's saved registers, not from the handler's own frames, and goes through the frame-pointer chain. */
+static void _bm_segv(int sig, siginfo_t *si, void *uctx) {
+    ucontext_t *uc = (ucontext_t *)uctx;
+    void *_bt[48]; int _n = 0;
+    char _msg[160];
+    uintptr_t fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
+    int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d addr=%p sp=%p\n", sig,
+                      si ? si->si_addr : 0, (void *)(uintptr_t)uc->uc_mcontext->__ss.__sp);
+    (void)!write(2, _msg, _m);
+    _bt[_n++] = (void *)(uintptr_t)uc->uc_mcontext->__ss.__pc;
+    _bt[_n++] = (void *)(uintptr_t)uc->uc_mcontext->__ss.__lr;
+    for (uintptr_t last = 0; _n < 48 && fp > last && (fp & 7) == 0; ) {
+        uintptr_t *frame = (uintptr_t *)fp;
+        void *ret = (void *)frame[1];
+        if (!ret) break;
+        _bt[_n++] = ret;
+        last = fp;
+        fp = frame[0];
+    }
+    backtrace_symbols_fd(_bt, _n, 2);
+    _exit(128 + sig);
+}
+#ifndef NO_CONSTRUCTORS
+__attribute__((constructor)) static void _bm_install(void) {
+    static char altstack[65536];
+    stack_t ss; ss.ss_sp = altstack; ss.ss_size = sizeof altstack; ss.ss_flags = 0;
+    sigaltstack(&ss, 0);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = _bm_segv;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGABRT, &sa, 0); sigaction(SIGILL, &sa, 0);
+}
+#endif
+#else
 static void _bm_segv(int sig) {
     void *_bt[24]; int _n = backtrace(_bt, 24);
     char _msg[64]; int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d\n", sig);
@@ -36,6 +76,7 @@ static void _bm_segv(int sig) {
 __attribute__((constructor)) static void _bm_install(void) {
     signal(SIGSEGV, _bm_segv); signal(SIGBUS, _bm_segv); signal(SIGABRT, _bm_segv);
 }
+#endif
 #endif
 #include <fnmatch.h>
 #include <sys/stat.h>
@@ -324,6 +365,9 @@ static void _cs_report(void)
     (free)(order);
 }
 #endif /* MOJO_ALLOC_CENSUS */
+
+/* Conservative collector, on by default (MOJO_GC=0 / -DMOJO_NO_GC off): see fire_gc.inc. */
+#include "fire_gc.inc"
 
 // Global variables to prevent optimization - force emission as definitions
 HEAP_MALLOC_USED volatile void *heap_malloc_last_result = NULL;
@@ -1473,11 +1517,23 @@ static inline uint64_t _pr_home(const _PtrReg *r, uint64_t p) {
     return ((p >> 3) * 0x9E3779B97F4A7C15ULL) >> r->shift;
 }
 
+/* Every registry is a WEAK table for the collector (fire_gc.inc): its storage is raw libc memory the
+ * collector never scans, so a registered address does not keep its block alive, and after marking the
+ * collector drops the entries whose block it is about to free (_pr_gc_sweep). The table of registries
+ * fills as each one first grows. */
+#define _PR_ALL_MAX 64
+static _PtrReg *_pr_all[_PR_ALL_MAX];
+static int _pr_nall;
+static void _pr_gc_sweep_all(void);
+static int _pr_gc_hooked;
+
 static void _pr_grow(_PtrReg *r) {
+    if (!r->cap && _pr_nall < _PR_ALL_MAX) _pr_all[_pr_nall++] = r;
+    if (!_pr_gc_hooked) { _pr_gc_hooked = 1; mojo_gc_register_weak(0, _pr_gc_sweep_all); }
     uint64_t ncap = r->cap ? r->cap * 2 : 256;
     uint64_t *old = r->slots;
     uint64_t ocap = r->cap;
-    r->slots = (uint64_t *)calloc((size_t)ncap, sizeof(uint64_t));
+    r->slots = (uint64_t *)(calloc)((size_t)ncap, sizeof(uint64_t));
     r->cap = ncap;
     r->shift = 64;
     for (uint64_t c = ncap; c > 1; c >>= 1) r->shift--;
@@ -1490,7 +1546,35 @@ static void _pr_grow(_PtrReg *r) {
             r->used++;
         }
     }
-    free(old);
+    (free)(old);
+}
+
+/* Rebuild `r` without the entries whose block the collector found unreachable. */
+static void _pr_gc_sweep(_PtrReg *r) {
+    if (!r->used) return;
+    uint64_t ocap = r->cap, *old = r->slots, keep = 0;
+    for (uint64_t i = 0; i < ocap; i++)
+        if (old[i] && !mojo_gc_ptr_dead((const void *)(uintptr_t)old[i])) keep++;
+    if (keep == r->used) return;
+    uint64_t ncap = 256;
+    while (ncap < keep * 2 + 2) ncap <<= 1;
+    r->slots = (uint64_t *)(calloc)((size_t)ncap, sizeof(uint64_t));
+    r->cap = ncap;
+    r->shift = 64;
+    for (uint64_t c = ncap; c > 1; c >>= 1) r->shift--;
+    r->used = 0;
+    for (uint64_t i = 0; i < ocap; i++) {
+        if (!old[i] || mojo_gc_ptr_dead((const void *)(uintptr_t)old[i])) continue;
+        uint64_t j = _pr_home(r, old[i]);
+        while (r->slots[j]) j = (j + 1) & (ncap - 1);
+        r->slots[j] = old[i];
+        r->used++;
+    }
+    (free)(old);
+}
+
+static void _pr_gc_sweep_all(void) {
+    for (int i = 0; i < _pr_nall; i++) _pr_gc_sweep(_pr_all[i]);
 }
 
 static void _pr_add(_PtrReg *r, uint64_t p) {
@@ -1760,24 +1844,61 @@ static inline uint64_t _kinds_home(uint64_t addr) {
     return ((addr >> 3) * 0x9E3779B97F4A7C15ULL) >> _reg_kinds.shift;
 }
 
+#define _KINDS_TOMB 1   /* addr of a row whose list died: occupied for probing, matches nothing */
+static int _kinds_gc_hooked;
+static void _kinds_gc_mark(void);
+static void _kinds_gc_sweep(void);
+
 static void _kinds_grow(void)
 {
     uint64_t ncap = _reg_kinds.cap ? _reg_kinds.cap * 2 : 64;
     _KindRow *old = _reg_kinds.rows;
     uint64_t ocap = _reg_kinds.cap;
-    _reg_kinds.rows = (_KindRow *)calloc((size_t)ncap, sizeof(_KindRow));
+    if (!_kinds_gc_hooked) { _kinds_gc_hooked = 1; mojo_gc_register_weak(_kinds_gc_mark, _kinds_gc_sweep); }
+    _reg_kinds.rows = (_KindRow *)(calloc)((size_t)ncap, sizeof(_KindRow));
     _reg_kinds.cap  = ncap;
     _reg_kinds.shift = 64;
     for (uint64_t c = ncap; c > 1; c >>= 1) _reg_kinds.shift--;
     _reg_kinds.used = 0;
     for (uint64_t i = 0; i < ocap; i++) {
-        if (!old[i].addr) continue;
+        if (old[i].addr <= _KINDS_TOMB) continue;
         uint64_t j = _kinds_home(old[i].addr);
         while (_reg_kinds.rows[j].addr) j = (j + 1) & (ncap - 1);
         _reg_kinds.rows[j] = old[i];
         _reg_kinds.used++;
     }
-    free(old);
+    (free)(old);
+}
+
+/* The kinds rows are a weak table keyed by list address whose rows OWN a kinds buffer and a box cache
+ * (see _PtrReg above and fire_gc.inc): the payload of a row is live exactly while its list is, and a
+ * row of a dead list is dropped. The rows live in raw memory so the collector does not read the
+ * addresses as references; _kinds_gc_mark marks the payload of the live ones. */
+static void _kinds_gc_mark(void)
+{
+    for (uint64_t i = 0; i < _reg_kinds.cap; i++) {
+        _KindRow *r = &_reg_kinds.rows[i];
+        if (r->addr <= _KINDS_TOMB || mojo_gc_ptr_dead((const void *)(uintptr_t)r->addr)) continue;
+        if (r->kinds) mojo_gc_mark_ptr(r->kinds);
+        if (r->boxes) mojo_gc_mark_ptr(r->boxes);
+    }
+}
+
+/* A dead list's row becomes a tombstone in place. The table is never reallocated or re-ordered here: a
+ * caller in the middle of _list_word_push holds a pointer to ITS (live) row across an allocation that may
+ * trigger a collection, and a rebuild or a backward shift would move or free it. The tombstones are
+ * dropped by the next _kinds_grow, which already invalidates row pointers (callers allow for that). */
+static void _kinds_gc_sweep(void)
+{
+    for (uint64_t i = 0; i < _reg_kinds.cap; i++) {
+        _KindRow *r = &_reg_kinds.rows[i];
+        if (r->addr <= _KINDS_TOMB || !mojo_gc_ptr_dead((const void *)(uintptr_t)r->addr)) continue;
+        r->addr = _KINDS_TOMB;
+        r->kinds = NULL;
+        r->owned = 0;
+        r->boxes = NULL;
+        r->repr_fn = NULL;
+    }
 }
 
 /* The row for `addr`, or NULL. Probe terminates: `used*2 <= cap` is kept. */
@@ -4320,6 +4441,15 @@ static int _mojo_tagged_addr_ok(int64_t addr)
      * crash). Reject them early. */
     if (_pr_has(&_reg_str, u)) return 0;
     if (_mojo_heap_block_size(u) < sizeof(int64_t)) return 0;
+#ifdef MOJO_GC
+    /* MOJO_GC_POISON=1: a block the collector swept holds 0xDD.. and is never reused, so a LIVE word that
+     * reaches it here is a premature free; die with the crash handler's backtrace at the first use. */
+    if (mojo_gc_poison_hit((const void *)u)) {
+        fprintf(stderr, "mojo-gc: use of a swept block %p, swept by collection #%llu, %zu usable bytes (premature free)\n",
+                (void *)u, mojo_gc_poison_gen((const void *)u, _mojo_heap_block_size(u)), (size_t)_mojo_heap_block_size(u));
+        abort();
+    }
+#endif
     return 1;
 }
 

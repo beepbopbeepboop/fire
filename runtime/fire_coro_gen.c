@@ -42,6 +42,10 @@ extern void mojo_frame_set_resuming(int64_t gen);
    handful), so mirror just what is used. MOJO_EXC_STACK_MAX must match
    fire_runtime.h's value. */
 #include <setjmp.h>
+/* Track this unit's allocations with the collector (the coroutine records and generator
+   handles hold the only reference to live values while parked): fire_gc.inc. */
+#define MOJO_GC_WEAK_FALLBACK 1
+#include "fire_alloc_census.h"
 #define MOJO_EXC_STACK_MAX 64
 extern jmp_buf _mojo_exc_stack[MOJO_EXC_STACK_MAX];
 extern int     _mojo_exc_top;

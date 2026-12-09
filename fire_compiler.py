@@ -3825,18 +3825,23 @@ def _ast_field_names(node) -> list:
     tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
     per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
     classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
+    # Not a dataclass instance (a string, an int, None, a list): no fields, and NO cache entry.
+    # Compiled, `type(x)` of such a word is its type TAG, which for a string is read from the
+    # string's own first bytes, so every distinct string was a distinct key and the cache grew
+    # one empty list per string node (3,588 entries for ~100 AST classes).
+    if not dataclasses.is_dataclass(node):
+        return []
     _nc = type(node)
     if _nc in _AST_FIELD_NAMES:
         return _as_list(_AST_FIELD_NAMES[_nc])
     _names: list = []
-    if dataclasses.is_dataclass(node):
-        for _f in dataclasses.fields(node):
-            _names.append(_f.name if hasattr(_f, 'type') else _f)
+    for _f in dataclasses.fields(node):
+        _names.append(_f.name if hasattr(_f, 'type') else _f)
     _AST_FIELD_NAMES[_nc] = _names
     return _names
 
 
-def _scan_yield_bearing(node, out_ids):
+def _scan_yield_bearing(node, out_ids, active: set):
     """Walk `node`'s subtree collecting id() of every statement/expression
     node that has a YieldExpr/YieldFromExpr reachable within it, WITHOUT
     crossing into a nested FunctionDef/LambdaExpr body (a `yield` there
@@ -3864,12 +3869,24 @@ def _scan_yield_bearing(node, out_ids):
     found = False
     if isinstance(node, list):
         for item in node:
-            if _scan_yield_bearing(item, out_ids):
+            if _scan_yield_bearing(item, out_ids, active):
                 found = True
     else:
-        for _fname in _ast_field_names(node):
-            if _scan_yield_bearing(getattr(node, _fname), out_ids):
+        _fnames = _ast_field_names(node)
+        if len(_fnames) == 0:
+            return False
+        # A tree never meets one of its own ancestors, so refusing to re-enter a node that is already
+        # on the walk's current path changes nothing for an AST. It is what keeps a value that is NOT an
+        # AST node (a `Type`, whose canonical spelling's `.cls` is itself) from recursing forever when
+        # a field word turns out to be one: that was an unbounded descent in the compiled compiler.
+        _nid = id(node)
+        if _nid in active:
+            return False
+        active.add(_nid)
+        for _fname in _fnames:
+            if _scan_yield_bearing(getattr(node, _fname), out_ids, active):
                 found = True
+        active.discard(_nid)
     if found:
         out_ids.add(id(node))
     return found
@@ -3879,7 +3896,7 @@ def _detect_generator(body: list):
     """Given a FunctionDef's own body (list of statements), return
     (is_generator, yield_bearing_node_ids frozenset-or-None)."""
     out_ids = set()
-    found = _scan_yield_bearing(body, out_ids)
+    found = _scan_yield_bearing(body, out_ids, set())
     if not found:
         return False, None
     return True, frozenset(out_ids)

@@ -78,4 +78,70 @@ void  mojo_census_free(void *p);
 #endif
 
 #endif /* MOJO_ALLOC_CENSUS */
+
+/* ── MOJO_GC: the opt-in conservative collector (runtime/fire_gc.inc) ─────────
+   The same redirect hook, a different owner: with -DMOJO_GC every malloc /
+   calloc / realloc / free / strdup / strndup made from a C translation unit
+   that includes this header goes through the collector's block table, so the
+   runtime owns the set of live allocations and can free the unreachable ones.
+   Built in, but OFF at run time unless the environment says MOJO_GC=1 (see
+   fire_gc.inc): the flag alone changes only WHICH allocator wrapper runs, not
+   whether anything is ever freed. Mutually exclusive with MOJO_ALLOC_CENSUS
+   (both own the same four names). The argument-parenthesising rule above
+   applies unchanged. A C++ unit still calls libc directly: the async runtime
+   therefore disables the collector (`mojo_gc_disable_forever`) rather than let
+   a C++ container hold the only reference to a block it cannot see. */
+/* On by default; -DMOJO_NO_GC (or the census) opts a translation unit out. */
+#if !defined(MOJO_GC) && !defined(MOJO_NO_GC) && !defined(MOJO_ALLOC_CENSUS)
+#define MOJO_GC 1
+#endif
+#if defined(MOJO_GC) && !defined(MOJO_ALLOC_CENSUS) && !defined(MOJO_NO_GC)
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void *mojo_gc_malloc(size_t n);
+void *mojo_gc_calloc(size_t count, size_t size);
+void *mojo_gc_realloc(void *p, size_t n);
+void  mojo_gc_free(void *p);
+char *mojo_gc_strdup(const char *s);
+char *mojo_gc_strndup(const char *s, size_t n);
+/* Stop collecting for the rest of the process (a root the collector cannot see exists). */
+void  mojo_gc_disable_forever(void);
+/* A memory range outside the heap that may hold the only reference to a block
+   (a coroutine stack). Add before the memory is used, remove before it is unmapped. */
+void  mojo_gc_add_root(const void *lo, const void *hi);
+void  mojo_gc_remove_root(const void *lo);
+
+#ifdef __cplusplus
+}
+#endif
+
+#ifdef MOJO_GC_WEAK_FALLBACK
+/* A unit that can be linked WITHOUT fire_runtime.c (the coroutine files, in their standalone tests)
+   defines MOJO_GC_WEAK_FALLBACK before including this header, and gets plain-libc stand-ins for the
+   wrappers. They are weak: when the runtime is linked its strong definitions win. */
+#include <stdlib.h>
+__attribute__((weak)) void *mojo_gc_malloc(size_t n) { return malloc(n); }
+__attribute__((weak)) void *mojo_gc_calloc(size_t c, size_t s) { return calloc(c, s); }
+__attribute__((weak)) void *mojo_gc_realloc(void *p, size_t n) { return realloc(p, n); }
+__attribute__((weak)) void  mojo_gc_free(void *p) { free(p); }
+__attribute__((weak)) void  mojo_gc_add_root(const void *lo, const void *hi) { (void)lo; (void)hi; }
+__attribute__((weak)) void  mojo_gc_remove_root(const void *lo) { (void)lo; }
+#endif
+
+#ifndef __cplusplus
+#define malloc(n)            mojo_gc_malloc(n)
+#define calloc(c, s)         mojo_gc_calloc(c, s)
+#define realloc(p, n)        mojo_gc_realloc(p, n)
+#define free(p)              mojo_gc_free(p)
+/* strdup/strndup are NOT redirected here: a later <string.h> in an emitted unit would see them
+   declared through the macro. fire_runtime.c, which has finished its system headers, redirects
+   them itself (below its include of this header). */
+#endif
+
+#endif /* MOJO_GC */
 #endif /* FIRE_ALLOC_CENSUS_H */

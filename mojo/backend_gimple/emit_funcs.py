@@ -2676,8 +2676,31 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
+    # S3 (bugs/GIR_type_solver.md): where the backend measured the boxed word and
+    # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
+    # every importer take the solver's type. Everything else keeps the measured one.
+    ctype = _adopt_solver_refinement(gen, bare_name, qualifier, ctype)
     store[key] = ctype
     return ctype
+
+
+def _adopt_solver_refinement(gen, bare_name: str, qualifier: str, measured: str) -> str:
+    """The solver's return ctype for an unannotated definer when it refines the
+    measured boxed word (`_return_disagreement` == 'refined'), else `measured`.
+    The ledger gets one `adopted` line per function."""
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not gen._current_filename:
+        return measured
+    path = os.path.abspath(gen._current_filename)
+    if not sol.knows(path, bare_name) or sol.is_annotated(path, bare_name):
+        return measured
+    solver = sol.ret_ctype(gen, path, bare_name)
+    if not solver or _return_disagreement(solver, measured) != 'refined':
+        return measured
+    _tsolve_log(gen, 'adopted:' + qualifier + '.' + bare_name,
+                'adopted ' + qualifier + '.' + bare_name + ' solver=' + solver
+                + ' measured=' + measured)
+    return solver
 
 
 def record_inferred_return_type(gen, stmt, name: str, inferred: str):
