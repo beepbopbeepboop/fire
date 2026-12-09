@@ -111,6 +111,74 @@ Not done (the real fix, in order):
    proof-level one: a program `t"n={k}"` builds, its proof generates, and the
    model's term equals the machine's Template.
 
+### 2026-12-08 (second round): placeholder killed — t-strings refused at build; Lean constructor specs landed
+
+Measurement first, because it changed the shape of the work: the parser does
+NOT spell a t-string as the interpolated `StringLiteral` an f-string keeps.
+`fire_compiler` parses `t"n={n}"` into a `TstringLiteral` node with parsed
+`parts`, and `formal/model/strings.py::is_interpolated_literal` asks only
+about `StringLiteral` — so `refuse_interpolated_literals`, the shared
+pipeline refusal both backends live by, walked past every t-string in every
+program. Both emitters' synthetic-literal arms were therefore reachable from
+real builds: `var t = t"n={n}"` built on both architectures, ran, and held
+the placeholder text `n={n}` (measured via `compile_formal(..., prove=False)`;
+`prove=True` refused on arm64 per the guard above and emitted the identity
+fallback NOTE on x86_64). The corpus rows that pin the intended behaviour
+already existed and were red: `test_formal_run.py::tstring_literal_refused`
+and `tstring_refusal_says_its_field_is_a_template` both failed with "BUILT a
+construct that has no representation", and the interpolated census in the
+same file read the corpus through the same StringLiteral-only predicate and
+reported 0 t-strings in a corpus holding them.
+
+Landed (behaviour-changing, both architectures):
+- `formal/model/strings.py`: `is_tstring_literal` names the node class, and
+  `refuse_interpolated_literals` refuses a `TstringLiteral` with the shared
+  `interpolated_literal_refusal` message (whose t-string kind and TEMPLATE
+  sentence were written for this construct and simply never reached it).
+  The pipeline position covers executable and dylib builds and parameter
+  defaults on both front ends, before any emitter runs. A field-less
+  t-string is refused too: it is a Template with zero interpolations, not
+  the plain literal a field-less f-string folds into.
+- `formal/arm64_codegen.py` / `formal/x86_64_codegen.py`: the placeholder
+  arms (synthetic plain literal interned as `char *`) are replaced with the
+  same refusal, for a caller that reaches an emitter without the pipeline.
+  No image this path emits can now hold placeholder text for a t-string.
+- `lib/ProofLib.lean`: the constructor structure step 2 needs, landed
+  definitional (no `sorry`): `mojo_interpolation_new`,
+  `mojo_template_new`, `conversionOfChar` (runtime byte → `Conversion`),
+  field-access lemmas, `mojo_template_new_length_relation`
+  (`strings.length = interpolations.length + 1` preserved) and
+  `mojo_template_new_round_trip`.
+- Tests: `test_formal_run.py` rows `tstring_used_as_a_value_is_refused`
+  (value position) and `tstring_with_no_field_is_still_a_template` added
+  beside the existing t-string rows — all four FAIL before, PASS after,
+  with the f-string refusal/fold/guard rows unchanged; the census reader
+  now admits `TstringLiteral` nodes and measures 59 t-strings in 24 files
+  (section PASS=6 FAIL=0, was the pre-existing FAIL above). The proof-gen
+  refusal test's wording updated to the present truth.
+
+Not done (the real fix, renumbered):
+1. Formal codegen builds a Template instead of refusing. The runtime
+   constructors exist and ARE linked into formal Mach-O images
+   (`mojo_template_new`/`mojo_interpolation_new` in the `fire_runtime_*.o`
+   objects on the link line — `nm`-measured), so this is now an emitter
+   program, not a runtime one: parse each part's expression text, evaluate
+   it, build the strings/interpolations arrays in storage that survives
+   the extern calls, call the constructors, on arm64 and x86_64 (Mach-O
+   and ELF), plus `len`/member semantics for Template values, which today
+   would read a Template pointer as a `char *`.
+2. Proof model: model that Template value (extern contracts for the two
+   constructors in `lib/Extern.lean` as hypotheses, since the machine
+   model cannot step a `BL` out of the image; the `main_go` term cites
+   `mojo_template_new`/`mojo_interpolation_new` from `lib/ProofLib.lean`).
+3. Remove the three refusals (pipeline, both emitters, proof generator)
+   and replace the refusal tests with the Done-when proof-level test.
+
+Integrator note: 24 stdlib files contain t-strings (census above). Programs
+importing them now refuse at build instead of building with placeholder
+semantics; a formal-sweep ratchet keyed on build-vs-refuse counts may need
+its baseline moved for exactly those files.
+
 ## Done when
 
 A `def main(n) -> Int` program with `t"n={n}"` used as a value gets a proof
