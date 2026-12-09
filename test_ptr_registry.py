@@ -678,6 +678,26 @@ static void test_boxed_str_discrimination(void) {
     }
 }
 
+/* Regression: `acc + n` raised a spurious "unsupported operand type(s) for +:
+ * 'int' and 'int'" once a running sum entered a loaded image's address span
+ * (the test binary's own read-only data). A plain integer there was classified
+ * as a string, because the predicate once accepted any address inside an
+ * image. The predicate must answer "integer" for it, and the arithmetic
+ * TypeError must name a text operand 'str', not 'int'. */
+static void test_image_span_integer_is_not_string(void) {
+    static const char unregistered[] = "unregistered rodata literal";
+    int64_t as_int = (int64_t)(intptr_t)unregistered;   /* a bare int in the image */
+    assert(mojo_boxed_is_str(as_int) == 0);
+    assert(mojo_word_is_text(as_int) == 0);
+    /* the arithmetic must treat it as an integer: the sum is the plain add */
+    assert(mojo_add_words(as_int, 1) == as_int + 1);
+    /* and a real string word names as 'str' in the TypeError text */
+    char *h = strdup("x");
+    assert(strcmp(_mojo_arith_type_error_msg("+", (int64_t)(intptr_t)h, 1),
+                  "unsupported operand type(s) for +: 'str' and 'int'") == 0);
+    free(h);
+}
+
 /* The string predicates must not depend on registration for heap strings, and
  * must still see an unregistered string literal in the image's read-only data
  * as a string. A registry-only rule (the regressed 8016b11a9) answered "not a
@@ -690,8 +710,12 @@ static void test_str_predicates_heap_and_literal(void) {
     assert(mojo_boxed_is_str((int64_t)(intptr_t)h1) == 1);
     assert(mojo_boxed_is_str((int64_t)(intptr_t)h2) == 1);
     assert(mojo_boxed_is_str((int64_t)(intptr_t)h3) == 1);
-    /* an unregistered literal in .rodata is a string (no registration needed) */
-    static const char *lit = "unregistered literal";
+    /* A literal is a string once it is REGISTERED (the codegen pool is, from a
+     * startup constructor). Unregistered, its address is a bare 64-bit integer
+     * as far as the predicate can tell, so it is not a string. */
+    static const char *lit = "registered literal";
+    assert(mojo_boxed_is_str((int64_t)(intptr_t)lit) == 0);
+    mojo_str_register((char *)lit);
     assert(mojo_boxed_is_str((int64_t)(intptr_t)lit) == 1);
     /* the tag test is exactly "the allocator's own usable size is >= 8":
      * glibc and macOS round a 2-byte string up, ASan reports the request */
@@ -935,6 +959,7 @@ int main(int argc, char **argv) {
     GROUP("type_tag", test_type_tag_read)
     GROUP("boxedstr", test_boxed_str_discrimination)
     GROUP("boxedstr", test_str_predicates_heap_and_literal)
+    GROUP("boxedstr", test_image_span_integer_is_not_string)
     GROUP("boxkinds", test_box_kinds)
 #undef GROUP
     if (!ran) { fprintf(stderr, "no such group: %s\n", only); return 2; }
