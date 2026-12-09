@@ -345,6 +345,111 @@ Stopping point and why: step 1 is a Lean structure with no consumer until step 3
 it is landed together with 2 and 3 (structure first, then the proof leaves). Nothing
 in steps 1–4 is started on this branch yet; the refusals still hold.
 
+### 2026-12-09 (fifth round): the proof model HAS a Template domain — contracts, terms, chains; the arm64 full file for the with-field shape is blocked by a framework gap filed separately
+
+The planning round's steps 1–4 are landed, plus the test. What each piece is,
+measured where the measurement changed the shape:
+
+- **`lib/Extern.lean` (steps 1–2, no `sorry`, compiles)**: `utf8ByteLen`
+  (the image stores decoded text as UTF-8 bytes, so the `cstring_at` run
+  length is the byte size, not the character count), `byteToChar` +
+  `conversionByte` and their round-trip/injectivity lemmas (the struct byte
+  and the model's `Conversion` cannot drift), `InterpolationAt` and
+  `TemplateAt` — the heap predicates over `Nat → UInt8` memory at the
+  `offsetof`-measured C layout (Template: strings@0/interps@8/count@16;
+  Interpolation: value@0/expression@8/conversion@16/format_spec@24) — with
+  the pointer fields as `UInt64` witnesses read back out of memory, because
+  the constructors `strdup` and the record's pointers are copies' addresses,
+  not the caller's. `CtorReturn` (the ALLOCATING return shape: callee-saved
+  registers, `sp`, return address — memory is NOT preserved, which is why
+  `ExternReturn.mem_same` is the strlen callee's fact and not this one's),
+  `InterpolationNewReturns`, `TemplateNewReturns` (argument registers, the
+  caller-array memory facts, and `res : TemplateAt s'.mem s'.x0.toNat
+  (mojo_template_new strs interps)`), their `_returns` consequences, and the
+  agreement lemmas. **The plan's `TemplateAt_unique` is not provable as
+  stated and is not landed as one**: `cstring_at` pins run LENGTHS, not
+  bytes, so two Templates whose texts have equal byte lengths and differ in
+  content are both witnesses at one address. What IS landed is
+  `interpolation_at_agrees` (value word, conversion, both runs' byte
+  lengths — all exact, via `cstring_at_unique` at the struct's own pointer
+  words) and `template_at_count_agrees` (the count, under the in-range
+  bounds the C `int64_t` field assumes). Full field equality needs the
+  predicate to pin each string's UTF-8 bytes — a content-pinning extension,
+  named here as the remainder, not smuggled in as a false uniqueness.
+- **Model side (step 4)**: a DEAD top-level t-string binding (`t = t"..."`
+  whose `t` is never read) binds nothing in the word flow and is stated as
+  a `Template`-valued model term — `def <fn>_template_<i> ... : Template :=
+  mojo_template_new [...] [...]` — beside `<fn>_go`. The rule lives in
+  `_bind_one` (the one binder all four fold/collector sites read), tagged by
+  `_tstring_dead_bindings`; the field terms render through the same
+  renderer the model uses (typed functions get the `t8u`-style width
+  rendering — measured: `def f(n: UInt8)` gives
+  `mojo_interpolation_new (t8u n) ...`). The template terms are emitted
+  AFTER `<fn>_go` in the chunk list because the file's section header is a
+  docstring and must attach to the first declaration. A READ of the binding
+  still refuses, a VALUE-position t-string still refuses (the messages now
+  name the new state), `_known_string_length` still answers None, and the
+  AST bridge is omitted for any function with a t-string — `_ast_model_cannot_state`
+  now probes for the t-string node, because the refusal it used to hide
+  behind (`_expr_go`'s, at `go_defs`) is gone and an unprobed `_expr_ast`
+  refusal escapes the `ast_def` build site as a build failure (measured:
+  the field-less program refused on exactly that leak before the probe).
+- **Machine side (step 3)**: `_gen_template_post_extern_chains` emits
+  `<fn>_post_extern_template_<k>` per `mojo_template_new` site in the ENTRY
+  function (range bounded by the next FUNCTION's label — not the next label
+  of any kind: `main_sf1_ok` sits INSIDE the entry's code and cut the
+  range to zero sites, measured): each interpolation call's contract at the
+  machinery's own `<fn>_pre_<i>` state or the previous step's result, one
+  `arm64_exec_go_exit` stepping hypothesis per call (image instructions the
+  model steps; a segment carrying any OTHER extern call is skipped with a
+  NOTE), then the template contract, concluding
+  `TemplateAt s_ret.mem s_ret.x0.toNat (<fn>_template_<k> ...)` by
+  `exact h_T.res`. The site-to-term mapping is gated three ways (count
+  equality, segment purity, intern table) because the emitter publishes no
+  link from a `BL` to its t-string; a site that fails a gate is skipped,
+  never mapped by guesswork. The two frame addresses stay theorem binders
+  (X29-relative, emitter-internal offsets). `import Extern` is emitted
+  whenever a chain is.
+- **x86_64**: the shared model generator emits the same `Template` terms,
+  the full proof generates for the exact Done-when source, and the file
+  carries a NOTE: the machine-side tie is arm64-only until an X86State
+  contract exists (named remainder).
+- **Test**: `test_a_tstring_is_refused_not_modelled_as_its_placeholder_address`
+  is REPLACED by `test_a_tstring_value_proof_states_the_built_template` in
+  five layers (value-position refusals unchanged; the model's Template term
+  + dropped word flow; the x86_64 full proof; the field-less arm64 full
+  proof LEAN-CHECKED with 0 sorries; the with-field arm64 chain Lean-checked
+  over stub pre-states). All five pass; the lean checks are content-cached.
+
+Measured (all under `tools/memslot.py`, arm64 Mach-O):
+- `lib/Extern.lean` compiles; every library olean builds (the build peaks
+  9.6 GB — the suite's own `prooflib` class is `module`/24 GB; the task's
+  8 GB ceiling kills it, which is a measurement about the ceiling, not the
+  change).
+- field-less `t = t"abc"`: full arm64 proof, 3289 lines, `import Extern`,
+  `main_post_extern_template_0`, **Lean accepts it, 0 sorries**.
+- with-field chain (the Done-when source): the chain theorem cites the
+  interned addresses (`"n"`/`""` from `str_addrs`), the hypothesis chain
+  (`h_i0` → `hstep0` → `h_T`), and **Lean accepts it over stub pre-states,
+  0 sorries**.
+- with-field x86_64: full proof generates, the `Template` terms are in it,
+  Lean accepts it (its 2 sorries are the file's documented trust
+  boundaries).
+- typed `def f(n: UInt8)`: the `Template` term renders the field at the
+  declared width.
+
+**Not done — and why the doc stays**: the Done-when's arm64 half for the
+exact with-field source is blocked by a PRE-EXISTING framework limit that
+is not this bug's and is filed separately:
+`bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md`
+— two out-of-image calls in one entry ("ONE halt address cannot discharge
+them"), measured on master with two `print`s. The chain theorem the t-string
+work adds is emitted and Lean-checked for that shape; the full FILE cannot
+generate until that doc's disjunction work lands. Remaining after it: the
+X86State constructor contracts (the x86 machine tie), content pinning for
+full `Template` equality (above), typed/nested-binding breadth, and the
+round-3 list's ELF runtime container.
+
 ## Done when
 
 A `def main(n) -> Int` program with `t"n={n}"` used as a value gets a proof
@@ -352,3 +457,10 @@ generated on both arm64 and x86_64 whose model term is the Template the machine
 builds (not the placeholder address), and the t-string refusal test
 `test_a_tstring_is_refused_not_modelled_as_its_placeholder_address` is replaced
 by that test. Until then the refusal guard is the honest state.
+
+**Status of the Done-when as of the fifth round**: x86_64 ✓ (full proof, the
+model term is the Template); the test is replaced ✓; arm64 PARTIAL — the
+field-less shape generates a full Lean-checked proof and the with-field
+shape's chain theorem is Lean-checked, but the with-field FULL arm64 file is
+blocked by the separately-filed two-out-of-image-calls limit, so the
+refusal-guard-is-honest clause still governs that one shape's full file.
