@@ -1387,6 +1387,7 @@ int        mojo_bytes_word_eq(int64_t w, MojoBytes *b);  /* w == b for a word of
 int        mojo_bytes_cmp(MojoBytes *a, MojoBytes *b);
 int        mojo_bytes_truthy(MojoBytes *b);
 char      *mojo_bytes_repr(MojoBytes *b);
+char      *mojo_set_bytes_slot_repr(const char *s);
 void       mojo_bytes_print(MojoBytes *b);
 MojoBytes *mojo_bytes_concat(MojoBytes *a, MojoBytes *b);
 MojoBytes *mojo_bytes_repeat(MojoBytes *b, int64_t n);

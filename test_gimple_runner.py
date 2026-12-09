@@ -20055,6 +20055,41 @@ main()
 """)
 
 
+def test_gimple_bytes_set_element_repr_matches_cpython():
+    """A bytes element of a set renders as bytes (`b'a'`), not as its slot's
+    never-written int word.
+
+    The emitted `_mojo_repr_set` had no tag-2 (bytes) arm, so a bytes slot fell
+    into `mojo_repr_int(val_i)`, which reads an uninitialised word (`{0, 0}`).
+    CPython prints `{b'a'}`. Only single-element sets are printed directly:
+    a multi-element set's iteration order is PYTHONHASHSEED-dependent on
+    CPython's side (see `test_gimple_set_param_container_kind_from_its_call_sites`).
+    The grown case (`_set_grow` replays the slots) is a set that has gone
+    through many adds before it is read.
+
+    The helper reports a mismatch by bumping `_FAIL` rather than raising, so
+    this asserts the counter did not move: under pytest that is the only way
+    the mismatch is visible.
+    """
+    global _FAIL
+    before = _FAIL
+    test_gimple_matches_cpython("gimple_bytes_set_element_repr", """\
+def main():
+    s = {b'a'}
+    print(s)
+    print(repr({b'x'}))
+    g = set()
+    for i in range(20):
+        g.add(b'k')
+        g.add(b'g' + str(i).encode())
+    print(len(g), b'k' in g)
+    print(len(repr(g)))
+
+main()
+""")
+    assert _FAIL == before, "bytes set element repr diverges from CPython"
+
+
 # Keep the existing main if present; append our test call via module globals not needed
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':

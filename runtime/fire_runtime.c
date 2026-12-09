@@ -3834,8 +3834,9 @@ char *mojo_repr_boxed(int64_t v)
         for (int64_t oi = 0; oi < st->used; oi++) {
             int64_t i = order[oi];
             if (oi > 0) acc = mojo_str_cat_free(acc, ", ");
-            /* each element by ITS tag: 0 an int, otherwise a string (quoted) */
+            /* each element by ITS tag: 0 an int, 2 bytes, otherwise a string */
             char *el = st->slots[i].tag == 0 ? mojo_repr_int(st->slots[i].val_i)
+                     : st->slots[i].tag == 2 ? mojo_set_bytes_slot_repr(st->slots[i].val_s)
                                              : mojo_repr_str(st->slots[i].val_s);
             acc = mojo_str_cat_free(acc, el);
         }
@@ -6892,6 +6893,17 @@ void mojo_bytes_print(MojoBytes *b)
     char *s = mojo_bytes_repr(b);
     fputs(s, stdout);
     free(s);
+}
+
+/* The repr of a tag-2 (bytes) SET slot: its NUL-terminated copy (`val_s`, the
+ * same lossy storage `mojo_set_val_bytes` re-materializes from) spelled as
+ * `b'...'`. Every compiled reader of a set slot renders a bytes element through
+ * this one function, so the emitted `_mojo_repr_set`, the registered-set arm of
+ * the str renderer and `mojo_set_print` cannot disagree on it. Returns a fresh
+ * string, like `mojo_bytes_repr`. */
+char *mojo_set_bytes_slot_repr(const char *s)
+{
+    return mojo_bytes_repr(mojo_bytes_from_cstr(s));
 }
 
 MojoBytes *mojo_bytes_concat(MojoBytes *a, MojoBytes *b)
@@ -11856,6 +11868,11 @@ void mojo_set_print(MojoSet *s)
         if (!first) printf(", ");
         if (sl->tag == 0) printf("%lld", (long long)sl->val_i);
         else if (sl->tag == 3) printf("None");
+        else if (sl->tag == 2) {
+            char *r = mojo_set_bytes_slot_repr(sl->val_s);
+            printf("%s", r);
+            free(r);
+        }
         else              printf("\"%s\"", sl->val_s);
         first = 0;
     }
