@@ -162,6 +162,65 @@ class FallbackCandidatesExcludeTheLedger(unittest.TestCase):
         self.assertNotIn(d.SELF_PATH, got)
 
 
+class FixtureExemptFileIsNotACiter(unittest.TestCase):
+    """`tools/test_swarm_rescue.py`'s doc paths are synthetic fixture DATA.
+
+    That file exists to test a survey whose premise is a doc that is NOT
+    on master, so its fixtures name hypothetical bug docs on purpose. A
+    textual walk cannot tell data from prose, so it counted those
+    fixtures as dangling citations and the ratchet went red on a tree
+    whose only "citations" from the file were the fixtures. The fix is
+    one named exemption in the walk, reason recorded beside it — not a
+    ceiling (that would lock non-citations in as debt and hide the next
+    real citation in the same file behind them), and not a pattern over
+    test files (a real citation in any other test file must still
+    count; `test_suite.py`'s negative controls stay in the walk for the
+    same reason).
+
+    The planted corpus is built stem-and-suffix joined at runtime,
+    because this file is scanned by the same walk and a literal doc path
+    here would be counted as a citation in THIS file. The control file
+    at a non-exempt path carries identical lines and MUST be counted in
+    both classes, or the exemption proves nothing.
+    """
+
+    def _plant(self, root, rel):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write('see ' + 'bugs/' + 'CODEGEN_foo' + '.md' + '\n')
+            f.write('see ' + 'CODEGEN_bar' + '.md' + '\n')
+
+    def test_exempt_fixture_file_is_not_counted_but_a_control_is(self):
+        exempt = 'tools/test_swarm_rescue.py'
+        control = 'tools/test_control_fixture.py'
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, 'bugs'))
+            self._plant(td, exempt)
+            self._plant(td, control)
+            # Force the filesystem fallback (as the candidates test above
+            # does): the temp root is not the tracked tree, so `git
+            # ls-files` there must not decide what gets scanned.
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                               128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                _have, _pref_doc, pref_file = d.find()
+                _bare_doc, bare_file = d.bare_find()
+        self.assertNotIn(exempt, pref_file,
+                         'fixture paths in the exempt file were counted '
+                         'as citations of deleted docs')
+        self.assertNotIn(exempt, bare_file,
+                         'bare fixture paths in the exempt file were '
+                         'counted as citations of deleted docs')
+        self.assertIn(('CODEGEN_foo' + '.md', 1), pref_file.get(control, []),
+                      'the identical prefixed line at a non-exempt path '
+                      'must still be counted')
+        self.assertIn(('CODEGEN_bar' + '.md', 2), bare_file.get(control, []),
+                      'the identical bare line at a non-exempt path must '
+                      'still be counted')
+
+
 # The hard-bug index is hand-maintained prose, so nothing but these two checks
 # ever compares it with the directory it indexes. Both were false at once on
 # 2026-10-29: nine of the names it cited were deleted docs, and three live docs
