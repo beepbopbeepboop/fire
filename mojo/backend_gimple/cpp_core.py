@@ -6498,6 +6498,13 @@ def _cpx_call_ident(gen, e) -> Ex:
     # linkage problem exists there.
     if _cpp_is_struct_ctor_call(gen, e):
         gen._cpp_ctor_struct_names.add(fname)
+        # The C unit must reflect every struct this body constructs: the
+        # `_mojo_getattr_<S>`/`_mojo_repr_<S>` helpers are gated on
+        # `_struct_allocs_needed` (module_gen._reflect_struct_names). The
+        # gimple path records it in `_lower_struct_constructor`; this path
+        # never did, so `s.tables[0].title` in a generator's caller hit the
+        # generic dispatch and raised AttributeError at run time.
+        gen._struct_allocs_needed.add(fname)
         class_attrs = gen._class_attrs.get(fname, {})
         field_map = gen.struct_field_types.get(fname, {})
         # …and every global this seed READS is registered with the preamble's
