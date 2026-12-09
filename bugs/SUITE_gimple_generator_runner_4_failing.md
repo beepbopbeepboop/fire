@@ -1,7 +1,9 @@
 # SUITE: test_gimple_generator_runner.py has failing cases on master
 
-Status (2026-12-09): **2 of the original 4 remain.** The file is 520 passed,
-2 failed on this branch (master before this change: 518 passed, 3 failed).
+Status (2026-12-09): **1 of the original 4 remains.** The dict-key fix
+below measured 520 passed, 2 failed on its branch (master before it:
+518 passed, 3 failed); the tagged nested-tuple-slot fix has since
+landed case 2 as well (see Landed), leaving case 4.
 
 ## Landed 2026-12-09 (fixed)
 
@@ -16,13 +18,18 @@ Status (2026-12-09): **2 of the original 4 remain.** The file is 520 passed,
   non-str key, and the get/subscript/set arms in `cpp_core.py` call the
   matching `mojo_dict_*_kw` twin. Pinned by the existing case and by
   `generator_int_key_dict_set_then_get` (set and get in one generator body).
+- `scan_opcodes_nested_tuple_slot` (case 2 below) is fixed. The nested
+  tuple slot was bound as the producer's private tagged pair list, so
+  printing it leaked the flat `[tag, word, ...]` layout and
+  destructuring it read those pairs as the tuple. The fix (`8ccdf68d0`,
+  merged in `f17e9ae71a`) converts the tagged box once at the unpack
+  site into an ordinary tuple (`mojo_tagged_tuple_unbox`). Pinned by
+  `nested_tuple_slot_prints_and_destructures_as_a_tuple` and the
+  neighbouring nested-slot cases in `test_gimple_generator_runner.py`,
+  and by case 2 itself.
 
 ## Still open
 
-- `scan_opcodes_nested_tuple_slot` (case 2 below): owned by
-  `bugs/CODEGEN_tagged_nested_tuple_slot_read_as_a_value.md`. That doc calls
-  the fix a design decision for the generator-tuple owner, so it is not done
-  here.
 - `cpp_fsutil_iter_files_walk_tree_glob_tree` (case 4 below): not fixed.
   Confirmed so far: `iter_files` in the case calls its `get_files` through
   a lambda wrapper (`get_files = (lambda *a, **k: _walk(*a, walk=_files, **k))`).
