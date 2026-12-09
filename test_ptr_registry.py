@@ -275,6 +275,25 @@ static void test_kinds_table(void) {
     mojo_list_free(v);
     assert(_reg_kinds.used == used0);
     mojo_list_free(z);
+    /* A plain append onto a list that HAS a kinds row must extend the row by
+     * the slot's own kind (the "plain append desyncs the kinds row" bug).
+     * Before the fix the row stayed "pp" while the list grew, so the next
+     * kinded append wrote its byte past the terminator and every reader
+     * (repr, sort, compare) saw slot 2 as an int. */
+    MojoList *s = mojo_list_new();
+    mojo_list_append_str(s, "a"); mojo_list_append_str(s, "bb");
+    mojo_list_set_kinds(s, "pp");
+    mojo_list_append_str(s, "ccc");
+    assert(mojo_list_get_kinds(s) && strcmp(mojo_list_get_kinds(s), "ppp") == 0);
+    assert(mojo_list_slot_kind(s, 2) == 'p');
+    mojo_list_append_kinded_int(s, 7);
+    assert(mojo_list_get_kinds(s) && strcmp(mojo_list_get_kinds(s), "pppi") == 0);
+    assert(mojo_list_slot_kind(s, 3) == 'i');
+    mojo_list_append_double(s, 2.5);
+    assert(mojo_list_get_kinds(s) && strcmp(mojo_list_get_kinds(s), "pppid") == 0);
+    assert(mojo_list_slot_kind(s, 4) == 'd');
+    assert(mojo_list_len(s) == 5);
+    mojo_list_free(s);
 }
 
 static void test_list_inline(void) {

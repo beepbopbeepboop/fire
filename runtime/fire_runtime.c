@@ -2817,6 +2817,8 @@ static char _slot_kind_derive(int64_t w, char prior)
     return prior;
 }
 
+static void _list_raw_push(MojoList *l, int64_t raw);
+
 static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
 {
     /* Append `raw` and extend the list's per-slot kinds string by `kind`.
@@ -2834,7 +2836,7 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
      * no description, so it creates no row: the list stays all-int. */
     _KindRow *cur = _kinds_row(addr);
     if (kind == 'i' && prior == 'i' && !(cur && cur->kinds)) {
-        mojo_list_append_int(l, raw);
+        _list_raw_push(l, raw);
         return;
     }
     int fresh = 0;
@@ -2866,7 +2868,7 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
     }
     buf[n] = kind;
     buf[n + 1] = '\0';
-    mojo_list_append_int(l, raw);
+    _list_raw_push(l, raw);
     r->kinds = buf;
     r->owned = 2;
     /* A string of 'i's only (an 'i' onto an empty list) is the fallback. */
@@ -5043,28 +5045,54 @@ static void _list_grow(MojoList *l)
     l->cap  = nc;
 }
 
-void mojo_list_append_int(MojoList *l, int64_t v)
+/* Store one slot word, and nothing else: the data half of every append.
+ * `_list_word_push` uses it directly, because it writes the row's byte for
+ * this slot itself; going through the public appender would extend the row
+ * a second time. */
+static void _list_raw_push(MojoList *l, int64_t raw)
 {
-    v = _int_slot_word(v);
+    raw = _int_slot_word(raw);
     mojo_require_mutable_list(l, "append");
     if (l->len == l->cap) _list_grow(l);
-    l->data[l->len++] = v;
+    l->data[l->len++] = raw;
+}
+
+/* A plain append of one slot of kind `kind`. A list with NO kinds row is all
+ * int by the row invariant, so the word goes in and no row is created (the
+ * hot path stays allocation-free). A list that HAS a row must describe the
+ * new slot too: otherwise the row falls behind the list, and the next kinded
+ * append writes its byte past the row's terminator (see the regression test
+ * in test_ptr_registry.py, kinds_table). */
+static void _list_append_described(MojoList *l, int64_t raw, char kind)
+{
+    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
+    if (r && r->kinds) {
+        _list_word_push(l, kind, raw, 'i');
+        return;
+    }
+    _list_raw_push(l, raw);
+}
+
+void mojo_list_append_int(MojoList *l, int64_t v)
+{
+    _list_append_described(l, v, 'i');
 }
 
 void mojo_list_append_double(MojoList *l, double v)
 {
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
-    mojo_list_append_int(l, bits);
+    _list_append_described(l, bits, 'd');
 }
 
 void mojo_list_append_str(MojoList *l, const char *v)
 {
-    mojo_list_append_int(l, (int64_t)(uintptr_t)v);
+    _list_append_described(l, (int64_t)(uintptr_t)v, 'p');
 }
 
-/* Append an INT with its kind recorded. `mojo_list_append_int` leaves the
- * kinds row alone (an int list needs none), but a list that MIXES ints with
+/* Append an INT with its kind recorded. `mojo_list_append_int` extends an
+ * existing row as 'i' but creates none (an int list needs none), and a list
+ * that MIXES ints with
  * strings — `d.keys()` over a dict whose keys include both domains — needs
  * the row to say which slots are ints, or a sort/compare/repr reads them by
  * the neighbour's kind. */
@@ -5506,7 +5534,7 @@ static void _mojo_list_insert_slot(MojoList *l, int64_t i, int64_t v, char kind)
     if (i < 0) i += n;
     if (i < 0) i = 0;
     if (i > n) i = n;
-    mojo_list_append_int(l, 0);      /* grow by exactly one slot */
+    _list_raw_push(l, 0);            /* grow by exactly one slot */
     for (int64_t k = n; k > i; --k)
         l->data[k] = l->data[k - 1];
     l->data[i] = v;
