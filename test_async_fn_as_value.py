@@ -360,6 +360,31 @@ async def agen(x):
             _ok, _detail = False, f"compile failed: {e}"
         check(_name, _ok, _detail)
 
+    # The same read for an async generator NESTED in an ordinary
+    # function: registered under its bare name in `_async_gen_api`, so
+    # the same redirect answers. Compile-text only, for the same
+    # `asyncio.run` limitation as the nested plain-async case above.
+    _nested_agen_src = """\
+def outer():
+    async def agen(x):
+        yield x
+
+    async def caller(x):
+        f = agen
+        return x
+"""
+    try:
+        _not_c, _not_cpp = gimple_codegen.compile_to_gimple_with_cpp(_nested_agen_src)
+        _nok = ('f = (int64_t)(intptr_t)(void *)'
+                '_mojoasyncgen_agen_start;' in _not_cpp
+                and '_root_globals.agen' not in _not_cpp)
+        _ndetail = "" if _nok else "nested async generator value in a " \
+            "coroutine body does not target _mojoasyncgen_agen_start"
+    except Exception as e:
+        _nok, _ndetail = False, f"compile failed: {e}"
+    check("nested_async_gen_value_in_coroutine_body_targets_start",
+          _nok, _ndetail)
+
     # The same value on the C side: an async generator used as an
     # ordinary function value in an ordinary function. It used to fall
     # through `_callable_value_symbol` (agen is in neither `_async_api`

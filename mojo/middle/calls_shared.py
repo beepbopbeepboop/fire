@@ -162,6 +162,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     _gen_api = getattr(gen, '_generator_api', None) or {}
     _async_api = getattr(gen, '_async_api', None) or {}
     _async_closure_api = getattr(gen, '_async_closure_api', None) or {}
+    _async_gen_api = getattr(gen, '_async_gen_api', None) or {}
     # `m.f` where `m` really is a MODULE alias (`_module_alias_names`, the set
     # the `import` statements populate and an ordinary `from X import name`
     # binding never does). Its answer is the MODULE's, and that is the only
@@ -183,6 +184,8 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         _is_gen = _def_name in _gen_api
         _is_async = _def_name in _async_api
         _is_closure_async = False
+        _is_agen = (_def_name in _async_gen_api
+                    and bool(_async_gen_api[_def_name].get('agen_word')))
     else:
         # A local shadows a module-level name, and a global shadows a function of
         # the same name — Python scoping decides both, for the BARE-NAME spelling.
@@ -209,11 +212,23 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         # defined nowhere (only `_mojoasync_<fn>_start` exists, in the
         # companion .cpp). Both are answered by the `<base>_start`
         # redirect below / in gen_module's `_funcptr_target`.
+        #
+        # A compiled async GENERATOR is the same shape in
+        # `_async_gen_api` (keyed by bare name): without recognising it
+        # here its value fell through to a literal 0 — a NULL callable
+        # word the consumer then called through — because an agen, like
+        # a generator, has no `func_return_types` entry under its own
+        # name. Only a word-yielding agen (`agen_word`) HAS a
+        # `<base>_start` value constructor to answer; a non-word one
+        # has none and keeps the fallthrough, exactly as its direct
+        # call-as-value lowering in emit_calls gates it.
         _is_async = _fname in _async_api
         _is_closure_async = (_as_str(getattr(gen, 'current_func_name', '')), _fname) in _async_closure_api
         if _is_closure_async:
             _is_async = True
-        if not _is_gen and not _is_async and _fname not in getattr(gen, 'func_return_types', ()):
+        _is_agen = (_fname in _async_gen_api
+                    and bool(_async_gen_api[_fname].get('agen_word')))
+        if not _is_gen and not _is_async and not _is_agen and _fname not in getattr(gen, 'func_return_types', ()):
             return None
         _c_name = gen._func_csym(_fname)
         if _fname in gen._c_names:
@@ -228,7 +243,9 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # `<base>_start/_is_done/_value/_destroy` in the companion .cpp), so
     # its value is likewise `<base>_start` — real Python's "calling an
     # async function constructs the coroutine object without running its
-    # body", which is exactly what `_start` does.
+    # body", which is exactly what `_start` does. A word-yielding async
+    # generator's value is likewise its `int64_t <base>_start`
+    # constructor (calling it mints the MojoAgen handle word).
     _target = _c_name
     if _is_gen:
         _target = f"{_gen_api[_def_name]['base']}_start"
@@ -236,6 +253,8 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         _target = f"{_async_closure_api[(_as_str(getattr(gen, 'current_func_name', '')), _fname)]['base']}_start"
     elif _is_async:
         _target = f"{_async_api[_def_name]['base']}_start"
+    elif _is_agen:
+        _target = f"{_async_gen_api[_def_name]['base']}_start"
     # A NESTED compiled async function that captures enclosing values,
     # used as a value (`return _ex`): its bare `<base>_start` takes the
     # captures as trailing arguments no call through the value can
@@ -326,6 +345,18 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
                               ('int64_t', _hsv)])
         return 'void *', gen._cast('void *', _vf)
     if cxx:
+        if _is_agen:
+            # The direct `(void *)<base>_start` spelling inside a
+            # coroutine body needs the agen constructor's extern ahead
+            # of the units, or a forward reference names an undeclared
+            # symbol — register it in the same `_cpp_agen_start_refs`
+            # block a direct agen call-as-value uses (its params are
+            # `(name, ctype)` pairs, the shape that block consumes).
+            _agen_refs = getattr(gen, '_cpp_agen_start_refs', None)
+            if _agen_refs is not None:
+                _agen_refs.setdefault(
+                    _async_gen_api[_def_name]['base'],
+                    list(_async_gen_api[_def_name].get('params') or []))
         return ('void *', f'(void *){_target}')
     gen._funcptr_builtins_needed.add(_c_name)
     return ('void *', f'_funcptr_{_c_name}')
