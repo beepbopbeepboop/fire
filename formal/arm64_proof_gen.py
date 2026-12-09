@@ -9548,6 +9548,28 @@ def _overflow_normal_path(words: dict, entry: int, func_end: int):
         start = nxt
 
 
+def _bl_is_same_image_call(words: dict, pc: int, func_entry: int,
+                           end: int) -> bool:
+    """True when the `BL` at `pc` calls a word inside `[func_entry, end)`.
+
+    ONE rule, read by both `_unfollowable_calls`' kind and
+    `_same_image_call_plan`'s again/outside split: a second copy of these
+    conditions is a second answer to the same question, and the two answers
+    drifted -- the plan called an UNLINKED `BL` a call back into the image.
+    A `BL` whose target is its OWN address is the unlinked form of a call to
+    an external symbol: the emitter leaves the branch's relocation for the
+    linker, so the bytes this walk reads carry offset 0 and `_branch_target`
+    answers `pc`.  The linked image has the real target outside the function
+    (measured: the stack-floor trap's `BL` to the runtime's write helper,
+    `bl .` here and `0x100058718` after link), and no program in this image
+    calls itself through a `BL` to its own address, so it is an opaque call,
+    not a same-image one.  A `BL` with no decodable target answers False with
+    it.
+    """
+    tgt = _branch_target(words, pc)
+    return tgt is not None and tgt != pc and func_entry <= tgt < end
+
+
 def _unfollowable_calls(code: bytes, base: int, func_entry: int,
                         func_end: int) -> list:
     """Every `BL` in `[func_entry, func_end)` the CFG walk cannot follow, in
@@ -9611,7 +9633,12 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         nxt = by_start.get(pc + 4)
         if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
             continue                                   # bounded stop: no return
-        kind = ("opaque" if not (func_entry <= tgt < end) else "intralocal")
+        # The kind is `_bl_is_same_image_call`'s answer -- the ONE rule for
+        # "same image or not", which `_same_image_call_plan`'s again/outside
+        # split also reads, so the two cannot answer differently.
+        kind = ("intralocal"
+                if _bl_is_same_image_call(words, pc, func_entry, end)
+                else "opaque")
         out.append({"kind": kind, "pc": pc, "target": tgt, "func_end": end})
     return out
 
@@ -9701,11 +9728,13 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             # a `BL` out of it is a call the model stops at — which is the
             # halt-address family's own question, decided by `_unfollowable_calls`
             # above. Saying "recursion" about a `printf` sends a reader after a
-            # program that has none.
+            # program that has none.  The split reads `_bl_is_same_image_call`,
+            # the ONE rule: an UNLINKED `BL` (a `printf`, whose relocation the
+            # linker fills) targets a word outside the image, so it is an
+            # OUT-of-image call, not one back into this image.
             again, outside = [], []
             for pc in inner:
-                tgt = _branch_target(words, pc)
-                (again if (tgt is not None and func_entry <= tgt < end)
+                (again if _bl_is_same_image_call(words, pc, func_entry, end)
                  else outside).append(pc)
             what = []
             if again:
@@ -12114,7 +12143,10 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # path.  `ret_to` is what carries it: every `RET` the walk reaches
             # below this point jumps there, and the walk carries on into the
             # caller's own code.
-            if _is_intralocal(entry):
+            # A `BL` to its own address is an unresolved external call (see
+            # `_unfollowable_calls`), never a same-image call, so it is not
+            # offered to the same-image arm; it reaches the trap stop below.
+            if entry != bl_pc and _is_intralocal(entry):
                 if not (_intra_returns and bl_pc in _intra_returns):
                     # A same-image call the plan declined.  Refused by name here
                     # rather than left to fall into the recursion arm below,
