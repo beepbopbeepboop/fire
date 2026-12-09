@@ -766,6 +766,55 @@ class DiscardedCalls(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'main'), 'int')
 
 
+class SpreadArguments(unittest.TestCase):
+    """A `*`/`**` spread in a call is not an argument of its own (bugs/GIR_type_solver.md 2.3).
+
+    The parser puts a spread in the same `e.args` list as the positional expressions, and the
+    summarizer flowed every entry as one argument: the spread got a positional parameter of its
+    OWN, every later positional moved up by one, and the type that flowed was the CONTAINER's.
+    `def pick(first, second): return first` called `pick(*xs)` with `xs = [1, 2]` therefore came
+    out `list[int]` where it returns `int` — a wrong concrete answer, not an imprecise one. In an
+    import-cycle back-edge that answer is FROZEN as the return ctype, so the caller read an
+    `int64_t` word as a `MojoList *` (the crash in `test_import_cycle_sigs.py`'s spread case)."""
+
+    def test_a_star_spread_is_not_a_positional_argument(self):
+        # Before the fix: 'list[int]' — the container flowed where its element does.
+        src = ('def pick(first, second):\n    return first\n'
+               'def f():\n    xs = [1, 2]\n    return pick(*xs)\n')
+        self.assertIsNone(_ret({'main': src}, 'f'))
+
+    def test_a_double_star_spread_is_not_a_positional_argument(self):
+        # Before the fix: `tail`'s second parameter took the DICT's type, so the answer was
+        # 'dict[str, float]' for a function that returns `2.5`.
+        src = ('def tail(first, second):\n    return second\n'
+               'def f():\n    return tail(1, **{"second": 2.5})\n')
+        self.assertIsNone(_ret({'main': src}, 'f'))
+
+    def test_a_positional_before_the_star_still_flows(self):
+        src = ('def head(first, rest):\n    return first\n'
+               'def f():\n    return head("s", *[1, 2])\n')
+        self.assertEqual(_ret({'main': src}, 'f'), 'str')
+
+    def test_a_keyword_after_the_star_still_flows_by_name(self):
+        src = ('def g(first, second):\n    return second\n'
+               'def f():\n    return g(*[1], second="s")\n')
+        self.assertEqual(_ret({'main': src}, 'f'), 'str')
+
+    def test_a_positional_after_the_star_does_not_name_a_parameter(self):
+        # `g(*xs, y)` places `y` at an arity only the run time knows: the str must not
+        # become g's first parameter.
+        src = ('def g(first, second):\n    return first\n'
+               'def f():\n    xs = [1, 2]\n    return g(*xs, "s")\n')
+        self.assertIsNone(_ret({'main': src}, 'f'))
+
+    def test_the_operand_of_a_spread_is_still_evaluated(self):
+        # `pick(*make(2.5))`: the call inside the spread keeps its own argument flows.
+        src = ('def make(v):\n    return [v, v]\n'
+               'def pick(first, second):\n    return second\n'
+               'def f():\n    return pick(*make(2.5))\n')
+        self.assertEqual(_ret({'main': src}, 'make'), 'list[float]')
+
+
 class ShadowReportMatching(unittest.TestCase):
     """`tools/tsolve_report.py` (stage S2): a solver row is matched to the backend symbol it names.
 

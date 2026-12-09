@@ -165,7 +165,7 @@ Rules for statements, all producing flows:
 | body can fall off the end | `const(NONE)` → ret (fall-off = last statement is not `return`/`raise`) |
 | `self.f = e` in a method | `term(e)` → class field f |
 | class-level `f: T` | `const(T)` → field f, pinned |
-| call `f(a0, a1, k=a2)` to a resolved FuncKey | `term(ai)` → param i (by position, keywords by name; `*args`/`**kw` ignored) |
+| call `f(a0, a1, k=a2)` to a resolved FuncKey | `term(ai)` → param i (by position, keywords by name). A `*`/`**` SPREAD is not an argument: its operand is evaluated and contributes no flow, and a spread ends positional assignment (`f(*a, x)` puts `x` at an arity only the run time knows) — see Status 2026-12-09 |
 
 Inside the then-branch of `if isinstance(n, C):`, an `IdentExpr` `n` summarizes as
 `narrow(C)`. That evaluates to `struct_of(C)` when C is a closure class, else `dyn`.
@@ -316,7 +316,9 @@ The doc is the roadmap for `mojo/tsolve` and is deleted only when S6 lands;
 until then each stage has its own acceptance, in order:
 
 - **S1 (landed):** `python3 test_import_cycle_sigs.py` passes — an import-cycle
-  back-edge gets the solver's return type, output matches python, no conflicts.
+  back-edge gets the solver's return type, output matches python, no conflicts;
+  its second case (2026-12-09) also proves a definition reached through a `*`
+  spread does not freeze the spread's container type.
 - **S2:** the shadow report agrees with the backend on BOTH corpora it names,
   with CONFLICT = 0 (the report's exit code is the gate):
   `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (no artifact
@@ -458,3 +460,32 @@ until then each stage has its own acceptance, in order:
     `tools/c_oracle.py check`, then the four `_gmp_infer_return_types*` passes deleted in favour
     of seeding `_home_def_return_types` from the solution. The self-host half of the S2 gate
     (the 7 renamed SOLVER ONLY rows, the 925 NOT EMITTED) still waits on a bootstrap dump.
+- 2026-12-09 (S2): a spread argument is not an argument — the summarizer bug behind a wrong
+  FROZEN return type. §2.3's rule is "`*args`/`**kw` ignored", but the parser puts a spread in
+  the same `e.args` list as the positional expressions (`UnaryOp` with op `*`/`**`), and the
+  summarizer flowed every entry as one positional argument. So the spread got a parameter of its
+  own, every later positional moved up by one, and the type that flowed was the CONTAINER's.
+  `def pick(first, second): return first` called `pick(*xs)` with `xs = [1, 2]` was explained as
+  `list[int]` where it returns `int`: a wrong concrete answer, not an imprecise one. S1 makes
+  that answer the definition's return ctype (`emit_funcs._early_return_decision` freezes it), so
+  a three-module cycle with `call_it` returning `pick(*xs)` emitted `MojoList *` for an
+  `int64_t` word and SIGSEGV'd inside `_mojo_repr_list` (python prints `1`).
+  - Fix: one `_Summarizer._call_arguments` builds every call shape's arguments (`_call` used to
+    build the list three times and pass raw `e.args` to builtins). A spread's operand is still
+    evaluated (a call inside it keeps its flows); the spread itself flows nowhere, a `*` ends
+    positional assignment, and keyword arguments stay by name. The helper returns a `_CallArgs`
+    (plain class; no tuple unpacking, per the self-hostable-code rule).
+  - Tests: `test_tsolve.py::SpreadArguments` (six rows; three fail before the fix — the star, the
+    double-star, and a positional after the star), and `test_import_cycle_sigs.py` grew a second
+    case, the cycle above: it fails before the fix with exit 139 and `early a.call_it MojoList *`,
+    and passes after (output matches python, no container frozen, no conflict/weak).
+  - Measurement: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` — **MATCH 287
+    (was 286), CONFLICT 0** (the gate), ERASED 12 → 11. The row is
+    `funcs/28_star_double_star_unpack.py:label`, whose `label("n", **{"tail": "t"})` call put the
+    dict's type into `sep`; it now answers `str` (all three parameters get it by position or
+    default). The other spread-shaped corpus rows (`wrap`/`describe` in `params/20`,
+    `repeat_text` in `params/04`) stay ERASED because their remaining `dyn` is the arithmetic
+    join (`(text + sep) * count`, `text * times`: `str * int` is still `join`), not the spread.
+  - Deliberately not done: flowing `elem(xs)` to the parameters a known-length spread could fill
+    would be a sound over-approximation and would decide `pick(*xs)` again, but it is a change to
+    the §2.3 rule (its own test), not part of making the implementation match it.
