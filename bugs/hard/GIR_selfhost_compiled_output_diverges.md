@@ -708,31 +708,6 @@ recurs, capture `log show --predicate 'process == "kernel"'` for the minute of t
    registry/address reuse), so its first step is the arena and the `free` dispatch with collection disabled and
    `test_runtime_diff.py` / the bootstrap byte-identity check green, then collection behind an env switch.
 
-## Status 2026-12-09 (a conservative GC is always on; the unpack ValueError is fixed; the full dump has not finished yet)
-
-- **Landed (see `doc/GC.md`):** the conservative mark-sweep collector (`runtime/fire_gc.inc`), on by default (`MOJO_GC=0` off).
-  Knobs: `MOJO_GC_MB`, `MOJO_GC_FACTOR` (default 2: the next collection waits for max(`MOJO_GC_MB`, 2 x live bytes)),
-  `MOJO_GC_STRESS=n`, `MOJO_GC_POISON=1` (swept blocks are filled with 0xDD and kept; a later use aborts with a backtrace and the
-  collection number that swept it), `MOJO_GC_ZERO=0`. Crash handler with a frame-pointer backtrace on a 64 KB alternate stack
-  (stack overflows used to kill the debugger's command flow). `mojo_coro_outer_sp()` bounds a parked coroutine's stack.
-  `fire_compiler._scan_yield_bearing` carries an on-path set so a cyclic walk (it reaches `Type`, where `I64.cls is I64`) ends.
-- **Measured:** at factor 1, 72% of the wall clock of `./mojo --dump-full ../fire.py` was collecting; factor 2 brings it to ~44%.
-  The 260-minute run g16 (real frees, no crash) reached collection #166 at 12.7 GB live (186M objects), still growing, and was
-  killed by its time limit. So the collector is not the wall any more; the live set is.
-- **Fixed:** `ValueError: not enough values to unpack (expected 2, got 0)` in `mojo.middle.module_shared` and
-  `mojo.backend_gimple.module_gen` (commit `527cb4bef`). `emit_calls._lower_call`/`_lower_named_call` tested tuple-valued arms
-  with `is not None`; an untyped None is the erased word 0 in the compiled compiler, so the arm returned 0 and the generated
-  wrapper's `a, b = ...` failed (the call was `load_module(...)` at `module_shared.py:760`). 29 sites now test truthiness.
-  Method: the unpack site was found in the disassembly (the generated `GimpleGen__lower_call` wrapper unpacks the callee's
-  result), a probe wrapper named the call, and the one-minute `./mojo --dump ../mojo/middle/module_shared.py` reproduced it
-  after each rebuild. Both modules now dump clean.
-- **Still open:** (a) the full `--dump-full ../fire.py` (run g17 is in progress); (b) the live set grows to >12 GB: 85M lists,
-  7M dicts and 135M small strings are live that the AST does not need, so something keeps them reachable (the conservative scan
-  of stale stack/registers and the `_AST_FIELD_NAMES` cache, 3,588 entries against ~100 AST classes and a `type(node)` key that
-  returned a wrong list once, are the first suspects); (c) a premature free seen under `MOJO_GC_POISON=1` in
-  `overload_suffix_for` (g8): rerun poisoned to read the sweeping collection from the tombstone; (d) stage 3, `bootstrap-verify`
-  and `bootstrap-validate` have not run on the GC build.
-
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min

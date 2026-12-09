@@ -180,15 +180,6 @@ _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_runtime.c'),
     os.path.join('runtime', 'fire_metal.h'),
     os.path.join('runtime', 'fire_metal.m'),
-    # Textually included into fire_runtime.c / every emitted unit, so an edit changes the object
-    # whose key names only fire_runtime.c: the redirect header, the collector, the regex engine,
-    # and the coroutine units that include the redirect header.
-    os.path.join('runtime', 'fire_alloc_census.h'),
-    os.path.join('runtime', 'fire_gc.inc'),
-    os.path.join('runtime', 'fire_re_engine.inc'),
-    os.path.join('runtime', 'fire_coro.c'),
-    os.path.join('runtime', 'fire_coro_gen.c'),
-    os.path.join('runtime', 'fire_async_sched.c'),
 ]
 
 # In-process hit/miss instrumentation (and reset for tests).

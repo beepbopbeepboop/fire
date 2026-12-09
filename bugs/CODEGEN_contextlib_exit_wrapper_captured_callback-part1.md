@@ -1,0 +1,169 @@
+# CODEGEN_contextlib_exit_wrapper_captured_callback-part1: constructing an imported stdlib class inside a compiled coroutine body
+
+Part 1 of the replan of `bugs/hard/CODEGEN_contextlib_exit_wrapper_captured_callback.md`.
+The original doc's `_exit_wrapper` shape (a sync factory returning a nested
+`async def` that awaits a captured callable) is already landed (commits
+c72e611cf, 307bacb04, 34c22b86f; `test_async_fn_as_value.py`,
+`test_await_callable_param.py`, `test_await_captured_callable.py` all pass).
+This part is what remains between that shape and the real
+`contextlib.AsyncExitStack` code path.
+
+## Goal
+
+A compiled coroutine body may construct a class imported from another module
+(`AsyncExitStack()` with `from contextlib import AsyncExitStack`) instead of
+refusing it as an unresolved callee.
+
+## Current behaviour (measured 2026-12-09)
+
+```python
+import asyncio
+from contextlib import AsyncExitStack
+
+async def on_exit(tag, code):
+    print("exited", tag, code)
+
+async def run_one():
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(on_exit, "x", 7)
+        print("body")
+
+def main():
+    asyncio.run(run_one())
+```
+
+`MOJO_CORO=cpp` refuses the whole module, falling back to source:
+
+```
+run_one: a call to unresolved callee 'AsyncExitStack(...)' is not supported
+in a compiled generator/coroutine body (...)
+```
+
+The refusal is raised at `mojo/backend_gimple/cpp_core.py` (~line 6930, the
+end of the callee resolution in the coroutine-body call lowering). Its own
+comment names this exact gap: a foreign-module struct constructor
+(`Pair(name, value)`) "isn't in THIS module's struct_field_types and the ctor
+branch above can't fire".
+
+## Root cause
+
+The coroutine-body ctor branch resolves a constructor only through the
+current module's `struct_field_types`. A class defined in an imported module
+(here `contextlib.AsyncExitStack`, a plain Python class whose base
+`_BaseExitStack` is also foreign) is not in that table, so the call falls
+through to the refusal.
+
+## Acceptance
+
+- The test below passes: the program prints `body` then `exited x 7`, the same
+  as CPython.
+- No new refusal is introduced for the same-module struct constructor case.
+
+## Next step
+
+1. Find where the ctor branch consults `struct_field_types` for the current
+   module (grep `_cpp_exc_ctor_value` and the ctor branch just above the
+   refusal in `cpp_core.py`).
+2. Make the lookup also consult the imported module's class table (the same
+   mechanism that resolves a cross-module call to a known imported function),
+   so a foreign class's constructor is recognised as a constructor, not a
+   bare C identifier.
+3. Re-run the test. If the next refusal names a method of `AsyncExitStack`
+   (`push_async_callback`, `__aenter__`/`__aexit__`), that is a separate
+   shape: file it as the next part rather than widening this one.
+
+## Done when
+
+Quick test (cheap: 0.0 GB, a few seconds, one program through the async harness):
+
+```
+python3 test_await_imported_class_ctor.py
+```
+
+It exits 0 with `1 passed, 0 failed` when fixed. It is currently red, which is
+the reproduction; it is not registered in `tools/suite.py`.
+
+## Status (2026-12-09): planning round — the next step is blocked on a decision
+
+Nothing landed in code. The guide below replaces the Next step above, whose
+step 2 rests on a premise that measurement disproved.
+
+### Measured
+
+- `python3 test_await_imported_class_ctor.py` → red, refusal text as quoted
+  above (raised at `mojo/backend_gimple/cpp_core.py` ~6945, after the
+  `_cpp_exc_ctor_value` branch ~6926).
+- The coroutine ctor branch is `_cpp_is_struct_ctor_call`
+  (`cpp_core.py` 389-398): it fires only when `e.func.name in
+  gen.struct_field_types`. Its caller is at `cpp_core.py` ~6512.
+- Same program, plain (non-async) function, through
+  `gimple_codegen.compile_to_gimple_with_cpp` (do_imports=False): NO refusal;
+  C output is 26107 bytes. The ordinary path lowers `AsyncExitStack()` through
+  `mojo/backend_gimple/emit_calls.py:10748` `_lower_opaque_ctor`, which emits
+  an OPAQUE value (the args, first one as int64_t). A coroutine body must not
+  copy that: it would produce a non-object and every later method call would
+  fail at run time.
+- The same async program with `do_imports=True`: STILL refused with the same
+  message. So the class is not in `struct_field_types` even when imports are
+  inlined. Cause: `gimple_codegen.py:7973` `_dep_sources_texts` deliberately
+  skips stdlib sources ("cas.stdlib_fingerprint() already covers every stdlib
+  file"), and `contextlib` is a stdlib module. There is no imported class
+  table to consult in either pipeline; the premise of Next step 2 is wrong.
+- The acceptance output (`body` / `exited x 7`) also needs
+  `stack.push_async_callback(...)` and the `async with` protocol
+  (`__aenter__`/`__aexit__`) on the constructed object. Next step 3 predicted
+  this; it is certain, not a contingency. So the constructor alone cannot turn
+  the quick test green.
+
+### Decision needed (the user's, or the controller's)
+
+How does a compiled coroutine body hold an instance of a STDLIB class whose
+definition is not inlined?
+
+- **A. Inline the stdlib class into the TU.** Let `_dep_sources_texts` /
+  `do_imports` pull `contextlib` (and its base `_BaseExitStack`) in as
+  ordinary structs, so the existing struct ctor, method, and `__aexit__`
+  paths apply. Cost: stdlib code is compiled into every user TU that touches
+  it; the CAS key must then fingerprint those stdlib files, which
+  `_dep_sources_texts` currently excludes on purpose. Needs a measured
+  byte-size and compile-time reading before committing to it.
+- **B. Cross-TU class ABI.** The stdlib dylib exports the class's `__init__`
+  and method symbols, and the coroutine emitter calls them through a declared
+  layout read from the module's struct table (the `_struct_method_csym` route).
+  Smaller TU, but it needs a new artifact (the exported layout) and a
+  stable-ABI promise for stdlib classes.
+- **C. Keep it refused, permanently.** Accept that stdlib class construction in
+  coroutines stays an honest refusal, and retarget the quick test at the
+  source-fallback result. Cheapest, and it makes the bug a known limit rather
+  than a fix. The doc's acceptance would then be rewritten, not met.
+
+**Recommendation: A, after one measurement.** Compile a single-TU program with
+`contextlib` inlined and record C size and wall time against the current
+baseline. If the cost is small, A is the only option that gives real object
+semantics with no new ABI. If it is large, B. C is the fallback only if the
+user rules out both.
+
+### Implementation plan (once A or B is chosen)
+
+Part 1 — constructor: teach the coroutine ctor branch (`cpp_core.py` ~6512) to
+recognise a constructor of a class whose struct entry arrives from the chosen
+mechanism; keep the refusal (~6945) for every class still absent. Same-module
+constructor behaviour must not change.
+
+Part 2 — methods of the foreign class (`push_async_callback`, `__aenter__`,
+`__aexit__`). This is the NEXT PART, filed separately once Part 1 lands, per
+Next step 3. Do not widen Part 1 to cover it.
+
+Tests:
+- `test_await_imported_class_ctor.py` (the Done-when test): passes only when
+  Parts 1 and 2 are both in.
+- A same-module constructor regression test, in the same file or next to
+  `test_await_captured_callable.py`, showing the same-module ctor still lowers.
+- For Part 1 alone: a test asserting that a foreign class whose table is not
+  available still refuses with the current message (the honest-refusal
+  guard), so the refusal cannot be silently removed.
+
+Gate note: the integrator runs `compile_stdlib.py` / `build_stdlib_dylib.py`
+for any change that touches `cpp_core.py` or `gimple_codegen.py`, and the
+`skip <module>:` count must not rise (option A changes what stdlib modules
+are inlined, so it will be the first place that count moves).

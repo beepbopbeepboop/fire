@@ -222,7 +222,6 @@ _RUNTIME_FUNCS: dict[str, str] = {
     'mojo_set_iter_next':         'int',
     'mojo_set_iter_val_int':      'int64_t',
     'mojo_set_iter_val_str':      'char *',
-    'mojo_set_iter_val_boxed':    'int64_t',
     'mojo_set_iter_free':         'void',
     # string
     'mojo_str_new':               'MojoStr *',
@@ -1230,18 +1229,6 @@ class GimpleGen:
         # generator, concatenated into self.generated_cpp at the end of
         # gen_module once the common preamble is known.
         self._generator_cpp_units: list[str] = []
-        # String literals THIS module's cpp companion units emit as WORDS
-        # (a yielded value, a dict-literal key, a signature default, an
-        # exception message), recorded by `_cpp_note_str_literal`
-        # (cpp_core.py) at each emission site. A bare __TEXT literal is "an
-        # integer" to `mojo_boxed_is_str` -- sound by provenance: a registered
-        # literal or a live heap block -- so one of these literals that reaches
-        # a container repr or a dict/set kind test prints as its own ADDRESS in
-        # decimal instead of its text. `_gmp_emit_generator_cpp_units`
-        # registers the whole set with the runtime at startup
-        # (`_mojogen_str_pool_reg`), the companion unit's mirror of the
-        # ordinary path's `_str_pool` / `__mojo_register_str_pool`.
-        self._cpp_str_literals: set[str] = set()
         # C temp-var name (as returned by _lower_call's `<base>_start ()`
         # construction) -> that generator's _generator_api entry — lets any
         # later consumer of the resulting 'MojoGenerator *' value (a `for`
@@ -2886,17 +2873,6 @@ class GimpleGen:
         # (see emit_resolve). Without it such a unit would have to refuse to
         # name a shim at all, which is the wrong answer for an inline import.
         self._elem_repr_hosted: bool = False
-        # The structs a SET OF STRUCT VALUES asked for an
-        # `_mojo_struct_eq_<Struct>` comparator (`gmp.struct_set_eq_shim`
-        # records here when it names one), plus the concrete `__eq__` symbol
-        # each one wraps. Same contract as `_elem_repr_needed`: the name is
-        # written into the generated C at the call site, so the emission is
-        # driven from this set rather than re-deriving "which struct has a
-        # value equality" at preamble time. `_struct_set_hosted` is the
-        # inline-import twin of `_elem_repr_hosted`.
-        self._struct_set_eq_needed: set = set()
-        self._struct_set_eq_csym: dict[str, str] = {}
-        self._struct_set_hosted: bool = False
         self._dict_nested_val_types: dict[str, str] = {}
         self._captures: dict[str, str] = {}
         # Phase 4 (same doc, same pattern): per-top-level-statement
@@ -3292,13 +3268,6 @@ class GimpleGen:
         # `_char_to_cstr`'s word_ok branch, the one consumer.
         self._fresh_str_tmps: set = set()  # see emit_infra._emit_str_cat
         self._fresh_vals: set = set()  # see emit_infra.is_fresh_container_operand
-        # `current_func_name` -> whether every `return` of that struct's
-        # `__repr__` so far handed back a FRESH string. The repr shim reads it
-        # to decide if the user's result is ours to free (module_gen's
-        # `_repr_shim_tail`). Keyed by the method's own C-side function name;
-        # ANDed by `_gen_stmt_ReturnStmt`, so a single non-fresh path (a
-        # literal, a field, a bare `return`) keeps the whole method unowned.
-        self._repr_returns_fresh: dict = {}
         # TEMP names holding a FRESH CLOSURE a vetted call returned (the
         # caller-side counterpart of `_closure_vals`'s local lambdas): the callee
         # passed returns_fresh_closure, so the local bound to the result may own
@@ -4232,7 +4201,6 @@ class GimpleGen:
         '_mojo_dispatch_is_dataclass': ('int',     ['void *']),
         '_mojo_dispatch_shallow_copy': ('int64_t', ['void *']),
         '_mojo_dispatch_repr':       ('char *',    ['void *']),
-        '_mojo_dispatch_repr_owned': ('char *',    ['void *']),
         '_mojo_repr_list':           ('char *',    ['MojoList *']),
         'mojo_repr_list_doubles':    ('char *',    ['MojoList *']),
         'mojo_repr_list_ints':       ('char *',    ['MojoList *']),
@@ -6260,8 +6228,6 @@ class GimpleGen:
         return gcc_._cpp_hoist_walrus_decls(self, expr, declared, indent)
     def _cpp_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_stmt(self, s, declared, indent)
-    def _cpp_stmt_dispatch(self, s, declared: dict, indent: str) -> list[Instr]:
-        return gcc_._cpp_stmt_dispatch(self, s, declared, indent)
     def _cpp_with_stmt(self, s, declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_with_stmt(self, s, declared, indent)
     def _cpp_for_generator_delegate(self, target, call: 'CallExpr', body: list, declared: dict, indent: str, index_var: str=None, index_start_expr: str='0') -> list[Instr]:
@@ -6290,8 +6256,8 @@ class GimpleGen:
         return gca._cpp_struct_ptr_local(self, name)
     def _cpp_is_callable_value_expr(self, node) -> bool:
         return gca._cpp_is_callable_value_expr(self, node)
-    def _cpp_dict_key_access(self, idx_node, idx_cpp: str) -> tuple[str, str]:
-        return gca._cpp_dict_key_access(self, idx_node, idx_cpp)
+    def _cpp_dict_key_expr(self, idx_node, idx_cpp: str) -> str:
+        return gca._cpp_dict_key_expr(self, idx_node, idx_cpp)
     def _cpp_fresh_name(self, prefix: str='_mg_t') -> str:
         return gca._cpp_fresh_name(self, prefix)
     def _cpp_stmt_with_break_flag(self, s, declared: dict, indent: str, brk_var: str) -> list[Instr]:
@@ -6904,8 +6870,6 @@ class GimpleGen:
         return grsl._refine_generic_return_type(self, info, module_src, g, mangled_type_args, arg_count, materialize=materialize)
     def _ensure_generic_struct(self, base_name: str, type_args: list) -> str | None:
         return grsl._ensure_generic_struct(self, base_name, type_args)
-    def _materialize_generic_struct_mentions(self, ann: str) -> str:
-        return grsl._materialize_generic_struct_mentions(self, ann)
     def _elaborate_generic_struct_call(self, node: CallExpr):
         return grsl._elaborate_generic_struct_call(self, node)
     def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None):
@@ -7382,16 +7346,15 @@ def _write_tsolve_ledger(gen) -> None:
     path = os.environ.get('FIRE_TSOLVE_LEDGER', '')
     if not path:
         return
-    counts = {'early': 0, 'conflict': 0, 'undecided': 0, 'shadow': 0, 'adopted': 0}
+    counts = {'early': 0, 'conflict': 0, 'undecided': 0, 'shadow': 0}
     with open(path, 'w') as f:
         for line in gen._tsolve_ledger:
             kind = line.split(' ', 1)[0]
             if kind in counts:
                 counts[kind] += 1
             f.write(line + '\n')
-        f.write('summary early=%d conflict=%d undecided=%d shadow=%d adopted=%d\n'
-                % (counts['early'], counts['conflict'], counts['undecided'], counts['shadow'],
-                   counts['adopted']))
+        f.write('summary early=%d conflict=%d undecided=%d shadow=%d\n'
+                % (counts['early'], counts['conflict'], counts['undecided'], counts['shadow']))
 
 
 def coro_lower_imported(stmts: list, call_stmts: list, module_name: str, abspath: str) -> list:

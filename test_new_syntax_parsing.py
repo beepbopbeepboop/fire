@@ -972,13 +972,6 @@ def test_string_default_ends_its_sub_stream():
     signal.setitimer(signal.ITIMER_REAL, 5.0)
     try:
         stmts = _parse('def f[S: StringLiteral = "x"]() -> Int:\n    return 1\n')
-        # The unannotated spelling, and the same default after another
-        # bracket parameter: same re-parsed sub-stream, same EOF
-        # requirement (rescued from the unlanded
-        # fix-rescue-diagnostics-binding-deferrals-part2 branch, whose
-        # EOF fix and annotated-spelling test are already on master).
-        stmts_unann = _parse('def f[s = "x"]():\n    pass\n')
-        stmts_after = _parse('def g[T, s = "x"](a: Int):\n    pass\n')
         hung = False
     except _Hang:
         hung = True
@@ -1008,15 +1001,6 @@ def test_string_default_ends_its_sub_stream():
     check("adjacent_string_defaults_concatenate",
           isinstance(ab_default, N.StringLiteral) and ab_default.value == 'ab',
           repr(ab_default))
-    # The unannotated spelling keeps its default too, not just parses.
-    unann_default = (_named(stmts_unann, 'f').comptime_param_defaults or {}).get('s')
-    check("bracket_default_string_is_a_string_literal",
-          isinstance(unann_default, N.StringLiteral) and unann_default.value == 'x',
-          repr(unann_default))
-    after_default = (_named(stmts_after, 'g').comptime_param_defaults or {}).get('s')
-    check("bracket_default_string_after_a_name_is_a_string_literal",
-          isinstance(after_default, N.StringLiteral) and after_default.value == 'x',
-          repr(after_default))
 
 
 def run_tests():

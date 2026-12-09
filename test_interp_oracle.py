@@ -509,38 +509,6 @@ def main():
     print(-(2 ** 63))
     print(~(2 ** 40))
 ''',
-    # `index` on a MISS raises ValueError in CPython; the compiled path used to
-    # answer -1 with exit 0; the fix is mojo_index_or_raise.
-    # The interpreter always raised, so this is the case where the two engines
-    # disagreed and the compiled one was wrong. `find` keeps answering -1 in
-    # the same program, so the split between the two is pinned too.
-    "index_miss_raises_and_find_answers_minus_one": '''\
-def main():
-    lst = [1, 2, 3]
-    try:
-        print(lst.index(9))
-    except ValueError:
-        print("list miss raised")
-    s = "abc"
-    try:
-        print(s.index("z"))
-    except ValueError:
-        print("str miss raised")
-    print(s.find("z"))
-    print(lst.index(2))
-''',
-    # `rindex` on a MISS raises ValueError in CPython, as `index` does; the
-    # compiled path answered -1 (it shared rfind's helper). `rfind` keeps -1.
-    "rindex_miss_raises_and_rfind_answers_minus_one": '''\
-def main():
-    s = "abcabc"
-    try:
-        print(s.rindex("z"))
-    except ValueError:
-        print("str rindex miss raised")
-    print(s.rfind("z"))
-    print(s.rindex("b"))
-''',
 }
 
 # Shapes CPython CANNOT EXPRESS, so the corpus above cannot hold them: a

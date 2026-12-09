@@ -479,22 +479,6 @@ class _Pending:
         self.stmts: list = stmts
 
 
-class _CallArgs:
-    """One call's arguments, split by what can flow to a parameter (2.3).
-
-    `args`/`nodes` are the POSITIONAL terms and their expression nodes, aligned;
-    `names`/`kwvals` are the keyword names and their terms. A `*`/`**` spread is
-    in neither: it is not an argument (see `_Summarizer._call_arguments`). A
-    plain class rather than a tuple because `mojo/tsolve` is self-hosted code
-    and tuple unpacking is not part of the subset it may use (2)."""
-
-    def __init__(self, args: list, nodes: list, names: list, kwvals: list):
-        self.args: list = args
-        self.nodes: list = nodes
-        self.names: list = names
-        self.kwvals: list = kwvals
-
-
 class _Summarizer:
     def __init__(self, root_path: str, root_stmts: list, loader):
         self.prog: Program = Program()
@@ -1528,65 +1512,29 @@ class _Summarizer:
         self._term(scope, e.element)
         return const_term(sty.DYN)
 
-    def _call_arguments(self, scope: _Scope, e):
-        """A call's argument terms, split into what can FLOW and what cannot (2.3).
-
-        Returns a `_CallArgs`: the positional terms and their expression nodes
-        (aligned), and the keyword names with their terms. `e.args` is one list
-        holding both positional expressions and the parser's `*`/`**` SPREADS
-        (a `UnaryOp` with that op), so the two cannot be told apart by index.
-
-        A spread is NOT an argument of its own: the rule is "`*args`/`**kw`
-        ignored". Flowing it as one gave it a parameter of its own and SHIFTED
-        every positional argument after it; worse, the type flowed was the
-        CONTAINER's. `def pick(first, second): return first` called as
-        `pick(*xs)` with `xs = [1, 2]` explained `pick` as `list[int]` where it
-        returns `int` — a wrong concrete answer, not an imprecise one. In an
-        import-cycle back-edge that answer is FROZEN as the function's return
-        ctype (`emit_funcs._early_return_decision`), so a caller emitted
-        `MojoList *` for a function returning `int64_t` and read the word as a
-        list (real: a `str(a.call_it())` through the cycle, where `call_it`
-        returns `pick(*xs)`, segfaulted inside `_mojo_repr_list`).
-
-        A spread's OPERAND is still evaluated, so a call nested in it keeps its
-        own flows, and a `*` ends positional assignment: `f(*a, x)` places `x`
-        at an arity only the run time knows, so no later positional term can
-        name a parameter. Keyword arguments (`f(**d, x=1)`) stay by name.
-        """
-        args = []
-        arg_nodes = []
-        star = False
-        for a in e.args:
-            t = self._term(scope, a)
-            if isinstance(a, N.UnaryOp) and (a.op == '*' or a.op == '**'):
-                star = True
-                continue
-            if star:
-                continue
-            args.append(t)
-            arg_nodes.append(a)
+    def _call(self, scope: _Scope, e) -> Term:
+        dotted = self._dotted(scope, e.func)
+        if dotted in externs.FUNCS:
+            self._terms(scope, e.args)
+            for pair in e.kwargs:
+                self._term(scope, pair[1])
+            return const_term(sty.from_annotation(externs.FUNCS[dotted], self._names_for(scope.mod)))
+        if dotted != '' and not self._is_attr_method(scope, e.func):
+            self._terms(scope, e.args)
+            for pair in e.kwargs:
+                self._term(scope, pair[1])
+            return const_term(sty.DYN)
+        args = self._terms(scope, e.args)
         names = []
         kwvals = []
         for pair in e.kwargs:
             names.append(pair[0])
             kwvals.append(self._term(scope, pair[1]))
-        return _CallArgs(args, arg_nodes, names, kwvals)
-
-    def _call(self, scope: _Scope, e) -> Term:
-        dotted = self._dotted(scope, e.func)
-        ca = self._call_arguments(scope, e)
-        args = ca.args
-        names = ca.names
-        kwvals = ca.kwvals
-        if dotted in externs.FUNCS:
-            return const_term(sty.from_annotation(externs.FUNCS[dotted], self._names_for(scope.mod)))
-        if dotted != '' and not self._is_attr_method(scope, e.func):
-            return const_term(sty.DYN)
         func = e.func
         if isinstance(func, N.IdentExpr):
             b = self._lookup(scope, func.name)
             if b is None:
-                return self._builtin(scope, func.name, ca.nodes, args, names, kwvals)
+                return self._builtin(scope, func.name, e.args, args, names, kwvals)
             if b.kind == 'func':
                 return self._static_call(b.key, args, names, kwvals)
             if b.kind == 'class':
