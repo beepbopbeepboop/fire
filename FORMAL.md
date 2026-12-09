@@ -93,7 +93,7 @@ not just `fire_runtime.h`:
 
 | | count | note |
 |---|---|---|
-| entry points across **13** headers | **1125** | `fire_runtime.h` 1006, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 16, `fire_ssl.h` 13, `fire_coro.h` 11, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3; `fire_wd.h` scans to **zero** |
+| entry points across **13** headers | **1125** | `fire_runtime.h` 1006, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 11, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3; `fire_wd.h` scans to **zero** |
 | **word in, word out** | **550** | every parameter and the return value is one 64-bit word |
 | not word-shaped | **575** | a box crosses the boundary — in an argument, in the return, or both |
 So **550 of 1125 (48.9%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count is 13 rather than 12.
