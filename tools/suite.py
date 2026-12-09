@@ -4756,6 +4756,10 @@ test('swarm-rescue', [PY, 'tools/test_swarm_rescue.py'], mem='tiny',
           'current master — a gone doc may be renamed or fixed outside the swarm), then currency '
           '(rebase to the master tip) and the nothing-to-gain reset path; dedup by tip, re-arm on '
           'new commits, cap per pass, gate families and dry runs included')
+test('control-probe-backoff', [PY, 'tools/test_control_probe_backoff.py'], mem='tiny',
+     desc='the daily-free-tier probe backoff: 20 s after a refusal, doubling per refusal, capped at '
+          '12 h; an answering tier lifts its ban at once and resets the backoff; expired and '
+          'non-daily bans are not probed; a model removed from the pool loses its ledger row')
 test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
@@ -5430,7 +5434,7 @@ BUCKETS = {
     # property of the tests, not something a category boundary should rely on.
     # Run them explicitly: `make check-orchestrator`.
     'orchestrator': ['dead-worker-state', 'gate-files', 'land-doc', 'done-ratchet-landing', 'refill-claim-blocked',
-                     'swarm-reclass-busy-set', 'swarm-replan', 'swarm-rescue', 'swarm-why',
+                     'control-probe-backoff', 'swarm-reclass-busy-set', 'swarm-replan', 'swarm-rescue', 'swarm-why',
                      'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.

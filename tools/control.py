@@ -822,8 +822,15 @@ def mark_dead(model, sl, until=None, now=None):
     return hours
 
 
-PROBE_EVERY_S = 12 * 3600   # a banned daily free tier is asked one word at most this often: they refill once a day
+PROBE_EVERY_S = 12 * 3600   # a limit event buys a daily tier this much quiet before its ban can end early
 PROBE_TIMEOUT_S = 180
+# The retry cadence for a banned daily free tier (owner, 2026-12-08): ask again 20 s after a refusal,
+# DOUBLE the wait each refusal, and CAP at 12 h — a tier whose limit is a burst (per-minute/per-hour
+# quota) is back within a minute and keeps working; a tier whose quota is spent for the day converges
+# to the old once-a-day cadence by itself. Nemotron's free tokens are NVIDIA's, independent of
+# opencode's tiers — the ledger keys the full model string, so the bans never mix.
+PROBE_RETRY_BASE_S = 20
+PROBE_RETRY_CAP_S = 43200
 
 
 def probe_model(model):
@@ -841,9 +848,12 @@ def probe_free_bans(now=None, probe=probe_model):
     """Lift the ban on each banned daily free tier that answers, and drop bans for models no longer in the pool.
 
     A free tier's ban is a guess (its replenish time), and a limit can land minutes after a replenish, so the tier's
-    own answer decides: the ban is lifted at once when the tier answers, and otherwise re-asked every PROBE_EVERY_S.
-    A ban is keyed by MODEL, not by slot, so removing the slot never cleared it: a model removed from pool.json kept
-    its ledger row forever, and re-adding it inherited the old ban. Removing the model now means removing its ban.
+    own answer decides: the ban is lifted at once when the tier answers, and otherwise re-asked on an EXPONENTIAL
+    BACKOFF — 20 s after the first refusal, doubling per refusal, capped at 12 h (PROBE_RETRY_BASE_S/CAP_S). A burst
+    limit (per-minute/per-hour quota) is therefore ridden out in a minute; a spent daily quota converges to the old
+    once-a-day cadence by itself. A ban is keyed by MODEL, not by slot, so removing the slot never cleared it: a model
+    removed from pool.json kept its ledger row forever, and re-adding it inherited the old ban. Removing the model
+    now means removing its ban.
 
     Returns the models it lifted. Called by refill, so a free tier recovers without a human running `probe-free`."""
     now = time.time() if now is None else now
@@ -856,16 +866,25 @@ def probe_free_bans(now=None, probe=probe_model):
     daily = {sl["model"] for sl in slots if sl.get("replenish")}
     lifted, changed = [], bool(removed)
     for m, e in d.items():
-        if m not in daily or e["until"] <= now or now - e.get("probed", 0) < PROBE_EVERY_S:
+        if m not in daily or e["until"] <= now:
             continue
+        if now < e.get("next_probe", 0):
+            continue                      # not due yet: the backoff wait, 20 s doubling to the 12 h cap
         e["probed"] = now
         changed = True
         if probe(m):
             e["until"] = now
+            e.pop("next_probe", None)
+            e["probe_refusals"] = 0
             lifted.append(m)
             print("probe: %s answers; its ban is lifted" % m, flush=True)
         else:
-            print("probe: %s still refuses; next probe in %d s" % (m, PROBE_EVERY_S), flush=True)
+            n = e.get("probe_refusals", 0) + 1
+            e["probe_refusals"] = n
+            wait = min(PROBE_RETRY_BASE_S * 2 ** (n - 1), PROBE_RETRY_CAP_S)
+            e["next_probe"] = now + wait
+            print("probe: %s still refuses; retry in %d s (backoff caps at %d s)"
+                  % (m, wait, PROBE_RETRY_CAP_S), flush=True)
     if changed:
         json.dump(d, open(os.path.join(ctl_dir(), LEDGER), "w"), indent=1)
     return lifted
