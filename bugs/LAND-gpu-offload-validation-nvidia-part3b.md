@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-08 23:10:20: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-08 20:11:02)
   Branch: work/bug-gpu-offload-validation-nvidia-part3b
-  Conflicting files: bugs/GPU_offload_validation_nvidia-part3a.md, myinterpreter.py, test_regress_gpu_offload_validation_modular_part1.py
+  Conflicting files: the nvidia part3a GPU doc (deleted by 26d7126dd), myinterpreter.py, test_regress_gpu_offload_validation_modular_part1.py

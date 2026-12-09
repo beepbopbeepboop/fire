@@ -1,6 +1,6 @@
 # CODEGEN: `globals()[k] = v` refuses a text value for an int module global
 
-Found 2026-12-08 while fixing `bugs/gate-module-globals-compiled.md` (fixed in the
+Found 2026-12-08 while fixing the module-globals-compiled gate bug (fixed by a60a8f773, in the
 same round; this gap is what that fix did not reach).
 
 ## What runs, what is seen
