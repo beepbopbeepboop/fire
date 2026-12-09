@@ -835,6 +835,22 @@ _HOST_SHIM_SOURCES = {
 }
 
 
+def host_shim_source(module_name: str) -> str | None:
+    """The in-tree host-shim source for `module_name`, or None when the name
+    is not a host shim.
+
+    The one test of the HOST-SHIM ORIGIN: a shim wears a stdlib-looking
+    canonical name (`std.gpu.host`) but is LOCAL source in this repo, not a
+    stdlib-dylib member — so callers must not infer "stdlib module" from
+    the name (or from the shim file's path, which sits under TEST_PATH)
+    and skip inlining its source. `can_resolve_module_path` already
+    answers False for a shim for exactly this reason; this is the same
+    fact, asked positively. Keyed on the CANONICAL name, like
+    `_HOST_SHIM_SOURCES` itself (the parser canonicalises
+    `max.gpu.host` to `std.gpu.host` — see module_aliases.py)."""
+    return _HOST_SHIM_SOURCES.get(module_name)
+
+
 def module_name_for_path(path: str) -> str:
     """Path-relative module name so __init__.mojo files from different
     packages get unique symbol prefixes (std_os___init__ vs std___init__).
