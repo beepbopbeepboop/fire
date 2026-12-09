@@ -7327,6 +7327,36 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
         for unit in _unit_texts:
             cpp_parts.append(unit)
             cpp_parts.append('')
+        # This unit's string-literal pool, registered with the runtime at
+        # startup. A bare __TEXT literal is "an integer" to
+        # `mojo_boxed_is_str` (sound by provenance: a registered literal or
+        # a live heap block -- see `_reg_str` in fire_runtime.c), so a
+        # literal the bodies emit as a WORD (a yielded value, a dict key, a
+        # signature default, an exception message) that reaches a container
+        # repr or a dict/set kind test printed as its own ADDRESS in decimal
+        # instead of its text -- measured in the linkmode job: a C++-
+        # generator module yielding "SAME"/"DIFF" printed `[4339986208]`
+        # where CPython prints `['SAME']`. The ordinary path registers its
+        # `_slit_N` pool the same way (`_gmp_emit_str_pool_registration`);
+        # this is the companion unit's mirror, recorded at each emission
+        # site by `_cpp_note_str_literal` (cpp_core.py). Identical string
+        # literals merge within one translation unit, so the constructor's
+        # re-emission is the same object that flows. Sorted FORMATTED lines
+        # for byte-identical output across runs, exactly as the pool's own
+        # registration does.
+        if getattr(self, '_cpp_str_literals', None):
+            _reg_lines = [f'    mojo_str_register((char *)"{_esc}");'
+                          for _esc in sorted(self._cpp_str_literals)]
+            cpp_parts.append('/* This unit\'s string literals that are emitted')
+            cpp_parts.append('   as WORDS, registered with the runtime at')
+            cpp_parts.append('   startup so `mojo_boxed_is_str` can tell them')
+            cpp_parts.append('   from bare int64_t words -- see')
+            cpp_parts.append('   `_cpp_note_str_literal` in cpp_core.py. */')
+            cpp_parts.append('__attribute__((constructor)) static void _mojogen_str_pool_reg () {')
+            for _reg_line in _reg_lines:
+                cpp_parts.append(_reg_line)
+            cpp_parts.append('}')
+            cpp_parts.append('')
         self.generated_cpp = '\n'.join(cpp_parts)
         # Resolve the callee-symbol placeholders a generator body emitted
         # (`@@CSYM:name@@`) now that every function's parameter types, and so

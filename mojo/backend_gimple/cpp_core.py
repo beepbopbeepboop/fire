@@ -289,6 +289,34 @@ def _cpp_in_link(gen, a: Ex, a_node, b: Ex, b_node, negate: bool) -> Ex:
     return _paren_ex(res)
 
 
+def _cpp_note_str_literal(gen, escaped: str) -> None:
+    """Record a string literal the cpp companion unit emits as a WORD.
+
+    Every literal whose ADDRESS can become an int64_t/char* word at runtime --
+    a yielded value, a dict-literal key, a signature default, an exception
+    message, a container-literal element -- must be recorded here;
+    `_gmp_emit_generator_cpp_units` (module_gen.py) then registers the whole
+    set with the runtime at startup (`mojo_str_register`), the companion
+    unit's mirror of the ordinary path's `_str_pool` pool registration
+    (`_gmp_emit_str_pool_registration`). A bare __TEXT literal is "an
+    integer" to `mojo_boxed_is_str` (sound by provenance: a registered
+    literal or a live heap block), so an unrecorded literal that reaches a
+    container repr or a dict/set kind test is answered as its own ADDRESS in
+    decimal -- measured in the linkmode job: a C++-generator module yielding
+    "SAME"/"DIFF" printed `[4339986208]` where CPython prints `['SAME']`.
+    The ordinary GIMPLE path interns every literal into `_str_pool` and
+    registers that pool; this is the same discipline for the companion's own
+    translation unit.
+
+    `escaped` is the `_c_escape`d text the site emits, so the constructor's
+    re-emission is the same literal object: identical string literals merge
+    within one translation unit (verified with the tree's own g++ at -O0 and
+    -O2), which is what makes the registered address the address that flows.
+    Idempotent -- a set -- so a literal emitted at several sites registers
+    once."""
+    gen._cpp_str_literals.add(escaped)
+
+
 def _cpp_container_literal_init(gen, name: str, value_node, indent: str) -> list[Instr]:
     """Emit a REAL runtime construction for a container-LITERAL assignment
     target (`lines = []`, `entry = {}`) into an already-container-typed
@@ -363,7 +391,9 @@ def _cpp_container_literal_init(gen, name: str, value_node, indent: str) -> list
             vtype = vct if vtype is None else (gimple_ctypes.TypeLattice.join(vtype, vct) or 'int64_t')
         for k_node, v_node in value_node.pairs:
             vv = gen._cpp_expr(v_node)
-            key = f'"{gimple_ctypes._c_escape(k_node.value)}"'
+            _kesc = gimple_ctypes._c_escape(k_node.value)
+            _cpp_note_str_literal(gen, _kesc)
+            key = f'"{_kesc}"'
             if gimple_ctypes.TypeLattice.is_cstr(vtype):
                 lines.append(_cpp_call_line(indent, 'mojo_dict_set_str', [name, key, f"(char *)({vv})"]))
             elif gimple_ctypes.TypeLattice.is_double(vtype):
@@ -1192,7 +1222,9 @@ def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
         # compiled output contained `line one\n` as 11 chars). Same fix
         # for the all-literal f-string fast path and the per-part lit
         # pieces below.
-        return ex_text(f'"{gimple_ctypes._c_escape(text)}"')
+        _esc = gimple_ctypes._c_escape(text)
+        _cpp_note_str_literal(gen, _esc)
+        return ex_text(f'"{_esc}"')
     parts = gen._parse_fstring_parts(text)
     # Plain unpack loops, NOT `all(...)`/`''.join(...)` genexprs with a
     # 4-way tuple-unpack target — see gimple_gen_exprs.py's
@@ -1206,7 +1238,9 @@ def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
         plain = ''
         for _pk2, _pv2, _ps2, _pc2 in parts:
             plain += _pv2
-        return ex_text(f'"{gimple_ctypes._c_escape(plain)}"')
+        _pesc = gimple_ctypes._c_escape(plain)
+        _cpp_note_str_literal(gen, _pesc)
+        return ex_text(f'"{_pesc}"')
     self_fields = getattr(gen, '_cpp_gen_self_fields', None)
     fn_ret = _cpp_trusted_fn_return_types(gen)
     acc = None
@@ -1214,7 +1248,9 @@ def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
         if kind == 'lit':
             if not part_text:
                 continue
-            piece = ex_text(f'"{gimple_ctypes._c_escape(part_text)}"')
+            _fesc = gimple_ctypes._c_escape(part_text)
+            _cpp_note_str_literal(gen, _fesc)
+            piece = ex_text(f'"{_fesc}"')
         else:
             try:
                 # Module-level `Parser`/`py_tokenize` (see
@@ -1438,7 +1474,9 @@ def _cpp_percent_format(gen, node) -> str | None:
             text = p[1]
             if not text:
                 continue
-            piece = f'"{gimple_ctypes._c_escape(text)}"'
+            _fesc = gimple_ctypes._c_escape(text)
+            _cpp_note_str_literal(gen, _fesc)
+            piece = f'"{_fesc}"'
         else:
             _, _full_spec, conv = p
             operand = rhs_exprs[arg_i]
@@ -2497,6 +2535,7 @@ def _cpp_dyn_call_expr(gen, e):
         if _mat is not None:
             _mat_name, _mat_stmts = _mat
             parts.append(_mat_stmts)
+            _cpp_note_str_literal(gen, _kn)
             parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
                          f"(int64_t)(intptr_t)({_mat_name})); ")
             continue
@@ -2531,6 +2570,7 @@ def _cpp_dyn_call_expr(gen, e):
                 f"'{_fname}' passes a keyword argument whose C type is not "
                 "statically a word, string or container")
         _kv_txt = '0' if isinstance(_kv, gimple_ctypes.NoneLiteral) else gen._cpp_expr(_kv)
+        _cpp_note_str_literal(gen, _kn)
         parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
                      f"(int64_t)(intptr_t)({_kv_txt})); ")
     _cpp_fname = gen._cpp_kw_param_renames.get(_fname, _fname)
@@ -6927,6 +6967,7 @@ def _cpx_call_ident(gen, e) -> Ex:
     # discarded by the time it is raised, on either path.
     if _cpp_exc_ctor_value(gen, e):
         if not e.args:
+            _cpp_note_str_literal(gen, '')
             return _as_ex('const_cast<char *>("")')
         return _as_ex(gen._cpp_expr(e.args[0]))
     # Everything else reaching this point would be emitted as a
@@ -7541,6 +7582,7 @@ def _cpp_async_kwargs_dict_expr(gen, items, spreads) -> str:
     parts = ["MojoDict *_k = mojo_dict_new(); "]
     for _kn, _kv in items:
         _kv_txt = '0' if isinstance(_kv, gimple_ctypes.NoneLiteral) else gen._cpp_expr(_kv)
+        _cpp_note_str_literal(gen, _kn)
         parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
                      f"(int64_t)(intptr_t)({_kv_txt})); ")
     for _sp in spreads:
@@ -14113,7 +14155,9 @@ def _cpp_exc_msg_cpp(gen, msg_arg) -> Ex:
                 # member access on a param).
                 msg_cpp = gen._cpp_expr(msg_arg)
             else:
-                msg_cpp = f'const_cast<char *>("{gimple_ctypes._c_escape(text)}")'
+                _mesc = gimple_ctypes._c_escape(text)
+                _cpp_note_str_literal(gen, _mesc)
+                msg_cpp = f'const_cast<char *>("{_mesc}")'
         elif isinstance(msg_arg, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
             # Exception messages are consumed as `char *` (printed/compared).
             # A tuple/list literal argument is represented by its Python
@@ -14232,6 +14276,7 @@ def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:
             # CPython's own iterutil.py): at run time Python raises NameError
             # when the statement is reached, not before.
             _ne = f"name '{val.name}' is not defined"
+            _cpp_note_str_literal(gen, _ne)
             _ne_tag = gen._exc_type_id('NameError')
             return [_cpp_ir_line(indent, 'throw', f'_MojoCppExc{{ (int64_t){_ne_tag}, '
                                  f'const_cast<char *>("{_ne}"), (void *)const_cast<char *>("{_ne}") }}')]
@@ -14289,12 +14334,15 @@ def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:
                     if is_fstr:
                         msg_cpp = gen._cpp_expr(msg_arg)
                     else:
-                        msg_cpp = f'const_cast<char *>("{gimple_ctypes._c_escape(text)}")'
+                        _mesc = gimple_ctypes._c_escape(text)
+                        _cpp_note_str_literal(gen, _mesc)
+                        msg_cpp = f'const_cast<char *>("{_mesc}")'
                 elif isinstance(msg_arg, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
                     msg_cpp = _cpp_raise_tuple_msg_expr(gen, msg_arg)
                 else:
                     msg_cpp = gen._cpp_expr(msg_arg)
             else:
+                _cpp_note_str_literal(gen, '')
                 msg_cpp = 'const_cast<char *>("")'
             return [_cpp_ir_line(indent, 'throw', ex_cat('_MojoCppExc{ (int64_t)0, ', msg_cpp, ', (void *)', msg_cpp, ' }'))]
         raise gimple_exprtypes._UnsupportedGeneratorShape(

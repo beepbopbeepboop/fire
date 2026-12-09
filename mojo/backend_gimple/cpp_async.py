@@ -1568,6 +1568,11 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     for _cpn, _cpt in param_ctypes:
         _call_arg_parts.append(_sig_pn(_cpn))
     call_args = ', '.join(_call_arg_parts)
+    # The `_step` template below emits this fixed message as a `char *`
+    # word (`mojo_exc_msg_set`), so it joins the unit's literal pool like
+    # every other literal that can become a word (_cpp_note_str_literal).
+    gcc_._cpp_note_str_literal(
+        gen, "can't send non-None value to a just-started generator")
     lines = [
         f"struct {promise};",
         f"using {handle_t} = std::coroutine_handle<{promise}>;",
@@ -1821,7 +1826,9 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
     if isinstance(dv, gimple_ctypes.IntLiteral):
         return str(dv.value)
     if isinstance(dv, gimple_ctypes.StringLiteral) and not getattr(dv, 'is_bytes', False):
-        return f'(int64_t)(intptr_t)"{gimple_ctypes._c_escape(dv.value)}"'
+        _desc = gimple_ctypes._c_escape(dv.value)
+        gcc_._cpp_note_str_literal(gen, _desc)
+        return f'(int64_t)(intptr_t)"{_desc}"'
     if (isinstance(dv, gimple_ctypes.MemberExpr)
             and isinstance(dv.obj, gimple_ctypes.IdentExpr)):
         _fv = _RUNTIME_CALLABLE_WORDS.get(f'{dv.obj.name}.{dv.member}')
@@ -4579,6 +4586,10 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
         for _agn, _agc in param_ctypes:
             _agen_arg_names.append(_agn)
         _agen_args = ', '.join(_agen_arg_names)
+        # The aclose template below throws this fixed message as a `char *`
+        # word, so it joins the unit's literal pool like every other literal
+        # that can become a word (_cpp_note_str_literal).
+        gcc_._cpp_note_str_literal(gen, "async generator ignored GeneratorExit")
         lines += [
             # `arm`: resume the frame (or, if it has finished, resume the
             # awaiter so it sees the exhaustion) with `caller` as continuation.
