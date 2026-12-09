@@ -130,12 +130,21 @@ def _filter_selfcheck(src: str) -> str | None:
 
 def _build(src: str, exe: str, label: str):
     """`fire.py build` `src` into `exe`, inside the memory-slot wrapper (the
-    same reservation the suite's compile jobs take)."""
+    same reservation the suite's compile jobs take).
+
+    No `subprocess.run(timeout=...)` here: that clock starts when the wrapper
+    is launched, so it would count the memory-queue wait as well as the build.
+    On a busy machine a cold build (the stdlib dylib rebuilt on demand after a
+    master change) plus its queue wait exceeded a fixed 300 s, and the
+    uncaught TimeoutExpired made this job exit 1 at 301 s with no verdict
+    (the gate at 709a2ef119). `--minutes` is memcap's wall-clock limit, which
+    starts only after admission, so a slow build is still bounded.
+    """
     return subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
-         '--label', label, '--',
+         '--minutes', '15', '--label', label, '--',
          sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
-        capture_output=True, text=True, cwd=HERE, timeout=300)
+        capture_output=True, text=True, cwd=HERE)
 
 
 def _case_text_into_int_refused(tmp: str) -> str | None:
