@@ -740,6 +740,66 @@ class TestBridgeSimpset(unittest.TestCase):
                             m.group(7), r"hsid_|_exit\b",
                             "the frame's proof unfolds a path")
 
+    def test_the_branch_facts_are_cited_at_the_visit_not_reclosed_per_path(self):
+        """A visit to a block that decides its own branch CITES `{S}_cond`.
+
+        Step 2's fact (`test_the_branch_facts_are_declared_per_block_…`) was
+        emitted beside the certificate but nothing cited it: every visit --
+        one per CFG path through the block -- re-closed the same condition
+        with the per-path closer (`rw [hsid_<bi>]`, the block's whole def
+        chain plus the `hprior_*` facts, the spill peel, the flag rewrite
+        and `bv_decide`).  That closer is a property of the BLOCK, so the
+        visit now rewrites with `hsid_<bi>` (its own run identity, still
+        per visit) and applies the generic fact at its entry state, passing
+        the entry register facts the walk already proved (`hprior_<pb>_<v>`
+        for the block its entry state is built from).
+
+        Pins: for every block with a generic fact, EVERY `hcond_<bi>` in
+        the universal body is that two-line citation -- it names
+        `{name}_b{bi}_cond (` and carries none of the closer's hallmarks
+        (the `try rw [arm64_flag_…]` step or the `simp [h, …] <;> bv_decide`
+        line).  Shapes the fact does not cover (short-circuit chains,
+        range-loop heads, a branch decided by a prior block) keep the
+        per-path closer and are not asserted here.
+        """
+        def hcond_bodies(text, bi):
+            lines = text.splitlines()
+            out = []
+            for i, line in enumerate(lines):
+                if f"have hcond_{bi} :" in line:
+                    indent = len(line) - len(line.lstrip())
+                    body = []
+                    for nxt in lines[i + 1:]:
+                        if nxt.strip() and \
+                                (len(nxt) - len(nxt.lstrip())) <= indent:
+                            break
+                        body.append(nxt)
+                    out.append("\n".join(body))
+            return out
+
+        expect = {"ifonly": {2}, "elif3": {2, 4, 6}, "condassign": {2}}
+        for name, blocks in sorted(expect.items()):
+            with self.subTest(program=name):
+                text = _read(self.proofs[name])
+                for bi in sorted(blocks):
+                    with self.subTest(block=bi):
+                        bodies = hcond_bodies(text, bi)
+                        self.assertTrue(
+                            bodies, f"block {bi} has no per-visit hcond")
+                        for body in bodies:
+                            self.assertIn(
+                                f"exact {name}_b{bi}_cond (", body,
+                                f"hcond_{bi} is not closed by citing the "
+                                f"generic fact: {body[:200]}")
+                            self.assertNotIn(
+                                "try rw [arm64_flag_", body,
+                                f"hcond_{bi} still carries the per-path "
+                                f"closer's flag rewrite")
+                            self.assertNotIn(
+                                "simp [h,", body,
+                                f"hcond_{bi} still carries the per-path "
+                                f"closer's closing simp")
+
 
 class TestBridgeTypechecks(unittest.TestCase):
     """The bridge must actually close, with no hole left behind."""

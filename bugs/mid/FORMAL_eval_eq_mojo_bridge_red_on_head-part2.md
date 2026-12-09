@@ -968,3 +968,102 @@ Still open, unchanged: step 4 (the single-chain walk; `_sum_x0`,
 cited by nothing yet, `_adv`/`_eq` are cited by the DFS), the
 Done-when test `test_the_universal_proof_walks_blocks_once_not_per_leaf`
 (still unwritten), and the `lib/Refine.lean` stubs.
+
+## Status 2026-12-08 (round 7, `bug-formal-eval-eq-mojo-bridge-red-on-he-3`):
+## step 2 facts are CITED at the visit; the walk (step 4) is not
+
+Real partial fix (output 2).  The Done-when test still does not exist and
+cannot pass: the DFS still re-emits the continuation and the terminal flow
+per leaf.  What landed is the first WIRING of step 2: the generic `_cond`
+fact is no longer a dead declaration beside the certificate.
+
+### What landed
+
+- The emission site records the blocks it emitted a fact for
+  (`_cond_fact_blocks`, in `_gen_universal_e2e_cfg`) -- the one place the
+  cut (short-circuit chains, range-loop heads, blocks that do not decide
+  their own branch) is decided.  Byte-identical output at that site.
+- At an ordinary visit to such a block (`_sc_self`/merge excluded,
+  contract mode excluded, unchanged guard still applied first), the
+  per-visit `hcond_<bi>` is now two lines:
+
+      have hcond_<bi> : <stmt> := by
+        rw [hsid_<bi>]
+        exact {S}_cond ({state}) hpc_<bi} <v> hprior_<pb>_<v> ...
+
+  The visit rewrites with its own run identity (`hsid_<bi>`, still per
+  visit) and applies the fact at its entry state, passing one entry
+  hypothesis per source variable.  The entry state reaches the block as
+  `s_<pb>` or `{ s_<pb> with pc := … }`; a pc-only update leaves the
+  condition register definitionally `s_<pb>`'s, which is what `hprior_<pb>_<v>`
+  (already proved in scope for the closer) checks against.  Any other
+  entry form, and every shape the fact's cut excludes, keeps the per-path
+  closer byte-for-byte.
+- The flag-order pins in `test_formal_call_proof_gen.py`
+  (`TestTheBranchFlagLemmaIsTheBranchOwns`) now resolve a cited `hcond` to
+  the fact's own closer text: same assertions (flag rewrite before the
+  flags unfold; closing `simp [h, <the branch's lemma>, …]`), read off the
+  declaration that carries them.  Nothing was weakened; the closer is the
+  same `_hcond_closer_lines` text, emitted once per block.
+
+### Measured (`bigbody`, generation only, before = `git archive HEAD`)
+
+| quantity (universal body unless noted) | before | after |
+|---|---|---|
+| inline `hcond` closers (`try rw [arm64_flag_…]` / `simp [h,…]`) | 63 / 63 | 0 / 0 |
+| `_cond` citations | 0 | 63 (6 fact blocks) |
+| proof bytes (whole file) | 5 402 174 | 5 342 181 |
+| lines (whole file) | 55 690 | 55 312 |
+| `qS/qT`+`hsid` occurrences in body | 46 078 | 44 666 |
+
+The file prefix before the universal theorem is byte-identical.  The
+`hprior_*` declarations are unchanged (125 on `bigbody`): only the last
+prior block's is cited per condition, but the earlier ones are what prove
+it (a non-writing block's `hprior` closes by `assumption` from its
+predecessor), so the chain stays until the walk composes `_frame`/`_sum`
+instead.  The occurrence count barely moves because the terminal value
+flow (cost item 1) still re-spells the path per leaf -- that is step 4.
+
+### Pin
+
+`TestBridgeSimpset.test_the_branch_facts_are_cited_at_the_visit_not_reclosed_per_path`:
+for every fact block in `ifonly`/`elif3`/`condassign`, every per-visit
+`hcond_<bi>` body contains the `exact {S}_cond (` citation and none of the
+closer's hallmarks.  Red before this change (5 subtests fail: no citation,
+closer present), green after.
+
+### Verified this round
+
+- New pin: red on the pre-change generator (5 subtests), then
+  `1 passed, 8 subtests passed`.
+- `python3 tools/memslot.py --gb 8 --label bridge-file-final -- python3 -m pytest
+  test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q` =>
+  `41 passed, 1 deselected, 131 subtests passed`.
+- `python3 tools/memslot.py --gb 8 --label callproof-walk-final -- python3 -m pytest
+  test_formal_call_proof_gen.py -k "UniversalWalk or walk or FlagLemma or
+  flag_lemma or both_shapes or every_hcond or lemma_is_the_one" -q` =>
+  `14 passed, 291 deselected`.
+- Lean, `check_proof_cached` on the regenerated proofs (fresh on first run,
+  `ok=True`, 0 sorries, peak ≤2.4 GB): `ifonly`, `elif3`, `condassign`,
+  `is_zero` (`flageq`, the flag-pin shape), and `assigncmp` (a CBZ-on-CSET
+  shape: fact stated over `arm64_reg 0 …`, cited once) -- both branch kinds
+  the fact covers are kernel-checked at a citation site.
+
+### What still has to happen
+
+1. **Step 4** (the walk) is NOT landed.  The DFS still emits one `by_cases`
+   per condition with the continuation re-emitted per leaf, and the
+   terminal flow still unfolds the path's `qS/qT` chain per leaf (44 666
+   occurrences on `bigbody`).  The `_cond` citation is what a single chain
+   composes instead of re-closing; `_sum_x0`/`_frame_x{R}` are still uncited.
+2. The per-visit `hprior_*` chain (125 declarations on `bigbody`) is NOT
+   replaced: it now supplies the citation's `hx_<v>` arguments, but a
+   compositional walk carries the register through `_frame`/`_sum` facts
+   and drops it.
+3. The Done-when test (`test_the_universal_proof_walks_blocks_once_not_per_leaf`)
+   is still not written, and the doc stays.
+4. Corpus shapes beyond the fixtures that reach a citation (any ordinary
+   block deciding its own branch) are the integrator's `formal_sweep`:
+   the citation's soundness is Lean-checked per file, so a shape whose
+   entry-state form or `hx` chain does not fit fails there, not silently.
+   The five shapes above are the measured witnesses.
