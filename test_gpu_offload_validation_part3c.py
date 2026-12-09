@@ -280,5 +280,144 @@ class TestEnqueueArgumentValidationPart3c(unittest.TestCase):
         self.assertIn('host_args=(', r.stderr)
 
 
+def _run_fire_compile(src, label):
+    """The compiled path (`fire.py <file>`), through the memory reservation
+    every GPU test uses. Returns the completed process."""
+    (ROOT / ".tmp").mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".mojo", delete=False, dir=ROOT / ".tmp"
+    ) as f:
+        f.write(src)
+        path = Path(f.name)
+    try:
+        return subprocess.run(
+            [
+                sys.executable,
+                "tools/memslot.py",
+                "--gb",
+                "8",
+                "--label",
+                label,
+                "--",
+                sys.executable,
+                "fire.py",
+                str(path),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _validate_compiled(src):
+    """Run the compiled backend's enqueue-argument validation pass (the
+    `device_select` pre-pass `gen_module_impl` runs before emission) over
+    `src`'s AST, exactly as the compiled path reaches it."""
+    from fire_compiler import Parser, py_tokenize
+    import mojo.backend_gimple.device_select as dsel
+
+    stmts = Parser(py_tokenize(src)).with_filename("<test>").parse_module()
+    dsel.validate_enqueue_arguments(stmts)
+
+
+class TestEnqueueValidationCompiledPath(unittest.TestCase):
+    """The compiled half of part 3c: `fire.py <file>` must refuse the same
+    two captures with the same diagnostics, before any module resolution
+    can mask the real problem. Before the compiled pass existed the
+    type-mismatch program exited 1 with `unable to locate module 'max'`."""
+
+    def test_done_when_reproducer_via_compiled_path(self):
+        # The doc's named compiled quick test.
+        r = _run_fire_compile(TYPE_MISMATCH_SRC, "gpu-part3c-compiled")
+        self.assertNotEqual(
+            r.returncode,
+            0,
+            msg=f"compiled path accepted a mismatched capture\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+        self.assertIn(
+            'is not encodable as the declared function argument type',
+            r.stderr,
+            msg=f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+        self.assertNotIn(
+            'unable to locate module', r.stderr,
+            msg=f"the enqueue check must be diagnosed, not masked by module "
+                f"resolution\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+
+    def test_layout_mismatch_via_compiled_path(self):
+        r = _run_fire_compile(LAYOUT_MISMATCH_SRC, "gpu-part3c-compiled-layout")
+        self.assertNotEqual(
+            r.returncode,
+            0,
+            msg=f"compiled path accepted a truncated capture\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+        self.assertIn('encodes to 16 bytes but', r.stderr,
+                      msg=f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}")
+        self.assertIn('host_args=(', r.stderr)
+
+    def test_struct_type_mismatch_via_compiled_path(self):
+        r = _run_fire_compile(
+            STRUCT_TYPE_MISMATCH_SRC, "gpu-part3c-compiled-struct")
+        self.assertNotEqual(
+            r.returncode,
+            0,
+            msg=f"compiled path accepted a mismatched struct capture\n"
+                f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+        self.assertIn(
+            'is not encodable as the declared function argument type',
+            r.stderr,
+            msg=f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}",
+        )
+        self.assertIn('Pair', r.stderr,
+                      msg=f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}")
+
+    def test_compiled_validation_refuses_the_same_captures(self):
+        # The pass itself, without a full compile: same diagnostics the
+        # interpreter raises (the two engines ask one size model).
+        with self.assertRaises(RuntimeError) as cm:
+            _validate_compiled(TYPE_MISMATCH_SRC)
+        self.assertIn(
+            'is not encodable as the declared function argument type',
+            str(cm.exception))
+        with self.assertRaises(RuntimeError) as cm:
+            _validate_compiled(LAYOUT_MISMATCH_SRC)
+        self.assertIn('encodes to 16 bytes but', str(cm.exception))
+        with self.assertRaises(RuntimeError) as cm:
+            _validate_compiled(STRUCT_TYPE_MISMATCH_SRC)
+        self.assertIn(
+            'is not encodable as the declared function argument type',
+            str(cm.exception))
+
+    def test_compiled_validation_accepts_matching_arguments(self):
+        # No raise: a matching scalar, narrow scalars spelled with their
+        # constructor, and a DeviceBuffer flowing through a variable the
+        # static pass cannot type (skipped, like the interpreter's
+        # unmodelled values) all compile.
+        _validate_compiled(MATCHING_SRC)
+        _validate_compiled(NARROW_SCALAR_SRC)
+        _validate_compiled(DEVICE_BUFFER_SRC)
+
+    def test_compile_function_call_shape_is_not_an_enqueue(self):
+        # `compile_function[k](...)` is the registrar that RETURNS a
+        # compiled kernel; its call args are not enqueue captures (the
+        # interpreter validates enqueue only, and
+        # `test_metal_codegen.py`'s registrar shape calls
+        # `compile_function[k](4, 1, 1)` against pointer parameters).
+        # The compiled pass must not refuse that shape.
+        _validate_compiled(
+            "def k(out: UnsafePointer[Float32, MutAnyOrigin], len: Int):\n"
+            "    out[0] = 1.0\n"
+            "\n"
+            "def main():\n"
+            "    ctx = DeviceContext()\n"
+            "    ctx.compile_function[k](4, 1, 1)\n"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
