@@ -139,22 +139,32 @@ def test_gate_0751f8cb_gains_are_retargeted():
         repr crash by bare stem; that crash's doc was deleted with its fix
         (5f82916cc) after the gate ran, stranding the citation.
     Both citations now name the bug and its fix commit instead of the
-    deleted doc. The second bug doc stays in the queue — it is still an
-    open bug, so deleting it to make the ratchet green would be the shortcut
-    this pin exists to refuse. The first doc's own bug (the runtime-raised
-    exception's class-name prefix in `str(e)`) has since been fixed, so
-    that doc was deleted with its fix and only the second case remains
-    below. The deleted stems are assembled below so this file does not
-    itself become the next citation of either."""
+    deleted doc. Neither bug doc stays in the queue any more, and each
+    left for its own reason, both legitimate: the first doc's own bug
+    (the runtime-raised exception's class-name prefix in `str(e)`) was
+    fixed on master, so that doc was deleted with its fix; and the second
+    case's doc (the 2026-12-09 subscript-reads-through-a-static-accessor
+    filing, the sibling of the row-less repr crash) was FIXED and deleted
+    with its fix -- the fold-mark propagation (`fold_kinds_may_mix` in
+    emit_infra.py, pinned by the extend_float_onto_rowless / spread_fresh
+    / concat_mixed cases of test_container_subscript_static_kinds.py).
+    The deleted filing's own text named the row-less crash by commit,
+    never by stem, so its deletion strands no citation. With both halves
+    gone with their fixes, no still-open doc remains for this pin to
+    watch, and the cases tuple below is empty: what is left to pin is
+    that the ratchet itself stays green."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
     assert result.returncode == 0, \
         f'ratchet red after the 0751f8cb6b gains were retargeted:\n{result.stdout}{result.stderr}'
-    cases = (
-        ('CODEGEN_subscript_uses_static_kind_on_extend_gained_row',
-         'CODEGEN_rowless_all_int_list_generic_repr_crash'),
-    )
+    # Empty: both docs this pin watched were deleted WITH their fixes
+    # (the class-name-prefix bug on master, the extend-gained-row
+    # subscript bug by the fold-mark propagation) -- see the docstring.
+    # A still-open doc would re-enter here as a (stem, deleted_stem)
+    # pair, its stems assembled so this file does not itself become the
+    # next citation of the deleted doc it names.
+    cases = ()
     for stem, deleted_stem in cases:
         rel = os.path.join(HERE, 'bugs', stem + '.md')
         assert os.path.exists(rel), \

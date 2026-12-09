@@ -7116,6 +7116,81 @@ def note_field_slot_kinds(gen, ov, field=None) -> None:
         _fm[_fn] = 1
 
 
+def fold_kinds_may_mix(gen, dst, src) -> bool:
+    """Whether folding `src`'s slots into `dst` can leave a list whose slots
+    one static accessor cannot describe.
+
+    The three places one list's slots are folded into another --
+    `dst.extend(src)`, a `*src` element of a list/tuple display, and
+    `dst + src` -- all end with the runtime describing the result by its
+    OWN per-slot kinds row (`mojo_list_extend` copies each slot under the
+    kind THAT slot has, `mojo_list_concat` lays the two rows end to end,
+    fire_runtime.c), while the codegen side keeps only ONE static element
+    type for the result. When the two sides' kinds agree the static
+    accessor is exact and the value stays as it is. When they disagree --
+    a double folded onto an all-int list, a marked heterogeneous source,
+    a string beside ints -- the result must take the read-side mark
+    (`gen._word_mark_slot_kinds`) so every later subscript read asks the
+    runtime row instead (`_ls_list`'s boxed arm), exactly as a
+    heterogeneous literal does. Without the mark
+    `xs = [1, 2]; xs.extend([3.5]); print(xs[0])` read the int slot
+    through the double accessor (5e-324) while `print(xs)` was already
+    correct -- the row was right, the accessor choice was wrong. The
+    pinning cases are `extend_float_onto_rowless` / `spread_fresh` /
+    `concat_mixed` in `test_container_subscript_static_kinds.py`.
+
+    Three questions, in order:
+
+    * Does either side ALREADY carry per-slot kinds the read side must
+      honour -- the `_word_has_slot_kinds` mark (a heterogeneous/None/
+      spread-bearing literal, a kinded append, a concat result), or a
+      `_struct_slot_kinds` entry that disagrees with itself (a mixed
+      `struct.unpack` format, a returned heterogeneous literal)? A
+      homogeneous scalar literal answers no here by design: its single
+      accessor is exact about its OWN slots, and marking one is what
+      sent `u[0]` on a plain `[7, 8]` through the boxed reader
+      (`print(u[0]+1)` printed `8.0` -- see `_lower_list_literal`'s
+      read-side-marker comment).
+    * Do the two sides' recorded element types map to DIFFERENT alphabet
+      bytes (`TypeLattice.slot_kind_byte`)? `int` and `int64_t` both map
+      to 'i' and describe the same slot kind, so they must not mark each
+      other; `double` vs `int64_t`, `char *` vs `int64_t`, a container
+      vs a scalar all do. This is the question a homogeneous non-int
+      source answers -- `[3.5]` records a runtime row ('d') and NO
+      read-side mark, so the first question alone misses it.
+    * Is one side's element a PYTHON BOOL and the other's not? A bool
+      and an int are the same 0/1 word and `slot_kind_byte` maps both to
+      'i', but the row's 'b' byte is the only thing that tells
+      `[1, 2, True]` from `[1, 2, 1]` -- the append arm marks every bool
+      append for exactly this reason.
+
+    Membership tests before indexed reads, never an untyped `.get()`: a
+    `.get` miss on these tables is the shared None box (truthy, non-zero)
+    on the self-hosted path.
+    """
+    _dst = _as_str(dst)
+    _src = _as_str(src)
+    for _nm in [_dst, _src]:
+        if gen._word_has_slot_kinds(_nm):
+            return True
+        if _nm in gen._struct_slot_kinds:
+            _sk = gen._struct_slot_kinds[_nm]
+            if isinstance(_sk, _RuntimeKinded):
+                return True
+            if len(set(_sk)) > 1:
+                return True
+    if _dst in gen._elem_types and _src in gen._elem_types:
+        _de = gen._elem_types[_dst]
+        _se = gen._elem_types[_src]
+        if (gimple_ctypes.TypeLattice.slot_kind_byte(_de)
+                != gimple_ctypes.TypeLattice.slot_kind_byte(_se)):
+            return True
+        if (gimple_ctypes.TypeLattice.is_bool(_de)
+                != gimple_ctypes.TypeLattice.is_bool(_se)):
+            return True
+    return False
+
+
 def body_may_fall_off(body) -> bool:
     """Can execution reach the end of `body` without a `return` / `raise`?
 

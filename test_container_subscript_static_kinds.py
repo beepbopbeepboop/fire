@@ -72,6 +72,31 @@ CASES = [
     ('spread_onto_int', [
         's = [1, 2.5]', 'e = [0, *s]',
         'print(e[0])', 'print(e[1])', 'print(e[2])']),
+    # The three repros of the extend-gained-row subscript bug (a list that
+    # GAINED its kinds row via extend/spread/concat was read through one
+    # static accessor; fixed by the fold-mark propagation in
+    # `emit_infra.fold_kinds_may_mix`). The runtime row was correct in all
+    # three (`print(xs)` was already right); the codegen never marked the
+    # destination/result as row-carrying, so `_ls_list` never asked it.
+    ('extend_float_onto_rowless', [
+        'xs = [1, 2]', 'xs.extend([3.5])',
+        'print(xs[0])', 'print(xs[2])', 'print(xs)']),
+    ('spread_fresh', [
+        's = [1, 2.5]', 'e = [*s]',
+        'print(e[0])', 'print(e[1])', 'print(e)']),
+    ('concat_mixed', [
+        'xs = [1, 2]', 'ys = xs + [3.5]',
+        'print(ys[0])', 'print(ys[2])', 'print(ys)']),
+    # The same fold, two more kind mixes the shared predicate answers: a
+    # string source beside ints (the element-type question) and a bool
+    # source beside ints (the same 0/1 word, told apart only by the row's
+    # 'b' byte -- the question the append arm's bool path exists for).
+    ('extend_str_onto_int', [
+        'xs = [1]', 'xs.extend(["a"])',
+        'print(xs[1])', 'print(xs[0])']),
+    ('extend_bool_onto_int', [
+        'xs = [1, 2]', 'xs.extend([True])',
+        'print(xs[0])', 'print(xs[2])', 'print(xs)']),
     ('slice_assign_mixed', [
         'e = [1, 2.5, 3]', 'e[0:1] = [7.5]', 'print(e[0])', 'print(e[2])']),
     # The replacement is itself a mixed literal, so its own row describes it.
@@ -86,6 +111,14 @@ CASES = [
     # Controls: must keep their current answers.
     ('reverse_uniform_control', [
         'u = [1, 2, 3]', 'u.reverse()', 'print(u[0])', 'print(u[2])']),
+    # A homogeneous extend gains no row (the runtime's all-int fast path
+    # keeps it allocation-free), so its reads stay on the static accessor --
+    # and arithmetic on such a read keeps working. Pins the boundary the fix
+    # must NOT cross: marking every extend would route plain-int reads
+    # through the boxed reader.
+    ('extend_uniform_control', [
+        'xs = [1, 2]', 'xs.extend([3])',
+        'print(xs[0])', 'print(xs[0] + 1)', 'print(xs[2])']),
     ('tuple_control', [
         't = (1, 2.5)', 'print(t[0])', 'print(t[1])']),
     ('pre_mutation_control', [
