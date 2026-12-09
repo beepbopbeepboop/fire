@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-fieldless-struct-user-repr-p land?
+# Land: should finished branch bug-land-codegen-dataclass-eq-and-struct land?
 
-**Branch:** `work/bug-codegen-fieldless-struct-user-repr-p` (task `bug-codegen-fieldless-struct-user-repr-p`; its tip is also saved as `refs/archive/work/bug-codegen-fieldless-struct-user-repr-p`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 36 behind it; task started 2026-12-09 12:48:37
-**Original work:** Fix the bug in bugs/CODEGEN_fieldless_struct_user_repr_prints_address.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning
-**Original claims:** bug:CODEGEN_fieldless_struct_user_repr_prints_address
+**Branch:** `work/bug-land-codegen-dataclass-eq-and-struct` (task `bug-land-codegen-dataclass-eq-and-struct`; its tip is also saved as `refs/archive/work/bug-land-codegen-dataclass-eq-and-struct`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 25 behind it; task started 2026-12-09 13:09:02
+**Original work:** Fix the bug in bugs/LAND-codegen-dataclass-eq-and-struct-set.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or
+**Original claims:** bug:LAND-codegen-dataclass-eq-and-struct-set
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 14:04:42: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 36 behind it; task started 2026-12-09 12:48:37)
-  Branch: work/bug-codegen-fieldless-struct-user-repr-p
+- 2026-12-09 13:41:22: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 25 behind it; task started 2026-12-09 13:09:02)
+  Branch: work/bug-land-codegen-dataclass-eq-and-struct
   Conflicting files: see `git merge master`

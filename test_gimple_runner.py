@@ -20479,6 +20479,24 @@ main()
 """)
 
 
+def test_fieldless_struct_user_repr_in_container():
+    """A struct with NO fields and NO __init__, but a user __repr__, must
+    render through that __repr__ inside a list and a dict -- not as the
+    object's address. The struct gets no reflective field dump, so the
+    element shim must still exist and call the user's symbol directly."""
+    test_gimple_matches_cpython("gimple_fieldless_struct_user_repr_in_container", """\
+class L:
+    def __repr__(self):
+        return "L<lit>"
+
+def main():
+    print([L()])
+    print({"j": L()})
+
+main()
+""")
+
+
 def _run_child_peak_rss_kb(exe_path: str) -> int:
     """Run `exe_path` in its own process and return ITS peak resident set in
     KB. A probe interpreter does the running, so `RUSAGE_CHILDREN` holds only

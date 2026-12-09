@@ -2455,6 +2455,21 @@ def is_bound_method_value(gen, node, obj_ctype: str) -> bool:
             and node.member not in gen.struct_field_types.get(owner, {}))
 
 
+def struct_has_user_repr(gen, sn) -> bool:
+    """Whether struct `sn` defines a `char *`-returning `__repr__`.
+
+    The one gate for a struct's repr shims (`_mojo_repr_<S>` /
+    `_mojo_elem_repr_<S>`): `_emit_reflection_dispatch` puts it on the
+    struct's own repr body, and the reflection emitter admits a struct with NO
+    fields into its helper set only when it passes. A fieldless struct with a
+    user `__repr__` otherwise has no shim, so a container of it prints the
+    object's address (its element is an int64_t word with no repr behind it).
+    `struct_elem_repr_shim` asks the same question at the store, so the store
+    and the emitter cannot disagree."""
+    return TypeLattice.is_cstr(
+        gen.func_return_types.get(gen._struct_method_csym(sn, '__repr__', '')))
+
+
 def struct_elem_repr_shim(gen, ctype) -> str:
     """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
 
@@ -2500,7 +2515,7 @@ def struct_elem_repr_shim(gen, ctype) -> str:
     sn = _base_ctype(ctype)
     if not sn or not _struct_name_of(ctype):
         return ''
-    if not gen.struct_field_types.get(sn):
+    if not (gen.struct_field_types.get(sn) or struct_has_user_repr(gen, sn)):
         return ''
     gen._elem_repr_needed.add(sn)
     return f'_mojo_elem_repr_{sn}'
