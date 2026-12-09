@@ -803,12 +803,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
             _ap_key = _as_str(_abspath)
             if _ap_key in gen._inline_module_qualifiers:
                 _module_key = module_name.lstrip('.').replace('.', '_').replace('-', '_')
-                # Same empty-key invariant as the funcs_shared writers: a
-                # bare relative module (`from . import x`, or an empty
-                # module_name) sanitizes to '', the root compile's own
-                # module name -- never write '' -> <package> into the map.
-                if _module_key:
-                    gen._inline_module_qualifiers[_module_key] = gen._inline_module_qualifiers[_ap_key]
+                gen._inline_module_qualifiers[_module_key] = gen._inline_module_qualifiers[_ap_key]
             if _ap_key in gen._compiling_file_paths:
                 # This candidate resolves (by real file identity, not by
                 # the module NAME being looked up) to a file already

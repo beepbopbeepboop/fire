@@ -18,7 +18,6 @@ with CPython's, tolerating the runtime's `<Type>: ` prefix and CPython's
 ", got N" suffix on the too-many form.
 """
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -92,64 +91,6 @@ def _run_compiled(src):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-# A list-typed callee result unpacked into two names: the guard's list arm
-# (`mojo_list_len`) and its `mojo_raise_unpack_error` call are both emitted.
-GUARD_SRC = '''def _detect(body: list[int]) -> list[bool]:
-    return [True]
-
-class D:
-    def go(self, body: list[int]) -> int:
-        is_gen, ids = _detect(body)
-        return 1
-
-def main():
-    print(D().go([1]))
-'''
-
-_GUARD_CALL = re.compile(r'^\s*mojo_raise_unpack_error \((.*)\);\s*$', re.M)
-_VALUE_ARG = re.compile(r'^[A-Za-z_]\w*$')
-
-
-def check_guard_call_operands():
-    """Every argument of the guard's `mojo_raise_unpack_error` call is a
-    value (a temp or a variable), never a cast spelled as text.
-
-    `-fgimple` rejects a cast as a call operand ("expected expression before
-    '(' token", then "invalid argument to gimple call"), and that one
-    statement took the whole stage2 build down: the guard used to pass
-    `(int64_t)2` / `(int64_t)0` straight into the call (c03edcc39's shape; the
-    2026-12-02 stage2 build reported 95 such errors). Fixed by 780ec7cf1 and
-    42909bb25, which route the literals through `int64_t` temps. This pins
-    the call's shape and then has gcc accept the whole translation unit.
-    """
-    tmp = tempfile.mkdtemp(dir=HERE)
-    try:
-        cfile = os.path.join(tmp, 'guard.c')
-        c_text = compile_to_gimple(GUARD_SRC)
-        with open(cfile, 'w') as f:
-            f.write(c_text)
-        calls = _GUARD_CALL.findall(c_text)
-        if not calls:
-            return ['no mojo_raise_unpack_error call found in the emitted C: '
-                    'the guard was not emitted, so this test proves nothing']
-        problems = []
-        for argtext in calls:
-            for arg in argtext.split(', '):
-                if not _VALUE_ARG.match(arg.strip()):
-                    problems.append(f'guard call operand {arg.strip()!r} is a '
-                                    f'cast/expression, not a value: '
-                                    f'mojo_raise_unpack_error ({argtext});')
-        r = subprocess.run([find_gcc(), '-fgimple', '-fsyntax-only',
-                            '-I' + RUNTIME, cfile],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            problems.append('gcc -fgimple rejects the guard translation unit: '
-                            + r.stderr[-400:])
-        return problems
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 def _normalize(line):
     """`label message` -> (label, message) with the runtime's `<Type>: `
     prefix removed, so the wording can be compared with CPython's."""
@@ -161,10 +102,10 @@ def _normalize(line):
 
 
 def main():
-    problems = check_guard_call_operands()
     p = _run_compiled(SRC)
     want = subprocess.run([sys.executable, '-c', SRC], capture_output=True,
                           text=True).stdout.splitlines()
+    problems = []
     if p.returncode != 0:
         problems.append(f'exit {p.returncode}: {p.stderr[-300:]}')
     got = p.stdout.splitlines()

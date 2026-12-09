@@ -711,18 +711,7 @@ def cmd_enqueue(a):
     if os.path.exists(os.path.join(qdir(), a.name + ".json")):
         sys.exit("task %s is already queued; a second enqueue would overwrite it (use free_task_name)" % a.name)
     # a task queued without --pool runs on whichever slot is free first (see refill); --pool only prefers one
-    # META arrives two ways: the CLI --meta flag is a JSON STRING, but in-process callers hand the
-    # queued item's meta as a DICT straight through the Namespace (integrate.py's proof review,
-    # bounce's re-queue) — json.loads on a dict is a TypeError that takes the whole land() pass
-    # down with it (measured 2026-12-08: five hours of no landings, master moving only on the
-    # controller's own commits). Accept both, and neither.
-    raw_meta = getattr(a, "meta", None)
-    if isinstance(raw_meta, dict):
-        meta = raw_meta
-    elif raw_meta:
-        meta = json.loads(raw_meta)
-    else:
-        meta = {}
+    meta = json.loads(a.meta) if getattr(a, "meta", None) else {}
     item = dict(name=a.name, claims=a.claim, base=a.base, task=task, files=a.file, needs=a.needs or [],
                 added=time.time(), pool=getattr(a, "pool", None), only=bool(getattr(a, "only", False)),
                 cls=getattr(a, "cls", None), meta=meta)
@@ -833,16 +822,8 @@ def mark_dead(model, sl, until=None, now=None):
     return hours
 
 
-PROBE_EVERY_S = 12 * 3600   # a limit event buys a daily tier this much quiet before its ban can end early,
-                            # AND the flat probe cadence of every daily tier without a probe_backoff field
+PROBE_EVERY_S = 12 * 3600   # a banned daily free tier is asked one word at most this often: they refill once a day
 PROBE_TIMEOUT_S = 180
-# Defaults for a slot that configures `"probe_backoff": {"base_s": …, "cap_s": …}` — the exponential
-# retry cadence for a banned tier: base_s after a refusal, doubling per refusal, capped at cap_s.
-# UNIQUE to nemotron-ultra for now (owner, 2026-12-08: "this backoff is unique to just this model");
-# every other daily-free tier keeps the flat PROBE_EVERY_S cadence. NVIDIA's free tokens are
-# independent of opencode's tiers — the ledger keys the full model string, so the bans never mix.
-PROBE_RETRY_BASE_S = 20
-PROBE_RETRY_CAP_S = 43200
 
 
 def probe_model(model):
@@ -860,13 +841,9 @@ def probe_free_bans(now=None, probe=probe_model):
     """Lift the ban on each banned daily free tier that answers, and drop bans for models no longer in the pool.
 
     A free tier's ban is a guess (its replenish time), and a limit can land minutes after a replenish, so the tier's
-    own answer decides: the ban is lifted at once when the tier answers, and otherwise re-asked on the slot's own
-    cadence — the FLAT PROBE_EVERY_S (one word, twice a day) for every daily tier, except a slot that configures
-    `"probe_backoff": {"base_s", "cap_s"}`, which retries exponentially: base_s after a refusal, doubling per
-    refusal, capped at cap_s (nemotron-ultra: 20 s -> 12 h, the owner's, 2026-12-08 — a burst limit is ridden out
-    in a minute; a spent daily quota converges to the flat cadence's pace by itself). A ban is keyed by MODEL, not
-    by slot, so removing the slot never cleared it: a model removed from pool.json kept its ledger row forever, and
-    re-adding it inherited the old ban. Removing the model now means removing its ban.
+    own answer decides: the ban is lifted at once when the tier answers, and otherwise re-asked every PROBE_EVERY_S.
+    A ban is keyed by MODEL, not by slot, so removing the slot never cleared it: a model removed from pool.json kept
+    its ledger row forever, and re-adding it inherited the old ban. Removing the model now means removing its ban.
 
     Returns the models it lifted. Called by refill, so a free tier recovers without a human running `probe-free`."""
     now = time.time() if now is None else now
@@ -876,34 +853,19 @@ def probe_free_bans(now=None, probe=probe_model):
     removed = [m for m in d if m not in pool_models]
     for m in removed:
         del d[m]
-    daily = {sl["model"]: sl for sl in slots if sl.get("replenish")}
+    daily = {sl["model"] for sl in slots if sl.get("replenish")}
     lifted, changed = [], bool(removed)
     for m, e in d.items():
-        sl = daily.get(m)
-        if sl is None or e["until"] <= now:
+        if m not in daily or e["until"] <= now or now - e.get("probed", 0) < PROBE_EVERY_S:
             continue
-        if now < e.get("next_probe", 0):
-            continue                      # not due yet: this tier's next probe, on its own cadence
         e["probed"] = now
         changed = True
         if probe(m):
             e["until"] = now
-            e.pop("next_probe", None)
-            e["probe_refusals"] = 0
             lifted.append(m)
             print("probe: %s answers; its ban is lifted" % m, flush=True)
         else:
-            n = e.get("probe_refusals", 0) + 1
-            e["probe_refusals"] = n
-            bo = sl.get("probe_backoff") or {}
-            if bo:
-                # the configured exponential cadence (nemotron-ultra's, and only its, for now)
-                wait = min(bo.get("base_s", PROBE_RETRY_BASE_S) * 2 ** (n - 1),
-                           bo.get("cap_s", PROBE_RETRY_CAP_S))
-            else:
-                wait = PROBE_EVERY_S      # the flat cadence every other daily tier keeps
-            e["next_probe"] = now + wait
-            print("probe: %s still refuses; retry in %d s" % (m, wait), flush=True)
+            print("probe: %s still refuses; next probe in %d s" % (m, PROBE_EVERY_S), flush=True)
     if changed:
         json.dump(d, open(os.path.join(ctl_dir(), LEDGER), "w"), indent=1)
     return lifted

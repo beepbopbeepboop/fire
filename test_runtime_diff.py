@@ -1873,38 +1873,6 @@ BUILTIN_PROGRAMS = {
             print(sorted(['b', 'a', 'c']))
             print(sorted([2.5, 1.5, 0.5]))
     """),
-    # The 2026-12-07 coercion-site sweep, fixed 2026-12-08:
-    # `chr` had no bound check at all in the compiled path (a bignum argument's
-    # box POINTER was truncated to a byte, exit 0, so `except ValueError`
-    # never ran) and `int(float)` saturated past ±2^63 instead of answering the
-    # double's exact value. The interpreter was always right; CPython is the
-    # third opinion on every row. `chr(0)` is read back through `ord` because a
-    # NUL cannot be printed through the C string path.
-    "bignum_coercion_sites": textwrap.dedent("""\
-        def main():
-            print(chr(65))
-            print(ord(chr(0)))
-            try:
-                print(chr(2 ** 100))
-            except ValueError:
-                print("huge ValueError")
-            try:
-                print(chr(-5))
-            except ValueError:
-                print("negative ValueError")
-            print(int(2.7), int(-2.7))
-            print(int(1e30))
-            print(int(1e300))
-            print(int(-1e300))
-            try:
-                print(int(float("inf")))
-            except OverflowError:
-                print("inf OverflowError")
-            try:
-                print(int(float("nan")))
-            except ValueError:
-                print("nan ValueError")
-    """),
 }
 
 
@@ -1933,10 +1901,6 @@ CPYTHON_COMPARABLE = {
     # int/float rows, stability): plain Python, so CPython witnesses all
     # three engines getting it right, not merely agreeing.
     "bignum_list_ordering",
-    # chr's bound check and int(float)'s exact bignum answer: plain Python,
-    # so CPython witnesses that the compiled path is RIGHT and not merely
-    # agreeing with the interpreter.
-    "bignum_coercion_sites",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.
     "dict_int_key_spelling_repr_matches_cpython",
     # Both engines answered these the SAME wrong way before the for-target

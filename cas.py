@@ -82,13 +82,6 @@ ABI_VERSION = "2"
 _COMPILER_SOURCES = [
     'mlir.py', 'module_loader.py', 'stdlib_path.py', 'ast_rewriter.py',
     'generated_dispatch.py', 'fire_compiler.py',
-    # The public-spelling -> canonical-module table the PARSER applies
-    # (`max.gpu.host` -> `std.gpu.host`, part 3a). A change here changes which
-    # module a compiled program imports, so it is part of the compiler's own
-    # fingerprint; the import walk from fire.py reaches it through
-    # fire_compiler.py, so leaving it out is the silent-stale-cache class this
-    # list exists to prevent.
-    'module_aliases.py',
     'elaborate.py', 'monomorphize.py', 'comptime.py',
     'imports.py', 'reflect.py', 'build_stdlib_dylib.py',
     'version.py', 'build_config.py',
