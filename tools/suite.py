@@ -2043,8 +2043,7 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code',
-     disabled='bugs/gate-runtimediff.md')
+     desc='interpreter vs JIT: identical stdout and exit code')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
