@@ -441,6 +441,11 @@ size_t mojo_gc_collect_now(void) {
 
 size_t mojo_gc_tracked_blocks(void) { return _gc_n; }
 
+/* MOJO_GC_POISON=1: does `p` point at a block the collector swept (filled with 0xDD, never reused)? */
+int mojo_gc_poison_hit(const void *p) {
+    return _gc_poison && *(const uint64_t *)p == 0xDDDDDDDDDDDDDDDDULL;
+}
+
 void mojo_gc_add_root(const void *lo, const void *hi) {
     if (_gc_nroots == _gc_caproots) {
         _gc_caproots = _gc_caproots ? _gc_caproots * 2 : 64;
