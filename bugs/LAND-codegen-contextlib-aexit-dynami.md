@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases land?
+# Land: should finished branch bug-land-codegen-contextlib-aexit-dynami land?
 
-**Branch:** `work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases` (task `fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases`; its tip is also saved as `refs/archive/work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases`, so dropping it loses nothing).
-**Age:** last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1951 behind it; task started 2026-12-08 22:55:23
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-gate-bootstrap-stage2-dumps-bootstrap-test-edge-cases-mo carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/
-**Original claims:** gate:bootstrap-stage2-dumps:bootstrap_test_edge_cases.mojo
+**Branch:** `work/bug-land-codegen-contextlib-aexit-dynami` (task `bug-land-codegen-contextlib-aexit-dynami`; its tip is also saved as `refs/archive/work/bug-land-codegen-contextlib-aexit-dynami`, so dropping it loses nothing).
+**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 13 behind it; task started 2026-12-08 18:22:26
+**Original work:** Fix the bug in bugs/LAND-codegen-contextlib-aexit-dynamic-awa-3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original claims:** bug:LAND-codegen-contextlib-aexit-dynamic-awa-3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-08 23:27:18: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1951 behind it; task started 2026-12-08 22:55:23)
-  Branch: work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-edge-cases
+- 2026-12-08 23:10:19: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 13 behind it; task started 2026-12-08 18:22:26)
+  Branch: work/bug-land-codegen-contextlib-aexit-dynami
+  Conflicting files: see `git merge master`

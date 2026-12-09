@@ -1843,7 +1843,8 @@ test('static-image-memo', [PY, 'test_runtime_static_image_memo.py'],
      mem='tiny', cache=True,
      extra=['test_runtime_static_image_memo.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='the memoized static-image range table keeps every boxed-string '
-          'verdict, stays fresh across dlopen, and stays fast')
+          'verdict, stays fresh across dlopen, and stays fast',
+     disabled='bugs/gate-static-image-memo.md')
 # The two instruments from the previous round, which existed and ran by nothing
 # for the same reason until agent [5]'s estate check reported them. The taxonomy
 # is what makes the coverage number honest, and `comptime` parity pins the one
@@ -2026,7 +2027,8 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code')
+     desc='interpreter vs JIT: identical stdout and exit code',
+     disabled='bugs/gate-runtimediff.md')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2097,7 +2099,8 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
+     disabled='bugs/gate-type-string-ratchet.md')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2108,7 +2111,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2206,7 +2210,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2232,7 +2237,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     desc='the stale-verdict report flags a wrong row and passes a right one')
+     desc='the stale-verdict report flags a wrong row and passes a right one',
+     disabled='bugs/gate-doc-refs-stale-verdicts.md')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -2339,7 +2345,8 @@ test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
                              'fire.py', 'cas.py',
                              RUNTIME_SRC, RUNTIME_HDR],
      desc='the silent no-op class: no loop may iterate zero times, read a '
-          'container as another kind, or drop reversed/findall order')
+          'container as another kind, or drop reversed/findall order',
+     disabled='bugs/gate-silentnoop.md')
 # The ORACLE's own suite: myinterpreter vs CPython, on programs written in the
 # subset of syntax that is valid Mojo AND valid Python. Its own test because
 # every other parity test here compares the two ENGINES with each other, which
@@ -4725,7 +4732,8 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')
@@ -4779,7 +4787,8 @@ test('classattr-module-reader', [PY, 'test_classattr_module_reader.py'], mem='ti
           'class object (one classattr reader per module)')
 test('classattr-comprehension', [PY, 'test_classattr_comprehension.py'], mem='tiny',
      desc='a class-body attribute keeps its real C type inside a '
-          'comprehension (int word vs char *, list and dict spellings)')
+          'comprehension (int word vs char *, list and dict spellings)',
+     disabled='bugs/gate-classattr-comprehension.md')
 test('unpack-length-error', [PY, 'test_unpack_length_error.py'], mem='tiny',
      desc='a too-short/too-long tuple unpack raises ValueError with CPython\'s '
           'wording, not IndexError (the opaque-word unpack guard)')

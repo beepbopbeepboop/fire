@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-doc-refs-stale-verdicts land?
+# Land: should finished branch bug-land-codegen-bignum-coercion-site-ga land?
 
-**Branch:** `work/fix-rescue-doc-refs-stale-verdicts` (task `fix-rescue-doc-refs-stale-verdicts`; its tip is also saved as `refs/archive/work/fix-rescue-doc-refs-stale-verdicts`, so dropping it loses nothing).
-**Age:** last commit 2026-11-23, first unlanded commit 2026-11-23; 1 commit(s) ahead of master, 1365 behind it; task started 2026-12-08 23:06:20
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-gate-doc-refs-stale-verdicts carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-8078). It is a d
-**Original claims:** gate:doc-refs-stale-verdicts
+**Branch:** `work/bug-land-codegen-bignum-coercion-site-ga` (task `bug-land-codegen-bignum-coercion-site-ga`; its tip is also saved as `refs/archive/work/bug-land-codegen-bignum-coercion-site-ga`, so dropping it loses nothing).
+**Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 3 commit(s) ahead of master, 12 behind it; task started 2026-12-08 18:17:48
+**Original work:** Fix the bug in bugs/LAND-codegen-bignum-coercion-site-gaps.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
+**Original claims:** bug:LAND-codegen-bignum-coercion-site-gaps
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 00:05:51: worker says BLOCKED, not DONE, and no bug doc is left to continue it on (last commit 2026-11-23, first unlanded commit 2026-11-23; 1 commit(s) ahead of master, 1365 behind it; task started 2026-12-08 23:06:20)
-  Branch: work/fix-rescue-doc-refs-stale-verdicts
+- 2026-12-08 23:10:19: conflicts with master (last commit 2026-12-08, first unlanded commit 2026-12-08; 3 commit(s) ahead of master, 12 behind it; task started 2026-12-08 18:17:48)
+  Branch: work/bug-land-codegen-bignum-coercion-site-ga
+  Conflicting files: FORMAL.md, build_stdlib_dylib.py, formal/build.py, formal/model/builtins.py, test_runtime_header_scan.py

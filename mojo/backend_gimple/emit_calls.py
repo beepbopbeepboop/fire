@@ -6653,16 +6653,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return 'int64_t', gen._call_expr('int64_t', 'mojo_ord', [('char *', av)])
     if fname_raw == 'chr' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
-        if gimple_ctypes.TypeLattice.is_double(at):
-            # CPython raises TypeError for a float argument. A raw `(int64_t)`
-            # cast here would truncate it into a valid code point and the
-            # runtime could no longer tell — so hand the value over as a 'd'
-            # box, which `mojo_chr` recognises and rejects by kind.
-            av64 = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', av)])
-        elif gimple_ctypes.TypeLattice.is_word(at):
-            av64 = av
-        else:
-            av64 = gen._cast('int64_t', f"{av}")
+        av64 = av if gimple_ctypes.TypeLattice.is_word(at) else gen._cast('int64_t', f"{av}")
         return 'char *', gen._call_expr('char *', 'mojo_chr', [('int64_t', av64)])
     # `_floor` is defined generically over `SIMD`, so a call on a scalar
     # argument (a `Scalar`/float word, not a `SIMD *`) reaches the generic
@@ -9354,35 +9345,15 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
             return res
         res_t, res_v = res
         out = gen._call_expr('MojoList *', 'mojo_list_reversed', [(res_t, res_v)])
-        # `mojo_list_reversed` answers a FRESH list, so the element type the
-        # keyless sort recorded on `res_v` does not ride along on its own. Carry
-        # it -- presence test, every recorded type including a word -- or a
-        # reversed int list reaches `_list_repr_fn` with no element type and
-        # falls to the generic repr's 0-as-None sentinel, the same gap the keyed
-        # path below closes (`sorted([3, 0, 1], reverse=True)` printed
-        # `[3, None, 1]`).
-        if res_v in gen._elem_types:
-            _elem_put(gen, out, gen._elem_types[res_v])
+        if elem and not gimple_ctypes.TypeLattice.is_word(elem):
+            _elem_put(gen, out, elem)
         return 'MojoList *', out
 
     res = gen._call_expr('MojoList *', 'mojo_sorted_by_keys',
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if reverse else '0')])
-    # sorted() only reorders: the result keeps the input's element type, so a
-    # later `print(res)` / `for x in res:` reads the slots with the right
-    # accessor. Carry it for EVERY recorded element type, a word (int64_t)
-    # included. The keyless path below already does exactly this (its
-    # `_elem_put(gen, t, gen._elem_types[av])` has no is_word gate), and
-    # `_list_repr_fn` routes a word-element list to `mojo_repr_list_ints`.
-    # Skipping the word case left an int sorted result with NO element type,
-    # so it fell through `_list_repr_fn` to the generic `_mojo_repr_list`,
-    # whose 0 slot is the None sentinel: `sorted([3, -7, 2, 0, -1], key=abs)`
-    # printed `[None, -1, 2, 3, -7]` (min/sort_key, funcs/10, funcs/15,
-    # containers/40). The presence test (not `_elem_of`, which answers an
-    # 'int64_t' DEFAULT for an untyped source) keeps an opaque source untyped
-    # rather than guessing it is a list of ints.
-    if av in gen._elem_types:
-        _elem_put(gen, res, gen._elem_types[av])
+    if elem and not gimple_ctypes.TypeLattice.is_word(elem):
+        _elem_put(gen, res, elem)
     # sorted() only reorders: the pair shape of a `d.items()` list and the
     # slot types of a list of tuples ride along, so `for k, v in sorted(
     # d.items(), key=...)` unpacks with the same accessors `for k, v in
@@ -14314,21 +14285,7 @@ def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
         gen._word_mark_boxed(_mk)
         return 'int64_t', _mk
     if gimple_ctypes.TypeLattice.is_double(at):
-        # A C `(int64_t)` cast is UB past the destination range and both
-        # arm64 and x86_64 saturate it: `int(1e300)` answered INT64_MAX and
-        # `int(-1e300)` INT64_MIN, exit 0. `mojo_int_of_double` truncates
-        # toward zero while the value fits and boxes the EXACT integer (the
-        # double decomposed to its mantissa and exponent) past ±2^63, raising
-        # CPython's OverflowError/ValueError for inf/NaN — the same contract
-        # the integer-word arm below already gets from `mojo_int_of_word`.
-        # (the 2026-12-07 coercion-site sweep, fixed 2026-12-08.)
-        _iod = gen._call_expr('int64_t', 'mojo_int_of_double', [('double', av)])
-        # The result is an int (identity/narrowed/boxed), so it belongs in the
-        # int-word record, and it may be an 'I' box, so every renderer must
-        # ask the box — exactly the two marks int(str) carries below.
-        gen._word_mark_int_word(_iod)
-        gen._word_mark_boxed(_iod)
-        return 'int64_t', _iod
+        return 'int64_t', gen._cast('int64_t', f"{av}")
     # A word of UNKNOWN KIND in an int64_t slot: the old pass-through
     # (`return av`) assumed every int64_t word is a plain integer, so a
     # string slice (`mojo_word_slice`), a kind-mixed list slot, or a
@@ -16279,19 +16236,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if fname_raw in getattr(gen, '_ret_may_hold_mixed', ()):
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
-        # ...but when the callee's returned local (or parameter) is bound to
-        # containers of MORE THAN ONE kind, the box may also hold a container,
-        # and the callee has recorded that in `_multi_kind_return_funcs`
-        # (`emit_stmts._gen_stmt_ReturnStmt`). The print path only asks the
-        # runtime registries (`_repr_boxed_container`: dict / set / list) for
-        # a word marked as a boxed container, so without this mark a dict in
-        # the box fell through to `mojo_repr_boxed`, which has no dict arm and
-        # printed its address (`probe(None, 2)` printed `4310952608`, where
-        # CPython prints `{'a': 1}`). Same fact, same mark, as the non-mixed
-        # path below; the early return still skips the element-type records,
-        # which are meaningless for a word of unknown kind.
-        if gen._multi_kind_return_funcs.get(fname_raw):
-            gen._word_mark_boxed_container(t)
         return ret_type, t
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
             and fname_raw in getattr(gen, '_ret_struct_union', ())):

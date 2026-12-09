@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-bootstrap-stage2-dumps-bootstrap-test-stress-mojo land?
+# Land: should finished branch fix-gate-doc-refs-stale-verdicts land?
 
-**Branch:** `work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-stress-mojo` (task `fix-rescue-bootstrap-stage2-dumps-bootstrap-test-stress-mojo`; its tip is also saved as `refs/archive/work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-stress-mojo`, so dropping it loses nothing).
-**Age:** last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1947 behind it; task started 2026-12-08 23:00:30
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-gate-bootstrap-stage2-dumps-bootstrap-test-stress-mojo carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/cl
-**Original claims:** gate:bootstrap-stage2-dumps:bootstrap_test_stress.mojo
+**Branch:** `work/fix-gate-doc-refs-stale-verdicts` (task `fix-gate-doc-refs-stale-verdicts`; its tip is also saved as `refs/archive/work/fix-gate-doc-refs-stale-verdicts`, so dropping it loses nothing).
+**Age:** last commit 2026-11-23, first unlanded commit 2026-11-23; 1 commit(s) ahead of master, 1036 behind it; task started 2026-11-23 15:56:10
+**Original work:** The full gate (06996ee9) is red on master in job `doc-refs-stale-verdicts`. Last working commit: 8c358432b4. First not working: b2ca311db4. Read the failing output in /Users/mrs/net/chatgpt/claude/wor
+**Original claims:** gate:doc-refs-stale-verdicts
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-08 23:27:19: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1947 behind it; task started 2026-12-08 23:00:30)
-  Branch: work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-stress-mojo
+- 2026-12-08 12:52:21: worker says BLOCKED, not DONE, and no bug doc is left to continue it on (last commit 2026-11-23, first unlanded commit 2026-11-23; 1 commit(s) ahead of master, 1036 behind it; task started 2026-11-23 15:56:10)
+  Branch: work/fix-gate-doc-refs-stale-verdicts

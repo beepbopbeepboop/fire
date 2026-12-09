@@ -3145,9 +3145,9 @@ def test_imported_generator_iterating_a_str_param_yields_characters() -> bool:
 
 
 def test_cross_module_star_args_call_packs_every_argument() -> bool:
-    """Cross-module `*args` packing (fixed upstream in f1955324f): a call to
-    an IMPORTED `*args` function must pack its positional arguments into the
-    one `MojoList *` the callee takes. The failure was an imported `ex_cat`
+    """bugs/CODEGEN_cross_module_vararg_call_packing.md: a call to an IMPORTED
+    `*args` function must pack its positional arguments into the one
+    `MojoList *` the callee takes. The doc's failure was an imported `ex_cat`
     called from a module that is itself compiled into the unit (so the callee
     is already in `_compiled_modules` when the caller lowers): the call passed
     the first argument cast to `MojoList *` and the rest unpacked, a gcc

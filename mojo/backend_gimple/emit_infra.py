@@ -8451,24 +8451,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # The recorded per-slot kinds describe the list as it is NOW; a literal's
     # nested-element guess describes only its first, unmutated shape. This is
     # first, before any `_elem_types`/`_nested_elem_types` read.
-    #
-    # ...BUT only when this compile also knows the element TYPE. A
-    # `d.items()` / `zip` / `enumerate` result carries the slot-kinds MARK --
-    # the pair's value kind rides on each PAIR's own row, for the for-loop's
-    # tuple unpack -- while the list ITSELF has no element type and no runtime
-    # row: `mojo_dict_items` / `mojo_zip` append their pairs with
-    # `mojo_list_append_int`, which records none. Routing that mark to
-    # `mojo_repr_list_kinds` read every pair slot through the int fallback and
-    # printed the pair ADDRESSES (`list(zip(names, ages))` ->
-    # `[4376671104, ...]`, containers/19, /31, funcs/37, min/ptr_print). With
-    # no element type the value falls through to the generic `_mojo_repr_list`,
-    # which delegates to the kinds walker when a row EXISTS and otherwise
-    # renders each pair through its pair branch. A mutated literal
-    # (`nums.append([])`, element type 'MojoList *') keeps the mark winning --
-    # that is the case this precedence rule was added for (fe4c23239), and
-    # `_elem_stored` answers None (not the `_elem_of` 'int64_t' default) for an
-    # untyped source, so the two cases separate on the element type alone.
-    if gen._word_has_slot_kinds(rav) and gimple_ctypes._elem_stored(gen, rav) is not None:
+    if gen._word_has_slot_kinds(rav):
         return 'mojo_repr_list_kinds'
     # A list drained from a tagged-word generator carries its own per-slot kinds.
     if isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded):

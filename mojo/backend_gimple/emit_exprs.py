@@ -7767,75 +7767,6 @@ def _lbt_word_arith_arm(gen, lv: str, rv: str, c_op: str) -> tuple[str, str]:
     return 'int64_t', _nt
 
 
-def _lbt_ordering_exact(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tuple[str, str]:
-    """`a < b` and the other orderings where a side may be a box or a dynamic word: compares exactly through `mojo_cmp_ord`, so a big int against a float is never rounded.
-
-    One arm of `_lower_binary_tail`, which tests the condition and calls this."""
-    # A STATICALLY-double operand holds IEEE bits in its word, and an
-    # int64_t call parameter would truncate them at the call boundary
-    # (`2 ** 100 > 9007199254740992.0` compared the truncated integer;
-    # a NaN compared as whatever the conversion produced). `mojo_box_from_double`
-    # makes it the 'd' box the helper's exact int-vs-float arm reads —
-    # CPython compares an int and a float exactly, and NaN is False for
-    # every ordering.
-    _olv, _orv = lv, rv
-    if (gimple_ctypes.TypeLattice.is_double(lt)
-            or gimple_ctypes.TypeLattice.is_c_float(lt)):
-        _olv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                              [('double', lv)])
-    if (gimple_ctypes.TypeLattice.is_double(rt)
-            or gimple_ctypes.TypeLattice.is_c_float(rt)):
-        _orv = gen._call_expr('int64_t', 'mojo_box_from_double',
-                              [('double', rv)])
-    _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                           [('int64_t', _olv), ('int64_t', _orv),
-                            ('int64_t', str(_ORD_CMP_OPS[op]))])
-    _ocmp = gen._new_temp('_Bool')
-    build.assign(gen, f'{_ocmp}', f'{_ordv} != 0')
-    return '_Bool', _ocmp
-
-
-def _lbt_int_float_cmp(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tuple[str, str]:
-    """`a < b` / `a == b` (and the other comparisons) between an integer word and a statically-double operand: routed through `mojo_cmp_ord` / `mojo_box_eq`, which compare exactly.
-
-    One arm of `_lower_binary_tail`, which tests the condition and calls this."""
-    # Keep SOURCE order: `mojo_cmp_ord(a, b, op)` computes a OP b for
-    # either kind layout (its 'd' arm negates the int-first three-way
-    # when the double is on the left), so a double-left source must
-    # reach it double-first. The previous spelling swapped to
-    # int-first while keeping the source operator, inverting every
-    # double-left ordering (`1e-9 > 0` answered False, and the
-    # comprehension filter `v < 0` over double-coerced elements kept
-    # the positives). Each side is prepared in place, exactly as the
-    # may-be-box ordering arm above does: a statically-double operand
-    # becomes the 'd' box the helper's exact arm reads (raw IEEE bits
-    # in an int64_t call parameter would truncate at the boundary),
-    # an int operand is already a word.
-    _lv = lv
-    if gimple_ctypes.TypeLattice.is_double(lt):
-        _lv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
-    elif not gimple_ctypes.TypeLattice.is_word(lt):
-        _lv = gen._cast('int64_t', lv)
-    _rv = rv
-    if gimple_ctypes.TypeLattice.is_double(rt):
-        _rv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
-    elif not gimple_ctypes.TypeLattice.is_word(rt):
-        _rv = gen._cast('int64_t', rv)
-    if op in ('<', '<=', '>', '>='):
-        _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                               [('int64_t', _lv), ('int64_t', _rv),
-                                ('int64_t', str(_ORD_CMP_OPS[op]))])
-        _t = gen._new_temp('_Bool')
-        build.assign(gen, f'{_t}', f'{_ordv} != 0')
-    else:  # ==, !=
-        _eqv = gen._call_expr('int', 'mojo_box_eq',
-                              [('int64_t', _lv), ('int64_t', _rv)])
-        _t = gen._new_temp('_Bool')
-        _cmp = '!= 0' if op == '==' else '== 0'
-        build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
-    return '_Bool', _t
-
-
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -8115,7 +8046,28 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                      or gimple_ctypes.TypeLattice.is_char(gen._actual_types.get(_as_str(rv))))
             and _eq_operand_kind(gen, left_node, lt, lv) is None
             and _eq_operand_kind(gen, right_node, rt, rv) is None):
-        return _lbt_ordering_exact(gen, op, lt, lv, rt, rv)
+        # A STATICALLY-double operand holds IEEE bits in its word, and an
+        # int64_t call parameter would truncate them at the call boundary
+        # (`2 ** 100 > 9007199254740992.0` compared the truncated integer;
+        # a NaN compared as whatever the conversion produced). `mojo_box_from_double`
+        # makes it the 'd' box the helper's exact int-vs-float arm reads —
+        # CPython compares an int and a float exactly, and NaN is False for
+        # every ordering.
+        _olv, _orv = lv, rv
+        if (gimple_ctypes.TypeLattice.is_double(lt)
+                or gimple_ctypes.TypeLattice.is_c_float(lt)):
+            _olv = gen._call_expr('int64_t', 'mojo_box_from_double',
+                                  [('double', lv)])
+        if (gimple_ctypes.TypeLattice.is_double(rt)
+                or gimple_ctypes.TypeLattice.is_c_float(rt)):
+            _orv = gen._call_expr('int64_t', 'mojo_box_from_double',
+                                  [('double', rv)])
+        _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                               [('int64_t', _olv), ('int64_t', _orv),
+                                ('int64_t', str(_ORD_CMP_OPS[op]))])
+        _ocmp = gen._new_temp('_Bool')
+        build.assign(gen, f'{_ocmp}', f'{_ordv} != 0')
+        return '_Bool', _ocmp
     # A tagged word beside an integer under comparison: the comparison
     # counterpart to `_tagged_arith_select` (select by box kind).
     _tcmp_t, _tcmp_v = _tagged_cmp_select(gen, op, left_node, lt, lv, right_node, rt, rv)
@@ -9198,7 +9150,41 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     if (op in gimple_ctypes._CMP_OPS
             and ((gimple_ctypes.TypeLattice.is_int_word(lt) and gimple_ctypes.TypeLattice.is_double(rt))
                  or (gimple_ctypes.TypeLattice.is_double(lt) and gimple_ctypes.TypeLattice.is_int_word(rt)))):
-        return _lbt_int_float_cmp(gen, op, lt, lv, rt, rv)
+        # Keep SOURCE order: `mojo_cmp_ord(a, b, op)` computes a OP b for
+        # either kind layout (its 'd' arm negates the int-first three-way
+        # when the double is on the left), so a double-left source must
+        # reach it double-first. The previous spelling swapped to
+        # int-first while keeping the source operator, inverting every
+        # double-left ordering (`1e-9 > 0` answered False, and the
+        # comprehension filter `v < 0` over double-coerced elements kept
+        # the positives). Each side is prepared in place, exactly as the
+        # may-be-box ordering arm above does: a statically-double operand
+        # becomes the 'd' box the helper's exact arm reads (raw IEEE bits
+        # in an int64_t call parameter would truncate at the boundary),
+        # an int operand is already a word.
+        _lv = lv
+        if gimple_ctypes.TypeLattice.is_double(lt):
+            _lv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
+        elif not gimple_ctypes.TypeLattice.is_word(lt):
+            _lv = gen._cast('int64_t', lv)
+        _rv = rv
+        if gimple_ctypes.TypeLattice.is_double(rt):
+            _rv = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
+        elif not gimple_ctypes.TypeLattice.is_word(rt):
+            _rv = gen._cast('int64_t', rv)
+        if op in ('<', '<=', '>', '>='):
+            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
+                                   [('int64_t', _lv), ('int64_t', _rv),
+                                    ('int64_t', str(_ORD_CMP_OPS[op]))])
+            _t = gen._new_temp('_Bool')
+            build.assign(gen, f'{_t}', f'{_ordv} != 0')
+        else:  # ==, !=
+            _eqv = gen._call_expr('int', 'mojo_box_eq',
+                                  [('int64_t', _lv), ('int64_t', _rv)])
+            _t = gen._new_temp('_Bool')
+            _cmp = '!= 0' if op == '==' else '== 0'
+            build.assign(gen, f'{_t}', f'{_eqv} {_cmp}')
+        return '_Bool', _t
 
     # Type system: Check BIT_WIDTH_PRESERVATION for arithmetic ops
     # `a | b` where either operand is a real MojoDict* is Dict.__or__ (key

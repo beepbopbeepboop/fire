@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee land?
+# Land: should finished branch fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo land?
 
-**Branch:** `work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee` (task `fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 6190 behind it; task started 2026-12-08 23:46:22
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-merge-bug-codegen-dispatched-for-loop-shares-o-7934 carries 7 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claud
-**Original claims:** bug:CODEGEN_dispatched_for_loop_shares_one_var_between_dict_and_list_arms
+**Branch:** `work/fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo` (task `fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo`; its tip is also saved as `refs/archive/work/fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo`, so dropping it loses nothing).
+**Age:** last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1822 behind it; task started 2026-12-08 22:43:55
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-gate-bootstrap-stage2-dumps-array-ops-jit-mojo carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/wor
+**Original claims:** gate:bootstrap-stage2-dumps:array_ops_jit.mojo
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-08 23:46:43: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 6190 behind it; task started 2026-12-08 23:46:22)
-  Branch: work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee
+- 2026-12-08 23:07:37: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-21, first unlanded commit 2026-11-21; 1 commit(s) ahead of master, 1822 behind it; task started 2026-12-08 22:43:55)
+  Branch: work/fix-rescue-bootstrap-stage2-dumps-array-ops-jit-mojo

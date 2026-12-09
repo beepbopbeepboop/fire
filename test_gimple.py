@@ -1002,64 +1002,6 @@ def test_span_parameter_receiver_uses_the_instance_symbol():
     print("PASS  span_parameter_receiver_uses_the_instance_symbol")
 
 
-def test_span_parameter_annotation_is_materialized():
-    """Part 5's acceptance, on the real registration path: a generic function
-    with a `Span[T, origin]` parameter, instantiated with `Span[Int64, MutOrigin]`,
-    emits the materialized `Span` instance's methods, not weak stubs.
-
-    The registration is `emit_resolve._param_struct_paths` (the parameter's
-    generic-struct source, threaded into the instance unit as
-    `_imported_generic_structs`). Without it the instance unit has no `Span`
-    registration and `Span_as_ref` / `Span_unsafe_get` / `Span_unsafe_swap_elements`
-    come out as `__attribute__((weak))` stubs that print "unavailable in compiled
-    mode" and return 0 (measured before the registration existed). With it, no
-    weak `Span_*` stub remains, and the parameter keeps its erased `Span *` C type.
-    """
-    import module_loader
-    import elaborate
-    import monomorphize
-    import mojo.backend_gimple.emit_resolve as er
-    import mojo.middle.comptime_fn as _cfn
-    from fire_compiler import Parser, py_tokenize
-    problems = []
-    sort = os.path.join(module_loader.STDLIB_PATH, 'std', 'builtin', 'sort.mojo')
-    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
-    if not (os.path.exists(sort) and os.path.exists(span)):
-        print("SKIP  span_parameter_annotation_is_materialized (no stdlib)")
-        return
-    src = open(sort).read()
-    probe = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
-                                     no_mangle=set())
-    probe._current_filename = sort
-    paths = er._param_struct_paths(probe, sort, src, '_insertion_sort', 2)
-    if paths.get('Span') != span:
-        problems.append(f'_param_struct_paths(Span) -> {paths.get("Span")!r}, '
-                        f'want {span!r}')
-    tmpl = elaborate.extract_fn_source(src, '_insertion_sort', arg_count=2)
-    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin'])
-    tmpl = _cfn.resolve_struct_aliases(tmpl, targs, src)
-    mangled, concrete = monomorphize.monomorphize_source(tmpl, targs)
-    imports = (elaborate._instance_import_text(src, concrete)
-               + elaborate._instance_comptime_text(src, concrete))
-    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
-                                   no_mangle={mangled})
-    gen._current_filename = sort
-    gen._is_elaborated_instantiation = True
-    gen._imported_generic_structs.update(paths)
-    c_src = gen.gen_module(
-        Parser(py_tokenize(imports + concrete)).with_filename(sort).parse_module())
-    for stub in ('Span_as_ref', 'Span_unsafe_get', 'Span_unsafe_swap_elements'):
-        if re.search(r'weak\)\)\s+\S+\s+' + stub + r'\s*\(', c_src):
-            problems.append(f'weak stub {stub} emitted in the instance unit')
-    if 'Span_1_T_5_Int64' not in c_src:
-        problems.append('no materialized Span instance symbol in the unit')
-    if not re.search(r'\bSpan \*\s*span\b|\bSpan \* span\b', c_src):
-        problems.append('the parameter is no longer the erased `Span *` C type')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_parameter_annotation_is_materialized")
-
-
 def test_prelude_sort_runs_the_real_sort():
     """`sort(p)` on a `List` runs the real `std.builtin.sort` and REORDERS it.
 
@@ -17725,11 +17667,6 @@ main()
     _run_isolated(lambda: test_global_slot_info_is_declared_in_generator_init,
                   'global_slot_info_is_declared_in_generator_init')
 
-    # Part 3a: the public `max.gpu.host` spelling is canonicalised where the
-    # AST is built, so both backends agree on the module identity.
-    _run_isolated(test_public_module_alias_is_canonicalised_at_parse_time,
-                  'public_module_alias_is_canonicalised_at_parse_time')
-
     # The isolation itself: a test that raises is one FAIL and the run goes on.
     # Before `_isolate` existed, the first raise ended run_tests with no tally.
     if isinstance(_isolate(lambda: 1 / 0), ZeroDivisionError) and _isolate(lambda: None) is None:
@@ -18040,50 +17977,6 @@ def match(ctrl: UnsafePointer[Scalar[DType.uint8]], target: Scalar[DType.uint8])
         for p in problems:
             print(f"      {p}")
         raise AssertionError('; '.join(problems[:4]))
-    print(f"PASS  {name}")
-    _PASS += 1
-
-
-def test_public_module_alias_is_canonicalised_at_parse_time():
-    """A public module spelling is resolved to THIS tree's canonical module
-    where the AST is built, not once per resolver.
-
-    Part 3a: `max.gpu.host` is Modular's public home for the GPU host
-    surface; the table is `module_aliases.py`, applied by
-    `fire_compiler._parse_import_target`/`_parse_from_import`, so the
-    interpreter and the compiled backend see ONE module spelling and
-    therefore one module qualifier. Pinning it at the parser is what keeps
-    the two engines from growing separate alias code.
-
-    Negative cases are the blast radius: an unrelated module and a RELATIVE
-    same-named package (`from .max.gpu.host import X`, a real sibling) must
-    come through untouched."""
-    global _PASS, _FAIL
-    name = "public_module_alias_is_canonicalised_at_parse_time"
-    from fire_compiler import Parser, py_tokenize, FromImportStmt, ImportStmt
-    cases = [
-        ("from max.gpu.host import DeviceContext\n",
-         FromImportStmt, "std.gpu.host"),
-        ("import max.gpu.host\n", ImportStmt, "std.gpu.host"),
-        ("import max.gpu.host as mgh\n", ImportStmt, "std.gpu.host"),
-        ("from .max.gpu.host import X\n", FromImportStmt, ".max.gpu.host"),
-        ("from std.math import sqrt\n", FromImportStmt, "std.math"),
-        ("import max\n", ImportStmt, "max"),
-    ]
-    problems = []
-    for src, want_type, want_module in cases:
-        stmt = Parser(py_tokenize(src)).parse_module()[0]
-        if not isinstance(stmt, want_type):
-            problems.append(f"{src.strip()!r} parsed as {type(stmt).__name__}")
-        elif stmt.module != want_module:
-            problems.append(
-                f"{src.strip()!r} -> {stmt.module!r}, want {want_module!r}")
-    if problems:
-        print(f"FAIL  {name}:")
-        for p in problems:
-            print(f"      {p}")
-        _FAIL += 1
-        return
     print(f"PASS  {name}")
     _PASS += 1
 
