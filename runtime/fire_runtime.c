@@ -43,11 +43,7 @@ __attribute__((constructor)) static void _bm_install(void) {
 #include <errno.h>
 #include <dirent.h>
 #if defined(__APPLE__)
-#include <mach-o/dyld.h>
-#include <mach-o/loader.h>
-#include <mach-o/getsect.h>
 #include <malloc/malloc.h>
-#include <pthread.h>   /* BUG-2026-036: the memoized image-range table's lock */
 #elif defined(__linux__)
 #include <link.h>
 #endif
@@ -3946,14 +3942,17 @@ static int _mojo_ptr_shaped(int64_t addr) {
  *
  * Both requirements are what a C string LITERAL fails and a struct pointer
  * never does, which is exactly why mojo_boxed_is_str must not call this. */
-/* Is `u` inside a segment of a loaded image? Used to keep the size API off
- * addresses that are not heap blocks. Mach-O (macOS): `malloc_size` returns 0
- * for a non-heap pointer, so only the read-only string sections matter, and
- * those are what `ro_only` asks for. ELF (Linux): glibc's `malloc_usable_size`
- * reads the chunk header at p-8 and so can fault or return garbage on a
- * .rodata literal; there every PT_LOAD of every image is checked. */
+/* Is `u` inside a PT_LOAD segment of a loaded image? Used only by
+ * _mojo_heap_block_size, to keep glibc's malloc_usable_size off addresses that
+ * are not heap blocks: it reads the chunk header at p-8, so it can fault or
+ * return garbage on a .rodata literal. This is a SAFETY guard for the size
+ * API, never a classifier: it does not answer "is this a string". A bare
+ * integer that falls inside an image's address span is an integer
+ * (mojo_boxed_is_str; the range-based string test that used to live here
+ * classified such integers as strings). Mach-O needs no such guard, because
+ * malloc_size returns 0 for any non-heap pointer. */
 #if defined(__linux__)
-struct _mojo_img_probe { uint64_t u; int ro_only; int hit; };
+struct _mojo_img_probe { uint64_t u; int hit; };
 static int _mojo_img_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
 {
     struct _mojo_img_probe *p = (struct _mojo_img_probe *)data;
@@ -3961,204 +3960,19 @@ static int _mojo_img_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
         if (ph->p_type != PT_LOAD) continue;
-        if (p->ro_only && (ph->p_flags & PF_W)) continue;
         uint64_t lo = (uint64_t)info->dlpi_addr + ph->p_vaddr;
         if (p->u >= lo && p->u < lo + ph->p_memsz) { p->hit = 1; return 1; }
     }
     return 0;
 }
-#endif
 
-#if defined(__APPLE__)
-/* BUG-2026-036 memoization: the non-executable `__TEXT` ranges of every
- * loaded image, snapshotted ONCE instead of re-walked per call.
- *
- * The walk this replaces ran `_dyld_image_count()` + per-image
- * `_dyld_get_image_header`/`_dyld_get_image_vmaddr_slide` (the dyld loader
- * read-lock + shared-cache image lookup the autotest crawl's stack sample
- * named) + every image's load commands + each `__TEXT`'s sections, for EVERY
- * `mojo_boxed_is_str` operand check — ~5.2 µs per dynamic word op on
- * address-shaped operands (game: `blocks_base + offset`, corpus case24),
- * with the loader lock serializing concurrent threads on top.
- *
- * The snapshot is exactly the old answer, precomputed: per image, its
- * `__TEXT` segment MINUS its executable sections (a string literal can land
- * in any non-executable section of `__TEXT`, function text is excluded so a
- * boxed function pointer is never a string — same rule as the walk, gaps
- * included). Ranges are disjoint (image address spaces do not overlap) and
- * sorted by `lo`, so the query is one binary search.
- *
- * Rebuild trigger: `_dyld_image_count()` differs from the snapshot's — a
- * dlopen/dlclose between two checks (the dylib paths DO load images after
- * launch) must not leave the new image's literals unclassifiable. The one
- * shape this does not see is a dlclose+dlopen pair that leaves the count
- * unchanged; the bug doc accepts that ("dyld images don't change after
- * launch for this use"), and the stale ranges stay valid addresses either
- * way — the failure would be a missed hit, never a wild one.
- *
- * The lock guards build-vs-query (a rebuild frees the old table) and is
- * held across the whole query so a concurrent rebuild cannot swap the
- * table mid-scan. An allocation failure mid-build keeps the previous table
- * (best-effort: the walk's own failure mode was `return 0`), so a failed
- * rebuild is retried on the next count mismatch, not latched. */
-typedef struct { uint64_t lo, hi; } _mojo_img_range;
-static _mojo_img_range *_mojo_img_ranges = NULL;
-static size_t _mojo_img_nranges = 0;
-static uint32_t _mojo_img_count_seen = 0xFFFFFFFFu;  /* sentinel: never built */
-static pthread_mutex_t _mojo_img_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static int _mojo_img_range_cmp(const void *a, const void *b)
+static int _mojo_in_static_image(uint64_t u)
 {
-    uint64_t la = ((const _mojo_img_range *)a)->lo;
-    uint64_t lb = ((const _mojo_img_range *)b)->lo;
-    return (la < lb) ? -1 : (la > lb) ? 1 : 0;
-}
-
-/* Append one range; 0 on allocation failure (caller keeps the old table). */
-static int _mojo_img_append(_mojo_img_range **tbl, size_t *n, size_t *cap,
-                            uint64_t lo, uint64_t hi)
-{
-    if (hi <= lo) return 1;
-    if (*n == *cap) {
-        size_t nc = *cap ? *cap * 2 : 256;
-        _mojo_img_range *nt = realloc(*tbl, nc * sizeof(*nt));
-        if (!nt) return 0;
-        *tbl = nt;
-        *cap = nc;
-    }
-    (*tbl)[*n].lo = lo;
-    (*tbl)[*n].hi = hi;
-    (*n)++;
-    return 1;
-}
-
-/* Rebuild the table from scratch. MUST be called with _mojo_img_lock held.
- * On any allocation failure the previous table is kept untouched. */
-static void _mojo_img_rebuild(uint32_t n_images)
-{
-    _mojo_img_range *tbl = NULL;
-    size_t n = 0, cap = 0;
-    int ok = 1;
-    for (uint32_t i = 0; i < n_images && ok; i++) {
-        const struct mach_header_64 *h =
-            (const struct mach_header_64 *)_dyld_get_image_header(i);
-        if (!h) continue;
-        uint64_t slide = (uint64_t)_dyld_get_image_vmaddr_slide(i);
-        const struct load_command *lc = (const struct load_command *)(h + 1);
-        for (uint32_t c = 0; c < h->ncmds && ok; c++) {
-            if (lc->cmd == LC_SEGMENT_64) {
-                const struct segment_command_64 *seg =
-                    (const struct segment_command_64 *)lc;
-                if (strcmp(seg->segname, "__TEXT") == 0) {
-                    uint64_t lo = seg->vmaddr + slide, hi = lo + seg->vmsize;
-                    /* The executable sections of this `__TEXT`, clamped to
-                     * the segment and sorted by lo (insertion sort: a handful
-                     * of entries per image), then the complement of their
-                     * union within [lo, hi) — the ranges a literal may land
-                     * in. Gaps between/around sections are part of the
-                     * complement, exactly as the walk's "in __TEXT, not in
-                     * code" test made them. */
-                    uint64_t *elo = NULL, *ehi = NULL;
-                    size_t ne = 0, ce = 0;
-                    for (uint32_t k = 0; k < seg->nsects; k++) {
-                        const struct section_64 *sec =
-                            (const struct section_64 *)(seg + 1) + k;
-                        uint32_t attr = sec->flags & SECTION_ATTRIBUTES;
-                        if (!(attr & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)))
-                            continue;
-                        uint64_t clo = sec->addr + slide, chi = clo + sec->size;
-                        if (chi <= lo || clo >= hi || clo == chi) continue;
-                        if (clo < lo) clo = lo;
-                        if (chi > hi) chi = hi;
-                        if (ne == ce) {
-                            ce = ce ? ce * 2 : 8;
-                            uint64_t *a = realloc(elo, ce * sizeof(*elo));
-                            uint64_t *b = realloc(ehi, ce * sizeof(*ehi));
-                            if (!a || !b) { free(a); free(b); ok = 0; break; }
-                            elo = a;
-                            ehi = b;
-                        }
-                        elo[ne] = clo;
-                        ehi[ne] = chi;
-                        ne++;
-                    }
-                    for (size_t x = 1; ok && x < ne; x++) {
-                        uint64_t vl = elo[x], vh = ehi[x];
-                        size_t y = x;
-                        while (y > 0 && elo[y - 1] > vl) {
-                            elo[y] = elo[y - 1];
-                            ehi[y] = ehi[y - 1];
-                            y--;
-                        }
-                        elo[y] = vl;
-                        ehi[y] = vh;
-                    }
-                    if (ok) {
-                        uint64_t cur = lo;
-                        for (size_t x = 0; x < ne && ok; x++) {
-                            if (elo[x] > cur)
-                                ok = _mojo_img_append(&tbl, &n, &cap, cur, elo[x]);
-                            if (ehi[x] > cur) cur = ehi[x];
-                        }
-                        if (ok && cur < hi)
-                            ok = _mojo_img_append(&tbl, &n, &cap, cur, hi);
-                    }
-                    free(elo);
-                    free(ehi);
-                }
-            }
-            lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
-        }
-    }
-    if (!ok) {
-        /* Keep the previous table (NULL before the first successful build —
-         * the walk's own failure mode), and do NOT record the count: the
-         * next query retries. */
-        free(tbl);
-        return;
-    }
-    qsort(tbl, n, sizeof(*tbl), _mojo_img_range_cmp);
-    free(_mojo_img_ranges);
-    _mojo_img_ranges = tbl;
-    _mojo_img_nranges = n;
-    _mojo_img_count_seen = n_images;
-}
-#endif /* __APPLE__ */
-
-static int _mojo_in_static_image(uint64_t u, int ro_only)
-{
-#if defined(__APPLE__)
-    if (!ro_only) return 0;   /* malloc_size is safe on any address: no check needed */
-    /* A string literal can land in any non-executable section of __TEXT (ASan
-     * places one outside __cstring/__const), so the test is "inside the image's
-     * __TEXT segment and not inside one of its executable sections". Function
-     * text is excluded, so a boxed function pointer is never a string.
-     * Memoized (BUG-2026-036): the snapshot above is this exact test with
-     * the dyld walk precomputed — one count check (rebuild on change) plus
-     * one binary search over disjoint sorted ranges. */
-    pthread_mutex_lock(&_mojo_img_lock);
-    uint32_t n_img = _dyld_image_count();
-    if (n_img != _mojo_img_count_seen) _mojo_img_rebuild(n_img);
-    int hit = 0;
-    if (_mojo_img_nranges > 0) {
-        size_t a = 0, b = _mojo_img_nranges;
-        while (a < b) {
-            size_t m = a + (b - a) / 2;
-            if (_mojo_img_ranges[m].lo <= u) a = m + 1; else b = m;
-        }
-        if (a > 0 && u < _mojo_img_ranges[a - 1].hi) hit = 1;
-    }
-    pthread_mutex_unlock(&_mojo_img_lock);
-    return hit;
-#elif defined(__linux__)
-    struct _mojo_img_probe probe = { u, ro_only, 0 };
+    struct _mojo_img_probe probe = { u, 0 };
     dl_iterate_phdr(_mojo_img_phdr_cb, &probe);
     return probe.hit;
-#else
-    (void)u; (void)ro_only;
-    return 0;
-#endif
 }
+#endif
 
 /* Stack bounds detection for Linux. Reads /proc/self/maps once at startup
  * to find the stack mapping and caches its bounds. This is used to avoid
@@ -4227,7 +4041,7 @@ static size_t _mojo_heap_block_size(uint64_t u)
         return 0;
     }
     
-    if (_mojo_in_static_image(u, 0)) return 0;
+    if (_mojo_in_static_image(u)) return 0;
     /* Stack addresses: avoid calling malloc_usable_size on them. */
     if (_mojo_is_stack_addr(u)) return 0;
     /* String literals in .rodata are registered in _reg_str. They pass the
@@ -4363,10 +4177,18 @@ int mojo_boxed_is_str(int64_t v) {
      * existed the predicate was the RANGE test alone, so `d[3000000000] = 1`
      * read address 3000000000 as a `char *` and segfaulted; see
      * `_reg_str`'s comment for why a shape/alignment test cannot replace a
-     * positive membership and for the `malloc_size` history. */
+     * positive membership and for the `malloc_size` history.
+     *
+     * There is deliberately NO test over the image's address span here. A
+     * literal's address IS a bare 64-bit integer, so a range over the image's
+     * read-only data classified every integer that happened to fall in that
+     * span as a string: `acc + n` in a loop whose sum passed ~4.3e9 (the
+     * binary's `__TEXT` at 0x100000000) made `mojo_add_words` raise
+     * "unsupported operand type(s) for +: 'int' and 'int'". A runtime or
+     * codegen literal that reaches a word must therefore be REGISTERED
+     * (`mojo_str_register`); the codegen pool already is, from a startup
+     * constructor. */
     if (_pr_has(&_reg_str, (uint64_t)v)) return 1;
-    /* An unregistered string literal lives in the image's read-only data. */
-    if (_mojo_in_static_image((uint64_t)v, 1)) return 1;
     if (_mojo_heap_block_size((uint64_t)v) > 0)
         /* ...unless the live block is a struct instance (see
          * `_reg_struct_tag`): a struct handle is not a string. */
@@ -16424,6 +16246,10 @@ int64_t mojo_add_words(int64_t a, int64_t b)
  * 'int' and 'str' rather than 'NoneType' and 'str'. */
 static const char *_mojo_arith_type_name(int64_t v)
 {
+    /* The same classification the TypeError was raised on (mojo_word_is_text):
+     * a text word must be named 'str', never 'int', or the message reports a
+     * misclassification as if both operands were integers. */
+    if (mojo_word_is_text(v)) return "str";
     if (!mojo_is_boxed(v)) return "int";
     MojoBox *bx = (MojoBox *)(intptr_t)v;
     switch (bx->kind) {
