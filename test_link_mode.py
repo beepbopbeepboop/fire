@@ -3187,6 +3187,157 @@ def test_cross_module_star_args_call_packs_every_argument() -> bool:
     return ok
 
 
+def _fw_linked_bodies(c_code: str) -> str:
+    """The function bodies of a linked compile's C (the corpus harness's own
+    scoping): a stub declaration for an uncalled runtime helper must not read
+    as "still emits it"."""
+    bodies = []
+    for m in re.finditer(r'^(?:int64_t|void|char \*|_Bool|double) \w+ ?\([^\n]*\)\n\{(.*?)\n\}',
+                         c_code, re.M | re.S):
+        bodies.append(m.group(1))
+    return '\n'.join(bodies)
+
+
+def _fw_call_result_case(name: str, pkg: dict, entry: str, want_stdout: str,
+                         want_dynamic_add: bool) -> bool:
+    """One CODEGEN_fw_provenance_call_returns cross-module row: build the
+    package in link mode, run it, and pin the emitted shape of the caller's
+    outer add (native C vs the dynamic `mojo_add_words` helper) in the linked
+    C. The value is asserted against the literal CPython answer; the shape is
+    what distinguishes this bug (a native outer add on a dynamic result would
+    still print 15, so stdout alone cannot pin it)."""
+    root = os.path.join(REPO, 'build', 'test_link_mode')
+    os.makedirs(root, exist_ok=True)
+    td = tempfile.mkdtemp(prefix=f'{name}_', dir=root)
+    try:
+        for rel, src in pkg.items():
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w') as f:
+                f.write(src)
+        entry_path = os.path.join(td, entry)
+        entry_src = open(entry_path).read()
+        import gimple_codegen
+        cwd = os.getcwd()
+        os.chdir(td)
+        try:
+            c_code = gimple_codegen.compile_linked(entry_src, filename=entry_path)[0]
+        finally:
+            os.chdir(cwd)
+        dynamic = 'mojo_add_words' in _fw_linked_bodies(c_code)
+        rc, stdout = _build_and_run(pkg, entry, td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    ok = (rc == 0 and stdout.strip() == want_stdout.strip()
+          and dynamic == want_dynamic_add)
+    if not ok:
+        print(f"  ✗ {name}: rc={rc} stdout={stdout!r} "
+              f"dynamic_add={dynamic} want_dynamic={want_dynamic_add}")
+    return ok
+
+
+def test_imported_fw_callee_from_import_native_outer_add() -> bool:
+    """CODEGEN_fw_provenance_call_returns, imported half: `from X import f`
+    where `f` is `-> Int64` and every return in its body is fw by construction
+    (`x + y` over fw parameters, in ANOTHER module). The caller's outer add of
+    two call results (corpus case29's shape) is native in link mode."""
+    pkg = {
+        'fwimp/__init__.py': '',
+        'fwimp/helper.py': ('def _helper(x: Int64, y: Int64) -> Int64:\n'
+                            '    return x + y\n'),
+        'fwimp/main.py': ('from fwimp.helper import _helper\n\n'
+                          'def case29(a: Int64, b: Int64) -> Int64:\n'
+                          '    return _helper(a, b) + _helper(a + 1, b)\n\n'
+                          'def main():\n'
+                          '    print(case29(3, 4))\n\n'
+                          'main()\n'),
+    }
+    return _fw_call_result_case('fw_imported_from', pkg, 'fwimp/main.py', '15', False)
+
+
+def test_imported_fw_callee_module_qualified_native_outer_add() -> bool:
+    """The module-qualified spelling (`helper._helper(...)`, corpus case29's
+    shape across a module boundary): native outer add, value 15. Only an
+    IMPORTED definition may evidence this spelling (see
+    `emit_exprs._fw_return_module_member_key`)."""
+    pkg = {
+        'fwimp/__init__.py': '',
+        'fwimp/helper.py': ('def _helper(x: Int64, y: Int64) -> Int64:\n'
+                            '    return x + y\n'),
+        'fwimp/main.py': ('from fwimp import helper\n\n'
+                          'def case29(a: Int64, b: Int64) -> Int64:\n'
+                          '    return helper._helper(a, b) + helper._helper(a + 1, b)\n\n'
+                          'def main():\n'
+                          '    print(case29(3, 4))\n\n'
+                          'main()\n'),
+    }
+    return _fw_call_result_case('fw_imported_modqual', pkg, 'fwimp/main.py', '15', False)
+
+
+def test_imported_bignum_callee_stays_dynamic() -> bool:
+    """SOUNDNESS, imported half: the annotation alone is not trusted across a
+    module boundary either. `bigret` is `-> Int64` in the helper module but
+    returns `a + z` with `z` grown past 2**63 (a box handle), so the caller's
+    add stays on `mojo_add_words` and answers the exact bignum sum. The caller
+    is unannotated so its result is not wrapped to int64."""
+    pkg = {
+        'fwbig/__init__.py': '',
+        'fwbig/helper.py': ('def bigret(a: Int64) -> Int64:\n'
+                            '    var z = 1\n'
+                            '    for _ in range(40):\n'
+                            '        z = z * 3\n'
+                            '    return a + z\n'),
+        'fwbig/main.py': ('from fwbig.helper import bigret\n\n'
+                          'def callbig(a: Int64):\n'
+                          '    return bigret(a) + bigret(a)\n\n'
+                          'def main():\n'
+                          '    print(callbig(5))\n\n'
+                          'main()\n'),
+    }
+    return _fw_call_result_case('fw_imported_bignum', pkg, 'fwbig/main.py',
+                                '24315330918113857612', True)
+
+
+def test_imported_unannotated_callee_stays_dynamic() -> bool:
+    """An UNANNOTATED imported callee keeps the helper (pydiff unchanged): no
+    `-> <fixed-width dtype>` contract, no registration, dynamic outer add,
+    correct value."""
+    pkg = {
+        'fwunann/__init__.py': '',
+        'fwunann/helper.py': 'def _helper(x, y):\n    return x + y\n',
+        'fwunann/main.py': ('from fwunann.helper import _helper\n\n'
+                            'def case29(a: Int64, b: Int64) -> Int64:\n'
+                            '    return _helper(a, b) + _helper(a + 1, b)\n\n'
+                            'def main():\n'
+                            '    print(case29(3, 4))\n\n'
+                            'main()\n'),
+    }
+    return _fw_call_result_case('fw_imported_unann', pkg, 'fwunann/main.py', '15', True)
+
+
+def test_imported_struct_method_fw_native_outer_add() -> bool:
+    """An imported struct's fw method (`Acc_step` key) evidences the caller's
+    outer add across the module boundary: `s.step(a) + s.step(a + 1)` is
+    native, value (1+1)+(2+1) = 5."""
+    pkg = {
+        'fwimp/__init__.py': '',
+        'fwimp/helper.py': ('struct Acc:\n'
+                            '    var k: Int64\n\n'
+                            '    def __init__(out self, k: Int64):\n'
+                            '        self.k = k\n\n'
+                            '    def step(self, a: Int64) -> Int64:\n'
+                            '        return a + 1\n'),
+        'fwimp/main.py': ('from fwimp.helper import Acc\n\n'
+                          'def run(a: Int64) -> Int64:\n'
+                          '    var s = Acc(10)\n'
+                          '    return s.step(a) + s.step(a + 1)\n\n'
+                          'def main():\n'
+                          '    print(run(1))\n\n'
+                          'main()\n'),
+    }
+    return _fw_call_result_case('fw_imported_method', pkg, 'fwimp/main.py', '5', False)
+
+
 CASES = [
     test_nested_def_is_not_a_module_level_fn_export,
     test_extern_import_keyword_call_pads_trailing_default,
@@ -3247,6 +3398,11 @@ CASES = [
     test_imported_generator_iterating_a_str_literal_yields_characters,
     test_imported_generator_iterating_a_str_param_yields_characters,
     test_cross_module_star_args_call_packs_every_argument,
+    test_imported_fw_callee_from_import_native_outer_add,
+    test_imported_fw_callee_module_qualified_native_outer_add,
+    test_imported_bignum_callee_stays_dynamic,
+    test_imported_unannotated_callee_stays_dynamic,
+    test_imported_struct_method_fw_native_outer_add,
 ]
 
 
