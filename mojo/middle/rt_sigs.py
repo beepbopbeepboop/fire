@@ -313,6 +313,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_dict_iter_key': ['char *', 'MojoDictIter *'],
     'mojo_dict_iter_key_int': ['int64_t', 'MojoDictIter *'],
     'mojo_dict_iter_key_kind': ['int64_t', 'MojoDictIter *'],
+    'mojo_dict_iter_key_obj': ['MojoList *', 'MojoDictIter *'],
     'mojo_dict_iter_new': ['MojoDictIter *', 'MojoDict *'],
     'mojo_dict_iter_next': ['int', 'MojoDictIter *'],
     'mojo_dict_iter_val_double': ['double', 'MojoDictIter *'],

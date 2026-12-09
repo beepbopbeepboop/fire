@@ -11895,6 +11895,50 @@ def main():
 main()
 """)
 
+    # A tuple TARGET over a dict unpacks each key OBJECT, because iterating a
+    # dict yields its keys and a tuple key is itself iterable. The starless
+    # dict arm used to measure the key TEXT (`T1...` content spelling) against
+    # the target arity, so `for a, b in grid` raised ValueError before the
+    # loop body ran; the same list arm over `.keys()` indexed a str key's
+    # `char *` as a `MojoList *`. The int shapes keep CPython's TypeError, and
+    # the arity shape keeps its ValueError — now measured on the tuple itself.
+    test_gimple_matches_cpython("gimple_dict_tuple_key_unpacks_as_loop_target", """\
+def main():
+    grid = {(0, 1): "origin", (2, 3): "east"}
+    for a, b in grid:
+        print(a, b)
+    for a, b in grid.keys():
+        print("keys", a, b)
+    for a, b in {"xy": 1}.keys():
+        print("strkeys", a, b)
+    mixed = {}
+    mixed["xy"] = 1
+    mixed[(3, 4)] = 2
+    for a, b in mixed:
+        print("mixed", a, b)
+    for a, b in mixed.keys():
+        print("mixedkeys", a, b)
+    try:
+        for a, b, c in grid:
+            print(a, b, c)
+    except ValueError:
+        print("arity")
+    squares = {}
+    for i in range(2):
+        squares[i] = i
+    try:
+        for a, b in squares:
+            print(a, b)
+    except TypeError:
+        print("intkey")
+    try:
+        for a, b in squares.keys():
+            print(a, b)
+    except TypeError:
+        print("intkeys")
+main()
+""")
+
     # SIGSEGV on the tree before, printing nothing at all: `i + 1` computed
     # from a large literal, `-1` (a negative word is outside the predicate's
     # window, so it is the ASSIGNMENT that must recognise it), a
