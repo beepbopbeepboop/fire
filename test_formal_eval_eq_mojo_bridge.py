@@ -800,6 +800,50 @@ class TestBridgeSimpset(unittest.TestCase):
                                 f"hcond_{bi} still carries the per-path "
                                 f"closer's closing simp")
 
+    # Known red, pinned.  The universal walk is still the per-leaf DFS in
+    # `_gen_universal_e2e_cfg`, so every block's `hcond_{bi}` and `h_adv_{bi}`
+    # is re-spelled once per CFG path through it: measured on `bigbody`, the
+    # six condition blocks 2/5/8/11/14/17 carry 1/2/4/8/16/32 copies of
+    # `hcond`.  The walk rewrite (doc: FORMAL_eval_eq_mojo_bridge_red_on_head-
+    # part2, "Next step" 1-4) removes the marker; `expectedFailure` makes the
+    # test RED-tracked rather than red on master, and an unexpected pass is a
+    # failure, so the marker cannot outlive the fix.
+    @unittest.expectedFailure
+    def test_the_universal_proof_walks_blocks_once_not_per_leaf(self):
+        """Each block's per-visit facts are emitted ONCE in the universal proof.
+
+        The DFS emits a block's `have hcond_{bi} :` and `have h_adv_{bi} :`
+        once for every CFG path that reaches it, so a program with K
+        conditions in sequence grows as 2^K declarations.  The walk the doc
+        asks for is one chain over the block sequence, so each block's
+        condition closure and advance appear exactly once, whatever the
+        number of paths.  Asserted for every fixture; the fixture that
+        fails today is `bigbody` (K = 6).
+
+        The doc's clause (b), that the chain is built from
+        `go_exit_cbz_taken`/`go_exit_cbz_fall`, is not asserted here: those
+        lemmas are not in the library yet (the library has `go_exit_step`,
+        `go_exit_cons`, `go_exit_within`), so there is no name to pin.
+        """
+        def per_block(text, stem):
+            counts = {}
+            for m in re.finditer(rf"have {stem}_(\d+) ", text):
+                bi = int(m.group(1))
+                counts[bi] = counts.get(bi, 0) + 1
+            return counts
+
+        for name in sorted(PROGRAMS):
+            with self.subTest(program=name):
+                text = _read(self.proofs[name])
+                for stem in ("hcond", "h_adv"):
+                    counts = per_block(text, stem)
+                    self.assertTrue(counts, f"{name}: no `{stem}_*` facts")
+                    for bi, n in sorted(counts.items()):
+                        self.assertEqual(
+                            n, 1,
+                            f"{name}: `{stem}_{bi}` is emitted {n} times, "
+                            f"once per CFG path through block {bi}")
+
 
 class TestBridgeTypechecks(unittest.TestCase):
     """The bridge must actually close, with no hole left behind."""
