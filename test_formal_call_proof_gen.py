@@ -583,34 +583,57 @@ class TestGeneratorSource(unittest.TestCase):
         # changes: the test would be asserting a rendering nobody maintains.
         self.assertEqual(G._expr_go(G.Int(7), "n", env), G._uint64_lit(7))
 
-    def test_a_tstring_is_refused_not_modelled_as_its_placeholder_address(self):
-        """A t-string's value is a Template, so the model must refuse it.
+    def test_a_tstring_value_proof_states_the_built_template(self):
+        """The PEP 750 t-string proof model's Done-when: a t-string binding
+        gets a proof whose model term IS the Template the machine builds.
 
-        The formal codegen now BUILDS a Template (both emitters call
-        `mojo_template_new`/`mojo_interpolation_new`), but the proof
-        model is a `UInt64 -> UInt64` flow that cannot step those extern
-        calls or name the Template they return, so every renderer of the
-        expression refuses by name: `_expr_go`, its typed twin
-        `_expr_go_t` (whose fallthrough used to answer `(0 : UInt64)` —
-        a fabricated zero) and the AST bridge `_expr_ast` (whose
-        fallthrough used to answer `MojoExpr.int 0`). Before the
-        `_expr_go` guard, the model answered
-        `(UInt64.ofNat <address of "n={k}">)` and
-        `_known_string_length` answered `len("n={k}")` — the
-        address/length of the placeholder text the emitters then
-        interned — and a Python t-string is not that string. The same
-        table lookup that makes a plain string's address honest is what
-        made this one look honest, which is why it is refused by name
-        here. Replacing this test is the bug doc's Done-when, once the
-        model can cite the constructors.
+        Before this the model refused a t-string everywhere — the only
+        honest answer while a `UInt64 -> UInt64` flow had no Template
+        domain, because answering the placeholder text's address stated a
+        theorem about a string no image holds.  What landed since: a DEAD
+        binding (`t = t"..."` whose `t` is never read) is stated as a
+        `Template`-valued model term (`<fn>_template_*`, built by
+        `mojo_template_new`/`mojo_interpolation_new`), and the machine is
+        linked to it by the constructor contracts' post-extern theorem
+        (`<fn>_post_extern_template_*`, over `TemplateNewReturns` /
+        `InterpolationNewReturns` in lib/Extern.lean).  This test pins all
+        of it in layers, cheapest first:
+
+          1. VALUE position still refuses — `return t"..."`, an argument,
+             an operand have no word to fall back on, and a read of the
+             binding is refused by the word flow as before.  The refusal
+             is narrower now, not gone.
+          2. The model emits the `Template` term for the Done-when source
+             and the word flow no longer carries the dead binding.
+          3. x86_64 generates a full proof for the exact Done-when source
+             whose model term is the Template (the machine-side tie is
+             arm64-only until an X86State contract exists, and the file
+             says so).
+          4. arm64 generates a full proof for a FIELD-LESS t-string and
+             Lean accepts it with no sorry — one constructor call, which
+             is the shape the universal theorem's single halt address can
+             discharge.
+          5. The WITH-FIELD chain — the Done-when's exact source — is
+             checked through Lean in a mini file over stub pre-states.
+             Its FULL proof is blocked by a pre-existing framework limit
+             that is not this bug's: two out-of-image calls in one
+             straight-line program ("ONE halt address cannot discharge
+             them", measured on master with two `print`s), and a
+             disjunction over call addresses is the universal theorem's
+             own named remainder.  The chain theorem is what this bug
+             adds, and layer 5 checks it is what it claims.
         """
         import formal.arm64_proof_gen as G
         import fire_compiler as F
+        from formal.build import parse_module
+        from types import SimpleNamespace
+
+        # ── 1. Value position still refuses; the table control is unchanged ──
         tstr = F.TstringLiteral(parts=[("lit", "n=", "", ""),
                                        ("expr", "k", "", "")])
         scope = G._Scope({"n": {"name": "n"}})
-        # The table holds the placeholder text the codegen interns, so the old
-        # lookup would have succeeded here — that is the case being refused.
+        # The table holds the placeholder text the codegen interns, so the
+        # old lookup would have succeeded here — that is the case refused.
         scope.str_addrs = {F.decoded_literal(tstr): 8192}
         with self.assertRaises(NotImplementedError) as caught:
             G._expr_go(tstr, "n", {"n": "n"}, scope=scope)
@@ -625,6 +648,121 @@ class TestGeneratorSource(unittest.TestCase):
         plain = F.StringLiteral(value=F.decoded_literal(tstr))
         self.assertEqual(G._expr_go(plain, "n", {"n": "n"}, scope=scope),
                          "(UInt64.ofNat 8192)")
+
+        # ── 2. The DEAD binding is a Template term, and the word flow drops it ──
+        src = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
+        fns = [f for f in parse_module(src) if isinstance(f, F.FunctionDef)]
+        tc = {"typed": False, "vtypes": {},
+              "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
+              "str_addrs": {}}
+        prog = SimpleNamespace(functions=fns, externs=[])
+        go_defs = "\n\n".join(G._go_defs_for(prog, fns[0], tc))
+        self.assertIn("def main_template_0 (n : UInt64) : Template :=",
+                      go_defs)
+        self.assertIn("mojo_template_new", go_defs)
+        # The parts in ProofLib's own argument order: value, expression,
+        # conversion, format spec — and the field's term is the parameter.
+        self.assertIn('mojo_template_new ["n=", ""]\n'
+                      '    [mojo_interpolation_new n "n" Conversion.none ""]',
+                      go_defs)
+        self.assertIn("def main_go (n : UInt64) : UInt64 :=\n"
+                      "  (UInt64.ofNat 0)", go_defs)
+        # A READ of the binding still refuses: there is no word for it.
+        src_read = 'def main(n) -> Int:\n    t = t"n={n}"\n    return len(t)\n'
+        fns_r = [f for f in parse_module(src_read)
+                 if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError):
+            G._go_defs_for(SimpleNamespace(functions=fns_r, externs=[]),
+                           fns_r[0], tc)
+
+        # ── 3. x86_64: the exact Done-when source generates a proof ──
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src, "tstring_field_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("def main_template_0", text)
+            self.assertIn("mojo_template_new", text)
+            self.assertIn("mojo_interpolation_new", text)
+            # The file says what this backend does NOT yet tie down.
+            self.assertIn("machine-side tie", text)
+
+        # ── 4. arm64: the field-less t-string's full proof, Lean-checked ──
+        src_nofield = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_nofield, "tstring_nofield")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("import Extern", text)
+            self.assertIn("def main_template_0", text)
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("TemplateNewReturns", text)
+            self.assertIn("TemplateAt", text)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the text checks above ran, but "
+                    "the generated file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-800:])
+            self.assertEqual(
+                n, 0,
+                "the generated proof carries a sorry: " + detail[-400:])
+
+        # ── 5. arm64: the WITH-FIELD chain, checked through Lean ──
+        # The full proof of this source is blocked by the pre-existing
+        # two-out-of-image-call limit (layer 1's docstring; measured on
+        # master with two `print`s), so the chain is checked over stub
+        # pre-states: the machinery's own defs are opaque references in the
+        # theorem, and what Lean must accept is the chain itself — the
+        # contracts' instantiation and `exact h_T.res` through the def.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            import formal.build as fb
+            srcf = os.path.join(tmp, "tf.moj")
+            with open(srcf, "w") as fh:
+                fh.write(src)
+            res = fb.compile_formal(srcf,
+                                    output=os.path.join(tmp, "tf.aout"),
+                                    prove=False, check=False, arch="arm64")
+            code, info = res["code"], res["info"]
+            extern_calls = G._program_extern_calls(info)
+            tcf = {"typed": False, "vtypes": {},
+                   "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
+                   "str_addrs": dict(info.get("str_addrs") or {})}
+            sc = G._Scope()
+            sc.str_addrs = tcf["str_addrs"]
+            labels = info.get("labels") or {}
+            fe = labels.get("main", info["base_addr"])
+            fn_lbls = sorted(a for f in fns for a in [labels.get(f.name)]
+                             if isinstance(a, int))
+            above = [a for a in fn_lbls if a > fe]
+            fend = above[0] if above else info["base_addr"] + len(code)
+            chains = G._gen_template_post_extern_chains(
+                "main", code, info["base_addr"], extern_calls, fns[0], tcf,
+                sc, fe, fend)
+            self.assertIn("theorem main_post_extern_template_0", chains)
+            self.assertIn("InterpolationNewReturns", chains)
+            self.assertIn("TemplateNewReturns", chains)
+            self.assertIn('mojo_interpolation_new n "n" Conversion.none ""',
+                          chains)
+            self.assertIn("arm64_exec_go_exit", chains)
+            tpl_chunks = G._tstring_template_plan(fns[0], tcf, sc)[0]
+            mini = ("import Extern\n\n" + "\n\n".join(tpl_chunks) + "\n\n"
+                    + "def main_code (addr : Nat) : UInt8 := 0\n"
+                    + "def main_pre_0 : Arm64State := Arm64State.init 0 0\n\n"
+                    + chains + "\n")
+            mp = os.path.join(tmp, "chain.lean")
+            with open(mp, "w") as fh:
+                fh.write(mini)
+            got = _check_proof(mp)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the chain's text checks ran, "
+                    "but it was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-800:])
+            self.assertEqual(
+                n, 0,
+                "the chain was admitted rather than proved: " + detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
