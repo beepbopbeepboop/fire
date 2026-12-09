@@ -49,6 +49,13 @@ OPERATION_KERNEL = '''def kern(x: Float8_e3m4, out: UnsafePointer[Float32, MutAn
     out[0] = x + x
 '''
 
+# A store into a SCALAR parameter (not a subscript): the other shape
+# `_f8_target_ctype` resolves, where the destination is the parameter's own
+# C type rather than a pointer's element type.
+SCALAR_CONVERSION_KERNEL = '''def kern(x: Float8_e3m4, y: Float32):
+    y = x
+'''
+
 AUGMENTED_KERNEL = '''def kern(x: Float8_e3m4, out: UnsafePointer[Float32, MutAnyOrigin]):
     x += x
 '''
@@ -86,6 +93,12 @@ class TestNvptxEmitterFloat8(unittest.TestCase):
         for bad in INTERNAL_SPELLINGS:
             self.assertNotIn(bad, msg)
 
+    def test_scalar_store_conversion_is_refused_with_modular_wording(self) -> None:
+        msg = _refusal(emit_nvidia, SCALAR_CONVERSION_KERNEL)
+        self.assertIn(CONVERSION_MESSAGE, msg)
+        for bad in INTERNAL_SPELLINGS:
+            self.assertNotIn(bad, msg)
+
     def test_operation_is_refused_with_modular_wording(self) -> None:
         msg = _refusal(emit_nvidia, OPERATION_KERNEL)
         self.assertIn(OPERATION_MESSAGE, msg)
@@ -110,6 +123,7 @@ class TestNvptxEmitterFloat8(unittest.TestCase):
 class TestMslEmitterFloat8Parity(unittest.TestCase):
     def test_conversion_and_operation_match_the_ptx_wording(self) -> None:
         self.assertIn(CONVERSION_MESSAGE, _refusal(emit_metal, CONVERSION_KERNEL))
+        self.assertIn(CONVERSION_MESSAGE, _refusal(emit_metal, SCALAR_CONVERSION_KERNEL))
         self.assertIn(OPERATION_MESSAGE, _refusal(emit_metal, OPERATION_KERNEL))
         self.assertIn(OPERATION_MESSAGE, _refusal(emit_metal, AUGMENTED_KERNEL))
 

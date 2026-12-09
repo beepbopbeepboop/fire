@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from fire_compiler import IdentExpr, SubscriptExpr, UnaryOp, _as_str
 import mojo.middle.float8_dtype as _f8
+import mojo.middle.types as gimple_ctypes
 
 
 class Float8DeviceRefusals:
@@ -102,12 +103,12 @@ class Float8DeviceRefusals:
             if not isinstance(tgt.obj, IdentExpr):
                 return None
             pt = self._pctypes.get(_as_str(tgt.obj.name))
-            if pt and pt.endswith('*'):
+            if pt and gimple_ctypes.TypeLattice.ends_with_star(pt):
                 return pt[:-1].strip()
             return None
         if isinstance(tgt, IdentExpr):
             pt = self._pctypes.get(_as_str(tgt.name))
-            if pt and not pt.endswith('*'):
+            if pt and not gimple_ctypes.TypeLattice.ends_with_star(pt):
                 return pt
         return None
 
