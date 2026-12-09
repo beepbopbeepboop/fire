@@ -27,7 +27,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    _as_str, _as_dict, _pair_key, _sms_key,
+    _as_str, _as_dict, _pair_key, _sms_key, _ann_absent,
 )
 import regex_compile
 import mlir
@@ -3850,9 +3850,9 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     for pname, ptype in node.params:
         if pname in _lambda_capture_types:
             _var_put(gen, pname, _lambda_capture_types[pname])
-        elif ptype is None and pname in inferred_params:
+        elif _ann_absent(ptype) and pname in inferred_params:
             _var_put(gen, pname, inferred_params[pname])
-        elif ptype is None and pname in _call_site_types:
+        elif _ann_absent(ptype) and pname in _call_site_types:
             _var_put(gen, pname, _call_site_types[pname])
         else:
             _var_put(gen, pname, gen._resolve_type(ptype))
@@ -3936,9 +3936,9 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
             # mechanism exists to fix (see the comment above the
             # `_lambda_capture_types` assignment).
             ctype = _lambda_capture_types[pname]
-        elif ptype is None and pname in inferred_params:
+        elif _ann_absent(ptype) and pname in inferred_params:
             ctype = inferred_params[pname]
-        elif ptype is None and pname in _call_site_types:
+        elif _ann_absent(ptype) and pname in _call_site_types:
             # Same fallback as the var_types seeding above, and it must be
             # the same answer: this loop is what DECLARES the parameter, so
             # a disagreement with the body would be a definition whose own

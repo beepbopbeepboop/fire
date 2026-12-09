@@ -27,7 +27,7 @@ from fire_compiler import (
     IdentExpr, IfStmt, LambdaExpr, MatchStmt, MemberExpr, NonlocalStmt,
     ReturnStmt, StructDef, TryStmt, VarDecl, WalrusExpr,
     WhileStmt, WithStmt,     _as_funcdef_node, _as_str, _as_list, _as_dict,
-    for_target_names,
+    for_target_names, _ann_absent,
 )
 from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _used_idents_node
 from mojo.middle.types import _elem_name
@@ -773,7 +773,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             else:
                 for pname, ptype in inner_params:
                     _var_put(ctx, pname, ctx._resolve_type(ptype))
-                    if ptype is None and pname in ci.call_site_param_types:
+                    if _ann_absent(ptype) and pname in ci.call_site_param_types:
                         _var_put(ctx, pname, ci.call_site_param_types[pname])
                 for _cn, _ct in captures:
                     if _cn not in ctx.var_types:
@@ -949,7 +949,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                         # std/atomic/atomic.mojo).
                         _sh_ct = _hook(ctx, pname, ptype, s)
                 outer_scope[pname] = _sh_ct or ctx._resolve_type(ptype)
-                if ptype is None and not _sh_ct:
+                if _ann_absent(ptype) and not _sh_ct:
                     # An unannotated parameter's real type is what the
                     # use/call-site inference settled on, not the bare
                     # `int64_t` default: a closure capturing `p` stores it in

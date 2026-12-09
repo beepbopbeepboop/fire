@@ -558,7 +558,7 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                 continue
             ann: dict = {}
             for pn, pt in inner.params:
-                if pt is not None:
+                if not _ann_absent(pt):
                     ann[_as_str(pn)] = True
             escapes = iname in returned
             seen: dict = {}
@@ -2324,7 +2324,7 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                         continue
                     if pname == 'self':
                         ct = f"{sd.name} *"
-                    elif ptype is None and hasattr(self, '_inferred_param_types'):
+                    elif _ann_absent(ptype) and hasattr(self, '_inferred_param_types'):
                         if method_full_name in self._inferred_param_types and pname in self._inferred_param_types[method_full_name]:
                             ct = self._inferred_param_types[method_full_name][pname]
                         else:
@@ -6247,7 +6247,7 @@ def _gmi_transform_enum_classes(self, stmts: list) -> list:
 
 
 def _ann_to_str(gen, ann):
-    if ann is None:
+    if _ann_absent(ann):
         return None
     if isinstance(ann, str):
         return ann
@@ -8373,7 +8373,7 @@ def _gmp_struct_params_from_observations(self, _STRUCT_FALLBACKS: list[str], _fn
         # FunctionDef.params is always a list; iterate it directly. The `or []`
         # guard on the self-hosted path read a bad list header (mojo_list_get_int).
         for _an_pn, _an_pt in fn.params:
-            if _an_pt is not None:   # presence only; see the note at `_gmp_scalar_params_from_observations`
+            if not _ann_absent(_an_pt):   # presence only; see the note at `_gmp_scalar_params_from_observations`
                 ann[_as_str(_an_pn)] = True
         # A METHOD RECEIVER, a direct argument to a struct CONSTRUCTOR call,
         # or an argument FORWARDED to another function in this body.
@@ -11870,7 +11870,7 @@ def _gmh_aug_widen_params_of(self, func, key: str) -> None:
     # `_gen_struct_method` uses for the same list.
     for _pn0, _pt in _params:
         _pn = _as_str(_pn0)
-        if _pt is not None or _pn.startswith('*'):
+        if not _ann_absent(_pt) or _pn.startswith('*'):
             continue
         _bare = _pn.lstrip('*')
         _pmap = self._inferred_param_types.get(key)
@@ -14172,7 +14172,7 @@ def _gmp_infer_return_types_late(self, all_functions: list) -> None:
                 bare = pname.lstrip('*')
                 if pname.startswith('*'):
                     _var_put(self, bare, 'MojoList *')
-                elif ptype is None:
+                elif _ann_absent(ptype):
                     _var_put(self, bare, self._inferred_param_types.get(_p3b_s.name, {}).get(bare)
                                             or self._resolve_type(ptype))
                 else:
@@ -14388,7 +14388,7 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
                 _ffn = _fn_by_name[_fcallee]
                 _fann: dict = {}
                 for _fp, _fpt in (_ffn.params or []):
-                    if _fpt is not None:
+                    if not _ann_absent(_fpt):
                         _fann[_as_str(_fp)] = True
                 _fdflt = getattr(_ffn, 'param_defaults', {}) or {}
                 for _fi, _fa in enumerate(_fc.args):
@@ -14446,7 +14446,7 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
         # FunctionDef.params is always a list; iterate it directly. The `or []`
         # guard on the self-hosted path read a bad list header (mojo_list_get_int).
         for _an_pn, _an_pt in fn.params:
-            if _an_pt is not None:   # presence only; see the note at `_gmp_scalar_params_from_observations`
+            if not _ann_absent(_an_pt):   # presence only; see the note at `_gmp_scalar_params_from_observations`
                 ann[_as_str(_an_pn)] = True
         for pname in sorted(pmap):
             types = _as_set(pmap[pname])   # typed view: `in`/`len` on an untyped word
@@ -16415,7 +16415,7 @@ def _gmp_infer_struct_method_return_types(self, all_structs_for_methods: list) -
                     _var_put(self, _rpn[1:], 'MojoList *')
                 elif _ri == 0 and _rpn in ('self', 'cls'):
                     _var_put(self, _rpn, f"{_as_str(_rs.name)} *")
-                elif _rpt is None and _rpn in _rref:
+                elif _ann_absent(_rpt) and _rpn in _rref:
                     _var_put(self, _rpn, _rref[_rpn])
                 else:
                     _var_put(self, _rpn, self._resolve_type(_rpt))
@@ -16532,7 +16532,7 @@ def _gmp_collect_nested_lift_candidates(self, _gmi_def: list, _gmi_lift: list, _
                 _lpt = _lpar[_lp_i][1]
                 if _lpp.startswith('*'):
                     continue
-                if _lpt is not None:
+                if not _ann_absent(_lpt):
                     continue                    # respect explicit annotation
                 _lpn.append(_lpp)
             if not _lpn:
@@ -16650,7 +16650,7 @@ def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
                 bare = pname.lstrip('*')
                 if pname.startswith('*'):
                     _var_put(self, bare, 'MojoList *')
-                elif ptype is None:
+                elif _ann_absent(ptype):
                     _var_put(self, bare, self._inferred_param_types.get(s.name, {}).get(bare)
                                              or self._resolve_type(ptype))
                 else:
@@ -16997,7 +16997,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
             _pn = _as_str(_pp[0] if isinstance(_pp, (tuple, list)) else _pp)
             _ann = (_pp[1] if isinstance(_pp, (tuple, list)) and len(_pp) > 1
                     else None)
-            if _pn and _pn != 'self' and _ann is None:
+            if _pn and _pn != 'self' and _ann_absent(_ann):
                 _out.append(_pn)
         return _out
 
@@ -19009,7 +19009,7 @@ def gen_module_impl(self, stmts: list):
                                 # missing. See CODEGEN_generator_function_
                                 # Lib_tarfile.
                                 _var_put(self, pname, f"{s.name} *")
-                            elif (ptype is None and (
+                            elif (_ann_absent(ptype) and (
                                     gimple_ctypes.TypeLattice.is_cstr(self._inferred_param_types.get(
                                         _mangled_key, {}).get(pname))
                                     or gimple_ctypes.TypeLattice.is_double(self._inferred_param_types.get(
@@ -19584,7 +19584,7 @@ def gen_module_impl(self, stmts: list):
             self._func_kwonly[_sfn] = _kw_set
             _ann_for = self._annotated_params.get(_sfn)
             for _spn, _spt in (s.params or []):
-                if _spt is not None:
+                if not _ann_absent(_spt):
                     if _ann_for is None:
                         _ann_for = {}
                         self._annotated_params[_sfn] = _ann_for
@@ -21610,7 +21610,7 @@ def gen_module_impl(self, stmts: list):
             return False
         _cfn = _fn_by_name.get(callee)
         for _an_pn, _an_pt in (_cfn.params or []):
-            if _as_str(_an_pn) == pname and _an_pt is not None:
+            if _as_str(_an_pn) == pname and not _ann_absent(_an_pt):
                 return False
         _cur = _ipt_get(self, callee, pname)
         return not _cur or gimple_ctypes.TypeLattice.is_int_word_or_none(_cur)
@@ -22025,7 +22025,7 @@ def gen_module_impl(self, stmts: list):
                         if _as_str(_cp_p) == _cp_argn:
                             _cp_ann = _cp_pt
                             break
-                    if _cp_ann is not None:
+                    if not _ann_absent(_cp_ann):
                         continue                # respect explicit annotation
                     _cp_dfl = getattr(_cp_fn, 'param_defaults', {}) or {}
                     if _cp_argn in _cp_dfl:

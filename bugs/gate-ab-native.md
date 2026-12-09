@@ -14,8 +14,9 @@ Not disabled on purpose: the gate should keep saying it is red. Reproduce: `pyth
 ## Done when
 
 `python3 tools/suite.py ab-native` is green on master (the job's own `mojoc`
-dependency builds first). The regression pin for the 2026-12-08 fix below is
-`python3 test_default_literal_param_ctype_erased.py`.
+dependency builds first). Regression pins:
+`python3 test_default_literal_param_ctype_erased.py` (2026-12-08) and
+`python3 test_erased_param_annotation_gates.py` (2026-12-09).
 
 ## Status 2026-12-08 — partial fix: default-literal parameter evidence now fires on the compiled path
 
@@ -40,5 +41,93 @@ Still open: the job itself. Proving `ab-native` green needs a built `mojoc`
 (self-host probe / suite run), which this round did not build; the remaining
 divergences are the parent doc's memory-reclamation wall and any further
 erased-annotation sites of the same class. Integrator: run
+`python3 tools/suite.py ab-native` (and the self-host probe) and keep this
+doc until the job is green on master.
+
+## Status 2026-12-09 — the rest of the parameter-annotation class is converted (34 sites)
+
+The 2026-12-08 entry converted the default-literal evidence sites. This round
+converts the rest of the documented class: every remaining gate that reads a
+PARAMETER annotation slot (`params[i][1]`, or a value assigned from it) with
+`is None` / `is not None`, in the compiler's own source. Each is the same
+one-line conversion the tree already carries at 24+ sites —
+`_ann_absent(slot)` — which answers for the reference's `None` AND for the
+compiled compiler's erased word 0 (and for the NULL 'p' box reading of the
+same slot), so it is behaviour-preserving under every reading of the
+`is None` lowering (emit_exprs' `_lbt_boxed_none_compare` NOTE: kind-read for
+marked words, word-compare for dyn words).
+
+- `mojo/middle/funcs_shared.py` (3): `_signature_ctypes`' method-qualified
+  inference lookup, `_param_ctype`'s annotated/unannotated conflict split,
+  `_selfhost_gen_self_param_ctype`'s annotated-param guard.
+- `mojo/middle/infra_infer.py` (6): `_infer_param_types`' usage-inference
+  loop, `param_none_test_names`, `param_kind_test_names`, `param_boxed_names`,
+  `_returned_param_containers`, `_rebound_param_containers`.
+- `mojo/backend_gimple/emit_loops.py` (4): the lambda var_types seeding and
+  the lambda definition's param declaration (inferred + call-site arms).
+- `mojo/backend_gimple/module_gen.py` (16): the struct-method prototype loop,
+  Pass 3b / Pass 23e / method-seed param loops, `_unann_names`, the
+  ctor-literal propagation gate, the inner-closure annotated-param collector,
+  the two `_gmp_scalar_params_from_observations`-shaped presence tables
+  (the WRITER side of the tables commit `49149ef16` made presence-tested —
+  it fixed the reader side (`.get(p) is None` -> `in`) and left the fill
+  gates reading the raw slot), `_ann_to_str`, the aug-rebinding widening
+  gate, the `_rref` method-seed lookup, the unannotated-name collector, the
+  `_annotated_params` builder, and `_fl_forwardable`.
+- `mojo/backend_gimple/emit_funcs.py` (2): the struct-method param seed and
+  the method-definition param loop.
+- `mojo/middle/closures.py` (2): the inner-closure param seed and the
+  closure-scan param loop.
+- `mojo/backend_gimple/emit_exprs.py` (1): the generic/AnyType param probe's
+  "unannotated/unresolved -> conservative" gate.
+
+Measured, not assumed: `test_erased_param_annotation_gates.py` calls each of
+the 8 directly-testable functions twice — once with `None`, once with the
+erased `0` — and every erased case was RED before this commit (`{}` /
+`set()` / `['int64_t']` / `None` where the reference answers
+`{'s': 'char *'}` / `{'v'}` / `{'x'}` / `{'selected'}` /
+`{'x': 'MojoList *'}` / `{'live': 'MojoSet *'}` / `['char *']` /
+`'GimpleGen *'`), GREEN after. The remaining sites sit inside the big
+lowering passes and carry the identical conversion; their reference-path
+no-regression is `test_gimple.py` (483 passed / 0 failed, under
+`tools/memslot.py --gb 8`), plus the two existing pins
+(`test_foreign_callable_table_step2_regression.py`,
+`test_default_literal_param_ctype_erased.py`) which still pass.
+
+Checked and deliberately NOT converted (each verified, none missed):
+- already defended by their own arms: `emit_funcs.py:2228` (`or not ptype`),
+  `:4608` (`or not isinstance(ptype, str)`), the module_gen
+  `isinstance(_ann, str)` scanners, `module_shared.py:1701`
+  (`isinstance(_ann_sf, str)`), `coro.py:523` (`_ann_kind`'s isinstance
+  chain — the erased word falls to the same `return None`),
+  `infra_infer.py:2408` (already `_ann is None or _ann_absent(_ann)`).
+- measured no-op: `emit_exprs.py:6538` — `_fwg_walk`'s descent on a 0
+  annotation returns nothing (`_fwg_children` answers `()` for a
+  non-dataclass), so the walk adds no candidate the reference would not.
+- not annotation slots: `emit_infra.py:6265` (dict-cache miss sentinel),
+  the `_ipt_fn` / `_mipt` / `_pts` / `_rec_pts` / `_sole_pts` / `_apts` /
+  `def_pts` / `_self_ptr_ct` / `_ann_ct` / `_adopted_ret` result tests
+  (ctype strings and recorded lists), `emit_calls.py:13592` (the DEFAULTS
+  table, not annotations).
+- different value class, no measured erasure evidence: the `VarDecl.type_ann`
+  guards (emit_stmts' own comments defend them), the struct-field /
+  base-constraint annotations (`elaborate.py`, `reflect.py`), and the 18
+  `return_type is None` / `is not None` sites — a missing return annotation
+  is a dataclass field, not a tuple slot, and several sites already defend
+  with `not rt`. Measuring that class needs an instrumented `mojoc` build.
+- recorded deliberate fixes kept as-is: the three `coro.py` gates
+  (`pann is not None` short-circuit at `:3391`/`:4512` with its measured
+  comment, `pann is None or pann == ''` at `:6635`) — their authors measured
+  how the compiled path reads those exact words in those exact gates.
+- GPU / C++ companion backends (`offload.py`, `emit_metal.py`,
+  `emit_nvidia.py`, `cpp_async.py`, `cpp_core.py`): not on the ab-native
+  corpus path (the corpus `.ci` is GIMPLE-backend output).
+
+Still open: the job itself. Proving `ab-native` green needs a built `mojoc`
+(self-host probe / suite run), which this round did not build. If the job is
+still red after this landing, the residual divergence is beyond the
+erased-parameter-annotation class — re-measure with `tools/selfhost_probe.py`
+against the corpus and continue from the parent doc; the `return_type`
+class above is the next candidate to measure. Integrator: run
 `python3 tools/suite.py ab-native` (and the self-host probe) and keep this
 doc until the job is green on master.

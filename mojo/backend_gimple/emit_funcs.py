@@ -28,7 +28,7 @@ from fire_compiler import (
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
     Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key,
-    _as_structdef_node, _as_funcdef_node,
+    _as_structdef_node, _as_funcdef_node, _ann_absent,
     for_target_is_tuple, for_target_names,
     _as_comptimevar_node, _as_intlit_node, _as_boollit_node,
 )
@@ -6652,7 +6652,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             _var_put(gen, bare, 'MojoList *')
             gen._actual_types[bare] = 'MojoList *'
         else:
-            if ptype is None:
+            if _ann_absent(ptype):
                 ctype = gen._resolve_type(ptype)
                 # The cross-call refinement (Pass 1.3e: every call site passes a
                 # string / float) is what the definition's signature declares, so
@@ -6867,7 +6867,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             hc_ctype = hardcoded_params[i]
             ctype = hc_ctype
         else:
-            if ptype is None and hasattr(gen, '_inferred_param_types'):
+            if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
                 if method_full_name in gen._inferred_param_types and bare in gen._inferred_param_types[method_full_name]:
                     ctype = gen._inferred_param_types[method_full_name][bare]
                 else:

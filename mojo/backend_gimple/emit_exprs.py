@@ -39,7 +39,7 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set
+from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict, _as_set, _ann_absent
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
@@ -9942,7 +9942,7 @@ def _definitive_binding_type(gen, name) -> str | None:
                         pann = param_types[i]
                     elif isinstance(p, (list, tuple)) and len(p) > 1:
                         pann = p[1]
-                    if pann is None:
+                    if _ann_absent(pann):
                         # Unannotated/unresolved parameter -> conservative.
                         return None
                     pann_s = _as_str(pann).strip()
