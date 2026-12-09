@@ -12,7 +12,7 @@ analyzer's own logic.
 ### 2026-12-09: verdict and partial landing (interpreter side)
 
 **Verdict on master (bc40b6350).** The bug's doc
-(`bugs/LAND-compile-fail-tools-cases-generator-a.md`) was deleted by
+(the cases-generator landing bug; its doc was deleted by
 `22adbe73a`, which names `test_casesgen_decorated_method_gate.py` as its
 landed test. That test PASSES on master. But the branch's own end-to-end pin,
 `test_analyzer_build.py`, FAILS on master:
