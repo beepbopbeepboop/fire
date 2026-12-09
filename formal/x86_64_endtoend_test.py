@@ -3482,6 +3482,98 @@ _MEM_LEMMAS = ("x86_set_reg_mem", "x86_set_xmm_mem", "x86_flags_logic_mem",
                "x86_set_reg_narrow_mem", "x86_set_flag4_mem",
                "x86_shift_post_mem")
 
+#: The Lean type of each placeholder a register-only successor template uses,
+#: for the named memory-invariance fact that quantifies over it.  The types are
+#: the model's own: `x86_get_reg`/`x86_set_reg` take a `Nat` register index,
+#: `x86_rex_b`/`x86_rex_r` take the `UInt8` REX byte, `x86_eff_addr` takes a
+#: `Nat` base and an `Int` displacement, `rip` is a `Nat`, `$modrm` is the raw
+#: ModRM byte (`.toNat` is applied to it), and the flag
+#: expressions `$fa`/`$fs`/`$fc`/`$fl` are whole `x86_flags_*` states.  A
+#: placeholder missing from this table is an error in `_mem_fact_args`, not a
+#: guess: an untyped binder would make Lean infer it from the first use, which
+#: is a different statement for every form.
+_MEM_FACT_TYPES = {
+    "rex": "UInt8", "reg": "Nat", "rm": "Nat", "dst": "Nat", "m": "Nat",
+    "cc": "Nat", "next": "Nat", "tgt": "Nat", "fall": "Nat", "rip": "Nat",
+    "digit": "Nat", "k": "Nat", "rmv": "Nat",
+    "disp": "Int", "off": "Int", "imm": "UInt64", "res": "UInt64",
+    "modrm": "UInt8",
+    "fa": "X86State", "fs": "X86State", "fc": "X86State", "fl": "X86State",
+}
+
+_PLACEHOLDER = re.compile(r"\$([A-Za-z][A-Za-z0-9_]*)")
+
+
+def _register_only(node):
+    """Does this step write no memory, so its `hmem` fact is the one to state?
+
+    Read off the walk's own `stores`, and not the abstract machine's write list,
+    which a store at an unknown address clears (see `_store_of`).  The walk's
+    `hmem` emission and the named facts' collector both use THIS predicate, so
+    the one cannot name a fact the other never states.
+    """
+    return not node.stores and node.kind not in ("leaves",)
+
+
+def _mem_fact_name(form):
+    """The name of a register-only FORM's memory-invariance fact."""
+    return "x86_mem_fact_" + re.sub(r"[^A-Za-z0-9]", "_", form)
+
+
+def _mem_fact_args(form):
+    """The placeholders of `_SUCCS[form]` other than `$s`, in first-use order.
+
+    Each becomes one binder of the form's named fact, so an instance of the
+    successor is an instance of the fact, and `exact <fact> _ _ ...` unifies
+    the binders with the step's own values.
+    """
+    names = [n for n in dict.fromkeys(_PLACEHOLDER.findall(_SUCCS[form]))
+             if n != "s"]
+    for n in names:
+        if n not in _MEM_FACT_TYPES:
+            raise ValueError(
+                "_SUCCS[%r] uses placeholder $%s, which has no entry in "
+                "_MEM_FACT_TYPES, so its memory-invariance fact cannot be "
+                "stated" % (form, n))
+    return names
+
+
+def _mem_fact_lines(form):
+    """The named memory-invariance fact of a register-only FORM, as Lean lines.
+
+    Quantified over the state and every value the form's successor template
+    mentions, so it is stated ONCE per form and every step of that form is an
+    application of it.  Its proof is the `_MEM_LEMMAS` simp, spelled here and
+    nowhere else.  A form whose successor writes memory cannot be stated this
+    way, and the emitter refuses rather than emit a false fact.
+    """
+    if form in _STORE_FORMS:
+        raise ValueError("_SUCCS[%r] writes memory; it has no register-only "
+                         "memory-invariance fact" % form)
+    args = _mem_fact_args(form)
+    binders = " ".join("(arg_%s : %s)" % (n, _MEM_FACT_TYPES[n]) for n in args)
+    succ = _PLACEHOLDER.sub(
+        lambda mo: "s" if mo.group(1) == "s" else "arg_" + mo.group(1),
+        _SUCCS[form])
+    return [
+        "theorem %s (s : X86State) %s :" % (_mem_fact_name(form), binders),
+        "    (%s).mem = s.mem := by" % succ,
+        "  first | rfl | simp only [%s]" % ", ".join(_MEM_LEMMAS),
+        "",
+    ]
+
+
+def _register_only_forms(root):
+    """Every register-only FORM the tree walks, each once, in first-use order."""
+    seen = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if _register_only(node) and node.form not in seen:
+            seen.append(node.form)
+        stack.extend(reversed(node.kids))
+    return seen
+
 #: The state-valued wrappers' DEFINITIONS, which the same file needs
 #: unfolded for a different projection.  `_MEM_LEMMAS` gets `.mem` through a
 #: wrapper without unfolding it, which is cheaper; but a REGISTER read out of a
@@ -3926,6 +4018,11 @@ def emit_terminates(path):
     # admitted closing `hrip` — five holes a reader cannot see from the verdict
     # line, which said "proved, 1 sorry" for all five.  The count is printed
     # beside the verdict now, and it is the number to watch.
+    # One named memory-invariance fact per register-only FORM, before the
+    # theorem that cites them: each `hmem{k}` is an application of its form's
+    # fact (see the walk).  They are top-level, so the theorem sees them.
+    for form in _register_only_forms(root):
+        out.extend(_mem_fact_lines(form))
     out.append("/-- For EVERY input, the model runs this image to one of %d halt\n"
                "    addresses: the exit sentinel, or a `call` that leaves the image.\n"
                "    The path tree is walked once per branch outcome; the holes this\n"
@@ -4172,7 +4269,7 @@ def emit_terminates(path):
             emit("have hpop%d : (mem_read_bytes %s.mem (%s.rsp.toNat) 8).toNat"
                  " = %d := by" % (k, state, state, ret_to))
             hmem_for_read = hmem_path
-            if not node.stores and node.kind not in ("leaves",):
+            if _register_only(node):
                 hmem_for_read = hmem_path + ("hmem%d" % (k + 1),)
             mem_for_read = mem_path
             if node.stores:
@@ -4214,12 +4311,17 @@ def emit_terminates(path):
         # the walk's write list, which a store at an unknown address CLEARS --
         # record that memory is unchanged so we can skip reconstructing it.
         hmem_fact = None
-        if not node.stores and node.kind not in ("leaves",):
+        if _register_only(node):
             emit("have hmem%d : %s.mem = %s.mem := by" % (k + 1, nxt, state))
             hmem_fact = "hmem%d" % (k + 1)
-            hmem_simp = ", ".join(_MEM_LEMMAS)
+            # The FORM's named fact, applied: the state and every value of the
+            # successor are the fact's binders, and `_` unifies each with this
+            # step's own term.  No `simp` runs here; the `_MEM_LEMMAS` proof is
+            # the named fact's, and it is spelled once per form, not per step.
             emit("  rw [hs%d]" % (k + 1))
-            emit("  all_goals first | rfl | simp only [%s]" % hmem_simp)
+            emit("  all_goals exact %s%s" % (
+                _mem_fact_name(node.form),
+                " _" * (1 + len(_mem_fact_args(node.form)))))
         emit_value_facts(node, nxt, k + 1, fs_path + (node.form,), hval_base,
                          hmem_fact)
         # `x86_exec_go_exit_step`'s second argument is `h_not_exit : s_k.rip ≠
@@ -4280,7 +4382,7 @@ def emit_terminates(path):
                 emit("by_cases hc%d : x86_cond %d %s = true" % (k, cc, state))
                 emit("\u00b7")
                 hmem_this_local = hmem_path
-                if not node.stores and node.kind not in ("leaves",):
+                if _register_only(node):
                     hmem_this_local = hmem_path + ("hmem%d" % (k + 1),)
                 mem_this_local = mem_path
                 if node.stores:
@@ -4327,7 +4429,7 @@ def emit_terminates(path):
             # this very condition, and without it every later step on this path
             # would be proving an `if`.
             hmem_this_local = hmem_path
-            if not node.stores and node.kind not in ("leaves",):
+            if _register_only(node):
                 hmem_this_local = hmem_path + ("hmem%d" % (k + 1),)
             mem_this_local = mem_path
             if node.stores:
@@ -4385,7 +4487,7 @@ def emit_terminates(path):
             # `s{k+1}` and not `s{k}` -- the same off-by-one the peel below
             # needed, and the reason `hs` is built above.
             hmem_for_hrip = hmem_path
-            if not node.stores and node.kind not in ("leaves",):
+            if _register_only(node):
                 hmem_for_hrip = hmem_path + ("hmem%d" % (k + 1),)
             mem_for_hrip = mem_path
             if node.stores:
@@ -4438,7 +4540,7 @@ def emit_terminates(path):
             return
 
         hmem_this_local = hmem_path
-        if not node.stores and node.kind not in ("leaves",):
+        if _register_only(node):
             hmem_this_local = hmem_path + ("hmem%d" % (k + 1),)
         mem_this_local = mem_path
         if node.stores:

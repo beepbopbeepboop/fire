@@ -36,7 +36,7 @@ STEMS = ("wide_expr", "list_literal_index")
 #: Measured 2026-12-08 (text-only emission).  Keys match the helpers below.
 PINNED = {
     "wide_expr": {
-        "chars": 503226,
+        "chars": 488717,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -48,13 +48,15 @@ PINNED = {
         "peel_same_total": 0,
         "peel_same_distinct": 0,
         "by_decide": 914,
-        "x86_eff_addr": 1071,
-        "hmem_simp_only_total": 155,
-        "hmem_simp_only_distinct": 1,
+        "x86_eff_addr": 1075,
+        "hmem_simp_only_total": 0,
+        "hmem_simp_only_distinct": 0,
+        "mem_fact_theorems": 16,
+        "mem_fact_simp_only": 16,
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 297235,
+        "chars": 292582,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
@@ -66,9 +68,11 @@ PINNED = {
         "peel_same_total": 12,
         "peel_same_distinct": 9,
         "by_decide": 207,
-        "x86_eff_addr": 223,
-        "hmem_simp_only_total": 86,
-        "hmem_simp_only_distinct": 1,
+        "x86_eff_addr": 228,
+        "hmem_simp_only_total": 0,
+        "hmem_simp_only_distinct": 0,
+        "mem_fact_theorems": 17,
+        "mem_fact_simp_only": 17,
         "native_decide_max_line": 787,
     },
 }
@@ -136,17 +140,38 @@ def _peel_items(lines):
     return [it for it in items if it.startswith("mem_read_bytes_write_")]
 
 
-def _hmem_simp_only_lines(lines):
-    """The `simp only [` proof line of every `have hmem{k} :` fact."""
+def _hmem_proof_lines(lines):
+    """The proof lines of every `have hmem{k} :` fact, its OWN block only.
+
+    A block runs from the `have` to the next line at its indentation, so a
+    `simp only [` in the NEXT step's proof is not read as this fact's.
+    """
     out = []
     for i, line in enumerate(lines):
-        if not re.match(r"\s*have hmem\d+ :", line):
+        m = re.match(r"(\s*)have hmem\d+ :", line)
+        if not m:
             continue
-        for j in range(i + 1, min(i + 6, len(lines))):
-            if "simp only [" in lines[j]:
-                out.append(lines[j].strip())
+        indent = len(m.group(1))
+        block = []
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
                 break
+            block.append(nxt.strip())
+        out.append(block)
     return out
+
+
+def _hmem_simp_only_lines(lines):
+    """The `simp only [` lines inside `have hmem{k}` proofs.  Zero once each
+    hmem is a one-line application of its form's named fact."""
+    return [b for block in _hmem_proof_lines(lines) for b in block
+            if "simp only [" in b]
+
+
+def _mem_fact_simp_lines(lines):
+    """The `_MEM_LEMMAS` simp of each named register-only memory fact, one per
+    distinct form: the only place the memory lemmas are spelled."""
+    return [l.strip() for l in lines if "first | rfl | simp only [" in l]
 
 
 def _measure(stem):
@@ -175,6 +200,8 @@ def _measure(stem):
         "x86_eff_addr": text.count("x86_eff_addr"),
         "hmem_simp_only_total": len(simp),
         "hmem_simp_only_distinct": len(set(simp)),
+        "mem_fact_theorems": _count_lines(lines, r"theorem x86_mem_fact_\w+ "),
+        "mem_fact_simp_only": len(_mem_fact_simp_lines(lines)),
         "native_decide_max_line": max(
             (line.count("native_decide") for line in lines), default=0),
     }
