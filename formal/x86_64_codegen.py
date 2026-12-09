@@ -60,15 +60,6 @@ _TEMP_SLACK = 256
 # high 8 are padding.
 _SLOT = 16
 
-#: Linux `__NR_exit_group` on x86-64 (asm/unistd_64.h): the syscall the ELF
-#: startup stub ends with. `exit_group` rather than `exit` (60) because it
-#: is what the C library's `exit` issues on glibc — every thread of the
-#: process leaves, which is the semantics the Mach-O `ret` path gets from
-#: dyld calling `exit` on the way out. A named constant for the same reason
-#: as arm64's `DARWIN_SYS_EXIT`: a raw `syscall` has no symbol to catch a
-#: wrong number written out twice.
-LINUX_SYS_EXIT_GROUP = 231
-
 # How many incoming arguments this backend passes IN TOTAL — six in registers
 # plus a stack area for the rest.  SysV AMD64 passes arguments 0..5 in
 # RDI/RSI/RDX/RCX/R8/R9 and arguments 6 and up in the CALLER's frame at
@@ -1255,18 +1246,7 @@ class X86_64Codegen:
             self.asm.emit(encode_call_rel32(0))
             self.asm.emit_label_rel32(first_func_name, here_offset=-4)
             self.asm.emit(encode_pop_r64(Reg.RBP))
-            if self._target_fmt == "elf":
-                # An ELF image has no dyld to return to: the process entry
-                # is JUMPED to (by ld.so, ultimately by the kernel), so the
-                # stub's `ret` would jump to whatever word sits on top of
-                # the entry stack. The ELF tail ends the process itself,
-                # with the entry's result as the exit status — see
-                # `_emit_elf_exit_tail`. The Mach-O stub keeps its `ret`:
-                # dyld calls the entry point as a function and exits with
-                # its return value, which is the contract that path runs on.
-                self._emit_elf_exit_tail()
-            else:
-                self.asm.emit(encode_ret())
+            self.asm.emit(encode_ret())
 
         # Emit functions with ellipsis/pass-only bodies first to catch
         # ellipsis refusals before returnless-call checks in other functions
@@ -1405,7 +1385,7 @@ class X86_64Codegen:
                 ([self.asm.labels[self._floor_init_label]]
                  if self._floor_init_label else [])
                 + [self.asm.labels[f.name]
-                   for f in M.load_time_module_bodies(functions, emit_startup)
+                   for f in M.module_body_functions(functions)
                    if f.name in self.asm.labels]),
             # The SYMBOL NAMES of `mod_init_addrs`, same order: a dylib's
             # `-exported_symbols_list` may only name symbols the object DEFINES,
@@ -1414,7 +1394,7 @@ class X86_64Codegen:
             "mod_init_syms": (
                 ([self._floor_init_label]
                  if self._floor_init_label else [])
-                + [f.name for f in M.load_time_module_bodies(functions, emit_startup)
+                + [f.name for f in M.module_body_functions(functions)
                    if f.name in self.asm.labels]),
             # The EXCEPTION KIND TABLE — the same publisher, the same key and
             # the same reason as arm64's copy: the word an unwinder writes on one
@@ -3522,48 +3502,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             self.asm.emit_extern_call(name)
         return self.asm.extern_refs[-1][1]
 
-    def _emit_elf_exit_tail(self) -> None:
-        """End an ELF process with the entry function's result, in RAX.
-
-        Reached only from the startup stub, immediately after the `pop rbp`
-        that follows the call to the entry function, so RAX still holds
-        that call's return value and RSP is back at its entry alignment
-        (16-byte aligned, which is what the `call fflush` below needs).
-
-        The sequence, and why each step is there:
-
-        * `and rax, 0xff` — the exit status is a byte. This is the same
-          mask `_emit_call_exit(computed=True)` applies before `mov rdi,
-          rax`, for the same measured reason: `exit(3)` truncates, so a
-          computed `-1` must leave 255 on either spelling.
-        * `mov rbx, rax` — park the status in a callee-saved register
-          across the flush. RBX is free here: the stub saved nothing of
-          its own in it (the entry function's prologue pushes and pops
-          its own callee-saved set), the process is about to end, and
-          `fflush` preserves RBX by the ABI it is called under.
-        * `fflush(NULL)` — a raw `exit_group` syscall does not touch
-          stdio, and stdout is block-buffered whenever it is not a
-          terminal, so without this a program that printed and returned
-          would leave its output in the buffer. This is the arm64
-          `_emit_exit` flush for the same reason, and the call is recorded
-          in `_compiler_trap_addrs` exactly as the stack-floor trap's is,
-          so the proof generator subtracts a call the program never made
-          (the stub is below `func_offset` in any case, but the record is
-          the same shape either way).
-        * `mov rdi, rbx ; mov eax, LINUX_SYS_EXIT_GROUP ; syscall` — the
-          Linux exit_group syscall, first integer argument RDI carrying
-          the entry's byte-masked result. Nothing is emitted after the
-          `syscall`: it does not return.
-        """
-        self.asm.emit(encode_and_r64_imm32(Reg.RAX, 0xFF))
-        self.asm.emit(encode_mov_r64_r64(Reg.RBX, Reg.RAX))
-        self._emit_mov_imm(Reg.RDI, 0)
-        self._emit_mov_imm(Reg.RAX, 0)   # AL = 0 vector registers (varargs)
-        self._compiler_trap_addrs.append(self._emit_extern_call("fflush"))
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RBX))
-        self._emit_mov_imm(Reg.RAX, LINUX_SYS_EXIT_GROUP)
-        self.asm.emit(encode_syscall())
-
     def _emit_call_exit(self, status: int, computed: bool = False) -> int:
         """Call the C library's `exit(status)`.
 
@@ -5009,236 +4947,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                     Reg.R11, M.BLOB_HEADER_BYTES + stride * i))
         self._emit_blob_base(offset, Reg.RAX)
 
-    def _emit_tstring(self, expr) -> None:
-        """A t-string literal → a real Template, built by the runtime.
-
-        The x86-64 twin of arm64's `_emit_tstring`, over the same shared
-        parts (`model.tstring_template_parts` normalises them, so the
-        two architectures cannot build different Templates from one
-        literal) and the same runtime constructors: evaluate each field,
-        `mojo_interpolation_new` per field, `mojo_template_new` over the
-        two arrays, result in RAX. The arm this replaces interned the
-        placeholder text as a `char *` — the miscompile the pipeline
-        refusal then existed to hide.
-
-        The arrays live in the frame blob area (`_reserve_blob`, before
-        any field is evaluated — the `_emit_list` discipline), because
-        the extern calls clobber every caller-saved register but write
-        nothing into this function's frame. Argument registers follow
-        SysV: value/expression/conversion/spec in RDI/RSI/RDX/RCX for
-        the interpolation constructor, strings/interpolations/count in
-        RDI/RSI/RDX for the template's.
-        """
-        refusal = M.tstring_build_refusal(expr)
-        if refusal is not None:
-            raise CodegenError(refusal)
-        strings, interpolations = M.tstring_template_parts(expr)
-        count = len(interpolations)
-        strs_off = self._reserve_blob(8 * (len(strings) + count),
-                                      "the arrays of a t-string literal")
-        interps_off = strs_off + 8 * len(strings)
-
-        def _lea_text(reg, text):
-            # The StringLiteral arm's RIP-relative LEA, into `reg`:
-            # 7-byte encoding, displacement field 4 bytes from the end.
-            self.asm.emit(encode_lea_r64_rip(reg, 0))
-            self.asm.emit_label_rip(self._intern_string(text),
-                                    here_offset=-4)
-
-        for i, text in enumerate(strings):
-            _lea_text(Reg.R10, text)
-            self._emit_blob_base(strs_off, Reg.R11)
-            self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.R10))
-        for i, (expr_text, spec, conv) in enumerate(interpolations):
-            self._emit_expr(M.tstring_expr_node(expr_text, expr))
-            self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
-            _lea_text(Reg.RSI, expr_text)
-            self._emit_mov_imm(Reg.RDX, ord(conv) if conv else 0)
-            _lea_text(Reg.RCX, spec)
-            self._emit_extern_call("mojo_interpolation_new")
-            self._emit_blob_base(interps_off, Reg.R11)
-            self.asm.emit(encode_mov_rm64_r64(Reg.R11, 8 * i, Reg.RAX))
-        self._emit_blob_base(strs_off, Reg.RDI)
-        self._emit_blob_base(interps_off, Reg.RSI)
-        self._emit_mov_imm(Reg.RDX, count)
-        self._emit_extern_call("mojo_template_new")
-
-    # The `MojoTStrTemplate` and `MojoTStrInterpolation` word offsets, as
-    # `runtime/fire_runtime.h` declares them: the Template's `strings` pointer
-    # at 0, `interpolations` at 8, `count` at 16; an interpolation's `value` at
-    # 0, `expression` at 8 and `format_spec` at 24 (offset 16 is the one-byte
-    # conversion, which no `char *` read touches). `lib/Extern.lean` states the
-    # same layout (`TemplateAt`, `InterpolationAt`), and the two are the same
-    # numbers. arm64's copy of these six (`ARM64Codegen._TSTR_*`) reads the
-    # same runtime header and must not drift from it.
-    _TSTR_STRINGS = 0
-    _TSTR_INTERPOLATIONS = 8
-    _TSTR_COUNT = 16
-    _TSTR_IVALUE = 0
-    _TSTR_IEXPR = 8
-    _TSTR_ISPEC = 24
-
-    def _template_field_parts(self, expr):
-        """`(field, member_node, index, member)` for a read of a Template's array fields.
-
-        `field` is `"strings"` or `"interpolations"`, the Template member the
-        subscript reads; `member_node` is that `<T>.<field>` node (its `.obj` is
-        the Template), `index` is the subscript's index node, and `member` is
-        the `.value`/`.expression`/`.conversion`/`.format_spec` read off an
-        interpolation, or None when the subscript is the whole read. Returns
-        None for anything else, so the caller falls through to the ordinary
-        paths.
-
-        Two spellings reach this: `<T>.strings[i]` and
-        `<T>.interpolations[i].<member>`. Both are asked of the KIND of the
-        Template-valued base (a bound name or a literal), so a name bound to
-        some other value with a `.strings` field of its own is not taken.
-        arm64's copy (`ARM64Codegen._template_field_parts`) asks the same
-        question of the same nodes, so the two accept the same shapes."""
-        if isinstance(expr, F.SubscriptExpr) \
-                and isinstance(expr.obj, F.MemberExpr) \
-                and expr.obj.member in ("strings", "interpolations") \
-                and self._is_template_base(expr.obj.obj):
-            return (expr.obj.member, expr.obj, expr.index, None)
-        if isinstance(expr, F.MemberExpr) \
-                and isinstance(expr.obj, F.SubscriptExpr) \
-                and isinstance(expr.obj.obj, F.MemberExpr) \
-                and expr.obj.obj.member == "interpolations" \
-                and self._is_template_base(expr.obj.obj.obj):
-            return ("interpolations", expr.obj.obj, expr.obj.index,
-                    expr.member)
-        return None
-
-    def _is_template_base(self, expr) -> bool:
-        """True when `expr` is a Template VALUE: a t-string literal, or a name the
-        kind map says holds one. The literal is asked by node because
-        `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
-        builds it, and nothing else on this path needs its kind)."""
-        return isinstance(expr, F.TstringLiteral) \
-            or self._expr_str_kind(expr) == M.TEMPLATE_KIND
-
-    def _template_field_kind(self, expr):
-        """The kind a Template field read answers, or None when it is not one.
-
-        `<T>.strings[i]`, `<T>.interpolations[i].expression` and
-        `.format_spec` are `char *` words, so they are `str`, which is what
-        `printf("%s")` and the string-comparison arms ask. `.value` is the
-        boxed word and has no kind of its own here (the value's type is the
-        interpolated expression's, which the Template does not carry), so it
-        is answered as None and the ordinary integer read decides, as it does
-        for any other word. arm64's copy answers the same shapes as `str` for
-        the same reason."""
-        parts = self._template_field_parts(expr)
-        if parts is None:
-            return None
-        field, _member_node, _index, member = parts
-        if field == "strings" and member is None:
-            return M.STR_KIND
-        if field == "interpolations" and member in ("expression",
-                                                    "format_spec"):
-            return M.STR_KIND
-        return None
-
-    def _emit_tstr_word_load(self, base_reg: Reg, byte_off: int,
-                             dst: Reg) -> None:
-        """`dst = [base_reg + byte_off]` — one word out of a Template struct,
-        and the twin of arm64's `_emit_blob_load` in its TWO forms.
-
-        The displacement form for anything a disp32 holds — every index a
-        real Template's count bounds, which is every index that survives the
-        bound check in `_emit_template_field` — and the register form past
-        that: the offset materialized into R11 and added to the base, which
-        is arm64's switch to the register-offset form at its own immediate
-        limit. An index a corrupt count word lets through reads the same word
-        here as it would read there, instead of crashing this encoder with a
-        displacement too wide to spell."""
-        if -0x80000000 <= byte_off <= 0x7FFFFFFF:
-            self.asm.emit(encode_mov_r64_rm64(dst, base_reg, byte_off))
-            return
-        self._emit_mov_imm(Reg.R11, byte_off)
-        self.asm.emit(encode_add_r64_r64(base_reg, Reg.R11))
-        self.asm.emit(encode_mov_r64_rm64(dst, base_reg, 0))
-
-    def _emit_template_field(self, expr) -> bool:
-        """Lower `<T>.strings[i]`, `<T>.interpolations[i].value`, `.expression`
-        and `.format_spec`.
-
-        Returns False when `expr` is not a Template array-field read at all.
-        Every OTHER Template field read is refused by name here, with the
-        shared `template_member_refusal` text, so a `.conversion`, a bare
-        `.interpolations[i]` or a non-literal index is never read as a word of
-        the struct.
-
-        The load: the Template pointer (the base, emitted into RAX), then the
-        array word at its offset, then the element at `8*i`, then the field.
-        Each step is a load out of the struct the constructor wrote, so the
-        offsets are the ones `_TSTR_*` names and nothing else is read. This
-        is arm64's `_emit_template_field` with X0's RAX spelling: the same
-        shape matcher, the same two bound checks, the same refusals over the
-        same shared texts, so one architecture accepting and the other
-        refusing is not a state this pair can reach.
-
-        A literal base (`(t"...").strings[i]`) has its parts in the source, so
-        an index past its count is refused at compile time
-        (`template_index_refusal`). A base bound to a name does not: the name
-        may be rebound on another branch, so the literal index is checked at
-        RUN TIME against the struct's own count word, and an out-of-range read
-        says what it hit and exits 1 (the shape every out-of-range subscript
-        has here), rather than reading the next word of the array."""
-        parts = self._template_field_parts(expr)
-        if parts is None:
-            return False
-        field, member_node, index, member = parts
-        if not isinstance(index, F.IntLiteral):
-            raise CodegenError(M.template_member_refusal(member_node))
-        if field == "interpolations":
-            if member not in ("value", "expression", "format_spec"):
-                raise CodegenError(M.template_member_refusal(expr))
-            member_off = {"value": self._TSTR_IVALUE,
-                          "expression": self._TSTR_IEXPR,
-                          "format_spec": self._TSTR_ISPEC}[member]
-        base = member_node.obj
-        i = index.value
-        if isinstance(base, F.TstringLiteral):
-            strings, interps = M.tstring_template_parts(base)
-            limit = len(strings) if field == "strings" else len(interps)
-            if i >= limit:
-                raise CodegenError(M.template_index_refusal(
-                    expr, field, i, limit))
-        self._emit_expr(base)                    # RAX = the Template pointer
-        if not isinstance(base, F.TstringLiteral):
-            # Run-time bound against the struct's `count` word. The strings
-            # array holds count + 1 entries (index <= count) and the
-            # interpolations array holds count (index < count). The compare
-            # is arm64's and not re-derived: `cmp` of the count against the
-            # index, unsigned, with `hs`/`hi` to the ok label — the C field
-            # is `int64_t` and lib/Extern.lean's `template_at_count_agrees`
-            # states the same assumption, and JAE/JA are the x86 spellings
-            # of the same unsigned >= / >.
-            self._if_counter += 1
-            sid = self._if_counter
-            ok_label = f"{self.func_name}_tstr{sid}_ok"
-            self._emit_tstr_word_load(Reg.RAX, self._TSTR_COUNT,
-                                      Reg.R10)              # R10 = count
-            self._emit_mov_imm(Reg.R11, i)
-            self.asm.emit(encode_cmp_r64_r64(Reg.R10, Reg.R11))  # count - index
-            self._emit_jcc(COND_AE if field == "strings" else COND_A,
-                           ok_label)
-            self._emit_stop_diagnostic(M.subscript_out_of_range_message(
-                M.spelled(expr), f"Template {field} array"))
-            self._emit_call_exit(1)
-            self.asm.label(ok_label)
-        if field == "strings":
-            self._emit_tstr_word_load(Reg.RAX, self._TSTR_STRINGS,
-                                      Reg.R10)              # R10 = strings
-            self._emit_tstr_word_load(Reg.R10, 8 * i, Reg.RAX)  # strings[i]
-            return True
-        self._emit_tstr_word_load(Reg.RAX, self._TSTR_INTERPOLATIONS,
-                                  Reg.R10)                  # R10 = records
-        self._emit_tstr_word_load(Reg.R10, 8 * i, Reg.R11)  # R11 = record i
-        self._emit_tstr_word_load(Reg.R11, member_off, Reg.RAX)  # the field
-        return True
-
     def _emit_list(self, expr) -> None:
         """A list/tuple/set literal → its blob address in RAX.
 
@@ -5537,25 +5245,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
         raise CodegenError(M.text_builtin_refusal(name, args))
 
-    def _emit_text_conversion_literal(self, e: F.CallExpr) -> bool:
-        """`str(<integer literal>)` / `repr(<integer literal>)` — fold or decline.
-
-        The literal's decimal text, interned like any string literal: no
-        buffer, no pointer arithmetic, same on both architectures. Returns
-        False for every other shape — `str(n)` of a RUN-TIME integer stays
-        refused downstream (`model.string_conversion_refusal`), because
-        formatting needs a buffer that outlives the call, which this path
-        does not have. Named in `model.EMITTER_BUILTINS` for both names, so
-        the table's suffix is a method both emitters define rather than a
-        spelling only the dispatch chain knows."""
-        if len(e.args or []) != 1 or getattr(e, "kwargs", None):
-            return False
-        lit = M.integer_literal_text(e.args[0])
-        if lit is None:
-            return False
-        self._emit_expr(F.StringLiteral(lit))
-        return True
-
     # ── print ────────────────────────────────────────────────────────────
 
     # ── what a value is, for the paths that must decide before emitting ──
@@ -5591,12 +5280,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         returned 3 elements where CPython returns 2: the comprehension's `x`
         was in no kind map at all, so `if x:` fell to `TRUTHY_NONZERO` and
         tested the ADDRESS of the empty string for zeroness."""
-        # A Template's `strings[i]` and `.expression` are `char *` words; asked
-        # first, because the shapes are Template-rooted and no name table holds
-        # them (`_template_field_kind`), exactly as arm64's twin does.
-        tkind = self._template_field_kind(expr)
-        if tkind is not None:
-            return tkind
         try:
             if isinstance(expr, F.SubscriptExpr):
                 try:
@@ -8076,27 +7759,13 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         fill_label = f"{self.func_name}_rfill{rid}"
         done_label = f"{self.func_name}_rdone{rid}"
         abs_label = f"{self.func_name}_rabs{rid}"
-        spanok_label = f"{self.func_name}_rspanok{rid}"
         self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
         self._emit_jcc_bool(Reg.R11, COND_E, zero_label)
         self._emit_expr(stop_e)
-        # Directional span: stop-start for a positive step, start-stop for a
-        # negative one. It used to be negated only when the step was a literal
-        # negative, so a descending range whose step came from a name computed
-        # a negative span, and an empty range in either direction did too; the
-        # unsigned divide below then read either as an enormous count and the
-        # cap check exited(1) on a range CPython calls empty. The sign is a
-        # runtime fact about R11, so the negate is conditional on it here.
+        # span = |stop - start|
         self.asm.emit(encode_sub_r64_r64(Reg.RAX, Reg.R10))
-        self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
-        self._emit_jcc(COND_GE, spanok_label)
-        self.asm.emit(encode_neg_r64(Reg.RAX))
-        self.asm.label(spanok_label)
-        # A non-positive directional span is an empty range, not a huge one:
-        # clamp it to the zero count through the same label the zero-step
-        # check lands on after its own refusal branch is passed.
-        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
-        self._emit_jcc(COND_LE, zero_label)
+        if (self._static_int(step_e) or 1) < 0:
+            self.asm.emit(encode_neg_r64(Reg.RAX))
         # count = ceil(span / |step|). |step| has to be computed as a
         # CONDITIONAL negate, not an unconditional one: NEG of 1 is
         # 0xFFFF_FFFF_FFFF_FFFF, and `span + |step| - 1` then wraps, so the
@@ -8142,18 +7811,10 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.label(fill_label)
         self.asm.emit(encode_cmp_r64_r64(Reg.R8, Reg.R9))
         self._emit_jcc(COND_AE, done_label)
-        # value = start + j*step. The product goes in RAX, NOT in R8: the
-        # two-operand `imul R8, R11` replaced the index j with j*step, and the
-        # `add R8, 1` below then advanced it by the product — right only for
-        # step 1 (where j*1 + 1 == j + 1), an endless overrun past the blob
-        # for step -1 (SIGSEGV), and skipped, unwritten elements — read back
-        # as garbage past the ones it did write — for every other step. It
-        # was unreachable while a range held in a name was refused for its
-        # kind; the conformance `range` group caught it the moment `len(r)`
-        # and `r[i]` could read one.
-        self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R8))
-        self.asm.emit(encode_imul_r64_r64(Reg.RAX, Reg.R11))
-        self.asm.emit(encode_add_r64_r64(Reg.RAX, Reg.R10))
+        # value = start + j*step
+        self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R10))
+        self.asm.emit(encode_imul_r64_r64(Reg.R8, Reg.R11))
+        self.asm.emit(encode_add_r64_r64(Reg.RAX, Reg.R8))
         self.asm.emit(encode_mov_rm64_r64(Reg.RCX, 0, Reg.RAX))
         self.asm.emit(encode_add_r64_imm8(Reg.RCX, 8))
         self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))
@@ -8352,10 +8013,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         the first. Same language, two architectures, one crashing and one
         confidently wrong. `model.multi_index_refusal_for` is the shared text,
         so the two cannot drift again."""
-        if self._expr_str_kind(e.obj) == M.TEMPLATE_KIND:
-            # arm64's twin, in the same address computation both forms
-            # (read/store/augmented) go through.
-            raise CodegenError(M.template_subscript_refusal(e))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
@@ -10164,14 +9821,21 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
-            return
-
-        # A Template's array-field read (`t.strings[i]`, `t.interpolations[i]
-        # .value`), asked before the member and subscript arms below, which
-        # would read the Template's struct as a frame slot or a blob. The
-        # arm64 twin asks the same question at the same point in its walk.
-        if self._emit_template_field(expr):
+            # Template string (PEP 750): evaluate as a Template object.
+            # For now, emit the plain string representation (like f-string)
+            # by concatenating all literal parts.
+            parts = expr.parts
+            plain = ''
+            for kind, text, spec, conv in parts:
+                if kind == 'lit':
+                    plain += text
+                else:
+                    plain += '{' + text + '}'
+            # Create a synthetic StringLiteral with the plain representation
+            synthetic = F.StringLiteral(value=plain, line=expr.line, col=expr.col)
+            self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
+            self.asm.emit_label_rip(self._intern_string(synthetic),
+                                    here_offset=-4)
             return
 
         if isinstance(expr, F.UnaryOp):
@@ -10289,13 +9953,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 # compute. Refused by name here, because the arm below reads the
                 # field as 0 — a wrong answer rather than a refusal.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
-            if self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
-                # The arm64 twin's arm, at the same place: a Template's
-                # fields are heap arrays in a runtime struct, and this
-                # path's non-frame member reads answer 0 — for a Template
-                # field that 0 would be a plausible wrong answer instead
-                # of the refusal the value deserves.
-                raise CodegenError(M.template_member_refusal(expr))
             # A receiver FIELD of a by-reference struct is real memory:
             # `mov rax, [holder + 8*slot]`. Anything else has no object model
             # here — evaluate the base for its side effects, read the field as
@@ -14202,12 +13859,17 @@ ctor_field_value=self._ctor_field_value_for(name),
         # list. `M` is the model import under the same name as on arm64 — the
         # two files are the same function in two architectures, and a dispatch
         # that can only be read on one of them is a dispatch that will drift.
-        # `str(<integer literal>)` / `repr(<integer literal>)` folds in
-        # `_emit_text_conversion_literal`; every other shape declines there
-        # and is refused downstream for the run-time value it is.
+        # `str(<integer literal>)` / `repr(<integer literal>)` is a build-time
+        # constant: the literal's decimal text, interned like any string
+        # literal. No buffer, no pointer arithmetic, same on both architectures.
+        # (`str(n)` of a RUN-TIME integer stays refused: formatting needs a
+        # buffer that outlives the call, which this path does not have.)
         if not is_extern_call and name in ("str", "repr") \
-                and self._emit_text_conversion_literal(e):
-            return
+                and len(e.args) == 1 and not e.kwargs:
+            _lit = M.integer_literal_text(e.args[0])
+            if _lit is not None:
+                self._emit_expr(F.StringLiteral(_lit))
+                return
         # A NAME THIS UNIT DEFINES WINS OVER THE BUILTIN TABLE. `self._functions`
         # is every function this image compiles, and `formal/examples/sum.mojo`
         # is a real program whose `def sum(n)` recurses — the arm below refused

@@ -129,38 +129,6 @@ def test_pointer_returns_are_seen():
         check(sym in rt, f'fire_runtime.h: {sym} is scanned (variadic callable)')
 
 
-def test_attribute_prefixed_declarations_are_seen():
-    """A leading `__attribute__` is part of the declaration, not a return type.
-
-    `runtime/fire_runtime.h` declares the formal backend's allocator as
-    `__attribute__((used)) void *heap_malloc(int64_t size);`. The scanner read
-    `__attribute__` as the base type, found `((used))` where a declarator name
-    belongs, and dropped the whole prototype — so the one runtime entry point
-    `formal/arm64_codegen.py` emits itself (`_emit_heap_alloc`) was the one name
-    `runtime_abi()` did not have, and the runtime-link test counted it among
-    the names the dylib exports with "no header declaration".
-
-    Both halves are checked: the name is scanned, and the types are the ones
-    the header writes — an attribute skipped as text but a return type lost
-    would pass a name-only check and still be wrong.
-    """
-    import reflect
-    got = {e['name']: e for e in reflect.collect_runtime_exports_h(
-        os.path.join(RUNTIME, 'fire_runtime.h'))}
-    check('heap_malloc' in got,
-          'fire_runtime.h: heap_malloc is scanned (its return type carries a '
-          'leading __attribute__)')
-    if 'heap_malloc' in got:
-        check(got['heap_malloc']['ret'] == 'void *',
-              'and its return type is the header\'s `void *`, not the '
-              'attribute', got['heap_malloc']['ret'])
-        check(got['heap_malloc']['params'] == 'int64_t size',
-              'and its parameter list is the header\'s',
-              got['heap_malloc']['params'])
-    check(not any(n.startswith('__attribute') for n in got),
-          'no name beginning `__attribute` is invented', str(sorted(got)[:5]))
-
-
 def test_every_declaration_is_seen():
     """Header-by-header completeness against an independent count.
 
@@ -791,85 +759,7 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    # 1006 -> live (2026-12-08, `bug-land-codegen-dict-key-slot-loses-key`,
-    # the dict key OBJECT/domain fix). Measured by the branch on a 998 base, so
-    # its +5 names below are relative to that base; the figure `--fix` writes on
-    # the merged tree is master's 1006 plus this landing's net, not 1009.
-    # FIVE names for the dict key OBJECT/domain fix, all read off the call
-    # (four are `MojoDict *`/`MojoList *` receivers, which the live rule calls
-    # box-shaped, and `mojo_dict_slot_key_repr` returns `char *`):
-    #   +1 `mojo_bool_str_transient` — the transient decimal spelling of a BOOL
-    #      dict key, pooled apart from the integer one so its "this key is
-    #      True/False" mark cannot be inherited by a later integer key.
-    #   +1 `mojo_dict_key_word` — the DICT-KEY spelling of a word (a bool box
-    #      keys as integer 1 but still PRINTs `True`, so print and key cannot
-    #      share `mojo_cstr_or_int_str`).
-    #   +1 `mojo_dict_slot_key_repr` — the one key-object renderer, so the
-    #      emitted dict walker, `.keys()` and `.items()` cannot disagree.
-    #   +2 `mojo_list_append_kinded_bool` / `_bytes` — the kinded appenders the
-    #      key views use for the two domains whose object is not their word.
-    # NOTE the base was already 998, not the 993 this ladder said: FIVE
-    # pre-existing unledgered landing(s) are included in the 1003 (the same
-    # drift this check exists to catch), and `--fix` wrote every quoted figure
-    # above from the live scan.
-    for header, want in (('fire_runtime.h', 1054),   # --fix writes the live figure
-    # 1047 -> 1054 (2026-12-10, the lazy-range family, landed on master while
-    # the runtime-link census repair was being landed): SEVEN declarations —
-    # `mojo_range_lazy`, `mojo_range_len`, `mojo_range_get`,
-    # `mojo_is_lazy_range`, `mojo_range_repr`, `mojo_range_contains_words`,
-    # `mojo_range_contains_double_words` — of which SIX are word-shaped (the
-    # seventh takes a `double` parameter; word 569 -> 575, total 1167 ->
-    # 1174). All six are in the core runtime unit, so the dylib exports them
-    # all and the §6 triple moved 569/490/423 -> 575/496/426: three of the six
-    # (`mojo_range_lazy`, `mojo_is_lazy_range`, `mojo_range_contains_words`,
-    # no `void *` parameter) are reachable, the other three take a `void *`
-    # handle (the handle set 67 -> 70). The unexported gap is unchanged at 79.
-    # 1041 -> 1047 (2026-12-10, the runtime-link census repair): SIX names over
-    # the 1041 figure. FIVE landed on master after that rung without one — the
-    # same unledgered-declaration drift this check exists to catch, and what
-    # `--fix` rewrote the literal to 1046 for — and the SIXTH is `heap_malloc`:
-    # declared in `fire_runtime.h` as
-    # `__attribute__((used)) void *heap_malloc(int64_t size);`, which the
-    # scanner read as base `__attribute__` and dropped. It is the formal
-    # backend's own allocator (`arm64_codegen._emit_heap_alloc` emits the call),
-    # so it was the one entry point the ABI table was missing while the dylib
-    # exported it. Attribute-prefixed declarations are scanned now, and
-    # `test_attribute_prefixed_declarations_are_seen` is the pin. It adds 1 to
-    # the word / exported / reachable rows at once (a `void *` return, no
-    # `void *` parameter), which is why the §6 triple moved 568/489/422 ->
-    # 569/490/423 with the unexported gap unchanged at 79.
-    # 1025 -> 1026 (2026-12-09, the empty-message exception raise): ONE name,
-    # `mojo_exc_set_empty` (`int64_t` in, void out -- word-shaped), the type tag
-    # plus the empty message and object every message-less StopIteration/raise
-    # now sets. The word figure moved 557 -> 558 and the total 1145 -> 1146;
-    # `--fix` wrote every quoted figure from the scan.
-    # 1026 -> 1041 (landing the mixed-struct generator yield work): FIFTEEN
-    # names over the 1026 figure, in two groups read off the live header.
-    #   +12  landed on master after the 1026 rung without one -- the drift
-    #        this job was disabled for carrying: `mojo_exc_free`,
-    #        `mojo_raise_name_error` and `mojo_str_own` are word-shaped
-    #        (word 558 -> 561); the nine box-shaped are the `in`-membership
-    #        pair (`mojo_list_contains_int_in_double_list`,
-    #        `mojo_list_contains_double_in_double_list`), the globals-overflow
-    #        pair (`mojo_globals_overflow_get_boxed`,
-    #        `mojo_globals_overflow_merge`) and the five `mojo_set_*_struct`
-    #        entry points (box 588 -> 597).
-    #   +3   this landing: `mojo_box_from_ptr` and `mojo_box_ptr_word`
-    #        (`int64_t` in, `int64_t` out) and `mojo_str_word` (`void *` in,
-    #        `char *` out) -- all word-shaped (word 561 -> 564, total
-    #        1146 -> 1161).
-    # `--fix` wrote every quoted figure from this scan, and the rthdrscan
-    # job's `disabled=` marker comes off in the same commit: the scan is
-    # green again, so there is nothing left for the switch-off to declare.
-    # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
-    # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
-    # `double` in -- word-shaped by the live rule, the exact `int(float)`
-    # conversion) and `mojo_raise_overflow_error` (`char *` argument --
-    # box-shaped, the OverflowError twin of `mojo_raise_value_error`). The
-    # other TEN are pre-existing unledgered drift from master's own commits
-    # (live 1004 on master against this rung's 993) and are not this
-    # landing's; `--fix` wrote the rung and every quoted figure from the
-    # same scan.
+    for header, want in (('fire_runtime.h', 993),   # --fix writes the live figure
     # 986 -> 987 (2026-12-05): ONE name, `mojo_os_path_getmtime` (a3f31789e,
     # "compiled os.path.getmtime: runtime mojo_os_path_getmtime + lowering"),
     # which landed without a rung — the drift this check exists to catch. It
@@ -1160,53 +1050,6 @@ CENSUS_QUOTES = (
     ('FORMAL.md',
      r'\| `fire_runtime\.h` (\d+), `fire_sqlite3\.h`',
      ('fire_runtime_h',)),
-    # The per-header breakdown's OTHER moved figure. `fire_runtime_h` above
-    # was the only per-header count in this table, so when
-    # `fire_async_runtime.h` grew 16 -> 19 (the dyn-async registry,
-    # 8bb30c2fe) `--fix` could not write it and `formal-doc-truth` stayed red
-    # on a figure no tool owned: master's own recount (1125 / 550 / 1006,
-    # landed 2026-12-09) moved every figure --fix DOES own and left this one
-    # at 16, the exact gap this row closes. The three new names:
-    # `mojo_dyn_async_register` (the ops struct crosses in) and
-    # `mojo_dyn_async_lookup` (it crosses out as the return) are box-shaped,
-    # `mojo_dyn_async_unregister` (`void *` in, void out) is word-shaped.
-    ('FORMAL.md',
-     r'`fire_async_runtime\.h` (\d+)',
-     ('fire_async_runtime_h',)),
-    # The REST of the per-header breakdown, for the same reason as the two rows
-    # above: `formal-doc-truth` checks every count in that note, and a count no
-    # row owns is a count a human edits at merge time. `fire_coro.h` sat at 11
-    # while the header declared 12 until these rows existed, and the section's
-    # other eight counts had never been owned at all. Each pattern is anchored
-    # on the NEXT header in the note so it cannot match a count quoted
-    # elsewhere in the document.
-    ('FORMAL.md',
-     r'`fire_sqlite3\.h` (\d+), `fire_ncurses\.h`',
-     ('hdr_fire_sqlite3_h',)),
-    ('FORMAL.md',
-     r'`fire_ncurses\.h` (\d+), `fire_python\.h`',
-     ('hdr_fire_ncurses_h',)),
-    ('FORMAL.md',
-     r'`fire_python\.h` (\d+), `fire_async_runtime\.h`',
-     ('hdr_fire_python_h',)),
-    ('FORMAL.md',
-     r'`fire_ssl\.h` (\d+), `fire_coro\.h`',
-     ('hdr_fire_ssl_h',)),
-    ('FORMAL.md',
-     r'`fire_coro\.h` (\d+), `fire_cuda\.h`',
-     ('hdr_fire_coro_h',)),
-    ('FORMAL.md',
-     r'`fire_cuda\.h` (\d+), `fire_metal\.h`',
-     ('hdr_fire_cuda_h',)),
-    ('FORMAL.md',
-     r'`fire_metal\.h` (\d+), `fire_zlib\.h`',
-     ('hdr_fire_metal_h',)),
-    ('FORMAL.md',
-     r'`fire_zlib\.h` (\d+), `fire_alloc_census\.h`',
-     ('hdr_fire_zlib_h',)),
-    ('FORMAL.md',
-     r'`fire_coro_ctx\.h` (\d+);',
-     ('hdr_fire_coro_ctx_h',)),
     ('FORMAL.md',
      r'\| \*\*word in, word out\*\* \| \*\*(\d+)\*\* \|',
      ('word',)),
@@ -1357,16 +1200,6 @@ def live_census():
         'sqlite_total': len(sqlite),
         'fire_runtime_h': len(reflect.collect_runtime_exports_h(
             os.path.join(hdr_dir, 'fire_runtime.h'))),
-        'fire_async_runtime_h': len(reflect.collect_runtime_exports_h(
-            os.path.join(hdr_dir, 'fire_async_runtime.h'))),
-        # §2.2's per-header breakdown, one key per header, because every count
-        # in that note is checked and therefore every count needs an owner.
-        # `hdr_fire_alloc_census_h` is deliberately not a quote row: that header
-        # is behind a build flag and `runtime_abi()` excludes it, so it is not
-        # part of the total and must not be rewritten from a scan of it.
-        **{('hdr_' + h.replace('.', '_')): len(
-               reflect.collect_runtime_exports_h(os.path.join(hdr_dir, h)))
-           for h in sorted(os.listdir(hdr_dir)) if h.endswith('.h')},
     }
 
 
@@ -1603,55 +1436,6 @@ def test_the_size_and_restatements_are_fixable_quotes():
               f'got {got}, want {want}')
 
 
-def test_every_per_header_count_is_a_fixable_quote():
-    """§2.2's per-header breakdown is `--fix`'s from end to end.
-
-    `formal-doc-truth` checks each count in that note against the header it
-    names, and until this test only `fire_runtime.h` and
-    `fire_async_runtime.h` had a `CENSUS_QUOTES` row. So when
-    `fire_coro.h` grew 11 -> 12 the check reported a figure no tool could
-    write, and the other eight counts were one runtime declaration away from
-    the same red. The property asserted here is the coverage itself: doctor
-    EVERY count in the note, run the fixer, and require the whole note back.
-
-    `fire_alloc_census.h` is exempt, and exempt in the same way
-    `formal-doc-truth` exempts it: every declaration in that header is behind
-    `MOJO_ALLOC_CENSUS`, `runtime_abi()` leaves the header out entirely, and a
-    count of an opt-in header is not a count of the ABI. `fire_wd.h` has no
-    count to own — it is published as "scans to **zero**".
-    """
-    from formal.model.builtins import _OPT_IN_RUNTIME_HEADERS
-    path = os.path.join(HERE, 'FORMAL.md')
-    text = open(path, encoding='utf-8').read()
-    row = re.search(r'\| entry points across.*?\n', text)
-    check(row is not None, 'FORMAL.md §2.2 still has its per-header breakdown')
-    if row is None:
-        return
-    note = row.group(0)
-
-    # Every `header.h <count>` pair is doctored to a figure no scan can return,
-    # except the opt-in header's, which is doctored to a DIFFERENT impossible
-    # figure precisely to assert the fixer leaves it alone.
-    broken = re.sub(r'(`[\w.]+\.h`)\s+\d+', r'\1 99999', note)
-    for h in sorted(_OPT_IN_RUNTIME_HEADERS):
-        m = re.search(re.escape(f'`{h}`') + r'\s+\d+', broken)
-        if m is not None:
-            broken = broken.replace(m.group(0), f'`{h}` 99998')
-    check('99999' in broken,
-          'the per-header breakdown is doctored for the fixer to repair')
-    fixed, _moves = quoted_figure_fixes(text.replace(note, broken),
-                                        'FORMAL.md', live_census())
-    fixed_note = re.search(r'\| entry points across.*?\n', fixed).group(0)
-    check('99999' not in fixed_note,
-          '--fix rewrites every per-header count in §2.2',
-          'a count in that note has no CENSUS_QUOTES row, so a runtime '
-          'declaration leaves it to a hand edit')
-    for h in sorted(_OPT_IN_RUNTIME_HEADERS):
-        check(f'`{h}` 99998' in fixed_note,
-              f'--fix leaves the opt-in {h} count alone, as it is not ABI',
-              'a count of an opt-in header is not a count of runtime_abi()')
-
-
 def test_the_quoted_census_is_the_live_census():
     """Every prose copy of the ABI census agrees with `runtime_abi()`.
 
@@ -1741,13 +1525,11 @@ def main():
               f"--fix to check")
         return 0
     test_pointer_returns_are_seen()
-    test_attribute_prefixed_declarations_are_seen()
     test_every_declaration_is_seen()
     test_non_exports_stay_excluded()
     test_the_fixer_touches_only_the_figures()
     test_the_word_share_is_a_fixable_quote()
     test_the_size_and_restatements_are_fixable_quotes()
-    test_every_per_header_count_is_a_fixable_quote()
     test_the_quoted_census_is_the_live_census()
     test_call_arity_families_are_whole()
     npass = sum(1 for ok, _w in RESULTS if ok)

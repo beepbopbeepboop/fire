@@ -1430,9 +1430,6 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
-                     # 2026-12-11: the second bootstrap's `use` phase; every module of
-                     # the 93-module closure diverges until the stage-A binary can dump.
-                     'bootstrap-dylib-use': 93,
      # `ab-native` left this census with the A/B campaign: its bug doc was
      # deleted with the work and the marker was retired with it (2026-11-13).
                      },
@@ -1724,41 +1721,6 @@ def test_a_make_recipe_never_asks_for_more_than_its_job_reserved():
           f'no registered job runs: {orphans}')
 
 
-def test_a_make_recipe_wrapper_names_its_time_limit():
-    """Every `$(call memslot,...)` recipe carries a per-class wall-clock limit.
-
-    memcap's default is 20 minutes and cannot be disabled, so a recipe that
-    passed only `--gb` (`suite.py --prefix`) was killed at 20 minutes with
-    exit 124 — a whole-closure `make mojoc` on a loaded machine is the case
-    that goes over. The limit lives next to MEMCLASS in `tools/suite.py`, and
-    the prefix must carry it, for both wrappers, so the Makefile never restates
-    a number.
-    """
-    failures = []
-    for cls in sorted(suite.MEMCLASS):
-        want = suite.MEMCLASS_MINUTES.get(cls)
-        if want is None:
-            failures.append(f'{cls}: no MEMCLASS_MINUTES entry')
-            continue
-        for which, flag in (('memslot', '--minutes'),
-                            ('memcap', '--time-limit-min')):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = suite.print_wrapper_prefix(which, 'lbl', cls)
-            text = buf.getvalue()
-            if rc != 0:
-                failures.append(f'{which} {cls}: rc={rc}')
-            elif suite.memlimit(cls) <= 0:
-                if text.strip():
-                    failures.append(f'{which} {cls}: MEMLIMIT_GB=0 must print '
-                                    f'nothing, printed {text.strip()!r}')
-            elif f' {flag} {want:g} ' not in f' {text.strip()} ':
-                failures.append(f'{which} {cls}: expected "{flag} {want:g}" in '
-                                f'{text.strip()!r}')
-    check('recipe time limit: every class has a limit and the prefix carries it',
-          not failures, '; '.join(failures))
-
-
 # ── admission: memory is allocated to a job BEFORE it starts ─────────────────
 # A ceiling bounds one process tree and says nothing about how many may run at
 # once, which is not a bound on the machine: on 2026-09-29 the
@@ -1804,20 +1766,6 @@ def test_every_job_that_runs_mojoc_depends_on_it():
           not missing,
           f'no deps=[\'mojoc\'] on {missing}: they start at t=0 and race the '
           f'build, which is "mojoc not built" on a cold tree')
-
-
-def test_formal_sys_is_registered_to_run():
-    """`formal-sys` is a passing job (PASS=13 on test_formal_sys.py), so it must
-    not carry `disabled=`. Its marker and the doc it cited were left behind
-    after the fix: the gate spent no time on a job that was green, and nothing
-    flagged that it had stopped running. This pins the job as one the gate
-    runs, so the marker cannot quietly come back without someone noticing.
-    """
-    spec = suite.REGISTRY['formal-sys']
-    check('formal-sys: the registration runs (no disabled= marker)',
-          not suite.is_disabled(spec),
-          f"formal-sys is still disabled={getattr(spec, 'disabled', '')!r}, "
-          f'so the gate never runs it')
 
 
 def test_every_job_is_reserved_before_it_starts():
@@ -2353,11 +2301,6 @@ STALE_PER_CHILD_BUDGETS = {
     'test_helper_dump_regression.py': 1,        # subprocess.run, timeout=60
     'test_measure_proof_peaks.py': 1,           # subprocess.run, timeout=60
     'test_t_func_dump_regression.py': 1,        # subprocess.run, timeout=60
-    # 2026-12-12: the fanout's REGISTERED pin's fire_main.py dump — one
-    # `subprocess.run([...], timeout=120)` of the reference compiler on one
-    # source file, the same shape as the two rows above and a real child
-    # budget, not the subject of the pin.
-    'test_bootstrap_stage2_dumps_t_print.py': 1,   # subprocess.run, timeout=120
     'test_where_alias_diagnostic.py': 1,        # subprocess.run, timeout=120
     # `test_formal_admitted.py`'s row (5, 2026-10-26's c20bdf09e "5 remain as
     # data-table examples") is dropped 2026-10-27: the conversion landed, and
@@ -2380,6 +2323,7 @@ STALE_PER_CHILD_BUDGETS = {
     # not a leftover.
     'test_elaboration_recursion_diagnostic.py': 1,
     'test_formal_admitted_two_args.py': 1,
+    'test_formal_dylib.py': 2,
     'test_formal_fstring_printf_regress.py': 1,
     'test_formal_proof_breadth.py': 6,  # +1 with the bulk merge of the formal-worker branches
     'test_formal_specs.py': 1,  # +1 on 2026-10-05: work/formal36-contracts-language's
@@ -2391,10 +2335,11 @@ STALE_PER_CHILD_BUDGETS = {
     'test_imported_decorator_regression.py': 2,
     'test_interp_list_ctor.py': 1,
     'test_metal_codegen.py': 9,
-    'test_module_globals_compiled.py': 10,  # 2026-12-11: 5 pairs of python ref (120 s) + exe run (60 s)
+    'test_module_globals_compiled.py': 3,
     'test_ptr_registry.py': 2,
     'test_python315_frozendict.py': 1,
     'test_python315_sentinel.py': 1,
+    'test_regress_gpu_offload_validation_modular_part1.py': 1,
     'test_regress_gpu_offload_validation_modular_part4.py': 1,
     # Four regression pins gained a literal `timeout=` on 2026-11-15 (a
     # subprocess of the compiler under test). Recorded rather than converted:
@@ -2405,12 +2350,7 @@ STALE_PER_CHILD_BUDGETS = {
     'test_regress_yield_from_module_generator.py': 2,
     'test_regress_yield_from_word_iterator.py': 3,
     'test_regression_profiling_package.py': 1,
-    'test_runtime_dylib.py': 3,  # 1 (the concurrent-build communicate bound)
-                                 # +2 on 2026-12-11: the abandonment unit
-                                 # test's deliberate small bounds (30s fast
-                                 # child, 2s hung child) — the bound IS the
-                                 # subject there; the production bound is the
-                                 # named _DYLD_TIMEOUT, not a literal.
+    'test_runtime_dylib.py': 1,
     'test_selfhost_memory.py': 1,
     'test_typeddict_extra_items_regression.py': 1,
     # Arrived with literals while this census's gate was OFF (the recover-land
@@ -2458,50 +2398,6 @@ STALE_PER_CHILD_BUDGETS = {
     'test_trait_requirements_diagnostic.py': 1,
     'test_where_alias_diagnostic.py': 1,
     'test_where_clause_diagnostic.py': 1,
-    # 2026-12-11 regeneration from the walk (the census had drifted from it:
-    # test_no_stale_per_child_budget_is_left_as_a_literal was red on HEAD).
-    # Each row below was present in the tree but absent from the census; the
-    # reason is the kind of child it bounds. COMPILE = a `fire.py build` /
-    # `gcc` / `subprocess` of the compiler; RUN = an executable the case built
-    # itself or a reference interpreter run (a candidate for `run_captured`,
-    # which the run-budget campaign converts file by file).
-    'test_build_link_failure_is_not_success.py': 3,      # COMPILE x2 (1800 s), RUN x1 (120 s)
-    'test_codegen_async_with_return_runs_aexit.py': 1,   # RUN (30 s)
-    'test_codegen_toplevel_caller_scope.py': 3,          # RUN ref 120 s, COMPILE 600 s, RUN 60 s
-    'test_const_int_magnitude_bound.py': 1,              # COMPILE (600 s)
-    'test_dataclass_value_eq_set_membership.py': 3,      # COMPILE 600 s, RUN 120 s, RUN ref 120 s
-    'test_formal_x86_64_extern_pair_tiles_and_runs.py': 1,  # codesign of the produced image (60 s)
-    'test_gimple_none_literal_unboxed_positions.py': 3,  # RUN ref 120 s, COMPILE 600 s, RUN 60 s
-    'test_gimple_string_escape_utf8.py': 4,              # RUN ref 120 s, interp 300 s, COMPILE 900 s, RUN 60 s
-    'test_gimple_string_nul_literal.py': 3,              # RUN ref 120 s, COMPILE 600 s, RUN 60 s
-    'test_gir_selfhost_worklist_part10.py': 1,           # --dump-full of the built binary (120 s)
-    'test_gir_selfhost_worklist_part2_part1_part1.py': 2,  # fire.py run 300 s, python ref 60 s
-    'test_gir_selfhost_worklist_part2_part2.py': 3,      # selfhost probe 900 s, fire.py run 300 s, python ref 60 s
-    'test_gir_selfhost_worklist_part2_part3.py': 3,      # probe 900 s, oracle 120 s, fire.py run 600 s
-    'test_gir_selfhost_worklist_part4.py': 1,            # selfhost probe (900 s)
-    'test_gir_selfhost_worklist_part5.py': 1,            # subprocess run (1200 s)
-    'test_gir_selfhost_worklist_part6.py': 2,            # two subprocess runs (600 s each)
-    'test_gir_selfhost_worklist_part7_part2_part1.py': 1,  # pydiff of one program (600 s)
-    'test_gir_selfhost_worklist_part8_part1.py': 1,      # RUN of the built exe (30 s)
-    'test_gir_selfhost_worklist_part8_part2.py': 1,      # RUN of the built exe (30 s)
-    'test_gir_selfhost_worklist_part8_part3.py': 1,      # RUN of the built exe (30 s)
-    'test_gir_selfhost_worklist_part9.py': 1,            # selfhost probe (900 s)
-    'test_gir_selfhost_worklist_part9_part2.py': 1,      # subprocess run (600 s)
-    'test_gir_selfhost_worklist_part9_part3.py': 1,      # subprocess run (600 s)
-    'test_gir_spread_fixed_default_star_extra.py': 1,    # RUN of the built exe (30 s)
-    'test_gpu_offload_validation_nvidia_part3.py': 3,    # COMPILE 900 s, RUN 60 s x2
-    'test_gpu_offload_validation_part3b.py': 1,          # subprocess (120 s)
-    'test_gpu_offload_validation_part3c.py': 3,          # subprocess x3 (120 s)
-    'test_import_guarded_absent_module.py': 1,           # RUN of the built exe (30 s)
-    'test_import_missing_module_diagnostic.py': 2,       # COMPILE 900 s, RUN 30 s
-    'test_nested_generator_bool_capture.py': 3,          # COMPILE 400 s, python ref 30 s, RUN 30 s
-    'test_nested_generator_str_capture.py': 3,           # COMPILE 400 s, python ref 30 s, RUN 30 s
-    'test_nonlocal_optional_none.py': 3,                 # RUN ref 120 s, COMPILE 600 s, RUN 60 s
-    'test_regress_cross_module_vararg_call.py': 1,       # subprocess (30 s)
-    'test_runtime_gc.py': 1,                             # RUN of the built exe (120 s)
-    'test_self_assign_in_init.py': 2,                    # COMPILE 900 s, RUN 60 s
-    'test_self_call_in_method.py': 2,                    # COMPILE 900 s, RUN 60 s
-    'test_tstring_gimple.py': 2,                         # COMPILE 600 s, RUN 120 s
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
@@ -4188,81 +4084,6 @@ def test_log_has_passes_screen_does_not():
     check('log: the plan is recorded', 'plan:' in text, 'no plan in the log')
 
 
-def test_a_non_clean_run_keeps_its_transcript_after_the_next_run():
-    """A failed run's transcript survives the NEXT run to the same log path.
-
-    Filed 2026-12-10: the gate filed `ptrreg` red, and by the time the doc
-    was worked `build/suite.log` held a later run, so the failure text --
-    the one thing that says which case failed -- was gone. A clean run may
-    keep overwriting the one rolling log; a run with a FAIL, ERROR,
-    TIMEOUT or RESOURCE verdict must leave a copy at a head-named sibling
-    path and announce it in the tail, where the rolling path is printed.
-    """
-    log_path = os.path.join(HERE, 'build', 'test-suite-preserve.log')
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    head = subprocess.run(['git', '-C', HERE, 'rev-parse', 'HEAD'],
-                          capture_output=True, text=True).stdout.strip()
-    preserved = os.path.join(
-        os.path.dirname(log_path),
-        f'test-suite-preserve-{head[:9] or "unknown"}.log')
-    for p in (log_path, preserved):
-        if os.path.exists(p):
-            os.unlink(p)
-    marker = 'PRESERVED-FAILURE-TEXT'
-    with Sandbox(good=dict(cmd=ok_cmd('print("fine")')),
-                 bad=dict(cmd=ok_cmd(f'print("{marker}"); raise SystemExit(1)'))):
-        # A clean run creates no preserved copy: the rolling log is the
-        # only transcript, exactly as before.
-        rc, _ = run(['good'], jobs=1, log=log_path, quiet=False)
-        check('transcript: a clean run passes', rc == 0, f'got {rc}')
-        check('transcript: a clean run creates no preserved copy',
-              not os.path.exists(preserved),
-              f'{preserved} exists after a clean run')
-        # The non-clean run: announced in the tail, present on disk, and
-        # carrying the failing job's output.
-        rc, out = run(['good', 'bad'], jobs=2, log=log_path, quiet=False)
-        check('transcript: the non-clean run still fails', rc == 1, f'got {rc}')
-        check('transcript: the preserved path is announced in the tail',
-              f'failure transcript preserved: {preserved}' in out, out[-400:])
-        text = open(preserved).read() if os.path.exists(preserved) else ''
-        check('transcript: the non-clean run leaves its transcript behind',
-              marker in text,
-              'no preserved copy, or it does not carry the failure output')
-        # The next run to the same path rewrites the rolling log (that is
-        # the behaviour that destroyed the evidence) ...
-        rc, out = run(['good'], jobs=1, log=log_path, quiet=False)
-        check('transcript: the following clean run passes', rc == 0, f'got {rc}')
-        check('transcript: ... and really did rewrite the rolling log',
-              marker not in open(log_path).read(),
-              'the rolling log still holds the old run, so its survival '
-              'below would prove nothing')
-        # ... but the preserved copy is untouched by it.
-        check('transcript: the preserved copy survives that next run',
-              marker in (open(preserved).read()
-                         if os.path.exists(preserved) else ''),
-              'the next run overwrote the only copy of the failure text')
-    # The naming, on the default path the gate actually uses, and the set
-    # of verdicts that trigger preservation (EXPECTED is a known failure
-    # the run already reports as clean, so it must not qualify).
-    naming = getattr(suite, '_preserved_log_path', None)
-    check('transcript: build/suite.log preserves to suite-<head9>.log',
-          naming is not None
-          and naming('build/suite.log', 'abc123def')
-          == 'build/suite-abc123def.log',
-          f'got {naming("build/suite.log", "abc123def") if naming else None!r}')
-    must = getattr(suite, '_transcript_must_survive', None)
-    check('transcript: FAIL/ERROR/TIMEOUT/RESOURCE trigger preservation',
-          must is not None and all(must({'x': s}) for s in
-                                   (suite.FAIL, suite.ERROR, suite.TIMEOUT,
-                                    suite.RESOURCE)),
-          'a verdict that destroys evidence must preserve it')
-    check('transcript: PASS/SKIP/EXPECTED/DISABLED do not',
-          must is not None and not any(must({'x': s}) for s in
-                                       (suite.PASS, suite.SKIP, suite.EXPECTED,
-                                        suite.DISABLED)),
-          'a clean verdict must not leave a preserved copy behind')
-
-
 # ── the result cache in front of the runner (checked_run.py) ───────────────
 #
 # `checked_run.py` decides whether a check re-runs or replays a recorded result,
@@ -4667,21 +4488,20 @@ _STANDALONE_TEST_REASON = (
     'directly (`python3 <file>`); the subject is named in the file\'s own '
     'docstring. Unregistered so far: a cheap one wants a bucket.')
 
+_OPEN_PROBE_HARNESS_REASON = (
+    'The per-part Done-when probes of the still-open parts of '
+    'CODEGEN_simd_and_array_values_erase_to_int64: red until each part lands, '
+    'so not a registered job. Each is run by its own bug doc\'s command '
+    '(`python3 test_codegen_erased_container_values.py <prefix>`); the landed '
+    'pins are the registered `reg-codegen-erased-container-values` job in '
+    'test_codegen_erased_container_values_pins.py.')
+
 _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     'The per-part Done-when probes of the still-open parts of '
     'CODEGEN_stdlib_dylib_lazy_undefined_refs: red until each part lands, '
     'so not a registered job. Each is run by its own bug doc\'s command '
     '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`); '
     'part 1 landed 2026-11-14 and parts 2 and 3 are still open.')
-
-_GIR_TUPLE_SPREAD_PART_REASON = (
-    'The per-part Done-when probe of one open part of '
-    'GIR_selfhost_worklist-part2-part3 (hard; split into easy parts on '
-    '2026-12-11): the shapes it names are RED until that part lands, so it is '
-    'not a registered job. Each is run by its own part doc\'s command '
-    '(`python3 <file>`, ~4 s: tools/pydiff.py compiles and runs one tiny '
-    'program per case, no self-hosted binary). Delete the entry with the part '
-    'doc when the part lands, or register it in a bucket then.')
 
 UNREGISTERED = {
     # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
@@ -4697,6 +4517,7 @@ UNREGISTERED = {
         'Without .lake/ its coexistence check prints SKIP and exits 0, which a '
         'registered job would report as a pass; run by hand after `make '
         'mathlib`.'),
+    'test_codegen_erased_container_values.py': _OPEN_PROBE_HARNESS_REASON,
     # The same per-file compile's UNANNOTATED scalar-global export (2026-11-23:
     # a bare `from helper import CONST` read 0 for `CONST = 41`). Added with
     # its fix and run directly (`python3 tools/memslot.py --gb 8 --label
@@ -4748,6 +4569,13 @@ UNREGISTERED = {
     'test_bootstrap_stage2_dumps_skip.py': _STANDALONE_TEST_REASON,
     'test_pointer_arm_scalar_shapes.py': _STANDALONE_TEST_REASON,
     'test_generic_struct_local_linked_list.py': _STANDALONE_TEST_REASON,
+    # Stage 7's shape pin (2026-11-22): the five C++ printers of `cpp_core.py`
+    # have no movable `if` arms left, the same state
+    # `test_gimple_arms_extracted.py` pins for the GIMPLE lowerer and
+    # `test_gimple_module_passes.py` for `gen_module_impl`. It runs directly in
+    # ~0.1 s and was added by a worker round told not to register in
+    # tools/suite.py; a cheap one wants a bucket.
+    'test_gimple_cpp_core_arms.py': _STANDALONE_TEST_REASON,
     # The `gen_module_impl` pass pin (2026-11-21): every `_gmp_*` pass is a
     # top-level function called once, with the annotation it was extracted
     # with, and the parent may only shrink. Runs directly in well under a
@@ -4776,30 +4604,6 @@ UNREGISTERED = {
     # check wants them named rather than silently unrun.
     'test_filter_forward_consumer_runtime.py': _STANDALONE_TEST_REASON,
     'test_parse_table_consumer_runtime.py': _STANDALONE_TEST_REASON,
-    # The union consumer pin (2026-12-08): one real c-analyzer program that
-    # imports `c_common.scriptutil` (an imported module's coroutine
-    # companion must compile), `c_analyzer.match.filter_forward` and
-    # `c_common.tables`' read_table/parse_table (cross-module generator
-    # routing + the home-registry spelling fix), compared against CPython on
-    # the same source. Run directly; ~30 s, 0.9 GB (measured at landing).
-    'test_c_analyzer_plan_shapes_pinned.py': _STANDALONE_TEST_REASON,
-    # The NVIDIA kernel-argument contract pin (2026-12-10): the contract is
-    # computed once from the declared parameters and both consumers read it --
-    # the PTX `.param` renderer (a pointer is exactly `.param .u64`, never a
-    # state-space-qualified type) and the host wrapper's `_mg_writable` mask
-    # (which used to be inferred from a C type that can never contain `const`,
-    # so every buffer was marked writable). In-process emitter calls, ~0.0 s,
-    # no build and no GPU; the landing was told not to register in
-    # tools/suite.py.
-    'test_nvidia_ptx_kernel_arg_contract.py': _STANDALONE_TEST_REASON,
-    # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
-    # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
-    # constructors/accessors and the marker-ordering fix in
-    # mojo_template_build_simple (a trailing literal was dropped and a marker's
-    # number was used as a value-array index). Added next to its fix by a round
-    # told not to register in tools/suite.py; 0.1 GB and a few seconds, so it
-    # wants a bucket beside `runtimere`.
-    'test_runtime_template.py': _STANDALONE_TEST_REASON,
     # The whole-closure typed-IR lint (2026-12-06): it dumps fire.py's own
     # closure (~10 minutes, the same compile `make bootstrap` stage1 runs)
     # before linting it, so it is a hand-run diagnostic rather than a `check`
@@ -4819,14 +4623,7 @@ UNREGISTERED = {
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
-    'test_nvidia_ptx_emitter_pattern_abi.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
-    # The NVIDIA PTX end-to-end acceptance (GPU offload validation, part 4).
-    # Half 1 (sidecar/launcher agreement) runs anywhere in one in-process C
-    # generation; half 2 (build, run, reference output, dispatch count) skips
-    # with the missing facts named unless a CUDA toolkit and device exist.
-    # Run directly, through `tools/memslot.py --gb 8`.
-    'test_gpu_offload_validation_nvidia_ptx_endtoend.py': _STANDALONE_TEST_REASON,
     'test_perf_dumpfull_parallel.py': _STANDALONE_TEST_REASON,
     'test_perf_self_assign_scan.py': _STANDALONE_TEST_REASON,
     'test_runtime_alloc_census.py': _STANDALONE_TEST_REASON,
@@ -4835,10 +4632,6 @@ UNREGISTERED = {
     'test_stdlib_dylib_ratchet.py': _STANDALONE_TEST_REASON,
     'test_stdlib_syntax_dunder_overloads.py': _STANDALONE_TEST_REASON,
     'test_str_slice_tuple_return.py': _STANDALONE_TEST_REASON,
-    # Per-bug pin (run directly): the lane/warp NVVM sreg intrinsics lower
-    # to computed PTX registers and instruction-valued intrinsics refuse
-    # in value position. Pure emitter calls, no compile.
-    'test_nvidia_ptx_lane_warp_intrinsics.py': _STANDALONE_TEST_REASON,
     'test_untyped_closure_str_return.py': _STANDALONE_TEST_REASON,
     'tools/test_control_pool.py': _STANDALONE_TEST_REASON,
     'tools/test_fleet_ledger.py': _STANDALONE_TEST_REASON,
@@ -4951,19 +4744,6 @@ UNREGISTERED = {
     # and this file does that for its last two rows out of twenty-six. It was also
     # the file whose four ask-COUNT rows had been red in no bucket, which is the
     # cost argument and the coverage argument agreeing.
-    # The builtin-conformance differential: every builtin group built and run
-    # on both backends against CPython. Registered NOWHERE by decision,
-    # measured 2026-12-10 under `tools/memslot.py --gb 8`: 184 s wall, 0.2 GB
-    # peak, 14 of 14 groups ok. That is the minutes-per-job shape
-    # `_FORMAL_SUITE_REASON` names and well over CLAUDE.md's cheap line, so it
-    # stays a run-by-hand suite; this entry supersedes the family rule for
-    # this file so the decision is stated here rather than implied by a regex.
-    'test_formal_builtins_conformance.py': (
-        'The builtin refusal/answer differential over 14 groups, both '
-        'backends against CPython: 184 s wall and 0.2 GB peak measured '
-        '2026-12-10, so minutes-long and run by hand rather than gated; '
-        'the refusal wording it pins is also covered in the gate by '
-        'formal-x86-parity and formal-run.'),
     'test_formal_cross_module.py': _FORMAL_SUITE_REASON,
     'test_formal_debug_assert.py': _FORMAL_SUITE_REASON,
     'test_formal_eval_eq_mojo_bridge.py': _FORMAL_SUITE_REASON,
@@ -5286,20 +5066,6 @@ UNREGISTERED = {
         'that x86-64 is a SUBSET of arm64 — the one divergence a per-backend '
         'test cannot see. Cheap (17.5 s, 0.1 GB measured) and green (4/4), so '
         'it wants registering rather than listing; the row is spelled out above.',
-    'test_formal_hoststatus_citations.py': 'The FAST half of the census\'s '
-        '`status docs cite hoststatus` property, imported from the census rather '
-        'than copied: the rule on synthetic sources (so a broken regex, or an '
-        'exemption reinstated for a module that no longer needs one, is red in '
-        '0.015 s instead of after 32 builds) and on the real `formal/hostmods` '
-        'corpus, including the two modules whose uncited status wording was the '
-        'rule\'s first real red. 12 cases, NO build, NO Lean, 0.015 s measured '
-        '2026-12-10 — cheap by CLAUDE.md\'s cost rule, so it wants REGISTERING '
-        'rather than this excuse; it is listed because this branch\'s task says '
-        'not to touch the registry. Exact next step: test(\'formal-hoststatus-'
-        'citations\', [PY, \'test_formal_hoststatus_citations.py\'], mem=\'tiny\', '
-        'extra=[\'test_formal_hoststatus_citations.py\', '
-        '\'test_formal_hostmods_census.py\', \'formal/hostmods\'], desc=...) in '
-        '`check` beside the census row, whenever that row lands.',
 
     # ── the encoders, differentially, against the platform assembler ──
     'test_arm64_emission.py': 'A hand count that the new arm64 instructions '
@@ -5449,6 +5215,15 @@ UNREGISTERED = {
         'it diagnosed nothing; RAISE stays informational. Not gated: it reads '
         'generator bug docs, which are few now, and a CFAIL is a real codegen '
         'defect tracked in its own bug doc.',
+    'test_closure_capture_shadows_function.py': 'The scoping rule behind a '
+        'closure capture: a free name the ENCLOSING function also binds is a '
+        'capture even when another module of the same compile defines a '
+        'function of that name — the rule, plus the four cases that must keep '
+        'behaving (a statement-level local, an enclosing parameter, a genuine '
+        'global that must NOT be captured, and an inner-declared name). Pure '
+        'AST analysis through Parser + discover_closures, no compile and no '
+        'gcc, so it costs about a tenth of a second; it wants a `check`-bucket '
+        'entry with `extra` naming this file.',
     'test_async_execution.py': 'Interpreter async/await execution, milestone '
         '3b. The compiled half of async is the `coro` bucket; this is the half '
         'that decides what the compiled half should agree with.',
@@ -5595,6 +5370,22 @@ UNREGISTERED = {
         'the tree kill and memcap\'s printed verdict, tested directly.',
     'test_zip_loop_target_rebind_regress.py': _BATCH_REGRESSION_REASON,
 
+    # The GIR builder / `Instr` body landing (GIR stages 2b and 3c) ran
+    # under a task that says not to register anything. Cheap (one small
+    # compile, ~0.4 s, no build), so it wants a bucket; listed here so the
+    # estate check can see the tree. It pins what a corpus diff cannot see:
+    # each builder shape renders exactly the C text the backend used to
+    # concatenate, `gen.body_lines` holds `Instr`, the `#line` stamping rule,
+    # and `types.type_named`'s spellings. Run directly:
+    # `python3 test_gir_builder.py`.
+    'test_gir_builder.py': 'The GIR builder (mojo/ir/build.py) and stage 3c '
+        '(`gen.body_lines` holds `Instr`): the statement shapes the backend '
+        'now builds instead of spelling as text, the `#line` stamping rule, '
+        'and the type-spelling bridge the builder needs. Unregistered because '
+        "this session's task says not to register anything; the corpus-wide "
+        'byte-identity oracle is `tools/pydiff_corpus` plus the ratchet in '
+        'test_type_string_ratchet.py.',
+
     # Landed with 313513c45 (2026-10-28, while this gate triage was running —
     # the estate re-baseline of the 46 above now has to account for it too):
     # `control.py`'s own test for the status/prune half, a throwaway-repo unit
@@ -5610,26 +5401,6 @@ UNREGISTERED = {
         'nothing). Run directly with `python3 tools/test_control_status.py`. '
         'Declared 2026-10-28, gate triage: it landed mid-triage (313513c45) '
         'unregistered, which the estate check names.',
-    # The GPU offload validation NVIDIA PTX part 2 pin (2026-12-10): every
-    # index variable's y/z component lowers dimension-correctly on both
-    # spellings that reach the emitter (the attribute form and the
-    # llvm.nvvm.* intrinsics the stdlib compiles to). A per-part pin, run
-    # directly per the bug doc's Done-when (`python3
-    # test_nvidia_ptx_emitter_index_dims.py`); the landing was told not to
-    # register a job, and a cheap one wants a bucket beside
-    # test_nvidia_ptx_emitter.py when one is next touched.
-    'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
-    # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/hard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
-    # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
-    # parameter, the bare-statement twin's expansion, and module-scope tuple
-    # facts. Each is red on exactly its part's shapes today, so none can be a
-    # registered job; each runs in ~4 s through tools/pydiff.py (gcc on a tiny
-    # program, no self-hosted binary).
-    'test_gir_tuple_spread_none_bool.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_tuple_spread_dict_slot.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_stmt_spread_expansion.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_module_tuple_kinds.py': _GIR_TUPLE_SPREAD_PART_REASON,
 }
 
 
@@ -7694,88 +7465,6 @@ def test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs():
           and '--apply-peaks build/suite.log' in text, text)
 
 
-def test_apply_peaks_derives_run_label_from_log():
-    """`_derive_run_label`: reads argv, test count, git HEAD, date from log."""
-    synth = os.path.join(HERE, 'build', 'test-suite-applypeaks-label.log')
-    os.makedirs(os.path.dirname(synth), exist_ok=True)
-
-    # Log format matching what _run_all writes:
-    # 1. suite: <argv>
-    # 2. header lines (git HEAD, date)
-    # 3. plan: lines for each test
-    # 4. [done/total] result lines
-    with open(synth, 'w') as f:
-        f.write('==============================================================================\n')
-        f.write('suite: python3 tools/suite.py --no-cache type-string-ratchet\n')
-        f.write('  git HEAD abcdef123456\n')
-        f.write('  date 2026-12-12\n')
-        f.write('  memclass {\'tiny\': 4, \'small\': 8}\n')
-        f.write('  budget 96.0 GB reserved out of one machine-wide ledger\n')
-        f.write('  measured peaks: a 10-job targeted run...\n')
-        f.write('  fan-out: 41 tracked *.mojo items\n')
-        f.write('\n')
-        f.write('plan: type-string-ratchet: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('\n')
-        f.write('[  1/1] PASS     type-string-ratchet                           1.0s  (0 running)  [peak 0.1 GB]\n')
-
-    # Test the derived label
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: includes the command without python3 prefix',
-          'tools/suite.py --no-cache type-string-ratchet' in label, label)
-    check('derive-run-label: includes test count',
-          '1 test' in label, label)
-    check('derive-run-label: includes date',
-          '2026-12-12' in label, label)
-    check('derive-run-label: includes git HEAD',
-          'master abcdef123456' in label, label)
-    check('derive-run-label: does NOT say "a full gate"',
-          'a full `gate`' not in label, label)
-
-    # Test with multiple tests
-    with open(synth, 'w') as f:
-        f.write('==============================================================================\n')
-        f.write('suite: python3 tools/suite.py check\n')
-        f.write('  git HEAD 9104daad3\n')
-        f.write('  date 2026-12-12\n')
-        f.write('  memclass {\'tiny\': 4, \'small\': 8}\n')
-        f.write('\n')
-        f.write('plan: test1: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('plan: test2: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('plan: test3: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('\n')
-        f.write('[  1/3] PASS     test1                                   1.0s  (0 running)  [peak 0.1 GB]\n')
-        f.write('[  2/3] PASS     test2                                   1.0s  (0 running)  [peak 0.1 GB]\n')
-        f.write('[  3/3] PASS     test3                                   1.0s  (0 running)  [peak 0.1 GB]\n')
-
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: pluralizes tests correctly',
-          '3 tests' in label, label)
-
-    # Test that DISABLED tests are not counted
-    with open(synth, 'w') as f:
-        f.write('==============================================================================\n')
-        f.write('suite: python3 tools/suite.py check\n')
-        f.write('  git HEAD 9104daad3\n')
-        f.write('  date 2026-12-12\n')
-        f.write('\n')
-        f.write('plan: test1: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('plan: test2: DISABLED, 0 job(s), not run (bug doc bugs/x.md is the switch) mem=tiny=4GB\n')
-        f.write('plan: test3: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('\n')
-
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: excludes DISABLED tests from count',
-          '2 tests' in label, label)
-
-    # Test fallback when log cannot be parsed
-    with open(synth, 'w') as f:
-        f.write('not a valid log\n')
-
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: falls back to old format when log unparseable',
-          'a full `gate`' in label, label)
-
-
 def main():
     for fn in (test_cmd_driver, test_reject_pattern,
                test_known_bugs_matches_a_fanout_item_and_its_parent,
@@ -7805,7 +7494,6 @@ def main():
                test_a_skipped_dep_skips_its_dependents,
                test_dependent_waits_for_the_whole_fanout,
                test_log_has_passes_screen_does_not,
-               test_a_non_clean_run_keeps_its_transcript_after_the_next_run,
                test_checked_run_key_covers_what_it_names,
                test_checked_run_replays_a_pass_and_reruns_a_failure,
                test_cached_spec_names_its_own_test,
@@ -7863,15 +7551,12 @@ def main():
                test_a_job_class_covers_the_peak_the_last_run_recorded,
                test_over_provisioned_classes_are_reported_not_silently_kept,
                test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs,
-               test_apply_peaks_derives_run_label_from_log,
                test_every_job_over_the_debt_line_says_why,
                test_an_expect_marker_points_at_a_doc_that_exists,
                test_an_expect_marker_count_is_checked_against_the_run,
                test_a_doc_that_states_a_tests_status_agrees_with_the_registry,
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
-               test_a_make_recipe_wrapper_names_its_time_limit,
-               test_every_job_that_runs_mojoc_depends_on_it,
-               test_formal_sys_is_registered_to_run):
+               test_every_job_that_runs_mojoc_depends_on_it):
         fn()
     print()
     print(f'Results: {PASSES} passed, {len(FAILURES)} failed')

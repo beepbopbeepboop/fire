@@ -106,12 +106,9 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
 - `list.remove(<float>)` raised ValueError where CPython removes the element:
   the float needle was truncated to int64_t at the call site. FIXED
   2026-12-08: `mojo_list_remove_double` compares each slot in its own kind
-  (`test_container_membership.py`). The same truncation hit `list.count` /
-  `list.index` with a float needle: a `2.5` needle counted the integer 2,
-  answering 0 / -1 (or the slot of a different value) silently. FIXED
-  2026-12-08: `mojo_list_count_double` / `mojo_list_index_double`, the same
-  per-slot rule (`test_container_membership.py`; its doc is deleted per the
-  queue rule).
+  (`test_container_membership.py`). The same truncation still hits
+  `list.count` / `list.index` with a float needle:
+  `bugs/CODEGEN_list_count_index_float_needle.md`.
 
 ### Maintenance
 - Runtime build repair (7404d898a): the merged int-float exactness work
@@ -157,21 +154,15 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
 
 ## What remains
 
-The queue is `bugs/` — **51 open docs** (34 top-level + 17 in `bugs/hard/`),
+The queue is `bugs/` — **54 open docs** (36 top-level + 18 in `bugs/hard/`),
 indexed by `bugs/OPEN_WORK.md` for the formal side. This file does not
 duplicate the list; the families, most recent first:
 
 - **Bignum-coverage residuals** (measured 2026-12-06/07 while fixing the
-  lineages above): the item-4 coercion-site sweep (`chr` never checked its
-  bound, `range(2**100)` materialized and did not answer, `int(float)`
-  saturated at INT64_MAX) is FIXED 2026-12-08 — `chr` raises CPython's
-  ValueError, `int(float)` answers the double's exact integer and raises for
-  inf/NaN, and a range bound that cannot be materialized refuses with a
-  catchable OverflowError instead of OOM/hang. Its lazy-range direction
-  (`r = range(2**100); r[0]` answers `0 1`) landed 2026-12-10: a range value
-  carries start/stop/step, so indexing is lazy and only `list(range(...))`
-  of an unmaterializable count refuses.
-  `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
+  lineages above): `CODEGEN_bignum_coercion_site_gaps` (the item-4
+  sweep: `chr` never checks its bound, `range(2**100)` materializes
+  and does not answer, `int(float)` saturates at INT64_MAX instead of
+  boxing), `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
   bignum is never marked; ordering compares run on the box pointer),
   `CODEGEN_huge_int_literals_wrap_at_parse` (bare out-of-int64 literals
   USED to wrap at parse time in both engines; decimal literals are now

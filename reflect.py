@@ -13,7 +13,7 @@ codegen uses, so the declared signature matches the emitted symbol exactly.
 import re
 
 import hashlib
-from fire_compiler import py_tokenize, Parser, FunctionDef, StructDef, VarDecl, IdentExpr, _ann_absent
+from fire_compiler import py_tokenize, Parser, FunctionDef, StructDef, VarDecl, IdentExpr
 from gimple_codegen import _mojo_type, _safe_name, GimpleGen
 from mojo.backend_gimple.emit_funcs import dup_def_signature_key
 from mojo.middle.types import (_c_field_name, is_bare_string_param_annotation,
@@ -175,7 +175,7 @@ def _struct_layout_sig(s, struct_names) -> str:
     for f in getattr(s, 'fields', []):
         ann = getattr(f, 'type_ann', None)
         name = _struct_field_declared_name(f)
-        if _ann_absent(ann) or not name:
+        if ann is None or not name:
             continue
         fields.append(f"{_mt(ann, struct_names)} {name};")
     return f"struct {s.name} {{ {' '.join(fields)} }}"
@@ -689,27 +689,8 @@ def emit_table_c(exports: list) -> str:
 # contributed a garbage export. A bare call statement (`mojo_foo(l, x());`)
 # cannot match either — it has ONE identifier before the `(`, a declaration has
 # two.
-#
-# A GNU attribute group is part of a DECLARATION and must be skipped before the
-# return type is read. `runtime/fire_runtime.h` declares the formal backend's
-# allocator as
-#
-#     __attribute__((used)) void *heap_malloc(int64_t size);
-#
-# and without this prefix the base type read as `__attribute__`, `((used))`
-# sat where a declarator name belongs, and the match failed — so the ONE
-# runtime entry point the formal codegen emits itself was the one name the ABI
-# table did not contain. `test_formal_runtime_link.py` then reported it as an
-# "exported with no header declaration" name and a reader could not tell a
-# scanner gap from a header gap. Attributes are only stripped at the start of
-# a line, which is where the headers write them; a trailing
-# `void *f(int) __attribute__((...));` is a different shape and does not exist
-# in these headers (the scanner would drop it, and a test that adds one should
-# fail rather than silently lose the prototype).
-_ATTRIBUTE_PREFIX = r'(?:__attribute__[ \t]*\(\((?:[^()]|\([^()]*\))*\)\)[ \t]*)*'
 _PROTO_RE = re.compile(
-    r'^[ \t]*' + _ATTRIBUTE_PREFIX +
-    r'(?P<base>[A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)'
+    r'^[ \t]*(?P<base>[A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)'
     r'(?:[ \t]*(?P<ptr>\*+)[ \t]*|[ \t]+)'
     r'(?P<name>[A-Za-z_]\w*)[ \t]*\((?P<params>[^;{}]*)\)[ \t]*;', re.MULTILINE)
 

@@ -82,16 +82,9 @@ ABI_VERSION = "2"
 _COMPILER_SOURCES = [
     'mlir.py', 'module_loader.py', 'stdlib_path.py', 'ast_rewriter.py',
     'generated_dispatch.py', 'fire_compiler.py',
-    # The public-spelling -> canonical-module table the PARSER applies
-    # (`max.gpu.host` -> `std.gpu.host`, part 3a). A change here changes which
-    # module a compiled program imports, so it is part of the compiler's own
-    # fingerprint; the import walk from fire.py reaches it through
-    # fire_compiler.py, so leaving it out is the silent-stale-cache class this
-    # list exists to prevent.
-    'module_aliases.py',
     'elaborate.py', 'monomorphize.py', 'comptime.py',
     'imports.py', 'reflect.py', 'build_stdlib_dylib.py',
-    'version.py', 'build_config.py', 'target_arch.py',
+    'version.py', 'build_config.py',
     # Root-level codegen-path deps (imported by gimple_codegen / mojo/* but
     # living outside the gimple_*.py and mojo/ globs below). Omitting them
     # had the same silent-stale-cache failure mode as the mojo/ gap:
@@ -180,15 +173,6 @@ _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_runtime.c'),
     os.path.join('runtime', 'fire_metal.h'),
     os.path.join('runtime', 'fire_metal.m'),
-    # Textually included into fire_runtime.c / every emitted unit, so an edit changes the object
-    # whose key names only fire_runtime.c: the redirect header, the collector, the regex engine,
-    # and the coroutine units that include the redirect header.
-    os.path.join('runtime', 'fire_alloc_census.h'),
-    os.path.join('runtime', 'fire_gc.inc'),
-    os.path.join('runtime', 'fire_re_engine.inc'),
-    os.path.join('runtime', 'fire_coro.c'),
-    os.path.join('runtime', 'fire_coro_gen.c'),
-    os.path.join('runtime', 'fire_async_sched.c'),
 ]
 
 # In-process hit/miss instrumentation (and reset for tests).
@@ -355,12 +339,6 @@ def selfhost_fingerprint() -> str:
             h.update(b'\x1fversion:' + _v.version().encode())
         except Exception:
             pass
-        # The compiler's source directory is baked into module_loader's
-        # BUILD_SOURCE_DIR at build time (gimple_codegen.bake_build_source_dir),
-        # so two checkouts with identical source text build different binaries.
-        # The key must tell them apart, or one checkout's binary is served for
-        # the other.
-        h.update(b'\x1fbuild-source-dir:' + HERE.encode())
         _selfhost_fp_cache = h.hexdigest()
     return _selfhost_fp_cache
 
@@ -699,20 +677,6 @@ def formal_fingerprint() -> str:
 
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
-def _tsolve_params_key() -> tuple:
-    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS =1 (S4-S6, bugs/hard/GIR_type_solver.md) change the
-    generated C, so each is part of every compile key it can reach. Absent from the key when off,
-    so every existing entry stays valid."""
-    out = []
-    if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '1':
-        out.append('tsp:1')
-    if os.environ.get('FIRE_TSOLVE_FIELDS', '') == '1':
-        out.append('tsf:1')
-    if os.environ.get('FIRE_TSOLVE_LOCALS', '') == '1':
-        out.append('tsl:1')
-    return tuple(out)
-
-
 def compile_key(source: str, do_imports: bool, filename: str = "",
                 deps_digest: str = "", auto_gpu: bool = True, gpu_target: str = "metal") -> str:
     """Key (`compile/<hash>`) for caching compile_to_gimple output (.ci).
@@ -743,7 +707,6 @@ def compile_key(source: str, do_imports: bool, filename: str = "",
         filename, deps_digest, 'gpu' if auto_gpu else 'nogpu',
         'gt:' + gpu_target,
         'minel:' + os.environ.get('MOJO_OFFLOAD_MIN_ELEMENTS', ''),
-        *_tsolve_params_key(),
     )
 
 
@@ -767,7 +730,6 @@ def stdlib_compile_key(source: str, path: str, module_name: str,
     return 'stdlib-compile/' + _hash(
         'mojo-stdlib-compile-v1', ABI_VERSION, compiler_fingerprint(),
         stdlib_fingerprint(), source, path, module_name, extra,
-        *_tsolve_params_key(),
     )
 
 

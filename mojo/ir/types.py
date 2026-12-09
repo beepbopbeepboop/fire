@@ -177,7 +177,6 @@ U16: Type = _mk('int', 'uint16_t', 16, False)
 U32: Type = _mk('int', 'uint32_t', 32, False)
 U64: Type = _mk('int', 'uint64_t', 64, False)
 F16: Type = _mk('float', '__fp16', 16, True)
-BF16: Type = _mk('float', '__bf16', 16, True)     # bfloat16: same 16 bits, its own class
 F32: Type = _mk('float', 'float', 32, True)
 F64: Type = _mk('float', 'double', 64, True)
 F128: Type = _mk('float', 'long double', 128, True)
@@ -235,7 +234,7 @@ BASE_TYPES: dict[str, Type] = {
     'unsigned long long int': U64, 'long unsigned int': U64,
     'uint64_t': U64, 'size_t': U64, 'uintptr_t': U64, 'uintmax_t': U64,
     'float': F32, 'double': F64, 'long double': F128,
-    '__fp16': F16, '_Float16': F16, '__bf16': BF16,
+    '__fp16': F16, '_Float16': F16,
     'pid_t': INT, 'mode_t': U16, 'uid_t': U32, 'gid_t': U32, 'socklen_t': U32,
 }
 
@@ -244,13 +243,13 @@ BASE_TYPES: dict[str, Type] = {
 RANKED_SPELLINGS: dict[str, bool] = {
     'int8_t': True, 'int16_t': True, 'int32_t': True, 'int': True, 'int64_t': True,
     'uint8_t': True, 'uint16_t': True, 'uint32_t': True, 'unsigned int': True,
-    'uint64_t': True, '__fp16': True, '__bf16': True, 'float': True, 'double': True,
+    'uint64_t': True, '__fp16': True, 'float': True, 'double': True,
 }
 
 BASE_WORDS: dict[str, bool] = {
     'void': True, '_Bool': True, 'bool': True, 'char': True, 'short': True,
     'int': True, 'long': True, 'signed': True, 'unsigned': True,
-    'float': True, 'double': True, '__fp16': True, '_Float16': True, '__bf16': True,
+    'float': True, 'double': True, '__fp16': True, '_Float16': True,
 }
 
 
@@ -299,7 +298,6 @@ U16.ranked = True
 U32.ranked = True
 U64.ranked = True
 F16.ranked = True
-BF16.ranked = True
 F32.ranked = True
 F64.ranked = True
 
@@ -321,28 +319,6 @@ def spelled(name: str) -> Type:
     if t.name != name:
         return OPAQUE
     return t
-
-
-def _type_name(t: Type) -> str:
-    """The C spelling of `t`. Annotated PARAMETER with the bare class name:
-    the compiled compiler reads `.name` off an untyped receiver through a
-    dynamic getattr (the field's box, not the string), so the class has to be
-    on the signature for `.name` to lower as a typed field read."""
-    return t.name
-
-
-def type_spelling_of(v) -> str:
-    """The C spelling of `v` when it is a `Type`, else `''`.
-
-    The test is a BARE-name `isinstance` inside the module that defines
-    `Type`. Done as `isinstance(v, gir_types.Type)` from another module it is a
-    module-attribute test, which is False in the self-hosted compiler, so every
-    `Type` fell through to the text path and the box pointer was read as a
-    string (`Z( w` in a lifted lambda's parameter list). Callers take the
-    spelling only when it is non-empty and otherwise decide what text means."""
-    if isinstance(v, Type):
-        return _type_name(v)
-    return ''
 
 
 def trivially_convertible(dst: Type, src: Type) -> bool:

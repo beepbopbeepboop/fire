@@ -35,16 +35,13 @@ def _fixture_record(stem="wide_expr"):
         "lean_version": "Lean (version 4.32.2)",
         "mem_limit_mb": 8192,
         "ran_at": "2026-11-23T00:00:00+00:00",
-        "text_sha256": "0" * 64,
-        "error": None,
     }
 
 
 class TestMeasureProofPeaksSchema(unittest.TestCase):
 
-    def test_stems_are_the_three_memory_ceiling_proofs_and_the_bridge_proof(self):
-        self.assertEqual(M.X86_STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
-        self.assertEqual(M.STEMS, M.X86_STEMS + ("bigbody_proof",))
+    def test_stems_are_the_three_memory_ceiling_proofs(self):
+        self.assertEqual(M.STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
 
     def test_dry_run_subprocess_exits_zero_with_m8192_per_stem(self):
         p = subprocess.run([sys.executable, HARNESS, "--dry-run"],
@@ -76,141 +73,6 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
             self.assertEqual(argv.index("--") + 1, argv.index("lean"))
         self.assertIn("-M 8192", buf.getvalue())
 
-    def test_wrapper_wall_limit_outlives_the_longest_proof(self):
-        """The memslot/memcap wrapper must not die at memcap's 20 min default.
-
-        The memory-ceiling proofs are the ones that cost more than the corpus's
-        1500 s proof bound (measured 1587 s and 2231 s). memcap's wall limit
-        always applies and defaults to 20 minutes, and a killed run still
-        prints `peak observed before the kill`, so without an explicit
-        `--minutes` the harness records a TRUNCATED peak as if it were real.
-        The wrapper's limit must be longer than the slowest measured proof and
-        shorter than this driver's own `MEASURE_WALL_S` timeout, so an
-        over-long run is reported by memcap with its peak instead of being
-        SIGKILLed by the driver with no figure.
-        """
-        argv = M.job_argv("wide_expr", "lean", "p.lean")
-        self.assertIn("--minutes", argv,
-                      "the memslot wrapper must lift memcap's 20 min default: %r"
-                      % (argv,))
-        minutes = float(argv[argv.index("--minutes") + 1])
-        self.assertGreater(minutes * 60.0, 2231.0,
-                           "wrapper limit %.1f min must exceed the slowest "
-                           "measured proof (2231 s)" % minutes)
-        self.assertLess(minutes * 60.0, M.MEASURE_WALL_S,
-                        "wrapper limit must sit inside the driver timeout, so "
-                        "memcap reports the peak rather than the driver "
-                        "SIGKILLing it")
-
-    def test_wrapper_timeout_is_refused_not_recorded(self):
-        """A wall-limit kill is not a measurement, and must not be recorded.
-
-        memcap prints `peak observed before the kill` on a TIMEOUT as well as
-        on a memory breach, and `procrun.memcap_verdict` reads that line as a
-        peak. Recording it would replace an unmeasured stem with a number that
-        is simply how far elaboration got.
-        """
-        timeout_output = (
-            "memcap: measure-wide_expr -- ceiling 8.0 GB across the process "
-            "tree, time limit 20.0 min\n"
-            "\nmemcap: TIMEOUT  ran 20.0 min > 20.0 min time limit -- killing "
-            "measure-wide_expr\n"
-            "memcap: peak observed before the kill: 5.6 GB\n"
-            "memcap: this is a TIME failure, not a verdict on the thing under "
-            "test -- the process was killed at its wall-clock limit before it "
-            "finished.\n")
-        with self.assertRaises(RuntimeError):
-            M.measured_peak_mb("wide_expr", timeout_output, 124, 1200.0)
-
-    def test_a_run_with_no_peak_line_records_nothing(self):
-        """The other half of "records NOTHING": a run the wrapper never
-        accounted for.
-
-        The doc's acceptance names two refusals -- "A run ended on the wall
-        limit, or one with no peak line, records NOTHING." The wall-limit half
-        is `test_wrapper_timeout_is_refused_not_recorded`; this pins the other
-        half, the `peak_gb is None` branch of `measured_peak_mb`. It is the
-        path the driver's OWN `MEASURE_WALL_S` timeout takes (a memslot queue
-        wait that outlives it, say): the driver SIGKILLs the whole tree, so
-        memcap -- which printed its banner before starting the child -- dies
-        before it can print an outcome or a peak line. `memcap_verdict` then
-        reads no peak, and the harness must refuse rather than record a figure
-        it did not measure; dropping this refusal would silently replace an
-        unmeasured stem with a number (or crash on `None * 1024`), the exact
-        failure the refusal exists to prevent. Bug:
-        FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.
-        """
-        banner_only = (
-            "memcap: measure-bigbody_proof -- ceiling 8.0 GB across the "
-            "process tree, time limit 149.0 min\n")
-        with self.assertRaises(RuntimeError) as cm:
-            M.measured_peak_mb("bigbody_proof", banner_only, None, 9000.0)
-        self.assertIn("no peak line", str(cm.exception))
-
-    def test_ceiling_breach_records_the_peak_reached(self):
-        """A memory BREACH is the measurement itself: the peak as reached."""
-        breach_output = (
-            "\nmemcap: BREACH  8.1 GB > 8.0 GB ceiling (101%), 1 procs -- "
-            "killing measure-wide_expr\n"
-            "memcap: peak observed before the kill: 8.1 GB\n")
-        self.assertEqual(M.measured_peak_mb("wide_expr", breach_output, 125,
-                                           60.0), 8294)
-
-    def test_normal_exit_reads_memcaps_done_line(self):
-        output = ("memcap: measure-wide_recv -- ceiling 8.0 GB across the "
-                  "process tree, time limit 149.0 min\n"
-                  "memcap: done, peak 6.2 GB across up to 3 procs (ceiling "
-                  "8.0 GB), child exit 0\n")
-        self.assertEqual(M.measured_peak_mb("wide_recv", output, 0, 300.0),
-                         6349)
-
-    def test_rejection_summary_names_the_error(self):
-        output = ("some preamble\n"
-                  "/tmp/x.lean:42:7: error: maximum heartbeats exceeded\n"
-                  "warning: declaration uses 'sorry'\n")
-        self.assertEqual(M.rejection_summary(output),
-                         "/tmp/x.lean:42:7: error: maximum heartbeats exceeded")
-        self.assertEqual(M.rejection_summary("two lines\nlast line\n"),
-                         "last line")
-        self.assertEqual(M.rejection_summary(""), "")
-
-    def test_a_refused_run_record_names_its_lean_error(self):
-        """The `error` field: a refusal's record names what Lean said.
-
-        Bug: FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part1
-        -- the record carried `returncode: 1` and nothing else, so the verdict
-        rule a post-fix measurement decides by (exit 0, or a NAMED error other
-        than the free-variables one the fix removes) could not be read off the
-        record at all; the reason lived only in the console output of a run
-        that takes half an hour to an hour and a half.
-        """
-        output = ("/tmp/x.lean:2879:5: error: Expected type must not contain "
-                  "free variables\n")
-        rec = M.build_record("list_literal_index", 1, 5018, 4718.16,
-                             "Lean (version 4.32.2)", "theorem t : 1 = 1\n",
-                             output)
-        self.assertEqual(
-            rec["error"],
-            "/tmp/x.lean:2879:5: error: Expected type must not contain free "
-            "variables")
-        self.assertEqual(rec["returncode"], 1)
-        self.assertEqual(rec["peak_rss_mb"], 5018)
-
-    def test_a_successful_run_records_a_null_error(self):
-        rec = M.build_record("wide_expr", 0, 4321, 12.5,
-                             "Lean (version 4.32.2)", "theorem t : 1 = 1\n",
-                             "memcap: done, peak 4.2 GB\n")
-        self.assertIsNone(rec["error"])
-
-    def test_a_refusal_that_printed_nothing_records_an_empty_error(self):
-        """Schema accepts what the run produced; the verdict test is what
-        refuses an unnamed refusal: a `returncode: 1` with `error: ""` says
-        the run was cut down before it said anything, and cannot be told
-        apart from a named refusal."""
-        rec = M.build_record("wide_expr", -6, 100, 10.0, "Lean", "text\n", "")
-        self.assertEqual(rec["error"], "")
-        M.validate_record("wide_expr", rec)
-
     def test_fixture_record_validates(self):
         tmp_base = os.environ.get("TMPDIR") or os.path.join(ROOT, ".tmp")
         os.makedirs(tmp_base, exist_ok=True)
@@ -231,39 +93,14 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
     def test_schema_rejects_bad_records(self):
         bad = {
             "missing field": {k: v for k, v in _fixture_record().items() if k != "ran_at"},
-            "unparseable ran_at": dict(_fixture_record(), ran_at="yesterday"),
-            "non-string ran_at": dict(_fixture_record(), ran_at=1764000000),
-            "missing fingerprint": {k: v for k, v in _fixture_record().items()
-                                    if k != "text_sha256"},
-            "missing error": {k: v for k, v in _fixture_record().items()
-                              if k != "error"},
             "negative peak": dict(_fixture_record(), peak_rss_mb=-1),
             "float peak": dict(_fixture_record(), peak_rss_mb=1.5),
             "wrong ceiling": dict(_fixture_record(), mem_limit_mb=6144),
             "wrong stem": dict(_fixture_record(), stem="wide_recv"),
-            "malformed fingerprint": dict(_fixture_record(), text_sha256="nope"),
-            "error of the wrong type": dict(_fixture_record(), error=42),
         }
         for label, rec in bad.items():
             with self.subTest(label), self.assertRaises(ValueError):
                 M.validate_record("wide_expr", rec)
-
-    def test_fingerprint_is_the_sha256_of_the_measured_text(self):
-        """The record's fingerprint is the text's sha256, and changes with it.
-
-        Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1 -- a record
-        used to carry only `ran_at`, the time it was WRITTEN, while the proof
-        text is generated when the run STARTS; a run that straddled a text
-        change recorded a stale peak that passed the freshness check. The
-        fingerprint ties the peak to the exact text measured.
-        """
-        import hashlib
-        text = "theorem t : 1 = 1 := by rfl\n"
-        self.assertEqual(M.text_sha256(text),
-                         hashlib.sha256(text.encode("utf-8")).hexdigest())
-        self.assertNotEqual(M.text_sha256(text), M.text_sha256(text + " "))
-        rec = dict(_fixture_record(), text_sha256=M.text_sha256(text))
-        M.validate_record("wide_expr", rec)
 
     def test_killed_or_refused_stem_keeps_its_returncode(self):
         # A ceiling kill or a Lean refusal is a real record, not a dropped one:
@@ -271,67 +108,6 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
         for rc in (None, -6, 1, -9):
             with self.subTest(rc=rc):
                 M.validate_record("wide_expr", dict(_fixture_record(), returncode=rc))
-
-    def test_a_peak_measured_on_stale_text_is_refused(self):
-        """The emitter can change under a long run; that record is not written.
-
-        Bug: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.
-        `measure()` generates the proof text when the run STARTS and builds the
-        record when it ENDS, up to 150 minutes later. A run that straddles an
-        emitter change measures text no proof will be launched with again --
-        the `wide_expr` record written 2026-12-10T11:57Z did exactly that and
-        carried a fingerprint the freshness test rejects. The freshness test
-        catches it at commit time, but the one expensive run is already spent;
-        this guard refuses it before the record exists, like `measured_peak_mb`
-        refuses a truncated peak. Unchanged text must still be accepted.
-        """
-        text = "theorem t : 1 = 1 := by rfl\n"
-        M.assert_text_is_still_emitted("wide_expr", text, text)
-        with self.assertRaises(RuntimeError) as cm:
-            M.assert_text_is_still_emitted("wide_expr", text, text + " \n")
-        self.assertIn("emitter changed", str(cm.exception))
-        self.assertIn("refusing to record", str(cm.exception))
-
-
-class TestRegistrationVerdict(unittest.TestCase):
-    """The `registration:` line a measurement prints for `PROOF_MEMORY_MB`.
-
-    Bug: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3. The record is
-    measured, but the table stays an explicit, tested decision; the harness is
-    the one place that can say what the decision IS, so a measured stem cannot
-    be committed and then silently checked at the corpus `LEAN_MEMORY_MB`.
-    """
-
-    def _line(self, stem, peak):
-        rec = _fixture_record(stem)
-        rec["peak_rss_mb"] = peak
-        return M.registration_line(stem, rec)
-
-    def test_a_fitting_peak_names_the_exact_table_entry(self):
-        # bigbody's decision line: 6554 MB fits under CEILING_MAX_MB and needs
-        # the 8192 entry; 6555 MB does not fit and must stay out of the table.
-        fits = self._line("bigbody_proof", 6554)
-        self.assertIn('PROOF_MEMORY_MB["bigbody_proof"] = 8192', fits)
-        over = self._line("bigbody_proof", 6555)
-        self.assertIn("stays out of PROOF_MEMORY_MB", over)
-        self.assertIn("needs more than CEILING_MAX_MB", over)
-
-    def test_an_unregistered_stem_is_called_out(self):
-        # A stem the table does not carry must be named as such. Use a
-        # synthetic stem, not `bigbody_proof`: this test must stay green after
-        # the record lands and the entry is registered.
-        self.assertIn("formal/lean.py currently has None",
-                      self._line("some_unmeasured_proof", 6554))
-
-    def test_an_already_registered_stem_is_not_warned_about(self):
-        # wide_recv's 6349 MB peak is the 8192 entry the table already holds.
-        line = self._line("wide_recv", 6349)
-        self.assertIn('PROOF_MEMORY_MB["wide_recv"] = 8192', line)
-        self.assertNotIn("currently has", line)
-
-    def test_a_peak_under_the_corpus_default_is_floored(self):
-        self.assertIn('PROOF_MEMORY_MB["small_proof"] = 6144',
-                      self._line("small_proof", 1))
 
 
 if __name__ == "__main__":

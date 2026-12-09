@@ -50,16 +50,6 @@ print(G)
 D = {cls.kind: 1 for cls in [Base, Child]}
 print(len(D), sorted(D))
 
-# `sorted(<int-keyed dict>)` orders the integer KEYS numerically. An all-int
-# key list carries no kinds row (be2d55e0e), so this is the shape that used
-# to reach the string comparator through `mojo_dict_sorted_keys`' STR bias:
-# keys at/above the comparator's pointer window (100000 above) strcmp'd as
-# `char *` and segfaulted, smaller keys came back in range-guard order
-# ([3, 0, 100000]), and a key above 2 GiB is pointer-shaped to a range test
-# while being a bare integer to the sound discriminator.
-print(sorted({100000: 1, 3: 2, 0: 3}))
-print(sorted({3000000000: 1, 5: 2}))
-
 # The value 0 is the spelling that used to print None, not 0.
 class Zero:
     kind = 0
@@ -78,11 +68,6 @@ class Named2(Named):
 
 print([cls.kind for cls in [Named, Named2]])
 print({cls.kind: 1 for cls in [Named, Named2]})
-
-# The string domain through the same `sorted(<dict>)` entry point: ordering
-# is lexicographic, not numeric and not by address.
-SD = {cls.kind: 1 for cls in [Named, Named2]}
-print(sorted(SD))
 '''
 
 

@@ -25,46 +25,6 @@
 #define HEAP_MALLOC_USED __attribute__((used))
 
 #define HEAP_MALLOC_USED __attribute__((used))
-#if defined(__APPLE__) && defined(__aarch64__)
-#include <sys/ucontext.h>
-/* Crash backtrace. Runs on a sigaltstack, so a STACK OVERFLOW (the fault that used to take the handler down
- * with it and end the process as a bare SIGILL) still reports. The trace is walked from the faulting
- * frame's saved registers, not from the handler's own frames, and goes through the frame-pointer chain. */
-static void _bm_segv(int sig, siginfo_t *si, void *uctx) {
-    ucontext_t *uc = (ucontext_t *)uctx;
-    void *_bt[48]; int _n = 0;
-    char _msg[160];
-    uintptr_t fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
-    int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d addr=%p sp=%p\n", sig,
-                      si ? si->si_addr : 0, (void *)(uintptr_t)uc->uc_mcontext->__ss.__sp);
-    (void)!write(2, _msg, _m);
-    _bt[_n++] = (void *)(uintptr_t)uc->uc_mcontext->__ss.__pc;
-    _bt[_n++] = (void *)(uintptr_t)uc->uc_mcontext->__ss.__lr;
-    for (uintptr_t last = 0; _n < 48 && fp > last && (fp & 7) == 0; ) {
-        uintptr_t *frame = (uintptr_t *)fp;
-        void *ret = (void *)frame[1];
-        if (!ret) break;
-        _bt[_n++] = ret;
-        last = fp;
-        fp = frame[0];
-    }
-    backtrace_symbols_fd(_bt, _n, 2);
-    _exit(128 + sig);
-}
-#ifndef NO_CONSTRUCTORS
-__attribute__((constructor)) static void _bm_install(void) {
-    static char altstack[65536];
-    stack_t ss; ss.ss_sp = altstack; ss.ss_size = sizeof altstack; ss.ss_flags = 0;
-    sigaltstack(&ss, 0);
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = _bm_segv;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGABRT, &sa, 0); sigaction(SIGILL, &sa, 0);
-}
-#endif
-#else
 static void _bm_segv(int sig) {
     void *_bt[24]; int _n = backtrace(_bt, 24);
     char _msg[64]; int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d\n", sig);
@@ -77,14 +37,17 @@ __attribute__((constructor)) static void _bm_install(void) {
     signal(SIGSEGV, _bm_segv); signal(SIGBUS, _bm_segv); signal(SIGABRT, _bm_segv);
 }
 #endif
-#endif
 #include <fnmatch.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <errno.h>
 #include <dirent.h>
 #if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/getsect.h>
 #include <malloc/malloc.h>
+#include <pthread.h>   /* BUG-2026-036: the memoized image-range table's lock */
 #elif defined(__linux__)
 #include <link.h>
 #endif
@@ -365,9 +328,6 @@ static void _cs_report(void)
     (free)(order);
 }
 #endif /* MOJO_ALLOC_CENSUS */
-
-/* Conservative collector, on by default (MOJO_GC=0 / -DMOJO_NO_GC off): see fire_gc.inc. */
-#include "fire_gc.inc"
 
 // Global variables to prevent optimization - force emission as definitions
 HEAP_MALLOC_USED volatile void *heap_malloc_last_result = NULL;
@@ -702,72 +662,10 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
     return (int64_t)(intptr_t)f;
 }
 
-/* Deterministic exception-class tags — the same values
- * GimpleGen._exc_type_id(name) computes (`(zlib.crc32(b"Name") &
- * 0x7fffffff) or 1`), computed once in Python and hardcoded here so the
- * runtime can raise REAL, typed, catchable exceptions (see
- * mojo_open / mojo_raise_file_not_found below). Defined up here, before
- * their first user (`_raise_runtime_error` just below, `mojo_raise`'s
- * uncaught printer), rather than next to each raiser.
- *
- * The stored exception message is the BARE detail — `str(e)` — with no
- * class-name prefix: a compiled `raise TypeError("x")` stores "x", and
- * the runtime raisers store the same shape so the two producers agree.
- * The class name belongs only to the uncaught form ("Unhandled
- * exception: TypeError: x", CPython's traceback last line), which
- * `mojo_raise` rebuilds from the tag through `_mojo_exc_class_name`.
- * That mapping lives in this one place so no raiser can pair a message
- * with the wrong class name. A tag with no entry (a user-defined
- * exception class, whose crc32 tag this runtime cannot name) prints
- * the bare message, the behaviour compiled raises always had. */
-#define _MOJO_EXC_TAG_EXCEPTION 2100825294
-#define _MOJO_EXC_TAG_ATTRIBUTEERROR 1471495998
-#define _MOJO_EXC_TAG_TYPEERROR 348628165
-#define _MOJO_EXC_TAG_VALUEERROR 663468903
-#define _MOJO_EXC_TAG_FILENOTFOUND 1834506930
-#define _MOJO_EXC_TAG_OSERROR 2131477727
-#define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
-#define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
-#define _MOJO_EXC_TAG_KEYERROR 1044929265
-#define _MOJO_EXC_TAG_NAMEERROR 75414458
-#define _MOJO_EXC_TAG_INDEXERROR 635713773
-#define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
-#define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
-#define _MOJO_EXC_TAG_LOOKUPERROR 1982726532
-#define _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR 108472663
-#define _MOJO_EXC_TAG_STOPITERATION 590612416
-#define _MOJO_EXC_TAG_RUNTIMEERROR 1631794787
-#define _MOJO_EXC_TAG_CANCELLEDERROR 760980751
-
-static const char *_mojo_exc_class_name(int64_t tag)
-{
-    switch (tag) {
-        case _MOJO_EXC_TAG_EXCEPTION:             return "Exception";
-        case _MOJO_EXC_TAG_ATTRIBUTEERROR:        return "AttributeError";
-        case _MOJO_EXC_TAG_TYPEERROR:             return "TypeError";
-        case _MOJO_EXC_TAG_VALUEERROR:            return "ValueError";
-        case _MOJO_EXC_TAG_FILENOTFOUND:          return "FileNotFoundError";
-        case _MOJO_EXC_TAG_OSERROR:               return "OSError";
-        case _MOJO_EXC_TAG_ZERODIVISIONERROR:     return "ZeroDivisionError";
-        case _MOJO_EXC_TAG_OVERFLOWERROR:         return "OverflowError";
-        case _MOJO_EXC_TAG_KEYERROR:              return "KeyError";
-        case _MOJO_EXC_TAG_INDEXERROR:            return "IndexError";
-        case _MOJO_EXC_TAG_UNICODEENCODEERROR:    return "UnicodeEncodeError";
-        case _MOJO_EXC_TAG_UNICODEDECODEERROR:    return "UnicodeDecodeError";
-        case _MOJO_EXC_TAG_LOOKUPERROR:           return "LookupError";
-        case _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR:   return "NotImplementedError";
-        case _MOJO_EXC_TAG_STOPITERATION:         return "StopIteration";
-        case _MOJO_EXC_TAG_RUNTIMEERROR:          return "RuntimeError";
-        case _MOJO_EXC_TAG_CANCELLEDERROR:        return "CancelledError";
-        case MOJO_STRUCT_ERROR_TAG:               return "struct.error";
-        default:                                  return NULL;
-    }
-}
-
 static void _raise_runtime_error(const char *msg)
 {
     char *m = strdup(msg);
-    mojo_exc_type_set(_MOJO_EXC_TAG_RUNTIMEERROR);
+    mojo_exc_type_set(1631794787);
     mojo_exc_msg_set(m);
     mojo_exc_obj_set(m);
     mojo_raise();
@@ -779,15 +677,15 @@ void mojo_frame_clear(int64_t w)
     if (!f) return;
     if (f->gen && _mojo_gen_state_hook) {
         int64_t st = _mojo_gen_state_hook(f->gen);
-        if (st == 2) _raise_runtime_error("cannot clear an executing frame");
-        if (st == 1) _raise_runtime_error("cannot clear an suspended frame");
+        if (st == 2) _raise_runtime_error("RuntimeError: cannot clear an executing frame");
+        if (st == 1) _raise_runtime_error("RuntimeError: cannot clear an suspended frame");
         return;
     }
     int n = _mojo_frame_depth < MOJO_FRAME_MAX ? _mojo_frame_depth : MOJO_FRAME_MAX;
     for (int i = 0; i < n; i++) {
         if (_mojo_frames[i].id == f->id) {
-            char *m = strdup("cannot clear an executing frame");
-            mojo_exc_type_set(_MOJO_EXC_TAG_RUNTIMEERROR);
+            char *m = strdup("RuntimeError: cannot clear an executing frame");
+            mojo_exc_type_set(1631794787);
             mojo_exc_msg_set(m);
             mojo_exc_obj_set(m);
             mojo_raise();
@@ -805,11 +703,6 @@ void mojo_frame_clear(int64_t w)
 typedef struct MojoTb { MojoFrameRec *frame; struct MojoTb *next; } MojoTb;
 static MojoFrameRec *_mojo_tb_snap = NULL;
 static int _mojo_tb_snap_n = 0;
-/* Set once `mojo_traceback` hands out a pointer into the current snapshot (a
- * MojoTb record, or a frame word read through one). Only then can anything
- * the program holds still point into it, so only then may it outlive the
- * exception that produced it. */
-static int _mojo_tb_snap_exported = 0;
 static void *_mojo_tb_key_obj = NULL;
 static char *_mojo_tb_key_msg = NULL;
 
@@ -823,16 +716,8 @@ void _mojo_tb_snapshot(void)
         snap[i] = _mojo_frames[i];
         snap[i].back = i > 0 ? &snap[i - 1] : NULL;
     }
-    /* The previous snapshot is released unless a traceback was read from it:
-     * an unexported one has no holder left (every pointer into it is created
-     * only by mojo_traceback), so every raise used to leak one whole copy of
-     * the frame stack. An exported one is still leaked on purpose, since a
-     * program may keep its `e.__traceback__` or frame past the handler. */
-    if (_mojo_tb_snap && !_mojo_tb_snap_exported)
-        free(_mojo_tb_snap);
-    _mojo_tb_snap = snap;
+    _mojo_tb_snap = snap;                         /* the previous snapshot is leaked: a traceback may outlive its handler */
     _mojo_tb_snap_n = n;
-    _mojo_tb_snap_exported = 0;
     _mojo_tb_key_obj = _mojo_exc_obj;
     _mojo_tb_key_msg = _mojo_exc_msg;
 }
@@ -848,7 +733,6 @@ int64_t mojo_traceback(int64_t catcher_depth)
         if (tail) tail->next = t; else head = t;
         tail = t;
     }
-    if (head) _mojo_tb_snap_exported = 1;
     return (int64_t)(intptr_t)head;
 }
 int64_t mojo_tb_frame(int64_t t)  { return t ? (int64_t)(intptr_t)((MojoTb *)(intptr_t)t)->frame : 0; }
@@ -950,19 +834,7 @@ void mojo_raise(void)
      * previously a silent memory corruption that only crashed much later,
      * far from the real cause. Fail loudly and immediately instead. */
     if (_mojo_exc_top < 0) {
-        /* The uncaught form is CPython's traceback last line: "<Class>:
-         * <detail>", or the class name alone when the detail is empty
-         * (`raise StopIteration`). The stored message is the bare detail
-         * (`str(e)`), so the class name is rebuilt from the tag here —
-         * the one place the uncaught form is printed. */
-        const char *cls = _mojo_exc_class_name(mojo_exc_type_get());
-        const char *msg = mojo_exc_msg_get();
-        if (cls && msg && *msg)
-            fprintf(stderr, "Unhandled exception: %s: %s\n", cls, msg);
-        else if (cls)
-            fprintf(stderr, "Unhandled exception: %s\n", cls);
-        else
-            fprintf(stderr, "Unhandled exception: %s\n", msg);
+        fprintf(stderr, "Unhandled exception: %s\n", mojo_exc_msg_get());
         void *_bt[64];
         int _n = backtrace(_bt, 64);
         backtrace_symbols_fd(_bt, _n, 2);
@@ -986,18 +858,6 @@ char *mojo_exc_msg_get(void) { return _mojo_exc_msg ? _mojo_exc_msg : ""; }
 void *_mojo_exc_obj = NULL;
 void mojo_exc_obj_set(void *obj) { _mojo_exc_obj = obj; }
 void *mojo_exc_obj_get(void) { return _mojo_exc_obj; }
-
-/* The type tag of an exception raised WITHOUT a message (`raise StopIteration`,
- * a list iterator's exhaustion, a generator's). Its text is the empty string
- * the handler binds as `e`, so `str(e)` is '' and `repr(str(e))` is "''" as in
- * CPython. The message and object slots are overwritten, not left holding
- * whatever the previous raise set: a bound `e` read that stale text before. */
-void mojo_exc_set_empty(int64_t type_id)
-{
-    mojo_exc_type_set(type_id);
-    mojo_exc_msg_set(strdup(""));
-    mojo_exc_obj_set(strdup(""));
-}
 
 /* A heap copy of `s` the runtime owns: registered so it is recognised as a
  * string, and never freed by an unwind, which is what makes it safe to hand to
@@ -1036,10 +896,6 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     h->magic = MOJO_EXC_TEXT_MAGIC;
     h->type = type;
     h->args = args;
-    /* `BaseException.args` is a tuple in CPython, so the stored list carries the
-     * tuple marker: `print(e.args)` spells it `('msg',)`, and a mutating call on
-     * it is refused like any tuple's. The raise site has finished appending. */
-    mojo_mark_as_tuple(args);
     char *text = blk + sizeof(_MojoExcTextHdr);
     if (msg) memcpy(text, msg, n);
     text[n] = '\0';
@@ -1047,19 +903,11 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     return text;
 }
 
-/* `e.args` of a handler-bound exception. An object built by `mojo_exc_text_new`
- * answers the args list the raise stored. A runtime-raised object has no header
- * (it is a plain registered string), and for those CPython's args is `(msg,)`,
- * or `()` when there is no message, so build that instead of answering NULL. */
 MojoList *mojo_exc_args(void *obj) {
-    if (obj) {
-        _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)obj - sizeof(_MojoExcTextHdr));
-        if (h->magic == MOJO_EXC_TEXT_MAGIC) return h->args;
-    }
-    MojoList *l = mojo_list_new();
-    if (obj && *(char *)obj) mojo_list_append_str(l, (char *)obj);
-    mojo_mark_as_tuple(l);  /* args is a tuple, as above */
-    return l;
+    if (!obj) return NULL;
+    _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)obj - sizeof(_MojoExcTextHdr));
+    if (h->magic != MOJO_EXC_TEXT_MAGIC) return NULL;
+    return h->args;
 }
 
 /* Exception type tag: a small int id (assigned per exception class name at
@@ -1068,8 +916,19 @@ MojoList *mojo_exc_args(void *obj) {
  * always running the first handler. 0 means untyped/unknown (e.g. a bare
  * `raise` re-raising whatever is already live). */
 
-/* The deterministic tag defines and the tag->class-name mapping live
- * above `_raise_runtime_error`, before their first user. */
+/* Deterministic exception-class tags — the same values
+ * GimpleGen._exc_type_id(name) computes (`(zlib.crc32(b"Name") &
+ * 0x7fffffff) or 1`), computed once in Python and hardcoded here so the
+ * runtime can raise REAL, typed, catchable exceptions (see
+ * mojo_raise_file_not_found / mojo_open below). Defined up here rather
+ * than next to their users: mojo_open (line ~319) needs them before the
+ * AttributeError section further down. */
+#define _MOJO_EXC_TAG_ATTRIBUTEERROR 1471495998
+#define _MOJO_EXC_TAG_TYPEERROR 348628165
+#define _MOJO_EXC_TAG_VALUEERROR 663468903
+#define _MOJO_EXC_TAG_FILENOTFOUND 1834506930
+#define _MOJO_EXC_TAG_OSERROR 2131477727
+#define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
 
 int64_t _mojo_exc_type = 0;
 /* The value a `StopIteration` carries (`raise StopIteration(5)`, a generator's `return 5`, a
@@ -1181,28 +1040,6 @@ void mojo_print_init(void) {
 }
 #endif
 
-/* A `str` carries its NUL character as the two bytes C0 80 (modified UTF-8:
- * an overlong encoding no valid UTF-8 text produces, so it cannot collide
- * with real text). The compiled literal emitter writes it that way
- * (`mojo/middle/types.py` `_c_escape`), and every byte-to-output path must
- * turn it back into one 0x00 byte: the `char *` ABI keeps its terminator
- * because the pair has no 0 byte in it. Writes the first n bytes of s. */
-static void mojo_str_put_n(FILE *f, const char *s, size_t n)
-{
-    size_t run = 0;
-    for (size_t i = 0; i < n; i++) {
-        if ((unsigned char)s[i] == 0xC0 && i + 1 < n && (unsigned char)s[i + 1] == 0x80) {
-            if (run) fwrite(s + i - run, 1, run, f);
-            run = 0;
-            fputc(0, f);
-            i++;
-        } else {
-            run++;
-        }
-    }
-    if (run) fwrite(s + n - run, 1, run, f);
-}
-
 void mojo_print(char *str) {
     /* Use printf directly (no Python dependency).
      *
@@ -1233,10 +1070,7 @@ void mojo_print(char *str) {
         fflush(stdout);
         return;
     }
-    {
-        const char *_out = str ? str : "None";
-        mojo_str_put_n(stdout, _out, strlen(_out));
-    }
+    printf("%s", str ? str : "None");
     fflush(stdout);
 }
 
@@ -1249,10 +1083,7 @@ void mojo_print(char *str) {
 void mojo_print_stderr(char *str) {
     /* The same NULL-means-None rule as `mojo_print` above, for the same
      * reason: the two are the same statement with a different FILE*. */
-    {
-        const char *_out = str ? str : "None";
-        mojo_str_put_n(stderr, _out, strlen(_out));
-    }
+    fprintf(stderr, "%s", str ? str : "None");
     fflush(stderr);
 }
 
@@ -1584,23 +1415,11 @@ static inline uint64_t _pr_home(const _PtrReg *r, uint64_t p) {
     return ((p >> 3) * 0x9E3779B97F4A7C15ULL) >> r->shift;
 }
 
-/* Every registry is a WEAK table for the collector (fire_gc.inc): its storage is raw libc memory the
- * collector never scans, so a registered address does not keep its block alive, and after marking the
- * collector drops the entries whose block it is about to free (_pr_gc_sweep). The table of registries
- * fills as each one first grows. */
-#define _PR_ALL_MAX 64
-static _PtrReg *_pr_all[_PR_ALL_MAX];
-static int _pr_nall;
-static void _pr_gc_sweep_all(void);
-static int _pr_gc_hooked;
-
 static void _pr_grow(_PtrReg *r) {
-    if (!r->cap && _pr_nall < _PR_ALL_MAX) _pr_all[_pr_nall++] = r;
-    if (!_pr_gc_hooked) { _pr_gc_hooked = 1; mojo_gc_register_weak(0, _pr_gc_sweep_all); }
     uint64_t ncap = r->cap ? r->cap * 2 : 256;
     uint64_t *old = r->slots;
     uint64_t ocap = r->cap;
-    r->slots = (uint64_t *)(calloc)((size_t)ncap, sizeof(uint64_t));
+    r->slots = (uint64_t *)calloc((size_t)ncap, sizeof(uint64_t));
     r->cap = ncap;
     r->shift = 64;
     for (uint64_t c = ncap; c > 1; c >>= 1) r->shift--;
@@ -1613,35 +1432,7 @@ static void _pr_grow(_PtrReg *r) {
             r->used++;
         }
     }
-    (free)(old);
-}
-
-/* Rebuild `r` without the entries whose block the collector found unreachable. */
-static void _pr_gc_sweep(_PtrReg *r) {
-    if (!r->used) return;
-    uint64_t ocap = r->cap, *old = r->slots, keep = 0;
-    for (uint64_t i = 0; i < ocap; i++)
-        if (old[i] && !mojo_gc_ptr_dead((const void *)(uintptr_t)old[i])) keep++;
-    if (keep == r->used) return;
-    uint64_t ncap = 256;
-    while (ncap < keep * 2 + 2) ncap <<= 1;
-    r->slots = (uint64_t *)(calloc)((size_t)ncap, sizeof(uint64_t));
-    r->cap = ncap;
-    r->shift = 64;
-    for (uint64_t c = ncap; c > 1; c >>= 1) r->shift--;
-    r->used = 0;
-    for (uint64_t i = 0; i < ocap; i++) {
-        if (!old[i] || mojo_gc_ptr_dead((const void *)(uintptr_t)old[i])) continue;
-        uint64_t j = _pr_home(r, old[i]);
-        while (r->slots[j]) j = (j + 1) & (ncap - 1);
-        r->slots[j] = old[i];
-        r->used++;
-    }
-    (free)(old);
-}
-
-static void _pr_gc_sweep_all(void) {
-    for (int i = 0; i < _pr_nall; i++) _pr_gc_sweep(_pr_all[i]);
+    free(old);
 }
 
 static void _pr_add(_PtrReg *r, uint64_t p) {
@@ -1702,142 +1493,6 @@ int mojo_is_registered_list(int64_t addr) {
     return _pr_has(&_reg_list, (uint64_t)addr);
 }
 
-/* ── Builtin type handles ─────────────────────────────────────────────
- * The value `type(x)` answers for a word of builtin kind (int, str,
- * list, ...): one registered handle per kind, so that
- *   - print/str/repr of the answer spells CPython's `<class 'NAME'>`
- *     (the word renderers ask `mojo_is_builtin_type` before any kind
- *     dispatch, and `mojo_boxed_is_str` excludes a handle below, so the
- *     predicate's shape/live-block halves can never classify a type
- *     object as a string);
- *   - `type(x) == type(y)` compares by identity -- one handle per kind;
- *   - `len(type(x))` raises `object of type 'type' has no len()`.
- *
- * The handle for a kind that HAS a builtin-name constructor is the
- * constructor's OWN ADDRESS -- the word that builtin's name materializes
- * to (`_funcptr_mojo_make_int` holds `(void *)mojo_make_int`), so
- * `T = int; type(x) == T` compares identity and calling `type(x)(...)`
- * reaches the constructor, as CPython does. The `type` kind is the
- * existing case of that rule: `mojo_word_is_type_value`'s exact
- * identity, and what `mojo_type_of` already answers for a run-time class
- * with no recorded metaclass. Kinds with no builtin name (NoneType,
- * bytes) keep a STATIC block: `mojo_gc_ptr_dead` never calls a
- * non-tracked (static) key dead, so a registered handle survives every
- * collection and its address is stable -- the identity
- * `type(x) == type(y)` needs.
- *
- * `mojo_is_builtin_type` is a registry query, not a magic-number read:
- * the same discipline as `mojo_is_classobj`, whose comment carries the
- * reason (a function pointer's first bytes are code, and a bare integer
- * must never look like a handle). */
-typedef struct { int64_t magic; char *name; } MojoBuiltinType;
-#define MOJO_BUILTIN_TYPE_MAGIC 0x4d42544831LL   /* "MBTH1"; > the 31-bit
-                                                 * struct-tag range, so a
-                                                 * handle can never read as
-                                                 * a struct word (_mojo_is_
-                                                 * struct_word's range test) */
-static _PtrReg _reg_builtin_type;
-
-static const char *_builtin_type_names[] = {
-    "int", "str", "list", "tuple", "dict", "set", "bytes",
-    "float", "bool", "NoneType", "type",
-};
-#define _N_BUILTIN_TYPES ((int)(sizeof _builtin_type_names / sizeof *_builtin_type_names))
-static MojoBuiltinType _builtin_type_blocks[_N_BUILTIN_TYPES];
-static int64_t _builtin_type_handles[_N_BUILTIN_TYPES];
-static int _builtin_type_ready = 0;
-
-static void _builtin_types_init(void)
-{
-    if (_builtin_type_ready) return;
-    _builtin_type_ready = 1;
-    /* The kind's constructor's address where it has one (BUILTIN_VALUE_MAP's
-     * own mapping: `int` -> `mojo_make_int`, ...), 0 where it has no builtin
-     * name and the static block below is the handle. */
-    static const uintptr_t _ctor_addr[_N_BUILTIN_TYPES] = {
-        (uintptr_t)mojo_make_int,      /* int */
-        (uintptr_t)mojo_str,           /* str */
-        (uintptr_t)mojo_make_list,     /* list */
-        (uintptr_t)mojo_make_tuple,    /* tuple */
-        (uintptr_t)mojo_make_dict,     /* dict */
-        (uintptr_t)mojo_make_set,      /* set */
-        0,                             /* bytes: no builtin-name constructor */
-        (uintptr_t)mojo_make_float,    /* float */
-        (uintptr_t)mojo_make_bool,     /* bool */
-        0,                             /* NoneType: no builtin name */
-        (uintptr_t)mojo_type,          /* type */
-    };
-    for (int i = 0; i < _N_BUILTIN_TYPES; i++) {
-        _builtin_type_blocks[i].magic = MOJO_BUILTIN_TYPE_MAGIC;
-        _builtin_type_blocks[i].name = (char *)_builtin_type_names[i];
-        _builtin_type_handles[i] = _ctor_addr[i]
-            ? (int64_t)_ctor_addr[i]
-            : (int64_t)(uintptr_t)&_builtin_type_blocks[i];
-        _pr_add(&_reg_builtin_type, (uint64_t)(uintptr_t)_builtin_type_handles[i]);
-    }
-}
-
-/* 1 when `w` is a registered builtin type handle. The registry is filled
- * on first use (`_builtin_types_init` is idempotent), so the question is
- * answered whichever producer ran first: a program that only ever PRINTS a
- * builtin name (`print(int)`, never a `type(x)`) asks the registry before
- * anything has made a handle, and must get the full registry's answer. */
-static int mojo_is_builtin_type(int64_t w)
-{
-    if ((uint64_t)w <= 65536) return 0;
-    _builtin_types_init();
-    return _pr_has(&_reg_builtin_type, (uint64_t)w);
-}
-
-/* The handle for a builtin kind NAME, 0 when there is no such kind. */
-int64_t mojo_builtin_type_handle(char *name)
-{
-    if (!name) return 0;
-    _builtin_types_init();
-    for (int i = 0; i < _N_BUILTIN_TYPES; i++)
-        if (!strcmp(_builtin_type_names[i], name)) return _builtin_type_handles[i];
-    return 0;
-}
-
-/* The kind NAME of a handle, 0 for a word that is not one. */
-static char *_builtin_type_name_of(int64_t w)
-{
-    for (int i = 0; i < _N_BUILTIN_TYPES; i++)
-        if ((uint64_t)w == (uint64_t)(uintptr_t)_builtin_type_handles[i])
-            return (char *)_builtin_type_names[i];
-    return 0;
-}
-
-/* CPython's repr of a type object, `<class 'NAME'>`: a fresh block the
- * caller owns (the repr walkers' contract), NULL for a word that is not a
- * handle. str() and repr() of a type are the same text in CPython, so one
- * spelling serves both. */
-static char *mojo_builtin_type_repr(int64_t w)
-{
-    char *nm = _builtin_type_name_of(w);
-    if (!nm) return 0;
-    char *out = (char *)malloc(strlen(nm) + 16);
-    if (!out) return 0;
-    sprintf(out, "<class '%s'>", nm);
-    return out;
-}
-
-/* Registry of every MojoTStrInterpolation this runtime allocated
- * (`mojo_interpolation_new`), so a word holding one — `t.interpolations[0]`
- * read back as a plain `int64_t` — can be recognised by `mojo_repr_word`
- * and spelled as its `Interpolation(...)` repr instead of its address.
- * Membership is positive evidence only, like `_reg_bytes`: an address is
- * registered only when this runtime handed it out as an interpolation.
- * Never removed, for the same reason as `_reg_bytes`: templates are not
- * freed by generated code in practice, and a freed interpolation's address
- * reused by a later interpolation is still an interpolation. */
-static _PtrReg _reg_interp;
-
-int mojo_is_registered_interp(int64_t addr) {
-    if (addr < 65536) return 0;
-    return _pr_has(&_reg_interp, (uint64_t)addr);
-}
-
 /* Registry of every OPEN FILE word this runtime handed out (`mojo_open`,
  * `mojo_open_file`, `mojo_open_file_ex`), so a `for line in <file>:` over a
  * value whose C type is the untyped `int64_t` word can tell a file handle
@@ -1887,69 +1542,6 @@ static _PtrReg _reg_str;
 void mojo_str_register(char *s) {
     if (!s) return;
     _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
-}
-
-/* Release an exception text block built by `mojo_exc_text_new`, for the one
- * caller that provably holds the block's only reference: a handler fall-through
- * whose bound name (or bare handler, which binds nothing) `ownership_destruct.
- * analyze_exc_bindings` / `analyze_bare_exc_handlers` proved cannot escape --
- * see `_emit_except_handler` in emit_stmts.py, the only emitter.
- * CODEGEN_bounded_memory_rss_over_limit measured the leak this closes: one
- * block (plus its args list) per handled raise, linear in the raise count.
- *
- * Only a block carrying the exc-text header is freed. Everything else a
- * handler can bind -- a runtime-raised plain strdup'd message, a static
- * literal, a struct exception instance -- is a no-op here: its storage is
- * not exclusively this block's, and freeing it would corrupt the owner.
- * The header check is gated on alignment first (the block is malloc'd,
- * 16-byte aligned, with the 24-byte header in front of the text, so a real
- * exc text is 8 mod 16; a plain malloc'd string is 16-aligned and is
- * refused before any out-of-bounds read of the bytes in front of it --
- * the same read `mojo_exc_args` makes, made safe here).
- *
- * Clearing, before the free:
- *   1. the `_reg_str` entry (`_pr_del`), or a later allocation reusing this
- *      address is misclassified as a registered string;
- *   2. `_mojo_exc_obj` / `_mojo_exc_msg` if they alias the block, or a later
- *      bare re-raise reads freed memory;
- *   3. the traceback snapshot key (`_mojo_tb_key_obj` / `_mojo_tb_key_msg`)
- *      if it names the block, or a new exception allocated at this address
- *      matches the stale key and inherits the wrong traceback snapshot.
- * The snapshot array itself is untouched: `_mojo_tb_snapshot` frees a
- * superseded unexported snapshot on the next raise, and an exported one is
- * handed out by `mojo_traceback` and may be held by the program.
- *
- * The `args` LIST struct is freed with the block (codegen's analysis proves
- * no `e.args` reference escapes the handler either), but its ELEMENTS are
- * deliberately leaked: an element can be a shared or static string (the
- * raise-site message copy is the common case, but nothing in this API
- * promises every caller built the list that way), and freeing a borrowed
- * element is a use-after-free. Leaking a small string beats corrupting a
- * live one; element ownership is a separate, caller-side question. */
-void mojo_exc_free(char *text) {
-    if (!text) return;
-    if (((uintptr_t)text & 15u) != 8u) return;   /* not an exc-text block */
-    _MojoExcTextHdr *h = (_MojoExcTextHdr *)(text - sizeof(_MojoExcTextHdr));
-    if (h->magic != MOJO_EXC_TEXT_MAGIC) return;
-    MojoList *args = h->args;
-    if (_mojo_exc_obj == (void *)text) _mojo_exc_obj = NULL;
-    if (_mojo_exc_msg == text) _mojo_exc_msg = NULL;
-    if (_mojo_tb_key_obj == (void *)text) _mojo_tb_key_obj = NULL;
-    if (_mojo_tb_key_msg == text) _mojo_tb_key_msg = NULL;
-    _pr_del(&_reg_str, (uint64_t)(uintptr_t)text);
-    if (args) mojo_list_free(args);
-    free(h);
-}
-
-/* A STATIC C literal the runtime hands back as a Mojo `str` (a type name such
- * as "bool", "NoneType"). It is neither a heap block nor codegen-pooled, so
- * `mojo_boxed_is_str` can only recognise it by the registry: register it when
- * it is returned, idempotently. Returns `s` unchanged, so a caller that keeps
- * the pointer keeps the same bytes. */
-static const char *_str_lit(const char *s) {
-    if (!_pr_has(&_reg_str, (uint64_t)(uintptr_t)s))
-        _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
-    return s;
 }
 
 /* The type TAGS of every codegen-emitted struct this process has
@@ -2038,15 +1630,10 @@ static int _mojo_is_struct_word(int64_t v) {
 typedef struct {
     uint64_t addr;    /* the MojoList address; 0 = empty slot */
     char    *kinds;   /* one byte per slot, or NULL */
-    char     owned;   /* How `kinds` may be written:
-                       * 0 = a SHARED pointer (a string-pool constant handed
-                       * over by mojo_list_set_kinds), 1 = a plain malloc'd
-                       * buffer this row owns and may realloc/grow, 2 =
-                       * `_list_word_push`'s growable buffer, whose `kinds`
-                       * points 8 bytes INTO the allocation (the header holds
-                       * its capacity). Never realloc/free a 2 directly: the
-                       * grow path (`_list_word_push`) copies through the
-                       * capacity header instead. */
+    char     owned;   /* 1 iff `kinds` is a private malloc'd buffer this row
+                       * owns (and may realloc/grow); 0 if it is a shared
+                       * string-pool constant handed over by
+                       * mojo_list_set_kinds. */
     void   **boxes;   /* lazily allocated, one entry per list element */
     /* How to REPR one element of this list, or NULL. Same "the information
      * travels with the value" bargain as `kinds`, and for the same reason: the
@@ -2070,74 +1657,33 @@ static struct {
 /* Home slot for `addr`. The one-multiply hash and the high-bit shift are
  * `_PtrReg`'s (_pr_home) for the same reason: a BARE `addr & mask` — which
  * is what this table used — gives every pair of heap MojoLists the same home
- * slot, because `sizeof(MojoList)` was 56 and malloc handed out 64-byte
- * blocks, so consecutive allocations were 64 apart and congruent mod any
+ * slot, because `sizeof(MojoList)` is 56 and malloc hands out 64-byte
+ * blocks, so consecutive allocations are 64 apart and congruent mod any
  * power-of-two table size. Every live kinds row therefore sat in one probe
  * cluster, which is both a linear-time probe and — the bug this fixes — a
- * table whose DELETION could strand its neighbours (see _kinds_forget). The
- * lists are 40 B in 48-byte blocks since the 2026-12-08 shrink, and a 48-byte
- * stride still lands on few distinct homes of a power-of-two table (48 shares
- * the factor 16 with all of them), so the multiplicative hash is what keeps
- * the clusters apart and stays required. */
+ * table whose DELETION could strand its neighbours (see _kinds_forget). */
 static inline uint64_t _kinds_home(uint64_t addr) {
     return ((addr >> 3) * 0x9E3779B97F4A7C15ULL) >> _reg_kinds.shift;
 }
-
-#define _KINDS_TOMB 1   /* addr of a row whose list died: occupied for probing, matches nothing */
-static int _kinds_gc_hooked;
-static void _kinds_gc_mark(void);
-static void _kinds_gc_sweep(void);
 
 static void _kinds_grow(void)
 {
     uint64_t ncap = _reg_kinds.cap ? _reg_kinds.cap * 2 : 64;
     _KindRow *old = _reg_kinds.rows;
     uint64_t ocap = _reg_kinds.cap;
-    if (!_kinds_gc_hooked) { _kinds_gc_hooked = 1; mojo_gc_register_weak(_kinds_gc_mark, _kinds_gc_sweep); }
-    _reg_kinds.rows = (_KindRow *)(calloc)((size_t)ncap, sizeof(_KindRow));
+    _reg_kinds.rows = (_KindRow *)calloc((size_t)ncap, sizeof(_KindRow));
     _reg_kinds.cap  = ncap;
     _reg_kinds.shift = 64;
     for (uint64_t c = ncap; c > 1; c >>= 1) _reg_kinds.shift--;
     _reg_kinds.used = 0;
     for (uint64_t i = 0; i < ocap; i++) {
-        if (old[i].addr <= _KINDS_TOMB) continue;
+        if (!old[i].addr) continue;
         uint64_t j = _kinds_home(old[i].addr);
         while (_reg_kinds.rows[j].addr) j = (j + 1) & (ncap - 1);
         _reg_kinds.rows[j] = old[i];
         _reg_kinds.used++;
     }
-    (free)(old);
-}
-
-/* The kinds rows are a weak table keyed by list address whose rows OWN a kinds buffer and a box cache
- * (see _PtrReg above and fire_gc.inc): the payload of a row is live exactly while its list is, and a
- * row of a dead list is dropped. The rows live in raw memory so the collector does not read the
- * addresses as references; _kinds_gc_mark marks the payload of the live ones. */
-static void _kinds_gc_mark(void)
-{
-    for (uint64_t i = 0; i < _reg_kinds.cap; i++) {
-        _KindRow *r = &_reg_kinds.rows[i];
-        if (r->addr <= _KINDS_TOMB || mojo_gc_ptr_dead((const void *)(uintptr_t)r->addr)) continue;
-        if (r->kinds) mojo_gc_mark_ptr(r->kinds);
-        if (r->boxes) mojo_gc_mark_ptr(r->boxes);
-    }
-}
-
-/* A dead list's row becomes a tombstone in place. The table is never reallocated or re-ordered here: a
- * caller in the middle of _list_word_push holds a pointer to ITS (live) row across an allocation that may
- * trigger a collection, and a rebuild or a backward shift would move or free it. The tombstones are
- * dropped by the next _kinds_grow, which already invalidates row pointers (callers allow for that). */
-static void _kinds_gc_sweep(void)
-{
-    for (uint64_t i = 0; i < _reg_kinds.cap; i++) {
-        _KindRow *r = &_reg_kinds.rows[i];
-        if (r->addr <= _KINDS_TOMB || !mojo_gc_ptr_dead((const void *)(uintptr_t)r->addr)) continue;
-        r->addr = _KINDS_TOMB;
-        r->kinds = NULL;
-        r->owned = 0;
-        r->boxes = NULL;
-        r->repr_fn = NULL;
-    }
+    free(old);
 }
 
 /* The row for `addr`, or NULL. Probe terminates: `used*2 <= cap` is kept. */
@@ -2170,13 +1716,6 @@ static _KindRow *_kinds_row(uint64_t addr)
 static _KindRow *_kinds_row_for_write(uint64_t addr, int *fresh)
 {
     *fresh = 0;
-    /* The per-list mirror (MOJO_LIST_HAS_KINDS): set here, the only
-     * place a kinds row is created, so _list_append_described can
-     * skip the registry probe on every int push to a rowless list.
-     * Every caller passes a MojoList address (the table is keyed by
-     * list), so the cast back is safe; a stale set bit after
-     * _kinds_forget only costs the slow lookup. */
-    if (addr) ((MojoList *)(uintptr_t)addr)->flags |= MOJO_LIST_HAS_KINDS;
     if (!_reg_kinds.cap) _kinds_grow();
     for (;;) {
         uint64_t mask = _reg_kinds.cap - 1;
@@ -2731,77 +2270,6 @@ int mojo_is_listiter(int64_t v)
     return _pr_has(&_reg_listiter, (uint64_t)v);
 }
 
-/* ── Lazy range VALUES ───────────────────────────────────────────────────────
- *
- * `range(...)` with a bound this representation cannot materialize — an
- * unbounded-int ('I' box) bound, or a plain-word span whose element count
- * does not fit int64_t — is a lazy record, not a MojoList: CPython's range
- * is lazy, `r[0]` and `r[1]` answer without the bound ever being built out.
- * The compiler cannot see a
- * bignum statically (a `**` result is an int64_t WORD at the C level), so
- * the tag is a runtime fact: `mojo_range`/`mojo_range3` (further below)
- * build the existing list for bounds that fit and a MojoRange for the
- * rest, and every list entry point that can receive one asks
- * `_range_is_lazy_ptr` first. The predicate is a _PtrReg membership probe —
- * the same mechanism as the listiter above — never a dereference of an
- * arbitrary word, which a word-shaped double's bit pattern would not
- * survive. The probe is one `used == 0` branch until the first lazy range
- * exists in the process.
- *
- * The record's first three words alias MojoList's `data`/`len`/`cap` slots
- * deliberately: `data` holds MOJO_RANGE_MAGIC (a value no real `data`
- * pointer can have), so a consumer this runtime has not taught about lazy
- * ranges fails loudly on the magic pointer instead of reading a plausible
- * wrong answer; `len`/`cap` mirror the exact count when it fits int64_t
- * (so an inline `->len` read is accidentally right for a small lazy range)
- * and -1/0 when it does not (the count `mojo_range_len` refuses on). The
- * record's own fields are WORDS: a bound that is an 'I' box travels as its
- * box word, exactly as everywhere else in this runtime, and `count` is a
- * word too (plain when it fits, an 'I' box when it does not), so a range
- * of 2**100 elements keeps its exact count for negative indexing.
- *
- * Lifetime: a record is plain malloc and is registered like a listiter —
- * untracked by the collector, so the registry entry is never swept, and
- * the record itself is never freed (the box rule: it lives for the
- * process). `mojo_list_free`/`mojo_list_destroy` on one are no-ops for the
- * same reason `r` may outlive the scope that allocated it. */
-/* MOJO_RANGE_MAGIC is defined in fire_runtime.h (the inline
- * mojo_list_get_int_fast must recognize the tag). */
-typedef struct {
-    int64_t magic;   /* aliases MojoList.data */
-    int64_t len;     /* aliases MojoList.len: exact count, or -1 (overflow) */
-    int64_t cap;     /* aliases MojoList.cap: len when it fits, else 0 */
-    int64_t start;   /* word: plain int64, or an 'I' box */
-    int64_t stop;    /* word */
-    int64_t step;    /* word, never 0 */
-    int64_t count;   /* word: the exact element count */
-} MojoRange;
-static _PtrReg _reg_range;
-static int _range_is_lazy_ptr(const void *p)
-{
-    return p && _pr_has(&_reg_range, (uint64_t)(uintptr_t)p);
-}
-int mojo_is_lazy_range(int64_t w)
-{
-    if (w < 65536) return 0;
-    return _pr_has(&_reg_range, (uint64_t)w);
-}
-/* Defined with the range family further below, beside the bignum helpers
- * they need; declared here so the list entry points above them can ask. */
-void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step);
-int64_t mojo_range_len(void *r);
-int64_t mojo_range_get(void *r, int64_t i);
-int mojo_range_truthy(void *r);
-static int _range_contains_word(void *r, int64_t v);
-static int _range_contains_double(void *r, double dv);
-static int64_t _range_index_of_word(void *r, int64_t v);
-static int64_t _range_index_of_double(void *r, double dv);
-static int _range_eq_lazy(MojoList *a, MojoList *b);
-static char *_range_repr_lazy(MojoList *l);
-static MojoList *_range_materialize(MojoList *l);
-static MojoList *_range_slice_lazy(void *r, int has_start, int64_t start,
-                                   int has_stop, int64_t stop, int64_t step);
-
 static int64_t _norm_idx(MojoList *l, int64_t i);
 
 static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind);
@@ -2815,9 +2283,6 @@ static MojoClassRec *_class_find(int64_t tag);
 int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
 {
     if (!l) return 0;
-    /* A lazy range's elements are ints by construction, so the bare word
-     * `mojo_range_get` answers is exactly what an int slot returns below. */
-    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
     int64_t idx = _norm_idx(l, i);
     if (idx < 0 || idx >= l->len) {
         /* A source-level subscript of a kinded list (`*args`, a hetero
@@ -2896,32 +2361,6 @@ static int64_t _int_slot_word(int64_t v)
     return v;
 }
 
-/* The zero int as a TAGGED word: the same one-shared-box rule as
- * `mojo_box_none` (see it below) and for the same reason. A 'v' box always
- * carries bits 0 and kind 'v', is never mutated after creation, and may
- * escape into a local, so ONE cell serves every list's every zero slot.
- *
- * The box cache on the list's kinds row is freed with the list, but the boxes
- * themselves are immortal -- they are registered as box words (`_reg_box`), so
- * a box handed out can never dangle. A per-(list, slot) zero box therefore
- * leaked 32 B for every list that was read through this entry point and then
- * destroyed: 200k iterations of `for x in a: t += x` over a six-int list
- * starting at 0 held 6.4 MB of dead boxes plus the GC table that tracked them
- * (gimplerunner gimple_solver_callee_summaries_iteration_sibling_loops). */
-static int64_t _box_zero_word(void)
-{
-    static int64_t zero_word;
-    if (zero_word) return zero_word;
-    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
-    if (!bx) return 0;
-    bx->magic = MOJO_BOX_MAGIC;
-    bx->bits = 0;
-    bx->kind = 'v';
-    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
-    zero_word = (int64_t)(uintptr_t)bx;
-    return zero_word;
-}
-
 /* `mojo_list_get_boxed` for a CODEGEN consumer: every slot comes back as a
  * tagged word, including an int slot, which the plain read leaves bare. The
  * codegen marks exactly these results "may be a box", so every consumer of
@@ -2930,10 +2369,6 @@ static int64_t _box_zero_word(void)
 int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
 {
     if (!l) return 0;
-    /* As in mojo_list_get_boxed: every element is an int, and the bare
-     * word is the tagged answer for an int slot (the zero-boxing there
-     * disambiguates a None slot, which a range can never hold). */
-    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
     int64_t idx = _norm_idx(l, i);
     if (idx < 0 || idx >= l->len)
         return mojo_list_get_boxed(l, i);      /* raises IndexError */
@@ -2953,7 +2388,7 @@ int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
          * a list of lambdas stores a function pointer in an int slot, and
          * boxing it handed `mojo_fnptr_call_N` the box (SIGBUS,
          * funcs/07_lambda_in_list). */
-        if (v == 0) return _box_zero_word();
+        if (v == 0) return _slot_box_cached(l, idx, 'v');
         return v;
     }
     return mojo_list_get_boxed(l, i);
@@ -2994,13 +2429,6 @@ int64_t mojo_list_get_untyped_keep_none(MojoList *l, int64_t i)
     return w;
 }
 
-/* Both untyped reads from ONE load: the subscript arm used to call
- * mojo_list_get_untyped AND mojo_list_get_untyped_keep_none on the same
- * slot -- two bounds checks and two slot-kind reads per element. It now
- * loads the keep-None word once and derives the plain untyped word
- * with the header inline mojo_word_untyped_from_keep (see the header
- * for why no out-param pair helper). */
-
 /* A double travels as its IEEE-754 BITS inside an int64_t — in a list slot
    (mojo_list_get_double), in a box (mojo_box_double below), and in the
    int64_t the homogenized `mojo_fnptr_call_N` helpers return for a callable
@@ -3034,17 +2462,6 @@ int64_t mojo_float_to_bits(float v) {
     return (int64_t)w;
 }
 
-/* The 16-bit pattern of a narrow float. Both `__fp16` (as `_Float16`, GCC >= 12)
- * and `__bf16` are two bytes, so the low half of the word is the whole value. */
-static int64_t mojo_narrow_float_bits16(const void *p) {
-    uint16_t w;
-    memcpy(&w, p, sizeof(w));
-    return (int64_t)w;
-}
-
-int64_t mojo_half_to_bits(mojo_fp16_param_t v) { return mojo_narrow_float_bits16(&v); }
-int64_t mojo_bfloat16_to_bits(__bf16 v) { return mojo_narrow_float_bits16(&v); }
-
 /* The box read as a double. A value that is NOT a box — or a box of a kind
  * that is not a double's — comes back as its own numeric value, not 0: the
  * codegen marks a whole READ SITE as possibly boxed (the runtime decides per
@@ -3052,20 +2469,10 @@ int64_t mojo_bfloat16_to_bits(__bf16 v) { return mojo_narrow_float_bits16(&v); }
  * too — and promoting an int to a double is exactly what an operation with a
  * float operand already does to it. A non-double box unwraps to its raw word
  * first, which is what that same slot returned before it was boxed at all. */
-/* Defined with the bignum helpers below; `mojo_box_double` needs it for an
- * 'I' box, whose `bits` is the limb vector, not a number. */
-struct MojoBigInt;
-static double _bi_to_double(const struct MojoBigInt *a);
-
 double mojo_box_double(int64_t v)
 {
     if (!mojo_is_boxed(v)) return (double)v;
     MojoBox *bx = (MojoBox *)(intptr_t)v;
-    /* An unbounded int: `bits` is its limb vector, and `(double)bits`
-     * read the POINTER as a number — `float(2**100)` answered a heap
-     * address's decimal. Convert the integer exactly instead. */
-    if (bx->kind == 'I')
-        return _bi_to_double((struct MojoBigInt *)(intptr_t)bx->bits);
     if (bx->kind != 'd' && !(bx->kind >= 'A' && bx->kind <= 'G'))
         return (double)bx->bits;
     return mojo_double_from_bits(bx->bits);
@@ -3345,27 +2752,6 @@ int64_t mojo_box_from_bytes(void *b)
     return (int64_t)(uintptr_t)bx;
 }
 
-/* A struct instance in a TAGGED word: kind 'o', bits = the instance pointer. The
- * consumer's class-pattern test and attribute reads go through
- * mojo_box_ptr_word; the box itself is never dereferenced as a struct. */
-int64_t mojo_box_from_ptr(int64_t p)
-{
-    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
-    if (!bx) return p;
-    bx->magic = MOJO_BOX_MAGIC;
-    bx->bits = p;
-    bx->kind = 'o';
-    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
-    return (int64_t)(uintptr_t)bx;
-}
-
-int64_t mojo_box_ptr_word(int64_t w)
-{
-    if (!mojo_is_boxed(w)) return w;
-    MojoBox *bx = (MojoBox *)(intptr_t)w;
-    return bx->kind == 'o' ? bx->bits : w;
-}
-
 /* None in a TAGGED word (a generator that yields None beside values, read by a
  * for loop): the one kind-'n' box, allocated once and shared, so a generator
  * yielding None in a loop does not grow the box registry per yield.
@@ -3411,21 +2797,7 @@ int64_t mojo_box_none(void)
  * undescribed string slot. */
 static char _slot_kind_derive(int64_t w, char prior)
 {
-    /* Classify the WORD; use `prior` only for a word this cannot name.
-     *
-     * `prior` is the list's STATIC element kind -- the one kind a uniform
-     * list has -- and a heterogeneous list does not have one. Codegen's
-     * `_elem_types` for `xs = []; xs.append(1); xs.append("two");
-     * xs.append([4, 5])` answers 'MojoList *', so the old "trust a non-'i'
-     * prior for every slot" rule labelled the int slot 0 as 'l' the moment
-     * the all-'i' row was pruned and this re-derived it (the kinds-aware
-     * repr then dereferenced slot 0 as a MojoList -- the SIGSEGV in
-     * containers/07's first print). A small word that is none of the pointer
-     * kinds below IS an int whatever `prior` says; the `<= 65536` threshold
-     * is the same one the repr walkers use to tell a pointer from a scalar.
-     * A 0 is the ambiguous None/int word and a large unclassifiable word (a
-     * struct pointer, a raw int) both keep `prior`. For `prior == 'i'` this
-     * is byte-for-byte the old answer, so a uniform list is unchanged. */
+    if (prior != 'i') return prior;
     if (w == 0) return prior;
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
@@ -3441,12 +2813,9 @@ static char _slot_kind_derive(int64_t w, char prior)
     }
     if (mojo_boxed_is_str(w)) return 'p';
     if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
-    if (mojo_is_registered_list(w) || mojo_is_lazy_range(w)) return MOJO_KIND_LIST;
-    if ((uint64_t)w <= 0x10000) return 'i';
+    if (mojo_is_registered_list(w)) return MOJO_KIND_LIST;
     return prior;
 }
-
-static void _list_raw_push(MojoList *l, int64_t raw);
 
 static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
 {
@@ -3465,7 +2834,7 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
      * no description, so it creates no row: the list stays all-int. */
     _KindRow *cur = _kinds_row(addr);
     if (kind == 'i' && prior == 'i' && !(cur && cur->kinds)) {
-        _list_raw_push(l, raw);
+        mojo_list_append_int(l, raw);
         return;
     }
     int fresh = 0;
@@ -3497,73 +2866,43 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
     }
     buf[n] = kind;
     buf[n + 1] = '\0';
-    _list_raw_push(l, raw);
+    mojo_list_append_int(l, raw);
     r->kinds = buf;
     r->owned = 2;
     /* A string of 'i's only (an 'i' onto an empty list) is the fallback. */
     _kinds_prune(addr);
 }
 
-/* The slot word and kind a TAGGED word `w` stores under in a list: a box
- * stores its payload bits under its own kind (a None box stores the 0
- * word nobody reads), a bare registered str/bytes/list word stores
- * itself under that container's kind, anything else is the int word
- * itself under 'i'. Shared by `mojo_list_append_word` (append) and
- * `mojo_list_set_word` (subscript store) so the two spellings of "store
- * this word in a list" stamp the same byte for the same word — one
- * classification, written once. */
-static char _word_slot_store(int64_t w, int64_t *raw)
+void mojo_list_append_word(MojoList *l, int64_t w)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
         switch (bx->kind) {
-            case 'd': *raw = bx->bits; return 'd';
-            case 'p': *raw = bx->bits; return 'p';
-            case 'b': *raw = bx->bits; return MOJO_KIND_BOOL;
+            case 'd': _list_word_push(l, 'd', bx->bits, 'i'); return;
+            case 'p': _list_word_push(l, 'p', bx->bits, 'i'); return;
+            case 'b': _list_word_push(l, MOJO_KIND_BOOL, bx->bits, 'i'); return;
             /* A None box (mojo_box_none): a slot of kind 'n' whose raw value
              * is ignored -- the same shape `None` takes in every other list. */
-            case 'n': *raw = 0; return MOJO_KIND_NONE;
-            case 's': *raw = bx->bits; return MOJO_KIND_BYTES;
+            case 'n': _list_word_push(l, MOJO_KIND_NONE, 0, 'i'); return;
+            case 's': _list_word_push(l, MOJO_KIND_BYTES, bx->bits, 'i'); return;
             /* A list/tuple box (`mojo_box_from_list`): the slot IS that nested
              * container, so it takes the container kind — not the int word,
              * which is the pointer and printed as a decimal address. */
-            case 'l': *raw = bx->bits; return MOJO_KIND_LIST;
+            case 'l': _list_word_push(l, MOJO_KIND_LIST, bx->bits, 'i'); return;
             /* An unbounded int slot holds the BOX (under 'i', the kind whose
              * renderer asks the box), not the limb vector's address. */
-            case 'I': *raw = (int64_t)(intptr_t)bx; return 'i';
-            default:  *raw = bx->bits; return 'i';
+            case 'I': _list_word_push(l, 'i', (int64_t)(intptr_t)bx, 'i'); return;
+            default:  _list_word_push(l, 'i', bx->bits, 'i'); return;
         }
     }
-    if (mojo_boxed_is_str(w)) { *raw = w; return 'p'; }
+    if (mojo_boxed_is_str(w)) { _list_word_push(l, 'p', w, 'i'); return; }
     /* a bytes object is a pointer too, but not a str: its own slot kind, so the
      * list reads and prints it as bytes (not as its address, an int) */
-    if (mojo_is_registered_bytes(w)) { *raw = w; return MOJO_KIND_BYTES; }
+    if (mojo_is_registered_bytes(w)) { _list_word_push(l, MOJO_KIND_BYTES, w, 'i'); return; }
     /* a list (or tuple) pointer is a nested container: its own kind, so the element is read and
-     * printed as that container (`[1, 2]` inside `([1, 2], 0)`), not as its address, an int.
-     * A lazy range value is the same shape — a range inside a list prints
-     * `range(...)`, not the record's address decimal. */
-    if (mojo_is_registered_list(w) || mojo_is_lazy_range(w)) { *raw = w; return MOJO_KIND_LIST; }
-    /* A registered SET is a container too, and a set has no slot kind of its
-     * own. It takes the OBJECT kind: "kind unknown, dispatch on the VALUE",
-     * which mojo_repr_slot_kind hands to mojo_repr_word -> mojo_repr_boxed, the
-     * arm that renders the set from its elements. Left as 'i' it printed the
-     * set's address in a tuple (`(4379077200, 'f1')` for `(s, 'f1')`), the same
-     * defect a generator's yielded set had before mojo_cstr_or_int_str learned
-     * the set arm. Its raw word is the set pointer, which a reader of an 'o'
-     * slot takes bare, as it does an 'i' slot. */
-    if (mojo_is_registered_set(w)) { *raw = w; return MOJO_KIND_OBJ; }
-    /* A registered DICT is the same case: no slot kind of its own, so it takes
-     * the OBJECT kind and mojo_repr_boxed renders it from its entries. Left as
-     * 'i' (or 'l', its slot_kind_byte letter) it printed the dict's address. */
-    if (mojo_is_registered_dict(w)) { *raw = w; return MOJO_KIND_OBJ; }
-    *raw = w; return 'i';
-}
-
-void mojo_list_append_word(MojoList *l, int64_t w)
-{
-    int64_t raw;
-    char kind = _word_slot_store(w, &raw);
-    _list_word_push(l, kind, raw, 'i');
+     * printed as that container (`[1, 2]` inside `([1, 2], 0)`), not as its address, an int */
+    if (mojo_is_registered_list(w)) { _list_word_push(l, MOJO_KIND_LIST, w, 'i'); return; }
+    _list_word_push(l, 'i', w, 'i');
 }
 
 /* A string slot appended under the 'p' kind: the codegen KNOWS this slot is a string (a literal or a
@@ -3671,7 +3010,7 @@ int64_t mojo_int_of_word(int64_t w)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'd') return mojo_int_of_double(mojo_box_double(w));
+        if (bx->kind == 'd') return (int64_t)mojo_box_double(w);
         if (bx->kind == 'i') return w;
         /* An unbounded int is already an int: `int(big)` is itself. */
         if (bx->kind == 'I') return w;
@@ -4063,22 +3402,6 @@ static char *_bi_str(const MojoBigInt *a)
     return buf;
 }
 
-/* float(bigint): the correctly rounded double of the exact integer. Going
- * through the exact decimal spelling makes the rounding strtod's —
- * correctly rounded on every libc this targets — where a Horner
- * accumulation in double would be off by ulps (`float(2**100)` must be
- * exactly `2.0**100`: it is one membership test away). Overflow is
- * CPython's OverflowError, not inf. */
-static double _bi_to_double(const MojoBigInt *a)
-{
-    char *s = _bi_str(a);
-    double v = strtod(s, NULL);
-    free(s);
-    if (isinf(v))
-        mojo_raise_overflow_error((char *)"int too large to convert to float");
-    return v;
-}
-
 /* Parse `[+-]?[0-9](_?[0-9])*` with surrounding whitespace, Python's int(str)
  * rules for the shapes the compiler accepts; NULL with *ok = 0 otherwise. */
 static MojoBigInt *_bi_from_str(const char *s, int *ok)
@@ -4117,9 +3440,6 @@ static int _box_spelled_by_kind(int64_t v);
 /* Defined beside the transient-key pool far below; the dict key domain asks it
  * whether a key's text came from the INT-key conversion (strings/19). */
 static int _key_is_int_text(const char *p);
-/* ...and whether that integer text came from a BOOL key object, so the slot
- * can remember the key is True/False rather than 1/0. */
-static int _key_is_bool_text(const char *p);
 
 /* The BigInt a word stands for: its own vector for an 'I' box, else the word as
  * an int64. NULL only on allocation failure. The 'I' vector is BORROWED —
@@ -4161,80 +3481,6 @@ static int64_t _bi_result(MojoBigInt *a)
     return w;
 }
 
-/* ── int(float): exact past ±2^63 ────────────────────────────────────────────
- *
- * Plan item 3 of bugs/CODEGEN_arbitrary_precision.md added the BigInt, but the
- * CONVERSION path still ran a C `(int64_t)` cast on the double. That cast is
- * undefined for a value outside the destination range, and both arm64 and
- * x86_64 implement it as a SATURATION trap: `int(1e300)` answered INT64_MAX
- * and `int(-1e300)` INT64_MIN with exit 0 — a plausible wrong value nothing
- * told the caller about (the 2026-12-07 coercion-site sweep, fixed
- * 2026-12-08). CPython
- * answers the double's EXACT integer value (1e300 is 301 digits), which is the
- * value a binary double really holds.
- *
- * A finite double is `mant * 2^shift` with `mant < 2^53` an exact integer. The
- * values that reach the bigint arm are outside ±2^63, so their unbiased
- * exponent is >= 63 > 52 and `shift` is POSITIVE: the fraction, if any, has
- * already been multiplied out — the exact value IS `mant << shift`. (The
- * in-range arm below truncates toward zero, which is where a fraction can
- * still be dropped.)
- *
- * inf and NaN have no integer value: CPython raises OverflowError and
- * ValueError respectively, and neither raise existed in the compiled path at
- * all, so `int(float("inf"))` answered INT64_MAX. */
-int64_t mojo_int_of_double(double v)
-{
-    if (isnan(v)) {
-        mojo_raise_value_error((char *)"cannot convert float NaN to integer");
-        return 0;  /* unreached */
-    }
-    if (isinf(v)) {
-        mojo_raise_overflow_error((char *)"cannot convert float infinity to integer");
-        return 0;  /* unreached */
-    }
-    /* `2^63` spelled as a double is exact, and the upper bound is EXCLUSIVE:
-     * INT64_MAX as a double is 2^63, so `v < 2^63` also admits every value
-     * that truncates into range, and `-2^63` (INT64_MIN) is inclusive. */
-    if (v >= -9223372036854775808.0 && v < 9223372036854775808.0)
-        return (int64_t)v;
-    {
-        uint64_t bits;
-        int neg, e, shift;
-        uint64_t mant, u;
-        MojoBigInt *a;
-        memcpy(&bits, &v, sizeof bits);
-        neg = (int)(bits >> 63);
-        e = (int)((bits >> 52) & 0x7ff);
-        /* e is 1..2046 here (0 would be a subnormal, < 2^-1022, never outside
-         * int64; 2047 is inf/NaN, handled above). */
-        mant = (1ULL << 52) | (bits & 0xfffffffffffffULL);
-        shift = e - 1075;                 /* unbiased exponent - 52 */
-        a = _bi_new(3);
-        if (!a) {
-            mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
-            return 0;  /* unreached */
-        }
-        u = mant;
-        while (u) { a->d[a->n++] = (int64_t)(u % 1000000000ULL); u /= 1000000000ULL; }
-        a->sign = a->n ? 1 : 0;
-        if (shift > 0) {
-            MojoBigInt *sh = _bi_shl(a, shift);
-            _bi_free(a);
-            a = sh;
-        } else if (shift < 0) {
-            /* Unreachable for the values this arm admits (see above); kept so
-             * a future relaxation of the bound cannot shift by a negative. */
-            MojoBigInt *sh = _bi_sar(a, -shift);
-            _bi_free(a);
-            a = sh;
-        }
-        if (!a) return 0;
-        if (a->sign && neg) a->sign = -1;
-        return _bi_result(a);
-    }
-}
-
 /* See the header. The shared kind-'n' box is the only word that IS None when
  * it is still boxed; a bare word cannot say so (an int 0 has the same bits). */
 int mojo_word_is_none(int64_t v);
@@ -4261,61 +3507,6 @@ int64_t mojo_unbox_plain(int64_t v)
     return v;
 }
 
-/* `mojo_unbox_plain` for a word read out of a container whose slot KIND is a
- * runtime fact (`mojo_list_get_boxed`), except that a None box STAYS a box.
- *
- * The flattening above is right for a plain local (`if x:`, passing `x` to a
- * user function, `x == 0` all want the 0/1 words), but it loses the only
- * representation of None. The `for x in <kinded list>:` binder already keeps
- * the boxed word and lets every consumer dispatch by kind; destructuring
- * (`a, b = row`) goes through the binder that normalises, so a None element
- * came back as the integer 0 and `print(a)` spelled `0` where CPython spells
- * `None`. Keeping exactly the 'n' box (and unboxing every other kind as
- * before) is the smallest rule that makes both spellings agree: a None box is
- * falsy to `mojo_truthy_word`, `mojo_word_is_none` answers it, and
- * `mojo_repr_boxed` spells it `None`. */
-int64_t mojo_unbox_keep_none(int64_t v)
-{
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'n') return v;
-    return mojo_unbox_plain(v);
-}
-
-/* `mojo_unbox_keep_none` for a CALL argument read out of a kind-carrying
- * container. `mojo_unbox_plain`'s flattening is right for a plain local, but a
- * None or bool box is the only spelling that scrutineers of the value's KIND
- * can tell from the integer 0/1: `mojo_repr_boxed` spells them `None`/`True`/
- * `False`, and `mojo_word_is_none`/`mojo_word_is_bool` answer only for the
- * box. A direct literal argument already reaches the callee as that box (the
- * literal's own lowering boxes it), so keeping the two kinds here makes a
- * spread element (`f(*(None, False))`) and a local-tuple element (`f(*t)`)
- * print what the direct call prints. Every other kind flattens exactly as
- * before: an int slot is a bare word already, and a `char *`/container slot
- * must reach a plain-word parameter as its payload, not its box. */
-int64_t mojo_unbox_keep_none_bool(int64_t v)
-{
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'b') return v;
-    return mojo_unbox_keep_none(v);
-}
-
-/* The payload of a word stored into a POINTER-typed struct field through the
- * generic `setattr(obj, name, value)` dispatch (`_mojo_setattr_<S>`). That call
- * site cannot know the field's C type, so it hands the value over as a tagged
- * word: a `list` value is the kind-'l' BOX around the `MojoList *`, and storing
- * the box where the field is a `MojoList *` made every later typed read of the
- * field (`for e in node.elements`, `node.elifs[i]`) index the box header (its
- * magic word) as the list's data pointer -- a SIGSEGV inside the self-hosted
- * compiler's own AST rewrites (`coro._rewrite_expr`'s `setattr(node, k, [...])`).
- * A None box is the NULL pointer; a double box (a type error for a pointer
- * field) is left alone. */
-int64_t mojo_unbox_ptr(int64_t v)
-{
-    if (!mojo_is_boxed(v)) return v;
-    MojoBox *bx = (MojoBox *)(intptr_t)v;
-    if (bx->kind == 'n') return 0;
-    if (bx->kind == 'd') return v;
-    return bx->bits;
-}
-
 int mojo_word_is_none(int64_t v)
 {
     if (!mojo_is_boxed(v)) return 0;
@@ -4340,46 +3531,25 @@ int mojo_word_is_bool(int64_t v, int64_t want)
 
 /* Sets the TypeError slots (tag, message, object) for `detail` WITHOUT
  * raising. Both the raising TypeError helpers and the pending-flag guards
- * below share it, so the message and tag have one definition. The stored
- * text is the bare detail (`str(e)`); the uncaught form's class prefix is
- * rebuilt from the tag by `mojo_raise`'s printer. */
+ * below share it, so the message and tag have one definition. */
 static void _mojo_type_error_set(const char *detail)
 {
-    char *heap_msg = strdup(detail ? detail : "?");
+    char msg[256];
+    snprintf(msg, sizeof msg, "TypeError: %s", detail ? detail : "?");
+    char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_TYPEERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
 }
 
-/* CPython's TypeError wording splits by operator class: arithmetic (`+ - *
- * / // % **`) says `unsupported operand type(s) for +: 'NoneType' and
- * 'int'`, while the four ORDERING comparisons (`< <= > >=`) say
- * `'<' not supported between instances of 'NoneType' and 'int'`. The op text
- * is the only thing that tells the classes apart, so the class is read from
- * it here -- one definition of the wording, and no caller can pair an op with
- * the wrong one. `==`/`!=` never reach the guard: CPython answers them for
- * None (False/True) instead of raising. */
-static int _mojo_op_is_ordering(const char *op)
-{
-    if (!op) return 0;
-    return !strcmp(op, "<") || !strcmp(op, "<=")
-        || !strcmp(op, ">") || !strcmp(op, ">=");
-}
-
-/* The None check behind the guards: 1 (with the TypeError slots set) when
- * `v` is the None box, 0 for every other word. The detail names the operator
- * and the two types in CPython's order, in the wording its operator class
- * uses (see _mojo_op_is_ordering). */
+/* The None check behind the arithmetic guards: 1 (with the TypeError slots
+ * set) when `v` is the None box, 0 for every other word. The detail names the
+ * operator and the two types in CPython's order. */
 static int _mojo_none_arith_check(int64_t v, const char *op, const char *other, int none_is_left)
 {
     if (!mojo_word_is_none(v)) return 0;
     char m[128];
-    if (_mojo_op_is_ordering(op)) {
-        if (none_is_left)
-            snprintf(m, sizeof m, "'%s' not supported between instances of 'NoneType' and '%s'", op, other);
-        else
-            snprintf(m, sizeof m, "'%s' not supported between instances of '%s' and 'NoneType'", op, other);
-    } else if (none_is_left)
+    if (none_is_left)
         snprintf(m, sizeof m, "unsupported operand type(s) for %s: 'NoneType' and '%s'", op, other);
     else
         snprintf(m, sizeof m, "unsupported operand type(s) for %s: '%s' and 'NoneType'", op, other);
@@ -4387,10 +3557,9 @@ static int _mojo_none_arith_check(int64_t v, const char *op, const char *other, 
     return 1;
 }
 
-/* See the header. A possibly-boxed operand of a binary operator: a None box
- * has no numeric kind, so CPython raises TypeError where the unwrap would
- * compute with its word (0) or compare against it. Any other word comes back
- * unchanged. */
+/* See the header. Arithmetic on a possibly-boxed operand: a None box has no
+ * numeric kind, so CPython raises TypeError where the unwrap would compute
+ * with its word (0). Any other word comes back unchanged. */
 int64_t mojo_none_arith_guard(int64_t v, const char *op, const char *other, int none_is_left)
 {
     if (_mojo_none_arith_check(v, op, other, none_is_left)) mojo_raise();
@@ -4437,10 +3606,6 @@ int64_t mojo_none_unary_guard_pending(int64_t v, const char *op)
 int mojo_truthy_word(int64_t w)
 {
     if (w == 0) return 0;
-    /* A lazy range's truth is its exact count being non-zero — asked of
-     * the count word directly, because `mojo_list_len` on an overflow
-     * count raises, and CPython's `bool(range(2**100))` is True. */
-    if (mojo_is_lazy_range(w)) return mojo_range_truthy((void *)(intptr_t)w);
     if (mojo_is_registered_list(w)) return mojo_list_len((MojoList *)(intptr_t)w) != 0;
     if (mojo_is_registered_dict(w)) return mojo_dict_len((MojoDict *)(intptr_t)w) != 0;
     if (mojo_is_registered_set(w)) return mojo_set_len((MojoSet *)(intptr_t)w) != 0;
@@ -4488,41 +3653,27 @@ int mojo_truthy_word(int64_t w)
  * int/boxed repr asks these before it spells a word as digits. Gated by
  * `_mojo_tagged_addr_ok` (a live, aligned heap block), so an ordinary integer
  * never reaches a hook. */
-/* One table of per-word struct hooks: a translation unit registers a
- * `_mojo_try_*_struct` for the structs it owns, and the runtime asks every
- * registered hook until one answers. Two tables share the one implementation:
- * the repr table (`mojo_register_struct_repr`) and the str table
- * (`mojo_register_struct_str`, `str()` of a struct word consults the owner's
- * `__str__`). Each hook returns NULL for a word whose type tag it does not
- * recognise, and an owned string otherwise. */
-typedef struct { char *(**fns)(int64_t); int n, cap; } _StructHookTable;
-static _StructHookTable _repr_struct_hooks = {0, 0, 0};
-static _StructHookTable _str_struct_hooks = {0, 0, 0};
-static void _struct_hook_add(_StructHookTable *t, char *(*fn)(int64_t))
+static char *(**_struct_repr_hooks)(int64_t) = 0;
+static int _n_struct_repr_hooks = 0, _cap_struct_repr_hooks = 0;
+void mojo_register_struct_repr(char *(*fn)(int64_t))
 {
-    for (int i = 0; i < t->n; i++) if (t->fns[i] == fn) return;
-    if (t->n == t->cap) {
-        t->cap = t->cap ? t->cap * 2 : 16;
-        t->fns = (char *(**)(int64_t))realloc((void *)t->fns, (size_t)t->cap * sizeof *t->fns);
+    for (int i = 0; i < _n_struct_repr_hooks; i++) if (_struct_repr_hooks[i] == fn) return;
+    if (_n_struct_repr_hooks == _cap_struct_repr_hooks) {
+        _cap_struct_repr_hooks = _cap_struct_repr_hooks ? _cap_struct_repr_hooks * 2 : 16;
+        _struct_repr_hooks = (char *(**)(int64_t))realloc(
+            (void *)_struct_repr_hooks, (size_t)_cap_struct_repr_hooks * sizeof *_struct_repr_hooks);
     }
-    t->fns[t->n++] = fn;
+    _struct_repr_hooks[_n_struct_repr_hooks++] = fn;
 }
-static char *_struct_hook_try(_StructHookTable *t, int64_t v)
+static char *_mojo_try_struct_repr(int64_t v)
 {
-    if (t->n == 0 || !_mojo_tagged_addr_ok(v)) return 0;
-    for (int i = 0; i < t->n; i++) {
-        char *r = t->fns[i](v);
+    if (_n_struct_repr_hooks == 0 || !_mojo_tagged_addr_ok(v)) return 0;
+    for (int i = 0; i < _n_struct_repr_hooks; i++) {
+        char *r = _struct_repr_hooks[i](v);
         if (r) return r;
     }
     return 0;
 }
-void mojo_register_struct_repr(char *(*fn)(int64_t)) { _struct_hook_add(&_repr_struct_hooks, fn); }
-void mojo_register_struct_str(char *(*fn)(int64_t)) { _struct_hook_add(&_str_struct_hooks, fn); }
-static char *_mojo_try_struct_repr(int64_t v) { return _struct_hook_try(&_repr_struct_hooks, v); }
-/* str() of a word that is a registered STRUCT pointer whose owner answers
- * through its `__str__`, or NULL. Owned: the generated `_mojo_dispatch_str`
- * returns it as its own result. */
-char *mojo_str_struct_word(int64_t v) { return _struct_hook_try(&_str_struct_hooks, v); }
 
 /* repr() of a word that is a registered STRUCT pointer, or NULL: the public face of
  * `_mojo_try_struct_repr` for the generated dict walker, whose kind-0 slot may hold a
@@ -4556,14 +3707,8 @@ char *mojo_repr_box(int64_t v)
     }
 }
 
-static char *_mojo_repr_dict_words(MojoDict *d);
-
 char *mojo_repr_boxed(int64_t v)
 {
-    /* A builtin type handle (a `type(x)` answer held in a word): CPython's
-     * `<class 'NAME'>`, a fresh block -- the same ownership the box arms
-     * below hand their callers. */
-    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
     /* A registered LIST is a container, not an integer: a value of
      * compile-time-unknown kind holding one (a compiled generator's
      * yielded word, a dict slot) must render as the list/tuple it is.
@@ -4589,24 +3734,14 @@ char *mojo_repr_boxed(int64_t v)
         for (int64_t oi = 0; oi < st->used; oi++) {
             int64_t i = order[oi];
             if (oi > 0) acc = mojo_str_cat_free(acc, ", ");
-            /* each element by ITS tag: 0 an int, 2 bytes, 4 a struct value,
-             * 3 None, otherwise a string */
+            /* each element by ITS tag: 0 an int, otherwise a string (quoted) */
             char *el = st->slots[i].tag == 0 ? mojo_repr_int(st->slots[i].val_i)
-                     : st->slots[i].tag == 2 ? mojo_set_bytes_slot_repr(st->slots[i].val_s)
-                     : st->slots[i].tag == 4 ? mojo_set_struct_slot_repr(st, i)
-                     : st->slots[i].tag == 3 ? strdup("None")
                                              : mojo_repr_str(st->slots[i].val_s);
             acc = mojo_str_cat_free(acc, el);
         }
         free(order);
         return mojo_str_cat_free(acc, "}");
     }
-    /* A registered DICT travels the same way (`_word_slot_store` gives it the
-     * OBJECT kind): rendered from its entries, not its address. The generated
-     * `_mojo_repr_dict` is the typed path; this is the word path a tuple or a
-     * generator's tuple reaches with no static type to call it through. */
-    if (mojo_is_registered_dict(v))
-        return _mojo_repr_dict_words((MojoDict *)(intptr_t)v);
     if (mojo_is_boxed(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
         switch (bx->kind) {
@@ -4807,17 +3942,14 @@ static int _mojo_ptr_shaped(int64_t addr) {
  *
  * Both requirements are what a C string LITERAL fails and a struct pointer
  * never does, which is exactly why mojo_boxed_is_str must not call this. */
-/* Is `u` inside a PT_LOAD segment of a loaded image? Used only by
- * _mojo_heap_block_size, to keep glibc's malloc_usable_size off addresses that
- * are not heap blocks: it reads the chunk header at p-8, so it can fault or
- * return garbage on a .rodata literal. This is a SAFETY guard for the size
- * API, never a classifier: it does not answer "is this a string". A bare
- * integer that falls inside an image's address span is an integer
- * (mojo_boxed_is_str; the range-based string test that used to live here
- * classified such integers as strings). Mach-O needs no such guard, because
- * malloc_size returns 0 for any non-heap pointer. */
+/* Is `u` inside a segment of a loaded image? Used to keep the size API off
+ * addresses that are not heap blocks. Mach-O (macOS): `malloc_size` returns 0
+ * for a non-heap pointer, so only the read-only string sections matter, and
+ * those are what `ro_only` asks for. ELF (Linux): glibc's `malloc_usable_size`
+ * reads the chunk header at p-8 and so can fault or return garbage on a
+ * .rodata literal; there every PT_LOAD of every image is checked. */
 #if defined(__linux__)
-struct _mojo_img_probe { uint64_t u; int hit; };
+struct _mojo_img_probe { uint64_t u; int ro_only; int hit; };
 static int _mojo_img_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
 {
     struct _mojo_img_probe *p = (struct _mojo_img_probe *)data;
@@ -4825,19 +3957,204 @@ static int _mojo_img_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
         if (ph->p_type != PT_LOAD) continue;
+        if (p->ro_only && (ph->p_flags & PF_W)) continue;
         uint64_t lo = (uint64_t)info->dlpi_addr + ph->p_vaddr;
         if (p->u >= lo && p->u < lo + ph->p_memsz) { p->hit = 1; return 1; }
     }
     return 0;
 }
+#endif
 
-static int _mojo_in_static_image(uint64_t u)
+#if defined(__APPLE__)
+/* BUG-2026-036 memoization: the non-executable `__TEXT` ranges of every
+ * loaded image, snapshotted ONCE instead of re-walked per call.
+ *
+ * The walk this replaces ran `_dyld_image_count()` + per-image
+ * `_dyld_get_image_header`/`_dyld_get_image_vmaddr_slide` (the dyld loader
+ * read-lock + shared-cache image lookup the autotest crawl's stack sample
+ * named) + every image's load commands + each `__TEXT`'s sections, for EVERY
+ * `mojo_boxed_is_str` operand check — ~5.2 µs per dynamic word op on
+ * address-shaped operands (game: `blocks_base + offset`, corpus case24),
+ * with the loader lock serializing concurrent threads on top.
+ *
+ * The snapshot is exactly the old answer, precomputed: per image, its
+ * `__TEXT` segment MINUS its executable sections (a string literal can land
+ * in any non-executable section of `__TEXT`, function text is excluded so a
+ * boxed function pointer is never a string — same rule as the walk, gaps
+ * included). Ranges are disjoint (image address spaces do not overlap) and
+ * sorted by `lo`, so the query is one binary search.
+ *
+ * Rebuild trigger: `_dyld_image_count()` differs from the snapshot's — a
+ * dlopen/dlclose between two checks (the dylib paths DO load images after
+ * launch) must not leave the new image's literals unclassifiable. The one
+ * shape this does not see is a dlclose+dlopen pair that leaves the count
+ * unchanged; the bug doc accepts that ("dyld images don't change after
+ * launch for this use"), and the stale ranges stay valid addresses either
+ * way — the failure would be a missed hit, never a wild one.
+ *
+ * The lock guards build-vs-query (a rebuild frees the old table) and is
+ * held across the whole query so a concurrent rebuild cannot swap the
+ * table mid-scan. An allocation failure mid-build keeps the previous table
+ * (best-effort: the walk's own failure mode was `return 0`), so a failed
+ * rebuild is retried on the next count mismatch, not latched. */
+typedef struct { uint64_t lo, hi; } _mojo_img_range;
+static _mojo_img_range *_mojo_img_ranges = NULL;
+static size_t _mojo_img_nranges = 0;
+static uint32_t _mojo_img_count_seen = 0xFFFFFFFFu;  /* sentinel: never built */
+static pthread_mutex_t _mojo_img_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int _mojo_img_range_cmp(const void *a, const void *b)
 {
-    struct _mojo_img_probe probe = { u, 0 };
+    uint64_t la = ((const _mojo_img_range *)a)->lo;
+    uint64_t lb = ((const _mojo_img_range *)b)->lo;
+    return (la < lb) ? -1 : (la > lb) ? 1 : 0;
+}
+
+/* Append one range; 0 on allocation failure (caller keeps the old table). */
+static int _mojo_img_append(_mojo_img_range **tbl, size_t *n, size_t *cap,
+                            uint64_t lo, uint64_t hi)
+{
+    if (hi <= lo) return 1;
+    if (*n == *cap) {
+        size_t nc = *cap ? *cap * 2 : 256;
+        _mojo_img_range *nt = realloc(*tbl, nc * sizeof(*nt));
+        if (!nt) return 0;
+        *tbl = nt;
+        *cap = nc;
+    }
+    (*tbl)[*n].lo = lo;
+    (*tbl)[*n].hi = hi;
+    (*n)++;
+    return 1;
+}
+
+/* Rebuild the table from scratch. MUST be called with _mojo_img_lock held.
+ * On any allocation failure the previous table is kept untouched. */
+static void _mojo_img_rebuild(uint32_t n_images)
+{
+    _mojo_img_range *tbl = NULL;
+    size_t n = 0, cap = 0;
+    int ok = 1;
+    for (uint32_t i = 0; i < n_images && ok; i++) {
+        const struct mach_header_64 *h =
+            (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!h) continue;
+        uint64_t slide = (uint64_t)_dyld_get_image_vmaddr_slide(i);
+        const struct load_command *lc = (const struct load_command *)(h + 1);
+        for (uint32_t c = 0; c < h->ncmds && ok; c++) {
+            if (lc->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *seg =
+                    (const struct segment_command_64 *)lc;
+                if (strcmp(seg->segname, "__TEXT") == 0) {
+                    uint64_t lo = seg->vmaddr + slide, hi = lo + seg->vmsize;
+                    /* The executable sections of this `__TEXT`, clamped to
+                     * the segment and sorted by lo (insertion sort: a handful
+                     * of entries per image), then the complement of their
+                     * union within [lo, hi) — the ranges a literal may land
+                     * in. Gaps between/around sections are part of the
+                     * complement, exactly as the walk's "in __TEXT, not in
+                     * code" test made them. */
+                    uint64_t *elo = NULL, *ehi = NULL;
+                    size_t ne = 0, ce = 0;
+                    for (uint32_t k = 0; k < seg->nsects; k++) {
+                        const struct section_64 *sec =
+                            (const struct section_64 *)(seg + 1) + k;
+                        uint32_t attr = sec->flags & SECTION_ATTRIBUTES;
+                        if (!(attr & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)))
+                            continue;
+                        uint64_t clo = sec->addr + slide, chi = clo + sec->size;
+                        if (chi <= lo || clo >= hi || clo == chi) continue;
+                        if (clo < lo) clo = lo;
+                        if (chi > hi) chi = hi;
+                        if (ne == ce) {
+                            ce = ce ? ce * 2 : 8;
+                            uint64_t *a = realloc(elo, ce * sizeof(*elo));
+                            uint64_t *b = realloc(ehi, ce * sizeof(*ehi));
+                            if (!a || !b) { free(a); free(b); ok = 0; break; }
+                            elo = a;
+                            ehi = b;
+                        }
+                        elo[ne] = clo;
+                        ehi[ne] = chi;
+                        ne++;
+                    }
+                    for (size_t x = 1; ok && x < ne; x++) {
+                        uint64_t vl = elo[x], vh = ehi[x];
+                        size_t y = x;
+                        while (y > 0 && elo[y - 1] > vl) {
+                            elo[y] = elo[y - 1];
+                            ehi[y] = ehi[y - 1];
+                            y--;
+                        }
+                        elo[y] = vl;
+                        ehi[y] = vh;
+                    }
+                    if (ok) {
+                        uint64_t cur = lo;
+                        for (size_t x = 0; x < ne && ok; x++) {
+                            if (elo[x] > cur)
+                                ok = _mojo_img_append(&tbl, &n, &cap, cur, elo[x]);
+                            if (ehi[x] > cur) cur = ehi[x];
+                        }
+                        if (ok && cur < hi)
+                            ok = _mojo_img_append(&tbl, &n, &cap, cur, hi);
+                    }
+                    free(elo);
+                    free(ehi);
+                }
+            }
+            lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+        }
+    }
+    if (!ok) {
+        /* Keep the previous table (NULL before the first successful build —
+         * the walk's own failure mode), and do NOT record the count: the
+         * next query retries. */
+        free(tbl);
+        return;
+    }
+    qsort(tbl, n, sizeof(*tbl), _mojo_img_range_cmp);
+    free(_mojo_img_ranges);
+    _mojo_img_ranges = tbl;
+    _mojo_img_nranges = n;
+    _mojo_img_count_seen = n_images;
+}
+#endif /* __APPLE__ */
+
+static int _mojo_in_static_image(uint64_t u, int ro_only)
+{
+#if defined(__APPLE__)
+    if (!ro_only) return 0;   /* malloc_size is safe on any address: no check needed */
+    /* A string literal can land in any non-executable section of __TEXT (ASan
+     * places one outside __cstring/__const), so the test is "inside the image's
+     * __TEXT segment and not inside one of its executable sections". Function
+     * text is excluded, so a boxed function pointer is never a string.
+     * Memoized (BUG-2026-036): the snapshot above is this exact test with
+     * the dyld walk precomputed — one count check (rebuild on change) plus
+     * one binary search over disjoint sorted ranges. */
+    pthread_mutex_lock(&_mojo_img_lock);
+    uint32_t n_img = _dyld_image_count();
+    if (n_img != _mojo_img_count_seen) _mojo_img_rebuild(n_img);
+    int hit = 0;
+    if (_mojo_img_nranges > 0) {
+        size_t a = 0, b = _mojo_img_nranges;
+        while (a < b) {
+            size_t m = a + (b - a) / 2;
+            if (_mojo_img_ranges[m].lo <= u) a = m + 1; else b = m;
+        }
+        if (a > 0 && u < _mojo_img_ranges[a - 1].hi) hit = 1;
+    }
+    pthread_mutex_unlock(&_mojo_img_lock);
+    return hit;
+#elif defined(__linux__)
+    struct _mojo_img_probe probe = { u, ro_only, 0 };
     dl_iterate_phdr(_mojo_img_phdr_cb, &probe);
     return probe.hit;
-}
+#else
+    (void)u; (void)ro_only;
+    return 0;
 #endif
+}
 
 /* Stack bounds detection for Linux. Reads /proc/self/maps once at startup
  * to find the stack mapping and caches its bounds. This is used to avoid
@@ -4906,7 +4223,7 @@ static size_t _mojo_heap_block_size(uint64_t u)
         return 0;
     }
     
-    if (_mojo_in_static_image(u)) return 0;
+    if (_mojo_in_static_image(u, 0)) return 0;
     /* Stack addresses: avoid calling malloc_usable_size on them. */
     if (_mojo_is_stack_addr(u)) return 0;
     /* String literals in .rodata are registered in _reg_str. They pass the
@@ -4940,15 +4257,6 @@ static int _mojo_tagged_addr_ok(int64_t addr)
      * crash). Reject them early. */
     if (_pr_has(&_reg_str, u)) return 0;
     if (_mojo_heap_block_size(u) < sizeof(int64_t)) return 0;
-#ifdef MOJO_GC
-    /* MOJO_GC_POISON=1: a block the collector swept holds 0xDD.. and is never reused, so a LIVE word that
-     * reaches it here is a premature free; die with the crash handler's backtrace at the first use. */
-    if (mojo_gc_poison_hit((const void *)u)) {
-        fprintf(stderr, "mojo-gc: use of a swept block %p, swept by collection #%llu, %zu usable bytes (premature free)\n",
-                (void *)u, mojo_gc_poison_gen((const void *)u, _mojo_heap_block_size(u)), (size_t)_mojo_heap_block_size(u));
-        abort();
-    }
-#endif
     return 1;
 }
 
@@ -5037,22 +4345,10 @@ int mojo_boxed_is_str(int64_t v) {
      * adding one kind now and the other two later is how the list-only version
      * shipped in the first place. */
     if (!(_mojo_ptr_shaped(v))) return 0;
-    /* A lazy range record is a live heap block too, so without its
-     * exclusion a `range(...)` word classified as a string and printed as
-     * the bytes of its own record (`1NGROJOM...`). It is a container, and
-     * the exclusion above is for containers of every kind. */
     if (mojo_is_registered_list(v) || mojo_is_registered_dict(v)
         || mojo_is_registered_set(v) || mojo_is_boxed(v)
-        || mojo_is_registered_bytes(v) || mojo_is_lazy_range(v)
-        || mojo_is_re_pattern(v) || mojo_is_re_match(v)
-        /* A builtin type handle names itself, whatever the live-block half
-         * below decides about its address: the handles are the constructors'
-         * own addresses (__TEXT) and static blocks (__DATA), neither a live
-         * allocation today, but this predicate's job is "is this a boxed
-         * string", and a handle is a different answer -- the same reason the
-         * containers above are excluded here, stated before the shape test
-         * can change its mind about them. */
-        || mojo_is_builtin_type(v)) return 0;
+        || mojo_is_registered_bytes(v)
+        || mojo_is_re_pattern(v) || mojo_is_re_match(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
      * is one, and a registered non-heap string is the codegen's `__rodata`
@@ -5063,18 +4359,10 @@ int mojo_boxed_is_str(int64_t v) {
      * existed the predicate was the RANGE test alone, so `d[3000000000] = 1`
      * read address 3000000000 as a `char *` and segfaulted; see
      * `_reg_str`'s comment for why a shape/alignment test cannot replace a
-     * positive membership and for the `malloc_size` history.
-     *
-     * There is deliberately NO test over the image's address span here. A
-     * literal's address IS a bare 64-bit integer, so a range over the image's
-     * read-only data classified every integer that happened to fall in that
-     * span as a string: `acc + n` in a loop whose sum passed ~4.3e9 (the
-     * binary's `__TEXT` at 0x100000000) made `mojo_add_words` raise
-     * "unsupported operand type(s) for +: 'int' and 'int'". A runtime or
-     * codegen literal that reaches a word must therefore be REGISTERED
-     * (`mojo_str_register`); the codegen pool already is, from a startup
-     * constructor. */
+     * positive membership and for the `malloc_size` history. */
     if (_pr_has(&_reg_str, (uint64_t)v)) return 1;
+    /* An unregistered string literal lives in the image's read-only data. */
+    if (_mojo_in_static_image((uint64_t)v, 1)) return 1;
     if (_mojo_heap_block_size((uint64_t)v) > 0)
         /* ...unless the live block is a struct instance (see
          * `_reg_struct_tag`): a struct handle is not a string. */
@@ -5116,15 +4404,10 @@ static _PtrReg _reg_tuple;
 void mojo_mark_as_tuple(MojoList *l) {
     if (!l) return;
     _pr_add(&_reg_tuple, (uint64_t)(uintptr_t)l);
-    l->flags |= MOJO_LIST_IS_TUPLE;
 }
 
 int mojo_is_tuple(MojoList *l) {
     if (!l) return 0;
-    /* Fast path: a clear mirror bit guarantees no tuple registration
-     * (set only in mojo_mark_as_tuple, cleared at init), so the
-     * registry probe runs only for lists that may be tuples. */
-    if (!(l->flags & MOJO_LIST_IS_TUPLE)) return 0;
     return _pr_has(&_reg_tuple, (uint64_t)(uintptr_t)l);
 }
 
@@ -5136,7 +4419,6 @@ int mojo_is_tuple(MojoList *l) {
 void mojo_list_unmark_tuple(MojoList *l) {
     if (!l) return;
     _pr_del(&_reg_tuple, (uint64_t)(uintptr_t)l);
-    l->flags &= ~(int32_t)MOJO_LIST_IS_TUPLE;
 }
 
 /* Every mutating MojoList entry point calls this first, so a tuple-marked
@@ -5606,7 +4888,7 @@ static char *_slot_key(_DictSlot *sl);
 /* Record the tuple OBJECT a content-keyed store filed under a content key (see
  * `_DictSlot.keyobj`). Also defined with the dict internals; `mojo_dict_update`
  * below carries a source dict's key objects through it. */
-static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_t kw);
+static void _dict_note_key_object(MojoDict *d, char *ck, int64_t kw);
 
 /* Bind positional + keyword arguments to a registered generator's parameters
  * and start it; the handle is recorded so an iteration over the returned word
@@ -5743,15 +5025,8 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
 MojoList *mojo_args_extend_word(MojoList *dst, int64_t src)
 {
     MojoList *l = mojo_iter_word(src);
-    /* The element goes in as its TAGGED word, not through `mojo_box_word`:
-     * that answers a bool box's bare 0/1 and a None box's 0, so `*[True]`
-     * arrived at the callee as the integer 1 (printed `1`, not `True`).
-     * `mojo_list_append_word` classifies a tagged word by its box kind, so
-     * a bool stays a bool, a None stays None, and a str or double keeps its
-     * kind. An int slot is already the bare word, which it classifies the
-     * same way it always did. */
     for (int64_t i = 0; i < mojo_list_len(l); i++)
-        mojo_list_append_word(dst, mojo_list_get_boxed(l, i));
+        mojo_list_append_word(dst, mojo_box_word(mojo_list_get_boxed(l, i)));
     return dst;
 }
 MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src)
@@ -5868,7 +5143,6 @@ void mojo_list_init(MojoList *l)
     l->data = l->inl;
     l->len  = 0;
     l->cap  = MOJO_LIST_INLINE;
-    l->flags = 0;
     _pr_add(&_reg_list, (uint64_t)(uintptr_t)l);
     /* A NEW list starts describing nothing. The per-address side tables (the
      * tuple marker, the slot kinds and the element repr) are dropped by
@@ -5884,9 +5158,6 @@ void mojo_list_init(MojoList *l)
 
 void mojo_list_destroy(MojoList *l)
 {
-    /* A lazy range is never freed (see the MojoRange note): its `data`
-     * slot is the magic tag, and freeing it would be freeing the tag. */
-    if (_range_is_lazy_ptr(l)) return;
     _pr_del(&_reg_list, (uint64_t)(uintptr_t)l);
     _pr_del(&_reg_tuple, (uint64_t)(uintptr_t)l);
     _kinds_forget((uint64_t)(uintptr_t)l);
@@ -5902,10 +5173,6 @@ MojoList *mojo_list_new(void)
 
 void mojo_list_free(MojoList *l)
 {
-    /* Ownership cleanup frees every list local at scope exit; a lazy
-     * range record leaks instead (the box lifetime rule), because other
-     * aliases may still hold it and it is one small allocation. */
-    if (_range_is_lazy_ptr(l)) return;
     mojo_list_destroy(l);
     free(l);
 }
@@ -5930,7 +5197,7 @@ void mojo_list_free(MojoList *l)
  * very same pointers its own intermediate list holds. */
 void mojo_list_free_owned_strs(MojoList *l)
 {
-    if (!l || _range_is_lazy_ptr(l)) return;
+    if (!l) return;
     for (int64_t i = 0; i < l->len; i++) free((void *)(intptr_t)l->data[i]);
     mojo_list_free(l);
 }
@@ -5950,71 +5217,28 @@ static void _list_grow(MojoList *l)
     l->cap  = nc;
 }
 
-/* Store one slot word, and nothing else: the data half of every append.
- * `_list_word_push` uses it directly, because it writes the row's byte for
- * this slot itself; going through the public appender would extend the row
- * a second time. */
-static void _list_raw_push(MojoList *l, int64_t raw)
-{
-    raw = _int_slot_word(raw);
-    mojo_require_mutable_list(l, "append");
-    if (l->len == l->cap) _list_grow(l);
-    l->data[l->len++] = raw;
-}
-
-/* A plain append of one slot of kind `kind`. A list with NO kinds row is all
- * int by the row invariant, so the word goes in and no row is created (the
- * hot path stays allocation-free). A list that HAS a row must describe the
- * new slot too: otherwise the row falls behind the list, and the next kinded
- * append writes its byte past the row's terminator (see the regression test
- * in test_ptr_registry.py, kinds_table).
- *
- * Only an INT slot may go in unrecorded: a str, double or other non-int slot
- * on a fresh list has to create the row, or the list reads as all-int and
- * every kind-driven reader (repr, print of a tuple yielded as a word, sort)
- * prints its raw pointer or bits. `tuple(row)` of a csv row built this way
- * printed `(4345178444, 4345178446)` for `('a', 'b')`
- * (CODEGEN_cpp_callable_default_open_arity, symptom B). */
-static void _list_append_described(MojoList *l, int64_t raw, char kind)
-{
-    if (kind != 'i') {
-        _list_word_push(l, kind, raw, 'i');
-        return;
-    }
-    /* An int slot goes in unrecorded unless the list already describes
-     * its slots. The mirror flag (set only where a row is created)
-     * makes the common rowless case probe-free; a set flag still pays
-     * the lookup, which answers exactly as before. */
-    if (l->flags & MOJO_LIST_HAS_KINDS) {
-        _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-        if (r && r->kinds) {
-            _list_word_push(l, kind, raw, 'i');
-            return;
-        }
-    }
-    _list_raw_push(l, raw);
-}
-
 void mojo_list_append_int(MojoList *l, int64_t v)
 {
-    _list_append_described(l, v, 'i');
+    v = _int_slot_word(v);
+    mojo_require_mutable_list(l, "append");
+    if (l->len == l->cap) _list_grow(l);
+    l->data[l->len++] = v;
 }
 
 void mojo_list_append_double(MojoList *l, double v)
 {
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
-    _list_append_described(l, bits, 'd');
+    mojo_list_append_int(l, bits);
 }
 
 void mojo_list_append_str(MojoList *l, const char *v)
 {
-    _list_append_described(l, (int64_t)(uintptr_t)v, 'p');
+    mojo_list_append_int(l, (int64_t)(uintptr_t)v);
 }
 
-/* Append an INT with its kind recorded. `mojo_list_append_int` extends an
- * existing row as 'i' but creates none (an int list needs none), and a list
- * that MIXES ints with
+/* Append an INT with its kind recorded. `mojo_list_append_int` leaves the
+ * kinds row alone (an int list needs none), but a list that MIXES ints with
  * strings — `d.keys()` over a dict whose keys include both domains — needs
  * the row to say which slots are ints, or a sort/compare/repr reads them by
  * the neighbour's kind. */
@@ -6030,25 +5254,6 @@ void mojo_list_append_kinded_none(MojoList *l)
 {
     mojo_require_mutable_list(l, "append");
     _list_word_push(l, MOJO_KIND_NONE, 0, 'i');
-}
-
-/* ...and for a BOOL key (`d[True] = ...`), which is the integer 0/1 word SHARED
- * with the int kind: the row byte is the only thing that can say the key object
- * is `True`, and it is the same 'b' a bool VALUE records, so every kinds-aware
- * reader already renders it. */
-void mojo_list_append_kinded_bool(MojoList *l, int64_t v)
-{
-    mojo_require_mutable_list(l, "append");
-    _list_word_push(l, MOJO_KIND_BOOL, v ? 1 : 0, 'i');
-}
-
-/* ...and for a BYTES key: the `MojoBytes *` under 's', the kind a bytes slot
- * uses everywhere else, so the key view yields `b'x'` and not its un-prefixed
- * text. */
-void mojo_list_append_kinded_bytes(MojoList *l, int64_t v)
-{
-    mojo_require_mutable_list(l, "append");
-    _list_word_push(l, MOJO_KIND_BYTES, v, 'i');
 }
 
 /* The LINES of an open-file word, for `for line in <file>:` where the word's
@@ -6121,13 +5326,7 @@ static int64_t _norm_idx(MojoList *l, int64_t i) {
     return i < 0 ? i + l->len : i;
 }
 
-int64_t mojo_list_get_int(MojoList *l, int64_t i)
-{
-    if (!l) return 0;
-    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
-    if (l->len == 0) return 0;
-    return l->data[_norm_idx(l, i)];
-}
+int64_t mojo_list_get_int(MojoList *l, int64_t i)   { if (!l || l->len == 0) return 0; return l->data[_norm_idx(l, i)]; }
 
 /* `lst[i]` at an EXPLICIT subscript — the same read as mojo_list_get_int
  * above, but an out-of-range index RAISES a catchable IndexError instead of
@@ -6141,7 +5340,6 @@ int64_t mojo_list_get_int(MojoList *l, int64_t i)
  * anything more negative is out of range. */
 int64_t mojo_list_get_int_checked(MojoList *l, int64_t i)
 {
-    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
     int64_t n = l ? l->len : 0;
     int64_t j = i < 0 ? i + n : i;
     if (j < 0 || j >= n) {
@@ -6170,22 +5368,10 @@ double mojo_list_get_double_checked(MojoList *l, int64_t i)
 }
 
 
-int64_t mojo_list_len(MojoList *l)
-{
-    /* A lazy range whose count does not fit int64_t raises here, with
-     * CPython's own message — that is the answer `len(range(2**100))`
-     * gives, and it is also what keeps a materialization (`list(r)`,
-     * iterating `r` by length) from ever trying to build the elements. */
-    if (_range_is_lazy_ptr(l)) return mojo_range_len(l);
-    return l ? l->len : 0;
-}
+int64_t mojo_list_len(MojoList *l) { return l ? l->len : 0; }
 
 int mojo_list_contains_int(MojoList *l, int64_t v)
 {
-    /* Membership in a lazy range is arithmetic, not a scan: `v` is in
-     * `range(start, stop, step)` iff (v - start) is a multiple of step
-     * whose quotient is a valid index. */
-    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     /* A None slot holds the NULL word, which is 0, so `0 in [1, None]` would
      * match it. Only the word 0 can be a None slot, so the kinds row is
      * consulted only for that needle and costs nothing on the common path. */
@@ -6208,9 +5394,6 @@ int mojo_list_contains_int(MojoList *l, int64_t v)
 
 int mojo_list_contains_double(MojoList *l, double v)
 {
-    /* A lazy range's elements are ints, so the needle is compared
-     * numerically (exactly), not by its IEEE bits against int slots. */
-    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v);
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
     return mojo_list_contains_int(l, bits);
@@ -6222,8 +5405,6 @@ int mojo_list_contains_double(MojoList *l, double v)
  * the pointer identity mojo_list_contains_int would give. */
 int mojo_list_contains_bytes(MojoList *l, MojoBytes *v)
 {
-    /* A lazy range's elements are ints: a bytes needle equals none of them. */
-    if (_range_is_lazy_ptr(l)) return 0;
     for (int64_t i = 0; i < l->len; i++) {
         MojoBytes *e = (MojoBytes *)(uintptr_t)l->data[i];
         if (mojo_bytes_eq(e, v)) return 1;
@@ -6233,9 +5414,6 @@ int mojo_list_contains_bytes(MojoList *l, MojoBytes *v)
 
 int mojo_list_contains_str(MojoList *l, char *v)
 {
-    /* A lazy range's elements are ints: no str slot exists to match (the
-     * walk below would dereference the record's magic `data` tag). */
-    if (_range_is_lazy_ptr(l)) return 0;
     /* Only a list that CARRIES per-slot kinds can say a slot is not a
      * string. `mojo_list_slot_kind` answers 'i' for a slot its table does
      * not describe, and that fallback is right for repr (an undescribed
@@ -6259,22 +5437,6 @@ int mojo_list_contains_str(MojoList *l, char *v)
         if (kinds) {
             char _k = mojo_list_slot_kind(l, i);
             if (v == NULL ? _k != 'n' : _k != 'p') continue;
-        } else if (v != NULL && !mojo_boxed_is_str(l->data[i])) {
-            /* NO row and a STRING needle: a slot whose word is not a
-             * registered string is not a `char *` either, and strcmp on it
-             * is a wild pointer read. The all-'i' row invariant (be2d55e0e)
-             * stopped storing a row for an int list, so a string needle over
-             * an int list -- `"0" in [3, 0, -12, 40]` -- reached
-             * `strcmp((char *)3, "0")` and SIGSEGVed (containers/04). A
-             * row-less STRING list's slots ARE registered strings
-             * (`mojo_boxed_is_str` is true for a live heap pointer or the
-             * rodata pool, false for a bare integer of any size), so they
-             * still reach the strcmp below and `c in ["a", "c"]` stays
-             * True. And CPython compares a str needle to a non-str slot as
-             * False anyway, so skipping is the right ANSWER, not only a
-             * crash guard. A NULL needle is unaffected: it takes the
-             * `v == NULL` arm below, exactly as a row-less string list did. */
-            continue;
         }
         if (v == NULL) {
             if (s == NULL) return 1;
@@ -6292,8 +5454,6 @@ int mojo_list_contains_str(MojoList *l, char *v)
  * so the answer is False, which is what CPython gives. */
 int mojo_list_contains_none(MojoList *l)
 {
-    /* A lazy range's elements are ints: None is never among them. */
-    if (_range_is_lazy_ptr(l)) return 0;
     for (int64_t i = 0; i < l->len; i++)
         if (mojo_list_slot_kind(l, i) == 'n') return 1;
     return 0;
@@ -6325,8 +5485,9 @@ int mojo_list_contains_none(MojoList *l)
  * `in`, `count`, `index` and `remove` cannot disagree about a slot: `0`
  * counted the `None` slot of `[3, 0, 0, None]` before this
  * (containers/09_list_remove_index_count). */
-static int _slot_equals_int_as(MojoList *l, int64_t i, int64_t v, char k)
+static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
 {
+    char k = mojo_list_slot_kind(l, i);
     if (k == 'i' || k == 'b') return l->data[i] == v;
     if (k == 'd') {
         double d = mojo_double_from_bits(l->data[i]);
@@ -6336,28 +5497,19 @@ static int _slot_equals_int_as(MojoList *l, int64_t i, int64_t v, char k)
     return 0;
 }
 
-static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
-{
-    return _slot_equals_int_as(l, i, v, mojo_list_slot_kind(l, i));
-}
-
 /* One slot against a DOUBLE needle, in the slot's own domain (the double
  * counterpart of _list_slot_equals_int; see mojo_list_contains_mixed_double for
  * the rules): an int slot is equal only when the needle is integral, in int64_t
  * range, and that integer is the slot's word; a double slot is ordinary
  * floating equality (NaN equals nothing); every other kind is never a number. */
-static int _slot_equals_double_as(MojoList *l, int64_t i, double v, char k)
+static int _list_slot_equals_double(MojoList *l, int64_t i, double v)
 {
+    char k = mojo_list_slot_kind(l, i);
     if (k == 'i')
         return v >= -9223372036854775808.0 && v < 9223372036854775808.0
                && (double)(int64_t)v == v && l->data[i] == (int64_t)v;
     if (k == 'd') return mojo_double_from_bits(l->data[i]) == v;
     return 0;
-}
-
-static int _list_slot_equals_double(MojoList *l, int64_t i, double v)
-{
-    return _slot_equals_double_as(l, i, v, mojo_list_slot_kind(l, i));
 }
 
 /* Remove slot `i`: the kinds row shifts with the data (see mojo_list_remove_none
@@ -6383,9 +5535,6 @@ static void _list_remove_slot(MojoList *l, int64_t i)
 
 int mojo_list_contains_mixed_int(MojoList *l, int64_t v)
 {
-    /* A lazy range: membership is arithmetic (see _range_contains_word),
-     * not a slot scan over the record's magic `data` tag. */
-    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_int(l, i, v)) return 1;
     return 0;
@@ -6412,10 +5561,6 @@ int mojo_list_contains_mixed_int(MojoList *l, int64_t v)
 int mojo_list_contains_word(MojoList *l, int64_t w)
 {
     if (!l) return 0;
-    /* A lazy range, BEFORE any needle unwrapping: an 'I' box needle would
-     * otherwise become its limb-vector pointer below and be compared as a
-     * plain integer word. */
-    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, w);
     if (mojo_is_str_box(w))
         return mojo_list_contains_str(l, (char *)(intptr_t)mojo_str_box_word(w));
     if (mojo_is_boxed(w)) {
@@ -6436,48 +5581,8 @@ int mojo_list_contains_word(MojoList *l, int64_t w)
 
 int mojo_list_contains_mixed_double(MojoList *l, double v)
 {
-    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v);
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_double(l, i, v)) return 1;
-    return 0;
-}
-
-/* The kind of slot `i` in a list whose ELEMENT TYPE the codegen recorded as
- * double. A list with a kinds row describes its own slots (a promoted literal
- * `[1, 2.5]` marks its int slot 'i'), and a slot the row does not cover is the
- * row's fallback as everywhere else. A list with NO row, whose element type is
- * double, holds only doubles: a double appended to a row-less list stores its
- * bits with no row (_list_append_described), so for THIS reader "no row" does
- * not mean "all int" the way it does for an untyped one. Reading such a slot
- * by the int fallback made `1 in ds` False for a list whose only slot is 1.0. */
-static char _list_slot_kind_in_double_list(MojoList *l, int64_t i)
-{
-    return mojo_list_get_kinds(l) ? mojo_list_slot_kind(l, i) : 'd';
-}
-
-/* `x in <list>` for an INT needle when the codegen knows the list's element
- * type is double. Each slot is compared in its own domain (see
- * _slot_equals_int_as); `1 in [1, 2.5]` and `1 in ds` for `ds == [1.0]` are
- * True, as CPython's `==` says. */
-int mojo_list_contains_int_in_double_list(MojoList *l, int64_t v)
-{
-    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
-    for (int64_t i = 0; i < l->len; i++)
-        if (_slot_equals_int_as(l, i, v, _list_slot_kind_in_double_list(l, i)))
-            return 1;
-    return 0;
-}
-
-/* `x in <list>` for a DOUBLE needle when the codegen knows the list's element
- * type is double. A row-less slot is a double, so it is compared by floating
- * equality (`-0.0 in [0.0]` is True, as in CPython), not by the bits the word
- * compare in mojo_list_contains_double used. */
-int mojo_list_contains_double_in_double_list(MojoList *l, double v)
-{
-    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v);
-    for (int64_t i = 0; i < l->len; i++)
-        if (_slot_equals_double_as(l, i, v, _list_slot_kind_in_double_list(l, i)))
-            return 1;
     return 0;
 }
 
@@ -6489,27 +5594,9 @@ int mojo_list_contains_double_in_double_list(MojoList *l, double v)
  * as a raw int64_t slot would compare addresses). */
 int64_t mojo_list_count_int(MojoList *l, int64_t v)
 {
-    /* A lazy range's elements are distinct ints, so the count is 0 or 1. */
-    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v) ? 1 : 0;
     int64_t n = 0;
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_int(l, i, v)) n++;
-    return n;
-}
-
-/* `l.count(<float>)` / `l.index(<float>)`: the double counterparts of
- * mojo_list_count_int / mojo_list_index_int. The needle keeps its double
- * domain, exactly as in mojo_list_remove_double: as an int64_t it was
- * truncated at the call site, so `[1, 2.5, 3].count(2.5)` counted the
- * integer 2 and answered 0 (silently wrong, no exception to notice), and
- * `[1, 2, 3].count(2.5)` answered 1. Each slot is compared in its own
- * kind via _list_slot_equals_double. */
-int64_t mojo_list_count_double(MojoList *l, double v)
-{
-    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v) ? 1 : 0;
-    int64_t n = 0;
-    for (int64_t i = 0; i < l->len; i++)
-        if (_list_slot_equals_double(l, i, v)) n++;
     return n;
 }
 
@@ -6520,7 +5607,6 @@ int64_t mojo_list_count_none(MojoList *l)
 {
     int64_t n = 0;
     if (!l) return 0;
-    if (_range_is_lazy_ptr(l)) return 0;
     for (int64_t i = 0; i < l->len; i++)
         if (mojo_list_slot_kind(l, i) == 'n') n++;
     return n;
@@ -6528,7 +5614,6 @@ int64_t mojo_list_count_none(MojoList *l)
 
 int64_t mojo_list_count_str(MojoList *l, char *v)
 {
-    if (_range_is_lazy_ptr(l)) return 0;
     /* Same per-slot rule as mojo_list_contains_str: a described list may
      * hold ints/None/bools beside strings, and strcmp'ing an integer slot as
      * a char * is a wild read (containers/05 and /09 died here). */
@@ -6580,26 +5665,6 @@ void mojo_list_set_str(MojoList *l, int64_t i, char *v)
     _kinds_set_byte(l, idx, MOJO_KIND_STR);
 }
 
-/* `l[i] = w` for a value whose kind the codegen cannot prove from its C
- * type — an opaque word that may carry a box, a container or bytes
- * pointer, a boxed bool: store the word `_word_slot_store` derives
- * from `w` (exactly what `mojo_list_append_word` would append) and
- * stamp the slot with that kind. This is the subscript-store twin of
- * the append entry point: choosing the setter from the LIST's static
- * element type (the only alternative) stamps the slot with the old
- * kind, so `"y"` stored into an all-int list kept kind 'i' and printed
- * as its address. Copy-on-write is `_kinds_set_byte`'s, as for every
- * typed setter above. */
-void mojo_list_set_word(MojoList *l, int64_t i, int64_t w)
-{
-    mojo_require_mutable_list(l, NULL);
-    int64_t idx = _norm_idx(l, i);
-    int64_t raw;
-    char kind = _word_slot_store(w, &raw);
-    l->data[idx] = raw;
-    _kinds_set_byte(l, idx, kind);
-}
-
 /* list.insert(i, v): shift slots up from the tail, then store. Python
  * negative-index + clamp semantics (i<0 counts from the end; i>len appends).
  * All three element kinds share one int64 slot representation (doubles as
@@ -6615,7 +5680,7 @@ static void _mojo_list_insert_slot(MojoList *l, int64_t i, int64_t v, char kind)
     if (i < 0) i += n;
     if (i < 0) i = 0;
     if (i > n) i = n;
-    _list_raw_push(l, 0);            /* grow by exactly one slot */
+    mojo_list_append_int(l, 0);      /* grow by exactly one slot */
     for (int64_t k = n; k > i; --k)
         l->data[k] = l->data[k - 1];
     l->data[i] = v;
@@ -6644,21 +5709,6 @@ void mojo_list_insert_str(MojoList *l, int64_t i, char *v)
     _mojo_list_insert_slot(l, i, (int64_t)(uintptr_t)v, MOJO_KIND_STR);
 }
 
-/* `l.insert(i, w)` for a value whose kind the codegen cannot prove from
- * its C type: the `mojo_list_set_word` twin on the insert path — the
- * word `_word_slot_store` derives from `w` (exactly what
- * `mojo_list_append_word` would append) goes in under its own kind.
- * Choosing the insert flavour from the LIST's static element type was
- * the same bug as the subscript store's: `insert(0, 2.5)` into an
- * all-int list truncated to 2 under kind 'i'. */
-void mojo_list_insert_word(MojoList *l, int64_t i, int64_t w)
-{
-    mojo_require_mutable_list(l, "insert");
-    int64_t raw;
-    char kind = _word_slot_store(w, &raw);
-    _mojo_list_insert_slot(l, i, raw, kind);
-}
-
 char *mojo_list_get_str(MojoList *l, int64_t i)
 {
     if (!l || l->len == 0) return "";
@@ -6679,12 +5729,6 @@ char *mojo_list_get_str_checked(MojoList *l, int64_t i)
 
 MojoList *mojo_list_slice(MojoList *l, int64_t start, int64_t stop)
 {
-    /* A lazy range slices to a lazy range (CPython's type), never to a
-     * materialized list: the bounds are index words against the exact
-     * count word, so `range(2**100)[2:5]` stays O(1). */
-    if (_range_is_lazy_ptr(l))
-        return _range_slice_lazy(l, 1, start,
-                                 stop != MOJO_SLICE_STOP_OMITTED, stop, 1);
     /* stop == MOJO_SLICE_STOP_OMITTED means "no stop given" (`lst[start:]`)
      * — without this check, that omitted bound fell into `stop < 0` below
      * and got treated as a literal `stop=-1` (`lst[start:-1]`), silently
@@ -6914,8 +5958,6 @@ MojoList *mojo_list_slice_step(MojoList *l,
         fprintf(stderr, "ValueError: slice step cannot be zero\n");
         exit(1);
     }
-    if (_range_is_lazy_ptr(l))
-        return _range_slice_lazy(l, has_start, start, has_stop, stop, step);
     int64_t s, e;
     _mojo_slice_indices(l->len, step, has_start, start, has_stop, stop, &s, &e);
     MojoList *r = mojo_list_new();
@@ -6970,15 +6012,21 @@ void mojo_list_assign_step(MojoList *l,
     free(snap);
 }
 
+/* Is `k` a NON-EMPTY uniform kinds row describing exactly `n` slots? */
+static int _la_uniform(const char *k, int64_t n)
+{
+    if (!k || !k[0] || n <= 0) return 0;
+    size_t len = strlen(k);
+    if ((int64_t)len < n) return 0;
+    for (int64_t i = 1; i < n; i++)
+        if (k[i] != k[0]) return 0;
+    return 1;
+}
+
 MojoList *mojo_list_concat(MojoList *a, MojoList *b)
 {
     if (!a) a = mojo_list_new();
     if (!b) b = mojo_list_new();
-    /* Concatenation is a list operation, so a lazy operand materializes
-     * first (a range too large to materialize refuses in its len, with
-     * CPython's message, exactly as `list(r)` does). */
-    if (_range_is_lazy_ptr(a)) a = _range_materialize(a);
-    if (_range_is_lazy_ptr(b)) b = _range_materialize(b);
     MojoList *r = mojo_list_new();
     for (int64_t i = 0; i < a->len; i++) mojo_list_append_int(r, a->data[i]);
     for (int64_t i = 0; i < b->len; i++) mojo_list_append_int(r, b->data[i]);
@@ -7007,51 +6055,43 @@ MojoList *mojo_list_concat(MojoList *a, MojoList *b)
         const char *kb = mojo_list_get_kinds(b);
         int64_t na = a->len, nb = b->len;
         if ((ka || kb) && na + nb > 0) {
-            /* A side with NO row of its own contributes slots with no static
-             * description, so they are derived with prior 'i' — the SAME
-             * answer `mojo_list_extend` gives a source slot its row does not
-             * cover (its per-append copy applies exactly this rule).
+            /* A side with NO row of its own inherits the OTHER side's kind when
+             * that row is UNIFORM: Python's `+` requires compatible sequences,
+             * so `["a", "bb"] + grown` is a list of strings even though `grown`
+             * (`x = []; x.append(s)`) never recorded a row. Padding such a side
+             * with 'i' printed every appended string as its pointer's decimal —
+             * measured: test_gimple_runner's
+             * gimple_list_plus_on_unpacked_call_result (`out + nested`, where
+             * nested was built by `hoisted.append(s + "!")`).
              *
-             * 'i' is not a blanket "call everything an int":
-             * `_slot_kind_derive` classifies a str / bytes / list / boxed word
-             * by VALUE and by the registries (21e400051), so a row-less side's
-             * strings and containers keep their own kinds even though it
-             * recorded no row (`x = []; x.append(s)` — measured by
-             * test_gimple_runner's gimple_list_plus_on_unpacked_call_result,
-             * `out + nested`). What prior 'i' adds is the words no registry can
-             * name: the row invariant says every path that puts a real None in
-             * a list records a row ('n'), so a 0 in a row-less list is the
-             * INTEGER 0, and an unbounded-int box is an int by construction.
-             * Inheriting the other side's kind instead (the old `_fill`) made
-             * `[0] + [None]` print `[None, None]`, `[0] + ["a"]` print
-             * `[None, 'a']`, `["a"] + [0]` print `['a', None]`, and a large
-             * int beside a float list print as a double — all because a
-             * row-less side's unprotected 0 (and its unclassifiable large
-             * words) took a kind that belonged to slots it does not share.
-             *
-             * The other side's row still describes ITS OWN slots byte for
-             * byte; only the row-less side's are derived here, and a side with
-             * a short row keeps 'i' for its uncovered tail (genuinely unknown,
-             * the pre-existing answer). Recording the kind on every
-             * `mojo_list_append_str` was measured and rejected: it allocates a
-             * row per str append, and the exception-message lists alone
-             * (`raise Error("boom")` in a 150k-iteration loop) took peak RSS
-             * from 35 MB to 80 MB in
+             * Deliberately only UNIFORM and only one-sided: two rows, or a
+             * mixed one, describe their own slots and a mixed side's uncovered
+             * tail is genuinely unknown ('i', the pre-existing answer). The
+             * alternative — recording the kind on every `mojo_list_append_str`
+             * — was measured and rejected: it allocates a row per str append,
+             * and the exception-message lists alone (`raise Error("boom")` in a
+             * 150k-iteration loop) took peak RSS from 35 MB to 80 MB in
              * gimple_loop_scoped_containers_freed_on_exception_unwind. */
+            char _fill = 'i';
+            if (!kb && ka && _la_uniform(ka, na)) _fill = ka[0];
+            else if (!ka && kb && _la_uniform(kb, nb)) _fill = kb[0];
             char *kk = (char *)malloc((size_t)(na + nb) + 1);
             if (kk) {
                 size_t _la = ka ? strlen(ka) : 0, _lb = kb ? strlen(kb) : 0;
                 /* A source slot its own row does not describe is derived from
-                 * what the slot HOLDS: the whole point of this row is
-                 * describing a concatenation of lists whose rows differ, and a
-                 * string list records no row at all (see `_slot_kind_derive`
-                 * for the params/36 measurement). */
+                 * what the slot HOLDS, not blanketed as 'i': the whole point
+                 * of this row is describing a concatenation of lists whose
+                 * rows differ, and a string list records no row at all (see
+                 * `_slot_kind_derive` for the params/36 measurement). The
+                 * `_fill` fallback above still applies when the OTHER side is
+                 * a uniform row and the value itself cannot be classified —
+                 * the two answers agree on every slot they both describe. */
                 for (int64_t _i = 0; _i < na; _i++)
                     kk[_i] = (_i < (int64_t)_la && ka[_i])
-                           ? ka[_i] : _slot_kind_derive(a->data[_i], 'i');
+                           ? ka[_i] : _slot_kind_derive(a->data[_i], _fill);
                 for (int64_t _i = 0; _i < nb; _i++)
                     kk[na + _i] = (_i < (int64_t)_lb && kb[_i])
-                                ? kb[_i] : _slot_kind_derive(b->data[_i], 'i');
+                                ? kb[_i] : _slot_kind_derive(b->data[_i], _fill);
                 kk[na + nb] = '\0';
                 mojo_list_set_kinds(r, kk);
             }
@@ -7536,7 +6576,7 @@ int mojo_str_contains(char *haystack, char *needle)
 }
 
 char mojo_str_char_at(MojoStr *s, int64_t i) { return s->data[i < 0 ? i + s->len : i]; }
-void mojo_str_print(MojoStr *s) { mojo_str_put_n(stdout, s->data, (size_t)s->len); }
+void mojo_str_print(MojoStr *s) { fwrite(s->data, 1, (size_t)s->len, stdout); }
 
 /* ── bytes ──────────────────────────────────────────────────────────────*/
 /* The single MojoBytes allocator, so `readonly` has exactly one default:
@@ -7553,9 +6593,9 @@ void mojo_str_print(MojoStr *s) { mojo_str_put_n(stdout, s->data, (size_t)s->len
  * `mojo_boxed_is_str` calls it a STRING; `mojo_strlen` over it then walked
  * the bytes object's own payload for a NUL, and answered a length that
  * happened to be right only because `MojoBytes.len` sits at the same offset
- * as `MojoList.len`. Registered in `mojo_bytes_alloc` and removed in
- * `mojo_bytes_free`, the one place a bytes object is released: an address the
- * allocator hands back is therefore never a stale registry entry. */
+ * as `MojoList.len`. Registered in `mojo_bytes_alloc` and NEVER removed —
+ * this runtime has no `mojo_bytes_free`, so a bytes object's address is
+ * never recycled and there is no stale entry to reason about. */
 static _PtrReg _reg_bytes;
 
 int mojo_is_registered_bytes(int64_t addr) {
@@ -7571,8 +6611,9 @@ static MojoBytes *mojo_bytes_alloc(int64_t len)
     b->data[len < 0 ? 0 : len] = 0;
     b->readonly = 1;
     /* Every bytes object this runtime builds comes from here, so this is the
-     * one place the container-registry family needs to know about them; the
-     * matching removal is `mojo_bytes_free`. */
+     * one place the container-registry family needs to know about them (see
+     * `mojo_is_registered_bytes`'s own comment for why there is no
+     * matching removal). */
     _pr_add(&_reg_bytes, (uint64_t)(uintptr_t)b);
     return b;
 }
@@ -7582,20 +6623,6 @@ MojoBytes *mojo_bytes_new_lit(const char *data, int64_t len)
     MojoBytes *b = mojo_bytes_alloc(len);
     if (len > 0) memcpy(b->data, data, (size_t)len);
     return b;
-}
-
-/* Release a bytes object that nothing else references: the caller is a
- * consumer that read it and kept no pointer to it (the codegen's fresh-temp
- * free, `emit_infra.free_fresh_read_operand`). The registry entry goes first,
- * so the address this frees can be handed out again without looking like a
- * bytes object. Shared bytes -- a dict key's `keyobj`, a memoryview's buffer --
- * must not reach this; their owners free them, or nobody does. */
-void mojo_bytes_free(MojoBytes *b)
-{
-    if (b == NULL) return;
-    _pr_del(&_reg_bytes, (uint64_t)(uintptr_t)b);
-    free(b->data);
-    free(b);
 }
 
 MojoBytes *mojo_bytes_empty(void) { return mojo_bytes_alloc(0); }
@@ -7685,18 +6712,7 @@ MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors)
     MojoCodec codec = mojo_codec_lookup(encoding);
     const unsigned char *p = (const unsigned char *)s;
     int64_t n = (int64_t)strlen(s);
-    if (codec == MOJO_CODEC_UTF8) {
-        /* The UTF-8 bytes of the str, with each NUL character (C0 80, see
-         * mojo_str_put_n) written as the one 0x00 byte it is. */
-        MojoBytes *ub = mojo_bytes_alloc(n);
-        int64_t k = 0;
-        for (int64_t i = 0; i < n; i++) {
-            if (p[i] == 0xC0 && i + 1 < n && p[i + 1] == 0x80) { ub->data[k++] = 0; i++; }
-            else ub->data[k++] = p[i];
-        }
-        ub->len = k;
-        return ub;
-    }
+    if (codec == MOJO_CODEC_UTF8) return mojo_bytes_new_lit(s, n);
     /* ascii and latin-1 both encode one code point to one byte, so the
      * result length is the code-point count. Pass 1 counts it and refuses the
      * first character the codec cannot hold, before anything is allocated. */
@@ -7773,31 +6789,6 @@ int64_t mojo_bytes_get(MojoBytes *b, int64_t i)
     return (int64_t)b->data[i];
 }
 
-/* A bytes value's byte ints as a FRESH list: what a loop TARGET that unpacks
- * a bytes value iterates (CPython: `b"xy"` yields 120, 121). The caller owns
- * the list. The one conversion both unpack sites share — a dict key's
- * (`mojo_dict_iter_unpack_list`) and a list element's
- * (`mojo_unpack_target_word`) — so a bytes value is never read through its
- * MojoBytes header as a MojoList. */
-MojoList *mojo_bytes_unpack_list(MojoBytes *b)
-{
-    MojoList *l = mojo_list_new();
-    for (int64_t i = 0; i < mojo_bytes_len(b); i++)
-        mojo_list_append_int(l, mojo_bytes_get(b, i));
-    return l;
-}
-
-/* The word a starred or starless tuple TARGET unpacks an element through: a
- * registered bytes element becomes its `mojo_bytes_unpack_list`, anything
- * else is the element itself, unchanged. Word in, word out, so the emitted
- * loop reads it exactly like the element it replaces. */
-int64_t mojo_unpack_target_word(int64_t w)
-{
-    if (mojo_is_registered_bytes(w))
-        return (int64_t)(intptr_t)mojo_bytes_unpack_list((MojoBytes *)(intptr_t)w);
-    return w;
-}
-
 /* `b[i]` at an EXPLICIT subscript — the same read, but an out-of-range
  * index RAISES IndexError instead of answering 0. mojo_bytes_get above
  * keeps the lenient form on purpose, because the `for b in <bytes>` loop
@@ -7860,15 +6851,15 @@ int mojo_bytes_cmp(MojoBytes *a, MojoBytes *b)
 
 int mojo_bytes_truthy(MojoBytes *b) { return b != NULL && b->len != 0; }
 
-/* The `index` half of every find family (bytes, str, list): the search itself
- * is the find helper, which answers -1 on a miss, and only the FAILURE differs
- * — CPython's index raises ValueError there, with a family-specific message
- * (`detail`: "subsection not found", "substring not found",
- * "list.index(x): x not in list"). The emitter composes the two, so the find
- * and the index of each family can never drift on where the match is, and
- * `find` itself keeps answering -1. */
-int64_t mojo_index_or_raise(int64_t at, char *detail) {
+/* The `index`/`rindex` half of the find family over a BYTES needle: the
+ * search itself is mojo_bytes_find / _rfind (which answer -1), and only
+ * the FAILURE differs — CPython raises ValueError("subsection not found")
+ * there. Kept as a wrapper rather than a duplicate search so the two can
+ * never drift on where the match is. */
+int64_t _mojo_bytes_index_or_raise(int64_t at) {
     if (at >= 0) return at;
+    char detail[96];
+    snprintf(detail, sizeof detail, "subsection not found");
     mojo_raise_value_error(detail);
     return -1;  /* unreached */
 }
@@ -7899,17 +6890,6 @@ void mojo_bytes_print(MojoBytes *b)
     char *s = mojo_bytes_repr(b);
     fputs(s, stdout);
     free(s);
-}
-
-/* The repr of a tag-2 (bytes) SET slot: its NUL-terminated copy (`val_s`, the
- * same lossy storage `mojo_set_val_bytes` re-materializes from) spelled as
- * `b'...'`. Every compiled reader of a set slot renders a bytes element through
- * this one function, so the emitted `_mojo_repr_set`, the registered-set arm of
- * the str renderer and `mojo_set_print` cannot disagree on it. Returns a fresh
- * string, like `mojo_bytes_repr`. */
-char *mojo_set_bytes_slot_repr(const char *s)
-{
-    return mojo_bytes_repr(mojo_bytes_from_cstr(s));
 }
 
 MojoBytes *mojo_bytes_concat(MojoBytes *a, MojoBytes *b)
@@ -8071,7 +7051,6 @@ static char *_mojo_decode_lenient(const unsigned char *d, int64_t n, int ascii_o
     int64_t i = 0;
     while (i < n) {
         unsigned c = d[i];
-        if (c == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; i++; continue; }
         if (c < 0x80) { s[k++] = (char)c; i++; continue; }
         if (ascii_only) goto bad_one;
         {
@@ -8140,8 +7119,7 @@ char *mojo_bytes_decode(MojoBytes *b, char *encoding, char *errors)
         size_t k = 0;
         for (int64_t i = 0; i < n; i++) {
             unsigned c = b->data[i];
-            if (c == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; }
-            else if (c < 0x80) s[k++] = (char)c;
+            if (c < 0x80) s[k++] = (char)c;
             else { s[k++] = (char)(0xC0 | (c >> 6)); s[k++] = (char)(0x80 | (c & 0x3F)); }
         }
         s[k] = 0;
@@ -8193,15 +7171,9 @@ char *mojo_bytes_decode(MojoBytes *b, char *encoding, char *errors)
             }
         }
     }
-    /* Every 0x00 byte is the NUL character of the str: C0 80 (see
-     * mojo_str_put_n). A raw 0 here would end the string at that byte. */
-    char *s = malloc((size_t)n * 2 + 1);
-    size_t k = 0;
-    for (int64_t i = 0; i < n; i++) {
-        if (b->data[i] == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; }
-        else s[k++] = (char)b->data[i];
-    }
-    s[k] = 0;
+    char *s = malloc((size_t)n + 1);
+    if (n) memcpy(s, b->data, (size_t)n);
+    s[n] = 0;
     return s;
 }
 
@@ -8751,7 +7723,7 @@ MojoBytes *mojo_bytes_maketrans(MojoBytes *from, MojoBytes *to)
     return t;
 }
 
-/* `b.translate(table, delete)`. The `delete` SET was
+/* `b.translate(table, delete)` — the two-argument form. The `delete` SET was
  * silently dropped: the call site passed only the table, so
  * `b'hello'.translate(None, b'l')` came back as `b'hello'` where CPython
  * answers `b'heo'`. `delete` is applied FIRST (a byte in the set is removed
@@ -8761,7 +7733,7 @@ MojoBytes *mojo_bytes_maketrans(MojoBytes *from, MojoBytes *to)
  * `table` of any other length is a ValueError in CPython ("translation
  * table must be 256 characters long"), and is one here rather than a
  * partially-applied table, which is what a short table silently produced. */
-MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes)
+MojoBytes *mojo_bytes_translate_del(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes)
 {
     if (!b) return mojo_bytes_empty();
     if (table && table->len != 256) {
@@ -8779,6 +7751,24 @@ MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table, MojoBytes *delby
     }
     r->len = p;
     r->data[p] = 0;
+    return r;
+}
+
+MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table)
+{
+    if (!b) return mojo_bytes_empty();
+    if (!table) return mojo_bytes_new_lit((const char *)b->data, b->len);
+    if (table->len != 256) {
+        char detail[96];
+        snprintf(detail, sizeof detail,
+                 "translation table must be 256 characters long");
+        mojo_raise_value_error(detail);
+    }
+    MojoBytes *r = mojo_bytes_new_lit((const char *)b->data, b->len);
+    for (int64_t i = 0; i < r->len; i++) {
+        uint8_t c = r->data[i];
+        r->data[i] = table->data[c];
+    }
     return r;
 }
 
@@ -8943,37 +7933,9 @@ static int mojo_cstr_is(char *s, int kind)
 { return s ? mojo_is_kind((const uint8_t *)s, (int64_t)strlen(s), kind) : 0; }
 
 
-/* split/rsplit with a maxsplit bound. A NEGATIVE maxsplit — the omitted
- * argument's MOJO_SLICE_STOP_OMITTED sentinel or an explicit negative — is
- * unbounded, as in CPython; the bound is checked BEFORE a cut, so maxsplit=0
- * is zero splits and yields the unsplit input. Python splits from the right
- * for rsplit, and neither form drops a trailing empty piece when the bound
- * is not reached. */
-/* The separator argument of split/rsplit when its static type is a machine
- * word (an untyped parameter, a list or dict element): the word may hold the
- * None box, which is the absent separator (whitespace split), not a zero-length
- * bytes (which is the explicit, raising `b''`). `coerced` is the word already
- * converted to a `MojoBytes *`; `raw` is the same word before conversion. */
-MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw)
-{
-    return mojo_word_is_none(raw) ? NULL : coerced;
-}
-
-/* The str twin of `mojo_bytes_sep_or_none`: the separator argument of
- * `str.split`/`rsplit` when its static type is a machine word. The word may
- * hold the None box (a `None` literal or an untyped parameter), which is the
- * absent separator -- NULL to `mojo_str_split*` means the whitespace split,
- * while the box pointer cast to `char *` split on the box header's magic
- * bytes (`"a b".split(None, 2)` returned the unsplit string). A str box
- * unboxes to its string; any other word (a plain `char *` already in the
- * slot) passes through as `coerced`. */
-char *mojo_str_sep_or_none(char *coerced, int64_t raw)
-{
-    if (mojo_word_is_none(raw)) return NULL;
-    if (mojo_is_boxed(raw)) return (char *)(intptr_t)mojo_box_word(raw);
-    return coerced;
-}
-
+/* split/rsplit with a maxsplit bound (MOJO_SLICE_STOP_OMITTED = unbounded).
+ * Python splits from the right for rsplit, and neither form drops a
+ * trailing empty piece when the bound is not reached. */
 MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right)
 {
     MojoList *l = mojo_list_new();
@@ -8993,60 +7955,27 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         mojo_raise_value_error(detail);
     }
     int64_t sn = sep ? sep->len : 0;
-    if (sn == 0 && from_right) {
-        /* rsplit(None, maxsplit): the same whitespace pieces as the forward
-         * scan, but the bound keeps the RIGHTMOST ones (CPython's reverse
-         * split_whitespace). Trailing whitespace is never a piece; once the
-         * bound is spent, the unsplit remainder is the left part with its
-         * trailing whitespace stripped and its leading whitespace kept, so
-         * `b'  a  b  c '.rsplit(None, 2)` is [b'  a', b'b', b'c']. */
-        int64_t e = n, done = 0;
-        for (;;) {
-            while (e > 0 && mojo_bytes_isspace_byte(b->data[e - 1])) e--;
-            if (e == 0) break;
-            if (maxsplit >= 0 && done >= maxsplit) {
-                mojo_bytes_list_push(l, b->data, e);
-                break;
-            }
-            int64_t s = e;
-            while (s > 0 && !mojo_bytes_isspace_byte(b->data[s - 1])) s--;
-            mojo_bytes_list_push(l, b->data + s, e - s);
-            done++;
-            e = s;
-        }
-        /* pushed back-to-front; reverse into source order */
-        mojo_list_reverse(l);
-        return l;
-    }
     if (sn == 0) {
         /* whitespace split, no empty pieces, no leading/trailing padding */
         int64_t i = 0;
         while (i < n) {
-            /* The bound is tested BEFORE the piece is cut, so maxsplit=0 is
-             * ZERO splits: the whole input comes back as one piece (with
-             * its leading whitespace run still consumed, since that run is
-             * a separator and not a piece). It used to be tested after the
-             * first word was pushed, so `b'a b'.split(None, 0)` split once.
-             * A negative bound is unbounded, like the omitted one. */
-            if (maxsplit >= 0 && (int64_t)mojo_list_len(l) >= maxsplit) {
-                /* The REST of the input is ONE more piece, verbatim: the
-                 * separator whitespace run before it is consumed, but its
-                 * own trailing whitespace is KEPT — CPython does too, so
-                 * `b'a b  c '.split(None, 1)` is [b'a', b'b  c ']. The
-                 * rest used to be pushed as a single ZERO-length piece, so
-                 * `b'a b c'.split(maxsplit=1)` came back
-                 * [b'a', b'', b'', b''], where CPython answers
-                 * [b'a', b' b c']. */
-                int64_t rest = i;
-                while (rest < n && mojo_bytes_isspace_byte(b->data[rest])) rest++;
-                if (rest < n) mojo_bytes_list_push(l, b->data + rest, n - rest);
-                return l;
-            }
             while (i < n && mojo_bytes_isspace_byte(b->data[i])) i++;
             if (i >= n) break;
             int64_t start = i;
             while (i < n && !mojo_bytes_isspace_byte(b->data[i])) i++;
             mojo_bytes_list_push(l, b->data + start, i - start);
+            if (maxsplit != MOJO_SLICE_STOP_OMITTED && (int64_t)mojo_list_len(l) >= maxsplit) {
+                /* The REST of the input is ONE more piece, verbatim. It
+                 * was pushed as a single ZERO-length piece, so
+                 * `b'a b c'.split(maxsplit=1)` came back
+                 * [b'a', b'', b'', b''] — one real piece followed by
+                 * three empty ones, where CPython answers
+                 * [b'a', b' b c']. */
+                int64_t rest = i;
+                while (rest < n && mojo_bytes_isspace_byte(b->data[rest])) rest++;
+                if (rest < n) mojo_bytes_list_push(l, b->data + rest, n - rest);
+                i = n;
+            }
         }
         return l;
     }
@@ -9062,11 +7991,9 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         }
         for (int64_t i = 0; i + sn <= n; ) {
             if (memcmp(b->data + i, sep->data, (size_t)sn) == 0) {
-                /* Bound BEFORE the cut: maxsplit=0 means no cut at all, and
-                 * the trailing push below yields the whole input unsplit. */
-                if (maxsplit >= 0 && done >= maxsplit) break;
                 mojo_bytes_list_push(l, b->data + start, i - start);
-                i += sn; start = i; done++;
+                i += sn; start = i;
+                if (maxsplit != MOJO_SLICE_STOP_OMITTED && ++done >= maxsplit) break;
             } else i++;
         }
         mojo_bytes_list_push(l, b->data + start, n - start);
@@ -9075,14 +8002,19 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
     int64_t stop = n, done = 0;
     for (int64_t i = n - sn; i >= 0; ) {
         if (memcmp(b->data + i, sep->data, (size_t)sn) == 0) {
-            if (maxsplit >= 0 && done >= maxsplit) break;
             mojo_bytes_list_push(l, b->data + i + sn, stop - i - sn);
-            stop = i; i -= sn; done++;
+            stop = i; i -= sn;
+            if (maxsplit != MOJO_SLICE_STOP_OMITTED && ++done >= maxsplit) break;
         } else i--;
     }
     mojo_bytes_list_push(l, b->data, stop);
     /* pushed back-to-front; reverse into source order */
-    mojo_list_reverse(l);
+    int64_t m = mojo_list_len(l);
+    for (int64_t i = 0; i < m / 2; i++) {
+        int64_t x = mojo_list_get_int(l, i), y = mojo_list_get_int(l, m - 1 - i);
+        mojo_list_set_int(l, i, y);
+        mojo_list_set_int(l, m - 1 - i, x);
+    }
     return l;
 }
 
@@ -9729,14 +8661,9 @@ char *mojo_char_to_str(char c) {
     return s;
 }
 
-/* chr(0): the NUL character, held as its str encoding C0 80 (see mojo_str_put_n).
- * A one-byte table entry would be an empty string to every `char *` reader. */
-static char _mojo_nul_char[3] = { (char)0xC0, (char)0x80, 0 };
-
 #ifndef NO_CONSTRUCTORS
 static void __attribute__((constructor)) _mojo_register_char_table(void) {
     for (int i = 0; i < 256; i++) mojo_str_register(_mojo_char_tbl[i]);
-    mojo_str_register(_mojo_nul_char);
 }
 #endif
 
@@ -9825,36 +8752,6 @@ int64_t mojo_ord(char *s) {
 }
 
 char *mojo_chr(int64_t code) {
-    /* CPython's contract, which this helper did not have AT ALL: the argument
-     * is a Unicode code point in [0, 0x110000), and anything else raises
-     * ValueError("chr() arg not in range(0x110000)"). Without the check the
-     * cast below truncated whatever word reached it — `chr(2**100)` printed
-     * the low byte of the box POINTER and `chr(-5)` printed 0xFB, both with
-     * exit 0, so a `try/except ValueError` around either never caught.
-     * (the 2026-12-07 coercion-site sweep, fixed 2026-12-08.)
-     *
-     * The kind dispatch matters: the argument travels as this codebase's one
-     * 64-bit word, so a bignum is an 'I' box (its address is positive and
-     * huge) and a float is a 'd' box. CPython raises ValueError for a
-     * too-large INTEGER and TypeError for a float ("'float' object cannot be
-     * interpreted as an integer"), so the two cannot share a check. */
-    if (mojo_is_boxed(code)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)code;
-        if (bx->kind == 'd') {
-            mojo_raise_type_error((char *)"'float' object cannot be interpreted as an integer");
-            return mojo_char_to_str(0);  /* unreached */
-        }
-        if (bx->kind == 'I') {
-            mojo_raise_value_error((char *)"chr() arg not in range(0x110000)");
-            return mojo_char_to_str(0);  /* unreached */
-        }
-        code = mojo_box_int(code);
-    }
-    if (code < 0 || code > 0x10FFFF) {
-        mojo_raise_value_error((char *)"chr() arg not in range(0x110000)");
-        return mojo_char_to_str(0);  /* unreached */
-    }
-    if (code == 0) return _mojo_nul_char;
     return mojo_char_to_str((char)code);
 }
 
@@ -10425,10 +9322,8 @@ void mojo_stream_write(int64_t fd, char *s) {
     if (fd < 0 || fd > 2) return;
     /* fwrite, not write(2): stdio may have buffered output already, and
      * mixing a raw write(2) with buffered stdio reorders the two. */
-    /* A str: C0 80 is one NUL byte on the way out (mojo_str_put_n). */
-    FILE *f = fd == 0 ? stdin : (fd == 1 ? stdout : stderr);
-    mojo_str_put_n(f, s, strlen(s));
-    fflush(f);
+    fwrite(s, 1, strlen(s), fd == 0 ? stdin : (fd == 1 ? stdout : stderr));
+    fflush(fd == 0 ? stdin : (fd == 1 ? stdout : stderr));
 }
 
 char *mojo_stdin_read(void) {
@@ -10861,18 +9756,12 @@ static char *_slot_key(_DictSlot *sl)
 static void _slot_free_key(_DictSlot *sl)
 {
     if (sl->key != _ikey_lazy) free(sl->key);
-    /* ...and the key OBJECT, which the slot owns for a tuple and SHARES for a
-     * bytes key (see `_DictSlot.keyobj`). The domain says which: `mojo_list_free`
-     * on a `MojoBytes *` would read the bytes header as a list and crash, and
-     * the bytes case is a no-op: the key object is shared with the caller, who
-     * owns it, so it is not `mojo_bytes_free`'s to release. Cleared as well as freed: the
-     * callers (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`)
-     * reuse or inspect the slot afterwards, and a stale pointer there would be
-     * freed a second time. */
-    if (sl->keyobj) {
-        if (sl->keykind != 1) mojo_list_free((MojoList *)sl->keyobj);
-        sl->keyobj = NULL;
-    }
+    /* ...and the KEY OBJECT of a tuple-keyed slot (see `_DictSlot.keyobj`),
+     * which the slot OWNS. Cleared as well as freed: the callers
+     * (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`) reuse or
+     * inspect the slot afterwards, and a stale pointer there would be freed a
+     * second time. */
+    if (sl->keyobj) { mojo_list_free((MojoList *)sl->keyobj); sl->keyobj = NULL; }
 }
 
 /* For generated code (the compiler's dict repr) that used to read
@@ -10880,30 +9769,6 @@ static void _slot_free_key(_DictSlot *sl)
 char *mojo_dict_slot_key(MojoDict *d, int64_t i)
 {
     return _slot_key(&d->slots[i]);
-}
-
-char *mojo_dict_slot_key_repr(MojoDict *d, int64_t i)
-{
-    if (!d || i < 0 || i >= d->cap) return strdup("None");
-    _DictSlot *sl = &d->slots[i];
-    if (sl->keykind == 3) return strdup("None");
-    if (sl->keykind == 2 && !sl->key_from_str) {
-        /* `True`/`False` when the key OBJECT is a bool (see
-         * `_DictSlot.keybool`), the integer decimal otherwise. Same rule the
-         * view's kind byte describes, so `print(d)`, `list(d.keys())` and
-         * `list(d.items())` cannot disagree about the key. */
-        if (sl->keybool) return strdup(mojo_repr_bool((int)sl->ikey));
-        return mojo_repr_int(sl->ikey);
-    }
-    if (sl->keykind == 1) {
-        /* The bytes OBJECT when the store recorded one (every
-         * `mojo_dict_set_bytes_*` does), else the characters the slot kept —
-         * a copy, since `mojo_bytes_repr` does not take ownership of it. */
-        if (sl->keyobj) return mojo_bytes_repr((MojoBytes *)sl->keyobj);
-        const char *bk = _slot_key(sl);
-        return mojo_bytes_repr(mojo_bytes_new_lit(bk, (int64_t)strlen(bk)));
-    }
-    return mojo_repr_str(_slot_key(sl));
 }
 
 /* The DOUBLE twin of `mojo_dict_slot_key`, for the same caller and the same
@@ -10934,9 +9799,6 @@ void mojo_dict_init(MojoDict *d)
     d->next_seq = 0;
     d->val_repr = NULL;
     d->frozen   = 0;
-    d->okeys      = NULL;
-    d->okeys_cap  = 0;
-    d->okeys_used = 0;
     d->slots    = d->inl;       /* the first table lives inside the struct */
     memset(d->inl, 0, sizeof d->inl);
     _pr_add(&_reg_dict, (uint64_t)(uintptr_t)d);
@@ -10947,11 +9809,6 @@ void mojo_dict_destroy(MojoDict *d)
     _pr_del(&_reg_dict, (uint64_t)(uintptr_t)d);
     for (int64_t i = 0; i < d->cap; i++) _slot_free_key(&d->slots[i]);
     if (d->slots != d->inl) free(d->slots);
-    for (int64_t i = 0; i < d->okeys_cap; i++) free(d->okeys[i]);
-    free(d->okeys);
-    d->okeys = NULL;
-    d->okeys_cap = 0;
-    d->okeys_used = 0;
 }
 
 MojoDict *mojo_dict_new(void)
@@ -11110,7 +9967,7 @@ static _DictSlot *_dict_find(MojoDict *d, char *key)
 { return _dict_find_k(d, key, 0 /* str key */); }
 
 static void _dict_grow(MojoDict *d);
-static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind, int keybool);
+static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind);
 
 /* seq >= 0 preserves an already-assigned insertion sequence number (used
  * only by _dict_grow's rehash, so a key's original insertion order survives
@@ -11127,13 +9984,6 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
     _DictSlot *sl = _dict_find_k(d, key, keykind);
     if (!sl->key) {
         int64_t iv;
-        /* A fresh slot owns no key OBJECT yet, whatever the slot it is reusing
-         * used to hold (`mojo_dict_clear` leaves the tags behind), and the bool
-         * mark is read off the key text's PRODUCER — see `_bool_str_transient`.
-         * FIRST write wins: an overwrite below leaves both alone, which is
-         * CPython's keep-the-first-key-object rule. */
-        sl->keyobj = NULL;
-        sl->keybool = 0;
         if (keykind == 3) {
             sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
             sl->keykind = 3;
@@ -11143,7 +9993,6 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
             sl->key = _ikey_lazy;
             sl->keykind = 2;
             sl->ikey = iv;
-            sl->keybool = _key_is_bool_text(key);
         } else {
             sl->key = strdup(key ? key : "");
             sl->keykind = keykind;
@@ -11163,14 +10012,7 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
                         * which CPython's last-key-object-wins repr rule makes
                         * quote the key — records the str spelling. keykind 1
                         * (bytes) never touches a keykind-2 slot, so its value
-                        * is inert there. A BOOL key's text is the same
-                        * canonical decimal an integer's is, and CPython prints
-                        * it unquoted as `True`, so it must not take the str
-                        * spelling either — the release hook reaches the same
-                        * answer for every store site the codegen emits; this
-                        * covers a store made through `mojo_dict_update`, which
-                        * has no release. */
-    if (sl->keykind == 2 && sl->keybool) sl->key_from_str = 0;
+                        * is inert there. */
 }
 
 static void _dict_set_raw_seq_kind(MojoDict *d, char *key, int64_t val, int64_t seq, int64_t kind)
@@ -11321,12 +10163,6 @@ static void _dict_set_none_key_raw(MojoDict *d, int64_t v, int64_t kind)
         sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
         sl->keykind = 3;
         sl->ikey = 0;
-        /* A reused slot must not keep the PREVIOUS entry's key OBJECT or bool
-         * mark: `mojo_dict_clear` leaves the tags behind, and a stale `keyobj`
-         * here would be handed out by `.keys()` as this entry's key and freed
-         * with it. */
-        sl->keyobj = NULL;
-        sl->keybool = 0;
         sl->seq = d->next_seq++;
         if (sl->seq >= d->next_seq) d->next_seq = sl->seq + 1;
         d->used++;
@@ -11615,50 +10451,10 @@ int64_t mojo_dict_slot_boxed(MojoDict *d, char *key)
  * there; the value conversion is the same one the getter above performs.
  * `_dict_lookup` is shared, so a subscript and a `.get` never disagree about
  * which slot a key names. */
-/* The KeyError for a missing key given as TEXT. The text's provenance says
- * which domain it is: a block `_key_is_int_text` recognises is an INTEGER key's
- * spelling (the int-to-key conversion made it), so it stays bare, as CPython's
- * `KeyError: 5` does; any other text is a str key and is repr-quoted, as
- * CPython's `KeyError: 'x'` is. A NULL key is the str-typed None. */
-static void _raise_key_error_owned(char *heap_msg, MojoList *args);
-static MojoList *_key_args_text(const char *key);
-static MojoList *_key_args_str(const char *key);
-static MojoList *_key_args_none(void);
-static void _release_key_text(char *s);
-
-/* The owned KeyError message for a missing key given as TEXT: the text itself
- * for an integer key's spelling, CPython's repr for any other (a str key). */
-static char *_key_error_text_msg(char *key)
-{
-    if (!key) return strdup("None");
-    if (_key_is_int_text(key)) return strdup(key);
-    return mojo_repr_str(key);
-}
-
-static void _raise_key_error_text(char *key)
-{ _raise_key_error_owned(_key_error_text_msg(key), _key_args_text(key)); }
-
-/* The KeyError for a missing BYTES key: CPython's `KeyError: b'y'` is
- * `repr(key)`, and mojo_bytes_repr is that repr (NULL is None). Bytes keys
- * live in their own key domain, so they never reach `_raise_key_error_text`,
- * whose str/int provenance test has no answer for them. Its args element is
- * the bytes object itself, copied: `(b'y',)`. */
-static void _raise_key_error_bytes(MojoBytes *key)
-{
-    MojoList *args;
-    if (!key) {
-        args = _key_args_none();
-    } else {
-        args = mojo_list_new();
-        mojo_list_append_kinded_bytes(args, (int64_t)(uintptr_t)mojo_bytes_copy(key));
-    }
-    _raise_key_error_owned(mojo_bytes_repr(key), args);
-}
-
 static _DictSlot *_dict_subscr_slot(MojoDict *d, char *key)
 {
     _DictSlot *sl = _dict_lookup(d, key);
-    if (!sl) _raise_key_error_text(key);
+    if (!sl) mojo_raise_key_error(key);
     return sl;
 }
 
@@ -11677,62 +10473,6 @@ double mojo_dict_subscript_double(MojoDict *d, char *key)
 
 int64_t mojo_dict_subscript_boxed(MojoDict *d, char *key)
 { return _dict_slot_boxed(_dict_subscr_slot(d, key)); }
-
-/* A dict-owned copy of a FRESH key string, for the subscript reads whose key
- * the lowering frees right after the lookup (`d[s[1:4]]`, `d[s.upper()]`).
- * The read's record names the key by its C temp, and later re-reads
- * (`x = d[k]; print(x)`) look the key up again by that name, so the temp
- * cannot be the thing that is freed. This copy is what the record names
- * instead.
- *
- * Interned by content, so a loop that reads the same key every iteration
- * reuses one copy instead of growing the set: memory is bounded by the
- * number of DISTINCT keys read, the same bound the dict's own slots have.
- * The copy is NOT the slot's stored key: `del d[k]` frees that one, and a
- * re-read through this copy must stay valid after the deletion. */
-static uint64_t _okey_hash(const char *s)
-{
-    uint64_t h = 1469598103934665603ULL;          /* FNV-1a offset basis */
-    for (; *s; s++) {
-        h ^= (unsigned char)*s;
-        h *= 1099511628211ULL;                    /* FNV-1a prime */
-    }
-    return h;
-}
-
-static void _okeys_grow(MojoDict *d)
-{
-    int64_t ncap = d->okeys_cap ? d->okeys_cap * 2 : 16;
-    uint64_t mask = (uint64_t)ncap - 1;
-    char **nt = calloc((size_t)ncap, sizeof(char *));
-    for (int64_t i = 0; i < d->okeys_cap; i++) {
-        char *k = d->okeys[i];
-        if (!k) continue;
-        uint64_t j = _okey_hash(k) & mask;
-        while (nt[j]) j = (j + 1) & mask;
-        nt[j] = k;
-    }
-    free(d->okeys);
-    d->okeys = nt;
-    d->okeys_cap = ncap;
-}
-
-char *mojo_dict_adopt_key(MojoDict *d, char *key)
-{
-    /* Keep the load factor under one half, so every probe ends at an empty
-     * slot and the set never needs a tombstone. */
-    if (d->okeys_used * 2 >= d->okeys_cap) _okeys_grow(d);
-    uint64_t mask = (uint64_t)d->okeys_cap - 1;
-    uint64_t j = _okey_hash(key) & mask;
-    while (d->okeys[j]) {
-        if (strcmp(d->okeys[j], key) == 0) return d->okeys[j];
-        j = (j + 1) & mask;
-    }
-    char *own = strdup(key);
-    d->okeys[j] = own;
-    d->okeys_used++;
-    return own;
-}
 
 /* `d[key]` for an identity test against None (`d[k] is None`): every kind is a
  * box, including an int and a bool, so the None test is `mojo_word_is_none` and
@@ -11782,7 +10522,7 @@ int64_t mojo_dict_get_or_tagged(MojoDict *d, char *key, int64_t dflt)
 static _DictSlot *_dict_subscr_slot_none(MojoDict *d)
 {
     _DictSlot *sl = _dict_lookup_k(d, "", 3);
-    if (!sl) mojo_raise_key_error_none();
+    if (!sl) mojo_raise_key_error((char *)"None");
     return sl;
 }
 
@@ -11890,11 +10630,6 @@ static void _dict_set_bytes_raw(MojoDict *d, MojoBytes *key, int64_t val, int64_
     if (!d) return;
     char *k = mojo_bytes_cstr_key(key);
     _dict_set_raw_seq_kind_k(d, k, val, -1, kind, 1 /* bytes key */);
-    /* The bytes OBJECT, beside the characters the store just copied. Without it
-     * `keys()`/`items()` yield the key's TEXT — `{b'x': 1}` read back as
-     * `['x']` where CPython gives `[b'x']`. Shared, not copied: bytes are
-     * immutable and never freed (see `_DictSlot.keyobj`). */
-    _dict_note_key_object(d, k, 1, (int64_t)(intptr_t)key);
     free(k);
 }
 
@@ -12006,7 +10741,11 @@ int64_t mojo_dict_slot_boxed_bytes(MojoDict *d, MojoBytes *key)
 static _DictSlot *_dict_subscr_slot_bytes(MojoDict *d, MojoBytes *key)
 {
     _DictSlot *sl = _dict_lookup_bytes(d, key);
-    if (!sl) _raise_key_error_bytes(key);
+    if (!sl) {
+        char *k = mojo_bytes_cstr_key(key);
+        mojo_raise_key_error(k);
+        free(k);
+    }
     return sl;
 }
 
@@ -12229,7 +10968,7 @@ char *mojo_str_format_dict(char *fmt, MojoDict *vals,
         _DictSlot *sl = vals ? _dict_lookup(vals, key) : NULL;
         if (!sl) {
             free(out.buf);
-            mojo_raise_key_error_str(key);
+            mojo_raise_key_error(key);
             return NULL;  /* unreached */
         }
         int64_t v = sl->val, kind = sl->kind;
@@ -12342,37 +11081,12 @@ char *mojo_dict_iter_key(MojoDictIter *it)
 }
 
 /* The current key's DOMAIN (see `_DictSlot.keykind`): 0 = str, 1 = bytes,
-   2 = int, 3 = None. A CONTAINER (tuple) key is filed under domain 0 — its
-   `T1...` content key is the slot's identity — with the tuple OBJECT kept
-   beside it in `keyobj` (see `mojo_dict_iter_unpack_list` below), so the domain
-   alone cannot distinguish a tuple key from a str key. Used by the
-   codegen's starless-dict unpack path to refuse non-str/non-container keys,
-   matching CPython's `cannot unpack non-iterable <type> object`. */
+   2 = int, 3+ = container. Used by the codegen's starless-dict unpack
+   path to refuse non-str keys, matching CPython's
+   `cannot unpack non-iterable <type> object`. */
 int64_t mojo_dict_iter_key_kind(MojoDictIter *it)
 {
     return it->dict->slots[it->order[it->pos]].keykind;
-}
-
-/* The LIST a starless or starred loop TARGET unpacks the current key into.
-   Iterating a dict yields its keys, and a key that is itself iterable unpacks
-   into its items:
-     - a tuple key (keykind 0, `keyobj` is the owned tuple copy): the tuple;
-     - a bytes key (keykind 1, `keyobj` is the `MojoBytes`): CPython iterates
-       b"xy" as 120, 121, so the list of its byte ints (`mojo_bytes_unpack_list`);
-     - anything else (a str key, which unpacks into characters on the text path,
-       an int, bool or None key, which is CPython's TypeError): NULL.
-   A tuple's `keyobj` is borrowed (the slot owns it). The bytes list is FRESH,
-   and the caller owns it, since no slot holds one. Two things must not be
-   read through the MojoBytes header as a MojoList: that is the silent wrong
-   value this accessor exists to prevent (measured: `for a, b in {b'xy': 1}`
-   printed `31096 0`), so a bytes key only ever leaves here converted. */
-MojoList *mojo_dict_iter_unpack_list(MojoDictIter *it)
-{
-    _DictSlot *sl = &it->dict->slots[it->order[it->pos]];
-    if (sl->keykind == 0) return (MojoList *)sl->keyobj;
-    if (sl->keykind == 1 && sl->keyobj)
-        return mojo_bytes_unpack_list((MojoBytes *)sl->keyobj);
-    return NULL;
 }
 
 /* The current key as an INTEGER, for a loop over a Dict[Int, V]. An integer
@@ -12442,38 +11156,13 @@ void mojo_set_init(MojoSet *s)
     _pr_add(&_reg_set, (uint64_t)(uintptr_t)s);
 }
 
-/* A struct-valued set element (slot tag 4). Declared up here, with the
- * set's own lifetime functions, because `mojo_set_destroy`/`clear` must
- * release the record of every live tag-4 slot. The definition of the probe
- * and the public entry points lives beside the other slot domains below. */
-typedef struct {
-    void    *ptr;
-    char    *type;
-    int64_t  hash;
-    void    *eq;    /* int (*)(void *, void *) — a typed __eq__ wrapper */
-    void    *repr;  /* char *(*)(int64_t) — the element-repr shim, or NULL */
-} _SetStructElem;
-
-static void _set_struct_free(_SetStructElem *e)
-{
-    if (!e) return;
-    free(e->type);
-    free(e);
-}
-
 void mojo_set_destroy(MojoSet *s)
 {
     _pr_del(&_reg_set, (uint64_t)(uintptr_t)s);
     /* Every live slot's `val_s` is owned: a str/bytes element's copy, or a
-     * tuple element's content key (tag 0; NULL for a plain word). A tag-4
-     * slot owns its record in `val_i` instead. */
-    for (int64_t i = 0; i < s->cap; i++) {
-        if (s->slots[i].tag == 4) {
-            _set_struct_free((_SetStructElem *)(intptr_t)s->slots[i].val_i);
-            continue;
-        }
+     * tuple element's content key (tag 0; NULL for a plain word). */
+    for (int64_t i = 0; i < s->cap; i++)
         if (s->slots[i].tag >= 0 && s->slots[i].val_s) free(s->slots[i].val_s);
-    }
     if (s->slots != s->inl) free(s->slots);
 }
 
@@ -12521,10 +11210,7 @@ void mojo_set_clear(MojoSet *s)
 {
     if (!s) return;
     for (int64_t i = 0; i < s->cap; i++) {
-        if (s->slots[i].tag == 4)
-            _set_struct_free((_SetStructElem *)(intptr_t)s->slots[i].val_i);
-        else if (s->slots[i].tag >= 0 && s->slots[i].val_s)
-            free(s->slots[i].val_s);
+        if (s->slots[i].tag >= 0 && s->slots[i].val_s) free(s->slots[i].val_s);
         s->slots[i].tag = -1;
         s->slots[i].val_i = 0;
         s->slots[i].val_s = NULL;
@@ -12631,136 +11317,6 @@ static int64_t _set_slot_str_tag(MojoSet *s, char *v, int tag)
 static int64_t _set_slot_str(MojoSet *s, char *v)
 { return _set_slot_str_tag(s, v, 1 /* str domain */); }
 
-/* Defined with the set-method block below; `mojo_set_discard_struct` reaches
- * it before that point. */
-static void _set_erase_slot(MojoSet *s, int64_t i);
-
-/* ── Struct-valued set elements (tag 4) ──────────────────────────────────
- * `_SetStructElem` is declared beside `mojo_set_destroy`, which frees the
- * record of every live tag-4 slot. A user struct is a member by VALUE: the
- * record keeps the element's pointer (borrowed: the program owns the struct,
- * exactly as Python's set holds a reference), its content hash, the struct's
- * NAME (the domain, so a probe never calls one type's `__eq__` on another's
- * layout) and the two function pointers the codegen supplied. */
-static _SetStructElem *_set_struct_new(void *ptr, int64_t hash, char *type,
-                                       void *eq, void *repr)
-{
-    _SetStructElem *e = (_SetStructElem *)malloc(sizeof(_SetStructElem));
-    e->ptr  = ptr;
-    e->type = strdup(type ? type : "");
-    e->hash = hash;
-    e->eq   = eq;
-    e->repr = repr;
-    return e;
-}
-
-/* Same type, same hash, and either the same pointer or the struct's own
- * `__eq__`. A record with no comparator can only match by pointer, which is
- * the honest answer for a type the codegen chose not to give value equality. */
-static int _set_struct_equal(_SetStructElem *a, _SetStructElem *b)
-{
-    if (!a || !b) return 0;
-    if (a->hash != b->hash) return 0;
-    if (strcmp(a->type ? a->type : "", b->type ? b->type : "") != 0) return 0;
-    if (a->ptr == b->ptr) return 1;
-    if (!a->eq) return 0;
-    return ((int (*)(void *, void *))a->eq)(a->ptr, b->ptr) != 0;
-}
-
-/* Probe the struct domain. Find-or-insert: an absent needle returns the index
- * of the first EMPTY slot it reached, so callers test the slot's tag. */
-static int64_t _set_slot_struct(MojoSet *s, _SetStructElem *n)
-{
-    if (!s || !n || s->cap <= 0) return -1;
-    uint64_t h = (uint64_t)n->hash % (uint64_t)s->cap;
-    for (int64_t i = 0; i < s->cap; i++) {
-        int64_t idx = (int64_t)((h + (uint64_t)i) % (uint64_t)s->cap);
-        _SetSlot *sl = &s->slots[idx];
-        if (sl->tag == -1) return idx;
-        if (sl->tag != 4 || !sl->val_i) continue;
-        if (_set_struct_equal(n, (_SetStructElem *)(intptr_t)sl->val_i))
-            return idx;
-    }
-    return -1;
-}
-
-void mojo_set_add_struct(MojoSet *s, void *ptr, int64_t hash,
-                         char *type, void *eq, void *repr)
-{
-    if (!s) return;
-    _SetStructElem probe;
-    probe.ptr = ptr; probe.type = type; probe.hash = hash;
-    probe.eq = eq; probe.repr = repr;
-    if (s->used * 2 >= s->cap) _set_grow(s);
-    int64_t idx = _set_slot_struct(s, &probe);
-    if (idx < 0) { _set_grow(s); idx = _set_slot_struct(s, &probe); }
-    if (idx < 0) return;
-    if (s->slots[idx].tag == -1) {
-        s->slots[idx].tag   = 4;
-        s->slots[idx].val_i = (int64_t)(intptr_t)_set_struct_new(ptr, hash, type, eq, repr);
-        s->slots[idx].val_s = NULL;
-        s->slots[idx].seq   = (int32_t)s->next_seq++;
-        s->used++;
-    }
-}
-
-int mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
-                             char *type, void *eq)
-{
-    if (!s) return 0;
-    _SetStructElem probe;
-    probe.ptr = ptr; probe.type = type; probe.hash = hash;
-    probe.eq = eq; probe.repr = NULL;
-    int64_t idx = _set_slot_struct(s, &probe);
-    return idx >= 0 && s->slots[idx].tag == 4;
-}
-
-void mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
-                             char *type, void *eq)
-{
-    if (!s) return;
-    _SetStructElem probe;
-    probe.ptr = ptr; probe.type = type; probe.hash = hash;
-    probe.eq = eq; probe.repr = NULL;
-    int64_t idx = _set_slot_struct(s, &probe);
-    if (idx < 0 || s->slots[idx].tag != 4) return;
-    _set_erase_slot(s, idx);
-}
-
-/* The fresh spelling of a tag-4 slot, shared by every set renderer. */
-char *mojo_set_struct_slot_repr(MojoSet *s, int64_t idx)
-{
-    if (!s || idx < 0 || idx >= s->cap || s->slots[idx].tag != 4) return NULL;
-    _SetStructElem *se = (_SetStructElem *)(intptr_t)s->slots[idx].val_i;
-    if (se && se->repr) {
-        char *r = ((char *(*)(int64_t))se->repr)((int64_t)(intptr_t)se->ptr);
-        if (r) return r;
-    }
-    char buf[256];
-    snprintf(buf, sizeof buf, "<%s object>",
-             (se && se->type && se->type[0]) ? se->type : "struct");
-    return strdup(buf);
-}
-
-/* `set.remove` semantics for a struct element: discard plus CPython's
- * KeyError when absent. CPython's KeyError carries the VALUE asked for, so the
- * message is that value's repr: the codegen's element-repr shim applied to the
- * probe value `ptr`. Without a shim the message falls back to the type name. */
-void mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
-                            char *type, void *eq, void *repr)
-{
-    if (!mojo_set_contains_struct(s, ptr, hash, type, eq)) {
-        if (repr) {
-            char *r = ((char *(*)(int64_t))repr)((int64_t)(intptr_t)ptr);
-            if (r) { _raise_key_error_owned(r, _key_args_str(r)); return; }
-        }
-        char buf[256];
-        snprintf(buf, sizeof buf, "%s", type ? type : "struct");
-        mojo_raise_key_error(buf);
-    }
-    mojo_set_discard_struct(s, ptr, hash, type, eq);
-}
-
 /* Place ONE already-owned entry into the freshly-resized table `s`, keeping
  * the caller's original insertion `seq` and taking a PRIVATE copy of any
  * string payload. `_set_grow`'s replay is the only caller.
@@ -12809,21 +11365,17 @@ void mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
  * guard is kept so a future change to the growth policy degrades to
  * "drop this one entry" rather than to a write past the end of `slots`. */
 static void _set_replay_entry(MojoSet *s, int tag, int64_t val_i,
-                              char *val_s, int32_t seq)
+                              char *val_s, int64_t seq)
 {
     int64_t idx;
     if (tag == 0) idx = _set_slot_int_k(s, val_i, val_s);
-    else if (tag == 4) idx = _set_slot_struct(s, (_SetStructElem *)(intptr_t)val_i);
     else          idx = _set_slot_str_tag(s, val_s, tag);
     if (idx < 0) return;
     s->slots[idx].tag   = tag;
-    s->slots[idx].val_i = (tag == 0 || tag == 4) ? val_i : 0;
-    /* A tag-0 slot's `val_s` is a tuple's content key (or NULL), and a tag-4
-     * slot's whole value is its record in `val_i`; the caller hands both
-     * over rather than copying. */
-    if (tag == 0)      s->slots[idx].val_s = val_s;
-    else if (tag == 4) s->slots[idx].val_s = NULL;
-    else               s->slots[idx].val_s = strdup(val_s ? val_s : "");
+    s->slots[idx].val_i = (tag == 0) ? val_i : 0;
+    /* A tag-0 slot's `val_s` is a tuple's content key (or NULL); the caller
+     * hands its ownership over rather than copying it. */
+    s->slots[idx].val_s = (tag == 0) ? val_s : strdup(val_s ? val_s : "");
     s->slots[idx].seq   = seq;
     s->used++;
 }
@@ -12844,10 +11396,6 @@ static void _set_grow(MojoSet *s)
     for (int64_t i = 0; i < old_cap; i++) {
         if (old[i].tag == 0) {
             _set_replay_entry(s, 0, old[i].val_i, old[i].val_s, old[i].seq);
-        } else if (old[i].tag == 4) {
-            /* The record itself moves: same pointer, same owned type name,
-             * no free and no copy. */
-            _set_replay_entry(s, 4, old[i].val_i, NULL, old[i].seq);
         } else if (old[i].tag == 1 || old[i].tag == 2 || old[i].tag == 3) {
             _set_replay_entry(s, old[i].tag, 0, old[i].val_s, old[i].seq);
             free(old[i].val_s);
@@ -12866,9 +11414,7 @@ void mojo_set_add_int(MojoSet *s, int64_t v)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag = 0; s->slots[idx].val_i = v;
         s->slots[idx].val_s = k;    /* the slot owns the content key */
-        /* the (int32_t) narrows to the slot's 32-bit seq — see _SetSlot's
-         * comment for why the counter cannot wrap in any set that exists */
-        s->slots[idx].seq = (int32_t)s->next_seq++; s->used++;
+        s->slots[idx].seq = s->next_seq++; s->used++;
     } else {
         free(k);
     }
@@ -12882,7 +11428,7 @@ void mojo_set_add_str(MojoSet *s, char *v)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag   = 1;
         s->slots[idx].val_s = strdup(v ? v : "");
-        s->slots[idx].seq   = (int32_t)s->next_seq++;
+        s->slots[idx].seq   = s->next_seq++;
         s->used++;
     }
 }
@@ -12903,7 +11449,7 @@ void mojo_set_add_bytes(MojoSet *s, MojoBytes *b)
     if (s->slots[idx].tag == -1) {
         s->slots[idx].tag   = 2;
         s->slots[idx].val_s = k;
-        s->slots[idx].seq   = (int32_t)s->next_seq++;
+        s->slots[idx].seq   = s->next_seq++;
         s->used++;
     } else {
         free(k);
@@ -12931,9 +11477,8 @@ MojoBytes *mojo_set_val_bytes(MojoSet *s, int64_t idx)
 
 /* A `None` member: its own slot tag (3) in the str-keyed domain, with an empty
  * key, so `None in {0}` is False and `None in {None, 0}` is True -- the int 0 and
- * None no longer share a slot. The int/str iteration views read the slot as
- * the int 0 / NULL (the word's views of None); the boxed iteration read
- * (`mojo_set_iter_val_boxed`) and the str/repr views name it. */
+ * None no longer share a slot. Iteration reads the slot as the int 0 (the
+ * word's view of None); the str/repr views name it. */
 static void _set_erase_slot(MojoSet *s, int64_t i);
 
 void mojo_set_add_none(MojoSet *s)
@@ -12946,7 +11491,7 @@ void mojo_set_add_none(MojoSet *s)
         s->slots[idx].tag   = 3;
         s->slots[idx].val_s = strdup("");
         s->slots[idx].val_i = 0;
-        s->slots[idx].seq   = (int32_t)s->next_seq++;
+        s->slots[idx].seq   = s->next_seq++;
         s->used++;
     }
 }
@@ -12975,10 +11520,6 @@ static int64_t _set_home_slot(MojoSet *s, int64_t idx)
     _SetSlot *sl = &s->slots[idx];
     if (sl->tag == 0)
         return (int64_t)(_set_word_hash(sl->val_i, sl->val_s) % (uint64_t)s->cap);
-    if (sl->tag == 4) {
-        _SetStructElem *e = (_SetStructElem *)(intptr_t)sl->val_i;
-        return (int64_t)((uint64_t)(e ? e->hash : 0) % (uint64_t)s->cap);
-    }
     return (int64_t)(_str_hash(sl->val_s ? sl->val_s : "") % (uint64_t)s->cap);
 }
 
@@ -12993,12 +11534,7 @@ static int64_t _set_home_slot(MojoSet *s, int64_t idx)
  * needs each slot's own home position, not its value's type. */
 static void _set_erase_slot(MojoSet *s, int64_t i)
 {
-    if (s->slots[i].tag == 4) {
-        _set_struct_free((_SetStructElem *)(intptr_t)s->slots[i].val_i);
-        s->slots[i].val_i = 0;
-    } else if (s->slots[i].val_s) {
-        free(s->slots[i].val_s);
-    }
+    if (s->slots[i].val_s) free(s->slots[i].val_s);
     s->slots[i].tag = -1;
     s->slots[i].val_s = NULL;
     s->used--;
@@ -13045,35 +11581,29 @@ void mojo_set_discard_str(MojoSet *s, char *v)
 void mojo_set_remove_int(MojoSet *s, int64_t v)
 {
     if (!mojo_set_contains_int(s, v)) {
-        mojo_raise_key_error_int(v);
+        char buf[32];
+        snprintf(buf, sizeof buf, "%lld", (long long)v);
+        mojo_raise_key_error(buf);
     }
     mojo_set_discard_int(s, v);
 }
 
 void mojo_set_remove_str(MojoSet *s, char *v)
 {
-    if (!mojo_set_contains_str(s, v)) _raise_key_error_text(v);
+    if (!mojo_set_contains_str(s, v)) mojo_raise_key_error(v ? v : (char *)"None");
     mojo_set_discard_str(s, v);
 }
 
 void mojo_set_remove_none(MojoSet *s)
 {
-    if (!mojo_set_contains_none(s)) mojo_raise_key_error_none();
+    if (!mojo_set_contains_none(s)) mojo_raise_key_error((char *)"None");
     mojo_set_discard_none(s);
 }
 
 void mojo_set_remove_word(MojoSet *s, int64_t w)
 {
     if (!mojo_set_contains_word(s, w)) {
-        /* The word is an int element or a str element, and only its text says
-         * which: a str is quoted by CPython's repr, an int is bare. The message
-         * is copied out first, then the transient text is released under
-         * mojo_cstr_or_int_str's contract, because mojo_raise does not return. */
-        char *k = mojo_cstr_or_int_str(w);
-        char *msg = _key_error_text_msg(k);
-        MojoList *args = _key_args_text(k);   /* copies a str key out of `k` */
-        mojo_cstr_or_int_release(w, k);
-        _raise_key_error_owned(msg, args);
+        mojo_raise_key_error(mojo_cstr_or_int_str(w));
     }
     mojo_set_discard_word(s, w);
 }
@@ -13160,33 +11690,6 @@ void mojo_set_add_word(MojoSet *s, int64_t w)
     else mojo_set_add_int(s, w);
 }
 
-/* The slot holding an ERASED struct value `w`, or -1. Only a word that is a
- * live tagged object can be one: `mojo_read_type_tag_safe` rejects every
- * other integer, so a plain int/str/id word never reads through a bogus
- * pointer. The slot's own `__eq__` answers, gated on both objects carrying
- * the same runtime type tag so one type's comparator never reads another
- * type's layout. Shared by the erased-member probes (`contains`/`discard`/
- * `remove`) — a closure parameter is `int64_t` even when the value is a
- * struct (the analyzer's `def visit(t): if t in calls:`). */
-static int64_t _set_struct_word_slot(MojoSet *s, int64_t w)
-{
-    if (!s || !_mojo_ptr_shaped(w) || (w & 7)) return -1;
-    int64_t tid = mojo_read_type_tag_safe(w);
-    if (tid == 0) return -1;
-    for (int64_t i = 0; i < s->cap; i++) {
-        _SetSlot *sl = &s->slots[i];
-        if (sl->tag != 4 || !sl->val_i) continue;
-        _SetStructElem *e = (_SetStructElem *)(intptr_t)sl->val_i;
-        if (!e->ptr) continue;
-        if (*(int64_t *)(intptr_t)e->ptr != tid) continue;
-        if ((int64_t)(intptr_t)e->ptr == w
-                || (e->eq && ((int (*)(void *, void *))e->eq)(
-                        (void *)(intptr_t)w, e->ptr)))
-            return i;
-    }
-    return -1;
-}
-
 int mojo_set_contains_word(MojoSet *s, int64_t w)
 {
     if (!s) return 0;
@@ -13199,8 +11702,7 @@ int mojo_set_contains_word(MojoSet *s, int64_t w)
         w = bx->bits;
     }
     if (mojo_set_contains_int(s, w)) return 1;
-    if (mojo_boxed_is_str(w) && mojo_set_contains_str(s, (char *)(intptr_t)w)) return 1;
-    return _set_struct_word_slot(s, w) >= 0;
+    return mojo_boxed_is_str(w) && mojo_set_contains_str(s, (char *)(intptr_t)w);
 }
 
 void mojo_set_discard_word(MojoSet *s, int64_t w)
@@ -13214,8 +11716,6 @@ void mojo_set_discard_word(MojoSet *s, int64_t w)
         MojoBox *bx = (MojoBox *)(intptr_t)w;
         if (bx->kind == 'i') { mojo_set_discard_int(s, w); return; }
     }
-    int64_t sidx = _set_struct_word_slot(s, w);
-    if (sidx >= 0) { _set_erase_slot(s, sidx); return; }
     mojo_set_discard_int(s, w);
     if (mojo_boxed_is_str(w)) mojo_set_discard_str(s, (char *)(intptr_t)w);
 }
@@ -13231,39 +11731,6 @@ void mojo_set_discard_word(MojoSet *s, int64_t w)
  * `add_int` / `contains_str` mismatch is a codegen element-type inference
  * gap and has to be fixed there, where the static type is known. */
 
-/* Insert one OCCUPIED source slot into `dst` under the DOMAIN (tag) it already
- * carries: 0 int, 1 str, 2 bytes, 3 None. An empty slot (-1) is a no-op, so a
- * caller may walk the whole slot table.
- *
- * Every operation that copies elements from one set into another goes through
- * this, because each used to carry its own hand-written tag branches and each
- * one knew only SOME of the domains and then SILENTLY DROPPED the rest. The
- * `_set_grow` replay had no tag-2 branch and lost every bytes element of a set
- * that grew past four (fixed there, with its own note); the same 0/1(+3)
- * branches in copy / update / union / intersection / difference dropped every
- * bytes element they were handed. A set of bytes has to survive `s.copy()`,
- * `a | b`, and a multi-clause set comprehension, which is lowered as one
- * `mojo_set_update` per outer element. */
-static void _set_add_entry(MojoSet *dst, _SetSlot *e)
-{
-    if (!dst || !e) return;
-    if (e->tag == 0) mojo_set_add_int(dst, e->val_i);
-    else if (e->tag == 1) mojo_set_add_str(dst, e->val_s);
-    else if (e->tag == 2)
-        mojo_set_add_bytes(dst, mojo_bytes_from_cstr(e->val_s ? e->val_s : ""));
-    else if (e->tag == 3) mojo_set_add_none(dst);
-    else if (e->tag == 4) {
-        _SetStructElem *se = (_SetStructElem *)(intptr_t)e->val_i;
-        if (se)
-            mojo_set_add_struct(dst, se->ptr, se->hash, se->type,
-                                se->eq, se->repr);
-    }
-}
-
-/* Forward declaration: the definition sits with the set-method block below,
- * but `intersection` / `difference` (which need the probe) come first. */
-static int _set_contains_entry(MojoSet *s, _SetSlot *e);
-
 void mojo_set_print(MojoSet *s)
 {
     printf("{");
@@ -13274,22 +11741,7 @@ void mojo_set_print(MojoSet *s)
         if (!first) printf(", ");
         if (sl->tag == 0) printf("%lld", (long long)sl->val_i);
         else if (sl->tag == 3) printf("None");
-        else if (sl->tag == 2) {
-            char *r = mojo_set_bytes_slot_repr(sl->val_s);
-            printf("%s", r);
-            free(r);
-        }
-        else if (sl->tag == 4) {
-            char *r = mojo_set_struct_slot_repr(s, i);
-            if (r) { printf("%s", r); free(r); }
-        }
-        else {
-            /* A str member is shown as its repr (CPython: {'a'}), so a NUL
-             * carried as C0 80 renders as \x00 instead of cutting the member. */
-            char *r = mojo_repr_str(sl->val_s);
-            printf("%s", r);
-            free(r);
-        }
+        else              printf("\"%s\"", sl->val_s);
         first = 0;
     }
     printf("}");
@@ -13305,13 +11757,23 @@ MojoSet *mojo_set_union(MojoSet *a, MojoSet *b) {
      * silently returned an empty set (mojo_set_intersection /
      * mojo_set_difference already handle both). This broke every
      * `used |= _used_idents_node(...)` in the compiler's own closure
-     * capture scan: capturing closures lost their whole env struct.
-     * Every domain now rides in through `_set_add_entry`, so a bytes
-     * element is no longer the next one to go missing. */
-    if (a) for (int64_t i = 0; i < a->cap; i++)
-        _set_add_entry(out, &a->slots[i]);
-    if (b) for (int64_t i = 0; i < b->cap; i++)
-        _set_add_entry(out, &b->slots[i]);
+     * capture scan: capturing closures lost their whole env struct. */
+    if (a) for (int64_t i = 0; i < a->cap; i++) {
+        if (a->slots[i].tag == 0)
+            mojo_set_add_int(out, a->slots[i].val_i);
+        else if (a->slots[i].tag == 1)
+            mojo_set_add_str(out, a->slots[i].val_s);
+        else if (a->slots[i].tag == 3)
+            mojo_set_add_none(out);
+    }
+    if (b) for (int64_t i = 0; i < b->cap; i++) {
+        if (b->slots[i].tag == 0)
+            mojo_set_add_int(out, b->slots[i].val_i);
+        else if (b->slots[i].tag == 1)
+            mojo_set_add_str(out, b->slots[i].val_s);
+        else if (b->slots[i].tag == 3)
+            mojo_set_add_none(out);
+    }
     return out;
 }
 
@@ -13319,9 +11781,10 @@ MojoSet *mojo_set_intersection(MojoSet *a, MojoSet *b) {
     MojoSet *out = mojo_set_new();
     if (!a || !b) return out;
     for (int64_t i = 0; i < a->cap; i++) {
-        if (a->slots[i].tag == -1) continue;
-        if (_set_contains_entry(b, &a->slots[i]))
-            _set_add_entry(out, &a->slots[i]);
+        if (a->slots[i].tag == 0 && mojo_set_contains_int(b, a->slots[i].val_i))
+            mojo_set_add_int(out, a->slots[i].val_i);
+        else if (a->slots[i].tag == 1 && mojo_set_contains_str(b, a->slots[i].val_s))
+            mojo_set_add_str(out, a->slots[i].val_s);
     }
     return out;
 }
@@ -13330,9 +11793,10 @@ MojoSet *mojo_set_difference(MojoSet *a, MojoSet *b) {
     MojoSet *out = mojo_set_new();
     if (!a) return out;
     for (int64_t i = 0; i < a->cap; i++) {
-        if (a->slots[i].tag == -1) continue;
-        if (!_set_contains_entry(b, &a->slots[i]))
-            _set_add_entry(out, &a->slots[i]);
+        if (a->slots[i].tag == 0 && !mojo_set_contains_int(b, a->slots[i].val_i))
+            mojo_set_add_int(out, a->slots[i].val_i);
+        else if (a->slots[i].tag == 1 && !mojo_set_contains_str(b, a->slots[i].val_s))
+            mojo_set_add_str(out, a->slots[i].val_s);
     }
     return out;
 }
@@ -13356,11 +11820,6 @@ static int _set_contains_entry(MojoSet *s, _SetSlot *e)
     if (!s || !e) return 0;
     if (e->tag == 0) return mojo_set_contains_int(s, e->val_i);
     if (e->tag == 1) return mojo_set_contains_str(s, e->val_s);
-    if (e->tag == 4) {
-        _SetStructElem *se = (_SetStructElem *)(intptr_t)e->val_i;
-        return se ? mojo_set_contains_struct(s, se->ptr, se->hash, se->type,
-                                             se->eq) : 0;
-    }
     int64_t idx = _set_slot_str_tag(s, e->val_s ? e->val_s : "", e->tag);
     return idx >= 0 && s->slots[idx].tag == e->tag;
 }
@@ -13385,8 +11844,8 @@ MojoSet *mojo_set_from_iterable(int64_t v)
             if (k == 'p') mojo_set_add_str(out, (char *)(intptr_t)w);
             else if (k == MOJO_KIND_BYTES) {
                 /* The bytes object only needs to key the slot; the runtime has
-                 * the slot keeps it for as long as the set lives, so it is
-                 * not a fresh temp the caller may free. */
+                 * no `mojo_bytes_free` (see its note at the bytes block), so
+                 * the copy lives on the heap like every other temporary. */
                 mojo_set_add_bytes(out, mojo_bytes_from_cstr((char *)(intptr_t)w));
             }
             else if (k == MOJO_KIND_NONE) mojo_set_add_none(out);
@@ -13482,8 +11941,14 @@ MojoSet *mojo_set_difference_iter(MojoSet *a, int64_t v)
 MojoSet *mojo_set_copy(MojoSet *s) {
     MojoSet *out = mojo_set_new();
     if (!s) return out;
-    for (int64_t i = 0; i < s->cap; i++)
-        _set_add_entry(out, &s->slots[i]);
+    for (int64_t i = 0; i < s->cap; i++) {
+        if (s->slots[i].tag == 0)
+            mojo_set_add_int(out, s->slots[i].val_i);
+        else if (s->slots[i].tag == 1)
+            mojo_set_add_str(out, s->slots[i].val_s);
+        else if (s->slots[i].tag == 3)
+            mojo_set_add_none(out);
+    }
     return out;
 }
 
@@ -13501,7 +11966,12 @@ void mojo_set_update(MojoSet *dst, MojoSet *src) {
     int64_t n = order ? src->used : 0;
     for (int64_t oi = 0; oi < n; oi++) {
         _SetSlot *s = &src->slots[order[oi]];
-        _set_add_entry(dst, s);
+        if (s->tag == 0)
+            mojo_set_add_int(dst, s->val_i);
+        else if (s->tag == 1)
+            mojo_set_add_str(dst, s->val_s);
+        else if (s->tag == 3)
+            mojo_set_add_none(dst);
     }
     free(order);
 }
@@ -13574,10 +12044,6 @@ int64_t mojo_set_iter_val_int(MojoSetIter *it)
 {
     _SetSlot *sl = &it->set->slots[it->order[it->pos]];
     if (sl->tag == 1) return (int64_t)(uintptr_t)sl->val_s;
-    if (sl->tag == 4) {
-        _SetStructElem *se = (_SetStructElem *)(intptr_t)sl->val_i;
-        return (int64_t)(intptr_t)(se ? se->ptr : NULL);
-    }
     return sl->val_i;
 }
 
@@ -13592,29 +12058,6 @@ char *mojo_set_iter_val_str(MojoSetIter *it)
     _SetSlot *sl = &it->set->slots[it->order[it->pos]];
     if (sl->tag == 3) return NULL;
     return sl->val_s ? sl->val_s : "";
-}
-
-/* The tag-aware element read (`mojo_set_iter_val_int`'s counterpart for a
- * set that may hold `None`): the set analogue of
- * `mojo_list_get_boxed_tagged`. A tag-3 (`None`) slot hands back the shared
- * None box, so the consumer -- marked boxed/maybe-none by the codegen --
- * prints and compares it as `None`, never as the int 0 its `val_i` spells.
- * A tag-0 int slot is its bare word, except 0, which is boxed ('v') for
- * exactly the reason the list read boxes it: the bare 0 is also the
- * NULL/None word. A tag-1 str slot is its bare `char *` (the unboxed word
- * every str consumer already reads), and a tag-2 bytes slot is its
- * re-materialized MojoBytes in a kind-'s' box, so a later
- * `mojo_set_add_word` re-stores it under the bytes tag. */
-int64_t mojo_set_iter_val_boxed(MojoSetIter *it)
-{
-    if (!it || !it->set || it->pos < 0 || it->pos >= it->n || !it->order) return 0;
-    int64_t idx = it->order[it->pos];
-    _SetSlot *sl = &it->set->slots[idx];
-    if (sl->tag == 3) return mojo_box_none();
-    if (sl->tag == 1) return (int64_t)(uintptr_t)(sl->val_s ? sl->val_s : "");
-    if (sl->tag == 2) return mojo_box_from_bytes(mojo_set_val_bytes(it->set, idx));
-    if (sl->tag == 0 && sl->val_i == 0) return mojo_box_int_value(0);
-    return sl->val_i;
 }
 
 void mojo_set_iter_free(MojoSetIter *it) { free(it->order); free(it); }
@@ -13704,15 +12147,6 @@ int mojo_in_dispatch_str(int64_t container, char *needle)
 int mojo_in_dispatch_int(int64_t container, int64_t needle)
 {
     if (container == 0) return 0;
-    /* A lazy range container answers arithmetically from the ORIGINAL
-     * needle word. This must precede the needle unwrapping below, which
-     * replaces an 'I' box by its limb-vector pointer (`bits`) — a word
-     * `_range_contains_word` would read as a plain int64 and answer False
-     * for every bignum member (`2**100 + 2 in range(2**100, 2**100 + 5)`).
-     * The lazy record is not a registered list, so without this arm every
-     * membership test fell off the end as False. */
-    if (mojo_is_lazy_range(container))
-        return _range_contains_word((void *)(intptr_t)container, needle);
     /* A kind-'p' STRING box: `mojo_boxed_is_str` deliberately rejects every
      * box, so a boxed str needle fell through to the integer predicates and
      * compared the box's own ADDRESS. This is the tagged-word spelling of a
@@ -13783,11 +12217,6 @@ int mojo_word_contains(int64_t container, int64_t needle)
         mojo_raise_type_error((char *)"a bytes-like object is required");
         return 0;
     }
-    /* A lazy range: answer from the ORIGINAL needle word, not `n` — the
-     * box-word unwrapping above turns a None box into the plain word 0,
-     * which would make `None in range(...)` answer as `0 in range(...)`. */
-    if (mojo_is_lazy_range(c))
-        return _range_contains_word((void *)(intptr_t)c, needle);
     if (mojo_is_registered_list(c) || mojo_is_registered_dict(c)
         || mojo_is_registered_set(c) || mojo_boxed_is_str(c))
         return mojo_in_dispatch_int(c, n);
@@ -13947,12 +12376,6 @@ int mojo_list_eq(MojoList *a, MojoList *b, int ea, int eb)
 {
     if (a == b) return 1;                    /* the same storage: equal */
     if (!a || !b) return 0;
-    /* Range equality is sequence equality (see _range_eq_lazy): two lazy
-     * ranges compare by count/first/last, and a lazy range equals no list
-     * — CPython's `range(...) == [...]` is False. This must precede the
-     * `a->len` read below, whose slot in a lazy record is the count alias. */
-    if (_range_is_lazy_ptr(a) || _range_is_lazy_ptr(b))
-        return _range_eq_lazy(a, b);
     /* A tuple and a list are both MojoList at the C level and Python says
      * they are never equal, so the marker decides (see mojo_mark_as_tuple). */
     if (mojo_is_tuple(a) != mojo_is_tuple(b)) return 0;
@@ -13999,7 +12422,7 @@ static char _word_slot_kind(int64_t v)
         return MOJO_KIND_INT;
     }
     if (mojo_is_registered_dict(v) || mojo_is_registered_set(v)
-        || mojo_is_registered_list(v) || mojo_is_lazy_range(v))
+        || mojo_is_registered_list(v))
         return MOJO_KIND_LIST;
     if (mojo_is_registered_bytes(v)) return MOJO_KIND_BYTES;
     if (mojo_boxed_is_str(v)) return MOJO_KIND_STR;
@@ -14034,9 +12457,6 @@ static int _slot_eq_value(MojoList *l, int64_t i, int64_t v, char kv)
 int64_t mojo_list_index_value(MojoList *l, int64_t v)
 {
     if (!l) return -1;
-    /* A lazy range, like its `contains` sibling below: the scan would
-     * dereference the record's magic `data` tag. */
-    if (_range_is_lazy_ptr(l)) return _range_index_of_word(l, v);
     char kv = _word_slot_kind(v);
     for (int64_t i = 0; i < l->len; i++)
         if (_slot_eq_value(l, i, v, kv)) return i;
@@ -14045,18 +12465,12 @@ int64_t mojo_list_index_value(MojoList *l, int64_t v)
 
 int mojo_list_contains_value(MojoList *l, int64_t v)
 {
-    /* A lazy range: no element is a container, and an int word needle is
-     * answered arithmetically — either way `_range_contains_word` is the
-     * exact answer, where the index scan below would dereference the
-     * record's magic `data` tag. */
-    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     return mojo_list_index_value(l, v) >= 0;
 }
 
 int64_t mojo_list_count_value(MojoList *l, int64_t v)
 {
     if (!l) return 0;
-    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v) ? 1 : 0;
     char kv = _word_slot_kind(v);
     int64_t n = 0;
     for (int64_t i = 0; i < l->len; i++)
@@ -14216,8 +12630,6 @@ int64_t mojo_word_slice(int64_t w, int64_t start, int64_t stop)
         else if (bx->kind == 's') w = bx->bits;
         else { mojo_raise_type_error((char *)"object is not sliceable"); return 0; }
     }
-    if (mojo_is_lazy_range(w))
-        return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
     if (mojo_is_registered_bytes(w))
@@ -14251,8 +12663,6 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         mojo_raise_type_error((char *)"object is not subscriptable");
         return 0;
     }
-    if (mojo_is_lazy_range(w))
-        return mojo_range_get((void *)(intptr_t)w, i);
     if (mojo_is_registered_list(w))
         return mojo_list_get_boxed((MojoList *)(intptr_t)w, i);
     if (mojo_is_registered_bytes(w))
@@ -14312,17 +12722,11 @@ char *mojo_word_as_text(int64_t w)
 static int _str_affix_word(char *s, int64_t p, int ends)
 {
     if (!s) return 0;
-    /* A str argument that reached an untyped word (a parameter the call site
-     * passed through `mojo_box_from_str`) is a kind-'p' STRING BOX. Its text
-     * is the box's bits; `mojo_boxed_is_str` rejects every box, so the bare
-     * test below answered 0 for `x.endswith(suffix)` on a boxed suffix and a
-     * filter that should keep every `.h` file kept none. */
-    p = mojo_str_box_word(p);
     if (mojo_is_registered_list(p)) {
         MojoList *l = (MojoList *)(intptr_t)p;
         int64_t n = mojo_list_len(l);
         for (int64_t i = 0; i < n; i++) {
-            int64_t w = mojo_str_box_word(mojo_list_get_int(l, i));
+            int64_t w = mojo_list_get_int(l, i);
             if (!mojo_boxed_is_str(w)) continue;
             char *a = (char *)(intptr_t)w;
             if (ends ? mojo_str_endswith(s, a) : mojo_str_startswith(s, a)) return 1;
@@ -14569,7 +12973,7 @@ char *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs)
             free(out);
             if (nlen > 0 && !(q[0] >= '0' && q[0] <= '9')) {
                 char *nm = strndup(q, nlen);
-                mojo_raise_key_error_str(nm);
+                mojo_raise_key_error(nm);
                 free(nm);
             } else {
                 mojo_raise_index_error("Replacement index out of range for positional args tuple");
@@ -14759,13 +13163,6 @@ int mojo_value_eq(int64_t a, int64_t b, int elem)
     if (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'l')
         b = ((MojoBox *)(intptr_t)b)->bits;
     if (a == b) return 1;
-    /* A lazy range is a container `_value_kind` cannot see (it is not a
-     * registered list), so without this arm two ranges fell into the
-     * scalar `_slot_eq` below with kind 'l' — which answered by asking
-     * `mojo_value_eq` again, recursing until the stack went. Range
-     * equality is `_range_eq_lazy`'s, and a range equals no non-range. */
-    if (mojo_is_lazy_range(a) || mojo_is_lazy_range(b))
-        return _range_eq_lazy((MojoList *)(intptr_t)a, (MojoList *)(intptr_t)b);
     int ka = _value_kind(a), kb = _value_kind(b);
     if (ka != kb || ka == MOJO_VK_NONE) {
         /* At least one side is not a registered container — the MIXED-DICT
@@ -15404,11 +13801,6 @@ char *mojo_str(void *obj) {
         registered = 1;
     }
     if (obj == NULL) return none;
-    /* A kind-'p' STRING BOX (a str that reached an untyped word, see
-     * `mojo_box_from_str`) is its text: answer the text, not the box's own
-     * bytes. Read as a C string the box printed as "" and a glob pattern built
-     * from a boxed suffix matched nothing. */
-    obj = (void *)(intptr_t)mojo_str_box_word((int64_t)(intptr_t)obj);
     /* If it looks like a valid string pointer (high address), return as-is */
     intptr_t val = (intptr_t)obj;
     if (val > 65536) {  /* Likely a heap/stack pointer */
@@ -15417,28 +13809,6 @@ char *mojo_str(void *obj) {
     /* Treat as small integer and convert */
     snprintf(buffer, sizeof(buffer), "%" PRIdPTR, val);
     return buffer;
-}
-
-char *mojo_str_word(void *obj) {
-    /* The word renderer a compiled generator/coroutine body's f-string and
-     * `%`-format lowering uses for a value whose C type is the untyped
-     * int64_t word. Such a word is EITHER a small int or a pointer-sized
-     * string/box, and mojo_str() already reads both of those.
-     *
-     * The one value it reads WRONG is the int 0: `obj == NULL` answers
-     * "None", because mojo_str's top arm reserves NULL for the None
-     * rendering. In this body model an int64_t word's 0 is not None —
-     * `print()` of the same word compiles to `printf("%lld", ...)` and says
-     * 0, and a None LITERAL is answered "None" by the compiler before this
-     * renderer is reached. So 0 is the integer zero here.
-     *
-     * Without this split, every zero int interpolated into a generator's
-     * f-string printed "None"; a blanket "int64_t means int" change instead
-     * broke the pointer words (a captured `name: String` is passed as its
-     * pointer's bits), so the choice has to be made at RUN time from the
-     * value, as mojo_str does. */
-    if (obj == NULL) return mojo_str_from_int(0);
-    return mojo_str(obj);
 }
 
 char *mojo_repr_int(int64_t obj) {
@@ -15575,13 +13945,7 @@ char *mojo_repr_str(char *s) {
     *p++ = quote;
     for (const char *c = s; *c; c++) {
         unsigned char uc = (unsigned char)*c;
-        /* The NUL character of a str is C0 80 (see mojo_str_put_n): CPython
-         * shows it as `\x00`, and the pair is consumed whole. */
-        if (uc == 0xC0 && (unsigned char)c[1] == 0x80) {
-            *p++ = '\\'; *p++ = 'x'; *p++ = '0'; *p++ = '0';
-            c++;
-        }
-        else if (*c == quote || *c == '\\') { *p++ = '\\'; *p++ = *c; }
+        if (*c == quote || *c == '\\') { *p++ = '\\'; *p++ = *c; }
         else if (*c == '\n') { *p++ = '\\'; *p++ = 'n'; }
         else if (*c == '\r') { *p++ = '\\'; *p++ = 'r'; }
         else if (*c == '\t') { *p++ = '\\'; *p++ = 't'; }
@@ -15750,11 +14114,6 @@ char *mojo_repr_list_doubles(MojoList *l) {
 }
 
 char *mojo_repr_list_ints(MojoList *l) {
-    /* A lazy range reprs as CPython reprs it — `range(start, stop[, step])`
-     * — which is O(1) however large the count is. Before the kinds probe:
-     * a lazy record has no kinds row, and the walk below would materialize
-     * it through len/get (raising on an overflow count). */
-    if (_range_is_lazy_ptr(l)) return _range_repr_lazy(l);
     /* A list that brought its own per-slot kinds is described by them
        (see _mojo_repr_defers_to_kinds). */
     char *_dk = _mojo_repr_defers_to_kinds(l);
@@ -16211,7 +14570,6 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
     if (live_kinds) kinds = live_kinds;
     int _is_tup = l && mojo_is_tuple(l);
     if (!l) return strdup("None");
-    if (_range_is_lazy_ptr(l)) return _range_repr_lazy(l);
     int64_t _n = mojo_list_len(l);
     char *_buf = strdup(_is_tup ? "(" : "[");
     for (int64_t _i = 0; _i < _n; _i++) {
@@ -16242,23 +14600,13 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
         /* The list's own ELEMENT REPR wins over every kind byte below: it is
            the codegen saying what this list's elements actually ARE, which is
            strictly more information than a slot's storage kind ('i' for a
-           struct pointer is as true as 'i' for a small int and as useless).
-           ...EXCEPT slot 0 of a PAIR: the producers that register an element
-           repr on a pair (`mojo_dict_items`/`_int`) store a thunk for the
-           dict's VALUE kind, so it describes slot 1 ONLY. Asking it for slot 0
-           read a key word as a value — a bool key printed as `True` for the
-           integer 1 (and an int key under a bool value the other way). The
-           emitted `_mojo_repr_pair` already asks it for slot 1 and only slot 1
-           for exactly this reason; this is the generic walker's copy of that
-           rule. A dict's `values()` list is not a tuple, so it keeps asking the
-           thunk for every slot, which is right there. */
-        char *_re = ((_is_tup && _n == 2 && _i == 0)
-                     ? NULL
-                     : mojo_list_repr_elem(l, mojo_list_get_int(l, _i)));
+           struct pointer is as true as 'i' for a small int and as useless). */
+        char *_re = mojo_list_repr_elem(l, mojo_list_get_int(l, _i));
         /* ...except a slot the kinds row calls a STRING: an element repr is a
          * thunk for a value word (a struct pointer, or a dict's value kind), and
-         * handing it a char* key printed the key's address. A string slot is
-         * spelled by its own kind. */
+         * handing it a char* key printed the key's address. A dict item pair is
+         * the case that set it for slot 1 alone (mojo_dict_items), and this loop
+         * asks every slot. A string slot is spelled by its own kind. */
         if (_re && _k == MOJO_KIND_STR) { free(_re); _re = NULL; }
         if (_re) {
             _buf = mojo_str_cat_free(_buf, _re);
@@ -16368,19 +14716,6 @@ char *mojo_str_cat(char *a, char *b) {
     }
 
     return result;
-}
-
-/* A malloc'd copy of `s` that the caller owns and may free (NULL reads as "").
- * The string-accumulator lowering (ownership_destruct.analyze_str_accumulators)
- * gives its local a heap value up front: a string literal is static storage,
- * and the local's later reassignments free the value they replace, so the
- * first value must never be a literal. */
-char *mojo_str_own(char *s) {
-    if (!_mojo_cstr_ptr_ok(s)) s = "";
-    size_t n = strlen(s);
-    char *r = malloc(n + 1);
-    if (r) memcpy(r, s, n + 1);
-    return r;
 }
 
 char *mojo_path_join(char *base, char *name) {
@@ -16619,61 +14954,21 @@ int64_t mojo_open_file_ex(char *path, char *mode, char *newline) {
 #endif
 }
 
-/* The builtin `open` as a callable VALUE: the default of a parameter spelled
- * `_open=open` (Tools/c-analyzer's `read_table`) or `opener=open`, and what a
- * generator's signature registers for it (`_cpp_sig_default_word`).
- *
- * A variadic callable, like csv.reader's (`mojo_csv_reader_vf`), NOT a
- * fixed-arity C function. A call through a function value reaches it with the
- * arguments the call site actually wrote (`mojo_fnptr_call_N` and
- * `mojo_dyn_call` dispatch on the vararg registry, see `mojo_vararg_call_N`),
- * so `opener(a)` binds only `file` and `_open(p, newline='')` binds `newline`
- * by its Python name. A fixed three-argument entry point read whatever the
- * caller left in the `mode` and `newline` registers: `opener(a)` opened the
- * file with mode `''`. Binding is by Python's own `open()` signature here,
- * `(file, mode='r', newline=None)`: `file` is the fixed leading parameter,
- * `mode` may be positional or keyword, `newline` keyword only (the only way
- * to pass it), and anything else is a TypeError rather than a dropped argument.
- * The defaults are `mojo_open_file_ex`'s: a NULL mode is "r", a NULL newline
- * is "not provided". */
-int64_t mojo_open_vf(int64_t path, MojoList *packed, MojoDict *kw)
+/* The builtin `open` as a dynamic-call WORD, i.e. the default of a parameter
+ * spelled `_open=open` (Tools/c-analyzer's `read_table`). A compiled
+ * generator that takes `_open=open` gets its signature registered so calls by
+ * value can bind the other defaults by name (`csv.reader` for `_get_reader`,
+ * the tab for `sep`); `_cpp_sig_default_word` refuses to spell a default it
+ * does not know, and refusing ONE default used to drop the WHOLE signature,
+ * so `_get_reader` arrived as 0 and `read_table` jumped to address 0.
+ * `mojo_dyn_call` passes plain functions integer words, so the three
+ * positional/keyword values arrive as (path, mode, newline). */
+int64_t mojo_open_default(int64_t path, int64_t mode, int64_t newline)
 {
-    int64_t np = packed ? mojo_list_len(packed) : 0;
-    int has_mode_kw = kw && mojo_dict_contains(kw, (char *)"mode");
-    int has_nl_kw = kw && mojo_dict_contains(kw, (char *)"newline");
-    int64_t n_kw = kw ? mojo_dict_len(kw) : 0;
-    if (np > 1) {
-        mojo_raise_type_error((char *)"open() takes at most 2 positional arguments (file, mode)");
-        return 0;
-    }
-    if (n_kw > (int64_t)has_mode_kw + has_nl_kw) {
-        mojo_raise_type_error((char *)"open() got an unexpected keyword argument (expected 'mode' or 'newline')");
-        return 0;
-    }
-    if (np == 1 && has_mode_kw) {
-        mojo_raise_type_error((char *)"open() got multiple values for argument 'mode'");
-        return 0;
-    }
-    char *mode = np == 1 ? (char *)(intptr_t)mojo_list_get_int(packed, 0)
-               : has_mode_kw ? (char *)(intptr_t)mojo_dict_get_int(kw, (char *)"mode")
-               : NULL;
-    char *newline = has_nl_kw ? (char *)(intptr_t)mojo_dict_get_int(kw, (char *)"newline") : NULL;
-    return mojo_open_file_ex((char *)(intptr_t)path, mode, newline);
+    return mojo_open_file_ex((char *)(intptr_t)path,
+                             mode ? (char *)(intptr_t)mode : NULL,
+                             newline ? (char *)(intptr_t)newline : NULL);
 }
-
-/* The word `open` is registered under: a data symbol holding the vararg
- * callable, as `mojo_csv_reader_w` is for csv.reader. */
-static MojoVarargFn *_open_vfn = 0;
-void *mojo_open_w = 0;
-#ifndef NO_CONSTRUCTORS
-__attribute__((constructor)) static void _mojo_open_init(void)
-{
-    if (!_open_vfn) {
-        _open_vfn = mojo_vararg_fn_new((void *)mojo_open_vf, 0, 1, 1, 0);
-    }
-    mojo_open_w = (void *)_open_vfn;
-}
-#endif
 
 /* ── REPL and utility functions ──────────────────────────────────────*/
 
@@ -17073,159 +15368,6 @@ char *mojo_fmt_int(int64_t v, char *spec) {
     char *r = _fmt_finish(pre, b, &f, '>');
     if (grouped) free(grouped);
     return r;
-}
-
-/* Magnitude digits of a BigInt in `base` (8 or 16), no sign. The limbs are
- * base-1e9 digits, so repeated division by the small base walks them out
- * most-significant-last; the collected digits are reversed into place. */
-static char *_bi_digits_base(const MojoBigInt *a, unsigned base, int upper)
-{
-    if (a->n == 0) return strdup("0");
-    int64_t n = a->n;
-    int64_t *w = (int64_t *)malloc((size_t)n * sizeof(int64_t));
-    if (!w) return strdup("0");
-    for (int64_t i = 0; i < n; i++) w[i] = a->d[i];
-    size_t cap = (size_t)n * 30 + 2;
-    char *rev = (char *)malloc(cap);
-    if (!rev) { free(w); return strdup("0"); }
-    size_t olen = 0;
-    while (n > 0) {
-        uint64_t rem = 0;
-        for (int64_t i = n - 1; i >= 0; i--) {
-            uint64_t cur = rem * 1000000000ULL + (uint64_t)w[i];
-            w[i] = (int64_t)(cur / base);
-            rem = cur % base;
-        }
-        rev[olen++] = (char)(rem < 10 ? '0' + rem
-                                     : (upper ? 'A' : 'a') + (rem - 10));
-        while (n > 0 && w[n - 1] == 0) n--;
-    }
-    free(w);
-    char *out = (char *)malloc(olen + 1);
-    if (!out) { free(rev); return strdup("0"); }
-    for (size_t i = 0; i < olen; i++) out[i] = rev[olen - 1 - i];
-    out[olen] = '\0';
-    free(rev);
-    return out;
-}
-
-/* One Python %-format integer conversion (`%d`, `%05x`, `%*d`, ...) of a
- * word that MAY be an 'I' box (an unbounded int). The codegen's plain path
- * sprintfs the word through `%lld`, which for an 'I' box prints the box
- * POINTER (the rustbench harness checksum bug: a masked recurrence whose
- * value exceeded int64 printed a heap address). This helper takes the raw
- * word: a plain word (or a 'd' box, truncated as the plain path always
- * did) goes through the same sprintf spelling; an 'I' box is rendered
- * from its limb vector with Python's %-spec semantics (precision is a
- * minimum digit count, '#' prefixes are `0x`/`0o`, `0` pads after the
- * sign once precision is absent). `dyn1`/`dyn2` are the `*` width /
- * `.*` precision operands in order (0 when the spec has none). */
-char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2,
-                            int64_t word)
-{
-    const char *p = spec && spec[0] == '%' ? spec + 1 : (spec ? spec : "");
-    int left = 0, plus = 0, space = 0, zero = 0, alt = 0;
-    while (*p == '-' || *p == '+' || *p == ' ' || *p == '0' || *p == '#') {
-        if (*p == '-') left = 1;
-        else if (*p == '+') plus = 1;
-        else if (*p == ' ') space = 1;
-        else if (*p == '0') zero = 1;
-        else if (*p == '#') alt = 1;
-        p++;
-    }
-    int64_t ndyn = 0;
-    int64_t width = -1;
-    int width_given = 0;
-    if (*p == '*') { width = ndyn == 0 ? dyn1 : dyn2; ndyn++; p++; width_given = 1; }
-    else if (*p >= '0' && *p <= '9') {
-        width = 0;
-        width_given = 1;
-        while (*p >= '0' && *p <= '9') width = width * 10 + (*p++ - '0');
-    }
-    int64_t prec = -1;
-    if (*p == '.') {
-        p++;
-        if (*p == '*') { prec = ndyn == 0 ? dyn1 : dyn2; ndyn++; p++; }
-        else {
-            prec = 0;
-            while (*p >= '0' && *p <= '9') prec = prec * 10 + (*p++ - '0');
-        }
-    }
-    char conv = *p ? *p : 'd';
-    if (width_given && width < 0) { /* a negative '*' width left-justifies */
-        left = 1;
-        width = -width;
-    }
-    int is_big = mojo_is_boxed(word)
-        && ((MojoBox *)(intptr_t)word)->kind == 'I';
-    if (!is_big) {
-        int64_t v;
-        MojoBox *bx = mojo_is_boxed(word) ? (MojoBox *)(intptr_t)word : NULL;
-        if (bx && bx->kind == 'd') v = (int64_t)mojo_box_double(word);
-        else v = mojo_box_int(word);
-        char cspec[64];
-        int o = 0;
-        cspec[o++] = '%';
-        if (left) cspec[o++] = '-';
-        if (plus) cspec[o++] = '+';
-        if (space) cspec[o++] = ' ';
-        if (zero) cspec[o++] = '0';
-        if (alt) cspec[o++] = '#';
-        if (width_given) o += snprintf(cspec + o, sizeof cspec - (size_t)o,
-                                      "%lld", (long long)width);
-        if (prec >= 0) {
-            cspec[o++] = '.';
-            o += snprintf(cspec + o, sizeof cspec - (size_t)o,
-                          "%lld", (long long)prec);
-        }
-        cspec[o++] = 'l'; cspec[o++] = 'l'; cspec[o++] = conv; cspec[o] = '\0';
-        int need = snprintf(NULL, 0, cspec, (long long)v);
-        if (need < 0) return strdup("");
-        char *buf = (char *)malloc((size_t)need + 1);
-        if (!buf) return strdup("");
-        snprintf(buf, (size_t)need + 1, cspec, (long long)v);
-        return buf;
-    }
-    MojoBigInt *a = (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)word)->bits;
-    int neg = a->sign < 0 && a->n != 0;
-    char *digits = NULL;
-    if (conv == 'o') digits = _bi_digits_base(a, 8, 0);
-    else if (conv == 'x' || conv == 'X')
-        digits = _bi_digits_base(a, 16, conv == 'X');
-    else {
-        char *full = _bi_str(a);
-        digits = full && full[0] == '-' ? strdup(full + 1) : full;
-        if (digits != full) free(full);
-    }
-    if (!digits) digits = strdup("0");
-    int64_t dlen = (int64_t)strlen(digits);
-    if (prec == 0 && a->n == 0) { free(digits); digits = strdup(""); dlen = 0; }
-    int64_t zeros = prec > dlen ? prec - dlen : 0;
-    const char *sign = neg ? "-" : plus ? "+" : space ? " " : "";
-    const char *prefix = "";
-    if (alt && !(prec == 0 && a->n == 0)) {
-        if (conv == 'o') prefix = "0o";
-        else if (conv == 'x') prefix = "0x";
-        else if (conv == 'X') prefix = "0X";
-    }
-    int64_t total = (int64_t)strlen(sign) + (int64_t)strlen(prefix)
-                  + zeros + dlen;
-    int64_t pad = width > total ? width - total : 0;
-    int zero_pad = zero && !left && prec < 0;
-    int64_t zpad = zero_pad ? pad : 0;
-    int64_t spad = zero_pad ? 0 : pad;
-    char *out = (char *)malloc((size_t)(total + pad) + 1);
-    if (!out) { free(digits); return strdup(""); }
-    int64_t o = 0;
-    if (!left) { memset(out + o, ' ', (size_t)spad); o += spad; }
-    memcpy(out + o, sign, strlen(sign)); o += (int64_t)strlen(sign);
-    memcpy(out + o, prefix, strlen(prefix)); o += (int64_t)strlen(prefix);
-    memset(out + o, '0', (size_t)(zeros + zpad)); o += zeros + zpad;
-    memcpy(out + o, digits, (size_t)dlen); o += dlen;
-    if (left) { memset(out + o, ' ', (size_t)spad); o += spad; }
-    out[o] = '\0';
-    free(digits);
-    return out;
 }
 
 /* `s.zfill(width)`: pad on the left with '0' to `width`, after a leading sign. */
@@ -17755,89 +15897,6 @@ int64_t mojo_frozendict_hash(MojoDict *d) {
     return (int64_t)x;
 }
 
-/* A TUPLE's value hash. Python hashes a tuple by its contents (that is what
- * makes `(1, 2)` usable as a dict key / dataclass field), but this runtime
- * represented a tuple as a tuple-marked MojoList and `mojo_hash` answered its
- * ADDRESS. Two equal tuples then hashed differently, so a dataclass hash built
- * from a tuple-valued field was not consistent with `__eq__`, and set
- * membership missed equal values. `mojo_is_tuple` is the marker that keeps a
- * plain LIST out of this path (a list is unhashable, and `hash([1])` raises). */
-static int64_t _mojo_tuple_hash(MojoList *l);
-
-static int64_t _mojo_hash_value_word(int64_t w, char k)
-{
-    if (k == 'p') return w ? mojo_hash_str((char *)(intptr_t)w) : 0xFCA86420LL;
-    if (k == 'n') return 0xFCA86420LL;
-    if (k == 'b') return w ? 1 : 0;
-    if (k == 'd') {
-        double d;
-        memcpy(&d, &w, sizeof d);
-        if (d == 0.0) d = 0.0;   /* -0.0 and 0.0 are the same value */
-        if (d == (double)(int64_t)d && d >= -9007199254740991.0
-                && d <= 9007199254740991.0)
-            return (int64_t)d;
-        uint64_t bits;
-        memcpy(&bits, &d, sizeof bits);
-        return (int64_t)bits;
-    }
-    if (k == 's') {
-        if (!_mojo_ptr_shaped(w)) return 0;
-        MojoBytes *b = (MojoBytes *)(intptr_t)w;
-        uint64_t h = 1469598103934665603ULL;
-        for (int64_t i = 0; b && i < b->len; i++) {
-            h ^= (uint64_t)b->data[i];
-            h *= 1099511628211ULL;
-        }
-        return (int64_t)h;
-    }
-    if (k == 'l') {
-        if (!_mojo_ptr_shaped(w)) return w;
-        if (mojo_is_registered_list(w)) return _mojo_tuple_hash((MojoList *)(intptr_t)w);
-        return w;
-    }
-    /* 'i' — and anything the kinds row did not describe. A word big enough to
-     * be a pointer may be a nested container, a boxed value, or a heap string
-     * a homogeneous row could not describe; classify it the way `mojo_hash`
-     * does, recursing for a tuple. */
-    if (w > 65536) {
-        if (mojo_is_registered_list(w)) return _mojo_tuple_hash((MojoList *)(intptr_t)w);
-        if (mojo_is_registered_dict(w)) {
-            MojoDict *d = (MojoDict *)(intptr_t)w;
-            if (d->frozen) return mojo_frozendict_hash(d);
-            mojo_raise_type_error((char *)"unhashable type: 'dict'");
-            return 0;
-        }
-        if (mojo_is_boxed(w)) {
-            MojoBox *bx = (MojoBox *)(intptr_t)w;
-            if (bx->kind == 'n') return 0xFCA86420LL;
-            if (bx->kind == 's') return _mojo_hash_value_word(bx->bits, 's');
-            return bx->bits;
-        }
-        if (mojo_read_type_tag_safe(w) != 0) return w;
-        return mojo_hash_str((char *)(intptr_t)w);
-    }
-    return w;
-}
-
-static int64_t _mojo_tuple_hash(MojoList *l)
-{
-    if (!l) return 0xFCA86420LL;
-    if (!mojo_is_tuple(l)) {
-        mojo_raise_type_error((char *)"unhashable type: 'list'");
-        return 0;
-    }
-    uint64_t h = 0x345678ULL;
-    for (int64_t i = 0; i < l->len; i++) {
-        char k = mojo_list_slot_kind(l, i);
-        int64_t e = _mojo_hash_value_word(l->data[i], k);
-        h = (h ^ (uint64_t)e) * 1000003ULL + (uint64_t)i;
-    }
-    h ^= (uint64_t)l->len + 0x9e3779b97f4a7c15ULL;
-    h ^= h >> 29;
-    if ((int64_t)h == -1) h = (uint64_t)-2;
-    return (int64_t)h;
-}
-
 int64_t mojo_hash(int64_t val) {
     if (val == 0) return 0;
     if (val > 65536) {
@@ -17847,11 +15906,8 @@ int64_t mojo_hash(int64_t val) {
             mojo_raise_type_error((char *)"unhashable type: 'dict'");
             return 0;
         }
-        if (mojo_is_registered_list(val)) {
-            MojoList *l = (MojoList *)(intptr_t)val;
-            if (mojo_is_tuple(l)) return _mojo_tuple_hash(l);
+        if (mojo_is_registered_list(val))
             return val;
-        }
         if (mojo_read_type_tag_safe(val) != 0)
             return val;
         return mojo_hash_str((char *)(intptr_t)val);
@@ -18016,7 +16072,7 @@ void mojo_raise_file_not_found(char *path) {
 
 void mojo_raise_attribute_error(char *attr) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", attr ? attr : "?");
+    snprintf(msg, sizeof msg, "AttributeError: %s", attr ? attr : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_ATTRIBUTEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -18026,111 +16082,16 @@ void mojo_raise_attribute_error(char *attr) {
 
 /* Real `KeyError: 'k'` — same typed-exception mechanism as
  * mojo_raise_attribute_error just above (the tag is `(zlib.crc32(b"KeyError")
- * & 0x7fffffff) or 1`, in the tag block above `_raise_runtime_error`).
- * Raised by mojo_str_format_dict on a missing key, matching real Python's
- * dict-keyed %-formatting. */
+ * & 0x7fffffff) or 1`, computed once in Python and hardcoded here for the
+ * same documented stability reason). Raised by mojo_str_format_dict on a
+ * missing key, matching real Python's dict-keyed %-formatting. */
+#define _MOJO_EXC_TAG_KEYERROR 1044929265
 
-/* KeyError's two spellings of one key. CPython keeps them apart:
- * `str(KeyError(k))` is repr(k), and `KeyError(k).args` is `(k,)` with the key
- * itself. So every raise builds an args LIST holding the key as the key's own
- * type (an int, None, or the str text), and a message that is the repr. Both
- * ride in one exc-text block (mojo_exc_text_new), which is what a handler's
- * `e` binds and what `e.args` reads back from.
- *
- * The args builders below each return a fresh list the caller hands to
- * _raise_key_error_owned. A text element is COPIED: the key it came from is
- * usually a transient the caller frees after the raise, and mojo_raise never
- * returns to free it, so the copy has to be taken here. */
-static MojoList *_key_args_none(void) {
-    MojoList *l = mojo_list_new();
-    mojo_list_append_kinded_none(l);
-    return l;
-}
-
-static MojoList *_key_args_int(int64_t v) {
-    MojoList *l = mojo_list_new();
-    mojo_list_append_kinded_int(l, v);
-    return l;
-}
-
-static MojoList *_key_args_str(const char *key) {
-    if (!key) return _key_args_none();
-    MojoList *l = mojo_list_new();
-    mojo_list_append_str(l, mojo_str_dup_registered((char *)key));
-    return l;
-}
-
-/* The args for a key given as TEXT: a pool block that `_key_is_int_text` /
- * `_key_is_bool_text` names is an integer (or bool) key, and anything else is
- * a str key. A bool key keeps its bool, so `(True,)` is not `(1,)`. */
-static MojoList *_key_args_text(const char *key) {
-    int64_t iv;
-    if (key && _key_is_bool_text(key) && _canon_int(key, &iv)) {
-        MojoList *l = mojo_list_new();
-        mojo_list_append_kinded_bool(l, iv);
-        return l;
-    }
-    if (key && _key_is_int_text(key) && _canon_int(key, &iv)) return _key_args_int(iv);
-    return _key_args_str(key);
-}
-
-/* The one KeyError raise: `heap_msg` is the message (owned here, copied into
- * the exception block and freed), and `args` the args list (owned by the
- * block from here on). Every spelling below ends here, so the tag and the
- * slot-sets cannot drift between them. */
-static void _raise_key_error_owned(char *heap_msg, MojoList *args) {
-    char *obj = mojo_exc_text_new(_MOJO_EXC_TAG_KEYERROR, heap_msg, args);
-    free(heap_msg);
-    mojo_exc_type_set(_MOJO_EXC_TAG_KEYERROR);
-    mojo_exc_msg_set(obj);
-    mojo_exc_obj_set(obj);
-    mojo_raise();
-}
-
-/* The message is `key` AS GIVEN: the caller has already spelled it (a struct's
- * type name, a stack-spelled int). Its args element is the key's text, or the
- * int/bool when the text is a pool block the int-key conversion produced. An
- * int key the caller holds as an int64 should use mojo_raise_key_error_int,
- * and a None key mojo_raise_key_error_none, so the args are typed. A str key
- * must go through mojo_raise_key_error_str, which is CPython's repr. */
 void mojo_raise_key_error(char *key) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", key ? key : "?");
-    _raise_key_error_owned(strdup(msg), _key_args_text(key));
-}
-
-/* `KeyError: <v>` for an INT key: the message is the decimal, and the args
- * element is the int itself, so `e.args` is `(7,)`. */
-void mojo_raise_key_error_int(int64_t v) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%lld", (long long)v);
-    _raise_key_error_owned(strdup(buf), _key_args_int(v));
-}
-
-/* `KeyError: None` for the None key: the args element is None, not "None". */
-void mojo_raise_key_error_none(void) {
-    _raise_key_error_owned(strdup("None"), _key_args_none());
-}
-
-/* `KeyError` for a missing STR key. CPython's `str(KeyError(k))` is `repr(k)`,
- * so the message is the key quoted and escaped by mojo_repr_str (the same
- * repr() the rest of the runtime uses), with no 256-byte truncation, and the
- * args element is the key unquoted. A NULL key is the str-typed None. */
-void mojo_raise_key_error_str(char *key) {
-    if (!key) { mojo_raise_key_error_none(); return; }
-    _raise_key_error_owned(mojo_repr_str(key), _key_args_str(key));
-}
-
-/* `NameError: name '<name>' is not defined` -- the same typed mechanism as
- * mojo_raise_key_error above, tagged `(zlib.crc32(b"NameError") & 0x7fffffff)
- * or 1` as the codegen's `_exc_type_id` computes it, so `except NameError`
- * matches it. Raised by mojo_globals_overflow_get_boxed on a read of a module
- * name that neither the module's struct nor its overflow namespace holds. */
-void mojo_raise_name_error(char *name) {
-    char msg[320];
-    snprintf(msg, sizeof msg, "name '%s' is not defined", name ? name : "?");
+    snprintf(msg, sizeof msg, "KeyError: %s", key ? key : "?");
     char *heap_msg = strdup(msg);
-    mojo_exc_type_set(_MOJO_EXC_TAG_NAMEERROR);
+    mojo_exc_type_set(_MOJO_EXC_TAG_KEYERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
     mojo_raise();
@@ -18156,26 +16117,11 @@ void mojo_raise_type_error(char *detail) {
     mojo_raise();
 }
 
-/* The no-`**kwargs` arm of a `**dict` spread call, once every named parameter
- * has been popped from the spread copy: a key still in `left` names no
- * parameter. Raises CPython's `TypeError: f() got an unexpected keyword
- * argument 'k'` for the first such key in insertion order, the key
- * `_gen_sig_call` names. Requires `left` to be non-empty; the caller tests
- * `mojo_dict_len` first. */
-void mojo_raise_unexpected_keyword(char *fname, MojoDict *left) {
-    int64_t *order = mojo_dict_order_indices(left);
-    char msg[512];
-    snprintf(msg, sizeof msg, "%s() got an unexpected keyword argument '%s'",
-             fname, _slot_key(&left->slots[order[0]]));
-    free(order);
-    mojo_raise_type_error(msg);
-}
-
-/* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
- * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
- * below. Same sequence and tag derivation as the siblings here. */
+/* `ZeroDivisionError: division by zero` — the raiser behind mojo_int_divisor
+ * (fire_runtime.h) and the boxed `/ // %` answers below. Same sequence and tag
+ * derivation as the siblings here. */
 void mojo_raise_zero_division(void) {
-    char *heap_msg = strdup("division by zero");
+    char *heap_msg = strdup("ZeroDivisionError: division by zero");
     mojo_exc_type_set(_MOJO_EXC_TAG_ZERODIVISIONERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
@@ -18188,26 +16134,9 @@ void mojo_raise_zero_division(void) {
  * separator is the live caller. */
 void mojo_raise_value_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "ValueError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
-    mojo_exc_msg_set(heap_msg);
-    mojo_exc_obj_set(heap_msg);
-    mojo_raise();
-}
-
-/* `OverflowError: <detail>` — the fourth member of the raise-unwind family
- * above, same sequence and the same hardcoded-tag derivation
- * (`zlib.crc32(b"OverflowError") & 0x7fffffff`), so a compiled
- * `except OverflowError:` catches it. Needed by two conversions that used to
- * answer a silently wrong value where CPython raises: `int(float)` on an
- * infinity (see mojo_int_of_double) and range() on a bound too large to
- * materialize. */
-void mojo_raise_overflow_error(char *detail) {
-    char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
-    char *heap_msg = strdup(msg);
-    mojo_exc_type_set(_MOJO_EXC_TAG_OVERFLOWERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
     mojo_raise();
@@ -18230,15 +16159,15 @@ void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
     char msg[256];
     if (mode == 2)
         snprintf(msg, sizeof msg,
-                 "not enough values to unpack (expected at least %lld, got %lld)",
+                 "ValueError: not enough values to unpack (expected at least %lld, got %lld)",
                  (long long)expected, (long long)got);
     else if (got > expected)
         snprintf(msg, sizeof msg,
-                 "too many values to unpack (expected %lld)",
+                 "ValueError: too many values to unpack (expected %lld)",
                  (long long)expected);
     else
         snprintf(msg, sizeof msg,
-                 "not enough values to unpack (expected %lld, got %lld)",
+                 "ValueError: not enough values to unpack (expected %lld, got %lld)",
                  (long long)expected, (long long)got);
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
@@ -18252,9 +16181,11 @@ void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
  * out-of-range read used to answer a VALUE: `b'abc'[10]` and `b''[0]`
  * printed 0 with exit 0, and 0 is a real byte value, so
  * `if b[i] == 0:` on a short buffer silently took the true branch. */
+#define _MOJO_EXC_TAG_INDEXERROR 635713773
+
 void mojo_raise_index_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "IndexError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_INDEXERROR);
     mojo_exc_msg_set(heap_msg);
@@ -18268,9 +16199,13 @@ void mojo_raise_index_error(char *detail) {
  * UnicodeError) and LookupError is its own base, and the compiled except
  * matching reads those ancestors from _BUILTIN_EXC_PARENT in
  * mojo/middle/types.py, so these tags must stay in step with that table. */
+#define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
+#define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
+#define _MOJO_EXC_TAG_LOOKUPERROR 1982726532
+
 void mojo_raise_unicode_encode_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "UnicodeEncodeError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_UNICODEENCODEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -18280,7 +16215,7 @@ void mojo_raise_unicode_encode_error(char *detail) {
 
 void mojo_raise_unicode_decode_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "UnicodeDecodeError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_UNICODEDECODEERROR);
     mojo_exc_msg_set(heap_msg);
@@ -18290,7 +16225,7 @@ void mojo_raise_unicode_decode_error(char *detail) {
 
 void mojo_raise_lookup_error(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "LookupError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_LOOKUPERROR);
     mojo_exc_msg_set(heap_msg);
@@ -18483,10 +16418,6 @@ int64_t mojo_add_words(int64_t a, int64_t b)
  * 'int' and 'str' rather than 'NoneType' and 'str'. */
 static const char *_mojo_arith_type_name(int64_t v)
 {
-    /* The same classification the TypeError was raised on (mojo_word_is_text):
-     * a text word must be named 'str', never 'int', or the message reports a
-     * misclassification as if both operands were integers. */
-    if (mojo_word_is_text(v)) return "str";
     if (!mojo_is_boxed(v)) return "int";
     MojoBox *bx = (MojoBox *)(intptr_t)v;
     switch (bx->kind) {
@@ -19246,13 +17177,6 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * reached with the struct tag 2306964 and answered with the TypeError
      * below. */
     { MojoList *cm = mojo_class_members(v); if (cm) return cm; }
-    /* A list held in a TAGGED word (a kind-'l' box, see mojo_box_from_list) iterates
-     * the list it holds. mojo_isinstance_p and mojo_value_eq already unwrap this box
-     * to its list; without this arm `for x in v` over an untyped list-valued field
-     * (the compiled coro.py rewriter's `getattr(node, k, None)` loop) raised
-     * "object is not iterable" on a box that isinstance() had just called a list. */
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'l')
-        return (MojoList *)(intptr_t)((MojoBox *)(intptr_t)v)->bits;
     /* A type-erased bytes value iterates its bytes as ints 0-255
      * (CPython), the same element source the statically-typed
      * `MojoBytes *` arm of `_materialize_as_list` uses. Before this arm,
@@ -19260,7 +17184,11 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * only discriminator and a registered bytes fell through to the
      * not-iterable raise; test the bytes registry first. */
     if (mojo_is_registered_bytes(v)) {
-        return mojo_bytes_unpack_list((MojoBytes *)(intptr_t)v);
+        MojoBytes *b = (MojoBytes *)(intptr_t)v;
+        MojoList *l = mojo_list_new();
+        for (int64_t i = 0; i < mojo_bytes_len(b); i++)
+            mojo_list_append_int(l, mojo_bytes_get(b, i));
+        return l;
     }
     if (mojo_boxed_is_str(v))
         return mojo_str_chars((char *)(intptr_t)v);
@@ -19285,9 +17213,11 @@ MojoList *mojo_iter_boxed_list(int64_t v)
  * still say so. Nothing here is a claim that argparse is unimplementable —
  * it is a whole subsystem, the same size class as the pickle engine judged
  * out of scope in dbpickle.md — only that a silent 0 is the wrong answer. */
+#define _MOJO_EXC_TAG_NOTIMPLEMENTEDERROR 108472663
+
 void mojo_raise_not_implemented(char *detail) {
     char msg[256];
-    snprintf(msg, sizeof msg, "%s", detail ? detail : "?");
+    snprintf(msg, sizeof msg, "NotImplementedError: %s", detail ? detail : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_NOTIMPLEMENTEDERROR);
     mojo_exc_msg_set(heap_msg);
@@ -19432,7 +17362,7 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
-    { int64_t _rw; if (mojo_re_getattr_ex((int64_t)(intptr_t)obj, attr, &_rw)) return _rw; }
+    { int64_t _rw = mojo_re_getattr((int64_t)(intptr_t)obj, attr); if (_rw) return _rw; }
     if (_mojo_dynattr_objects) {
         char key[32];
         _mojo_dynattr_key(obj, key, sizeof key);
@@ -19634,8 +17564,7 @@ char *int_read(int64_t fh) {
 int64_t int_write(int64_t fh, char *data) {
     if (fh > 0 && data) {
         FILE *f = (FILE *)(intptr_t)fh;
-        /* data is a str: C0 80 is one NUL byte on the way out (mojo_str_put_n). */
-        mojo_str_put_n(f, data, strlen(data));
+        fputs(data, f);
     }
     return 0;
 }
@@ -19753,63 +17682,6 @@ static char *(*_dict_val_repr_for_slot(MojoDict *d, int64_t i))(int64_t)
     return _dict_val_repr_fn[kind];
 }
 
-/* The repr of one dict entry's KEY, by its key domain (see _DictSlot): the key
- * OBJECT when the slot keeps one (a tuple, a bytes value), a bool or int key by
- * its own tag, `None`, and a str key quoted. This is the rule `.keys()` and
- * `.items()` apply to the same slot. */
-static char *_dict_key_repr(_DictSlot *sl)
-{
-    if (sl->keyobj) return mojo_repr_word((int64_t)(intptr_t)sl->keyobj);
-    if (sl->keykind == 2) {
-        if (sl->keybool) return strdup(sl->ikey ? "True" : "False");
-        if (sl->key_from_str) return mojo_repr_str(_slot_key(sl));
-        return mojo_repr_int(sl->ikey);
-    }
-    if (sl->keykind == 3) return strdup("None");
-    return mojo_repr_str(_slot_key(sl));
-}
-
-/* The repr of one dict entry's VALUE: the slot's own kind thunk first, then the
- * dict's recorded struct repr for a kind-5/6 slot, and otherwise the word's own
- * dispatch, which is what a container value (a list, a set, a nested dict)
- * needs -- the thunks decline those. */
-static char *_dict_val_repr_slot(MojoDict *d, int64_t i)
-{
-    _DictSlot *sl = &d->slots[i];
-    int64_t v = sl->val;
-    if (sl->kind == 5) {
-        char *r = mojo_dict_repr_val(d, v);
-        if (r) return r;
-    } else if (sl->kind == 6) {
-        char *r = mojo_dict_repr_other_slot(d, i, v);
-        if (r) return r;
-    } else {
-        char *(*_rf)(int64_t) = _dict_val_repr_for_slot(d, i);
-        char *r = _rf ? _rf(v) : NULL;
-        if (r) return r;
-    }
-    return mojo_repr_word(v);
-}
-
-/* `{k: v, ...}` for a registered dict reached through a word, in insertion
- * order (the order `.items()` walks). Each piece is spelled by the one helper
- * that owns it, so this adds no spelling of its own. */
-static char *_mojo_repr_dict_words(MojoDict *d)
-{
-    if (!d || d->used == 0) return strdup("{}");
-    int64_t *order = mojo_dict_order_indices(d);
-    char *acc = strdup("{");
-    for (int64_t oi = 0; oi < d->used; oi++) {
-        int64_t i = order[oi];
-        if (oi > 0) acc = mojo_str_cat_free(acc, ", ");
-        acc = mojo_str_cat_free(acc, _dict_key_repr(&d->slots[i]));
-        acc = mojo_str_cat_free(acc, ": ");
-        acc = mojo_str_cat_free(acc, _dict_val_repr_slot(d, i));
-    }
-    free(order);
-    return mojo_str_cat_free(acc, "}");
-}
-
 /* A dict's ONE value kind, when its slots agree — the only case a single
  * list-level repr function can describe, since `mojo_list_set_elem_repr`
  * records one function for every element. -1 when they do not agree, and -1
@@ -19834,9 +17706,7 @@ static int _dict_uniform_val_kind(MojoDict *d)
 /* The per-slot KIND BYTE a `keys()`/`items()` list records for one slot, in the
  * `mojo_list_set_kinds` alphabet (MOJO_KIND_*). The key's storage domain
  * (`_DictSlot.keykind`) is not that alphabet, so this is where they meet — the
- * same role `mojo_dict_kind_byte` plays for values, and the ONE function every
- * view of a key object asks (the runtime's `keys()`/`items()` and, through
- * `mojo_dict_slot_key_repr`, the emitted dict walker too).
+ * same role `mojo_dict_kind_byte` plays for values.
  *
  *  - keykind 2 (an integer key) yields the INTEGER, so 'i'. `_slot_key`'s text
  *    is the decimal spelling of the same number, and it is what the dict's own
@@ -19844,19 +17714,16 @@ static int _dict_uniform_val_kind(MojoDict *d)
  *    `sorted(d.keys())` numeric and `[k for k in d.keys()]` print `[-2, -1]`
  *    instead of `['-2', '-1']` (containers/15).
  *  - keykind 3 (the `None` key) yields the None box under 'n'.
- *  - a slot with a `keyobj` (a tuple key, or a bytes key — `keykind` 1) yields
- *    that object — 'l' or 's' respectively — so the repr, the sort and a loop's
- *    boxed read all see the tuple/bytes value, not its `T1...` content spelling
- *    or its bare characters (containers/16; `{b'x': 1}.keys()` printed `['x']`
- *    where CPython gives `[b'x']`).
- *  - a BOOL key (`keybool`) is the integer domain but the OBJECT is True/False,
- *    so 'b' — the same byte a bool VALUE records, and the one the views'
- *    walkers already render as True/False.
- *  - everything else is a str key whose object IS its text, so 'p'. */
+ *  - a slot with a `keyobj` (a tuple key) yields that object under 'l', so the
+ *    repr, the sort and a loop's boxed read all see the tuple, not its `T1...`
+ *    content spelling (containers/16).
+ *  - everything else is a str/bytes key whose object IS its text, so 'p'. A
+ *    bytes key's text is what this runtime has always handed out for it, and
+ *    it stays a str slot: the `MojoBytes` object is not kept on the slot. */
 static char _dict_key_kind_byte(_DictSlot *sl)
 {
-    if (sl->keyobj) return sl->keykind == 1 ? MOJO_KIND_BYTES : MOJO_KIND_LIST;
-    if (sl->keykind == 2) return sl->keybool ? MOJO_KIND_BOOL : MOJO_KIND_INT;
+    if (sl->keyobj) return MOJO_KIND_LIST;
+    if (sl->keykind == 2) return MOJO_KIND_INT;
     if (sl->keykind == 3) return MOJO_KIND_NONE;
     return MOJO_KIND_STR;
 }
@@ -19875,15 +17742,13 @@ MojoList *mojo_dict_keys(MojoDict *d) {
      * dict.keys() guarantee — not raw hash-slot order.
      *
      * Each slot contributes its key OBJECT, not its text spelling: the integer
-     * (or bool) for an integer-domain slot, the shared None box for the `None`
-     * key, the tuple for a container key, the `MojoBytes` value for a bytes
-     * key, and the key text for a str key (whose object IS its text here).
-     * That is CPython's contract, and the text spelling was visibly wrong for
-     * the others: `sorted(squares.keys())` printed `['-1', '-2', '0']` (sorted
-     * as strings, quoted) where CPython prints `[-2, -1, 0]`, a tuple key
-     * printed its `T1100032...` content key (containers/15, containers/16),
-     * `{True: 'x'}.keys()` printed `[1]`, and `{b'x': 1}.keys()` printed
-     * `['x']` where CPython gives `[True]` and `[b'x']`.
+     * for an integer-domain slot, the shared None box for the `None` key, the
+     * tuple for a container key, and the key text for a str/bytes key (whose
+     * object IS its text here). That is CPython's contract, and the text
+     * spelling was visibly wrong for the other three: `sorted(squares.keys())`
+     * printed `['-1', '-2', '0']` (sorted as strings, quoted) where CPython
+     * prints `[-2, -1, 0]`, and a tuple key printed its `T1100032...` content
+     * key (containers/15, containers/16).
      *
      * Returning the objects was tried BEFORE and reverted, because the codegen
      * still typed `d.keys()` as `char *` and a loop read the integer
@@ -19908,14 +17773,8 @@ MojoList *mojo_dict_keys(MojoDict *d) {
      * leaked. */
     for (int64_t oi = 0; oi < d->used; oi++) {
         _DictSlot *sl = &d->slots[order[oi]];
-        if (sl->keyobj) {
-            if (sl->keykind == 1) mojo_list_append_kinded_bytes(out, (int64_t)(intptr_t)sl->keyobj);
-            else mojo_list_append_list_key(out, (MojoList *)sl->keyobj);
-        }
-        else if (sl->keykind == 2) {
-            if (sl->keybool) mojo_list_append_kinded_bool(out, sl->ikey);
-            else mojo_list_append_kinded_int(out, sl->ikey);
-        }
+        if (sl->keyobj) mojo_list_append_list_key(out, (MojoList *)sl->keyobj);
+        else if (sl->keykind == 2) mojo_list_append_kinded_int(out, sl->ikey);
         else if (sl->keykind == 3) mojo_list_append_kinded_none(out);
         else mojo_list_append_str_kinded(out, _slot_key(sl));
     }
@@ -20126,21 +17985,17 @@ void mojo_dict_update(MojoDict *dst, MojoDict *src) {
         _DictSlot *s = &src->slots[order[oi]];
         if (!s->key) continue;
         if (s->keykind == 2 && !s->key_from_str)
-            _dict_set_ik(dst, s->ikey, s->val, s->kind, s->keybool);
+            _dict_set_ik(dst, s->ikey, s->val, s->kind);
         else
             _dict_set_raw_seq_kind_k(dst, _slot_key(s), s->val, -1, s->kind, s->keykind);
-        /* A key OBJECT travels with the entry, or a copy/merge/union would hand
-         * out `T1...` strings / bare text where the original hands out the
-         * tuple / the bytes value (containers/16's shape, one call away).
-         * Re-recorded through the same helper the setters use, so an owned
-         * tuple in the destination is the destination's own — the two dicts
-         * must not share one owned object. A BOOL key needs no object (it is
-         * the flag), but it does need carrying: `_dict_set_ik` above only
-         * applies it to a slot it created, and a free-list-reused destination
-         * slot could have been created earlier as an int. */
+        /* A TUPLE key's OBJECT travels with the entry, or a copy/merge/union of
+         * a tuple-keyed dict would hand out `T1...` strings from `.keys()` where
+         * the original hands out tuples (containers/16's shape, one call away).
+         * Re-recorded through the same helper the setters use, so the COPY in
+         * the destination is the destination's own — the two dicts must not
+         * share one owned object. */
         if (s->keyobj)
-            _dict_note_key_object(dst, _slot_key(s), s->keykind,
-                                  (int64_t)(intptr_t)s->keyobj);
+            _dict_note_key_object(dst, _slot_key(s), (int64_t)(intptr_t)s->keyobj);
     }
     free(order);
     /* The struct REPR travels with the pairs it renders, on the same terms:
@@ -20150,33 +18005,6 @@ void mojo_dict_update(MojoDict *dst, MojoDict *src) {
      * bug one call away. The source wins where both have one, matching "src
      * overwrites dst" for the values themselves. */
     if (src->val_repr) dst->val_repr = src->val_repr;
-}
-
-/* The run-time overflow namespace of a compiled module (CODEGEN_globals_
- * subscript_store_new_module_global). `globals()[k] = v` for a name that has
- * no field in the module's `_<mod>_globals` struct lands here, keyed by the
- * name, so a later bare-name read of that name finds it. A read of a name
- * absent from both is CPython's NameError, not a placeholder 0. */
-int64_t mojo_globals_overflow_get_boxed(MojoDict *ov, char *name) {
-    if (!ov || !mojo_dict_contains(ov, name)) mojo_raise_name_error(name);
-    return mojo_dict_subscript_boxed(ov, name);
-}
-
-/* `globals()` snapshot: append the overflow entries the struct fields did not
- * already supply, in the order they were stored (CPython's module dict order
- * for names created after the module's own bindings). A name that is ALSO a
- * struct field keeps the field's value -- the field is the live binding. */
-void mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov) {
-    if (!dst || !ov) return;
-    int64_t *order = mojo_dict_order_indices(ov);
-    int64_t n = order ? ov->used : 0;
-    for (int64_t oi = 0; oi < n; oi++) {
-        _DictSlot *s = &ov->slots[order[oi]];
-        if (!s->key) continue;
-        if (mojo_dict_contains(dst, s->key)) continue;
-        _dict_set_raw_seq_kind_k(dst, s->key, s->val, -1, s->kind, s->keykind);
-    }
-    free(order);
 }
 
 /* dict.setdefault(key, default): return the value for `key`, inserting
@@ -20306,66 +18134,26 @@ double mojo_dict_pop_double(MojoDict *d, char *key, double dflt) {
  * Both spellings read the slot BEFORE removing it: `_dict_remove_slot` rebuilds
  * the probe chain (see `_dict_pop_k`), so a tag read afterwards would be reading
  * a moved slot. */
-static int64_t _dict_pop_tagged_k(MojoDict *d, char *key, int64_t keykind, int64_t dflt) {
+int64_t mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt) {
     if (!d) return dflt;
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
     if (!sl) return dflt;
     int64_t word = _dict_slot_tagged(sl);
     _dict_remove_slot(d, sl);
     return word;
 }
 
-static int64_t _dict_pop_boxed_k(MojoDict *d, char *key, int64_t keykind) {
+int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
     if (!d) return 0;
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
     if (!sl) return 0;
     int64_t word = _dict_slot_boxed(sl);
     _dict_remove_slot(d, sl);
     return word;
-}
-
-int64_t mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt) {
-    return _dict_pop_tagged_k(d, key, 0 /* str key */, dflt);
-}
-
-int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
-    return _dict_pop_boxed_k(d, key, 0 /* str key */);
-}
-
-/* `d.pop(None[, default])`: the None-key domain (keykind 3, see
- * `_dict_set_none_key_raw`). `None` lowers to the bare word 0, so the str-key
- * pops above probe the int-0 entry: `{None: 1, 0: 5}.pop(None)` removed the 0
- * key and answered 5 (the None-key pop bug: `d.pop(None)` must not touch the 0 key).
- * These are the same five spellings as the key-domain pops, with the None
- * domain's probe and no key argument, because the domain has exactly one key. */
-int64_t mojo_dict_pop_none_key_int(MojoDict *d, int64_t dflt) {
-    return _dict_pop_k(d, "", 3 /* None key */, dflt);
-}
-
-char *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt) {
-    return (char *)(uintptr_t)_dict_pop_k(d, "", 3 /* None key */,
-                                          (int64_t)(uintptr_t)dflt);
-}
-
-double mojo_dict_pop_none_key_double(MojoDict *d, double dflt) {
-    int64_t dbits;
-    memcpy(&dbits, &dflt, sizeof(dbits));
-    int64_t bits = _dict_pop_k(d, "", 3 /* None key */, dbits);
-    double v;
-    memcpy(&v, &bits, sizeof(v));
-    return v;
-}
-
-int64_t mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt) {
-    return _dict_pop_tagged_k(d, "", 3 /* None key */, dflt);
-}
-
-int64_t mojo_dict_pop_none_key_boxed(MojoDict *d) {
-    return _dict_pop_boxed_k(d, "", 3 /* None key */);
 }
 
 /* `del d[k]` in the str-key domain. The deletion is CPython's item deletion,
@@ -20376,31 +18164,16 @@ int64_t mojo_dict_pop_none_key_boxed(MojoDict *d) {
  * makes: a frozendict refuses deletion whatever the key, and its TypeError must
  * not be shadowed by a KeyError from a key that happens to be absent. */
 static void _dict_del_k(MojoDict *d, char *key, int64_t keykind) {
-    if (!d) { _raise_key_error_text(key); return; }
+    if (!d) { mojo_raise_key_error(key); return; }
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
     _DictSlot *sl = _dict_lookup_k(d, key, keykind);
-    if (!sl) { _raise_key_error_text(key); return; }
+    if (!sl) { mojo_raise_key_error(key); return; }
     _dict_remove_slot(d, sl);
 }
 
 void mojo_dict_del_item(MojoDict *d, char *key) {
     _dict_del_k(d, key, 0 /* str key */);
-}
-
-/* `del d[b'k']`: the bytes-key twin of mojo_dict_del_item. A bytes key is its
- * own key domain (see _DictSlot.keykind), so the deletion probes that domain;
- * routing it through the str-key text (as the codegen used to) either missed
- * a present key or, on a miss, spelled the message from the wrong domain.
- * Order matches _dict_del_k: an absent dict and a frozen one are checked
- * before the key, so a frozendict's TypeError is not shadowed by a KeyError. */
-void mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key) {
-    if (!d) { _raise_key_error_bytes(key); return; }
-    if (d->frozen)
-        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_bytes(d, key);
-    if (!sl) { _raise_key_error_bytes(key); return; }
-    _dict_remove_slot(d, sl);
 }
 
 MojoDict *mojo_dict_copy(MojoDict *d) {
@@ -20451,51 +18224,6 @@ MojoDict *mojo_dict_union(MojoDict *a, MojoDict *b) {
     return out;
 }
 
-/* The merge of ONE further `**` spread into the dict a call is being bound
- * from (the compiled call binder's `f(**a, **b)` fold). CPython binds the
- * spreads left to right and a key present in both is a TypeError ("got
- * multiple values for keyword argument 'k'"), not a last-wins overwrite, so
- * this is `mojo_dict_union` with that rule: a key of `b` already in `a` raises
- * and the merge is abandoned. The message omits the callee's name, as the
- * runtime has no name to give (the binder's "must be a mapping" text has the
- * same limit). Key domains match `mojo_dict_update`: an integer-keyed slot is
- * looked up in the integer domain, every other slot by its own key text. */
-MojoDict *mojo_dict_union_spread(MojoDict *a, MojoDict *b) {
-    int frozen = (a && a->frozen) ? 1 : 0;
-    MojoDict *out = mojo_dict_new();
-    if (a) mojo_dict_update(out, a);
-    if (b) {
-        int64_t *order = mojo_dict_order_indices(b);
-        int64_t n = order ? b->used : 0;
-        for (int64_t oi = 0; oi < n; oi++) {
-            _DictSlot *s = &b->slots[order[oi]];
-            if (!s->key) continue;
-            _DictSlot *hit = (s->keykind == 2 && !s->key_from_str)
-                ? _dict_lookup_ik(out, s->ikey)
-                : _dict_lookup_k(out, _slot_key(s), s->keykind);
-            if (hit) {
-                char msg[320];
-                if (s->keykind == 2 && !s->key_from_str)
-                    snprintf(msg, sizeof msg,
-                             "got multiple values for keyword argument '%lld'",
-                             (long long)s->ikey);
-                else
-                    snprintf(msg, sizeof msg,
-                             "got multiple values for keyword argument '%.200s'",
-                             _slot_key(s));
-                free(order);
-                mojo_dict_free(out);
-                mojo_raise_type_error(msg);
-                return NULL;
-            }
-        }
-        free(order);
-        mojo_dict_update(out, b);
-    }
-    if (frozen) out->frozen = 1;
-    return out;
-}
-
 /* Store ONE (key, value) pair whose KIND BYTES arrive at run time: the pair
  * slots of `d.update([(k, v), ...])` and `dict([(k, v), ...])`, where the codegen
  * knows each element only as the tuple's kinds row (`mojo_list_set_kinds`).
@@ -20538,7 +18266,7 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
         default: break;   /* int, container, no metadata: the raw word */
     }
     if (kk == MOJO_KIND_INT || kk == MOJO_KIND_BOOL) {
-        _dict_set_ik(d, kraw, val, kind, 0);
+        _dict_set_ik(d, kraw, val, kind);
         return;
     }
     if (kk == MOJO_KIND_BYTES) {
@@ -20559,7 +18287,7 @@ static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
          * caller cannot free its answer without knowing which it got. */
         if (dk >= -9223372036854775808.0 && dk < 9223372036854775808.0
                 && dk == (double)(int64_t)dk) {
-            _dict_set_ik(d, (int64_t)dk, val, kind, 0);
+            _dict_set_ik(d, (int64_t)dk, val, kind);
             return;
         }
         char *fk = mojo_str_from_double(dk);
@@ -20640,11 +18368,11 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
          * dict/frozendict.fromkeys over string-key lists is unchanged. */
         if (kk == MOJO_KIND_INT || kk == MOJO_KIND_BOOL) {
             int64_t ival = kraw;
-            if (vkind == 1) { _dict_set_ik(out, ival, val, 1, 0); }
-            else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, 0); }
-            else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, 0); }
-            else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, 0); }
-            else { _dict_set_ik(out, ival, val, 0, 0); }
+            if (vkind == 1) { _dict_set_ik(out, ival, val, 1); }
+            else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2); }
+            else if (vkind == 3) { _dict_set_ik(out, ival, val, 3); }
+            else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4); }
+            else { _dict_set_ik(out, ival, val, 0); }
             continue;
         }
         if (kk == MOJO_KIND_DOUBLE) {
@@ -20652,11 +18380,11 @@ static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64
             if (dvk >= -9223372036854775808.0 && dvk < 9223372036854775808.0
                     && (double)(int64_t)dvk == dvk) {
                 int64_t ival = (int64_t)dvk;
-                if (vkind == 1) { _dict_set_ik(out, ival, val, 1, 0); }
-                else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2, 0); }
-                else if (vkind == 3) { _dict_set_ik(out, ival, val, 3, 0); }
-                else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4, 0); }
-                else { _dict_set_ik(out, ival, val, 0, 0); }
+                if (vkind == 1) { _dict_set_ik(out, ival, val, 1); }
+                else if (vkind == 2) { _dict_set_ik(out, ival, (int64_t)(intptr_t)val, 2); }
+                else if (vkind == 3) { _dict_set_ik(out, ival, val, 3); }
+                else if (vkind == 4) { _dict_set_ik(out, ival, 0, 4); }
+                else { _dict_set_ik(out, ival, val, 0); }
                 continue;
             }
             /* non-integral float key: rare in fromkeys; fall through to string */
@@ -20722,10 +18450,6 @@ MojoDict *mojo_dict_fromkeys_on(MojoDict *self, MojoList *keys, int64_t val, int
 }
 
 MojoList *mojo_list_copy(MojoList *l) {
-    /* The copy callers need a real list (`list(r)`, `reversed(r)`), so a
-     * lazy range materializes here — its len refuses first when the count
-     * does not fit, which is CPython's materialization answer. */
-    if (_range_is_lazy_ptr(l)) return _range_materialize(l);
     MojoList *out = mojo_list_new();
     if (!l) return out;
     for (int64_t i = 0; i < l->len; i++)
@@ -20745,12 +18469,6 @@ MojoList *mojo_list_copy(MojoList *l) {
 
 int mojo_list_all(MojoList *l) {
     if (!l) return 1;
-    if (_range_is_lazy_ptr(l)) {
-        int64_t n = mojo_list_len(l);
-        for (int64_t i = 0; i < n; i++)
-            if (!mojo_truthy_word(mojo_list_get_int(l, i))) return 0;
-        return 1;
-    }
     for (int64_t i = 0; i < l->len; i++)
         /* A slot's word is not always a truth value: an empty string is a
          * NON-NULL pointer, a None box is a NON-ZERO address, and an empty
@@ -20764,12 +18482,6 @@ int mojo_list_all(MojoList *l) {
 
 int mojo_list_any(MojoList *l) {
     if (!l) return 0;
-    if (_range_is_lazy_ptr(l)) {
-        int64_t n = mojo_list_len(l);
-        for (int64_t i = 0; i < n; i++)
-            if (mojo_truthy_word(mojo_list_get_int(l, i))) return 1;
-        return 0;
-    }
     for (int64_t i = 0; i < l->len; i++)
         if (mojo_truthy_word(l->data[i])) return 1;
     return 0;
@@ -20921,9 +18633,47 @@ int64_t mojo_list_delitem(MojoList *l, int64_t idx) {
     return mojo_list_pop_at(l, idx);
 }
 
+/* Append `n` kind bytes to `r`'s kinds string, growing it. A no-op when the
+ * row has no kinds at all: a list that never recorded any must not start
+ * recording on an append (the runtime's fallback for an undescribed slot is
+ * 'i', and inventing bytes here would describe slots the codegen never
+ * committed to). Copy-on-write: a shared (unowned) buffer is copied first, so
+ * growth only ever touches a private buffer. */
+static void _kinds_append(_KindRow *r, const char *bytes, int64_t n) {
+    if (!r || !r->kinds || !bytes || n <= 0) return;
+    size_t cur = strlen(r->kinds);
+    if (r->owned == 2) {
+        char *buf = r->kinds;
+        int64_t cap = *(int64_t *)(buf - 8);
+        if ((int64_t)cur + n + 1 > cap) {
+            int64_t ncap = cap * 2;
+            if (ncap < (int64_t)cur + n + 1) ncap = (int64_t)cur + n + 1;
+            ncap += 8;
+            char *nb = (char *)malloc((size_t)ncap + 8);
+            if (!nb) return;
+            *(int64_t *)nb = ncap;
+            memcpy(nb + 8, buf, cur);
+            free(buf - 8);
+            r->kinds = nb + 8;
+        }
+    } else if (!r->owned) {
+        char *priv = (char *)malloc(cur + (size_t)n + 1);
+        if (!priv) return;
+        memcpy(priv, r->kinds, cur);
+        r->kinds = priv;
+        r->owned = 1;
+    } else {
+        char *nb = (char *)realloc(r->kinds, cur + (size_t)n + 1);
+        if (!nb) return;
+        r->kinds = nb;
+    }
+    memcpy(r->kinds + cur, bytes, (size_t)n);
+    r->kinds[cur + (size_t)n] = '\0';
+}
+
 void mojo_list_extend(MojoList *dst, MojoList *src) {
     if (!dst || !src) return;
-    /* Checked here rather than left to the copy loop below: an EMPTY
+    /* Checked here rather than left to mojo_list_append_int below: an EMPTY
      * src would otherwise append nothing and return without ever reaching
      * the guard, so `t.extend([])` on a tuple would succeed. */
     mojo_require_mutable_list(dst, "extend");
@@ -20937,44 +18687,33 @@ void mojo_list_extend(MojoList *dst, MojoList *src) {
         mojo_list_free(cp);
         return;
     }
-    /* Copy each slot under the kind THAT SLOT has: the source's own row byte
-     * where it describes the slot, else the kind derived from what the word
-     * holds — `mojo_list_concat`'s rule, applied per append. The old shape
-     * (every slot through a plain `mojo_list_append_int`, then the source's
-     * whole kinds row laid over the result in one bulk inherit) is wrong in
-     * both directions since the row invariants moved: a plain append now
-     * keeps an EXISTING row in step (67466c398), so a dst WITH a row got one
-     * 'i' byte per copied slot AND the source's bytes on top — the row ran
-     * past the list and every copied slot read as 'i', a str slot printing
-     * its pointer decimal (`containers/07`'s `xs.extend([3, ""])`); and an
-     * all-int list records no row (be2d55e0e), so a dst WITHOUT a row got
-     * the source's row VERBATIM, which describes only the source's slots —
-     * `xs = [1]; xs.extend(["z"])` ended with the 1-slot row "p" over 2
-     * slots: slot 0 read as a str pointer, slot 1 as an int.
-     * `_list_word_push` is the aligned append: it grows the private buffer,
-     * copies a shared/pooled row before writing it, derives dst's
-     * pre-existing undescribed slots from what they hold, and its all-int
-     * fast path (kind == prior == 'i' onto a rowless list) keeps an int
-     * extend allocation-free, exactly as the plain-append loop was. */
-    const char *srk = mojo_list_get_kinds(src);
-    size_t srk_len = srk ? strlen(srk) : 0;
-    for (int64_t i = 0; i < src->len; i++) {
-        char kind = ((size_t)i < srk_len && srk[i])
-                    ? srk[i] : _slot_kind_derive(src->data[i], 'i');
-        _list_word_push(dst, kind, src->data[i], 'i');
-    }
+    for (int64_t i = 0; i < src->len; i++)
+        mojo_list_append_int(dst, src->data[i]);
     /* `dst` now holds every slot `src` held, so `src`'s element repr describes
      * it — the same argument as `mojo_list_inherit_kinds`, which extend does
      * not call because the destination is not fresh. Only when `dst` has none:
      * a destination that was built with its own is the better answer, and a
      * mixed result (extend a list of P with a list of Q) has no single one,
-     * which is the pre-existing behaviour. The per-slot kinds above need no
-     * equivalent inherit: dst's row already carries one byte per copied slot,
-     * derived for dst's own pre-existing slots where the row did not describe
-     * them. */
+     * which is the pre-existing behaviour. */
     if (!mojo_list_repr_elem(dst, 0)) {
         _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
         if (sr && sr->repr_fn) mojo_list_set_elem_repr(dst, (void *)sr->repr_fn);
+    }
+    /* Inherit the source's per-slot kinds onto the destination, so a mixed
+     * literal `[0, *s]` ends up described as "i" + "pp..." instead of only
+     * "i" (which made the integer slot 0 print as None), and a pure spread
+     * `[*s]` inherits "pp..." instead of nothing. An undescribed destination
+     * with an undescribed source stays undescribed (no slot invention). */
+    {
+        _KindRow *sr = _kinds_row((uint64_t)(uintptr_t)src);
+        if (sr && sr->kinds) {
+            _KindRow *dr = _kinds_row((uint64_t)(uintptr_t)dst);
+            if (dr && dr->kinds) {
+                _kinds_append(dr, sr->kinds, (int64_t)strlen(sr->kinds));
+            } else {
+                mojo_list_set_kinds(dst, sr->kinds);
+            }
+        }
     }
 }
 
@@ -21297,56 +19036,24 @@ static int _mojo_sort_keys_kind(MojoList *keys)
     return MOJO_KIND_INT;
 }
 
-/* The one ordering loop: a STABLE bottom-up mergesort, permuting `l`
- * in place and -- when `keys` is given -- the parallel key list with
- * it, so the two stay aligned (that is why mojo_sorted_by_keys has
- * always permuted both).
+/* The one ordering loop: a STABLE insertion sort, permuting `l` in place and
+ * — when `keys` is given — the parallel key list with it, so the two stay
+ * aligned (that is why mojo_sorted_by_keys has always permuted both).
  *
- * Stable is a Python guarantee, not a nicety: `sorted(pairs,
- * key=lambda p: p[1])` keeps equal keys in their input order, and the
- * pairs repro's two `('al', ...)` entries depend on it. Mergesort
- * taking the left run on equality (and, under `reverse`, only taking
- * the right run on a strict descend) preserves it in both directions,
- * exactly as the adjacent-swap insertion sort this replaces did.
+ * Stable is a Python guarantee, not a nicety: `sorted(pairs, key=lambda p:
+ * p[1])` keeps equal keys in their input order, and the pairs repro's two
+ * `('al', ...)` entries depend on it. The selection-ish loop this replaces
+ * swapped any out-of-order pair, which could move an equal element past its
+ * predecessor. Adjacent swaps that stop on `c == 0` never do.
  *
- * The elements travel as (value, key, kind bytes) records so the
- * recorded per-slot kinds string permutes with the slots by
- * construction -- the same fresh-string rule the other permuting
- * entry points follow (the row is shared with copies/slices, so it is
- * rebuilt, never edited in place). The recorded byte travels verbatim
- * (a 0 hole stays 0); the compare uses the effective byte (0 read as
- * INT), matching the old loop's row reads.
- *
- * One ordering needs no comparator machinery at all: a keyless sort
- * whose resolved kind is INT and whose every slot is a plain word --
- * not a struct instance (no `__lt__` probe per compare) and not an
- * 'I' box (no limb compare). The scan that proves it runs each probe
- * ONCE per element; the old loop ran both probes per compare, on top
- * of insertion sort's O(n^2) compares (the rustbench sort_i64 case
- * measured ~1550x Rust there). That ordering takes a stable LSD
- * radix pass over the raw slots (below); everything else orders
- * through the mergesort and _mojo_sort_cmp_pair, unchanged. If the
- * sort buffers cannot be allocated, the stable insertion sort below
- * remains as the fallback. */
-typedef struct {
-    int64_t val;     /* slot of the list being ordered */
-    int64_t kval;    /* parallel key slot (valid only when keys) */
-    char    kind;    /* effective kind of val (a 0 row byte read as INT) */
-    char    kkind;   /* effective kind of kval */
-    char    rkind;   /* recorded row byte of val, verbatim */
-    char    rkkey;   /* recorded row byte of kval, verbatim */
-} _MojoSortElem;
-
-static int _mojo_sort_elem_cmp(const _MojoSortElem *a, const _MojoSortElem *b,
-                               int has_keys, int plain_int)
-{
-    if (plain_int)
-        return (a->val > b->val) - (a->val < b->val);
-    if (has_keys)
-        return _mojo_sort_cmp_pair(a->kval, a->kkind, b->kval, b->kkind, 0);
-    return _mojo_sort_cmp_pair(a->val, a->kind, b->val, b->kind, 0);
-}
-
+ * A sort PERMUTES the slots, so a recorded per-slot kinds string has to move
+ * with them. Dropping it (what the keyed path used to do) loses each slot's
+ * kind: the repr then falls back to its "a zero word is a boxed None" guess,
+ * and `sorted([3, -7, 2, 0, -1], key=...)` printed `[None, -1, 2, 3, -7]`.
+ * A FRESH string rather than an in-place edit, because the recorded one is
+ * shared with every copy and slice taken from this list (mojo_list_inherit_
+ * kinds hands over the same pointer) — the same rule mojo_list_reverse and
+ * mojo_list_reversed follow. */
 static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
 {
     int64_t n = l->len;
@@ -21368,142 +19075,6 @@ static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
         size_t cap = (size_t)keys->len > klen ? (size_t)keys->len : klen;
         kk_new = (char *)calloc(cap + 1, 1);
         if (kk_new) memcpy(kk_new, kk, klen);
-    }
-
-    /* Plain-int radix path: a keyless INT sort whose every slot is a
-     * plain word (the scan below negates exactly the two non-plain
-     * arms of _mojo_sort_cmp's INT case -- a struct word answering
-     * through `__lt__`, an 'I' box answering through the limb
-     * compare) orders by signed word value, and a stable LSD radix
-     * pass over the raw slots is the cheapest way to compute that:
-     * 8 passes of 8-bit digits (256 buckets, fits L1), sign bit
-     * flipped for signed order, bucket order reversed for `reverse`
-     * (each pass stays stable, so equal elements keep input order in
-     * both directions -- the insertion sort this and the mergesort
-     * below replaced had the same property). The recorded kinds
-     * bytes ride along in their own ping-pong buffer (lk_new is the
-     * calloc'd copy, already in-bounds). Falls through to the
-     * mergesort on any doubt. */
-    if (!keys && kind == MOJO_KIND_INT && n <= 0xFFFFFFFFLL) {
-        const char *lrow = lk_new ? lk_new : lk;
-        int plain = !(lk && !lk_new);
-        if (plain && lrow) {
-            for (int64_t i = 0; i < n && plain; i++)
-                if (lrow[i] && lrow[i] != MOJO_KIND_INT) plain = 0;
-        }
-        for (int64_t i = 0; plain && i < n; i++) {
-            int64_t w = l->data[i];
-            if (_mojo_is_struct_word(w)) plain = 0;
-            else if (mojo_is_boxed(w)
-                     && ((MojoBox *)(intptr_t)w)->kind == 'I') plain = 0;
-        }
-        int64_t *tmpv = plain
-            ? (int64_t *)malloc((size_t)n * sizeof(int64_t)) : NULL;
-        char *tmpk = (plain && lk_new)
-            ? (char *)malloc((size_t)n) : NULL;
-        if (plain && tmpv && (!lk_new || tmpk)) {
-            int64_t *src = l->data, *dst = tmpv;
-            char *srck = lk_new, *dstk = tmpk;
-            uint32_t cnt[256];
-            for (int pass = 0; pass < 8; pass++) {
-                int shift = pass * 8;
-                memset(cnt, 0, sizeof cnt);
-                for (int64_t i = 0; i < n; i++)
-                    cnt[((((uint64_t)src[i]) ^ 0x8000000000000000ULL)
-                         >> shift) & 0xFFULL]++;
-                size_t run = 0;
-                if (!reverse) {
-                    for (int d = 0; d < 256; d++) {
-                        size_t c = cnt[d]; cnt[d] = (uint32_t)run; run += c;
-                    }
-                } else {
-                    for (int d = 255; d >= 0; d--) {
-                        size_t c = cnt[d]; cnt[d] = (uint32_t)run; run += c;
-                    }
-                }
-                for (int64_t i = 0; i < n; i++) {
-                    uint32_t dgt = (uint32_t)(((((uint64_t)src[i])
-                        ^ 0x8000000000000000ULL) >> shift) & 0xFFULL);
-                    size_t at = cnt[dgt]++;
-                    dst[at] = src[i];
-                    if (srck) dstk[at] = srck[i];
-                }
-                int64_t *tv = src; src = dst; dst = tv;
-                char *tk = srck; srck = dstk; dstk = tk;
-            }
-            free(tmpv);
-            free(tmpk);
-            if (lk_new) mojo_list_set_kinds(l, lk_new);
-            return;
-        }
-        free(tmpv);
-        free(tmpk);
-    }
-    {
-        _MojoSortElem *elems =
-            (_MojoSortElem *)malloc((size_t)n * sizeof(_MojoSortElem));
-        _MojoSortElem *tmp =
-            (_MojoSortElem *)malloc((size_t)n * sizeof(_MojoSortElem));
-        if (elems && tmp) {
-            /* The calloc'd row copies are in-bounds row sources even
-             * when a recorded row is shorter than the list. */
-            const char *lrow = lk_new ? lk_new : lk;
-            const char *krow = kk_new ? kk_new : kk;
-            int plain_int = !keys && kind == MOJO_KIND_INT;
-            for (int64_t i = 0; i < n; i++) {
-                _MojoSortElem *e = &elems[i];
-                e->val = l->data[i];
-                e->kval = keys ? keys->data[i] : 0;
-                e->rkind = lrow ? lrow[i] : 0;
-                e->rkkey = krow ? krow[i] : 0;
-                e->kind = lrow ? (e->rkind ? e->rkind : MOJO_KIND_INT) : kind;
-                e->kkind = krow ? (e->rkkey ? e->rkkey : MOJO_KIND_INT) : kind;
-                if (plain_int && e->kind != MOJO_KIND_INT) plain_int = 0;
-            }
-            if (plain_int) {
-                for (int64_t i = 0; i < n; i++) {
-                    int64_t w = elems[i].val;
-                    if (_mojo_is_struct_word(w)) { plain_int = 0; break; }
-                    if (mojo_is_boxed(w)
-                            && ((MojoBox *)(intptr_t)w)->kind == 'I') {
-                        plain_int = 0;
-                        break;
-                    }
-                }
-            }
-            _MojoSortElem *src = elems, *dst = tmp;
-            for (int64_t width = 1; width < n; width *= 2) {
-                for (int64_t lo = 0; lo < n; lo += 2 * width) {
-                    int64_t mid = lo + width < n ? lo + width : n;
-                    int64_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-                    int64_t i = lo, j = mid, k = lo;
-                    while (i < mid && j < hi) {
-                        int c = _mojo_sort_elem_cmp(&src[i], &src[j],
-                                                    keys != NULL, plain_int);
-                        if (reverse ? (c < 0) : (c > 0))
-                            dst[k++] = src[j++];
-                        else
-                            dst[k++] = src[i++];
-                    }
-                    while (i < mid) dst[k++] = src[i++];
-                    while (j < hi) dst[k++] = src[j++];
-                }
-                _MojoSortElem *sw = src; src = dst; dst = sw;
-            }
-            for (int64_t i = 0; i < n; i++) {
-                l->data[i] = src[i].val;
-                if (keys) keys->data[i] = src[i].kval;
-                if (lk_new) lk_new[i] = src[i].rkind;
-                if (kk_new) kk_new[i] = src[i].rkkey;
-            }
-            free(elems);
-            free(tmp);
-            if (lk_new) mojo_list_set_kinds(l, lk_new);
-            if (kk_new) mojo_list_set_kinds(keys, kk_new);
-            return;
-        }
-        free(elems);
-        free(tmp);
     }
 
     for (int64_t i = 1; i < n; i++) {
@@ -21554,7 +19125,8 @@ static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
         }
     }
     if (lk_new) mojo_list_set_kinds(l, lk_new);
-    if (kk_new) mojo_list_set_kinds(keys, kk_new);}
+    if (kk_new) mojo_list_set_kinds(keys, kk_new);
+}
 
 /* `l.sort()`, in place.  `kind` is the ELEMENT kind codegen knew at the call
    site (a MOJO_KIND_* byte), 0 for "it did not know" — see _mojo_sort_kind.
@@ -21691,7 +19263,6 @@ int64_t MojoList_index(MojoList *l, int v) {
 }
 int64_t mojo_list_index_str(MojoList *l, const char *v) {
     if (!l) return -1;
-    if (_range_is_lazy_ptr(l)) return -1;
     const char *kinds = mojo_list_get_kinds(l);
     for (int64_t i = 0; i < l->len; i++) {
         char *s = (char *)l->data[i];
@@ -21703,22 +19274,8 @@ int64_t mojo_list_index_str(MojoList *l, const char *v) {
 }
 int64_t mojo_list_index_int(MojoList *l, int64_t v) {
     if (!l) return -1;
-    if (_range_is_lazy_ptr(l)) return _range_index_of_word(l, v);
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_int(l, i, v)) return i;
-    }
-    return -1;
-}
-/* `l.index(<float>)`: the double counterpart of mojo_list_index_int, with
- * the same needle-domain rule as mojo_list_remove_double /
- * mojo_list_count_double (a call-site truncation made `d.index(2.5)` over
- * `[1, 2.5, 3]` answer -1, and `[2.5, 2].index(2.5)` answer 1, the slot of
- * a different value). */
-int64_t mojo_list_index_double(MojoList *l, double v) {
-    if (!l) return -1;
-    if (_range_is_lazy_ptr(l)) return _range_index_of_double(l, v);
-    for (int64_t i = 0; i < l->len; i++) {
-        if (_list_slot_equals_double(l, i, v)) return i;
     }
     return -1;
 }
@@ -21727,7 +19284,6 @@ int64_t mojo_list_index_double(MojoList *l, double v) {
  * `(0, "", None, "abc")` answered 0, containers/12_in_tuple_str_dict). */
 int64_t mojo_list_index_none(MojoList *l) {
     if (!l) return -1;
-    if (_range_is_lazy_ptr(l)) return -1;
     for (int64_t i = 0; i < l->len; i++) {
         if (mojo_list_slot_kind(l, i) == 'n') return i;
     }
@@ -22178,9 +19734,6 @@ int64_t mojo_word_slice_step(int64_t w, int has_start, int64_t start,
         if (bx->kind == 'l' || bx->kind == 'p' || bx->kind == 's') w = bx->bits;
         else { mojo_raise_type_error((char *)"object is not sliceable"); return 0; }
     }
-    if (mojo_is_lazy_range(w))
-        return (int64_t)(intptr_t)_range_slice_lazy((void *)(intptr_t)w, has_start,
-                                                    start, has_stop, stop, step);
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice_step((MojoList *)(intptr_t)w, has_start,
                                                        start, has_stop, stop, step);
@@ -22853,7 +20406,6 @@ char *mojo_re_sub_fn(char *pattern, char *(*callback)(void *, char *), void *env
 MojoTStrInterpolation *mojo_interpolation_new(void *value, char *expression, char conversion, char *format_spec) {
     MojoTStrInterpolation *interp = (MojoTStrInterpolation *)malloc(sizeof(MojoTStrInterpolation));
     if (!interp) return NULL;
-    _pr_add(&_reg_interp, (uint64_t)(uintptr_t)interp);
     interp->value = value;
     interp->expression = expression ? strdup(expression) : strdup("");
     interp->conversion = conversion ? conversion : 0;
@@ -22862,32 +20414,30 @@ MojoTStrInterpolation *mojo_interpolation_new(void *value, char *expression, cha
 }
 
 MojoTStrTemplate *mojo_template_new(char **strings, MojoTStrInterpolation **interpolations, int64_t count) {
-    if (count < 0) count = 0;
     MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
+    
     t->count = count;
-    /* calloc: the error paths call mojo_template_free, which walks every slot,
-     * so a half-built template must not carry uninitialized pointers. */
-    t->strings = (char **)calloc((size_t)count + 1, sizeof(char *));
-    t->interpolations = count > 0
-        ? (MojoTStrInterpolation **)calloc((size_t)count,
-                                           sizeof(MojoTStrInterpolation *))
-        : NULL;
-    if (!t->strings || (count > 0 && !t->interpolations)) {
-        mojo_template_free(t);
-        return NULL;
-    }
+    
+    // Allocate and copy strings array (count + 1 strings)
+    t->strings = (char **)malloc((count + 1) * sizeof(char *));
+    if (!t->strings) { free(t); return NULL; }
     for (int64_t i = 0; i <= count; i++) {
-        const char *s = (strings && strings[i]) ? strings[i] : "";
-        t->strings[i] = strdup(s);
-        if (!t->strings[i]) { mojo_template_free(t); return NULL; }
+        t->strings[i] = strings[i] ? strdup(strings[i]) : strdup("");
     }
-    /* The Template takes OWNERSHIP of the Interpolation structs (the header
-     * documents that; mojo_template_free releases them). */
+    
+    // Allocate and copy interpolations array
+    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
+    if (!t->interpolations) { 
+        for (int64_t i = 0; i <= count; i++) free(t->strings[i]);
+        free(t->strings);
+        free(t); 
+        return NULL; 
+    }
     for (int64_t i = 0; i < count; i++) {
-        t->interpolations[i] = (interpolations && interpolations[i])
-            ? interpolations[i] : NULL;
+        t->interpolations[i] = interpolations[i];
     }
+    
     return t;
 }
 
@@ -22925,253 +20475,122 @@ int64_t mojo_template_count(MojoTStrTemplate *t) {
     return t ? t->count : 0;
 }
 
-/* `Template.strings` as a freshly built tuple-marked MojoList of `char *`
- * (the compiled spelling of `t.strings`); the template's own strings are
- * borrowed, exactly as `mojo_list_append_str` borrows. */
-MojoList *mojo_template_strings_list(MojoTStrTemplate *t) {
-    MojoList *l = mojo_list_new();
-    if (t) {
-        for (int64_t i = 0; i <= t->count; i++)
-            mojo_list_append_str(l, t->strings[i]);
-    }
-    mojo_mark_as_tuple(l);
-    return l;
-}
-
-/* The per-list element repr for an interpolations tuple: each slot word
- * IS a `MojoTStrInterpolation *`, spelled by `mojo_interpolation_repr`.
- * The signature is the list walker's (`int64_t` word in, fresh repr out);
- * the pointer rides in the word unchanged on this ABI. */
-static char *_interp_repr_word(int64_t v) {
-    return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)v);
-}
-
-/* `Template.interpolations` as a tuple-marked MojoList of
- * `MojoTStrInterpolation *` words, carrying the element repr above so
- * `print(t.interpolations)` spells each slot as an `Interpolation(...)`
- * rather than as its address. */
-MojoList *mojo_template_interpolations_list(MojoTStrTemplate *t) {
-    MojoList *l = mojo_list_new();
-    if (t) {
-        for (int64_t i = 0; i < t->count; i++)
-            mojo_list_append_int(l, (int64_t)(intptr_t)t->interpolations[i]);
-    }
-    mojo_mark_as_tuple(l);
-    mojo_list_set_elem_repr(l, (void *)_interp_repr_word);
-    return l;
-}
-
-/* `Template.values` as a tuple-marked MojoList of the interpolations'
- * boxed words, each appended under the kind its box carries. */
-MojoList *mojo_template_values_list(MojoTStrTemplate *t) {
-    MojoList *l = mojo_list_new();
-    if (t) {
-        for (int64_t i = 0; i < t->count; i++)
-            mojo_list_append_word(l, (int64_t)(intptr_t)t->interpolations[i]->value);
-    }
-    mojo_mark_as_tuple(l);
-    return l;
-}
-
-static char *_tstr_cat(char *acc, const char *piece) {
-    size_t la = acc ? strlen(acc) : 0, lp = strlen(piece);
-    char *out = (char *)realloc(acc, la + lp + 1);
-    if (!out) return acc;
-    memcpy(out + la, piece, lp + 1);
-    return out;
-}
-
-/* `Interpolation(value, 'expr', conv, 'spec', self_documenting=False)` —
- * the interpreter's MojoInterpolation.__repr__ spelling (CPython's
- * templatelib repr omits the trailing field; this runtime's spelling
- * keeps it so compiled output and `fire.py run` agree byte for byte).
- * `value` renders through `mojo_repr_word`, so a boxed str is quoted, a
- * boxed double/bool/None spells itself, and a plain word is its decimal.
- * A NULL template value (a 0 word) is the integer 0, never None: None
- * travellers arrive as the `mojo_box_none` box. */
-/* `Interpolation.conversion` as a Python value's text: the one-character
- * string (`'r'`/`'s'`/`'a'`) when a conversion was written, else the
- * literal `None`. The field itself is a bare `char` (0 = none), whose
- * generic field-read printing answered `0`/`114`; the member lowering
- * routes `.conversion` here and types the read `char *`. The result is
- * immortal (the char table / a string literal), never freed. */
-char *mojo_interpolation_conversion_str(MojoTStrInterpolation *in) {
-    if (!in || !in->conversion) return "None";
-    return mojo_char_to_str(in->conversion);
-}
-
-char *mojo_interpolation_repr(MojoTStrInterpolation *in) {
-    if (!in) return strdup("None");
-    char *val = mojo_repr_word((int64_t)(intptr_t)in->value);
-    char *expr = mojo_repr_str(in->expression ? in->expression : "");
-    char convbuf[2] = { in->conversion, 0 };
-    char *conv = in->conversion ? mojo_repr_str(convbuf) : strdup("None");
-    char *spec = mojo_repr_str(in->format_spec ? in->format_spec : "");
-    char *out = strdup("Interpolation(");
-    out = _tstr_cat(out, val);
-    out = _tstr_cat(out, ", ");
-    out = _tstr_cat(out, expr);
-    out = _tstr_cat(out, ", ");
-    out = _tstr_cat(out, conv);
-    out = _tstr_cat(out, ", ");
-    out = _tstr_cat(out, spec);
-    out = _tstr_cat(out, ", self_documenting=False)");
-    free(val); free(expr); free(conv); free(spec);
-    return out;
-}
-
-/* `Template(strings=(...), interpolations=(...))` — the interpreter's
- * MojoTemplate.__str__ spelling. One-element tuples carry the trailing
- * comma CPython's tuple repr requires (`('plain',)`, `(interp,)`). */
-char *mojo_template_repr(MojoTStrTemplate *t) {
-    if (!t) return strdup("None");
-    char *out = strdup("Template(strings=(");
-    for (int64_t i = 0; i <= t->count; i++) {
-        if (i) out = _tstr_cat(out, ", ");
-        char *s = mojo_repr_str(t->strings[i] ? t->strings[i] : "");
-        out = _tstr_cat(out, s);
-        free(s);
-    }
-    if (t->count == 0) out = _tstr_cat(out, ",");
-    out = _tstr_cat(out, "), interpolations=(");
-    for (int64_t i = 0; i < t->count; i++) {
-        if (i) out = _tstr_cat(out, ", ");
-        char *s = mojo_interpolation_repr(t->interpolations[i]);
-        out = _tstr_cat(out, s);
-        free(s);
-    }
-    if (t->count == 1) out = _tstr_cat(out, ",");
-    out = _tstr_cat(out, "))");
-    return out;
-}
-
 /* ── Simplified Template construction from evaluated parts ──────────────────
- * Builds a Template from the template text the gimple lowering emits and the
- * evaluated interpolation values it passes alongside it. This is easier to
- * call from GIMPLE than the full mojo_template_new, which requires the caller
- * to build the `strings` array itself.
- *
- * template_text: literal text with `{N}` markers where each runtime
- *                interpolation goes, e.g. "hello {0} world"
- * count: number of interpolations (the arrays below have exactly this length)
- * values: evaluated interpolation values (void* boxed words)
- * expressions: expression texts (copied; the caller keeps ownership)
- * conversions: conversion chars, or 0 for none
- * format_specs: format-spec strings (copied; may be "")
- *
- * CONTRACT: the Nth `{digits}` marker IN TEXT ORDER takes `values[N]`. The
- * NUMBER INSIDE the marker is decoration, not an array index.
- *
- * That distinction is the whole bug this shape used to have. The lowering
- * folds an interpolation at compile time when it can (`t"a {1 + 1} b {x}"`
- * becomes the literal "a 2 b {x}"), so the surviving markers keep their
- * ORIGINAL numbers while the value arrays are compacted to just the runtime
- * ones: "a 2 b {1} c" arrives with count == 1 and one value at index 0. Using
- * the marker's number as the array index read `values[1]` (out of bounds) and
- * skipped creating the interpolation because `1 < 1` was false, leaving the
- * `interpolations[]` slot uninitialized for mojo_template_free to free as if
- * it were a real pointer.
- *
- * A value with no marker at all is still kept, after the literal text, in
- * array order (the self-documenting shape `t"x={x=}"` reaches the runtime as
- * "x=x=" with one value and no marker); dropping it silently is never right.
- * The interpolation array is therefore always fully initialized, whatever the
- * text contains.
- *
- * The one thing this text encoding cannot express is a LITERAL `{digits}`
- * sequence in a t-string: it is indistinguishable from a marker (a source
- * `t"{{0}} {x}"` arrives as "{0} {0}"). The arrays API (mojo_template_new) is
- * the shape that has no such ambiguity; this builder exists for the current
- * lowering, which has the ambiguity. */
-MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count,
+ * Builds a Template from a template text with numbered placeholders and
+ * evaluated interpolation values. This is easier to call from GIMPLE than
+ * the full mojo_template_new which requires pre-built arrays.
+ * 
+ * template_text: the full template with numbered placeholders like "hello {0} world"
+ * count: number of interpolations
+ * values: array of evaluated interpolation values (void* boxed words)
+ * expressions: array of expression texts (owned, will be strdup'd)
+ * conversions: array of conversion chars (or 0 for none)
+ * format_specs: array of format spec strings (owned, will be strdup'd)
+ * 
+ * The function parses template_text to find {0}, {1}, etc. placeholders and
+ * builds the strings array and interpolations array accordingly. */
+MojoTStrTemplate *mojo_template_build_simple(char *template_text, int64_t count, 
                                           void **values, char **expressions,
                                           char *conversions, char **format_specs) {
-    if (!template_text) template_text = "";
-    if (count < 0) count = 0;
-
     MojoTStrTemplate *t = (MojoTStrTemplate *)malloc(sizeof(MojoTStrTemplate));
     if (!t) return NULL;
-    t->count = count;
-    /* calloc, not malloc: on either error path below `mojo_template_free`
-     * walks every slot, and a half-built template must not contain
-     * uninitialized pointers. */
-    t->strings = (char **)calloc((size_t)count + 1, sizeof(char *));
-    t->interpolations = count > 0
-        ? (MojoTStrInterpolation **)calloc((size_t)count,
-                                           sizeof(MojoTStrInterpolation *))
-        : NULL;
-    if (!t->strings || (count > 0 && !t->interpolations)) {
-        mojo_template_free(t);
-        return NULL;
+    
+    // Parse template_text to extract string parts and placeholder positions
+    // Format: "literal {0} literal {1} literal"
+    // We need to split on {N} patterns
+    
+    // Count placeholders first
+    int64_t placeholder_count = 0;
+    for (char *p = template_text; *p; p++) {
+        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
+            placeholder_count++;
+        }
     }
-
-    int64_t str_idx = 0;      /* next strings[] slot */
-    int64_t interp_idx = 0;   /* next interpolations[] slot */
+    
+    if (placeholder_count != count) {
+        // Mismatch - fall back to simple split
+        // For now, just treat the whole thing as one string
+        t->count = 0;
+        t->strings = (char **)malloc(sizeof(char *));
+        t->strings[0] = strdup(template_text);
+        t->interpolations = NULL;
+        return t;
+    }
+    
+    t->count = count;
+    
+    // Extract string parts between placeholders
+    t->strings = (char **)malloc((count + 1) * sizeof(char *));
+    if (!t->strings) { free(t); return NULL; }
+    
+    t->interpolations = (MojoTStrInterpolation **)malloc(count * sizeof(MojoTStrInterpolation *));
+    if (!t->interpolations) { free(t->strings); free(t); return NULL; }
+    
     char *p = template_text;
     char *start = p;
-    while (*p && interp_idx < count) {
-        if (p[0] != '{' || p[1] < '0' || p[1] > '9') { p++; continue; }
-        char *q = p + 1;
-        while (*q >= '0' && *q <= '9') q++;
-        if (*q != '}') { p++; continue; }
-        /* `p..q` is a complete {digits} marker: the literal before it is
-         * strings[str_idx] and the marker is interpolations[interp_idx]. */
-        size_t len = (size_t)(p - start);
+    int64_t str_idx = 0;
+    int64_t interp_idx = 0;
+    
+    while (*p) {
+        if (*p == '{' && p[1] >= '0' && p[1] <= '9') {
+            // Found a placeholder
+            int placeholder_num = p[1] - '0';
+            // Check for multi-digit
+            char *p2 = p + 2;
+            while (*p2 >= '0' && *p2 <= '9') {
+                placeholder_num = placeholder_num * 10 + (*p2 - '0');
+                p2++;
+            }
+            if (*p2 == '}') {
+                // Found complete placeholder {N}
+                size_t len = p - start;
+                if (len > 0 || str_idx == 0) {
+                    t->strings[str_idx] = (char *)malloc(len + 1);
+                    memcpy(t->strings[str_idx], start, len);
+                    t->strings[str_idx][len] = '\0';
+                } else {
+                    t->strings[str_idx] = strdup("");
+                }
+                str_idx++;
+                
+                // Create interpolation
+                if (placeholder_num < count) {
+                    MojoTStrInterpolation *interp = (MojoTStrInterpolation *)malloc(sizeof(MojoTStrInterpolation));
+                    if (!interp) { continue; }
+                    
+                    interp->value = values ? values[placeholder_num] : NULL;
+                    interp->expression = expressions ? strdup(expressions[placeholder_num]) : strdup("");
+                    interp->conversion = conversions ? conversions[placeholder_num] : 0;
+                    interp->format_spec = format_specs ? strdup(format_specs[placeholder_num]) : strdup("");
+                    
+                    t->interpolations[interp_idx] = interp;
+                    interp_idx++;
+                }
+                
+                p = p2 + 1;
+                start = p;
+                continue;
+            }
+        }
+        p++;
+    }
+    
+    // Last string part
+    size_t len = p - start;
+    if (len > 0 || str_idx == 0) {
         t->strings[str_idx] = (char *)malloc(len + 1);
-        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
         memcpy(t->strings[str_idx], start, len);
         t->strings[str_idx][len] = '\0';
-        str_idx++;
-
-        /* One construction path: mojo_interpolation_new owns the copies. */
-        MojoTStrInterpolation *interp = mojo_interpolation_new(
-            values ? values[interp_idx] : NULL,
-            (expressions && expressions[interp_idx]) ? expressions[interp_idx] : "",
-            conversions ? conversions[interp_idx] : 0,
-            (format_specs && format_specs[interp_idx]) ? format_specs[interp_idx] : "");
-        if (!interp) { mojo_template_free(t); return NULL; }
-        t->interpolations[interp_idx] = interp;
-        interp_idx++;
-
-        p = q + 1;
-        start = p;
-    }
-
-    /* The final literal: everything from the last consumed marker (or the
-     * whole text when there was none) to the END OF THE TEXT. It must be
-     * measured against the end, not against `p`: the marker loop stops as
-     * soon as the last value is consumed, leaving `p` in the middle of the
-     * trailing literal. Writing it at str_idx and THEN padding from str_idx
-     * (rather than str_idx + 1) is what used to overwrite it with "" and drop
-     * every trailing literal ("x={x} tail" lost " tail"). */
-    {
-        size_t len = (size_t)((template_text + strlen(template_text)) - start);
-        t->strings[str_idx] = (char *)malloc(len + 1);
-        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
-        memcpy(t->strings[str_idx], start, len);
-        t->strings[str_idx][len] = '\0';
-        str_idx++;
-    }
-
-    /* Values the text had no marker for (self-documenting interpolations):
-     * keep them, each followed by an empty literal slot, so the Template
-     * carries every value and every slot is initialized. */
-    while (interp_idx < count) {
-        /* One construction path: mojo_interpolation_new owns the copies. */
-        MojoTStrInterpolation *interp = mojo_interpolation_new(
-            values ? values[interp_idx] : NULL,
-            (expressions && expressions[interp_idx]) ? expressions[interp_idx] : "",
-            conversions ? conversions[interp_idx] : 0,
-            (format_specs && format_specs[interp_idx]) ? format_specs[interp_idx] : "");
-        if (!interp) { mojo_template_free(t); return NULL; }
-        t->interpolations[interp_idx] = interp;
-        interp_idx++;
-
+    } else {
         t->strings[str_idx] = strdup("");
-        if (!t->strings[str_idx]) { mojo_template_free(t); return NULL; }
+    }
+    
+    // Fill any missing strings
+    while (str_idx <= count) {
+        t->strings[str_idx] = strdup("");
         str_idx++;
     }
-
+    
     return t;
 }
 
@@ -23271,11 +20690,6 @@ char *mojo_repr_list_elem_bool(int64_t v) {
  * same block instead of a malloc/free pair per access. The pool only ever holds
  * blocks that came from `_int_str_block`. Not thread-safe, like the rest. */
 static char *_int_str_pool;   /* free list; the next pointer lives in a block's first 8 bytes */
-/* The BOOL key-text twin, a separate free list on purpose: a block handed to
- * `mojo_bool_str_transient` must never come back out of `_int_str_transient`,
- * or the "this block spells a bool" mark below would describe the next integer
- * key that reuses it (see `_bool_str_block`). */
-static char *_bool_str_pool;
 
 /* Every pool block ever allocated, so a dict key can ask whether its text came
  * from the INT-key conversion (`mojo_int_str_transient`) or is an ordinary
@@ -23286,19 +20700,10 @@ static char *_bool_str_pool;
  * CONCURRENT transient keys, which is a handful. */
 /* Open-addressing pointer set (power-of-two capacity, load <= 1/2): a lookup runs on EVERY
  * str-keyed dict probe, and a linear scan of every block ever registered made a long
- * compile quadratic. Blocks are pooled and never freed, so the set only grows.
- *
- * TWO sets, both of process-lifetime blocks, and the pair is what makes a
- * bool key's DOMAIN survive into the slot: a block in `_int_blocks` is an
- * integer key's decimal, and one ALSO in `_bool_blocks` is a BOOL key's
- * decimal ("0"/"1"). A block never moves between them because bool blocks
- * have their own free list (`_bool_str_pool`) — an integer key can never be
- * handed a block that used to spell a bool, which a single pool shared with a
- * per-pointer flag could not guarantee (the flag outlived the reuse and the
- * next integer key would have printed as True). */
-typedef struct { char **tab; size_t n, cap; } _PtrSet;
-static _PtrSet _int_blocks;
-static _PtrSet _bool_blocks;
+ * compile quadratic. Blocks are pooled and never freed, so the set only grows. */
+static char **_int_blocks;
+static size_t _int_blocks_n = 0;
+static size_t _int_blocks_cap = 0;
 
 static size_t _int_blk_hash(const char *p)
 {
@@ -23307,27 +20712,14 @@ static size_t _int_blk_hash(const char *p)
     return (size_t)x;
 }
 
-static int _pset_has(const _PtrSet *set, const char *p)
+static int _key_is_int_text(const char *p)
 {
-    if (!set->cap) return 0;
-    size_t m = set->cap - 1;
-    for (size_t i = _int_blk_hash(p) & m; set->tab[i]; i = (i + 1) & m)
-        if (set->tab[i] == p) return 1;
+    if (!_int_blocks_cap) return 0;
+    size_t m = _int_blocks_cap - 1;
+    for (size_t i = _int_blk_hash(p) & m; _int_blocks[i]; i = (i + 1) & m)
+        if (_int_blocks[i] == p) return 1;
     return 0;
 }
-
-/* True when a dict key's text is a POOL block spelling an INTEGER (see
- * `mojo_int_str_transient`) — the dict layer's "this key arrived as an
- * integer" fact, which is what `_dict_find_k`/`_dict_set_raw_seq_kind_k`
- * canonicalise on. A bool key's text is one of these too (it IS an integer
- * key domain); `_key_is_bool_text` says which kind. */
-static int _key_is_int_text(const char *p) { return _pset_has(&_int_blocks, p); }
-
-/* True when that integer text came from a BOOL key object. The two share the
- * slot's integer storage — `True` and `1` are one entry in CPython, keyed by
- * whichever object was inserted FIRST — so only the signature of the text's
- * producer can say the object is a bool. */
-static int _key_is_bool_text(const char *p) { return _pset_has(&_bool_blocks, p); }
 
 static void _int_blk_put(char **tab, size_t cap, char *b)
 {
@@ -23340,20 +20732,20 @@ static void _int_blk_put(char **tab, size_t cap, char *b)
  * than a fixed array holds (a 20000-iteration loop of int-keyed dicts did), and
  * an UNREGISTERED block is treated as a str key — so the insert and the lookup
  * could then disagree about the domain. */
-static void _pset_add(_PtrSet *set, char *b)
+static void _int_block_register(char *b)
 {
-    if ((set->n + 1) * 2 > set->cap) {
-        size_t ncap = set->cap ? set->cap * 2 : 128;
+    if ((_int_blocks_n + 1) * 2 > _int_blocks_cap) {
+        size_t ncap = _int_blocks_cap ? _int_blocks_cap * 2 : 128;
         char **nb = (char **)calloc(ncap, sizeof(char *));
         if (!nb) return;
-        for (size_t i = 0; i < set->cap; i++)
-            if (set->tab[i]) _int_blk_put(nb, ncap, set->tab[i]);
-        free(set->tab);
-        set->tab = nb;
-        set->cap = ncap;
+        for (size_t i = 0; i < _int_blocks_cap; i++)
+            if (_int_blocks[i]) _int_blk_put(nb, ncap, _int_blocks[i]);
+        free(_int_blocks);
+        _int_blocks = nb;
+        _int_blocks_cap = ncap;
     }
-    _int_blk_put(set->tab, set->cap, b);
-    set->n++;
+    _int_blk_put(_int_blocks, _int_blocks_cap, b);
+    _int_blocks_n++;
 }
 
 static char *_int_str_block(void) {
@@ -23363,22 +20755,7 @@ static char *_int_str_block(void) {
         return b;
     }
     b = (char *)malloc(_INT_STR_BLOCK);
-    if (b) _pset_add(&_int_blocks, b);
-    return b;
-}
-
-/* A block for a BOOL key's text: from its OWN free list, so a block only ever
- * belongs to one domain, and registered in BOTH sets — the dict layer has to
- * canonicalise it as an integer key (`_int_blocks`) and the view/repr layer has
- * to hand out True/False for it (`_bool_blocks`). */
-static char *_bool_str_block(void) {
-    char *b = _bool_str_pool;
-    if (b) {
-        _bool_str_pool = *(char **)b;
-        return b;
-    }
-    b = (char *)malloc(_INT_STR_BLOCK);
-    if (b) { _pset_add(&_int_blocks, b); _pset_add(&_bool_blocks, b); }
+    if (b) _int_block_register(b);
     return b;
 }
 
@@ -23386,14 +20763,6 @@ static char *_int_str_transient(int64_t v) {
     char tmp[_INT_STR_BLOCK];
     char *p = _fmt_int(v, tmp);
     char *out = _int_str_block();
-    memcpy(out, p, (size_t)(tmp + sizeof tmp - p));
-    return out;
-}
-
-static char *_bool_str_transient(int64_t v) {
-    char tmp[_INT_STR_BLOCK];
-    char *p = _fmt_int(v ? 1 : 0, tmp);
-    char *out = _bool_str_block();
     memcpy(out, p, (size_t)(tmp + sizeof tmp - p));
     return out;
 }
@@ -23546,25 +20915,25 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'n') return _str_lit("NoneType");
-        if (bx->kind == 'b') return _str_lit("bool");
-        if (bx->kind == 'd') return _str_lit("float");
-        if (bx->kind == 'p') return _str_lit("str");
-        if (bx->kind == 's') return _str_lit("bytes");
+        if (bx->kind == 'n') return "NoneType";
+        if (bx->kind == 'b') return "bool";
+        if (bx->kind == 'd') return "float";
+        if (bx->kind == 'p') return "str";
+        if (bx->kind == 's') return "bytes";
         if (bx->kind == 'l') {
             MojoList *l = (MojoList *)(intptr_t)bx->bits;
-            return _str_lit((l && mojo_is_tuple(l)) ? "tuple" : "list");
+            return (l && mojo_is_tuple(l)) ? "tuple" : "list";
         }
-        return _str_lit("int");   /* kind 'i': an id() token, an int in Python */
+        return "int";   /* kind 'i': an id() token, an int in Python */
     }
-    if (w == 0) return _str_lit("NoneType");
+    if (w == 0) return "NoneType";
     if (mojo_is_registered_list(w))
-        return _str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
+        return mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list";
     if (mojo_is_registered_dict(w))
-        return _str_lit(mojo_is_frozen_dict((MojoDict *)(intptr_t)w) ? "frozendict" : "dict");
-    if (mojo_is_registered_set(w)) return _str_lit("set");
-    if (mojo_is_registered_bytes(w)) return _str_lit("bytes");
-    if (mojo_boxed_is_str(w)) return _str_lit("str");
+        return mojo_is_frozen_dict((MojoDict *)(intptr_t)w) ? "frozendict" : "dict";
+    if (mojo_is_registered_set(w)) return "set";
+    if (mojo_is_registered_bytes(w)) return "bytes";
+    if (mojo_boxed_is_str(w)) return "str";
     /* A struct instance (or an erased pointer this compile's tag table can
      * name) is the caller's answer; every other word is an integer. The
      * predicate is the same one `mojo_isinstance_p`'s int arm asks, so the
@@ -23574,30 +20943,6 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
 }
 
 char *mojo_cstr_or_int_str(int64_t v) {
-    /* A builtin type handle spells CPython's `<class 'NAME'>` (the same text
-     * for str() and repr() -- CPython's type objects have no separate
-     * spellings). A fresh block, released by `mojo_cstr_or_int_release`'s
-     * plain `free` arm: a handle is not a pool block, not a box, and not a
-     * registered container. */
-    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
-    /* A kind-'v' box is a real INTEGER VALUE in a tagged word: unbox it to its
-       own decimal in the INT-key pool, so the DICT's canonical normalisation
-       files it under the integer domain. Spelling it through
-       `mojo_repr_boxed` produced the right text but a plain heap string, which
-       the dict layer has no way to tell from a str key — so a key word that
-       came out of a kinded list as a `'v'` box (the integer 0 is the one slot
-       `mojo_list_get_boxed_tagged` boxes) landed in the STR domain, and one
-       dict ended up with `-2, -1, 1, 2, 3` as integers and `0` as the string
-       `'0'`:
-           e = {}
-           for k in squares.keys(): e[k] = k * 10
-           sorted(e.items())  ->  [..., (1, 10), ..., ('0', 0)]
-       Same text, same spelling, and `_key_is_int_text` then makes the read
-       side's lookup and this store agree — which is the whole point of that
-       registry. The kind-'i' id TOKEN is deliberately NOT unboxed: its integer
-       identity is the box word itself (see `mojo_box_int`), not its payload. */
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'v')
-        return _int_str_transient(((MojoBox *)(intptr_t)v)->bits);
     /* A BOX (what mojo_list_get_boxed hands back for every non-int slot of a
        kind-mixed list) is pointer-shaped and not a string, so it fell through
        to the integer arm and printed as the box's own address. Spell it by its
@@ -23613,43 +20958,7 @@ char *mojo_cstr_or_int_str(int64_t v) {
         return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_list(v)) return _container_key_str(v);
-    /* A registered SET word is a container, not an integer: a generator's
-     * yielded set reaches the consumer as its pointer in one int64_t word, and
-     * spelling it as an integer printed the set's address. Rendered from its
-     * elements by mojo_repr_boxed (the arm a set word takes there); the result
-     * is a fresh heap string, which mojo_cstr_or_int_release frees. */
-    if (mojo_is_registered_set(v)) return mojo_repr_boxed(v);
-    /* A lazy range: `range(start, stop[, step])`, never the decimal of its
-     * address. A fresh heap string, released by the fallthrough below. */
-    if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
     return _int_str_transient(v);
-}
-
-/* The spelling of a word used as a DICT KEY, which is NOT
- * `mojo_cstr_or_int_str`'s question: that one answers "what does this word
- * print as", and a bool box prints `True`. A dict keyed by that bool is keyed
- * by the INTEGER 1 (CPython: `True == 1`, one entry), so the key spelling has
- * to be the canonical decimal, MARKED as bool-produced so the slot can record
- * that the key OBJECT is `True` (`_DictSlot.keybool`). Reading the key back
- * out of the dict and using it again (`for k in d: d[k] = ...`) is exactly the
- * round trip that failed with `['True']` — a str key — when this went through
- * the display spelling.
- *
- * The codegen chooses this over `mojo_cstr_or_int_str` at every dict-KEY site
- * (`_char_to_cstr(..., word_ok=True)`, the same flag that marks a key operand),
- * so printing and keying a word cannot disagree about which it is doing.
- *
- * Ownership is `mojo_cstr_or_int_str`'s exactly — pool block, heap string or
- * borrowed pointer, released by `mojo_cstr_or_int_release(orig, s)` — because
- * `'v'`/`'b'` take the pool producers and every other kind is delegated. */
-char *mojo_dict_key_word(int64_t w)
-{
-    if (mojo_is_boxed(w)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'v') return _int_str_transient(bx->bits);
-        if (bx->kind == 'b') return _bool_str_transient(bx->bits);
-    }
-    return mojo_cstr_or_int_str(w);
 }
 
 /* `mojo_cstr_or_int_str`'s VALUE sibling: the word is being handed to a
@@ -23713,39 +21022,6 @@ char *mojo_int_str_transient(int64_t v) {
     return _int_str_transient(v);
 }
 
-/* The BOOL twin of the entry above, and the ONE channel that carries "this
- * key's OBJECT is True/False" into the slot. A Python bool lowers to the same
- * int64_t 1/0 the integer does, so the codegen is the only layer that still
- * knows (`is_python_bool_expr`), and it says so by choosing this constructor:
- * the text is the same canonical decimal the dict layer already normalises into
- * an integer slot, but its block is registered as bool-produced, so
- * `_dict_set_raw_seq_kind_k` records `_DictSlot.keybool` on the entry it makes
- * and `.keys()`/`.items()`/repr/iteration yield True/False.
- *
- * FIRST-write-wins semantics live in the dict layer, not here: a later store
- * under an equal key never changes the existing slot's flag, exactly as CPython
- * keeps the first key object.
- *
- * Same ownership and release protocol as `mojo_int_str_transient`; the block
- * comes from its own free list so its bool mark cannot leak onto a later
- * integer key. */
-char *mojo_bool_str_transient(int64_t v) {
-    return _bool_str_transient(v);
-}
-
-/* Give a transient key's TEXT back to the pool it came from, or free it. The
- * ONE release decision every transient-key consumer makes, because the pool a
- * block belongs to IS the key's domain (see `_int_blocks`/`_bool_blocks`):
- * checking the membership is what keeps a bool key's block out of the integer
- * pool, where the next integer key would inherit the bool mark. */
-static void _release_key_text(char *s)
-{
-    if (!s) return;
-    if (_key_is_bool_text(s)) { *(char **)s = _bool_str_pool; _bool_str_pool = s; return; }
-    if (_key_is_int_text(s)) { *(char **)s = _int_str_pool; _int_str_pool = s; return; }
-    free(s);
-}
-
 /* The other half of mojo_cstr_or_int_str's contract: the result is OWNED by
    the caller exactly when it is not `v` itself. A boxed string comes back as
    the very same address (borrowed -- someone else owns it, never free it);
@@ -23759,14 +21035,6 @@ static void _release_key_text(char *s)
    the unreleased conversion. See doc/MEMORY.html, "Transient keys". */
 void mojo_cstr_or_int_release(int64_t orig, char *s) {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
-    /* A POOL block is decided FIRST, because `orig` can be a BOX and `s` a pool
-     * block at the same time now: `mojo_cstr_or_int_str` unboxes a kind-'v'
-     * integer to its OWN decimal (`_int_str_transient`) so a boxed integer key
-     * takes the integer key domain instead of the str domain. The box test
-     * below would `free()` that block while the pool's registry still lists
-     * it, and the next malloc to reuse the address would be an unrelated
-     * string that `_key_is_int_text` then treats as an integer key. */
-    if (_key_is_int_text(s)) { _release_key_text(s); return; }
     if (_box_spelled_by_kind(orig)) { free(s); return; } /* a BOX spelled by kind: fresh heap string */
     /* A content key is an ordinary heap string from the repr walker, NOT a
      pool block, and pooling one would hand it out later as an Int key's
@@ -23779,13 +21047,11 @@ void mojo_cstr_or_int_release(int64_t orig, char *s) {
      * larger than _INT_STR_BLOCK out as an Int key's scratch. Freed outright,
      * like the other two non-integer spellings. */
     if (mojo_is_registered_list(orig) || mojo_is_registered_bytes(orig)
-            || mojo_is_registered_set(orig) || mojo_is_re_match(orig)
-            || mojo_is_lazy_range(orig)) { free(s); return; }
-    /* Anything else is an ordinary heap string of some other producer's (a
-     * content key's repr, a box's repr, a borrowed literal that was copied).
-     * Never pooled: `_release_key_text` is the only place that links a block
-     * onto a free list, and only for a block it has PROVEN came from one. */
-    free(s);
+            || mojo_is_re_match(orig)) { free(s); return; }
+    /* `s` is the decimal `mojo_cstr_or_int_str` made through mojo_str_from_int,
+     * i.e. a block from `_int_str_block`: back to the pool it came from. */
+    *(char **)s = _int_str_pool;
+    _int_str_pool = s;
 }
 
 /* `str(v)` for a word the codegen treats as an Int (the int arm of
@@ -23819,44 +21085,35 @@ char *mojo_word_str_or_none(int64_t v)
 
 /* The dict-STORE twin of `mojo_cstr_or_int_release`: the SAME ownership
  * protocol — a borrowed boxed string is left alone, a content key is freed
- * outright, a pool block goes back to the pool it came from — plus the one
- * thing only a store needs, which is the key's SPELLING. When `s` is a pooled
- * canonical decimal, the key reached the store AS AN INTEGER, and CPython's
- * repr prints integer keys unquoted while quoting the canonical-decimal
- * STRINGS that take the very same slot (`{5: 1}` prints `1`, `{"5": 1}` prints
- * `'5'` — one slot, two spellings, the last key object written wins). The
- * str-domain setter records the str spelling (`key_from_str = 1`); this walks
- * it back to 0 for the slot the store just wrote — exactly when that slot
- * exists and the next key write (which would record its own spelling) is still
- * to come, because the codegen emits this call right after the one
- * `mojo_dict_set_*` that consumed the key. A pooled float decimal can never
- * match: `%.17g` of a double always keeps its point, so `_canon_int` fails and
- * nothing is marked. The `_kw` twin's integer arm needs no call at all —
- * `_dict_set_ik` records the integer spelling itself.
- *
- * The spelling fix is gated on `_key_is_int_text`, not on which branch of
- * `mojo_cstr_or_int_str` produced `s`: a kind-'v' BOX operand is unboxed to
- * its own decimal there, so the store canonicalised it into an integer slot
- * with the STR-domain setter's `key_from_str = 1`. That is why `e[k] = k * 10`
- * over a keys() view printed the zero as `'0'` — and it is the same reason
- * `_DictSlot.keybool` is recorded by the store (`_key_is_bool_text`) and left
- * alone here: the flag belongs to the FIRST key object, which only slot
- * creation can observe. */
+ * outright, everything else is a block from `_int_str_block` (int decimals,
+ * float decimals) back to the pool — plus the one thing only a store needs,
+ * which is the key's SPELLING. When `s` is a pooled canonical decimal, the
+ * key reached the store AS AN INTEGER, and CPython's repr prints integer
+ * keys unquoted while quoting the canonical-decimal STRINGS that take the
+ * very same slot (`{5: 1}` prints `1`, `{"5": 1}` prints `'5'` — one slot,
+ * two spellings, the last key object written wins). The str-domain setter
+ * records the str spelling (`key_from_str = 1`); this walks it back to 0 for
+ * the slot the store just wrote — exactly when that slot exists and the next
+ * key write (which would record its own spelling) is still to come, because
+ * the codegen emits this call right after the one `mojo_dict_set_*` that
+ * consumed the key. A pooled float decimal can never match: `%.17g` of a
+ * double always keeps its point, so `_canon_int` fails and nothing is
+ * marked. The `_kw` twin's integer arm needs no call at all — `_dict_set_ik`
+ * records the integer spelling itself. */
 void mojo_dict_key_release(MojoDict *d, int64_t orig, char *s)
 {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
-    if (_key_is_int_text(s)) {
-        if (d) {
-            int64_t iv;
-            if (_canon_int(s, &iv)) {
-                _DictSlot *sl = _dict_lookup_ik(d, iv);
-                if (sl) sl->key_from_str = 0;
-            }
+    if (_box_spelled_by_kind(orig)) { free(s); return; } /* a BOX spelled by kind */
+    if (mojo_is_registered_list(orig) || mojo_is_registered_bytes(orig)) { free(s); return; }
+    if (d) {
+        int64_t iv;
+        if (_canon_int(s, &iv)) {
+            _DictSlot *sl = _dict_lookup_ik(d, iv);
+            if (sl) sl->key_from_str = 0;
         }
-        _release_key_text(s);
-        return;
     }
-    free(s);   /* a content key, a box's repr, a literal — a heap string */
+    *(char **)s = _int_str_pool;
+    _int_str_pool = s;
 }
 
 /* ── A CONTAINER used as a dict key: a CONTENT key, not its address ──────────
@@ -24111,16 +21368,6 @@ static int _kw_is_container_key(int64_t kw)
         || mojo_is_registered_set(kw);
 }
 
-/* Is this key word a BOXED Python bool? The one predicate the `_kw` setters'
- * integer arms ask before recording `_DictSlot.keybool`, so `d[k] = v` with a
- * `k` that came back from a view as a `'b'` box keeps the key's OBJECT (a bare
- * 0/1 word cannot be told from `d[0]`/`d[1]`, which is why the flag is needed
- * at all). A `'v'` value box is a plain integer, not a bool. */
-static int _kw_is_bool_box(int64_t kw)
-{
-    return mojo_is_boxed(kw) && ((MojoBox *)(intptr_t)kw)->kind == 'b';
-}
-
 /* ── Dict operations keyed by a raw machine WORD ───────────────────────────
  * The key is an untracked int64_t: a boxed string pointer or an integer. The
  * decision is exactly `mojo_cstr_or_int_str`'s (`mojo_boxed_is_str`), so nothing
@@ -24152,44 +21399,27 @@ static MojoList *_dict_key_object_copy(int64_t kw)
     return cp;
 }
 
-/* Record the key OBJECT a content-keyed store just filed under `ck` in domain
- * `keykind`: the tuple/list for a container key (`keykind` 0, the `T1...`
- * content key `mojo_dict_key_for` built), or the bytes value for a bytes key
- * (`keykind` 1, the characters `mojo_bytes_cstr_key` copied). Called by the
- * setters (and by `mojo_dict_update`) AFTER the store, so grow and the
- * key-domain normalisation are the ordinary ones and this only adds the
- * object half.
+/* Record the tuple OBJECT that a content-keyed store just filed under `ck`
+ * (the `T1...` content key `mojo_dict_key_for` built). Called by every `_kw`
+ * setter's `_KW_CONT` arm AFTER the store, so grow and the key-domain
+ * normalisation are the ordinary ones and this only adds the object half.
  *
  * The probe reuses `_dict_lookup_k`, the same lookup every reader uses, rather
  * than trusting the slot the store found: `_dict_set_*_kw` delegates to a
- * plain setter which may have grown the table.
- *
- * Ownership follows the domain (see `_DictSlot.keyobj`): the tuple is COPIED
- * because the store's operand belongs to the caller; the bytes object is
- * SHARED because it is immutable and this runtime never frees one. */
-static void _dict_note_key_object(MojoDict *d, char *ck, int64_t keykind, int64_t kw)
+ * plain setter which may have grown the table. */
+static void _dict_note_key_object(MojoDict *d, char *ck, int64_t kw)
 {
     if (!d || !ck) return;
-    _DictSlot *sl = _dict_lookup_k(d, ck, keykind);
+    _DictSlot *sl = _dict_lookup_k(d, ck, 0);
     if (!sl || !sl->key) return;
-    /* An overwrite of the same key must not leak the object already there. An
-     * existing bytes object is not freed (there is no free), and the tuple
-     * case frees its copy. */
-    if (sl->keyobj) {
-        if (sl->keykind != 1) mojo_list_free((MojoList *)sl->keyobj);
-        sl->keyobj = NULL;
-    }
-    sl->keyobj = keykind == 1 ? (void *)(intptr_t)kw : _dict_key_object_copy(kw);
+    /* An overwrite of the same key must not leak the object already there. */
+    if (sl->keyobj) { mojo_list_free((MojoList *)sl->keyobj); sl->keyobj = NULL; }
+    sl->keyobj = _dict_key_object_copy(kw);
 }
 
 /* Insert or overwrite the entry for integer key `k`. A NEW key allocates
- * nothing: its decimal string is built on first read (`_slot_key`).
- *
- * `keybool` says the key OBJECT is True/False, and is applied only when this
- * call CREATES the slot: CPython keeps the first key object, so an int store
- * over a bool-keyed entry must leave it True (and vice versa). */
-static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
-                         int keybool)
+ * nothing: its decimal string is built on first read (`_slot_key`). */
+static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind)
 {
     if (!d) return;
     if (d->frozen) {
@@ -24203,8 +21433,6 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
         sl->key = _ikey_lazy;
         sl->keykind = 2;
         sl->ikey = k;
-        sl->keybool = keybool ? 1 : 0;
-        sl->keyobj = NULL;
         sl->seq = d->next_seq++;
         d->used++;
     }
@@ -24218,68 +21446,49 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind,
                         * repr rule says. */
 }
 
-/* The kinds a key WORD can be, and the ONE place that decides which.
+/* The three kinds a key WORD can be, and the ONE place that decides which.
  *
- * A word reaching a dict as a key is one of: a boxed `char *`, a real integer
- * (or a BOXED one — `'v'` value / `'b'` bool), or a CONTAINER handle. The
- * container arm is the one that used to be missing: `_dict_lookup_ik` then
- * looked the tuple's ADDRESS up as an integer, so an equal tuple at a
- * different address missed and re-inserted, and with no GC that leaked the
- * tuple per miss (the ~16 of 19 GB in
- * bugs/PERF_selfhost_memory_leak_hunt.md). The BOXED-integer arm was missing
- * too, and for the same reason at the other end of the range: it looked the
- * entry up under the box's ADDRESS, so a key read out of a kinded list (the
- * integer 0 is the one int slot `mojo_list_get_boxed_tagged` boxes) could not
- * be found again under its own value.
+ * A word reaching a dict as a key is one of three things: a boxed `char *`, a
+ * real integer, or a CONTAINER handle. The third is the one that used to be
+ * missing: `_dict_lookup_ik` then looked the tuple's ADDRESS up as an integer,
+ * so an equal tuple at a different address missed and re-inserted, and with no
+ * GC that leaked the tuple per miss (the ~16 of 19 GB in
+ * bugs/PERF_selfhost_memory_leak_hunt.md).
  *
  * One dispatch for all of them, in this order, because the order is not
  * arbitrary: `mojo_boxed_is_str` already excludes a live registered list (see
  * its own comment — a container is pointer-shaped and would otherwise be
  * strcmp'd), so the container test could go first, but putting it first would
  * mean a future change to that predicate silently re-classifying container keys
- * as strings. Boxed str, then container, then integer (bare or boxed).
+ * as strings. Boxed str, then container, then integer.
  *
  * `out` receives the CONTENT KEY when the word was a container, and the caller
  * must free it with `mojo_dict_key_free` once its one consuming call returns;
- * `*out` is NULL for the other kinds, which need no key at all. `iword`
- * receives the INTEGER the word stands for — the word itself, or a `'v'`/`'b'`
- * box's payload — and every `_KW_INT` arm below must use IT rather than `kw`;
- * that is the one place a boxed key's address could leak into the key domain.
- * Every `_kw` twin below follows this same shape on purpose: the bug was a
+ * `*out` is NULL for the other two kinds, which need no key at all. Every `_kw`
+ * twin below follows this same three-arm shape on purpose: the bug was a
  * MISSING arm at every site, so adding the arm at one and not the others is
  * precisely the failure mode this shape makes visible. */
 #define _KW_STR 0
 #define _KW_INT 1
 #define _KW_CONT 2
-static int _kw_kind(int64_t kw, char **out, int64_t *iword)
+static int _kw_kind(int64_t kw, char **out)
 {
     *out = NULL;
-    *iword = kw;
     if (mojo_boxed_is_str(kw)) return _KW_STR;
     if (_kw_is_container_key(kw)) { *out = mojo_dict_key_for(kw); return _KW_CONT; }
-    /* A BOXED integer word: a `'v'` VALUE box (what `mojo_list_get_boxed_tagged`
-     * hands back for an integer slot it had to tag) or a `'b'` bool box. The
-     * payload is the key; the box ADDRESS is not, and using it looked the entry
-     * up under a number no store ever wrote. `_int_slot_word`'s extraction, the
-     * same one every int-slot store uses. A kind-'i' id TOKEN is deliberately
-     * left alone: its integer identity IS its word (see `mojo_box_int`). */
-    if (mojo_is_boxed(kw)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)kw;
-        if (bx->kind == 'v' || bx->kind == 'b') { *iword = bx->bits; return _KW_INT; }
-    }
     return _KW_INT;
 }
 
 int64_t mojo_dict_get_int_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_get_int(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_int(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     return sl ? sl->val : 0;
 }
 
@@ -24292,67 +21501,67 @@ int64_t mojo_dict_get_int_kw(MojoDict *d, int64_t kw)
  * the char* spelling produces and nothing is formatted to get there. */
 int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_slot_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_slot_boxed(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     return _dict_slot_boxed(sl);
 }
 
 int64_t mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_get_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_boxed(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    return _dict_slot_boxed_or_none(_dict_lookup_ik(d, iw));
+    return _dict_slot_boxed_or_none(_dict_lookup_ik(d, kw));
 }
 
 /* The word-key twins of the two defaulted getters above: the same three key kinds as
  * every `_kw` read (a str key, a content key, an integer word). */
 int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_get_int_or(d, (char *)(intptr_t)kw, dflt); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_int_or(d, ck, dflt);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     return sl ? sl->val : dflt;
 }
 
 int64_t mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_get_or_tagged(d, (char *)(intptr_t)kw, dflt); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_get_or_tagged(d, ck, dflt);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     return sl ? _dict_slot_tagged(sl) : dflt;
 }
 
 double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_get_double(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         double v = mojo_dict_get_double(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     if (!sl) return 0.0;
     double v;
     memcpy(&v, &sl->val, sizeof(v));
@@ -24361,14 +21570,14 @@ double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)
 
 char *mojo_dict_get_str_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_get_str(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         char *v = mojo_dict_get_str(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     return sl ? (char *)(uintptr_t)sl->val : NULL;
 }
 
@@ -24384,43 +21593,43 @@ char *mojo_dict_get_str_kw(MojoDict *d, int64_t kw)
  * spelling, and the container arm frees the key it allocated. */
 int64_t mojo_dict_subscript_int_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_subscript_int(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_int(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
     return sl->val;
 }
 
 int64_t mojo_dict_subscript_boxed_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_subscript_boxed(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_boxed(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
     return _dict_slot_boxed(sl);
 }
 
 double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_subscript_double(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         double v = mojo_dict_subscript_double(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
     double v;
     memcpy(&v, &sl->val, sizeof(v));
     return v;
@@ -24428,15 +21637,15 @@ double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
 
 char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { return mojo_dict_subscript_str(d, (char *)(intptr_t)kw); }
     if (k == _KW_CONT) {
         char *v = mojo_dict_subscript_str(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
     return (char *)(uintptr_t)sl->val;
 }
 
@@ -24455,28 +21664,28 @@ char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
  * subscript does, with the key's decimal spelling). */
 char *mojo_dict_repr_slot_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) return mojo_dict_repr_slot(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         char *r = mojo_dict_repr_slot(d, ck);
         mojo_dict_key_free(ck);
         return r;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     if (!sl) return mojo_str_from_int(0);
     return mojo_dict_slot_repr(sl->val, sl->kind);
 }
 
 char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) return mojo_dict_str_slot(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         char *r = mojo_dict_str_slot(d, ck);
         mojo_dict_key_free(ck);
         return r;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     if (!sl) return mojo_str_from_int(0);
     if (sl->kind == 2) return strdup((char *)(intptr_t)sl->val);
     return mojo_dict_slot_repr(sl->val, sl->kind);
@@ -24484,57 +21693,57 @@ char *mojo_dict_str_slot_kw(MojoDict *d, int64_t kw)
 
 int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) return mojo_dict_subscript_tagged(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_subscript_tagged(d, ck);
         mojo_dict_key_free(ck);
         return v;
     }
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(kw));
     return _dict_slot_tagged(sl);
 }
 
 void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_int(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_int(d, ck, v);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, iw, v, 0, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, v, 0);
 }
 
 void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_double(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_double(d, ck, v);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
-    _dict_set_ik(d, iw, bits, 1, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, bits, 1);
 }
 
 void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_str(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_str(d, ck, v);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 2, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, (int64_t)(uintptr_t)v, 2);
 }
 
 /* The remaining three VALUE KINDS' `_kw` twins, same three-arm shape as the
@@ -24557,28 +21766,28 @@ void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
  * too, on the setter side, for the same reason. */
 void mojo_dict_set_bool_kw(MojoDict *d, int64_t kw, int64_t v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_bool(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_bool(d, ck, v);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, iw, v, 3, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, v, 3);
 }
 
 void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_none(d, (char *)(intptr_t)kw); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_none(d, ck);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, iw, 0, 4, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, 0, 4);
 }
 
 /* The `_kw` twin of mojo_dict_set_word, with the same three-arm `_kw_kind`
@@ -24587,60 +21796,60 @@ void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
  * the BOX's (so `d[1] = c.s` reads back the same boxed value). */
 void mojo_dict_set_word_kw(MojoDict *d, int64_t kw, int64_t w)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_word(d, (char *)(intptr_t)kw, w); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_word(d, ck, w);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
     int64_t v;
     int64_t kind = _dict_box_slot_kind(w, &v);
-    _dict_set_ik(d, iw, v, kind, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, v, kind);
 }
 
 void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_struct(d, ck, v);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 5, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, (int64_t)(uintptr_t)v, 5);
 }
 
 void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_set_other_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_other_struct(d, ck, v);
-        _dict_note_key_object(d, ck, 0, kw);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
-    _dict_set_ik(d, iw, (int64_t)(uintptr_t)v, 6, _kw_is_bool_box(kw));
+    _dict_set_ik(d, kw, (int64_t)(uintptr_t)v, 6);
 }
 
 int mojo_dict_contains_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) return mojo_dict_contains(d, (char *)(intptr_t)kw);
     if (k == _KW_CONT) {
         int hit = mojo_dict_contains(d, ck);
         mojo_dict_key_free(ck);
         return hit;
     }
-    return _dict_lookup_ik(d, iw) != NULL;
+    return _dict_lookup_ik(d, kw) != NULL;
 }
 
 int64_t mojo_dict_pop_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) return mojo_dict_pop_int(d, (char *)(intptr_t)kw, dflt);
     if (k == _KW_CONT) {
         int64_t v = mojo_dict_pop_int(d, ck, dflt);
@@ -24648,7 +21857,7 @@ int64_t mojo_dict_pop_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
         return v;
     }
     if (!d) return dflt;
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
     if (!sl) return dflt;
     int64_t val = sl->val;
     _dict_remove_slot(d, sl);
@@ -24669,18 +21878,18 @@ char *mojo_dict_pop_str_kw(MojoDict *d, int64_t kw, char *dflt)
  * reports its decimal spelling, like the subscript twin. */
 void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) { mojo_dict_del_item(d, (char *)(intptr_t)kw); return; }
     if (k == _KW_CONT) {
         mojo_dict_del_item(d, ck);
         mojo_dict_key_free(ck);
         return;
     }
-    if (!d) { mojo_raise_key_error_int(iw); return; }
+    if (!d) { mojo_raise_key_error(mojo_str_from_int(kw)); return; }
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) { mojo_raise_key_error_int(iw); return; }
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    if (!sl) { mojo_raise_key_error(mojo_str_from_int(kw)); return; }
     _dict_remove_slot(d, sl);
 }
 /* The same two steps as mojo_dict_pop_double, over whichever key DOMAIN the
@@ -24690,14 +21899,14 @@ void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
  * pop-then-probe ordering cannot tell them apart. */
 double mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt)
 {
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     _DictSlot *sl;
     if (k == _KW_STR) sl = _dict_lookup_k(d, (char *)(intptr_t)kw, 0);
     else if (k == _KW_CONT) {
         sl = _dict_lookup_k(d, ck, 0);
         mojo_dict_key_free(ck);
     }
-    else sl = _dict_lookup_ik(d, iw);
+    else sl = _dict_lookup_ik(d, kw);
     if (!sl) return dflt;
     double v;
     memcpy(&v, &sl->val, sizeof(v));
@@ -24715,7 +21924,7 @@ double mojo_dict_pop_double_kw(MojoDict *d, int64_t kw, double dflt)
 int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 {
     if (!d) return dflt;
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) {
         if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_int_kw(d, kw);
         mojo_dict_set_int_kw(d, kw, dflt);
@@ -24731,7 +21940,7 @@ int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
              * `d.setdefault((1,), 0)` entry whose `.keys()` handed out the
              * `T1...` content spelling would be one assignment with two
              * views. */
-            _dict_note_key_object(d, ck, 0, kw);
+            _dict_note_key_object(d, ck, kw);
             v = dflt;
         }
         mojo_dict_key_free(ck);
@@ -24745,7 +21954,7 @@ int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
 char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
 {
     if (!d) return dflt;
-    char *ck; int64_t iw; int k = _kw_kind(kw, &ck, &iw);
+    char *ck; int k = _kw_kind(kw, &ck);
     if (k == _KW_STR) {
         if (mojo_dict_contains_kw(d, kw)) return mojo_dict_get_str_kw(d, kw);
         mojo_dict_set_str_kw(d, kw, dflt);
@@ -24754,7 +21963,7 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
     if (k == _KW_CONT) {
         char *v;
         if (mojo_dict_contains(d, ck)) v = mojo_dict_get_str(d, ck);
-        else { mojo_dict_set_str(d, ck, dflt); _dict_note_key_object(d, ck, 0, kw); v = dflt; }
+        else { mojo_dict_set_str(d, ck, dflt); _dict_note_key_object(d, ck, kw); v = dflt; }
         mojo_dict_key_free(ck);
         return v;
     }
@@ -24764,582 +21973,16 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
 }
 
 
-/* ── range(): a materialized list when the bounds fit, a lazy record when
- * they do not ────────────────────────────────────────────────────────────────
- *
- * A `for i in range(n)` never comes through here (it lowers to a counted C
- * loop, with its own bignum mode below); `r = range(n)` / `r[i]` / `len(r)`
- * do. A bignum bound is an 'I' box, so its WORD is the box's heap address:
- * `range(2**100)` used to read that address as the stop and start appending
- * ~10^17 elements — OOM-killed, or still running at a 20 s timeout, with no
- * answer for the caller (the 2026-12-07 coercion-site sweep, fixed
- * 2026-12-08 by refusing at this site).
- *
- * The refusal is now only where CPython itself refuses: at MATERIALIZATION.
- * `mojo_range`/`mojo_range3` build the existing list-backed value when every
- * bound is a plain word and the count fits int64_t (unchanged), and a lazy
- * MojoRange record (see its note beside the listiter registry) when a bound
- * is an 'I' box or the count does not fit. Indexing and `len()` answer from
- * the record exactly; `list(r)` and every other materialization goes through
- * `mojo_range_len`, which raises CPython's OverflowError ("Python int too
- * large to convert to C ssize_t") when the count does not fit `Py_ssize_t`,
- * before any element is built. (the bignum coercion-site gaps, part 1;
- * iteration of a lazy VALUE by a variable `for` is the remaining
- * consumer family, along with its typed-`bool` len spelling.) */
-/* Normalize one bound that is NOT an 'I' box: a float box is CPython's
- * TypeError, any other box converts through `mojo_box_int`. The 'I' arm
- * stays as a refusal for a caller that missed the lazy branch in
- * `mojo_range`/`mojo_range3` — those check `_bi_word_is_big` first. */
-static int64_t _range_bound_word(int64_t w)
-{
-    if (!mojo_is_boxed(w)) return w;
-    {
-        MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'I') {
-            mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
-            return 0;  /* unreached */
-        }
-        if (bx->kind == 'd') {
-            /* CPython: "'float' object cannot be interpreted as an integer". */
-            mojo_raise_type_error((char *)"'float' object cannot be interpreted as an integer");
-            return 0;  /* unreached */
-        }
-        return mojo_box_int(w);
-    }
-}
-
-/* The number of elements `range(start, stop, step)` has, or -1 when it does
- * not fit int64_t (the materializer refuses that). The span is computed in
- * 128 bits: stop - start can be 2^64-1 for two plain words. */
-static int64_t _range_count(int64_t start, int64_t stop, int64_t step)
-{
-    __int128 n, span;
-    if (step > 0) {
-        if (start >= stop) return 0;
-        span = (__int128)stop - (__int128)start;
-        n = (span + (__int128)step - 1) / (__int128)step;
-    } else if (step < 0) {
-        if (start <= stop) return 0;
-        span = (__int128)start - (__int128)stop;
-        n = (span + -(__int128)step - 1) / -(__int128)step;
-    } else {
-        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
-        return -1;  /* unreached */
-    }
-    if (n > (__int128)INT64_MAX) return -1;
-    return (int64_t)n;
-}
-
-/* The exact element count of `range(start, stop, step)` as a WORD (plain
- * when it fits int64_t, an 'I' box when it does not) — `_range_count`'s
- * contract without the int64 ceiling, computed on the limb vectors the
- * bounds may already be. ceil(span / |step|) in the step's direction;
- * span <= 0 in that direction is the empty range. A zero step is
- * CPython's ValueError, raised here so `mojo_range_lazy` and every slice
- * of an existing record share the one check. Ownership follows
- * `mojo_add_words`: `_bi_of_word` borrows an 'I' box's vector (never
- * freed) and allocates for a plain word (freed). */
-static int64_t _range_count_word(int64_t start, int64_t stop, int64_t step)
-{
-    MojoBigInt *bs = _bi_of_word(start), *be = _bi_of_word(stop), *bt = _bi_of_word(step);
-    int own_s = !_bi_word_is_big(start);
-    int own_e = !_bi_word_is_big(stop);
-    int own_t = !_bi_word_is_big(step);
-    MojoBigInt *span, *am1, *num, *q, *rem;
-    MojoBigInt astack = *bt;   /* |step|, sharing bt's limbs read-only */
-    MojoBigInt *one;
-    int64_t res;
-    if (bt->sign == 0) {
-        if (own_s) _bi_free(bs);
-        if (own_e) _bi_free(be);
-        if (own_t) _bi_free(bt);
-        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
-        return 0;  /* unreached */
-    }
-    astack.sign = 1;
-    span = bt->sign > 0 ? _bi_sub(be, bs) : _bi_sub(bs, be);
-    if (span->sign <= 0) {
-        _bi_free(span);
-        if (own_s) _bi_free(bs);
-        if (own_e) _bi_free(be);
-        if (own_t) _bi_free(bt);
-        return 0;
-    }
-    one = _bi_from_i64(1);
-    am1 = _bi_sub(&astack, one);
-    _bi_free(one);
-    num = _bi_add(span, am1);
-    _bi_divmod(num, &astack, &q, &rem);
-    res = _bi_result(q);   /* frees q when the count fits the word */
-    _bi_free(rem);
-    _bi_free(num);
-    _bi_free(am1);
-    _bi_free(span);
-    if (own_s) _bi_free(bs);
-    if (own_e) _bi_free(be);
-    if (own_t) _bi_free(bt);
-    return res;
-}
-
-/* `start + idx * step` as a word: plain when it fits, an 'I' box when it
- * leaves the word — the exact element at INDEX (which may be the count
- * itself, for a slice's exclusive end). */
-static int64_t _range_elem_word(const MojoRange *r, int64_t idx)
-{
-    return mojo_add_words(r->start, mojo_mul_word(idx, r->step));
-}
-
-void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step)
-{
-    MojoRange *r;
-    int64_t count = _range_count_word(start, stop, step);
-    r = (MojoRange *)malloc(sizeof(MojoRange));
-    if (!r) {
-        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
-        return NULL;  /* unreached */
-    }
-    r->magic = (int64_t)MOJO_RANGE_MAGIC;
-    /* The MojoList-alias slots: the exact count when it fits (an inline
-     * `->len` read is then accidentally right), -1/0 when it does not. */
-    if (_bi_word_is_big(count)) {
-        r->len = -1;
-        r->cap = 0;
-    } else {
-        r->len = count;
-        r->cap = count;
-    }
-    r->start = start;
-    r->stop  = stop;
-    r->step  = step;
-    r->count = count;
-    _pr_add(&_reg_range, (uint64_t)(uintptr_t)r);
-    return r;
-}
-
-int64_t mojo_range_len(void *rp)
-{
-    MojoRange *r = (MojoRange *)rp;
-    /* CPython's message, verbatim: len() of a range whose length does not
-     * fit Py_ssize_t. Materializers reach this before building anything. */
-    if (_bi_word_is_big(r->count))
-        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
-    return r->count;
-}
-
-int mojo_range_truthy(void *rp)
-{
-    MojoRange *r = (MojoRange *)rp;
-    /* Counts are never negative: a boxed count is a positive overflow. */
-    return _bi_word_is_big(r->count) || r->count != 0;
-}
-
-/* `r[i]` of a lazy range: normalize a negative index against the exact
- * count word (so `range(2**100)[-1]` answers without ever asking for a
- * len that fits), refuse out-of-range with CPython's IndexError text, and
- * compute the element in exact word arithmetic. The index itself may be
- * an 'I' box (`r[2**100]`), which the word compares absorb. */
-int64_t mojo_range_get(void *rp, int64_t i)
-{
-    MojoRange *r = (MojoRange *)rp;
-    int64_t idx = i;
-    if (mojo_cmp_word(idx, 0) < 0) idx = mojo_add_words(r->count, idx);
-    if (mojo_cmp_word(idx, 0) < 0 || mojo_cmp_word(idx, r->count) >= 0)
-        mojo_raise_index_error((char *)"range object index out of range");
-    return _range_elem_word(r, idx);
-}
-
-/* The index of `v` in a lazy range, as a fresh BigInt the caller frees —
- * or NULL when `v` is not a member: (v - start) must be an exact multiple
- * of step whose quotient is a valid index. A bool needle is its 0/1;
- * every other boxed kind (a float is handled by the callers through
- * `_range_contains_double` / `_range_index_of_double`) is not an int and
- * matches nothing, which is also what keeps a string pointer's bits from
- * being read as an arithmetic operand. The ONE quotient computation
- * behind both `in` and `range.index`, so the two cannot disagree. */
-static MojoBigInt *_range_index_bi(void *rp, int64_t v)
-{
-    MojoRange *r = (MojoRange *)rp;
-    MojoBigInt *bd, *bt, *bc, *q, *rem;
-    int own_d, own_t, own_c, ok;
-    int64_t delta;
-    if (mojo_is_boxed(v)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)v;
-        if (bx->kind == 'b' || bx->kind == 'v') v = bx->bits;
-        else if (bx->kind != 'I') return NULL;
-    } else if (mojo_is_registered_list(v) || mojo_is_registered_dict(v)
-               || mojo_is_registered_set(v) || mojo_is_registered_bytes(v)
-               || mojo_is_lazy_range(v) || mojo_boxed_is_str(v)) {
-        /* An unboxed POINTER word (a string, container or range value
-         * arriving through an untyped slot): its address is not an integer
-         * operand, whatever its magnitude against the bounds. */
-        return NULL;
-    }
-    delta = mojo_sub_words(v, r->start);
-    bd = _bi_of_word(delta);
-    bt = _bi_of_word(r->step);
-    bc = _bi_of_word(r->count);
-    own_d = !_bi_word_is_big(delta);
-    own_t = !_bi_word_is_big(r->step);
-    own_c = !_bi_word_is_big(r->count);
-    _bi_divmod(bd, bt, &q, &rem);
-    ok = rem->sign == 0 && q->sign >= 0 && _bi_cmp_abs(q, bc) < 0;
-    _bi_free(rem);
-    if (own_d) _bi_free(bd);
-    if (own_t) _bi_free(bt);
-    if (own_c) _bi_free(bc);
-    if (!ok) {
-        _bi_free(q);
-        return NULL;
-    }
-    return q;
-}
-
-/* `v in range(...)`: a float needle goes through the exact double
- * spelling; every other word asks `_range_index_bi` for its quotient. */
-static int _range_contains_word(void *rp, int64_t v)
-{
-    MojoBigInt *q;
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'd')
-        return _range_contains_double(rp, mojo_box_double(v));
-    q = _range_index_bi(rp, v);
-    if (!q) return 0;
-    _bi_free(q);
-    return 1;
-}
-
-/* `dv in lazy range` for the typed contains spellings, whose needle is a
- * bare C double rather than a word. Only a finite integral float can equal
- * an int element, and it must convert EXACTLY: `_bi_of_word`'s `(int64_t)`
- * cast on a double saturates outside ±2^63 (the `int(float)` bug
- * `mojo_int_of_double` exists to fix), so the conversion goes through that
- * helper. inf/NaN match nothing — CPython: `float('inf') in range(5)` is
- * False, not an error. */
-static int _range_contains_double(void *rp, double dv)
-{
-    if (isnan(dv) || isinf(dv)) return 0;
-    if (dv != trunc(dv)) return 0;
-    return _range_contains_word(rp, mojo_int_of_double(dv));
-}
-
-/* A bounds-only MojoRange on the stack, for `needle in range(...)` spelled
- * at the COMPILE site (emit_exprs._lower_in_range), where no range VALUE
- * is ever built: the bounds are normalized exactly as `mojo_range3`
- * normalizes them (a float box is the TypeError, a zero step the
- * ValueError from `_range_count_word`), and the membership arithmetic is
- * `_range_contains_word`'s — the same quotient a built lazy range answers
- * with, so `x in range(a, b, s)` and `x in range(a, b, s)`-as-a-value can
- * never disagree. The record is never registered (its count is recomputed
- * per test), so nothing here can be freed twice or swept. */
-static MojoRange _range_bounds_tmp(int64_t start, int64_t stop, int64_t step)
-{
-    MojoRange tmp;
-    tmp.magic = (int64_t)MOJO_RANGE_MAGIC;
-    tmp.start = _bi_word_is_big(start) ? start : _range_bound_word(start);
-    tmp.stop  = _bi_word_is_big(stop) ? stop : _range_bound_word(stop);
-    tmp.step  = _bi_word_is_big(step) ? step : _range_bound_word(step);
-    tmp.count = _range_count_word(tmp.start, tmp.stop, tmp.step);
-    if (_bi_word_is_big(tmp.count)) {
-        tmp.len = -1;
-        tmp.cap = 0;
-    } else {
-        tmp.len = tmp.count;
-        tmp.cap = tmp.count;
-    }
-    return tmp;
-}
-
-int mojo_range_contains_words(int64_t start, int64_t stop, int64_t step, int64_t v)
-{
-    MojoRange tmp = _range_bounds_tmp(start, stop, step);
-    return _range_contains_word(&tmp, v);
-}
-
-int mojo_range_contains_double_words(int64_t start, int64_t stop, int64_t step, double dv)
-{
-    MojoRange tmp = _range_bounds_tmp(start, stop, step);
-    return _range_contains_double(&tmp, dv);
-}
-
-/* `range.index(v)`: the member's index, or -1 when `v` is not a member
- * (the callers raise CPython's ValueError on -1). The int64_t return
- * cannot SPELL an index past ±2^63 — CPython returns the exact bignum —
- * so that one case raises the len() OverflowError rather than answering
- * a truncated index. */
-static int64_t _range_index_of_word(void *rp, int64_t v)
-{
-    MojoBigInt *q;
-    int ok;
-    int64_t idx;
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'd')
-        return _range_index_of_double(rp, mojo_box_double(v));
-    q = _range_index_bi(rp, v);
-    if (!q) return -1;
-    idx = _bi_to_i64(q, &ok);
-    _bi_free(q);
-    if (!ok)
-        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
-    return idx;
-}
-
-static int64_t _range_index_of_double(void *rp, double dv)
-{
-    if (isnan(dv) || isinf(dv)) return -1;
-    if (dv != trunc(dv)) return -1;
-    return _range_index_of_word(rp, mojo_int_of_double(dv));
-}
-
-/* Sequence equality, CPython's range rule: equal counts, and (for a
- * non-empty range) equal first and last elements — for an arithmetic
- * progression that fixes the step. A lazy range equals no list. */
-static int _range_eq_lazy(MojoList *a, MojoList *b)
-{
-    MojoRange *ra, *rb;
-    int64_t last_a, last_b, idx;
-    if (!_range_is_lazy_ptr(a) || !_range_is_lazy_ptr(b)) return 0;
-    ra = (MojoRange *)a;
-    rb = (MojoRange *)b;
-    if (mojo_cmp_word(ra->count, rb->count) != 0) return 0;
-    if (mojo_cmp_word(ra->count, 0) == 0) return 1;
-    if (mojo_cmp_word(ra->start, rb->start) != 0) return 0;
-    idx = mojo_sub_words(ra->count, 1);
-    last_a = _range_elem_word(ra, idx);
-    last_b = _range_elem_word(rb, idx);
-    return mojo_cmp_word(last_a, last_b) == 0;
-}
-
-/* CPython's repr: `range(start, stop)` with the step spelled only when it
- * is not 1. Each bound is a word, so `mojo_repr_int`'s boxed spelling is
- * the exact decimal. */
-static char *_range_repr_lazy(MojoList *l)
-{
-    MojoRange *r = (MojoRange *)l;
-    char *s1 = mojo_repr_int(r->start);
-    char *s2 = mojo_repr_int(r->stop);
-    char *buf = mojo_str_cat_free(strdup("range("), s1);
-    free(s1);
-    buf = mojo_str_cat_free(buf, ", ");
-    buf = mojo_str_cat_free(buf, s2);
-    free(s2);
-    if (mojo_cmp_word(r->step, 1) != 0) {
-        char *s3 = mojo_repr_int(r->step);
-        buf = mojo_str_cat_free(buf, ", ");
-        buf = mojo_str_cat_free(buf, s3);
-        free(s3);
-    }
-    return mojo_str_cat_free(buf, ")");
-}
-
-/* The public spelling of `_range_repr_lazy`, for the repr walkers the
- * compiler emits into each module (`_mojo_repr_list`,
- * `_mojo_generic_elem_repr` in module_gen.py): they meet a lazy range as a
- * `MojoList *` / word that is not a registered list, and without this arm
- * they walked the record's alias slots as a materialized list (or printed
- * its address as a decimal). Returns a fresh heap string, like
- * `_mojo_repr_list` itself — the caller owns it. */
-char *mojo_range_repr(void *rp)
-{
-    return _range_repr_lazy((MojoList *)rp);
-}
-
-/* The materialized list form, through the intercepted len/get pair: an
- * overflow count refuses in `mojo_range_len` before the loop, which is
- * exactly `list(r)`'s CPython answer; a fitting count builds the exact
- * elements as words (plain or boxed, per element). */
-static MojoList *_range_materialize(MojoList *l)
-{
-    MojoRange *r = (MojoRange *)l;
-    MojoList *out = mojo_list_new();
-    int64_t n = mojo_range_len(r);
-    for (int64_t i = 0; i < n; i++)
-        mojo_list_append_int(out, _range_elem_word(r, i));
-    mojo_list_set_kinds_uniform(out, MOJO_KIND_INT);
-    return out;
-}
-
-static int64_t _range_clamp_word(int64_t v, int64_t lo, int64_t hi)
-{
-    if (mojo_cmp_word(v, lo) < 0) return lo;
-    if (mojo_cmp_word(v, hi) > 0) return hi;
-    return v;
-}
-
-/* `r[a:b:c]` of a lazy range: another lazy range. The slice indices are
- * normalized against the count WORD (Python slice semantics in each
- * direction: negative bounds add the count, then clamp), and the result
- * is the range from element(lo) to element(hi) stepping by step*c — the
- * exclusive end element(hi) is the one-past value the arithmetic already
- * gives, including element(-1) for a reversed slice's omitted stop. An
- * empty selection is built empty at element(lo) rather than trusting the
- * val(lo)..val(hi) span to come out empty in the step's direction. */
-static MojoList *_range_slice_lazy(void *rp, int has_start, int64_t start,
-                                   int has_stop, int64_t stop, int64_t step)
-{
-    MojoRange *r = (MojoRange *)rp;
-    int64_t C = r->count;
-    int64_t lo, hi, vlo, vhi, nstep;
-    int empty;
-    if (mojo_cmp_word(step, 0) > 0) {
-        lo = has_start ? start : 0;
-        if (mojo_cmp_word(lo, 0) < 0) lo = mojo_add_words(C, lo);
-        lo = _range_clamp_word(lo, 0, C);
-        hi = has_stop ? stop : C;
-        if (has_stop && mojo_cmp_word(hi, 0) < 0) hi = mojo_add_words(C, hi);
-        hi = _range_clamp_word(hi, 0, C);
-        empty = mojo_cmp_word(lo, hi) >= 0;
-    } else {
-        int64_t last = mojo_sub_words(C, 1);
-        lo = has_start ? start : last;
-        if (has_start && mojo_cmp_word(lo, 0) < 0) lo = mojo_add_words(C, lo);
-        lo = _range_clamp_word(lo, -1, last);
-        hi = has_stop ? stop : -1;
-        if (has_stop && mojo_cmp_word(hi, 0) < 0) hi = mojo_add_words(C, hi);
-        hi = _range_clamp_word(hi, -1, last);
-        empty = mojo_cmp_word(lo, hi) <= 0;
-    }
-    vlo = mojo_cmp_word(lo, 0) < 0 ? r->start : _range_elem_word(r, lo);
-    if (empty) {
-        vhi = vlo;
-    } else if (mojo_cmp_word(hi, 0) < 0) {
-        vhi = mojo_sub_words(r->start, r->step);   /* element(-1) */
-    } else {
-        vhi = _range_elem_word(r, hi);
-    }
-    nstep = mojo_mul_word(r->step, step);
-    return (MojoList *)mojo_range_lazy(vlo, vhi, nstep);
-}
-
 void *mojo_range(int64_t start, int64_t stop) {
-    MojoList *l;
-    int64_t n;
-    /* A bignum bound builds the lazy record; the OTHER bound still goes
-     * through `_range_bound_word` so a float bound is CPython's TypeError
-     * here, not a lazy record carrying a float word. */
-    if (_bi_word_is_big(start) || _bi_word_is_big(stop)) {
-        if (!_bi_word_is_big(start)) start = _range_bound_word(start);
-        if (!_bi_word_is_big(stop)) stop = _range_bound_word(stop);
-        return mojo_range_lazy(start, stop, 1);
-    }
-    start = _range_bound_word(start);
-    stop  = _range_bound_word(stop);
-    n = _range_count(start, stop, 1);
-    if (n < 0) return mojo_range_lazy(start, stop, 1);
-    l = mojo_list_new();
+    MojoList *l = mojo_list_new();
     for (int64_t i = start; i < stop; i++)
         mojo_list_append_int(l, i);
     mojo_list_set_kinds_uniform(l, MOJO_KIND_INT);
     return l;
 }
 
-/* A bignum STEP (|step| >= 2^63 > any plain-word span's magnitude) leaves at
- * most two elements, but they can still be exact: `range(-2**63, 2**63-1,
- * 2**63)` is [-2^63, 0] in CPython. Walk in 128 bits so the second element's
- * addition cannot overflow the word. */
-static void _range_append_big_step(MojoList *l, int64_t start, int64_t stop,
-                                   MojoBigInt *bi)
-{
-    unsigned __int128 mag = 0;
-    int too_big = 0;
-    int sign = bi->sign;
-    __int128 i;
-    if (sign == 0) {
-        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
-        return;
-    }
-    for (int64_t k = bi->n - 1; k >= 0; k--) {
-        unsigned __int128 v = mag * 1000000000u + (uint64_t)bi->d[k];
-        if (v < mag) { too_big = 1; break; }   /* > 2^128, certainly > any span */
-        mag = v;
-        if (mag > (unsigned __int128)UINT64_MAX) { too_big = 1; break; }
-    }
-    if (too_big) {
-        /* |step| > every plain-word span, so the sequence is empty or one
-         * element — decided entirely by the direction. */
-        if ((sign > 0 && start < stop) || (sign < 0 && start > stop))
-            mojo_list_append_int(l, start);
-        return;
-    }
-    i = (__int128)start;
-    for (;;) {
-        if (sign > 0 ? i >= (__int128)stop : i <= (__int128)stop) break;
-        if (i < (__int128)INT64_MIN || i > (__int128)INT64_MAX) break;
-        mojo_list_append_int(l, (int64_t)i);
-        i += (sign > 0 ? (__int128)mag : -(__int128)mag);
-    }
-}
-
-/* ── counted `for` over range(): the bignum mode ────────────────────────────
- *
- * A range-for (emit_loops._gen_for_range) is a counted loop over int64 words.
- * A bound that is an unbounded int is an 'I' box, so its WORD is a heap
- * address: the plain int64 compare and add then run on pointers, and the loop
- * visits garbage (`for i in range(2**100): break` was fine only because the
- * first iteration happens before any compare; `range(2**100, 2**100+3)` ran
- * ~4e9 iterations). CPython's range iterates lazily and exactly, so the loop
- * decides ONCE at entry whether any bound is an unbounded int
- * (`mojo_range_is_big`); when it is, the counter is a word that may be a
- * box and every compare and step goes through the exact word arithmetic
- * (`mojo_cmp_word` / `mojo_add_words`). A plain loop never calls these, so a
- * range whose bounds all fit the word keeps the int64 loop unchanged. */
-int mojo_range_is_big(int64_t start, int64_t stop, int64_t step)
-{
-    return _bi_word_is_big(start) || _bi_word_is_big(stop) || _bi_word_is_big(step);
-}
-
-/* 1 while the counter `cur` is still inside [.., stop) for a positive step
- * (or (stop, ..] for a negative one). CPython's answer for a zero step is
- * ValueError, raised here rather than looping forever. */
-int mojo_range_big_more(int64_t cur, int64_t stop, int64_t step)
-{
-    int s = mojo_cmp_word(step, 0);
-    if (s == 0) {
-        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
-        return 0;  /* unreached */
-    }
-    return s > 0 ? mojo_cmp_word(cur, stop) < 0 : mojo_cmp_word(cur, stop) > 0;
-}
-
-/* The next counter value: exact, and a box once the sum leaves the word. */
-int64_t mojo_range_big_next(int64_t cur, int64_t step)
-{
-    return mojo_add_words(cur, step);
-}
-
 void *mojo_range3(int64_t start, int64_t stop, int64_t step) {
-    MojoList *l;
-    int64_t n;
-    /* A bignum start/stop builds the lazy record (a bignum step rides
-     * along as its word, and a zero step still raises in the count). The
-     * non-bignum arguments normalize first, so a float argument is
-     * CPython's TypeError here. A bignum STEP alone keeps the exact
-     * materialized walk below: its count over plain bounds is at most
-     * two elements, and `list(range(0, 10, 2**100))` has always answered
-     * `[0]` that way. */
-    if (_bi_word_is_big(start) || _bi_word_is_big(stop)) {
-        if (!_bi_word_is_big(start)) start = _range_bound_word(start);
-        if (!_bi_word_is_big(stop)) stop = _range_bound_word(stop);
-        if (!_bi_word_is_big(step)) step = _range_bound_word(step);
-        return mojo_range_lazy(start, stop, step);
-    }
-    start = _range_bound_word(start);
-    stop  = _range_bound_word(stop);
-    if (mojo_is_boxed(step)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)step;
-        if (bx->kind == 'I') {
-            l = mojo_list_new();
-            _range_append_big_step(l, start, stop,
-                                   (MojoBigInt *)(intptr_t)bx->bits);
-            mojo_list_set_kinds_uniform(l, MOJO_KIND_INT);
-            return l;
-        }
-        if (bx->kind == 'd') {
-            mojo_raise_type_error((char *)"'float' object cannot be interpreted as an integer");
-            return NULL;  /* unreached */
-        }
-        step = mojo_box_int(step);
-    }
-    n = _range_count(start, stop, step);
-    if (n < 0) return mojo_range_lazy(start, stop, step);
-    l = mojo_list_new();
+    MojoList *l = mojo_list_new();
     if (step > 0) {
         for (int64_t i = start; i < stop; i += step)
             mojo_list_append_int(l, i);
@@ -25353,10 +21996,6 @@ void *mojo_range3(int64_t start, int64_t stop, int64_t step) {
 
 void *mojo_reversed(void *iterable) {
     MojoList *src = (MojoList *)iterable;
-    /* `reversed(r)` materializes in this runtime (it returns a list), so a
-     * lazy range materializes first — its len refuses when the count does
-     * not fit, before any element is built. */
-    if (_range_is_lazy_ptr(src)) src = _range_materialize(src);
     MojoList *dst = mojo_list_copy(src);
     mojo_list_reverse(dst);
     return dst;
@@ -25453,32 +22092,23 @@ void *mojo_sorted(void *iterable) {
  * different from Python's alphabetical `sorted(...)`. The codegen picks these
  * by its own knowledge of the element type (see _lower_builtin_sorted), so the
  * runtime never has to guess. */
-/* A sorted copy of `src`, ordered by `_mojo_sort_kind`'s answer for the copy
- * (`caller_kind` is what the entry point believes the elements are, 0 for "no
- * belief"). A PER-SLOT kinds row, when the copy carries one, outranks that
- * belief — it is one byte PER SLOT, strictly more informative than a single
- * call-site element type — and a non-uniform row answers 0 here and is
- * resolved pair-by-pair from the row by `_mojo_permute_by`, so the STR
- * fallback below never decides a mixed list on its own. The row is PERMUTED
- * with the slots rather than dropped — dropping it made a sorted copy's
- * zero-valued slots print as `None` (`sorted({0: 'a', 1: 'b'}.keys())` was
- * `[None, 1]`), because a zero word with no kind is this runtime's guess for
- * None. */
-static MojoList *_mojo_sorted_copy(MojoList *src, int caller_kind) {
+MojoList *mojo_list_sorted_str(MojoList *src) {
     MojoList *dst = mojo_list_copy(src);
-    int k = _mojo_sort_kind(dst, caller_kind);
+    /* The call site chose this entry point because it believed the elements
+     * were strings, but a PER-SLOT kinds row is strictly more informative
+     * (`d.keys()` over an int-keyed dict now builds one, and the codegen's
+     * `_elem_of` for `d.keys()` still says `char *`): asking
+     * `_mojo_sort_kind` lets a recorded row win, so that list sorts
+     * numerically, and only an unrecorded list falls back to strcmp.
+     *
+     * The row is now PERMUTED by `_mojo_permute_by` rather than dropped —
+     * dropping it made the sorted copy's zero-valued slots print as `None`
+     * (`sorted({0: 'a', 1: 'b'}.keys())` was `[None, 1]`), because a zero
+     * word with no kind is this runtime's guess for None. */
+    int k = _mojo_sort_kind(dst, MOJO_KIND_STR);
     if (!k) k = MOJO_KIND_STR;
     _mojo_permute_by(dst, NULL, k, 0);
     return dst;
-}
-
-MojoList *mojo_list_sorted_str(MojoList *src) {
-    /* The call site chose this entry point because it believed the elements
-     * were strings, so its belief is passed through and only a recorded row
-     * overrides it (`_elem_of` for `d.keys()` still says `char *`): an
-     * unrecorded list falls back to strcmp, which is the caller's stated
-     * knowledge, not a guess this entry point may second-guess. */
-    return _mojo_sorted_copy(src, MOJO_KIND_STR);
 }
 
 MojoList *mojo_set_to_list(MojoSet *s);
@@ -25528,10 +22158,6 @@ MojoList *mojo_set_to_list(MojoSet *s) {
         }
         else if (s->slots[i].tag == 3)
             _list_word_push(out, 'n', 0, 'i');
-        else if (s->slots[i].tag == 4) {
-            _SetStructElem *se = (_SetStructElem *)(intptr_t)s->slots[i].val_i;
-            _list_word_push(out, 'o', (int64_t)(intptr_t)(se ? se->ptr : NULL), 'i');
-        }
         else
             _list_word_push(out, 'p', (int64_t)(uintptr_t)s->slots[i].val_s, 'i');
     }
@@ -25540,25 +22166,7 @@ MojoList *mojo_set_to_list(MojoSet *s) {
 }
 
 MojoList *mojo_dict_sorted_keys(MojoDict *d) {
-    /* No caller belief here: a dict's key domain is a RUNTIME fact (this
-     * function just built the key objects), and the codegen's `_elem_of` for
-     * a dict it could not type statically says `char *` whatever the keys
-     * are. Routing through the STR-biased `mojo_list_sorted_str` therefore
-     * worked only while `mojo_dict_keys` recorded an all-'i' row for an
-     * int-keyed dict, overriding the bias slot by slot. be2d55e0e stopped
-     * storing that row (an all-int list is the int fallback), so the bias
-     * won: `sorted({100000: 1, 100001: 1})` strcmp'd the bare integers
-     * 100000/100001 as `char *` and segfaulted in
-     * `mojo_dict_sorted_keys` (test_classattr_comprehension), and smaller
-     * int keys sorted by the string comparator's range guard instead of by
-     * value. Asking `_mojo_sort_kind` with no belief restores the recorded
-     * answer where a row exists (str/bytes, tuple, None and mixed keys all
-     * carry one: `mojo_dict_keys` appends every non-int key kinded), and
-     * reaches its discriminator only for the row-less case — every key an
-     * integer, whose slots are bare `ikey` words no sound string test can
-     * mistake for a registered/heap `char *` — where numeric order is the
-     * only possible answer. */
-    return _mojo_sorted_copy(mojo_dict_keys(d), 0);
+    return mojo_list_sorted_str(mojo_dict_keys(d));
 }
 
 /* `sorted(d.items())` — a list of (key, value) 2-element sub-lists, sorted by
@@ -26051,20 +22659,6 @@ void *mojo_make_tuple(void) { return mojo_list_new(); }
 int MojoParser() { return 0; }
 int64_t mojo_len(int obj) { (void)obj; return 0; }
 
-/* CPython's `object of type 'NAME' has no len()` for a word of unknown
- * kind: NAME is the word's own kind, by the same discrimination
- * `type(x).__name__`'s word form ends in (`mojo_box_kind_name`), so the
- * raise and the name cannot disagree about what the word is. An int word
- * raises `object of type 'int' has no len()`, a None box
- * `object of type 'NoneType' has no len()`, as CPython says. */
-static void _raise_no_len(int64_t w)
-{
-    char msg[96];
-    snprintf(msg, sizeof msg, "object of type '%s' has no len()",
-             mojo_box_kind_name(w));
-    mojo_raise_type_error(msg);
-}
-
 /* `len(x)` of a word whose kind only the runtime knows: a list, dict, set,
  * bytes or string answers its length; anything else is a TypeError (what
  * CPython says for an int), not a quiet 0. */
@@ -26081,10 +22675,9 @@ int64_t mojo_len_word(int64_t v)
         if (bx->kind == 's') return mojo_bytes_len((MojoBytes *)(intptr_t)bx->bits);
         /* A list/tuple box (`mojo_box_from_list`): the bits ARE the list. */
         if (bx->kind == 'l') return mojo_list_len((MojoList *)(intptr_t)bx->bits);
-        _raise_no_len(v);
+        mojo_raise_type_error((char *)"object has no len()");
         return 0;
     }
-    if (mojo_is_lazy_range(v)) return mojo_range_len((void *)(intptr_t)v);
     if (mojo_is_registered_list(v)) return mojo_list_len((MojoList *)(intptr_t)v);
     if (mojo_is_registered_dict(v)) return mojo_dict_len((MojoDict *)(intptr_t)v);
     if (mojo_is_registered_set(v)) return mojo_set_len((MojoSet *)(intptr_t)v);
@@ -26097,7 +22690,7 @@ int64_t mojo_len_word(int64_t v)
         if (_lw_known) return _lw;
     }
     if (mojo_boxed_is_str(v)) return (int64_t)strlen((char *)(intptr_t)v);
-    _raise_no_len(v);
+    mojo_raise_type_error((char *)"object has no len()");
     return 0;
 }
 int mojo_getattr(int obj, char *attr) { (void)obj; (void)attr; return 0; }
@@ -26142,29 +22735,25 @@ float  mojo_div_float(float a, float b)    { if (b == 0.0f) mojo_raise_zero_divi
  * strings are static; the caller never owns them. */
 char *mojo_box_kind_name(int64_t w)
 {
-    /* A builtin type handle names itself `type`: `type(type(5))` is
-     * CPython's `type`, and the len() TypeError below reads the same name
-     * (`object of type 'type' has no len()`). */
-    if (mojo_is_builtin_type(w)) return (char *)_str_lit("type");
     if (mojo_is_boxed(w)) {
         switch (((MojoBox *)(intptr_t)w)->kind) {
-            case 'n': return (char *)_str_lit("NoneType");
-            case 'b': return (char *)_str_lit("bool");
-            case 'd': return (char *)_str_lit("float");
-            case 'p': return (char *)_str_lit("str");
-            case 's': return (char *)_str_lit("bytes");
-            case 'l': return (char *)_str_lit("list");
+            case 'n': return (char *)"NoneType";
+            case 'b': return (char *)"bool";
+            case 'd': return (char *)"float";
+            case 'p': return (char *)"str";
+            case 's': return (char *)"bytes";
+            case 'l': return (char *)"list";
             default:  break;   /* 'i', 'v', an id() token: integers */
         }
-        return (char *)_str_lit("int");
+        return (char *)"int";
     }
-    if (mojo_is_registered_dict(w)) return (char *)_str_lit("dict");
-    if (mojo_is_registered_set(w)) return (char *)_str_lit("set");
-    if (mojo_is_registered_bytes(w)) return (char *)_str_lit("bytes");
+    if (mojo_is_registered_dict(w)) return (char *)"dict";
+    if (mojo_is_registered_set(w)) return (char *)"set";
+    if (mojo_is_registered_bytes(w)) return (char *)"bytes";
     if (mojo_is_registered_list(w))
-        return (char *)_str_lit(mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list");
-    if (mojo_boxed_is_str(w)) return (char *)_str_lit("str");
-    return (char *)_str_lit("int");
+        return mojo_is_tuple((MojoList *)(intptr_t)w) ? (char *)"tuple" : (char *)"list";
+    if (mojo_boxed_is_str(w)) return (char *)"str";
+    return (char *)"int";
 }
 
 /* The return KIND of a first-class callable, keyed by its function pointer
@@ -26304,30 +22893,23 @@ char *mojo_double_key_str(double v) {
     return mojo_str_from_double(v);
 }
 
-/* The text of a FUNCTION-VALUE word `fp` (a `void *` the codegen knows is a
- * callable, named `fname` in the source): the one spelling every renderer
- * of a function word asks, `print` / `str()` / `%s` / f-string alike.
+/* `printf`-a pointer through a caller-supplied format, for the ONE place a
+ * pointer needs `%p` spelled in a literal the code generator owns:
+ * `print(f)` on a function object, where CPython prints
+ * `<function f at 0x...>`. `sprintf` itself is not a GIMPLE-callable
+ * builtin here (the generated code reaches it through the non-GIMPLE
+ * prelude), and inlining the format+argument pair at the call site would
+ * put a `%p` conversion in generated code -- which is what
+ * `TypeLattice.printf_fmt` exists to avoid, since it cannot know a value is
+ * a pointer from its C type alone. So the format stays a literal and the
+ * conversion happens here.
  *
- * A builtin name used as a value (`print(int)`, `T = int`) lowers to the
- * constructor's own address, and that address IS the builtin type's handle
- * (`_builtin_types_init`), so the same word is CPython's `<class 'int'>`
- * when the registry says so, and `<function NAME at 0x...>` otherwise. The
- * codegen knows the NAME and not the kind, because a `print` of a name is
- * decided at compile time while the handle question is a fact about the
- * word; the runtime answers it here, once, for every renderer.
- *
- * `snprintf` is not a GIMPLE-callable builtin (the generated code reaches
- * it through the non-GIMPLE prelude), and a `%p` conversion inlined at the
- * call site is what `TypeLattice.printf_fmt` exists to keep out of the
- * generated code, so the format stays here.
- *
- * Fresh malloc'd block: the result is handed straight to `mojo_print`, which
- * treats its argument as its own. */
-char *mojo_func_value_repr(void *fp, const char *fname) {
-    int64_t w = (int64_t)(intptr_t)fp;
-    if (mojo_is_builtin_type(w)) return mojo_builtin_type_repr(w);
-    char tmp[256];
-    int n = snprintf(tmp, sizeof tmp, "<function %s at %p>", fname ? fname : "", fp);
+ * strdup'd because the result is handed straight to `mojo_print`, which
+ * treats its argument as its own; the pooled `_int_str_block` families are
+ * for transient numeric formatting and are released by their own callers. */
+char *mojo_sprintf_ptr(const char *fmt, void *p) {
+    char tmp[128];
+    int n = snprintf(tmp, sizeof tmp, fmt, p);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof tmp) n = (int)sizeof tmp - 1;
     char *out = (char *)malloc((size_t)n + 1);
@@ -27031,129 +23613,26 @@ int mojo_pyobject_is_container(int64_t box) {
  * calls agree within a run while differing from any small int hash —
  * test_hash asserts 42's hash != "hello"'s, never a specific value.
  * 0/None answers 0: the stub answer, no measured test hashes it. */
-/* Hasher state: Mojo's default `AHasher[SIMD[.uint64, 4](0)]` (std/hashlib/
-   _ahash.mojo), replicated bit-for-bit so `hash()` of a struct whose
-   `__hash__` folds through this word agrees with real Mojo. The compiler
-   cannot materialize `Some[Hasher]` arguments yet (the hasher travels as
-   this heap word), so the default hasher lives here: `mojo_hasher_new`
-   seeds the zero key's pi-constant state, `mojo_hasher_update_int` is
-   `AHasher._update`, `_update_with_simd`'s single-lane path (what every
-   scalar element's `__hash__` calls), `mojo_hasher_update_bytes` is
-   `AHasher.update(span)`, and `mojo_hasher_finish` is `finish`. Verified
-   against `tools/mojo` (Mojo 1.3.0.dev): hash(LinkedList[Int](1,2,3)) =
-   15835895694046543931, hash(LinkedList[Int](42)) = hash(42) =
-   6298619649789039366, empty list = 3490686451900604568 (the untouched
-   seed state). A CUSTOM `HasherType` still cannot be honoured -- that
-   needs `Some[Hasher]` monomorphization (decision B's remainder). */
-typedef struct {
-    uint64_t buffer;
-    uint64_t pad;
-    uint64_t extra_lo;
-    uint64_t extra_hi;
-} MojoHasher;
-
-#define MOJO_AHASH_MULTIPLE 6364136223846793005ULL
-
-static uint64_t mojo_ahash_folded_multiply(uint64_t lhs, uint64_t rhs) {
-    __uint128_t m = (__uint128_t)lhs * (__uint128_t)rhs;
-    return (uint64_t)m ^ (uint64_t)(m >> 64);
-}
-
-static uint64_t mojo_ahash_rotl(uint64_t x, unsigned r) {
-    r &= 63u;
-    return (x << r) | (x >> ((64u - r) & 63u));
-}
-
-static void mojo_hasher_update_u64(MojoHasher *hs, uint64_t new_data) {
-    hs->buffer = mojo_ahash_folded_multiply(new_data ^ hs->buffer,
-                                             MOJO_AHASH_MULTIPLE);
-}
-
-static void mojo_hasher_large_update(MojoHasher *hs, uint64_t lo, uint64_t hi) {
-    uint64_t combined =
-        mojo_ahash_folded_multiply(lo ^ hs->extra_lo, hi ^ hs->extra_hi);
-    hs->buffer = mojo_ahash_rotl((hs->buffer + hs->pad) ^ combined, 23u);
-}
+/* Hasher state: FNV-1a over the 64-bit words folded in, so equal values hash
+   equal within a run and the order of the elements matters. */
+typedef struct { uint64_t state; } MojoHasher;
 
 int64_t mojo_hasher_new(void) {
     MojoHasher *hs = (MojoHasher *)malloc(sizeof(MojoHasher));
-    hs->buffer = 0x243F6A8885A308D3ULL;
-    hs->pad = 0x13198A2E03707344ULL;
-    hs->extra_lo = 0xA4093822299F31D0ULL;
-    hs->extra_hi = 0x082EFA98EC4E6C89ULL;
+    hs->state = 1469598103934665603ULL;
     return (int64_t)(intptr_t)hs;
 }
 
 void mojo_hasher_update_int(int64_t hasher, int64_t value) {
     MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
     if (!hs) return;
-    mojo_hasher_update_u64(hs, (uint64_t)value);
-}
-
-void mojo_hasher_update_double(int64_t hasher, double value) {
-    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs) return;
-    uint64_t bits;
-    memcpy(&bits, &value, sizeof(bits));
-    if (bits == 0x8000000000000000ULL) bits = 0;
-    mojo_hasher_update_u64(hs, bits);
-}
-
-void mojo_hasher_update_float(int64_t hasher, float value) {
-    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs) return;
-    uint32_t bits;
-    memcpy(&bits, &value, sizeof(bits));
-    if (bits == 0x80000000u) bits = 0;
-    mojo_hasher_update_u64(hs, (uint64_t)bits);
-}
-
-static uint64_t mojo_ahash_load64(const char *p) {
-    uint64_t v;
-    memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-void mojo_hasher_update_bytes(int64_t hasher, const char *data) {
-    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs || !data) return;
-    uint64_t length = (uint64_t)strlen(data);
-    hs->buffer = (hs->buffer + length) * MOJO_AHASH_MULTIPLE;
-    if (length > 16) {
-        mojo_hasher_large_update(hs, mojo_ahash_load64(data + length - 16),
-                                 mojo_ahash_load64(data + length - 8));
-        uint64_t offset = 0;
-        while (length - offset > 16) {
-            mojo_hasher_large_update(hs, mojo_ahash_load64(data + offset),
-                                     mojo_ahash_load64(data + offset + 8));
-            offset += 16;
-        }
-    } else if (length > 8) {
-        mojo_hasher_large_update(hs, mojo_ahash_load64(data),
-                                 mojo_ahash_load64(data + length - 8));
-    } else if (length >= 4) {
-        uint32_t a, b;
-        memcpy(&a, data, sizeof(a));
-        memcpy(&b, data + length - 4, sizeof(b));
-        mojo_hasher_large_update(hs, (uint64_t)a, (uint64_t)b);
-    } else if (length >= 2) {
-        uint16_t a;
-        memcpy(&a, data, sizeof(a));
-        mojo_hasher_large_update(hs, (uint64_t)a,
-                                 (uint64_t)(unsigned char)data[length - 1]);
-    } else if (length == 1) {
-        uint64_t a = (uint64_t)(unsigned char)data[0];
-        mojo_hasher_large_update(hs, a, a);
-    } else {
-        mojo_hasher_large_update(hs, 0, 0);
-    }
+    hs->state ^= (uint64_t)value;
+    hs->state *= 1099511628211ULL;
 }
 
 int64_t mojo_hasher_finish(int64_t hasher) {
     MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    if (!hs) return 0;
-    uint64_t folded = mojo_ahash_folded_multiply(hs->buffer, hs->pad);
-    return (int64_t)mojo_ahash_rotl(folded, (unsigned)(hs->buffer & 63u));
+    return hs ? (int64_t)(hs->state >> 1) : 0;
 }
 
 int64_t mojo_pyobject_hash(int64_t box) {
@@ -27607,12 +24086,6 @@ int64_t mojo_re_m_group(int64_t mh, int64_t g)
  * or an integer). Unlike mojo_cstr_or_int_str, which is str(), a str is quoted. */
 char *mojo_repr_word(int64_t v)
 {
-    /* A builtin type handle: repr() and str() are the same `<class 'NAME'>`
-     * text (CPython's type objects), the same fresh block `print`'s release
-     * protocol frees. */
-    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
-    if (mojo_is_registered_interp(v)) return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)v);
-    if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_bytes(v)) return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
     if (!mojo_is_boxed(v) && mojo_boxed_is_str(v)) return mojo_repr_str((char *)(intptr_t)v);
@@ -27870,14 +24343,8 @@ static int64_t _re_bt_end(void *self, MojoList *a) { return _re_bound_thunk(self
 static int64_t _re_bt_span(void *self, MojoList *a) { return _re_bound_thunk(self, a, "span"); }
 
 /* The attribute `name` of a pattern / match word, or 0 when the word is neither. */
-/* `*present` is set exactly where an attribute IS answered -- including
- * answers whose VALUE is the word 0 (`Match.pos` at 0, a pattern's
- * `flags`/`groups` at 0). The old nonzero-word test in `mojo_obj_getattr`
- * read those as "absent" and fell through to AttributeError; the
- * presence flag is what separates "answered 0" from "not ours". */
-static int64_t _mojo_re_getattr_impl(int64_t obj, char *name, int *present)
+int64_t mojo_re_getattr(int64_t obj, char *name)
 {
-    *present = 0;
     void *fn = 0;
     if (mojo_is_re_pattern(obj)) {
         if (!strcmp(name, "match")) fn = (void *)_re_bt_match;
@@ -27887,60 +24354,18 @@ static int64_t _mojo_re_getattr_impl(int64_t obj, char *name, int *present)
         else if (!strcmp(name, "sub")) fn = (void *)_re_bt_sub;
         else if (!strcmp(name, "split")) fn = (void *)_re_bt_split;
         else if (!strcmp(name, "finditer")) fn = (void *)_re_bt_finditer;
-        else if (!strcmp(name, "pattern")) { *present = 1; return (int64_t)(intptr_t)((MojoRePat *)(intptr_t)obj)->pattern; }
-        else if (!strcmp(name, "flags")) { *present = 1; return ((MojoRePat *)(intptr_t)obj)->flags; }
-        else if (!strcmp(name, "groups")) { *present = 1; return ((MojoRePat *)(intptr_t)obj)->pg->ngroups; }
+        else if (!strcmp(name, "pattern")) return (int64_t)(intptr_t)((MojoRePat *)(intptr_t)obj)->pattern;
+        else if (!strcmp(name, "flags")) return ((MojoRePat *)(intptr_t)obj)->flags;
+        else if (!strcmp(name, "groups")) return ((MojoRePat *)(intptr_t)obj)->pg->ngroups;
     } else if (mojo_is_re_match(obj)) {
-        MojoReMatch *m = (MojoReMatch *)(intptr_t)obj;
         if (!strcmp(name, "group")) fn = (void *)_re_bt_group;
         else if (!strcmp(name, "groups")) fn = (void *)_re_bt_groups;
         else if (!strcmp(name, "start")) fn = (void *)_re_bt_start;
         else if (!strcmp(name, "end")) fn = (void *)_re_bt_end;
         else if (!strcmp(name, "span")) fn = (void *)_re_bt_span;
-        /* The scalar attributes a match carries as data, not methods:
-         * CPython's Match.lastgroup/.lastindex/.pos/.endpos/.re. The two
-         * group-tracking attributes are None when no NAMED group
-         * participated; a present-but-None attribute returns the shared
-         * None box (the value itself is the None object), and `*present`
-         * marks it answered regardless of the word. `lastgroup` is what
-         * Lib/gettext.py's `_tokenize` switches
-         * on (`kind = mo.lastgroup`), reached through a pattern compiled
-         * at run time inside the function, so the compile-time-pattern
-         * loop in emit_loops.py never sees it. */
-        else if (!strcmp(name, "lastgroup") || !strcmp(name, "lastindex")) {
-            int last = 0;
-            for (int i = m->re->pg->ngroups; i >= 1; i--)
-                if (m->caps[2 * i] >= 0 && m->re->pg->gnames[i]) { last = i; break; }
-            *present = 1;
-            if (!strcmp(name, "lastgroup"))
-                return last ? (int64_t)(intptr_t)m->re->pg->gnames[last] : mojo_box_none();
-            return last ? (int64_t)last : mojo_box_none();
-        }
-        else if (!strcmp(name, "pos")) { *present = 1; return m->pos; }
-        else if (!strcmp(name, "endpos")) { *present = 1; return m->endpos; }
-        else if (!strcmp(name, "re")) { *present = 1; return (int64_t)(intptr_t)m->re; }
     }
     if (!fn) return 0;
-    *present = 1;
     return (int64_t)(intptr_t)mojo_vararg_fn_new(fn, (void *)(intptr_t)obj, 0, 0, 1);
-}
-
-/* The word-only spelling (0 == absent) for callers that only ever ask
- * about attributes whose answers are never the word 0 -- the C++
- * generator emitter's `lastgroup` reads. Generic attribute dispatch
- * (`mojo_obj_getattr`) must use the _ex form below. */
-int64_t mojo_re_getattr(int64_t obj, char *name)
-{
-    int present;
-    return _mojo_re_getattr_impl(obj, name, &present);
-}
-
-int mojo_re_getattr_ex(int64_t obj, char *name, int64_t *out)
-{
-    int present;
-    int64_t v = _mojo_re_getattr_impl(obj, name, &present);
-    if (present) *out = v;
-    return present;
 }
 
 /* `re.escape` read as a function VALUE: the word-ABI wrapper. */
@@ -27976,9 +24401,6 @@ typedef struct MojoClassRec {
     int64_t tag; char *name;
     int64_t bases[8]; int nbases;
     int64_t meta;               /* tag of the metaclass (a run-time class), 0 = plain `type` */
-    int type_subclass;          /* created with a `type` base: calling it with
-                                   (name, bases, ns) CREATES a class (it is a
-                                   metaclass), it does not make an instance */
     int64_t handle;             /* the class handle `mojo_type_new` made for this tag, 0 = a static class */
     MojoDict *attrs;
     struct MojoClassRec *next;
@@ -28214,20 +24636,6 @@ static int64_t _call_words(int64_t fn, int64_t n, const int64_t *a)
     default: return mojo_fnptr_call_8(fp, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
     }
 }
-/* 1 when the class `tag` derives from `type` -- marked at creation with a
-   `type` base, or through a base that carries the mark -- so calling it is
-   class creation, as in CPython (`type(Meta)` is `type` and `Meta`'s bases
-   name `type`). The walk is over the (<=8) recorded bases, depth-bounded
-   like `_class_derives`. */
-static int _class_is_type_subclass(int64_t tag, int depth)
-{
-    MojoClassRec *c = _class_find(tag);
-    if (!c || depth > 32) return 0;
-    if (c->type_subclass) return 1;
-    for (int i = 0; i < c->nbases; i++)
-        if (_class_is_type_subclass(c->bases[i], depth + 1)) return 1;
-    return 0;
-}
 int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6)
 {
     int64_t ctag = ((MojoClassObj *)(intptr_t)cls)->tag;
@@ -28238,16 +24646,6 @@ int64_t mojo_classobj_call(int64_t cls, int64_t n, int64_t a0, int64_t a1, int64
             int64_t a[8] = { cls, a0, a1, a2, a3, a4, a5, a6 };
             return _call_words(call_fn, n + 1, a);
         }
-    }
-    /* A metaclass VALUE called as `Meta(name, bases, ns)` creates a class
-       whose metaclass is `cls` -- the direct-call spelling of
-       `type.__new__(Meta, name, bases, ns)` (whose arm records the same
-       meta and invokes no `__new__`/`__init__` of the metaclass either).
-       Only the (string, list, dict) shape takes this arm; any other call
-       of a type-subclass class keeps the instance path below. */
-    if (n == 3 && _class_is_type_subclass(ctag, 0)) {
-        int64_t created;
-        if (mojo_try_type_create3(a0, a1, a2, cls, &created)) return created;
     }
     MojoInstObj *o = (MojoInstObj *)malloc(sizeof *o);
     o->magic = MOJO_INSTOBJ_MAGIC; o->tag = ctag;
@@ -28367,25 +24765,9 @@ int mojo_issubclass_rtclass(int64_t a, int64_t b)
     else return 0;
     return _class_derives(atag, btag, 0);
 }
-/* The builtin type handle for a word's KIND, 0 when the word is not a
- * builtin kind. A struct instance is not one: its type is its class, and
- * the tag read `mojo_type_of` falls back to is the answer this runtime has
- * for it (class-as-value printing is a separate, documented gap). The kind
- * name comes from `mojo_box_kind_name` -- the SAME discrimination
- * `type(x).__name__`'s word form ends in -- so the handle and the name
- * cannot disagree about what the word is. */
-static int64_t _builtin_type_handle_of_word(int64_t w)
-{
-    if ((uint64_t)w >= 0x10000ULL && !((uint64_t)w & 7ULL)
-            && _mojo_is_struct_word(w))
-        return 0;
-    return mojo_builtin_type_handle(mojo_box_kind_name(w));
-}
 /* `type(x)` for a word that may be a run-time class or an instance of one: a class is an
  * instance of its metaclass (plain `type` when it has none), an instance's type is its class;
- * a word of builtin kind answers its builtin type handle (so `print(type(x))` spells
- * `<class 'int'>` and `type(x) == type(y)` compares by identity); anything else is the
- * struct tag `type(x)` has always been. */
+ * anything else is the struct tag `type(x)` has always been. */
 int64_t mojo_type_of(int64_t w)
 {
     if (mojo_is_classobj(w)) {
@@ -28396,10 +24778,6 @@ int64_t mojo_type_of(int64_t w)
     if (mojo_is_instobj(w)) {
         MojoClassRec *c = _class_find(((MojoInstObj *)(intptr_t)w)->tag);
         if (c && c->handle) return c->handle;
-    }
-    {
-        int64_t _bh = _builtin_type_handle_of_word(w);
-        if (_bh) return _bh;
     }
     return mojo_read_type_tag_safe(w);
 }
@@ -28547,40 +24925,6 @@ void mojo_type_set_meta(int64_t cls, int64_t meta)
 {
     _class_get(mojo_classobj_tag(cls))->meta = mojo_classobj_tag(meta);
 }
-/* The builtin `type` VALUE itself, as a word: every spelling of it the
-   compiler materializes (`_funcptr_mojo_type`, `type(x)`'s answer for a
-   class with no recorded metaclass -- see `mojo_type_of`) is this address,
-   so identity here is exact, never a shape guess. */
-int mojo_word_is_type_value(int64_t w)
-{
-    return w == (int64_t)(intptr_t)mojo_type;
-}
-/* Record that the run-time class `cls` was created with a `type` base: it
-   derives from `type`, so calling it as `Meta(name, bases, ns)` creates a
-   class (see the arm in `mojo_classobj_call`). */
-void mojo_class_mark_type_subclass(int64_t cls)
-{
-    _class_get(mojo_classobj_tag(cls))->type_subclass = 1;
-}
-/* `type(name, bases, ns)` arriving as three plain words (a call through a
-   metaclass VALUE, where the compiler could not see the literal spelling):
-   1 and *out set when the words are the (string, list, dict) shape -- the
-   class is made through the same table entries the literal form emits
-   (`mojo_type_new` + bases + namespace fill), with `meta` recorded when
-   nonzero (0 = plain `type`); 0 when they are not, and the caller keeps
-   its previous behaviour for the call. */
-int mojo_try_type_create3(int64_t name, int64_t bases, int64_t ns, int64_t meta, int64_t *out)
-{
-    if (!mojo_boxed_is_str(name)) return 0;
-    if (!mojo_is_registered_list(bases)) return 0;
-    if (!mojo_is_registered_dict(ns)) return 0;
-    int64_t cls = mojo_type_new((char *)(intptr_t)name);
-    mojo_type_add_bases_from_list(cls, (MojoList *)(intptr_t)bases);
-    if (meta) mojo_type_set_meta(cls, meta);
-    mojo_type_fill_from_dict(cls, (MojoDict *)(intptr_t)ns);
-    *out = cls;
-    return 1;
-}
 
 /* Struct reflection across modules: every translation unit registers its own
  * `_mojo_dispatch_getattr` (it knows only that unit's structs); `mojo_getattr_any` asks them
@@ -28628,37 +24972,6 @@ int64_t mojo_getattr_default(void *obj, char *attr, int64_t dflt)
     int found;
     int64_t r = _getattr_any_lookup(obj, attr, &found);
     return found ? r : dflt;
-}
-/* Struct reflection across modules, WRITE side. Every translation unit
- * registers its own `_mojo_try_setattr` (the tag table over THAT unit's
- * structs) exactly as it registers `_mojo_dispatch_getattr` for reads;
- * `mojo_setattr_any` asks them in turn and, when no unit knows the object's
- * runtime type, falls back to `mojo_setattr`'s per-object dynamic-attribute
- * table. The in-unit `_mojo_dispatch_setattr` the ordinary GIMPLE path calls
- * is the same dispatch for a caller in the same translation unit; this is the
- * entry point for the companion `.cpp` unit, which cannot see that `static`.
- * Without it, an `obj.attr = val` in a compiled coroutine had no lowering at
- * all (the whole coroutine was refused), and routing it to bare
- * `mojo_setattr` would have put the `__DATA` side table record beside the
- * real C field, silently losing the write for any receiver laid out as a
- * registered struct. */
-static int (** _setattr_dispatchers)(void *, char *, int64_t) = 0;
-static int _n_setattr_dispatchers = 0, _cap_setattr_dispatchers = 0;
-void mojo_register_setattr_dispatch(int (*fn)(void *, char *, int64_t))
-{
-    for (int i = 0; i < _n_setattr_dispatchers; i++) if (_setattr_dispatchers[i] == fn) return;
-    if (_n_setattr_dispatchers == _cap_setattr_dispatchers) {
-        _cap_setattr_dispatchers = _cap_setattr_dispatchers ? _cap_setattr_dispatchers * 2 : 64;
-        _setattr_dispatchers = (int (**)(void *, char *, int64_t))realloc(
-            (void *)_setattr_dispatchers, (size_t)_cap_setattr_dispatchers * sizeof *_setattr_dispatchers);
-    }
-    _setattr_dispatchers[_n_setattr_dispatchers++] = fn;
-}
-void mojo_setattr_any(void *obj, char *attr, int64_t val)
-{
-    for (int i = 0; i < _n_setattr_dispatchers; i++)
-        if (_setattr_dispatchers[i](obj, attr, val)) return;
-    mojo_setattr(obj, attr, val);
 }
 
 /* ── Instances of compiled classes inside the GENERIC comparison paths ─────
@@ -28717,21 +25030,7 @@ static int64_t _struct_word_len(int64_t w, int *known)
         int64_t m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
         if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m);
     }
-    /* CPython's `object of type 'NAME' has no len()`, NAME the struct's
-     * class when the class table knows it (a registered class); the bare
-     * wording this raise has always used otherwise -- the runtime cannot
-     * name a static class it never registered. */
-    {
-        MojoClassRec *_sc = _class_find(mojo_read_type_tag_safe(w));
-        if (_sc && _sc->name) {
-            char msg[128];
-            snprintf(msg, sizeof msg, "object of type '%s' has no len()",
-                     _sc->name);
-            mojo_raise_type_error(msg);
-        } else {
-            mojo_raise_type_error((char *)"object has no len()");
-        }
-    }
+    mojo_raise_type_error((char *)"object has no len()");
     return 0;
 }
 
@@ -28948,13 +25247,17 @@ int64_t mojo_gen_handle_value(int64_t w)
  * `next(x)` where `x` is a word of unknown kind: a generator handle the run time has been told
  * about (`mojo_gen_note*`, `mojo_gen_call_with`, a dynamic call) is stepped one value; anything
  * else is not an iterator. StopIteration (or the default) when it is exhausted. */
+#define _MOJO_EXC_TAG_STOPITERATION 590612416
 int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
 {
     if (mojo_is_listiter(w)) {
         MojoListIter *it = (MojoListIter *)(intptr_t)w;
         if (it->pos >= mojo_list_len(it->l)) {
             if (has_default) return dflt;
-            mojo_exc_set_empty(_MOJO_EXC_TAG_STOPITERATION);
+            char *m = strdup("StopIteration");
+            mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
+            mojo_exc_msg_set(m);
+            mojo_exc_obj_set(m);
             mojo_raise();
             return 0;
         }
@@ -28969,7 +25272,10 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
     void *h = (void *)(intptr_t)w;
     if (!((bool (*)(void *))sg->resume)(h)) {
         if (has_default) return dflt;
-        mojo_exc_set_empty(_MOJO_EXC_TAG_STOPITERATION);
+        char *m = strdup("StopIteration");
+        mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
+        mojo_exc_msg_set(m);
+        mojo_exc_obj_set(m);
         mojo_raise();
         return 0;
     }

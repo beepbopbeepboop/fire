@@ -709,47 +709,6 @@ class TestLaunchArgTypes(unittest.TestCase):
         self.assertEqual(types[3][1], 'int32_t')
         self.assertEqual(types[3][3], 4)
 
-    def test_writable_mask_is_the_origin_not_the_c_type(self):
-        """`_mg_writable` must come from `LaunchArg.writable`.
-
-        `_mojo_type` maps `ImmutAnyOrigin` and `MutAnyOrigin` to the same
-        `float *`, so the emitted C type never carries `const`; a mask keyed
-        on `'const' in ctype` marked every buffer writable and the runtime
-        copied immutable buffers back. The three buffers here cover every
-        origin case: Immut (read-only), no origin (no promise made, so
-        writable) and Mut (writable) -- the correct mask is {0, 1, 1}, not
-        the {1, 1, 1} a C-type inference produces.
-        """
-        src = '''
-@gpu
-def k(a: UnsafePointer[Float32, ImmutAnyOrigin],
-      b: UnsafePointer[Float32],
-      c: UnsafePointer[Float32, MutAnyOrigin], n: Int):
-    tid = global_idx.x
-    if tid >= n:
-        return
-    c[tid] = a[tid] + b[tid]
-
-
-def run(n: Int):
-    k(n, n, n, n)
-'''
-        mod = parse(src)
-        types, count = dglue.launch_arg_types(mod[0].params)
-        c_text = dglue.emit_launch_wrappers({'k': (types, count)})
-        expected = [1 if a.writable else 0 for a in types if a.is_buffer]
-        self.assertEqual(expected, [0, 1, 1])
-        self.assertIn('static const uint8_t _mg_writable[] = {0, 1, 1};',
-                      c_text)
-        # The runtime indexes `_mg_writable` and `_mg_bufs` together, so a
-        # mask with a different number of entries than the packed-buffer
-        # table is a misdispatch rather than a cosmetic mismatch.
-        _mask = re.search(
-            r'static const uint8_t _mg_writable\[\] = \{([^}]*)\};', c_text)
-        self.assertIsNotNone(_mask)
-        self.assertEqual(len(_mask.group(1).split(',')),
-                         len([a for a in types if a.is_buffer]))
-
     def test_element_count_index_rejects_a_kernel_with_no_length(self):
         """A `float *` carries no length, so without one the host cannot copy
         results back. Silently copying back nothing would produce a program
@@ -866,49 +825,6 @@ int main(void) {
     return 0;
 }
 '''
-
-
-def _c_string_literal_value(ci: str, name: str) -> str:
-    """The text a C ``static const char *<name> = "..." "...";`` literal holds.
-
-    The emitter chunks long literals into adjacent C string pieces, so the
-    pieces are joined and then unescaped the way a C compiler would."""
-    m = re.search(re.escape(name) + r' =\s*((?:"(?:[^"\\]|\\.)*"\s*)+);', ci)
-    if m is None:
-        raise AssertionError(f'no string literal {name} in the generated .ci')
-    pieces = re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))
-    return ''.join(pieces).encode('latin-1').decode('unicode_escape')
-
-
-class TestNvidiaDeviceSidecarEmission(unittest.TestCase):
-    """`--gpu-target nvidia` puts PTX, not MSL, in the device sidecar.
-
-    The sidecar wraps whatever the module's device loop produced, so the loop
-    must pick the PTX emitter for the NVIDIA target. Before the fix it called
-    the Metal emitter unconditionally and the NVIDIA sidecar carried MSL text.
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        cls.ci = gctypes.compile_to_gimple(KERNEL_AND_CALLER, False,
-                                            'sidecar_nvidia.py', True, 'nvidia')
-
-    def test_ptx_is_embedded_as_the_device_source(self):
-        self.assertIn('_mg_ptx_source', self.ci)
-        self.assertNotIn('_mg_msl_source', self.ci)
-
-    def test_embedded_text_is_ptx_for_the_kernel_not_msl(self):
-        ptx = _c_string_literal_value(self.ci, '_mg_ptx_source')
-        self.assertIn('.target sm_', ptx)
-        self.assertIn('.entry vec_add(', ptx)
-        self.assertNotIn('metal_stdlib', ptx)
-        self.assertNotIn('kernel void', ptx)
-
-    def test_metal_target_still_embeds_msl(self):
-        ci = gctypes.compile_to_gimple(KERNEL_AND_CALLER, False,
-                                       'sidecar_metal.py', True, 'metal')
-        self.assertIn('_mg_msl_source', ci)
-        self.assertNotIn('_mg_ptx_source', ci)
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Metal is macOS-only')

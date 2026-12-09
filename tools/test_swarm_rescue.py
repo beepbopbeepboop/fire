@@ -15,6 +15,7 @@ outstanding work rebases to the master tip before it lands.
 Uses a temporary git tree and a temporary control registry (CONTROL_CTL_DIR), so the live registry
 and bugs/ are never read or written."""
 import json, os, subprocess, sys, tempfile
+from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import control as C
@@ -351,11 +352,10 @@ def test_helpers_unit(tmp):
         head = env.branch("work/x", paths=("tests/test_x.py", "src/y.py", "doc.md"))
         tests = T.branch_test_files("work/x")
         ok &= check("only the test file is offered", tests == ["tests/test_x.py"])
-        wt = os.path.join(tmp, "wt")
-        text = T.rescue_plan("work/x", 3, wt, "CODEGEN_foo", [docpath("CODEGEN_foo_v2")],
+        text = T.rescue_plan("work/x", 3, "/tmp/wt", "CODEGEN_foo", [docpath("CODEGEN_foo_v2")],
                              ["tests/test_x.py"], False)
         ok &= check("the plan names the branch, the commits and the worktree",
-                    "work/x" in text and "3 commit" in text and wt in text)
+                    "work/x" in text and "3 commit" in text and "/tmp/wt" in text)
         ok &= check("the plan names the evidence", "CODEGEN_foo_v2" in text and "tests/test_x.py" in text)
     finally:
         C.MAIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

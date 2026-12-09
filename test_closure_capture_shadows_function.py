@@ -47,11 +47,6 @@ before the closure is scanned — a property of the module ORDER of whatever
 closure is being compiled, so a single-module program cannot be relied on
 to reproduce it. Setting `func_return_types` directly states the
 precondition the bug needs and tests the decision that was actually wrong.
-
-Section 6 is the estimator twin of the same rule, tested the same way:
-`_quick_type` answering a call through a PARAMETER (`resolve` in
-`emit_resolve._pointer_projection_type`) from the same-named
-`imports.resolve` bare slot.
 """
 import os
 import sys
@@ -96,12 +91,7 @@ class _Ctx:
     def _resolve_type(self, ptype):
         return 'int64_t'
 
-    def _infer_return_type(self, body, func_def=None):
-        # `discover_closures` infers the lifted body's return with the
-        # FunctionDef in hand (closures.py:781); the stub collapses every
-        # type to int64_t either way, so the extra parameter is accepted
-        # and ignored. (It previously took only `body`, so this file
-        # raised TypeError before its first check ran.)
+    def _infer_return_type(self, body):
         return 'int64_t'
 
     def _struct_method_overload_ids(self, structdef):
@@ -203,49 +193,6 @@ check("inner_declared_name_is_not_captured",
       _captures(_OWN_LOCAL_SRC, 'outer', 'inner',
                 func_return_types=('shared', 'outer')) == [],
       f"got {_captures(_OWN_LOCAL_SRC, 'outer', 'inner', func_return_types=('shared', 'outer'))}")
-
-# ── 6. the estimator twin: a call through a parameter is not answered
-#       from a same-named function elsewhere in the TU ──
-#
-# `emit_resolve._pointer_projection_type(gen, value, resolve, seen)` binds
-# `ann = resolve(name, seen)` — a call through its own `resolve`
-# PARAMETER. `_quick_type`'s bare-call arm never asked whether the callee
-# name was a local, so in a whole-closure compile it answered
-# `func_return_types['resolve']` — imports.resolve's `ModuleEntry *` —
-# and that foreign pointer won the join for the `str | None` local `ann`
-# in `_infer_local_var_types` / `_prebound_local_ctypes`, refusing the
-# whole `emit_resolve` module. The emitter lowers a call through a local
-# as an fnptr box, so the box is the estimator's answer too. As in §1,
-# module order decides whether the collision fires end to end, so the
-# precondition (a `resolve` parameter in `var_types`, imports.resolve in
-# the bare slot) is stated directly.
-
-
-def _quick_type_of_resolve_call(var_types):
-    import fire_compiler as N
-    from gimple_codegen import GimpleGen
-    gen = GimpleGen()
-    gen.var_types = dict(var_types)
-    gen.func_return_types = {'resolve': 'ModuleEntry *'}
-    call = N.CallExpr(func=N.IdentExpr('resolve'),
-                      args=[N.IdentExpr('name')], kwargs=[])
-    return gen._quick_type(call)
-
-
-check("param_call_is_not_answered_from_a_same_named_function_elsewhere",
-      _quick_type_of_resolve_call({'resolve': 'int64_t'}) == 'int64_t',
-      f"got {_quick_type_of_resolve_call({'resolve': 'int64_t'})!r}")
-
-# `_infer_return_elem_type` seeds `var_types` FROM `func_return_types`
-# itself; an entry that merely echoes the bare slot must keep answering
-# it, or that scan goes blind to every callee it was seeded with.
-check("var_types_seeded_from_the_bare_slot_still_answers_the_call",
-      _quick_type_of_resolve_call({'resolve': 'ModuleEntry *'}) == 'ModuleEntry *',
-      f"got {_quick_type_of_resolve_call({'resolve': 'ModuleEntry *'})!r}")
-
-check("a_plain_call_with_no_local_binding_still_answers_from_the_slot",
-      _quick_type_of_resolve_call({}) == 'ModuleEntry *',
-      f"got {_quick_type_of_resolve_call({})!r}")
 
 
 if __name__ == '__main__':

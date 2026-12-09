@@ -62,20 +62,11 @@ reach it.
 
 WHAT `run` RETURNS, AND WHY IT IS THE STATUS WORD
 -------------------------------------------------
-`run` returns an `Int` so that `r = asyncio.run(coro)` is a field access through
-a one-field struct — the receiver IS its field.  CPython's `asyncio.run`
-returns the coroutine's VALUE, not `None` and not an exit status:
-`asyncio.run(c())` with `c` returning 7 gives 7.  The model's one word is that
-value, and the struct's field is called `exitcode` because that is how this
-tree's sources read it; the admitted contract is about the value CPython
-returns, which is what the `truth` group measures.
-
-WHAT `create_task` RETURNS
---------------------------
-CPython returns an `asyncio.Task` object.  This model's one-word answer is its
-OWN handle for the task, not CPython's object: the contract says the coroutine
-is scheduled, and the handle word is the model's, which is the fact the `truth`
-group measures (a `Task` is not an integer).
+`run` returns an `Int` (the exit status) so that `r = asyncio.run(coro)` is a
+field access through a one-field struct — the receiver IS its field.  CPython's
+`asyncio.run` returns `None`; a one-field struct carries only the status word
+here, which matches how this tree uses it. The admitted contract still delivers
+the child's exit status word in the struct's field.
 
 WHAT A CALL ACTUALLY DOES AT RUN TIME
 -------------------------------------
@@ -203,13 +194,13 @@ def _admitted(what: str) -> int:
     return 0
 
 
-@admitted("the coroutine runs to completion and the answer is the value it returns, where a coroutine returning 0 is the ordinary success")
+@admitted("the child coroutine runs to completion and returns its exit status")
 def run(coro) -> int:
-    """`asyncio.run(coro)`: run a coroutine, wait, report its value.
+    """`asyncio.run(coro)`: run a coroutine, wait, report its status.
 
-    Returns the coroutine's value as an `int` wrapped in a one-field struct so
-    that `r.exitcode` field access works. CPython returns the coroutine's value
-    itself (a coroutine returning 7 gives 7), which is what the contract states.
+    Returns an `int` (the exit status) wrapped in a one-field struct so that
+    `r.exitcode` field access works. The admitted answer is the status word
+    wrapped in that struct shape so that `r.exitcode` field access works.
     """
     rc = _admitted("asyncio.run")
     return rc
@@ -224,11 +215,10 @@ def sleep(delay) -> int:
     return _admitted("asyncio.sleep")
 
 
-@admitted("the coroutine is scheduled on the running loop, and the answer is this model's handle word rather than CPython's Task object")
+@admitted("the task is scheduled and returns a handle")
 def create_task(coro) -> int:
     """`asyncio.create_task(coro)`: schedule a coroutine.
 
-    CPython returns an `asyncio.Task`; this model answers with its own handle
-    word. The contract says the scheduling, which is the host fact assumed.
+    Returns an admitted task handle (a positive integer).
     """
     return _admitted("asyncio.create_task")

@@ -58,7 +58,6 @@ library answer for the second row's source.
 import argparse
 import os
 import platform
-import re
 import shutil
 # `subprocess` was imported here and read NOTHING through it. A dead import
 # blocks a file on the formal path for exactly the reason an absent module
@@ -251,58 +250,27 @@ def test_no_unrecorded_x86_64_failures(rows):
           "and the filing that owns it:\n    " + "\n    ".join(bad))
 
 
-STATUS_CONVENTION_MODULE = "hoststatus.mojo"
-
-# The two ways a host docstring states the ONE failure convention this path has
-# (`hoststatus.mojo`: 0 on success, -1 on failure).  A PREDICATE is not a
-# status — `json.valid` and the path tests answer 1/0 — which is why this is a
-# phrase and not a bare `0`/`-1`.
-STATUS_WORDING = re.compile(r"0 on success|-1 on failure")
-
-
-def status_citation_violations(source_texts):
-    """`rel` names, from `(rel, text)` pairs, that state a status uncited.
-
-    The wording OBLIGES a citation of `hoststatus.mojo`, the module that states
-    the convention, so that a reader who lands on one of these docstrings can
-    find the rule: either the module-level `Status convention: hoststatus.mojo.`
-    line the migrated host modules carry, or a per-docstring
-    `(hoststatus.mojo)`.  "hoststatus" anywhere in the file is the citation —
-    both spellings contain it, and this check is about discoverability rather
-    than about a particular sentence.
-
-    This is a function rather than the body of the property below so the rule
-    can be exercised without building 32 modules: the fast test in
-    `test_formal_hoststatus_citations.py` pins it on synthetic sources and on
-    the real corpus.  The rule has no exemption list — `os/_syscalls.mojo` was
-    exempt while its header did not state the convention, and it does, so that
-    row is gone.
-    """
-    bad = []
-    for rel, text in source_texts:
-        if rel == STATUS_CONVENTION_MODULE:
-            continue  # the convention module itself states the rule
-        if STATUS_WORDING.search(text) and "hoststatus" not in text:
-            bad.append(rel)
-    return bad
-
-
-def hostmod_sources():
-    """`(rel, text)` for every host module — the rule's whole subject."""
-    out = []
-    for rel, full in hostmod_modules():
-        with open(full, encoding="utf-8") as f:
-            out.append((rel, f.read()))
-    return out
-
-
 def test_status_docs_cite_hoststatus(rows):
     """Host status convention is discoverable and hoststatus.mojo is well-formed."""
-    bad = status_citation_violations(hostmod_sources())
+    import re
+
+    bad = []
+    for rel, full in hostmod_modules():
+        try:
+            with open(full) as f:
+                text = f.read()
+        except Exception:
+            continue
+        if rel == "hoststatus.mojo":
+            continue  # the convention module itself
+        if rel == os.path.join("os", "_syscalls.mojo") or rel == "os/_syscalls.mojo":
+            continue  # wrappers go through libc; not migrated
+        if re.search(r"0 on success|-1 on failure", text):
+            if "hoststatus" not in text:
+                bad.append(f"{rel}: has status wording without hoststatus citation")
     check(not bad,
           "files with '0 on success' or '-1 on failure' must cite hoststatus:\n    "
-          + "\n    ".join(f"{rel}: has status wording without hoststatus citation"
-                          for rel in bad))
+          + "\n    ".join(bad))
 
     # hoststatus.mojo must define exactly status_ok and status_err
     hoststatus_path = os.path.join(HOSTMODS, "hoststatus.mojo")

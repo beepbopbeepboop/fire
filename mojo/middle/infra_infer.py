@@ -9,9 +9,8 @@ from __future__ import annotations
 from __future__ import annotations
 from fire_compiler import _ann_absent
 import dataclasses
-import os
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _as_lambda_node, _sms_key
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _sms_key
 import regex_compile
 import mlir
 import ownership_destruct
@@ -63,17 +62,6 @@ def _type_of(gen, name: str) -> str:
     # view every expression-type consumer still needs.
     return gimple_ctypes._elem_name(gen.var_types.get(name, 'int64_t'))
 
-def _is_stdlib_source(gen) -> bool:
-    """True when the module being compiled is a file under STDLIB_PATH (the
-    same prefix test `closures.py` uses to tell a stdlib file from a user's)."""
-    import module_loader as _ml
-    _path = getattr(gen, '_current_filename', '') or ''
-    if not _path:
-        return False
-    _pfx = os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
-    return os.path.abspath(str(_path)).startswith(_pfx)
-
-
 def _resolve_type(gen, ann: str | None) -> str:
     if ann == '_MojoFloat8Value':
         return 'int64_t'
@@ -99,32 +87,6 @@ def _resolve_type(gen, ann: str | None) -> str:
                 if not _ann_s:
                     break
             ann = _ann_s
-    # Scope of the generic-struct annotation materializer. It is for a USER
-    # module's own annotations (`def read(b: Box[Int])` where `Box` is the
-    # program's generic struct): without it the parameter erased to `int64_t`
-    # and `b.get()` read a dict-shaped fallback, so the program printed 0 with
-    # exit 0. A STDLIB source keeps `_mojo_type`'s answer: its annotations name
-    # imported generic structs whose elaboration is not part of that module's
-    # contract, and materializing them there recurses — measured:
-    # build_stdlib_dylib's module compile -> _resolve_type -> elaborate ->
-    # instantiate -> a nested module compile -> _resolve_type again, without
-    # end, on `import re`.
-    #
-    # The ERASED fat-pointer family (`Span`, `ImmSpan`, `MutSpan`,
-    # `StringSlice`) is also left alone: its mentions stay the builtin `Span *`
-    # C type, and the instance is recorded as a receiver by
-    # funcs_shared._erased_note_param_instance (decision A). Materializing it
-    # here turned `sort`'s `span: Span[T, origin]` into a struct pointer and
-    # the prelude sort printed its input unchanged.
-    if (isinstance(ann, str) and '[' in ann
-            and not _is_stdlib_source(gen)
-            and not any(re.search(r'(?<![\w.])' + _f + r'\s*\[', ann)
-                        for _f in gimple_ctypes.ERASED_SPAN_STRUCTS)):
-        _mg = getattr(gen, '_materialize_generic_struct_mentions', None)
-        if _mg is not None:
-            _mat = _mg(ann)
-            if _mat != ann:
-                ann = _mat
     # Cross-module collision, local-first: when THIS module defines a struct
     # under `ann`'s bare name and that struct is the collision LOSER (its C
     # name is qualified — recorded in `_local_cname_map`), a bare annotation
@@ -399,13 +361,6 @@ def _has_bytes_destination_param_slice(nodes: list, param_name: str,
         elif isinstance(node, WithStmt) and _has_bytes_destination_param_slice(node.body, param_name, bytes_vars):
             return True
     return False
-
-
-def _is_parser_dataclass_struct(name: str) -> bool:
-    """`funcs_shared._is_parser_dataclass_name`, imported at the use site: funcs_shared
-    imports this tier at its own top level, so a module-level import here is a cycle."""
-    import mojo.middle.funcs_shared as _fs
-    return _fs._is_parser_dataclass_name(name)
 
 
 def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
@@ -1344,7 +1299,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
         and list(getattr(func, 'decorators', None) or []) == ['classmethod'])
     # For each parameter without a type annotation, infer from usage
     for pname, ptype in func.params:
-        if _ann_absent(ptype):
+        if ptype is None:
             if _is_classmethod and pname == (func.params[0][0]
                                              if func.params else None):
                 inferred[pname] = 'int64_t'
@@ -1644,7 +1599,6 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 or pname in getattr(func, '_ptr_forwarded', ())):
                             _os_path_arg = True
                         _fallback = 'MojoList *'
-                        _iter_list_guess = False
                         # SUBSCRIPT-ONLY evidence (`return s[-1]`,
                         # `sorted(xs, key=lambda w: w[-1:])`) pins no kind
                         # either: the same source shape is a list element read
@@ -1681,23 +1635,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # list / dict keys / set / str / bytes decided at
                             # run time) and the committed signature is the
                             # kind-neutral word every caller hashes identically.
-                            # Direct attribute reads (both are declared in
-                            # GimpleGen.__init__): a `getattr(gen, 'do_imports', True)`
-                            # answers its DEFAULT in the self-hosted binary, which kept
-                            # the list guess for every iteration-only parameter of a
-                            # single-unit compile (`def f(values): for v in values:`
-                            # became `MojoList *` where the reference commits the
-                            # kind-neutral `int64_t` word).
-                            _imports_on: bool = gen.do_imports or gen.link_imports
-                            if _sub_only or not _imports_on:
+                            if _sub_only or not (getattr(gen, 'do_imports', True)
+                                                 or getattr(gen, 'link_imports', False)):
                                 # Keep the kind-neutral word (see the two
                                 # comments above for which evidence is enough).
                                 _fallback = None
-                            elif is_iterated and not _has_method_use:
-                                # The list guess is KEPT here, on iteration-only
-                                # evidence under `do_imports`/`link_imports`. It
-                                # is not proof of a list (see the record below).
-                                _iter_list_guess = True
                         # Three statements, not one `a.get(k) or b.get(k) or (x if c else
                         # None)` chain: a `.get` with no default on an unnamed value domain is
                         # the boxed read (a miss is the None BOX), while the ternary's `None`
@@ -1711,21 +1653,6 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _anchor = _rebound_param_containers(gen, func).get(pname)
                         if not _anchor and _os_path_arg:
                             _anchor = 'char *'
-                        if _iter_list_guess and not _anchor:
-                            # The iteration-only list guess is the whole answer:
-                            # record it for `_gmh_demote_unproven_iteration_lists`.
-                            # A `dict[str, list[str]]` read by membership then
-                            # index, written by `append`: the earlier
-                            # `hasattr(...)` gate plus `.setdefault(k, set()).add(v)`
-                            # recorded nothing in the self-hosted binary, so no
-                            # iteration-only parameter was ever demoted back to
-                            # the kind-neutral word and every one stayed
-                            # `MojoList *`. (`gen._iter_list_guess` is always
-                            # declared by GimpleGen's module setup.)
-                            _igk: str = _as_str(func.name)
-                            if _igk not in gen._iter_list_guess:
-                                gen._iter_list_guess[_igk] = []
-                            gen._iter_list_guess[_igk].append(_as_str(pname))
                         if _anchor or _fallback is not None:
                             inferred[pname] = _anchor or _fallback
 
@@ -1849,7 +1776,9 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # that very struct (the self-host case, where the
                             # AST nodes ARE the program).
                             _sn_s = _as_str(sname)
-                            if (_is_parser_dataclass_struct(_sn_s)
+                            _sn_cls = getattr(gimple_ctypes, _sn_s, None)
+                            if (isinstance(_sn_cls, type)
+                                    and gimple_ctypes.dataclasses.is_dataclass(_sn_cls)
                                     and _sn_s not in getattr(gen, '_local_struct_names', ())):
                                 continue
                             matches.append(_sn_s)
@@ -2390,16 +2319,6 @@ def param_tagged_defaults(func, names: set[str]) -> dict:
     return out
 
 
-def record_none_defaults(gen, key: str, func, defaults: dict) -> None:
-    """Flag, in `gen._param_none_defaults`, each parameter of `func` (callee
-    `key`) among `defaults` whose declared default is the literal `None`."""
-    for _pn in defaults:
-        if gimple_exprtypes.is_none_literal_expr(
-                _as_dict(getattr(func, 'param_defaults', None) or {}).get(
-                    _as_str(_pn).lstrip('*'))):
-            gen._param_none_defaults[_as_str(key) + '\x1f' + _as_str(_pn)] = 1
-
-
 def param_default_none_names(gen, func, func_key: str = None) -> set:
     """The UNANNOTATED parameters of `func` that must hold the TAGGED word.
 
@@ -2727,7 +2646,7 @@ def param_none_test_names(gen, func) -> set:
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             _untyped.add(_pn)
     if not _untyped:
         return out
@@ -2740,7 +2659,7 @@ def param_none_test_names(gen, func) -> set:
                         and _as_str(_a.name) in _untyped \
                         and (isinstance(_b, gimple_ctypes.NoneLiteral)
                              or (isinstance(_b, gimple_ctypes.IdentExpr)
-                                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(_b.name)))):
+                                 and _as_str(_b.name) == 'None')):
                     _none_tested.add(_as_str(_a.name))
         elif isinstance(_n, gimple_ctypes.MemberExpr) \
                 and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
@@ -2768,11 +2687,6 @@ _KIND_NEUTRAL_NONE_OPS = ('is', 'is not', '==', '!=')
 
 
 def param_kind_test_names(gen, func) -> set:
-    return _param_kind_test_names_of(
-        list(getattr(func, 'params', None) or []), list(getattr(func, 'body', None) or []))
-
-
-def _param_kind_test_names_of(_params: list, _body0: list) -> set:
     """UNANNOTATED parameter names that the body only ever asks the KIND of:
     `isinstance(x, T)` or `type(x)`.
 
@@ -2794,32 +2708,19 @@ def _param_kind_test_names_of(_params: list, _body0: list) -> set:
     included and nothing changes for it."""
     out: set = set()
     _untyped: set = set()
-    for _p in _params:
+    for _p in (getattr(func, 'params', None) or []):
         _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             _untyped.add(_pn)
     if not _untyped:
         return out
-    _body = _body0
-    # Identity-free bookkeeping: per-name COUNTS of every reference to an
-    # untyped name and of every neutral reference, not `id()`-keyed sets. The
-    # id-keyed version marked `x` in `type(x)` as neutral, but the later bare
-    # check did not find that node's id among the allowed ids on the
-    # self-hosted path, so `x` was disqualified and the callback-kind table
-    # stayed empty (funcs/34: `seen.append(type(x).__name__)`). A count needs
-    # no node identity across two walks.
+    _body = getattr(func, 'body', None) or []
     _tested: set = set()
-    _refs: dict = {}
-    _neutral: dict = {}
+    _allowed: dict = {_pn: set() for _pn in _untyped}
     for _n in gimple_exprtypes._walk_ast(_body):
-        if isinstance(_n, gimple_ctypes.IdentExpr):
-            _in = _as_str(_n.name)
-            if _in in _untyped:
-                _refs[_in] = _refs.get(_in, 0) + 1
-            continue
         if isinstance(_n, gimple_ctypes.CallExpr) \
                 and isinstance(_n.func, gimple_ctypes.IdentExpr):
             _fname = _as_str(_n.func.name)
@@ -2828,51 +2729,62 @@ def _param_kind_test_names_of(_params: list, _body0: list) -> set:
                 _a0 = _args[0]
                 if isinstance(_a0, gimple_ctypes.IdentExpr) \
                         and _as_str(_a0.name) in _untyped:
-                    _an0 = _as_str(_a0.name)
-                    _tested.add(_an0)
-                    _neutral[_an0] = _neutral.get(_an0, 0) + 1
+                    _tested.add(_as_str(_a0.name))
+                    _allowed[_as_str(_a0.name)].add(id(_a0))
             elif _fname == 'type' and _args:
                 _a0 = _args[0]
                 if isinstance(_a0, gimple_ctypes.IdentExpr) \
                         and _as_str(_a0.name) in _untyped:
-                    _an0 = _as_str(_a0.name)
-                    _tested.add(_an0)
-                    _neutral[_an0] = _neutral.get(_an0, 0) + 1
+                    _tested.add(_as_str(_a0.name))
+                    _allowed[_as_str(_a0.name)].add(id(_a0))
             elif _fname in _KIND_NEUTRAL_CALLS:
-                for _ai in range(len(_args)):
-                    _a = _args[_ai]
+                for _a in _args:
                     if isinstance(_a, gimple_ctypes.IdentExpr) \
                             and _as_str(_a.name) in _untyped:
-                        _an = _as_str(_a.name)
-                        _neutral[_an] = _neutral.get(_an, 0) + 1
+                        _allowed[_as_str(_a.name)].add(id(_a))
         elif isinstance(_n, gimple_ctypes.BinaryOp) \
                 and _as_str(_n.op) in _KIND_NEUTRAL_NONE_OPS:
             _other_none = (isinstance(_n.left, gimple_ctypes.NoneLiteral)
                            or isinstance(_n.right, gimple_ctypes.NoneLiteral))
             if _other_none:
-                _sides = [_n.left, _n.right]
-                for _si in range(2):
-                    _a = _sides[_si]
+                for _a in (_n.left, _n.right):
                     if isinstance(_a, gimple_ctypes.IdentExpr) \
                             and _as_str(_a.name) in _untyped:
-                        _an = _as_str(_a.name)
-                        _neutral[_an] = _neutral.get(_an, 0) + 1
+                        _allowed[_as_str(_a.name)].add(id(_a))
         elif isinstance(_n, gimple_ctypes.UnaryOp) \
                 and _as_str(_n.op) == 'not' \
                 and isinstance(_n.operand, gimple_ctypes.IdentExpr) \
                 and _as_str(_n.operand.name) in _untyped:
-            _an = _as_str(_n.operand.name)
-            _neutral[_an] = _neutral.get(_an, 0) + 1
+            _allowed[_as_str(_n.operand.name)].add(id(_n.operand))
     if not _tested:
         return out
-    # A name is disqualified when ANY of its references is not a neutral
-    # position (a truthiness use, an arithmetic operand, a call's callee, a
-    # subscript base, ...): the flat walk counts all of them, and only the
-    # neutral positions were counted in `_neutral`.
+    # Every OTHER reference disqualifies the name. A truthiness position is a
+    # bare `x` as a statement value / return value / if test; those nodes are
+    # IdentExprs the loop above did not mark, so they are recognised here by
+    # their parent-shaped absence — the one place that knows is the walker,
+    # so a bare IdentExpr counts as a truthiness use unless it is a CALL
+    # argument or a member/subscript base (which the neutral arms above have
+    # already excluded by not marking them).
     _disq: set = set()
-    for _pn in _untyped:
-        if _refs.get(_pn, 0) != _neutral.get(_pn, 0):
-            _disq.add(_pn)
+    _bare: set = set()
+    for _n in gimple_exprtypes._walk_ast(_body):
+        if isinstance(_n, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.name) in _tested \
+                and id(_n) not in _allowed[_as_str(_n.name)]:
+            _bare.add(id(_n))
+    for _n in gimple_exprtypes._walk_ast(_body):
+        if not (isinstance(_n, gimple_ctypes.IdentExpr)
+                and id(_n) in _bare):
+            continue
+        # `_walk_ast` is flat, so a parent is reconstructed by the shapes a
+        # value use takes. The neutral positions were pre-marked; anything
+        # that is not a plain truthiness/return/if-test node disqualifies.
+        _disq.add(_as_str(_n.name))
+    # A disqualifying use is any unmarked reference that is NOT the whole
+    # expression of a truthiness position. Since the flat walk cannot tell
+    # the parent, the safe direction is a full disqualification whenever an
+    # unmarked reference exists at all — the corpus case (`x` used only in
+    # `isinstance`) has none.
     for _pn in _tested:
         if _pn in _disq:
             continue
@@ -2982,27 +2894,6 @@ def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
     return out - _bad
 
 
-def kwonly_param_names(fd) -> set:
-    """The KEYWORD-ONLY parameter names of a `FunctionDef` (or method node).
-
-    `def f(w, *, h=1)` AND every parameter after a `*args` (`def g(*parts,
-    sep=" ")`) are keyword-only in Python, while the parser's own `kwonly` list
-    records only the bare-star spelling. Free functions and methods both
-    register their set with this, so the two tables cannot disagree."""
-    _kw_set = set()
-    for _kn in (getattr(fd, 'kwonly', None) or []):
-        _kw_set.add(_as_str(_kn))
-    _after_star = False
-    for _kpn, _kpt in (fd.params or []):
-        _kpn_s = _as_str(_kpn)
-        if _kpn_s.startswith('*'):
-            _after_star = True
-            continue
-        if _after_star:
-            _kw_set.add(_kpn_s)
-    return _kw_set
-
-
 def param_boxed_names(gen, func, func_key: str = None,
                      include_forwarded: bool = True) -> set:
     """The parameter names of `func` that need the tagged word: an
@@ -3024,18 +2915,11 @@ def param_boxed_names(gen, func, func_key: str = None,
         if _pn.startswith('*'):
             continue
         _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann_absent(_ann):
+        if _ann is None:
             try:
                 _conf = untyped_param_mixed_kinds(gen, _pn, body)
             except Exception:
                 _conf = None
-        elif _pn in (getattr(func, '_mojo_dynamic_params', None) or ()):
-            # A DYNAMIC-word parameter of a moved generator (`coro._lower_
-            # escaping_generators` stamps these): the caller must keep the box a
-            # bool or str capture arrives in, or `mojo_unbox_plain` flattens a
-            # `False` to the integer 0 before the callee can print it.
-            out.add(_pn)
-            continue
         else:
             try:
                 _ann_ct = gen._resolve_type(_ann)
@@ -3055,16 +2939,6 @@ def param_boxed_names(gen, func, func_key: str = None,
     if include_forwarded:
         out |= forwarded_param_names(gen, func)
     return out
-
-def _lambda_param_names(lam) -> list:
-    """`[(name, None), ...]` for a LambdaExpr's parameters, read by index:
-    each entry is a `(pname, default)` 2-tuple (fire_compiler.LambdaExpr)."""
-    out = []
-    for _li in range(len(lam.params or [])):
-        _lp = lam.params[_li]
-        out.append((_as_str(_lp[0]), None))
-    return out
-
 
 def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
     """Which of a function's PARAMETERS receive a first-class callable whose
@@ -3086,36 +2960,31 @@ def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
     _pn_by_fn: dict = {}
     for s in all_functions:
         if isinstance(s, gimple_ctypes.FunctionDef):
-            _fd = _as_funcdef_node(s)
             _names = []
-            # Index-based, NOT `for _p in ...` plus tuple unpacking: the
-            # parameter entries are 2-tuples and the self-hosted compiler
-            # boxes names read out of unpacked pairs (see _lambda_param_names).
-            for _pi in range(len(_fd.params or [])):
-                _p = _fd.params[_pi]
+            for _p in (getattr(s, 'params', None) or []):
                 _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
                 _names.append(_pn)
-            _pn_by_fn[_as_str(_fd.name)] = _names
+            _pn_by_fn[_as_str(s.name)] = _names
     out: dict = {}
     for _n in gimple_exprtypes._walk_ast(list(module_stmts or [])):
         if not (isinstance(_n, gimple_ctypes.CallExpr)
                 and isinstance(_n.func, gimple_ctypes.IdentExpr)):
             continue
-        _cn = _as_callexpr_node(_n)
-        _fname = _as_str(_as_ident_node(_cn.func).name)
+        _fname = _as_str(_n.func.name)
         _pnames = _pn_by_fn.get(_fname)
         if not _pnames:
             continue
-        _args = list(getattr(_cn, 'args', None) or [])
+        _args = list(getattr(_n, 'args', None) or [])
         for _j in range(min(len(_args), len(_pnames))):
             _an = _args[_j]
             if not isinstance(_an, gimple_ctypes.LambdaExpr):
                 continue
-            _lam = _as_lambda_node(_an)
-            # The params and body go straight in: building a synthetic `FunctionDef(...)` here came
-            # back as the null word in the compiled compiler (`func=0` reached the callee), so the
-            # callback-kind table was always empty (funcs/34).
-            _kt = _param_kind_test_names_of(_lambda_param_names(_lam), [_lam.body])
+            _syn = gimple_ctypes.FunctionDef(
+                name='<callback>',
+                params=[(_as_str(_p), None) for _p, _pd in (_an.params or [])],
+                return_type=None,
+                body=[gimple_ctypes.ReturnStmt(value=_an.body, line=0, col=0)])
+            _kt = param_kind_test_names(gen, _syn)
             if not _kt:
                 continue
             _param = _pnames[_j]
@@ -3335,12 +3204,7 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
     bare `return` contributes `None` there, keeping the two lists aligned."""
     for node in stmts:
         if isinstance(node, gimple_ctypes.ReturnStmt):
-            # `ReturnStmt.value` is an untyped `object` field: a bare `return` (or
-            # `return None`) reads back as the erased word 0 on the self-hosted
-            # path, where `is None` is unreliable (see `_is_none_return_arm`).
-            # Truthiness of an AST node is identity (no node defines __bool__ or
-            # __len__), so `not` is the same answer on both paths.
-            acc.append('void' if not node.value else gen._quick_type(node.value))
+            acc.append('void' if node.value is None else gen._quick_type(node.value))
             if arms is not None:
                 arms.append(node.value)
         elif isinstance(node, gimple_ctypes.IfStmt):
@@ -3449,7 +3313,7 @@ def _is_none_return_arm(node) -> bool:
     pointer arm is the ordinary nullable-pointer shape, and widening it to a
     boxed word would change the signature of every function that has an early
     `return None`."""
-    if not node:
+    if node is None:
         return True
     if isinstance(node, gimple_ctypes.NoneLiteral):
         return True
@@ -3977,7 +3841,7 @@ def _returned_param_containers(func) -> dict[str, str]:
         return {}
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if _ann_absent(ptype) and not pname.startswith('*') \
+        if ptype is None and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
@@ -4022,7 +3886,7 @@ def _rebound_param_containers(gen, func) -> dict[str, str]:
     recorded here, because no single container type describes it."""
     names = set()
     for pname, ptype in (getattr(func, 'params', None) or []):
-        if _ann_absent(ptype) and not pname.startswith('*') \
+        if ptype is None and not pname.startswith('*') \
                 and _as_str(pname) not in ('self', 'cls'):
             names.add(_as_str(pname))
     if not names:
@@ -4812,14 +4676,6 @@ def _prepass_list_elem(gen, elements) -> str | None:
         return None
     types = []
     for e in elements:
-        if isinstance(e, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-            # A ROW: this literal's element is itself a container, so its
-            # element type is `MojoList *`. The row's OWN slots are the row's
-            # elements, not this list's (`[(it, it + "!") for it in items]`
-            # answered the slots' `char *`, so a caller iterating the list read
-            # each row as a string).
-            types.append('MojoList *')
-            continue
         le = gen._quick_container_elem(e)
         types.append(le if le is not None else gen._quick_type(e))
     return gimple_ctypes.TypeLattice.join_all(types) if types else 'int64_t'
@@ -5392,121 +5248,19 @@ def _build_analysis_structs(stmts: list) -> dict:
                 counts[_ial] = 2
     out = {}
     for s in stmts:
-        if not isinstance(s, StructDef) or counts.get(s.name) != 1:
-            continue
-        table = struct_method_table(s)
-        if table is not None:
-            out[s.name] = table
-    return out
-
-def struct_method_table(s: StructDef):
-    """The analysable method table of ONE `StructDef`, `{method name: FunctionDef}`,
-    or None when the struct is not analysable at all: it has a base class (an
-    inherited method is not in its own list) or defines `__new__` (which may
-    return an existing object). The caller has already established that the
-    name is unambiguous. Shared by `_build_analysis_structs` (this module's own
-    structs) and the imported-struct fallback in `emit_infra`, so the two agree
-    on what a method table is."""
-    if s.bases:
-        return None
-    # Typed `dict[str, int]` and `in` + indexed read: `.get()` on an untyped
-    # dict answers a truthy box on a miss in the compiled compiler.
-    mcounts: dict[str, int] = {}
-    for _m0 in s.methods:
-        m = _as_funcdef_node(_m0)
-        _mn: str = _as_str(m.name)
-        if _mn in mcounts:
-            mcounts[_mn] = mcounts[_mn] + 1
-        else:
-            mcounts[_mn] = 1
-    if '__new__' in mcounts:
-        return None
-    table = {}
-    for _m1 in s.methods:
-        m = _as_funcdef_node(_m1)
-        _mn2: str = _as_str(m.name)
-        if (mcounts[_mn2] == 1 and m.params and not m.decorators
-                and not m.is_async and not m.is_generator):
-            table[m.name] = m
-    return table
-
-def _fn_def_returns_closure(fn) -> bool:
-    """Does this one `FunctionDef` hand back a closure on every `return`:
-    a nested `def` of its own body by name, or a `lambda`? The FunctionDef
-    twin of `cpp_core._cpp_fn_returns_closure` (which resolves a module
-    function by name through `_analysis_funcs`): `@staticmethod` /
-    `@classmethod` are admissible here (a factory METHOD is the shape
-    `CbWrap.create_cb_wrapper` takes), any other decorator is not."""
-    if fn is None or getattr(fn, 'is_generator', False) or getattr(fn, 'is_async', False):
-        return False
-    if getattr(fn, 'comptime_params', None):
-        return False
-    for _d in (getattr(fn, 'decorators', None) or []):
-        _dn = None
-        if isinstance(_d, str):
-            _dn = _d
-        elif isinstance(_d, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)):
-            _dn = getattr(_d, 'name', None) or getattr(_d, 'member', None)
-        elif getattr(_d, 'func', None) is not None:
-            _f = _d.func
-            _dn = getattr(_f, 'name', None) or getattr(_f, 'member', None)
-        if _as_str(_dn) not in ('staticmethod', 'classmethod'):
-            return False
-    nested = set()
-    for n in gimple_exprtypes._walk_ast(fn.body):
-        if isinstance(n, gimple_ctypes.FunctionDef) and n is not fn:
-            nested.add(n.name)
-    rets = []
-    for n in gimple_exprtypes._walk_own_body(fn.body):
-        if isinstance(n, gimple_ctypes.ReturnStmt):
-            rets.append(n)
-    if not rets:
-        return False
-    for r in rets:
-        v = r.value
-        if isinstance(v, gimple_ctypes.LambdaExpr):
-            continue
-        if isinstance(v, gimple_ctypes.IdentExpr) and v.name in nested:
-            continue
-        return False
-    return True
-
-def _build_closure_returning_methods(stmts: list) -> dict:
-    """`{(struct name, method name): FunctionDef}` for struct methods whose
-    every call hands back a closure (see `_fn_def_returns_closure`). The
-    method-level twin of `_build_analysis_funcs`' plain-function table,
-    WITHOUT its `self`-parameter / undecorated restrictions: a
-    `@staticmethod` factory has neither, and `_build_analysis_structs`
-    therefore never lists it. A name is included only when the struct and
-    the method are each defined exactly once in the module, so a call
-    `S.m(...)` / `obj.m(...)` (obj's struct known) provably reaches that
-    body; anything else is absent, the conservative default."""
-    counts = {}
-    for n in gimple_exprtypes._walk_ast(stmts):
-        if isinstance(n, (FunctionDef, StructDef)):
-            counts[n.name] = counts.get(n.name, 0) + 1
-        elif isinstance(n, FromImportStmt):
-            for _fip in (getattr(n, 'name_alias_strs', None) or []):
-                counts[gimple_ctypes._fi_name(_fip)] = 2
-                _al = gimple_ctypes._fi_alias(_fip)
-                if _al:
-                    counts[_al] = 2
-        elif isinstance(n, ImportStmt):
-            _ial = getattr(n, 'alias', None)
-            if _ial:
-                counts[_ial] = 2
-    out = {}
-    for s in stmts:
-        if not isinstance(s, StructDef) or counts.get(s.name) != 1:
+        if not isinstance(s, StructDef) or counts.get(s.name) != 1 or s.bases:
             continue
         mcounts = {}
         for m in s.methods:
             mcounts[m.name] = mcounts.get(m.name, 0) + 1
+        if '__new__' in mcounts:
+            continue
+        table = {}
         for m in s.methods:
-            if mcounts.get(m.name) != 1:
-                continue
-            if _fn_def_returns_closure(m):
-                out[(s.name, m.name)] = m
+            if (mcounts.get(m.name) == 1 and m.params and not m.decorators
+                    and not m.is_async and not m.is_generator):
+                table[m.name] = m
+        out[s.name] = table
     return out
 
 def _build_fresh_returning(funcs: dict, structs: dict = None) -> set:
@@ -5559,43 +5313,6 @@ def _compute_owned_free_candidates(fn, funcs: dict = None, structs: dict = None)
         # freeing anything for this function instead (today's pre-existing
         # leak, unchanged) rather than raise through gen_func.
         return set()
-
-def _compute_str_accumulators(fn) -> set:
-    """The owned string accumulators of `fn` (ownership_destruct.analyze_str_
-    accumulators: a string local built up by `x = x + e` whose previous value
-    the reassignment may free), or an empty set if `fn` is not eligible. Same
-    fail-open contract as its siblings: an analysis error keeps today's leak
-    and never a free."""
-    if not _is_free_eligible_function(fn):
-        return set()
-    try:
-        return ownership_destruct.analyze_str_accumulators(fn)
-    except Exception:
-        return set()
-
-def _compute_exc_free_names(fn) -> set:
-    """The handler-bound names of `fn` whose exception object may be freed at
-    the handler's fall-through exit (ownership_destruct.analyze_exc_bindings),
-    or an empty set if `fn` is not eligible. Same fail-open contract as its
-    siblings: an analysis error keeps today's leak and never a free."""
-    if not _is_free_eligible_function(fn):
-        return set()
-    try:
-        return ownership_destruct.analyze_exc_bindings(fn)
-    except Exception:
-        return set()
-
-def _compute_exc_free_bare(fn) -> list:
-    """The `exc_handler_key`s of `fn`'s nameless handlers (bare `except:` / typed with
-    no `as`) whose exception object may be freed at fall-through
-    (ownership_destruct.analyze_bare_exc_handlers), or an empty list if `fn`
-    is not eligible. Same fail-open contract as its siblings."""
-    if not _is_free_eligible_function(fn):
-        return []
-    try:
-        return ownership_destruct.analyze_bare_exc_handlers(fn)
-    except Exception:
-        return []
 
 def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs: dict = None) -> set:
     """The locals of `fn` that are owned by a LOOP BODY rather than the whole

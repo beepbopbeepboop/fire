@@ -137,26 +137,6 @@ def module_body_functions(functions: list) -> list:
             if getattr(f, MODULE_BODY_TAG, False) is True]
 
 
-def load_time_module_bodies(functions: list, emit_startup: bool) -> list:
-    """The module bodies the LOADER runs before `main`, for one emitted image.
-
-    A LIBRARY (`emit_startup=False`) has no startup stub, so its bodies are
-    registered as load-time initializers (`__TEXT,__init_offsets` on Mach-O,
-    `.init_array` on ELF) and dyld runs them. A PROGRAM (`emit_startup=True`)
-    enters its body through the startup stub and nothing else: if its body were
-    ALSO registered as an initializer, dyld would run it once before the stub
-    and the stub would run it again, so every module-level statement executed
-    twice (a module-level `printf` printed twice, measured 2026-12-10).
-
-    Both codegens (`arm64_codegen.compile`, `x86_64_codegen.compile`) publish
-    their `mod_init_addrs`/`mod_init_syms` through this one question, so the
-    two architectures cannot disagree about which bodies are initializers.
-    """
-    if emit_startup:
-        return []
-    return module_body_functions(functions)
-
-
 def entry_arity(fn) -> int:
     """How many parameters a function DECLARES.
 
@@ -1794,7 +1774,7 @@ def capturing_lambda_refusal(free, base: str) -> str:
     """
     names = ", ".join(f"`{n}`" for n in sorted(free))
     return (
-        f"the lambda in {base!r} reads {names} from the scope it is "
+        f"the lambda assigned to {base!r} reads {names} from the scope it is "
         f"written in, and a lambda has no environment to be given them: this "
         f"path lifts a lambda to a module-level function of its OWN declared "
         f"parameters, so a name that is not one of those has nowhere to live in "
@@ -6223,9 +6203,9 @@ def expr_spelling(node) -> str:
         # case is what `comprehension_element_blob_refusal` fires on, and a
         # diagnostic that quoted `Comprehension` there named the AST rather
         # than the line the reader has open.
-        kind = {"dict": "{…}", "set": "{…}"}.get(getattr(node, "kind", None),
-                                                 "[…]")
-        return f"{kind} for …"
+        kind = {"dict": "{...}", "set": "{...}"}.get(getattr(node, "kind", None),
+                                                 "[...]")
+        return f"{kind} for ..."
     if isinstance(node, F.SliceExpr):
         # `a[0:2]` and not `SliceExpr`, for the same reason the Comprehension
         # arm above exists: a slice IS a comprehension element often enough to
@@ -6546,31 +6526,7 @@ def literal_base_member_refusal(base, member, fn_name) -> str:
     that names neither the number nor the field it is about."""
     who = f"{fn_name}: " if fn_name else ""
     chain = f"{spelled(base)}.{member}"
-    if isinstance(base, F.TstringLiteral):
-        # A Template's fields are NOT a bound method and NOT a string's:
-        # `strings`/`interpolations` are real fields of the value (PEP
-        # 750), reached here one hop at a time. This path BUILDS the
-        # Template (both emitters call the runtime constructors) but has
-        # no lowering for its fields yet — the same refusal
-        # `template_member_refusal` gives a Template reached through a
-        # name, so the literal and the bound name are refused in the same
-        # words rather than the literal dressed as a string method.
-        return (
-            f"{who}{chain} reads the field `{member}` of a Template "
-            f"value (a PEP 750 t-string literal) -- this path builds the "
-            f"Template but has no lowering for its fields yet: the "
-            f"runtime struct holds heap arrays (`strings`, "
-            f"`interpolations`) and a count, while every sequence read "
-            f"here is a frame blob with a compile-time reservation, so "
-            f"there is no blob to convert the array into without a "
-            f"run-time sizing this lowering does not have. Reading the "
-            f"struct's first word as the field would answer with an "
-            f"array address, so it is refused rather than read. What "
-            f"can be done with the Template today: bind it, pass it, "
-            f"test it (`if t:`, `t == t`), and let the interpolation "
-            f"expressions evaluate"
-        )
-    if isinstance(base, F.StringLiteral):
+    if isinstance(base, (F.StringLiteral, F.TstringLiteral)):
         return (
             f"{who}{chain} is a METHOD REFERENCE on {spelled(base)} -- "
             f"{member!r} bound to a string -- and a value-position method "
@@ -6771,6 +6727,8 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         expression, so its side effect has to happen. So the drop is not a gap
         in this function: it is the placement decision, and the evaluation is
         put back at the call site rather than lost."""
+    import sys
+    print(f"DEBUG bind_call_arguments: name={name}, args={args}, implicit_args={implicit_args}", file=sys.stderr)
 
     shape = function_param_shape(fn)
     positional = shape.positional

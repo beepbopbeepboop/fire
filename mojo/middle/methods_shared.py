@@ -197,7 +197,7 @@ def _is_selfhost_sibling_alias(gen, module_name: str) -> bool:
     cf = getattr(gen, '_current_filename', None)
     if not cf or not cf.endswith('.py'):
         return False
-    cur_abs = os.path.abspath(cf)
+    cur_abs = gimple_ctypes.os.path.abspath(cf)
     import gimple_codegen          # function-local; see the header comment
     sd = gimple_codegen._SELFHOST_DIR
     # Path-INDEPENDENT sibling signal (`fire_compiler.py` at the tree root),
@@ -214,8 +214,8 @@ def _is_selfhost_sibling_alias(gen, module_name: str) -> bool:
     # for the self-hosted resolution gap that forces the duplication).
     _rcur = _cached_realpath(cur_abs)
     _rsd = _cached_realpath(sd)
-    _in_shtree = (cur_abs == sd or cur_abs.startswith(sd + os.sep)
-                  or _rcur == _rsd or _rcur.startswith(_rsd + os.sep))
+    _in_shtree = (cur_abs == sd or cur_abs.startswith(sd + gimple_ctypes.os.sep)
+                  or _rcur == _rsd or _rcur.startswith(_rsd + gimple_ctypes.os.sep))
     if not _in_shtree:
         # Walk up to the tree root: a genuine compiler-source tree is the
         # one holding a `fire_compiler.py` next to the file or at any
@@ -226,10 +226,10 @@ def _is_selfhost_sibling_alias(gen, module_name: str) -> bool:
         # `_is_selfhost_source_file` above — and unlike that one, which asks
         # the file-level question and so needs no walk at all, this question
         # is genuinely about the tree, hence the walk.
-        _rparts = _rcur.split(os.sep)
+        _rparts = _rcur.split(gimple_ctypes.os.sep)
         for _p in range(len(_rparts), 0, -1):
-            _cand = os.sep.join(_rparts[:_p])
-            if os.path.isfile(os.path.join(
+            _cand = gimple_ctypes.os.sep.join(_rparts[:_p])
+            if gimple_ctypes.os.path.isfile(gimple_ctypes.os.path.join(
                     _cand, 'fire_compiler.py')):
                 _in_shtree = True
                 break

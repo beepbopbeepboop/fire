@@ -43,9 +43,6 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import BudgetExceeded, run_captured  # noqa: E402
-
 # The `~name` half of `expanduser` reads the PASSWORD DATABASE, so the name it
 # is asked about has to be a user this machine has. `root` is the one every
 # POSIX has; `getpass.getuser()` is the one this session is, so the test is not
@@ -58,15 +55,8 @@ USER_HOME = pwd.getpwuid(os.getuid()).pw_dir
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# `BUILD_TIMEOUT` is this file's COMPILE budget and keeps its wall clock. Every
-# image run goes through `run_captured` -> `exec_budget.run_program`, bounded by
-# CPU time (`RUN_CPU_BUDGET_S`, 10 s against images that execute in
-# milliseconds). The wall budget it replaces was `RUN_TIMEOUT = 60`, and a
-# loaded machine reaches a wall bound with a healthy image: the 2026-12-09 gate
-# reported a 0.15 s program as `timed out after 120 seconds` (see
-# `exec_budget.py`), and inside a test file that reads as a defect in the
-# module under test, which here is `os`.
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 
 # The strings every path case is run over. Chosen for the shapes rather than
 # for the words: an empty path, a bare name, one separator, two adjacent
@@ -460,13 +450,8 @@ def build(src, out, cwd=None, backend=None):
 
 
 def run(out, cwd=None):
-    """`(rc, stdout, stderr)` for one image.
-
-    A wedge or a starved child raises `exec_budget.BudgetExceeded` rather than
-    reporting a number here, exactly as a wall timeout used to escape: `main`
-    reports the GROUP as failed with the reason and the other groups still run.
-    """
-    p = run_captured([out], cwd=cwd)
+    p = subprocess.run([out], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=cwd)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -737,7 +722,8 @@ def group_env(tmpdir, verbose):
         return False, f"build failed: {text.strip()[-400:]}"
     env = dict(os.environ)
     env.pop("FORMAL_OS_PROBE", None)
-    p = run_captured([out], cwd=tmpdir, env=env)
+    p = subprocess.run([out], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=tmpdir, env=env)
     if p.returncode != 0:
         return False, f"exit {p.returncode}, stderr {p.stderr.strip()[:200]!r}"
     got = parse_kv(p.stdout)
@@ -1194,7 +1180,8 @@ def group_blob(tmpdir, verbose):
         # every both-architecture row in this tree is written against.
         argv = (["arch", "-x86_64", ld_out] if backend == "x86_64"
                 else [ld_out])
-        proc = run_captured(argv)
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.returncode != 0:
             return False, (f"os_blob_untyped_listdir [{backend}]: exit "
                            f"{proc.returncode}, stderr "
@@ -1330,12 +1317,10 @@ def group_proc(tmpdir, verbose):
 
     The test cannot compare a pid with its own, so it RUNS the image as a child
     and asks CPython about that child: the image's `getpid()` must equal the
-    spawned child's pid, its `getppid()` must be THIS process, its `getpgid(0)`
-    must equal this process's own group (inherited — which is why the run keeps
-    the child in this process's session rather than its own), and `getuid`/
-    `cpu_count` are the same numbers CPython reports. Both backends: the
-    x86-64 image runs under Rosetta, which is the same kernel answering the
-    same calls.
+    `Popen`'s pid, its `getppid()` must be THIS process, its `getpgid(0)` must
+    equal this process's own group (inherited), and `getuid`/`cpu_count` are the same
+    numbers CPython reports. Both backends: the x86-64 image runs under
+    Rosetta, which is the same kernel answering the same calls.
     """
     src = os.path.join(tmpdir, "os_proc.mojo")
     with open(src, "w") as f:
@@ -1346,23 +1331,16 @@ def group_proc(tmpdir, verbose):
         rc, text = build(src, out, backend=backend)
         if rc != 0:
             return False, f"[{backend}] build failed: {text.strip()[-400:]}"
-        # `new_session=False`: the group `getpgid` is asked about is the one the
-        # child INHERITS. A child in a session of its own reports its own pid,
-        # which is the leader row and the weaker one — an image that answered
-        # `getpgid(0)` with `getpid()` would satisfy it.
-        spawned = []
-        try:
-            child = run_captured(prefix + [out], cwd=tmpdir, new_session=False,
-                                 on_start=spawned.append)
-        except BudgetExceeded as e:
-            return False, f"[{backend}] {e}"
+        child = subprocess.Popen(prefix + [out], stdout=subprocess.PIPE,
+                                 text=True, cwd=tmpdir)
+        outtext, _ = child.communicate(timeout=RUN_TIMEOUT)
         if child.returncode != 0:
             return False, f"[{backend}] exit {child.returncode}"
-        got = parse_kv(child.stdout)
+        got = parse_kv(outtext)
         ref = {
             # CPython's view of the CHILD: it was spawned directly, so for the
             # x86-64 case `arch` has exec'd into the image and kept the pid.
-            "pid": str(spawned[0]),
+            "pid": str(child.pid),
             "ppid": str(os.getpid()),
             "uid": str(os.getuid()),
             # A child inherits its parent's process group, and it has exited by
@@ -1431,7 +1409,8 @@ def group_fsmeta(tmpdir, verbose):
         rc, text = build(src, out, backend=backend)
         if rc != 0:
             return False, f"[{backend}] build failed: {text.strip()[-400:]}"
-        p = run_captured(prefix + [out], cwd=tmpdir)
+        p = subprocess.run(prefix + [out], capture_output=True, text=True,
+                           timeout=RUN_TIMEOUT, cwd=tmpdir)
         if p.returncode != 0:
             return False, f"[{backend}] exit {p.returncode}"
         got = parse_kv(p.stdout)
@@ -1513,7 +1492,8 @@ def group_stattimes(tmpdir, verbose):
         rc, text = build(src, out, backend=backend)
         if rc != 0:
             return False, f"[{backend}] build failed: {text.strip()[-400:]}"
-        p = run_captured(prefix + [out], cwd=tmpdir)
+        p = subprocess.run(prefix + [out], capture_output=True, text=True,
+                           timeout=RUN_TIMEOUT, cwd=tmpdir)
         if p.returncode != 0:
             return False, f"[{backend}] exit {p.returncode}"
         got = parse_kv(p.stdout)
@@ -1597,7 +1577,7 @@ def group_proc2(tmpdir, verbose):
     dead = subprocess.Popen(["true"])
     dead.wait()
     for backend, prefix in (("arm64", []), ("x86_64", ["arch", "-x86_64"])):
-        def run(name, text, new_session=False, **kw):
+        def run(name, text, **kw):
             src = os.path.join(tmpdir, f"{name}_{backend}.mojo")
             with open(src, "w") as fh:
                 fh.write(text)
@@ -1605,13 +1585,8 @@ def group_proc2(tmpdir, verbose):
             rc, msg = build(src, out, backend=backend)
             if rc != 0:
                 raise RuntimeError(f"[{backend}] {name} build failed: {msg.strip()[-300:]}")
-            # `new_session` defaults to FALSE here, unlike `run_captured`'s:
-            # `p2_status` is the row that asks whether `setsid` succeeds for an
-            # ordinary child, and it can only answer that when the child is not
-            # already a session leader. The two rows that WANT a leader ask for
-            # it by name.
-            return run_captured(prefix + [out], cwd=tmpdir,
-                                new_session=new_session, **kw)
+            return subprocess.run(prefix + [out], capture_output=True, text=True,
+                                  timeout=RUN_TIMEOUT, cwd=tmpdir, **kw)
         try:
             st = run("p2_status", PROC2_STATUS.replace("{dead}", str(dead.pid)))
             got = parse_kv(st.stdout)
@@ -1631,11 +1606,11 @@ def group_proc2(tmpdir, verbose):
             if k.returncode != -signal.SIGTERM:
                 bad.append(f"[{backend}] kill(getpid(), SIGTERM) left exit status "
                            f"{k.returncode}, wanted {-signal.SIGTERM}")
-            g = run("p2_killpg", PROC2_KILLPG, new_session=True)
+            g = run("p2_killpg", PROC2_KILLPG, start_new_session=True)
             if g.returncode != -signal.SIGTERM:
                 bad.append(f"[{backend}] killpg(own group, SIGTERM) left exit status "
                            f"{g.returncode}, wanted {-signal.SIGTERM}")
-            s = run("p2_leader", PROC2_SETSID_LEADER, new_session=True)
+            s = run("p2_leader", PROC2_SETSID_LEADER, start_new_session=True)
             if parse_kv(s.stdout).get("sid") != "-1":
                 bad.append(f"[{backend}] setsid() as a group leader = "
                            f"{parse_kv(s.stdout).get('sid')!r}, wanted -1")

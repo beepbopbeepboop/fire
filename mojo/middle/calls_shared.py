@@ -61,37 +61,6 @@ def _isinstance_type_name(ta):
         return ta.member
     return None
 
-def _variadic_param_shape(raw_names) -> tuple[int, int]:
-    """`(n_fixed, kind)` for a RAW parameter-name list (stars intact):
-    leading non-star parameters before the first `*`/`**`, and the
-    `MojoVarargFn` kind spelling (0 = `*args` only, 1 = both,
-    2 = `**kwargs` only, -1 = not variadic) — see
-    runtime/fire_runtime.h's "Variadic callables" comment and the
-    matching computation in `emit_calls.py`'s lifted-lambda lowering.
-
-    The ONE spelling of this computation, shared by the three sites
-    that must agree on whether a compiled async closure's value word
-    is a `MojoVarargFn` wrap: the word's emission
-    (`cpp_async.py`'s `{base}_make_closure`), its reference site
-    (`_callable_value_symbol` below), and its C-side extern
-    declaration (`module_gen.py`). The input MUST be raw names:
-    `param_ctypes`-style lists strip the stars at construction, and a
-    guard spelled over those could never fire (contextlib inner
-    part8's root cause)."""
-    _n_fixed = 0
-    _kind = -1
-    for _raw in raw_names:
-        _n = _as_str(_raw)
-        if _n.startswith('**'):
-            _kind = 1 if _kind == 0 else 2
-        elif _n.startswith('*'):
-            if _kind < 0:
-                _kind = 0
-        elif _kind < 0:
-            _n_fixed += 1
-    return _n_fixed, _kind
-
-
 def _callable_value_symbol(gen, node, cxx: bool = False):
     """`(ctype, rvalue)` for `node` used as a CALLABLE VALUE — a reference
     to a function this compile knows the address of — or None when `node`
@@ -193,7 +162,6 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     _gen_api = getattr(gen, '_generator_api', None) or {}
     _async_api = getattr(gen, '_async_api', None) or {}
     _async_closure_api = getattr(gen, '_async_closure_api', None) or {}
-    _async_gen_api = getattr(gen, '_async_gen_api', None) or {}
     # `m.f` where `m` really is a MODULE alias (`_module_alias_names`, the set
     # the `import` statements populate and an ordinary `from X import name`
     # binding never does). Its answer is the MODULE's, and that is the only
@@ -215,8 +183,6 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         _is_gen = _def_name in _gen_api
         _is_async = _def_name in _async_api
         _is_closure_async = False
-        _is_agen = (_def_name in _async_gen_api
-                    and bool(_async_gen_api[_def_name].get('agen_word')))
     else:
         # A local shadows a module-level name, and a global shadows a function of
         # the same name — Python scoping decides both, for the BARE-NAME spelling.
@@ -243,23 +209,11 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         # defined nowhere (only `_mojoasync_<fn>_start` exists, in the
         # companion .cpp). Both are answered by the `<base>_start`
         # redirect below / in gen_module's `_funcptr_target`.
-        #
-        # A compiled async GENERATOR is the same shape in
-        # `_async_gen_api` (keyed by bare name): without recognising it
-        # here its value fell through to a literal 0 — a NULL callable
-        # word the consumer then called through — because an agen, like
-        # a generator, has no `func_return_types` entry under its own
-        # name. Only a word-yielding agen (`agen_word`) HAS a
-        # `<base>_start` value constructor to answer; a non-word one
-        # has none and keeps the fallthrough, exactly as its direct
-        # call-as-value lowering in emit_calls gates it.
         _is_async = _fname in _async_api
         _is_closure_async = (_as_str(getattr(gen, 'current_func_name', '')), _fname) in _async_closure_api
         if _is_closure_async:
             _is_async = True
-        _is_agen = (_fname in _async_gen_api
-                    and bool(_async_gen_api[_fname].get('agen_word')))
-        if not _is_gen and not _is_async and not _is_agen and _fname not in getattr(gen, 'func_return_types', ()):
+        if not _is_gen and not _is_async and _fname not in getattr(gen, 'func_return_types', ()):
             return None
         _c_name = gen._func_csym(_fname)
         if _fname in gen._c_names:
@@ -274,9 +228,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # `<base>_start/_is_done/_value/_destroy` in the companion .cpp), so
     # its value is likewise `<base>_start` — real Python's "calling an
     # async function constructs the coroutine object without running its
-    # body", which is exactly what `_start` does. A word-yielding async
-    # generator's value is likewise its `int64_t <base>_start`
-    # constructor (calling it mints the MojoAgen handle word).
+    # body", which is exactly what `_start` does.
     _target = _c_name
     if _is_gen:
         _target = f"{_gen_api[_def_name]['base']}_start"
@@ -284,50 +236,6 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         _target = f"{_async_closure_api[(_as_str(getattr(gen, 'current_func_name', '')), _fname)]['base']}_start"
     elif _is_async:
         _target = f"{_async_api[_def_name]['base']}_start"
-    elif _is_agen:
-        _target = f"{_async_gen_api[_def_name]['base']}_start"
-    # A NESTED compiled async function that captures enclosing values,
-    # used as a value (`return _ex`): its bare `<base>_start` takes the
-    # captures as trailing arguments no call through the value can
-    # supply, so handing out that address silently dropped them (the
-    # callee read garbage words -- a segfault, not a refusal). The
-    # value is instead the bound-method closure the unit emitted
-    # (`{base}_make_closure(captures...)`, see `_gen_cpp_async_unit`):
-    # construct it HERE, reading each capture name in the enclosing
-    # scope exactly as a direct nested call forwards them
-    # (`_lower_async_closure_construct`). Same conditions as the
-    # emission: no module-member spelling (the captures belong to the
-    # defining module's enclosing scope, not this one's), no mutating
-    # capture (threaded by pointer; a by-value env cannot alias the
-    # enclosing local). A VARIADIC own signature also takes the
-    # make_closure word (contextlib inner part8): the emission wraps
-    # it as a `MojoVarargFn`, so generic dispatch packs the tail the
-    # way `_start` wants it — bounded to `_mojo_vararg_invoke`'s
-    # 4-fixed-parameter cap, past which the bare address below stays.
-    # Anything else keeps the bare-address answer below, unchanged.
-    _cap_api = None
-    if _is_closure_async:
-        _cap_api = _async_closure_api.get((_as_str(getattr(gen, 'current_func_name', '')), _fname))
-    elif _is_async and not _module_member:
-        _cap_api = _async_api.get(_def_name)
-    if _cap_api is not None:
-        _caps = _cap_api.get('captures') or []
-        _cap_names_all = _cap_api.get('param_names') or []
-        _own_names = _cap_names_all[:len(_cap_names_all) - len(_caps)] if _cap_names_all else []
-        _own_n_fixed, _own_kind = _variadic_param_shape(_own_names)
-        _own_wrap_ok = _own_kind < 0 or _own_n_fixed <= 4
-        if _caps and not _cap_api.get('mut_capture_names') and _own_wrap_ok:
-            _cap_base = _cap_api['base']
-            if cxx:
-                _renames = getattr(gen, '_cpp_kw_param_renames', None) or {}
-                _cap_txts = []
-                for _cn, _cct in _caps:
-                    _cap_txts.append(_renames.get(_as_str(_cn), _as_str(_cn)))
-                return ('void *', f"(void *){_cap_base}_make_closure({', '.join(_cap_txts)})")
-            _cap_pairs = []
-            for _cn, _cct in _caps:
-                _cap_pairs.append((_as_str(_cct), gen.lower_expr(IdentExpr(name=_cn))[1]))
-            return ('void *', gen._call_expr('void *', f'{_cap_base}_make_closure', _cap_pairs))
     # A VARIADIC callee gets the same `MojoVarargFn` a variadic LAMBDA gets
     # (see `_lower_LambdaExpr` and runtime/fire_runtime.h's "Variadic
     # callables"), so the runtime dispatcher packs the arguments instead of
@@ -377,18 +285,6 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
                               ('int64_t', _hsv)])
         return 'void *', gen._cast('void *', _vf)
     if cxx:
-        if _is_agen:
-            # The direct `(void *)<base>_start` spelling inside a
-            # coroutine body needs the agen constructor's extern ahead
-            # of the units, or a forward reference names an undeclared
-            # symbol — register it in the same `_cpp_agen_start_refs`
-            # block a direct agen call-as-value uses (its params are
-            # `(name, ctype)` pairs, the shape that block consumes).
-            _agen_refs = getattr(gen, '_cpp_agen_start_refs', None)
-            if _agen_refs is not None:
-                _agen_refs.setdefault(
-                    _async_gen_api[_def_name]['base'],
-                    list(_async_gen_api[_def_name].get('params') or []))
         return ('void *', f'(void *){_target}')
     gen._funcptr_builtins_needed.add(_c_name)
     return ('void *', f'_funcptr_{_c_name}')
@@ -691,7 +587,7 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         return ('int', '1')
     if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'False':
         return _null_default_pair(param_ctype)
-    if isinstance(_dflt, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_dflt.name):
+    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'None':
         # A `None` default on a WORD parameter must pad to a boxed None
         # (`mojo_box_none()`), not the integer 0: `mojo_word_is_none(0)` is FALSE,
         # so a callee that tests `if fix is None` (read_table's `_normalize_fix_read`)
@@ -1016,26 +912,6 @@ def _param_ctype_at(chosen: dict, index: int):
     return None
 
 
-def _slot_param_names(chosen: dict) -> list:
-    """The parameter NAME of each C slot of `chosen`, in the slot order the
-    emitted signature uses (self excluded), with the `*args` pack slot named
-    `'*'`.
-
-    A candidate's `param_names` omits the star parameter (it is recorded as
-    `pre_star_count`, the star's index among the non-self parameters), and
-    the padding sites index the signature's slots, which include it. This
-    is the one place that splices it back in, so every by-name default
-    lookup on a method call reads the same alignment. An empty list when
-    the candidate is unknown or carries no names."""
-    _names = [_as_str(_n) for _n in (chosen.get('param_names') or [])]
-    if not chosen.get('has_varargs'):
-        return _names
-    _pre = chosen.get('pre_star_count')
-    if _pre is None:
-        return _names
-    return _names[:_pre] + ['*'] + _names[_pre:]
-
-
 _REF_SCALAR_CSET = frozenset({
     'int64_t', 'int', 'long', 'double', 'float', '_Bool',
     'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'})
@@ -1146,15 +1022,13 @@ def _build_call_args_for_candidate(gen, chosen: dict, args: list, kwargs: list |
             if pname in kw:
                 out.append(gen.lower_expr(kw.pop(pname)))
             else:
-                # A keyword-only parameter left unbound takes its OWN recorded
-                # default, by name — `def m(self, *extra, need=222)` called as
-                # `m(7)` must pass 222, not a blanket 0 (the same rule the
-                # ordinary branch below applies). Padded against its DECLARED
-                # type too: see `_default_expr_to_pair`'s `param_ctype`, where
-                # an integer 0 for a pointer parameter is the string "0".
+                # A keyword-only parameter left unbound is padded against its
+                # own DECLARED type — see `_default_expr_to_pair`'s
+                # `param_ctype`: for a pointer parameter, integer 0 would be
+                # coerced into the string "0" rather than a null pointer.
                 _pct2 = _param_ctype_at(chosen, pre_n + _pi)
-                out.append(gen._default_expr_to_pair(
-                    (defaults or {}).get(pname), param_ctype=_pct2))
+                out.append(('int', '0') if not _is_pointer_ctype(_pct2)
+                           else (_as_cstr(_pct2), '0'))
         if any(pn.startswith('**') for pn in param_names[pre_n:]):
             out.append(('MojoDict *', gen._pack_kwargs_dict(
                 {_kn: gen.lower_expr(_kv) for _kn, _kv in kw.items()})))
@@ -1226,33 +1100,7 @@ def _build_call_args_for_candidate(gen, chosen: dict, args: list, kwargs: list |
             _dflt, param_ctype=_param_ctype_at(chosen, _tail)))
     return out
 
-def user_dunder_repr_owner(gen, struct_name: str, prefer):
-    """The first dunder in `prefer` that `user_dunder_repr_call` calls for
-    this struct, or None when it defines none registered as returning
-    `char *`. The SAME walk `user_dunder_repr_call` makes, so a caller that
-    needs to know WHICH dunder answered (to decide ownership of its result)
-    cannot disagree with the call it is describing.
-    """
-    # Not `... .get(struct_name) or ()`: the two arms are a SET and a tuple,
-    # and the compiled compiler typed the local from the join of the two --
-    # a list, so `'__repr__' in _have` searched the set as a list and no user
-    # `__repr__` was ever called. One container kind, whatever the lookup
-    # answered.
-    _have = gen._struct_method_names.get(struct_name)
-    if not _have:
-        _have = set()
-    for _dunder in prefer:
-        if _dunder not in _have:
-            continue
-        _csym = gen._struct_method_csym(struct_name, _dunder, '')
-        if (not gimple_ctypes.TypeLattice.is_cstr(gen.func_return_types.get(_csym))):
-            continue
-        return _dunder
-    return None
-
-
-def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer,
-                          owned: bool = False):
+def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer):
     """`char *` expression calling a struct RECEIVER'S OWN `__repr__` /
     `__str__`, or None when it defines neither (or the one it defines is not
     registered as returning `char *`).
@@ -1267,11 +1115,6 @@ def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer,
     `cval` is materialized as a local of `ctype` first, because the emitted
     NULL check needs it twice.
 
-    `owned` says the caller takes ownership of the result (it will free the
-    temp it gets back). The dunder's own result is owned only when the
-    caller has proven it (`_repr_owned_by_callee`), and then the NULL arm must
-    be owned too, so it is a `strdup` of "None" rather than the shared literal.
-
     Returns None rather than a fallback expression: the caller then keeps its
     OWN pre-existing lowering for the no-dunder case (the generated field
     dump, `mojo_repr_obj`), which is what makes this a strict improvement —
@@ -1282,59 +1125,44 @@ def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer,
     this compile registered, a method it actually emitted, a return type it
     actually registered as `char *` — and anything unproven falls through.
     """
+    # Not `... .get(struct_name) or ()`: the two arms are a SET and a tuple,
+    # and the compiled compiler typed the local from the join of the two --
+    # a list, so `'__repr__' in _have` searched the set as a list and no user
+    # `__repr__` was ever called. One container kind, whatever the lookup
+    # answered.
+    _have = gen._struct_method_names.get(struct_name)
+    if not _have:
+        _have = set()
     _local = gen._ensure_local(ctype, cval)
-    _dunder = user_dunder_repr_owner(gen, struct_name, prefer)
-    if _dunder is None:
-        return None
-    _csym = gen._struct_method_csym(struct_name, _dunder, '')
-    # Same null semantics the generated field-dump has: a NULL object
-    # reprs as "None" rather than crashing. Interned through
-    # `_intern_string` because a bare `"None"` literal is not a GIMPLE
-    # r-value (see its own docstring).
-    _none = gen._intern_string('None')
-    if owned:
-        # Both arms must hand back memory the caller owns: the literal is
-        # static storage, so the NULL arm copies it.
-        _else = lambda: gen._call_expr('char *', 'strdup', [('char *', _none)])
-    else:
-        _else = _none
-    # The select is real control flow, not a `(cond ? call : lit)`
-    # expression: gcc `-fgimple` rejects the parenthesized conditional
-    # and the call-armed ternary alike. The call stays LAZY — `then_val`
-    # is a thunk `_select_val` invokes inside the taken block only, so
-    # a NULL receiver still reprs as "None" without ever calling the
-    # user's dunder. (A value passed here would be emitted eagerly,
-    # ahead of the branch, and would run the dunder on NULL.)
-    return gen._select_val('char *', ctype, _local,
-                           lambda: gen._call_expr('char *', _csym,
-                                                  [(ctype, _local)]),
-                           _else)
+    for _dunder in prefer:
+        if _dunder not in _have:
+            continue
+        _csym = gen._struct_method_csym(struct_name, _dunder, '')
+        if (not gimple_ctypes.TypeLattice.is_cstr(gen.func_return_types.get(_csym))):
+            continue
+        # Same null semantics the generated field-dump has: a NULL object
+        # reprs as "None" rather than crashing. Interned through
+        # `_intern_string` because a bare `"None"` literal is not a GIMPLE
+        # r-value (see its own docstring).
+        _none = gen._intern_string('None')
+        # The select is real control flow, not a `(cond ? call : lit)`
+        # expression: gcc `-fgimple` rejects the parenthesized conditional
+        # and the call-armed ternary alike. The call stays LAZY — `then_val`
+        # is a thunk `_select_val` invokes inside the taken block only, so
+        # a NULL receiver still reprs as "None" without ever calling the
+        # user's dunder. (A value passed here would be emitted eagerly,
+        # ahead of the branch, and would run the dunder on NULL.)
+        return gen._select_val('char *', ctype, _local,
+                               lambda: gen._call_expr('char *', _csym,
+                                                      [(ctype, _local)]),
+                               _none)
+    return None
 
 
 # Frame attributes that are plain stored words on the frame record, and their runtime ids
 # (fire_runtime.c mojo_frame_get_attr / mojo_frame_set_attr / mojo_frame_del_attr). One table
 # for the read, store and `del` lowerings, so the three cannot disagree about an id.
 FRAME_SETTABLE_IDS = {'f_trace': 0, 'f_trace_lines': 1, 'f_trace_opcodes': 2}
-
-
-def is_sys_audit_call(func_node, sys_bound: bool) -> bool:
-    """True when a call's callee is `sys.audit` (the `audit` member of the
-    `sys` module object).
-
-    Shared by both lowerings of the call: the ordinary GIMPLE path
-    (emit_calls.py) and the generator/coroutine C++ body path (cpp_core.py),
-    so the rule for what counts as `sys.audit` lives in one place. The
-    module-binding question is the caller's, because the two paths resolve a
-    bare name differently (imported-symbol table vs. the body model's
-    declared locals), and `sys_bound` carries that answer in.
-
-    The lowering both paths share: this runtime installs no audit hooks, so
-    an audit event has no observable effect. The call evaluates its arguments
-    for their side effects and yields 0."""
-    return (isinstance(func_node, MemberExpr)
-            and _as_str(func_node.member) == 'audit'
-            and isinstance(func_node.obj, IdentExpr)
-            and sys_bound)
 
 
 def _py_box_expr(gen, node):

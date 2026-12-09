@@ -132,55 +132,10 @@ def test_the_spread_call_binds_keyword_only_arguments() -> bool:
         and api['base'] == _DEFINING['base']
 
 
-def test_a_pinned_plain_member_is_not_captured_by_a_foreign_generator() -> bool:
-    """`_coro._walk(s, True)` re-dispatched on the bare name: `_coro` pins
-    `_walk`'s home to the alias's module (`mojo.middle.coro`, whose `_walk`
-    is a PLAIN list-returning function), but the bare-name table holds a
-    same-named GENERATOR from a sibling module. Answering with that api
-    emitted the foreigner's 1-parameter `__mgco_..._walk_start` at the
-    2-argument call site -- the `fire.ci` gcc failure that broke the
-    self-host build. The pin must answer "no generator here" when the home
-    registry proves the bare entry is foreign."""
-    gen = _gen(with_binding=False)
-    _foreign = {'base': '__mgco_other_mod__walk', 'params': ['int64_t'],
-                'param_names': ['root']}
-    gen._generator_api['_walk'] = _foreign
-    gen._generator_home_api['other_mod::_walk'] = _foreign
-    gen._own_imported_func_home['_walk'] = 'coro_mod'
-    api, from_import = _generator_api_for_call(gen, '_walk')
-    check('a pinned plain member is not captured by a foreign generator',
-          api is None and not from_import,
-          f"got {api and api.get('base')!r} from_import={from_import}")
-    return api is None and not from_import
-
-
-def test_a_pinned_generator_home_wins_over_the_bare_table() -> bool:
-    """The pin's other half: when the pinned module DOES define the member
-    as a generator, its home api answers even though the bare-name table
-    holds a different module's same-named generator (last registration
-    won there)."""
-    gen = _gen(with_binding=False)
-    _foreign = {'base': '__mgco_other_mod__walk', 'params': ['int64_t'],
-                'param_names': ['root']}
-    _home = {'base': '__mgco_coro_mod__walk', 'params': ['int64_t'],
-             'param_names': ['root']}
-    gen._generator_api['_walk'] = _foreign
-    gen._generator_home_api['other_mod::_walk'] = _foreign
-    gen._generator_home_api['coro_mod::_walk'] = _home
-    gen._own_imported_func_home['_walk'] = 'coro_mod'
-    api, from_import = _generator_api_for_call(gen, '_walk')
-    check('the pinned generator home wins over the bare-name table',
-          from_import and api is _home,
-          f"got {api and api.get('base')!r} from_import={from_import}")
-    return from_import and api is _home
-
-
 def main() -> int:
     test_an_alias_binding_wins_over_the_bare_name_table()
     test_a_local_definition_still_wins_over_an_alias_binding()
     test_the_spread_call_binds_keyword_only_arguments()
-    test_a_pinned_plain_member_is_not_captured_by_a_foreign_generator()
-    test_a_pinned_generator_home_wins_over_the_bare_table()
     print(f"Results: {_PASS} passed, {_FAIL} failed")
     return 0 if _FAIL == 0 else 1
 

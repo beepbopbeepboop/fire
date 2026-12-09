@@ -85,7 +85,7 @@ import tempfile as CPY_TEMPFILE     # the oracle. Not shadowed below: every
                                     # name, so a reader cannot mistake it for
                                     # the module under test.
 import test_formal_dylib as D        # noqa: E402  (shared two-backend runner)
-from exec_budget import run_captured  # per-child budgets: CPU-bounded runs
+from exec_budget import RUN_TIMEOUT_S  # per-child budgets
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -346,7 +346,8 @@ def _cpy_gettempdir(tmpdir_value):
               "except OSError as e:\n"
               "    print('raised:' + type(e).__name__)\n"
               % tmpdir_value)
-    p = run_captured([sys.executable, "-c", script])
+    p = subprocess.run([sys.executable, "-c", script], capture_output=True,
+                       text=True, timeout=RUN_TIMEOUT_S)
     check(p.returncode == 0,
           f"this interpreter's tempfile refused TMPDIR={tmpdir_value!r}: "
           f"{p.stderr.strip()[-200:]}")
@@ -502,7 +503,8 @@ def _cpy_mkdtemp(prefix):
     import subprocess
     script = ("import tempfile;"
               "print('ok:' + tempfile.mkdtemp(prefix=%r))" % prefix)
-    p = run_captured([sys.executable, "-c", script])
+    p = subprocess.run([sys.executable, "-c", script], capture_output=True,
+                       text=True, timeout=RUN_TIMEOUT_S)
     if p.returncode == 0:
         return p.stdout.strip()
     last = [ln for ln in p.stderr.strip().splitlines() if ln][-1]
@@ -896,7 +898,8 @@ def main(n):
                       f"[{arch}] build failed: "
                       f"{(r.stderr or r.stdout or '').strip()[-400:]}")
                 argv = (["arch", "-x86_64", out] if arch == "x86_64" else [out])
-                p = run_captured(argv, cwd=tmpdir, text=False)
+                p = subprocess.run(argv, capture_output=True, timeout=D.RUN_TIMEOUT,
+                                   cwd=tmpdir)
                 check(p.returncode == 0,
                       f"[{arch}] image exited {p.returncode}: "
                       f"{p.stderr.decode('utf-8', 'replace').strip()[-200:]}")

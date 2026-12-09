@@ -35,12 +35,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from exec_budget import BUILD_TIMEOUT, run_captured
-
-# CPU budget for this file's runs. Measured 2026-12-11 on HEAD: the worst healthy
-# run is `fire.py run` of a probe at 0.370 s CPU, so 40 s is about 100x it. The
-# global RUN_CPU_BUDGET_S (10 s) is not raised; this file alone is sized.
-RUN_CPU_S = 40
+from exec_budget import BUILD_TIMEOUT, RUN_TIMEOUT
 
 
 ROOT = Path(__file__).resolve().parent
@@ -113,7 +108,7 @@ def _run(src: str, label: str) -> subprocess.CompletedProcess[str]:
         f.write(src)
         path = Path(f.name)
     try:
-        return run_captured(
+        return subprocess.run(
             [
                 sys.executable,
                 "tools/memslot.py",
@@ -128,7 +123,9 @@ def _run(src: str, label: str) -> subprocess.CompletedProcess[str]:
                 str(path),
             ],
             cwd=ROOT,
-            cpu_s=RUN_CPU_S,
+            capture_output=True,
+            text=True,
+            timeout=RUN_TIMEOUT,
         )
     finally:
         path.unlink(missing_ok=True)
@@ -177,7 +174,9 @@ def _build(src: str, stem: str) -> subprocess.CompletedProcess[str]:
 
 
 def _run_binary(binary: Path) -> subprocess.CompletedProcess[str]:
-    return run_captured([str(binary)], cwd=ROOT, cpu_s=RUN_CPU_S)
+    return subprocess.run(
+        [str(binary)], cwd=ROOT, capture_output=True, text=True, timeout=RUN_TIMEOUT
+    )
 
 
 class TestUnsupportedFloat8Dtype(unittest.TestCase):

@@ -121,9 +121,8 @@ Other measured footprints (same gates):
 ## Why this is one bug and not many
 
 `CODEGEN_bootstrap_resource_blowup` records the ~192 GB runaway and its attribution.
-The self-hosted binary used to allocate boxed values and never free them; the conservative
-collector (`doc/GC.md`) is now always on and reclaims what is unreachable. It cannot shrink a
-working set that is genuinely live, so any algorithm that re-derives one per iteration, per function or per
+The self-hosted binary allocates boxed values and never frees them (no garbage collector, no
+regions), so any algorithm that re-derives a working set per iteration, per function or per
 pass turns into gigabytes: the round-5 regression is exactly that shape, one loop in one
 pass, and the pre-pass cost above is the same thing at the whole-closure scale. Fixes that
 shrink one allocation site help by the amount of that site; the durable fix is that the

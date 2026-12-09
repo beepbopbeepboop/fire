@@ -750,7 +750,7 @@ def fs_environ_vec() -> Pointer[Pointer[UInt8]]:
     one-line repairs, in
     `FORMAL_libc_call_whose_name_starts_with_an_underscore`; this is
     not that fix and does not touch the linker, because a light change to
-    the import writer on both architectures is not a light change.
+    `_bind_info` on both architectures is not a light change.
 
     So the array is reached the way every other program reaches a DATA symbol
     it was not linked against — by asking the dynamic loader for it at RUN

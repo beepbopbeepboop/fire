@@ -288,64 +288,9 @@ def use() -> UInt32:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-LIT_HOME = """
-struct GimpleGen:
-    var names: Dict[String, Int]
-
-def adopt_emitted_sig(gen: GimpleGen, fname: String) -> str | None:
-    if fname in gen.names:
-        return fname
-    return None
-
-def adopt_emitted_sig(gen: GimpleGen, fname: Int) -> Int:
-    return fname
-"""
-
-LIT_CALLER = """
-from lib_lit import GimpleGen, adopt_emitted_sig
-
-def raw_operand(gen: GimpleGen, ctype: String) -> Int:
-    var s = adopt_emitted_sig(gen, 3)
-    return s
-"""
-
-
-def test_imported_overload_literal_argument():
-    """A call to an imported overload set whose arity matches both overloads
-    (`adopt_emitted_sig(gen, String)` / `adopt_emitted_sig(gen, Int)`) is chosen by
-    its argument's type: the integer literal names the `Int` overload. The
-    expression path used to choose before the arguments were lowered, and with no
-    type to go on it bound the call to the `String` overload (`char *`)."""
-    tmp = tempfile.mkdtemp(prefix='imp_lit_')
-    try:
-        home_path = os.path.join(tmp, 'lib_lit.mojo')
-        with open(home_path, 'w') as f:
-            f.write(LIT_HOME)
-        caller_path = os.path.join(tmp, 'use_lit.mojo')
-        with open(caller_path, 'w') as f:
-            f.write(LIT_CALLER)
-        sys.path.insert(0, tmp)
-        try:
-            home_c = b.compile_module_to_c(LIT_HOME, home_path, 'lib_lit')
-            caller_c = b.compile_module_to_c(LIT_CALLER, caller_path, 'use_lit')
-        finally:
-            sys.path.remove(tmp)
-        defined = re.findall(r'(lib_lit_adopt_emitted_sig_[0-9a-f]+) \(([^)]*)\)\s*\n\{', home_c)
-        by_type = {params.strip().split(', ')[-1]: name for name, params in defined}
-        int_sym = by_type.get('int64_t fname')
-        str_sym = by_type.get('char * fname')
-        assert int_sym and str_sym, f'expected both overloads defined, got {defined}'
-        calls = re.findall(r'=\s*(lib_lit_adopt_emitted_sig_[0-9a-f]+) \(', caller_c)
-        assert calls == [int_sym], f'literal 3 should call the Int overload {int_sym}, got {calls}'
-        return True
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 if __name__ == '__main__':
     ok = (test_import_overload_choice() and test_import_overload_by_argument_type()
           and test_external_call_overloads_are_all_emitted()
-          and test_scalar_integer_overload_choice()
-          and test_imported_overload_literal_argument())
+          and test_scalar_integer_overload_choice())
     print('PASS' if ok else 'FAIL')
     sys.exit(0 if ok else 1)

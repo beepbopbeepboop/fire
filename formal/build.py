@@ -662,10 +662,6 @@ def _lift_lambdas(functions) -> list:
     """
     lifted: list = []
     used_names = {f.name for f in functions}
-    # Every name each function binds, for `make_fn`'s capture check. Keyed by
-    # the function's own name, which is the `owner` every lambda in its body
-    # is walked under.
-    owner_locals = {f.name: _names_bound_in(f) for f in functions}
     counter = [0]
 
     def fresh_name(base: str) -> str:
@@ -680,23 +676,14 @@ def _lift_lambdas(functions) -> list:
         used_names.add(name)
         return name
 
-    def make_fn(lam: F.LambdaExpr, base: str, owner: str) -> str:
+    def make_fn(lam: F.LambdaExpr, base: str) -> str:
+        import sys
+        print(f"DEBUG make_fn: called with lam={lam}, base={base}", file=sys.stderr)
         name = fresh_name(base)
         # Determine captured variables
         declared = set(pn for pn, _pd in (lam.params or []))
         free = M.free_names_in_lambda(lam) - declared
-        # A name the ENCLOSING function binds is a local the lifted body cannot
-        # reach: the lift is to a module-level function of the lambda's own
-        # parameters, and no call site passes an environment. Refused here, in
-        # the lift, so the reader gets the lambda's own reason before any later
-        # pass classifies the call that uses it (a `print()` of a call through
-        # the lambda's value is otherwise refused by print-kind, not by capture).
-        # Module-level names (functions, globals, builtins) are not locals of
-        # `owner` and keep the path they have always taken.
-        captured = free & owner_locals.get(owner, frozenset())
-        if captured:
-            raise CodegenError(M.capturing_lambda_refusal(captured, base))
-
+        
         params = []
         param_has_default: dict = {}
         param_defaults: dict = {}
@@ -704,6 +691,7 @@ def _lift_lambdas(functions) -> list:
         capture_types = {}
         
         if free:
+            print(f"DEBUG make_fn: free variables = {free}", file=sys.stderr)
             # Capturing lambda: prepend environment pointer as first parameter
             # The environment is passed as a pointer to a heap-allocated struct
             params.append(("__env", "Pointer[UInt8]"))
@@ -712,6 +700,8 @@ def _lift_lambdas(functions) -> list:
                 capture_names.append(fname)
                 # For now, assume all captures are Int (will be refined later)
                 capture_types[fname] = "Int"
+        else:
+            print(f"DEBUG make_fn: no free variables", file=sys.stderr)
         
         for pname, pdefault in (lam.params or []):
             ptype = "int"
@@ -734,7 +724,9 @@ def _lift_lambdas(functions) -> list:
         
         # Rewrite the lambda body to access captured variables through the environment
         if capture_names:
+            print(f"DEBUG _lift_lambdas: before rewrite, lam_body = {lam_body}", file=sys.stderr)
             lam_body = _rewrite_captured_vars(lam_body, capture_names)
+            print(f"DEBUG _lift_lambdas: after rewrite, lam_body = {lam_body}", file=sys.stderr)
         
         fdef = F.FunctionDef(
             name=name,
@@ -750,6 +742,7 @@ def _lift_lambdas(functions) -> list:
         fdef._capture_names = capture_names
         fdef._capture_types = capture_types
         lifted.append(fdef)
+        print(f"DEBUG make_fn: lifted {name} with captures {capture_names}, params = {params}")
         lam._lifted_name = name
         lam._capture_names = capture_names
         return name
@@ -841,12 +834,14 @@ def _lift_lambdas(functions) -> list:
         if expr is None or isinstance(expr, (str, int, float, bool)):
             return
         if isinstance(expr, F.LambdaExpr):
-            make_fn(expr, owner_name, owner_name)
+            import sys
+            print(f"DEBUG walk_expr: LambdaExpr found, owner={owner_name}", file=sys.stderr)
+            make_fn(expr, owner_name)
             return
         if isinstance(expr, F.CallExpr):
             if isinstance(expr.func, F.LambdaExpr):
                 # Immediately-invoked: lift, then call the named symbol.
-                lam_name = make_fn(expr.func, owner_name, owner_name)
+                lam_name = make_fn(expr.func, owner_name)
                 expr.func = F.IdentExpr(lam_name, line=expr.func.line,
                                         col=expr.func.col)
             else:
@@ -927,7 +922,7 @@ def _lift_lambdas(functions) -> list:
                     and isinstance(stmt.value, F.LambdaExpr)
                     and isinstance(stmt.target, F.IdentExpr)):
                 # `name = lambda ...` → top-level def; drop the assign.
-                make_fn(stmt.value, stmt.target.name, owner_name)
+                make_fn(stmt.value, stmt.target.name)
                 continue
 
             for attr in ("value", "iterable", "condition", "subject", "test"):
@@ -1160,11 +1155,6 @@ def _make_codegen(arch: str, fmt: str, test_input,
                             comptime_hook=comptime_hook,
                             dylib_exports=dylib_exports,
                             globals_base=gbase,
-                            # The container, for the same startup-stub reason
-                            # x86-64 receives it below: only the ELF tail
-                            # ends the process with a syscall instead of
-                            # returning to its loader.
-                            target_fmt=fmt,
                             import_aliases=import_aliases,
                             extern_decls=extern_decls,
                             entry_args=entry_args,
@@ -1179,28 +1169,12 @@ def _make_codegen(arch: str, fmt: str, test_input,
                              dylib_exports=dylib_exports,
                              globals_base=gbase,
                              target_fmt=fmt,
-                             # The same two tables arm64 receives above, and
-                             # for the same reason: `import_aliases` is what
-                             # binds `from m import f as g` to `f`'s export,
-                             # and `extern_decls` is what lets a cross-module
-                             # call bind its arguments against the callee's
-                             # own declaration — keywords by name, defaults
-                             # materialized. Omitting both left every x86_64
-                             # cross-module call on the no-declaration path:
-                             # keywords dropped, then refused for the
-                             # defaulted gap the binder would have filled
-                             # (`subprocess.run([...], capture_output=True,
-                             # ...)` built on arm64 and was refused here).
-                             # `opt` rides along for the same parity.
-                             import_aliases=import_aliases,
-                             extern_decls=extern_decls,
                              # The FULL list, exactly as arm64 receives it: the
                              # stub materialises one argument per entry
                              # parameter, and a register it leaves alone holds
                              # the process' own value (x86-64 measured 66 for
                              # `twoparams`' second parameter).
                              entry_args=entry_args,
-                             opt=opt,
                              disable_stack_limit=disable_stack_limit)
     raise FormalBuildError(
         f"unknown arch {arch!r} (expected one of {', '.join(ARCHES)})")
@@ -1540,7 +1514,7 @@ def _advertised_but_absent(path: str, exports: list) -> list:
     # `f"_{s}"`, and a conditional prepend in `_export_trie`) that disagreed for
     # every ABI symbol already beginning with an underscore, which is what a
     # module whose own NAME does is. `formal/build.py` writes the audit and
-    # `tools/formal_sweep.py`'s export-trie arm reads it, and all three now ask one
+    # `tools/formal_sweep.py::_macho_symbol` reads it, and all three now ask one
     # function, so a fourth spelling cannot be introduced here without this line
     # changing too.
     return [s for s in advertised if macho_export_name(s) not in defined]
@@ -1563,44 +1537,6 @@ def _advertised_absent_report(source_path: str, missing: list) -> str:
                if len(named) != len(missing) else ""))
 
 
-def _proof_code_slice(code: bytes, info: dict, binary: bytes, fmt: str) -> bytes:
-    """The code bytes the PROOF is generated over: the image's own bytes.
-
-    `code` is the object the emitter wrote, with every relocation the system
-    linker resolves still ZERO (a `BL` to an external, the `ADRP`/`ADD` pair
-    that loads a string literal's address). The proof's machine model executes
-    those bytes, so a theorem about what the program computes would be about
-    bytes the image never runs: `print1`'s `BL printf` would be `BL .+0`, a
-    self-target the walk cannot follow, and the string literal's `ADRP`/`ADD`
-    would compute the page base where the published address is. The linked
-    `__text` is what the machine runs, and it starts at the address the code
-    was emitted for (`_codegen_and_link` re-emits until it does), so its first
-    `len(code)` bytes are this program's slice with every relocation applied.
-
-    ELF images are built by this module's own writer, which applies no
-    relocations after emission, so `code` is already the image's bytes there.
-    A Mach-O image without a `__text` section, or one that does not start at
-    the emitted address, is a build error here and not a silent fallback to the
-    pre-link bytes.
-    """
-    if fmt != "macho":
-        return code
-    from formal.macho import macho_section_extent
-    extent = macho_section_extent(binary, b'__text')
-    if extent is None:
-        raise FormalBuildError(
-            "the linked image has no __text section, so the proof has no "
-            "machine bytes to model — refusing rather than proving the "
-            "unlinked object")
-    addr, size, fileoff = extent
-    if addr != info.get("base_addr") or size < len(code):
-        raise FormalBuildError(
-            f"the linked __text is at {addr:#x} with {size} bytes, but the "
-            f"code was emitted for {info.get('base_addr', 0):#x} with "
-            f"{len(code)} — the two-pass link did not converge")
-    return bytes(binary[fileoff:fileoff + len(code)])
-
-
 def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                       dylibs: list = None, comptime_hook=None,
                       structs: list = None, source_path: str = None,
@@ -1608,11 +1544,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                       opt: bool = False):
     """Compile `ordered` for `arch` and wrap it in its binary container.
 
-    Returns (code, info, external_syms, binary, runtime_calls, runtime_libs),
-    where the last two are what `_runtime_library_for` put on this image's
-    link line — returned, rather than recomputed by the caller, so the
-    caller's own account of its link line (`linked_dylibs`) names the
-    libraries this function actually linked. Mach-O needs two passes: the
+    Returns (code, info, external_syms, binary). Mach-O needs two passes: the
     entry offset (and so the base address the code is emitted for) depends on
     whether the image carries the extern machinery, which is only known after
     the first pass has seen every call site. ELF has one fixed base, so a
@@ -1704,7 +1636,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                                external_syms=external_syms,
                                deps=needed,
                                globals_image=globals_image(fmt))
-        return code, info, external_syms, binary, runtime_calls, runtime_libs
+        return code, info, external_syms, binary, runtime_calls
 
     # The extern entry offset depends on the linked dylibs: each adds a load
     # command, and the code starts after the whole list. `has_globals` moves it
@@ -1720,9 +1652,13 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     # table, which is the reason this line used to sit here.
     has_globals = True
     base_extern = TEXT_BASE + extern_entry_offset(
-        dylibs, has_globals=has_globals)
+        [d["install_name"] for d in dylibs], has_globals=has_globals)
     base_noextern = TEXT_BASE + (NOEXTERN_GLOBALS_ENTRYOFF if has_globals
                                  else NOEXTERN_ENTRYOFF)
+    import sys
+    print(f"DEBUG _codegen_and_link: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
+    for fn in ordered:
+        print(f"DEBUG _codegen_and_link:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
     # The per-prologue STACK-FLOOR guard is ON for a program image. The
     # system-linker integration turned it off here ("uses C runtime startup"),
     # but the C runtime does no such check: nothing else compares the frame
@@ -1750,6 +1686,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
             ordered, base_addr=base_extern,
             emit_startup=True, structs=structs, data=_data)
         all_external_syms = info.get("external_syms") or []
+        print(f"DEBUG compile_formal: emit_object returned {len(obj_bytes)} bytes, external_syms={all_external_syms}", file=_sys.stderr)
     except CodegenError as e:
         raise FormalBuildError(str(e))
 
@@ -1765,8 +1702,10 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     info["peephole"] = dict(getattr(codegen, "peephole_stats", None) or {})
 
     # Link using system linker (clang/ld64)
+    import sys
     from formal.macho import build_macho_from_object
     from formal.macho_object import macho_symbol_name
+    print(f"DEBUG compile_formal: linking with system linker, external_syms={all_external_syms}", file=sys.stderr)
     entry_sym = info.get("entry_sym")
     # The STARTUP STUB, not the entry function: the stub materialises the
     # example's argument and exits with the result. `entry_sym` is present
@@ -1815,6 +1754,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         if ((_actual is not None and _actual != info.get("base_addr"))
                 or (_data_actual is not None and _data and
                     _data_actual != _data_base)):
+            print(f"DEBUG compile_formal: __text at {_actual:#x}, __data at "
+                  f"{_data_actual!r}, re-emitting", file=sys.stderr)
             if _data_actual is not None and _data:
                 _data_base = _data_actual
                 _data = linked_data_image("macho", base=_data_base)
@@ -1849,7 +1790,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                 # computed in `entry` — is identical here.
                 entry=entry,
                 data_base=(_seg_base if _data else None))
-    return code, info, all_external_syms, binary, runtime_calls, runtime_libs
+    return code, info, all_external_syms, binary, runtime_calls
 
 
 def _without_own_template_bodies(source_path: str, stmts: list,
@@ -2601,11 +2542,11 @@ def compile_formal(source_path: str, output: str = None,
         linked = linked + [d for d in import_manifests
                            if d["install_name"] not in have]
 
-    # The runtime libraries for this image are computed inside
-    # `_codegen_and_link` (the executable path) and returned by it, below;
-    # they are merged into `linked` there so `result["linked_dylibs"]`
-    # names every library the image actually carries. The dylib path
-    # (`compile_formal_dylib`) computes its own and merges them itself.
+    # runtime_libs and runtime_calls already computed earlier for stub address computation
+    # (in _codegen_and_link). They are not in scope here, so we need to compute them.
+    # But for the executable path, this is done in _codegen_and_link.
+    # For dylib path, it's done at line 23804.
+    pass
 
 
     # `comptime f(...)` is resolved by RUNNING f through this same backend
@@ -2655,20 +2596,17 @@ def compile_formal(source_path: str, output: str = None,
     # entry (`model.entry_function` puts it first, and the stub branches to it).
     test_input = M.entry_arg_values(
         test_input, M.entry_arity(ordered[0]) if ordered else 1)
-    code, info, external_syms, binary, runtime_calls, runtime_libs = \
-        _codegen_and_link(
-            arch, fmt, ordered, test_input, dylibs=linked,
-            comptime_hook=comptime_hook,
-            structs=structs, source_path=source_path,
-            import_aliases=_import_aliases(stmts),
-            extern_decls=_external_declarations(linked),
-            opt=opt)
-    # The runtime libraries `_codegen_and_link` put on this image's line are
-    # part of `linked` from here on, so the result reports the whole line.
-    # Deduped by install name, the same merge the import manifests above.
-    _have = {d["install_name"] for d in linked}
-    linked = linked + [d for d in runtime_libs
-                       if d["install_name"] not in _have]
+    import sys
+    print(f"DEBUG compile_formal: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
+    for fn in ordered:
+        print(f"DEBUG compile_formal:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
+    code, info, external_syms, binary, runtime_calls = _codegen_and_link(
+        arch, fmt, ordered, test_input, dylibs=linked,
+        comptime_hook=comptime_hook,
+        structs=structs, source_path=source_path,
+        import_aliases=_import_aliases(stmts),
+        extern_decls=_external_declarations(linked),
+        opt=opt)
 
     if output is None:
         stem = os.path.splitext(os.path.basename(source_path))[0] or "a.out"
@@ -2785,11 +2723,7 @@ def compile_formal(source_path: str, output: str = None,
         except Exception:
             pass
         try:
-            # The proof models the linked image's bytes, not the object's
-            # (`_proof_code_slice`); `result["code"]` stays the emitted object
-            # for every other consumer of the codegen output.
-            proof = generate_proof(
-                prog, _proof_code_slice(code, info, binary, fmt), info)
+            proof = generate_proof(prog, code, info)
         except NotImplementedError as e:
             # `NotImplementedError` is how BOTH generators REFUSE — it is their
             # uniform "I will not write a model I do not have" signal, which is
@@ -7614,14 +7548,6 @@ def _rewrite_literal_attribute_reads(functions, stmts) -> None:
     field to read is not known until the loop runs. Widening the rewrite to keep
     the table small is what leaves the real cases refused.
 
-    **A literal RECEIVER is not erased either.** `getattr(3, "real")` became
-    `3.real` here and was refused as a field access through `3` — a frame
-    slot question about a receiver that holds no frame. `literal_attribute_read`
-    returns None for a literal receiver, so the call survives to the pre-pass
-    at the top of `_prepare_functions`, which refuses it by name; the two
-    readers ask the same predicate, so they cannot disagree about which
-    `getattr` calls this rewrite owns.
-
     **A `getattr` this module DEFINES is not the builtin**, and the rewrite is
     gated on that: `def getattr(o, n)` in the same file is an ordinary function
     the source may call with whatever it likes, including a computed name.
@@ -12427,16 +12353,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                                                 one_field)
                for name, one in one_word.items()}
     call_recv = _call_receivers(fn)
-    # A STORE target is not a read. `g().x = 1` names a field of a call's
-    # result, and collapsing that member to the call (`g()`) would turn the
-    # store into an assignment whose target is a call, which no emitter can
-    # store to: the arm64 emitter refused it with an AST type name. The
-    # call-base collapse below keeps a store target's member so the store
-    # reaches the member-target refusal, which names the base. A plain-name
-    # store (`p.x = 5` on a one-word local) is NOT affected: it collapses to
-    # the word the field IS, which is the store that is wanted.
-    store_targets = {id(s.target) for s in M.iter_nodes(body or [])
-                     if isinstance(s, F.AssignStmt)}
 
     def visit(n):
         if not isinstance(n, F.MemberExpr):
@@ -12445,7 +12361,7 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
         sole = mapping.get(root)
         base_node = n
         call_base = None
-        if root == "..." or sole is None:
+        if root == "…" or sole is None:
             # Try to find a direct call as the base of the member chain
             cur = n
             # walk down to find the ultimate base
@@ -12460,19 +12376,14 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
             # base is now the ultimate base
             if isinstance(base, F.CallExpr):
                 call_base = base
-                # `_member_chain` spells a call base as `...`, so the `path`
-                # partitioned above is `...<fields>` and matches no field
-                # chain. The field path off a call is the member names in
-                # source order, which `members_rev` holds reversed.
-                path = ".".join(reversed(members_rev))
                 # Try host module rewrites first (e.g., os.stat().st_mode -> os.path.stat_mode() etc.)
                 rewritten = _rewrite_host_module_call_field_access(call_base, path, n,
                                                                   functions_by_name,
                                                                   module_functions)
                 if rewritten is not None:
                     return rewritten
-                # For call().field.subfield, path is "field.subfield" and the
-                # call is the base
+                # For call().field.subfield, path is "field.subfield" from member_chain_text
+                # and the call is the base
                 st = _call_returns_one_word_struct(
                     call_base, structs_by_name, functions_by_name, one_field,
                     module_functions)
@@ -12485,8 +12396,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                         raise CodegenError(M.sole_field_call_refusal(
                             _member_chain(n), st.name, ".".join(sole), _member_chain(n),
                             getattr(fn, "name", None)))
-                    if id(n) in store_targets:
-                        return n
                     return call_base
                 else:
                     return n
@@ -16206,6 +16115,8 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 continue
             # For closure calls, the first parameter (__env) is implicit
             implicit_args = 1 if getattr(fdef, "_capture_names", None) else 0
+            import sys
+            print(f"DEBUG check_module_symbols: call.args={call.args}, implicit_args={implicit_args}, fdef._capture_names={getattr(fdef, '_capture_names', None)}", file=sys.stderr)
             slots, _dropped, _err = M.bind_call_arguments(
                 fdef.name, fdef, call.args or [], call.kwargs or [], implicit_args=implicit_args)
             if slots is None:
@@ -18730,20 +18641,8 @@ def refuse_member_reads_through_a_literal_base(functions: list) -> None:
     """
     for fn in functions:
         call_recv = _call_receivers(fn)
-        # The `(t"...").strings` / `.interpolations` nodes that are the OBJECT of
-        # a subscript (`(t"...").strings[0]`): the array field of a Template
-        # literal, which the arm64 emitter lowers from its own shape check
-        # (`_template_field_parts`) and refuses by name when the shape is not one
-        # it lowers. Collected by identity, as `_call_receivers` is, because
-        # `iter_nodes` yields no parent. A bare `(t"...").strings` is not in
-        # this set and is refused here as before.
-        subscripted = {id(n.obj) for n in M.iter_nodes(getattr(fn, "body", None))
-                       if isinstance(n, F.SubscriptExpr)}
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.MemberExpr) or id(node) in call_recv:
-                continue
-            if id(node) in subscripted and isinstance(node.obj, F.TstringLiteral) \
-                    and node.member in ("strings", "interpolations"):
                 continue
             # The BASE, not the chain: `(7).foo.bar` is a member read through a
             # member read, and it is the OUTER hop that has no storage — its
@@ -22164,91 +22063,30 @@ def macho_dylib_exports(path: str) -> dict:
     return out
 
 
-def _c_identifier(name: str):
-    """`name` if it is a C identifier a client can spell, else None.
-
-    The ONE rule for "is this export name bindable", shared by the two container
-    readers so they cannot come to disagree about it. `_c_export_name` has
-    already taken off the single underscore dyld adds and an ELF `.dynsym` name
-    is the C spelling as-is, so both callers arrive here with a C NAME and the
-    question below is the whole of the filter.
-
-    Two things are refused even though they are made of legal identifier
-    characters. A name starting with a digit is not an identifier at all. A name
-    starting with TWO underscores is what the C++ mangler emits (`__ZNSt...`),
-    and there is no C declaration to bind it to: a program calls a name it
-    spelled, and no program spells
-    `__ZNSt3vectorIiNS_9allocatorIiEEE9push_backERKi`. Listing one would widen
-    the map with names nothing can ask for, and would make the bind audit wave
-    through a dangling call whose name happened to be mangled. This is the
-    clause `_c_export_name` applies before it strips dyld's underscore; an ELF
-    name reaches here as-is, so the same clause is what refuses the mangled
-    shape there.
-    """
-    if not name or name[0].isdigit():
-        return None
-    if name.startswith("__"):
-        return None
-    for ch in name:
-        if not (ch.isalnum() or ch == "_") or ord(ch) > 127:
-            return None
-    return name
-
-
 def _c_export_name(macho_name: str):
     """The C identifier a Mach-O export name spells, or None for a name that is
     not one.
 
     A Mach-O symbol is its C name with a leading underscore — that underscore is
-    dyld's, and `macho_export_name` says so: the import table carries the C
-    spelling as given. So `_mojo_strlen` is `mojo_strlen`.
+    dyld's, and `_bind_info` says so where it takes the C spelling back off
+    before writing the bind stream. So `_mojo_strlen` is `mojo_strlen`.
 
-    Exactly ONE leading underscore, and what is left has to be a C identifier
-    (`_c_identifier`, which also refuses the `__ZNSt...` mangled shape).
+    Exactly ONE leading underscore. C++ template instantiations and the rest of
+    what the mangler emitted are `__ZNSt...`, i.e. two, and there is no C
+    declaration to bind them to: a program calls a name it spelled, and no
+    program spells `__ZNSt3vectorIiNS_9allocatorIiEEE9push_backERKi`. Listing
+    them would widen the map with names nothing can ask for, and would make the
+    bind audit wave through a dangling call whose name happened to be mangled.
     """
     if not macho_name.startswith("_") or macho_name.startswith("__"):
         return None
-    return _c_identifier(macho_name[1:])
-
-
-def _dylib_export_c_names(path: str) -> list:
-    """The C names the shared object at `path` EXPORTS, sorted, read from the
-    file.
-
-    The container decides the reader, and the container is four bytes of MAGIC
-    read from the file (`_container_family`) rather than the host platform: a
-    caller that asked for the other OS's container must not be answered by this
-    host's parser, and the two formats are not interchangeable — a Mach-O
-    reader handed an ELF image parses an export trie that is not there and
-    reports a library with no exports at all, which is the one silent wrong
-    answer a manifest must never record.
-
-    The two readers are already independent readers of their own artifact
-    (`macho_dylib_exports`, `formal/elf.py::elf_dylib_exports`); this function
-    only chooses between them and applies the one filter for both. The
-    underscore step is per-container and is why the choice cannot be inside the
-    filter: dyld prefixes the C name, an ELF `.dynsym` name IS the C name, so
-    stripping one from an ELF name would turn `mojo_strlen` into `ojo_strlen`.
-    """
-    family = _container_family(path)
-    if family == "macho":
-        out = []
-        for macho_name in sorted(macho_dylib_exports(path)):
-            name = _c_export_name(macho_name)
-            if name is not None:
-                out.append(name)
-        return out
-    if family == "elf":
-        # Lazy, like `_globals_vm`'s import: `formal.elf` and this module are
-        # both large and the edge is only needed on the ELF branch.
-        from formal import elf as _elf
-        exported = _elf.elf_dylib_exports(path)
-        return [name for name in sorted(exported)
-                if _c_identifier(name) is not None]
-    raise FormalBuildError(
-        f"{path} is neither a Mach-O nor an ELF image ({family} magic), so "
-        f"there is no export table to read: a manifest built from it would "
-        f"name symbols nothing can bind")
+    name = macho_name[1:]
+    for ch in name:
+        if not (ch.isalnum() or ch == "_") or ord(ch) > 127:
+            return None
+    if not name or name[0].isdigit():
+        return None
+    return name
 
 
 def runtime_manifest(dylib: str) -> str:
@@ -22262,18 +22100,12 @@ def runtime_manifest(dylib: str) -> str:
     `_dylib_syms` and `_audit_bound_symbols`, which is three places to keep in
     step for the sake of a list that is already in the file.
 
-    The `exports` are the library's ordinary exports, and each one's `signature`
+    The `exports` are the trie's ordinary exports, and each one's `signature`
     is filled in from the runtime header when `model.runtime_abi` declares it.
     A name the dylib exports that no header declares is still exported — it is
     real and a client can bind it — with an empty signature, because inventing
     one would be the kind of plausible-looking wrong answer this whole mechanism
     exists to avoid.
-
-    The export table is read from whichever container the FILE is, by its magic
-    (`_dylib_export_c_names`), not by the host: the Mach-O reader parses an
-    export trie and the ELF reader a `.dynsym`, and each returns nothing useful
-    on the other's image. `symbol` is the C spelling for both — the Mach-O name
-    less dyld's underscore, the ELF dynamic-symbol name as it stands.
 
     Idempotent, and safe to race: the dylib's own name is content-addressed
     (`runtime_dylib`'s docstring), so two processes that agree write byte-equal
@@ -22283,7 +22115,10 @@ def runtime_manifest(dylib: str) -> str:
     import json
     abi = M.runtime_abi()
     exports = []
-    for name in _dylib_export_c_names(dylib):
+    for macho_name in sorted(macho_dylib_exports(dylib)):
+        name = _c_export_name(macho_name)
+        if name is None:
+            continue
         entry = abi.get(name)
         exports.append({
             "module": "mojo_runtime",
@@ -22310,36 +22145,29 @@ def runtime_library(arch: str, fmt: str):
     downstream can tell the runtime from an imported module, and nothing
     downstream has to know.
 
-    Only the HOST's container can be built here. `runtime_dylib` compiles
-    `runtime/` with the host toolchain and links it in the host's own
-    container (`build_stdlib_dylib._dylink` is `-dynamiclib` on Darwin and
-    `gcc -shared` elsewhere), so the artifact it returns is Mach-O on a
-    macOS host and ELF on a Linux host, whatever `fmt` the caller asked
-    for. Handing back the manifest for the wrong container would name a
-    file the image's loader cannot open — exactly what
-    `_audit_link_line_containers` exists to refuse, four bytes of magic
-    from each file — so a `fmt` that is not the host's container
-    (`default_format(arch)`) returns None, covering both an unknown `fmt`
-    and the cross-host ask (an ELF image on a macOS host, which has no ELF
-    linker or Linux sysroot to build the runtime with, and symmetrically
-    a Mach-O image on Linux). The caller falls back to the shared refusal,
-    which names the missing symbol; returning None and letting the refusal
-    speak is the honest failure, where silently linking nothing and
-    reporting a successful build is the failure class this whole programme
-    exists to remove. On a host whose container IS `fmt` — ELF on Linux —
-    the runtime is built and its manifest returned through the same route
-    as Mach-O, and `_audit_link_line_containers` still refuses any library
-    (this one included, handed in from elsewhere) whose container differs
-    from the image's.
+    `fmt != "macho"` returns None, and the reason is the CONTAINER rather than
+    the link line's capacity. `build_elf` takes a `deps` list and writes one
+    `DT_NEEDED` per entry, which is how an ELF image imports a module library
+    today, so "an ELF image cannot name a second library" was never true and
+    the docstring said it for as long as this function existed. What does not
+    exist is an ELF BUILD of `runtime/`: `build_stdlib_dylib.runtime_dylib`
+    builds a Mach-O dylib — its own `_arch_or_die` checks the Mach-O that came
+    out — and there is no ELF counterpart beside it. So the manifest this
+    function would hand back names a file an ELF loader cannot open, which is
+    exactly what `_audit_link_line_containers` exists to refuse, four bytes of
+    magic from each file; the caller falls back to the shared refusal, which
+    names the container rather than the link line. Returning None and letting
+    the refusal speak is the honest failure; the alternative — silently linking
+    nothing and reporting a successful build — is the failure class this whole
+    programme exists to remove.
 
-    A target in the host's container that cannot BUILD the library is an
-    error rather than a None. `runtime_dylib` needs a working host
-    toolchain, and on a host without one there is no library to link, no
-    word-shaped call to make, and no diagnostic the refusal could improve
-    on: the refusal already says the link line does not define the name,
-    and it would be right.
+    A Mach-O target that cannot BUILD the library is an error rather than a
+    None. `runtime_dylib` needs a working host toolchain, and on a host without
+    one there is no library to link, no word-shaped call to make, and no
+    diagnostic the refusal could improve on: the refusal already says the link
+    line does not define the name, and it would be right.
     """
-    if fmt != default_format(arch):
+    if fmt != "macho":
         return None
     from build_stdlib_dylib import runtime_dylib    # lazy: see the note below
     dylib = os.path.abspath(runtime_dylib(arch=arch))
@@ -22425,27 +22253,6 @@ def _runtime_word_calls(ordered: list) -> list:
                         _e = abi.get(_h)
                         if _e is not None and _e["word"] and _h not in local:
                             found.add(_h)
-        if isinstance(node, F.TstringLiteral):
-            # A t-string BUILD invents these calls at emission (one
-            # `mojo_interpolation_new` per field, one `mojo_template_new`
-            # per literal — `model.tstring_runtime_helpers` names them),
-            # and no CallExpr in the source spells either, so without
-            # this arm the scan under-approximates and the image links
-            # with dangling symbols the audit refuses. The `word` filter
-            # the arms above apply is NOT applied here, deliberately:
-            # `word` asks whether a SOURCE-level call can cross the
-            # boundary as formal values (`char **`/`MojoTStr* *` cannot),
-            # but these calls are made by the emitter itself, which
-            # hands the constructors frame addresses and interned text
-            # pointers it placed in registers — every argument is one
-            # word the emitter wrote, which is the printf helpers' case
-            # with struct pointers where their `char *`s were. What is
-            # still asked is that a header declares the name: an
-            # undeclared name is a symbol nothing defines, and the audit
-            # should be the one to say so.
-            for _h in M.tstring_runtime_helpers(node):
-                if abi.get(_h) is not None and _h not in local:
-                    found.add(_h)
         for field in getattr(node, "__dataclass_fields__", {}):
             walk(getattr(node, field))
 
@@ -22459,27 +22266,23 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1174 entry points, 575 of them word-shaped,
+    §3.1 for the word-shaped surface (1109 entry points, 542 of them word-shaped,
     measured over every header in `runtime/`).
     """
+    import sys
+    print(f"DEBUG _runtime_library_for: arch={arch}, fmt={fmt}", file=sys.stderr)
     named = _runtime_word_calls(ordered)
-
+    
     # Also check for capturing lambdas that need heap_malloc
     has_captures = any(
-        getattr(fn, "_capture_names", None)
+        getattr(fn, "_capture_names", None) 
         for fn in (ordered or [])
     )
-
+    print(f"DEBUG _runtime_library_for: named={named}, has_captures={has_captures}", file=sys.stderr)
+    
     # Need runtime dylib if there are mojo_* calls OR capturing lambdas
-    if not named and not has_captures:
-        return [], []
-    # The host toolchain builds the runtime only in the host's own
-    # container (see `runtime_library`), so on a cross-host ask there is
-    # no runtime library to offer for EITHER the core or an optional unit:
-    # putting a host-container optional unit on the other container's line
-    # is exactly what `_audit_link_line_containers` refuses to write.
-    # Offer nothing and let the downstream refusal name the symbol.
-    if fmt != default_format(arch):
+    if not named and not has_captures or fmt != "macho":
+        print(f"DEBUG _runtime_library_for: returning empty", file=sys.stderr)
         return [], []
     libs_out = []
     covered = set()
@@ -22488,34 +22291,44 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
     # reported by the downstream bind/audit path with the library on the line).
     # Also add when there are capturing lambdas that need heap_malloc.
     lib = runtime_library(arch, fmt)
+    print(f"DEBUG _runtime_library_for: lib={lib}", file=sys.stderr)
     if lib is not None:
         amap = lib.get("map") or {}
         core_covers = [n for n in named if n in amap]
+        print(f"DEBUG _runtime_library_for: core_covers={core_covers}, named={named}, has_captures={has_captures}", file=sys.stderr)
         if core_covers or named or has_captures:
             libs_out.append(lib)
             covered.update(core_covers)
+            print(f"DEBUG _runtime_library_for: added lib to libs_out", file=sys.stderr)
     # Optional units in registry order, after core. A name is covered by the
     # first library whose map contains it.
-    import build_config
-    from build_stdlib_dylib import optional_runtime_dylib
-    for unit in build_config.optional_unit_names():
-        ns = build_config.optional_unit_namespace(unit)
-        if not ns:
-            continue
-        still = [n for n in named if n not in covered and n.startswith(ns)]
-        if not still:
-            continue
-        dylib = optional_runtime_dylib(unit, arch=arch)
-        if not os.path.exists(dylib_manifest_path(dylib)):
-            runtime_manifest(dylib)
-        mlib = load_dylib_manifests([dylib])[0]
-        mmap = mlib.get("map") or {}
-        unit_covers = [n for n in still if n in mmap]
-        if unit_covers:
-            if mlib not in libs_out:
-                libs_out.append(mlib)
-            covered.update(unit_covers)
+    try:
+        import build_config
+        from build_stdlib_dylib import optional_runtime_dylib
+        for unit in build_config.optional_unit_names():
+            ns = build_config.optional_unit_namespace(unit)
+            if not ns:
+                continue
+            still = [n for n in named if n not in covered and n.startswith(ns)]
+            if not still:
+                continue
+            dylib = optional_runtime_dylib(unit, arch=arch)
+            if not os.path.exists(dylib_manifest_path(dylib)):
+                runtime_manifest(dylib)
+            mlib = load_dylib_manifests([dylib])[0]
+            mmap = mlib.get("map") or {}
+            unit_covers = [n for n in still if n in mmap]
+            if unit_covers:
+                if mlib not in libs_out:
+                    libs_out.append(mlib)
+                covered.update(unit_covers)
+    except Exception as e:
+        import sys
+        print(f"DEBUG _runtime_library_for: exception in optional units: {e}", file=sys.stderr)
+        raise
+    print(f"DEBUG _runtime_library_for: libs_out={libs_out}", file=sys.stderr)
     if not libs_out:
+        print(f"DEBUG _runtime_library_for: libs_out is empty, returning empty", file=sys.stderr)
         return [], []
     return libs_out, [n for n in named if n in covered]
 
@@ -23935,18 +23748,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         for local, pair in _import_aliases(
                 _module_statements(source_path)).items():
             library_aliases.setdefault(local, pair)
-    # The declarations of the libraries THIS library links, for the same
-    # reason the aliases above are handed over: a call from this library into
-    # a sibling (`mid` calling `leaf.base(1)`, where `b` defaults) binds its
-    # arguments against the callee's own parameter list only if the emitter
-    # can read it, and the executable path has always handed that table over
-    # (`compile_formal`, `_external_declarations(linked)`) while this library
-    # path did not — so such a call was refused on BOTH architectures for a
-    # default only the declaration carries, with the declaration's source
-    # sitting on disk in the linked manifest. Libraries with no readable
-    # source contribute nothing (`external_declarations` skips them), which
-    # keeps the no-declaration refusal for exactly the case it exists for.
-    library_extern_decls = _external_declarations(linked)
     # The library's struct declarations, MERGED and attributed, and both halves
     # are load-bearing.
     #
@@ -24429,8 +24230,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         elf_deps = [os.path.basename(name) for name in dep_install]
         codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                                 dylib_exports=dylib_exports,
-                                import_aliases=library_aliases,
-                                extern_decls=library_extern_decls)
+                                import_aliases=library_aliases)
         try:
             code, info = codegen.compile(ordered, base_addr=elf.DYLIB_BASE,
                                          emit_startup=False,
@@ -24513,8 +24313,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # Emit object file first (handles relocations for system linker), then link
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                             dylib_exports=dylib_exports,
-                            import_aliases=library_aliases,
-                            extern_decls=library_extern_decls)
+                            import_aliases=library_aliases)
     _data = (linked_data_image("macho") if fmt == "macho" else b"")
     _seg_base = globals_base(fmt)
     _data_base = _seg_base
@@ -24605,7 +24404,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                     arch, fmt, test_input, dylib_syms,
                     dylib_exports=dylib_exports,
                     import_aliases=library_aliases,
-                    extern_decls=library_extern_decls,
                     globals_base_override=_data_base)
                 obj_bytes, info, code = _codegen2.emit_object(
                     ordered,

@@ -85,15 +85,10 @@ sys.path.insert(0, ROOT)
 import checked_run  # noqa: E402  — after the sys.path line that finds it
 
 # A `bugs/` path, with the optional subdirectory the tree uses (`hard/`, and
-# one `consolidated/`), and the `:` of a FANOUT ITEM doc — the spelling the
-# gate ledger auto-files for a fanout's items and `tools/suite.py`'s `_split`
-# keys on. Without the `:` in the class those citations were extracted by
-# nothing: a per-item doc could be cited with no census row, no ceiling and no
-# `--ratchet` failure (measured 2026-12-12; the finding doc that reported it
-# is deleted with this fix). The character class is deliberately narrow — no
-# spaces, no shell metacharacters — because a wider one starts matching prose
-# that merely mentions the directory.
-REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+:-]*'
+# one `consolidated/`). The character class is deliberately narrow — no spaces,
+# no shell metacharacters — because a wider one starts matching prose that
+# merely mentions the directory.
+REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+-]*'
                  r'\.md)')
 SUFFIXES = ('.md', '.py')
 
@@ -138,16 +133,15 @@ BARE_REF = re.compile(r'(?<![/\w.-])([A-Z][A-Za-z0-9_]{4,})\.md\b')
 BASELINE_PATH = os.path.join(HERE, 'dangling_refs_baseline.py')
 
 
-def existing_docs(root=None):
-    """Every `bugs/**.md` path under `root` (default: this tree), relative to it."""
-    root = ROOT if root is None else root
+def existing_docs():
+    """Every `bugs/**.md` path, relative to the repo root."""
     out = set()
-    for dirpath, dirnames, filenames in os.walk(os.path.join(root, 'bugs')):
+    for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, 'bugs')):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d))
         for name in sorted(filenames):
             if name.endswith('.md'):
-                rel = os.path.relpath(os.path.join(dirpath, name), root)
+                rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 out.add(rel.replace(os.sep, '/'))
     return out
 
@@ -180,13 +174,6 @@ def candidates():
     one commit, the failure class this file's module docstring names. The
     exclusion belongs to the question ("which files can CITE a doc"), not to
     the way the file list was produced.
-
-    BOTH paths also drop every path in `FIXTURE_EXEMPTS`: files whose doc
-    paths are synthetic DATA for the code under test, not citations, so the
-    file cannot cite a doc in the sense this walk asks about. The exemption
-    is applied here rather than in each walk so the prefixed, bare and
-    stale-verdict walks cannot drift into different answers about which
-    files are citers — one implementation, as with `SELF_PATH` above.
     """
     import subprocess
     try:
@@ -194,14 +181,9 @@ def candidates():
                             capture_output=True, text=True, timeout=60,
                             errors='replace')
         if ls.returncode == 0 and ls.stdout:
-            # `set`: an UNMERGED path (a conflict resolved but not yet
-            # `git add`ed) is listed once per index stage, and a file is one
-            # citer however the index describes it — see the regression test
-            # `UnmergedPathIsCandidateOnce`.
-            names = {n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)}
+            names = [n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)]
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
-                    and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS
                     and not any(checked_run.is_derived_dir(part)
                                 for part in n.replace(os.sep, '/').split('/'))]
         print(f'warning: `git ls-files` exited {ls.returncode}; walking the '
@@ -219,14 +201,13 @@ def candidates():
             if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 rel = rel.replace(os.sep, '/')
-                if rel != SELF_PATH and rel not in FIXTURE_EXEMPTS:
+                if rel != SELF_PATH:
                     out.append(rel)
     return out
 
 
-def all_markdown_basenames(root=None):
-    """Every `.md` basename anywhere in the repository under `root` (default:
-    this tree), for the bare check.
+def all_markdown_basenames():
+    """Every `.md` basename anywhere in the repository, for the bare check.
 
     One walk rather than a per-candidate `os.path.exists`, because a candidate
     that resolves is the common case on a tree with `doc/` full of design notes
@@ -234,9 +215,8 @@ def all_markdown_basenames(root=None):
     census. Derived directories are dropped by the same rule as everything else
     here (`checked_run.is_derived_dir`).
     """
-    root = ROOT if root is None else root
     out = set()
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d) and d != '.git')
         for name in filenames:
@@ -329,18 +309,9 @@ def find(skip=()):
     return have, by_doc, by_file
 
 
-def sanitize_text(text, root=None):
+def sanitize_text(text):
     """TEXT with every citation of a doc this tree no longer has rewritten to
     the bare stem plus "(deleted)"; a citation that resolves is left untouched.
-
-    "This tree" is `root`, and the caller must pass the tree the text will be
-    COMMITTED to, not the tree it happens to run in. Existence is judged there:
-    `integrate.land_doc` commits its doc onto master, and the integrator runs in
-    its own worktree, which is reset to master only at its own pace and can still
-    hold a doc that master deleted minutes earlier. Judged against that stale
-    view, a citation of a deleted doc resolves, is left alone, and lands on
-    master as a dangling citation (2026-12-11: `LAND-formal-comprehension-set-litera-3`
-    cited the litera-2 doc that its own land commit had deleted on master).
 
     The caller is a tool that files a NEW doc whose prose quotes a task that
     named a bug doc (`integrate.land_doc`'s `**Original work:**` line, from the
@@ -368,10 +339,9 @@ def sanitize_text(text, root=None):
     every other in-tree `.md` basename is in `md_names` — so the rewrite is
     conservative, never the other way round.
     """
-    root = ROOT if root is None else root
-    have = existing_docs(root)
+    have = existing_docs()
     bug_names = {n.rsplit('/', 1)[-1] for n in have}
-    md_names = all_markdown_basenames(root)
+    md_names = all_markdown_basenames()
     spans = []
     for m in REF.finditer(text):
         name = m.group(1)                  # the cited path, e.g. `hard/FOO.md`
@@ -462,33 +432,6 @@ _BARE_BASELINE_HEADER = '''# `BARE_BASELINE`: the same per-file ceilings for the
 # reason the header above gives for its prefixed entry.'''
 SELF_PATH = os.path.relpath(BASELINE_PATH, os.path.dirname(HERE)).replace(
     os.sep, '/')
-
-# Files the walk does not scan because their doc paths are synthetic fixture
-# DATA for the code under test, not citations of docs. One named file, with
-# the reason here, rather than any of the broader shapes this could take:
-#
-# - Not a baseline ceiling for the file. A ceiling would lock the fixture
-#   paths in as though they were debt this tree carries. There is nothing
-#   here to bound: none of the paths is a citation in the first place, so
-#   the honest number is not a raised ceiling but exclusion from the walk.
-# - Not a pattern over test files. A real citation in any other test file
-#   must still count — the first instance this tool was built for was a
-#   test file's docstring sending a reader to a deleted doc — and
-#   `test_suite.py`'s own negative controls stay IN the walk under their
-#   ceilings, because they exist to prove the walk can fail (see the ledger
-#   header above).
-#
-# `tools/test_swarm_rescue.py`: the dead-work survey's test. The survey's
-# premise is a worker whose origin doc is NOT on master, so the fixtures
-# name hypothetical bug docs by design, and the file already builds those
-# paths rather than writing them literally for exactly this walk's sake.
-# Counting the fixtures made `--ratchet` red on a tree with no dangling
-# citation from that file. The exemption is what lets a future fixture be
-# written as the literal it is, without re-litigating the walk each time —
-# and the planted-corpus test in `test_dangling_doc_refs.py` pins both
-# halves (the exempt file is not counted, an identical line at any other
-# path is), so removing an entry here fails there rather than silently.
-FIXTURE_EXEMPTS = frozenset({'tools/test_swarm_rescue.py'})
 
 
 def load_baseline(key: str = 'BASELINE'):

@@ -33,7 +33,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -554,14 +554,6 @@ REFUSALS = [
         "def main() -> Int:",
         "    print(None < [1])",
         "    return 0")),
-    # The guard that refuses a None operand names BOTH operands, and the other
-    # one is a None literal here: CPython says NoneType for it, not int. The
-    # arithmetic wording of the same guard is pinned too, since it is one
-    # helper for both.
-    ("refuse-none-add-none", _p(
-        "def main() -> Int:",
-        "    print(None + None)",
-        "    return 0")),
 ]
 
 
@@ -579,7 +571,8 @@ def run_cpython(src: str, tmp: str, tag: str):
     path = os.path.join(tmp, tag + "_ref.py")
     with open(path, "w") as f:
         f.write(_py_source(src))
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return p.stdout, p.returncode, p.stderr
 
 
@@ -608,7 +601,8 @@ def run_compiled(src: str, tmp: str, name: str):
     if r.returncode != 0:
         raise RuntimeError("generated C rejected by gcc -fgimple:\n"
                            + r.stderr[-3000:])
-    p = run_captured([exe])
+    p = subprocess.run([exe], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return p.stdout, p.returncode, p.stderr
 
 

@@ -84,7 +84,7 @@ import gimple_codegen
 import fire_compiler
 from mojo.middle import coro
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -165,7 +165,7 @@ def _build_and_run(mojo_src: str, require=('__mgco_', '__mojo_box_new_')) -> str
         raise RuntimeError(f"link failed: {r.stderr}")
 
     os.chmod(exe, 0o755)
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -451,7 +451,7 @@ def _cpython_stdout(py_src: str) -> str:
     p = os.path.join(wd, 'ref.py')
     with open(p, 'w') as f:
         f.write(py_src)
-    r = run_captured(['python3', p])
+    r = subprocess.run(['python3', p], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"the CPython reference program itself failed: {r.stderr}")
     return r.stdout
@@ -520,92 +520,6 @@ asyncio.run(outer())
     check("nested async gen consumed by `async for` in its own enclosing "
           f"function -> {want.strip()!r}", out == want, detail=f"got {out!r}, "
           f"CPython {want!r}")
-
-
-def test_asynccontextmanager_with_async_with():
-    """`@contextlib.asynccontextmanager` on an async generator, used with
-    `async with` on the stack-switch backend, builds and runs with stdout
-    matching CPython (`enter / body 5 / exit`).
-
-    The eligibility half of bugs/CODEGEN_async_with_is_lowered_as_sync_with_
-    on_the_stack_switch_path-part2: `_eligible_async_gen` used to refuse ANY
-    decorator, so `res` fell back to a weak `unavailable in compiled mode`
-    stub returning 0 and the program silently printed `body 0`. Accepting
-    the sole `@contextlib.asynccontextmanager` decorator (mirroring the sync
-    `@contextlib.contextmanager` exception in `coro._eligible`) lowers `res`
-    to a real `__mgco_res_*` handle, which `_gen_stmt_WithStmt`'s generator
-    arm then drives exactly like a sync `@contextmanager` generator: first
-    resume is `__aenter__`, second resume is `__aexit__`, `_value` binds."""
-    src = """\
-import asyncio
-import contextlib
-
-@contextlib.asynccontextmanager
-async def res():
-    print("enter")
-    yield 5
-    print("exit")
-
-async def main():
-    async with res() as v:
-        print("body", v)
-
-asyncio.run(main())
-"""
-    out = _build_and_run(src, require=('__mgco_',))
-    want = _cpython_stdout(src)
-    check("`@contextlib.asynccontextmanager` + `async with` -> "
-          f"{want.split()!r}", out == want, detail=f"got {out!r}, "
-          f"CPython {want!r}")
-
-
-def _eligible_fn(src: str, name: str = 'res'):
-    """The named FunctionDef in `src`, parsed by the compiler's own parser
-    (via `_synthetic_module` below) -- the node the eligibility verdicts in
-    `test_asynccontextmanager_eligibility` judge."""
-    for s in _synthetic_module(src):
-        for n in coro._walk(s):
-            if isinstance(n, fire_compiler.FunctionDef) and n.name == name:
-                return n
-    raise AssertionError(f'no FunctionDef {name!r} in {src!r}')
-
-
-def test_asynccontextmanager_eligibility():
-    """The eligibility gate itself (bugs/...-part2's Acceptance, at the level
-    the refusal actually lives -- `_eligible_async*` verdicts, since a refusal
-    falls back rather than raising at compile time):
-
-    * an async GENERATOR whose sole decorator is
-      `@contextlib.asynccontextmanager` (dotted or bare) is accepted;
-    * a plain `async def` carrying the same decorator is still refused
-      `decorated` -- the decorator is only meaningful on a generator;
-    * every other decorator shape on an async generator (a different sole
-      decorator, or `@contextlib.asynccontextmanager` plus another) is
-      still refused `decorated`, unchanged."""
-    dotted_gen = _eligible_fn(
-        '@contextlib.asynccontextmanager\nasync def res():\n    yield 5\n')
-    check('@asynccontextmanager (dotted) async gen is eligible',
-          coro._eligible_async_gen(dotted_gen) == (True, ''),
-          detail=repr(coro._eligible_async_gen(dotted_gen)))
-    bare_gen = _eligible_fn(
-        '@asynccontextmanager\nasync def res():\n    yield 5\n')
-    check('@asynccontextmanager (bare) async gen is eligible',
-          coro._eligible_async_gen(bare_gen) == (True, ''),
-          detail=repr(coro._eligible_async_gen(bare_gen)))
-    plain = _eligible_fn(
-        '@contextlib.asynccontextmanager\nasync def res():\n    pass\n')
-    check('plain async def + @asynccontextmanager still refused',
-          coro._eligible_async(plain) == (False, 'decorated'),
-          detail=repr(coro._eligible_async(plain)))
-    other = _eligible_fn('@foo\nasync def res():\n    yield 5\n')
-    check('async gen + unrelated decorator still refused',
-          coro._eligible_async_gen(other) == (False, 'decorated'),
-          detail=repr(coro._eligible_async_gen(other)))
-    two = _eligible_fn(
-        '@contextlib.asynccontextmanager\n@foo\nasync def res():\n    yield 5\n')
-    check('async gen + @asynccontextmanager + another decorator refused',
-          coro._eligible_async_gen(two) == (False, 'decorated'),
-          detail=repr(coro._eligible_async_gen(two)))
 
 
 def _synthetic_module(src: str):

@@ -26,14 +26,6 @@ _C_KEYWORDS = frozenset({
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# The compiler's own source directory, as recorded at BUILD time. Empty under
-# CPython (where `__file__` is real). The self-hosted build rewrites this one
-# line when it imports this module (`gimple_codegen.bake_build_source_dir`),
-# so the compiled binary knows where its source tree is without depending on
-# the directory it is run from. Do not reformat the line: the rewrite matches
-# it exactly and refuses to proceed if it is not found exactly once.
-BUILD_SOURCE_DIR = ''
-
 
 def compiler_source_dir(module_file: str) -> str:
     """The directory holding this compiler's own source, for the module whose
@@ -43,25 +35,18 @@ def compiler_source_dir(module_file: str) -> str:
     binary has no source location of its own -- `__file__` is the
     `<bootstrap>` placeholder in every compiled module, so `dirname(abspath(
     __file__))` answers the process CWD, and every "is this the compiler's
-    own source?" decision then depended on where the binary was run. For
-    `<bootstrap>` the answer is, in order: `MOJO_HOME` when set (the project
-    root every runner of the binary names), else `BUILD_SOURCE_DIR` (the
-    source directory baked in at build time). The CWD is never an answer: if
-    neither is available the binary was built wrong, and this raises rather
-    than guess. ONE function, so `gimple_codegen._SELFHOST_DIR` and this
-    module's own gate cannot disagree."""
-    if module_file != '<bootstrap>':
-        return os.path.dirname(os.path.abspath(module_file))
-    _mh = os.environ.get('MOJO_HOME', '')
-    if _mh:
-        return os.path.abspath(_mh)
-    if BUILD_SOURCE_DIR:
-        return BUILD_SOURCE_DIR
-    raise RuntimeError(
-        'compiler_source_dir: this self-hosted binary has no compiler source '
-        'directory: MOJO_HOME is unset and the build recorded none '
-        '(BUILD_SOURCE_DIR is empty). Set MOJO_HOME to the project root, or '
-        'rebuild the binary from the project.')
+    own source?" decision then depended on where the binary was run (the
+    bootstrap stages run it from `stage2/`/`stage3/`). `MOJO_HOME` is the
+    project root every runner of the binary names; it is honoured there and
+    only there, and the CWD answer stands when it is unset. ONE function, so
+    `gimple_codegen._SELFHOST_DIR` and this module's own gate cannot
+    disagree."""
+    _d = os.path.dirname(os.path.abspath(module_file))
+    if module_file == '<bootstrap>':
+        _mh = os.environ.get('MOJO_HOME', '')
+        if _mh:
+            _d = os.path.abspath(_mh)
+    return _d
 
 
 def _ml_parse_var_global(text: str) -> list:
@@ -833,69 +818,6 @@ from stdlib_path import (_STDLIB_CHECKOUTS, _find_stdlib_path,  # noqa: F401  (r
 STDLIB_PATH = _find_stdlib_path()
 TEST_PATH = os.path.join(HERE, 'runtime')  # For test modules
 
-# Canonical stdlib module names the CHECKED-OUT stdlib does not carry as
-# source, mapped to a host-side shim source in this repo. `std.gpu.host` is
-# the canonical spelling of Modular's `max.gpu.host` (see module_aliases.py);
-# the stdlib moved that package to `max` and no longer has a `std/gpu` tree at
-# all, so without this the compiled backend resolved nothing for the name and
-# reported `unable to locate module 'gpu'`. The shim file's BASENAME is
-# deliberately `<canonical name with dots as underscores>.mojo`: it lives
-# outside STDLIB_PATH, so `module_name_for_path` takes its basename as the
-# module qualifier, and that has to equal the qualifier the canonical module
-# spelling produces or an imported symbol's definition and its extern
-# declaration disagree on the C name.
-_HOST_SHIM_SOURCES = {
-    'std.gpu.host': os.path.join(HERE, 'runtime', 'host_shims',
-                                 'std_gpu_host.mojo'),
-    # The per-architecture descriptors (`A100`, `GPUInfo`): Modular's
-    # `max.gpu.host.info`, a sibling shim with its own basename.
-    'std.gpu.host.info': os.path.join(HERE, 'runtime', 'host_shims',
-                                      'std_gpu_host_info.mojo'),
-    # CPython's `contextlib` has no source in the Mojo stdlib checkout and
-    # the loader refuses bare non-`std` names, so compiled uses of it used
-    # to degrade to opaque stubs (and `AsyncExitStack()` in a coroutine body
-    # refused the module). The shim hand-ports the exit-stack family in the
-    # subset the compiler accepts; see the file's own docstring for scope.
-    # The interpreter never consults this table and keeps CPython's module.
-    'contextlib': os.path.join(HERE, 'runtime', 'host_shims',
-                               'contextlib.mojo'),
-}
-
-
-def host_shim_source(module_name: str) -> str | None:
-    """The in-tree host-shim source for `module_name`, or None when the name
-    is not a host shim.
-
-    The one test of the HOST-SHIM ORIGIN: a shim wears a stdlib-looking
-    canonical name (`std.gpu.host`) but is LOCAL source in this repo, not a
-    stdlib-dylib member — so callers must not infer "stdlib module" from
-    the name (or from the shim file's path, which sits under TEST_PATH)
-    and skip inlining its source. `can_resolve_module_path` already
-    answers False for a shim for exactly this reason; this is the same
-    fact, asked positively. Keyed on the CANONICAL name, like
-    `_HOST_SHIM_SOURCES` itself (the parser canonicalises
-    `max.gpu.host` to `std.gpu.host` — see module_aliases.py)."""
-    return _HOST_SHIM_SOURCES.get(module_name)
-
-
-def _package_qualified_name(path: str) -> str:
-    """The qualifier of a module OUTSIDE the stdlib tree: its basename, prefixed by
-    each enclosing package directory (one holding an `__init__.py`), outermost first.
-
-    `mojo/middle/types.py` is `mojo_middle_types` and `mojo/ir/types.py` is
-    `mojo_ir_types`; a bare `types` named both, so two modules shared one symbol prefix.
-    It is also what an importer derives from the dotted import (`mojo.middle.types`
-    with the dots made underscores), so the definer's symbols and every importer's call
-    sites and declarations come from one spelling. A module in a directory that is not a
-    package (a test file, a top-level script) keeps its bare basename."""
-    base = os.path.splitext(os.path.basename(path))[0].replace('-', '_')
-    parts = [base]
-    d = os.path.dirname(path)
-    while d and d != '/' and os.path.exists(d + '/__init__.py'):
-        parts.insert(0, os.path.basename(d).replace('-', '_'))
-        d = os.path.dirname(d)
-    return '_'.join(parts)
-
 
 def module_name_for_path(path: str) -> str:
     """Path-relative module name so __init__.mojo files from different
@@ -943,10 +865,10 @@ def module_name_for_path(path: str) -> str:
         # (`runtime_test_helper_mojo_double_9f63a2` vs
         # `test_helper_mojo_double_9f63a2`), a real stage1-vs-stage2
         # `make bootstrap` divergence (example_imports.mojo).
-        return _package_qualified_name(path)
+        return os.path.splitext(os.path.basename(path))[0].replace('-', '_')
     rel = path[len(_pfx):]
     if rel.startswith('..'):
-        return _package_qualified_name(path)
+        return os.path.splitext(os.path.basename(path))[0].replace('-', '_')
     # '/', not os.sep: the compiled backend leaves `os.sep` opaque (see
     # gimple_gen_exprs.py's `os` member handling), and every supported host
     # path here is slash-separated.
@@ -982,9 +904,9 @@ class ModuleLoader:
     """Loads and caches Mojo modules from stdlib."""
 
     def __init__(self):
-        self.loaded_modules: dict = {}  # module_path -> parsed AST
-        self.exported_symbols: dict = {}  # (module, name) -> type_info
-        self._path_cache: dict = {}  # absolute file path -> exports (see load_module_from_path)
+        self.loaded_modules = {}  # module_path -> parsed AST
+        self.exported_symbols = {}  # (module, name) -> type_info
+        self._path_cache = {}  # absolute file path -> exports (see load_module_from_path)
 
     def can_resolve_module_path(self, module_name: str) -> bool:
         """Non-raising predicate mirroring `resolve_module_path`'s own
@@ -1001,16 +923,6 @@ class ModuleLoader:
         `MOJO_NO_SHIM=1 --dump` compile instead of just skipping that
         one import's externs."""
         parts = module_name.split('.')
-        if module_name in _HOST_SHIM_SOURCES:
-            # A host shim is a LOCAL source module, not a stdlib-dylib member:
-            # answering True here made the compiled path look for its symbols
-            # in the prebuilt stdlib dylib (where they are not) and dispatch
-            # `import std.gpu.host as m; m.DeviceContext` through the runtime's
-            # reflection, which does not know the shim's structs
-            # (`AttributeError: device_id` on the constructed value). False
-            # routes it through the same inline/sibling machinery a project's
-            # own `import helper as h` uses.
-            return False
         if len(parts) == 1 and not parts[0].startswith('std'):
             if os.path.exists(os.path.join(TEST_PATH, parts[0] + '.mojo')):
                 return True
@@ -1022,12 +934,7 @@ class ModuleLoader:
         std.memory → .../stdlib/std/memory/__init__.mojo
         std.memory.Pointer → .../stdlib/std/memory/__init__.mojo (same module)
         test_helper → .../runtime/test_helper.mojo (for testing)
-
-        A name in `_HOST_SHIM_SOURCES` resolves to this repo's host-side shim
-        source instead of the (absent) stdlib file — see that table.
         """
-        if module_name in _HOST_SHIM_SOURCES:
-            return _HOST_SHIM_SOURCES[module_name]
         parts = module_name.split('.')
 
         # Check for test modules first (simple names like 'test_helper')

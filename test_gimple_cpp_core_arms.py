@@ -58,22 +58,16 @@ TOOL = os.path.join(ROOT, 'tools', 'extract_arm.py')
 # The expression arms still building C++ text (plan step 4 in the stage 6/7 doc).
 EXPR_ARMS_STILL_TEXT = set()
 PARENTS = [
-    ('_cpp_expr_ex', 'Ex', 84, [
+    ('_cpp_expr_ex', 'Ex', 101, [
         '_cpx_ident_expr', '_cpx_member_expr', '_cpx_lambda_expr',
         '_cpx_unary_op', '_cpx_binary_op', '_cpx_compare_chain',
         '_cpx_walrus', '_cpx_call_expr', '_cpx_slice_expr',
-        '_cpx_subscript_expr', '_cpx_await_expr', '_cpx_ternary_expr',
-        '_cpx_comprehension_expr',
+        '_cpx_subscript_expr', '_cpx_await_expr',
     ]),
-    # The statement dispatch. `_cpp_stmt` itself is a wrapper that keeps the
-    # loop-region marks and calls `gen._cpp_stmt_dispatch`; the arms are called
-    # from the dispatch, which is the parent they are pinned to.
-    ('_cpp_stmt_dispatch', 'list[Instr]', 60, [
+    ('_cpp_stmt', 'list[Instr]', 73, [
         '_cps_expr_stmt', '_cps_assign_stmt', '_cps_var_decl',
         '_cps_aug_assign', '_cps_while_stmt', '_cps_if_stmt',
-        '_cps_break_continue_stmt', '_cps_return_stmt',
-        '_cps_multi_assign_stmt', '_cps_import_stmt',
-        '_cps_comptime_var_stmt', '_cps_global_stmt',
+        '_cps_return_stmt', '_cps_multi_assign_stmt', '_cps_import_stmt',
     ]),
     ('_cpp_with_stmt', 'list[Instr]', 256, [
         '_cpw_async_with',
@@ -189,15 +183,6 @@ def main() -> int:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from mojo.backend_gimple import cpp_core as _C
     from mojo.ir.instr import ex_text as _ex, Instr as _Instr
-    import copy as _copy
-    import gimple_codegen as _G
-    # The `_cpp_*` containers a real GimpleGen seeds in __init__ (struct-tagged names,
-    # the narrowing table, the word-local sets, ...). Every fake generator below copies
-    # them from here rather than from a hand-kept list: an arm that reads a table
-    # GimpleGen grows must not crash on a fake that lacks it (that crash is what this
-    # file went red on, 2026-12-09, for `_cpp_struct_tagged_names`).
-    _CPP_TABLE_TEMPLATE = {k: v for k, v in vars(_G.GimpleGen()).items()
-                           if k.startswith('_cpp_') and isinstance(v, (dict, set, frozenset, list))}
     text_cases = [
         (_C._cpp_assign_line('x', '1', '  '), '  x = 1;'),
         (_C._cpp_assign_line(_ex('x'), _ex('y'), ''), 'x = y;'),
@@ -221,10 +206,6 @@ def main() -> int:
     class _StubGen:
         def __init__(self, decl):
             self._cpp_declared = decl
-            # Every fake starts with a copy of each `_cpp_*` container GimpleGen seeds
-            # (see _CPP_TABLE_TEMPLATE), so no arm under test meets a missing table.
-            for _k, _v in _CPP_TABLE_TEMPLATE.items():
-                setattr(self, _k, _copy.copy(_v))
         def _cpp_expr(self, n):
             return n.name if isinstance(n, _N.IdentExpr) else str(n.value)
         def _cpp_container_cast_prefix(self, name, boxed):
@@ -282,11 +263,10 @@ def main() -> int:
     # keyword-renamed parameter, a module global and a plain name. Expected strings are HEAD's.
     class _IGen(_StubGen):
         def __init__(self):
-            super().__init__({'x': 'int64_t', 'y': 'int64_t'})
+            super().__init__({'x': 'int64_t'})
             self._cpp_gen_self_struct = None
             self._cpp_mut_capture_names = {'x'}
             self._generator_api = {}
-            self._async_api = None
             self._supported_generators = ()
             self._global_var_types = {'zz': 'int64_t'}
             self._cpp_early_global_names = set()
@@ -306,38 +286,6 @@ def main() -> int:
     for _nm, _want in (('None', '0'), ('True', 'true'), ('False', 'false'), ('x', '(*x)'),
                        ('default', 'default_'), ('y', 'y'), ('zz', '_mm_globals.zz')):
         text_cases.append((_C._cpx_ident_expr(_IGen(), _N.IdentExpr(name=_nm)).show(), _want))
-    # The bare-name arm must not depend on the stub declaring `_async_api`. Production
-    # GimpleGen always defines it, but the sibling arms read it through getattr, and this
-    # arm must do the same: a stub without the attribute used to die here with
-    # AttributeError. Its answer must equal the `_async_api = None` stub's answer.
-    class _NoAsyncGen(_IGen):
-        def __init__(self):
-            super().__init__()
-            del self._async_api
-    text_cases.append((_C._cpx_ident_expr(_NoAsyncGen(), _N.IdentExpr(name='y')).show(),
-                       _C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='y')).show()))
-    # A name declared NOWHERE in the unit reads as the zero word, the GIMPLE path's unknown-identifier
-    # answer (the `(int64_t)0` branch at the end of `_cpx_ident_expr`), not as its own bare spelling.
-    text_cases.append((_C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='undeclared_q')).show(), '(int64_t)0'))
-    # A name that holds a box of one of several structs is not a C value: the bare-name arm
-    # refuses it (only `match` class patterns and their attribute reads may use it).
-    # Recorded as the refusal's message so the case compares as text.
-    from mojo.middle.exprtypes import _UnsupportedGeneratorShape as _Unsup
-    _tagged = _IGen()
-    _tagged._cpp_struct_tagged_names = {'p': frozenset({'Pt', 'Sz'})}
-    try:
-        _C._cpx_ident_expr(_tagged, _N.IdentExpr(name='p'))
-        _tagged_answer = 'no refusal'
-    except _Unsup as _exc:
-        _tagged_answer = f'refused: {_exc}'
-    text_cases.append((_tagged_answer,
-        'refused: `p` holds an instance of one of several structs (Pt, Sz); it is read only through '
-        '`match` class patterns and their attributes'))
-    # The fakes mirror the real generator's tables: every `_cpp_*` container GimpleGen
-    # seeds is present on a fake, and the two the crash was about are among them.
-    text_cases.append((str(set(_CPP_TABLE_TEMPLATE) <= set(vars(_StubGen({})))
-                           and {'_cpp_struct_tagged_names', '_cpp_struct_narrow'} <= set(_CPP_TABLE_TEMPLATE)),
-                       'True'))
     # The subscript arm, through a stub. Expected strings are HEAD's arm output.
     class _SGen(_StubGen):
         def __init__(self, decl, **kw):
@@ -358,8 +306,8 @@ def main() -> int:
             pass
         def _cpp_struct_ptr_local(self, n):
             return False
-        def _cpp_dict_key_access(self, idx_node, idx):
-            return '', f'"{idx}"'
+        def _cpp_dict_key_expr(self, idx_node, idx):
+            return f'"{idx}"'
 
     _sub = lambda decl, **kw: _C._cpx_subscript_expr(_SGen(decl, **kw), _N.SubscriptExpr(obj=_N.IdentExpr(name='xs'), index=_N.IntLiteral(value=1))).show()
     text_cases.append((_sub({'xs': 'MojoList *'}), 'mojo_list_get_int((MojoList *)(xs), (int64_t)(1))'))
@@ -410,11 +358,7 @@ def main() -> int:
         def _cpp_struct_name_of_expr(self, n):
             return None
 
-    # A generator METHOD's `self` is a real struct pointer, so the field read is bare.
-    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'S *'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(), 'self->f'))
-    # An async METHOD's `self` is the int64_t word every call site passes, so the read casts it back.
-    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'int64_t'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(),
-                       '((S *)(intptr_t)(self))->f'))
+    text_cases.append((_C._cpx_member_expr(_MGen({'self': 'int64_t'}, 'S'), _N.MemberExpr(obj=_N.IdentExpr(name='self'), member='f')).show(), 'self->f'))
     text_cases.append((_C._cpx_member_expr(_MGen({'o': 'int64_t'}, ptr=True), _N.MemberExpr(obj=_N.IdentExpr(name='o'), member='f')).show(), 'o->f'))
     text_cases.append((_C._cpx_member_expr(_MGen({'o': 'int64_t'}), _N.MemberExpr(obj=_N.IdentExpr(name='o'), member='f')).show(),
                        'mojo_getattr_any((void *)(intptr_t)(o), (char *)"f")'))
@@ -478,7 +422,6 @@ def main() -> int:
     text_cases.append((_C._cpp_struct_word_lambda('operator char *() const { return (char *)w; }',
         [_C._cpp_instr('decl', 'int64_t _l = 1'), _C._cpp_instr('return', _ex('_W{_l}'))]),
         '[&]() { struct _W { int64_t w; operator int64_t() const { return w; } '
-        'operator void *() const { return (void *)w; } '
         'operator char *() const { return (char *)w; } }; int64_t _l = 1; return _W{_l}; }()'))
     # The shared word-call lambda (a dynamic call through a callable value, and the iterable of a call).
     class _WordGen:
@@ -486,8 +429,7 @@ def main() -> int:
             return 'op'
     text_cases.append((_C._cpp_dyn_word_lambda(_WordGen(), 'F', ['a; ']),
         '[&]() { struct _W { int64_t w; operator int64_t() const { return w; } '
-        'operator char *() const { return (char *)w; } '
-        'operator void *() const { return (void *)w; } op op op }; '
+        'operator char *() const { return (char *)w; } op op op }; '
         'MojoList *_a = mojo_list_new(); MojoDict *_k = mojo_dict_new(); a; '
         'return _W{mojo_dyn_call(F, _a, _k)}; }()'))
     # The finally guard's opening and closing statement lines.

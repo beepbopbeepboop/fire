@@ -162,124 +162,6 @@ class FallbackCandidatesExcludeTheLedger(unittest.TestCase):
         self.assertNotIn(d.SELF_PATH, got)
 
 
-class FixtureExemptFileIsNotACiter(unittest.TestCase):
-    """`tools/test_swarm_rescue.py`'s doc paths are synthetic fixture DATA.
-
-    That file exists to test a survey whose premise is a doc that is NOT
-    on master, so its fixtures name hypothetical bug docs on purpose. A
-    textual walk cannot tell data from prose, so it counted those
-    fixtures as dangling citations and the ratchet went red on a tree
-    whose only "citations" from the file were the fixtures. The fix is
-    one named exemption in the walk, reason recorded beside it — not a
-    ceiling (that would lock non-citations in as debt and hide the next
-    real citation in the same file behind them), and not a pattern over
-    test files (a real citation in any other test file must still
-    count; `test_suite.py`'s negative controls stay in the walk for the
-    same reason).
-
-    The planted corpus is built stem-and-suffix joined at runtime,
-    because this file is scanned by the same walk and a literal doc path
-    here would be counted as a citation in THIS file. The control file
-    at a non-exempt path carries identical lines and MUST be counted in
-    both classes, or the exemption proves nothing.
-    """
-
-    def _plant(self, root, rel):
-        path = os.path.join(root, rel)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, 'w') as f:
-            f.write('see ' + 'bugs/' + 'CODEGEN_foo' + '.md' + '\n')
-            f.write('see ' + 'CODEGEN_bar' + '.md' + '\n')
-
-    def test_exempt_fixture_file_is_not_counted_but_a_control_is(self):
-        exempt = 'tools/test_swarm_rescue.py'
-        control = 'tools/test_control_fixture.py'
-        with tempfile.TemporaryDirectory() as td:
-            os.makedirs(os.path.join(td, 'bugs'))
-            self._plant(td, exempt)
-            self._plant(td, control)
-            # Force the filesystem fallback (as the candidates test above
-            # does): the temp root is not the tracked tree, so `git
-            # ls-files` there must not decide what gets scanned.
-            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
-                                               128, '', '')
-            with mock.patch.object(d, 'ROOT', td), \
-                    mock.patch('subprocess.run', return_value=proc):
-                _have, _pref_doc, pref_file = d.find()
-                _bare_doc, bare_file = d.bare_find()
-        self.assertNotIn(exempt, pref_file,
-                         'fixture paths in the exempt file were counted '
-                         'as citations of deleted docs')
-        self.assertNotIn(exempt, bare_file,
-                         'bare fixture paths in the exempt file were '
-                         'counted as citations of deleted docs')
-        self.assertIn(('CODEGEN_foo' + '.md', 1), pref_file.get(control, []),
-                      'the identical prefixed line at a non-exempt path '
-                      'must still be counted')
-        self.assertIn(('CODEGEN_bar' + '.md', 2), bare_file.get(control, []),
-                      'the identical bare line at a non-exempt path must '
-                      'still be counted')
-
-
-class FanoutColonCitationIsSeen(unittest.TestCase):
-    """The fanout-item spelling `bugs/<fanout>:<file>.md` must be extracted.
-
-    Regression for the colon-fanout finding doc (deleted with its fix): REF's
-    character class excluded `:`, so a citation of a per-item gate doc — the
-    spelling the gate ledger auto-files for a fanout's items, and the one
-    `tools/suite.py`'s `_split` keys on — was invisible to the census and the
-    ratchet. A file could cite a deleted per-item doc with no census row, no
-    ceiling and no `--ratchet` failure, which is the surviving-citation failure
-    mode the BARE half exists to end.
-
-    The corpus is assembled stem-and-suffix at runtime because this file is
-    scanned by the same walk and a literal fanout path here would be counted
-    as a citation of a doc that does not exist — the pattern
-    `FixtureExemptFileIsNotACiter` uses for the same reason.
-    """
-
-    # The real spelling family, assembled so this file never carries the
-    # literal: a gate fanout parent and one of its items.
-    _FANOUT = 'gate-bootstrap-stage2-dumps'
-    _ITEM = 'fire_main.py'
-
-    def _colon_ref(self):
-        return 'bugs/' + self._FANOUT + ':' + self._ITEM + '.md'
-
-    def test_ref_extracts_the_colon_fanout_spelling(self):
-        line = 'see ' + self._colon_ref() + ' and nothing else'
-        self.assertEqual(d.REF.findall(line),
-                         [self._FANOUT + ':' + self._ITEM + '.md'])
-
-    def test_find_counts_a_citation_of_a_deleted_fanout_item_doc(self):
-        # A doc that EXISTS in the planted tree: its citation must NOT be
-        # reported, so the test cannot pass by reporting everything.
-        live = 'gate-live-control.md'
-        with tempfile.TemporaryDirectory() as td:
-            os.makedirs(os.path.join(td, 'bugs'))
-            with open(os.path.join(td, 'bugs', live), 'w') as f:
-                f.write('# a live control doc\n')
-            for rel, text in (('citer.py', 'see ' + self._colon_ref()),
-                              ('control.py', 'see ' + 'bugs/' + live)):
-                with open(os.path.join(td, rel), 'w') as f:
-                    f.write(text + '\n')
-            # Force the filesystem fallback (as the candidates test above
-            # does): the temp root is not the tracked tree, so `git
-            # ls-files` there must not decide what gets scanned.
-            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
-                                               128, '', '')
-            with mock.patch.object(d, 'ROOT', td), \
-                    mock.patch('subprocess.run', return_value=proc):
-                _have, _by_doc, by_file = d.find()
-        self.assertIn((self._FANOUT + ':' + self._ITEM + '.md', 1),
-                      by_file.get('citer.py', []),
-                      'the fanout-item citation was not extracted; the census '
-                      'cannot see per-item gate docs because the `:` is '
-                      'outside REF\'s character class')
-        self.assertNotIn(live, by_file.get('control.py', []),
-                         'a citation of a doc that exists was reported')
-
-
 # The hard-bug index is hand-maintained prose, so nothing but these two checks
 # ever compares it with the directory it indexes. Both were false at once on
 # 2026-10-29: nine of the names it cited were deleted docs, and three live docs
@@ -357,44 +239,13 @@ class RatchetFailsOnBareOnlyGain(unittest.TestCase):
 # this file is green, the doc is stale.
 class GateDocOfGreenJobIsDeleted(unittest.TestCase):
     def test_gate_doc_for_green_job_is_deleted(self):
-        # Stem joined at runtime for the same reason as the planted
-        # citations above: this file is scanned by the dangling walk, and a
-        # literal doc path here would itself be counted as a citation of the
-        # deleted gate doc the moment it is gone.
-        doc = os.path.join(HERE, 'bugs',
-                           'gate-doc-refs-stale-verdicts' + '.md')
+        doc = os.path.join(HERE, 'bugs', 'gate-doc-refs-stale-verdicts.md')
         self.assertFalse(
             os.path.exists(doc),
             'the gate doc for the doc-refs-stale-verdicts job (deleted with '
             '8f7e64375, re-filed by ef7029347) is in the tree; its own rule is '
             'to exist only while the job is red, and every check in this file '
             'has passed, so it is stale')
-
-
-class UnmergedPathIsCandidateOnce(unittest.TestCase):
-    """An unmerged path is listed by `git ls-files` once per index stage.
-
-    A conflict resolved in the working tree but not yet `git add`ed is in the
-    UNMERGED state, and `git ls-files -z` reports that path up to three times
-    (base, ours, theirs). `candidates()` used to return that list as-is, so
-    the walk scanned the file three times and its citation count tripled: a
-    phantom ratchet GAIN on content that had not changed. A file is one
-    citer however the index describes it, so the list must be unique.
-    """
-
-    def _git_candidates(self, stdout):
-        proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
-                                           0, stdout, '')
-        with mock.patch('subprocess.run', return_value=proc):
-            return d.candidates()
-
-    def test_unmerged_path_appears_once(self):
-        stdout = 'tools/a.py\0tools/c.py\0tools/b.py\0tools/b.py\0tools/b.py\0'
-        got = self._git_candidates(stdout)
-        self.assertEqual(len(got), len(set(got)),
-                         f'candidates() lists a path more than once: {got}')
-        self.assertIn('tools/b.py', got)
-        self.assertIn('tools/a.py', got)
 
 
 if __name__ == '__main__':

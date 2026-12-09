@@ -41,7 +41,7 @@ os.environ['MOJO_CORO'] = 'stackswitch'
 
 import gimple_codegen
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -122,7 +122,8 @@ def _build_and_run(mojo_src: str) -> str:
         raise RuntimeError(f"link failed: {r.stderr}")
 
     os.chmod(exe, 0o755)
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout

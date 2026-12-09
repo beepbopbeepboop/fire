@@ -82,36 +82,31 @@ anywhere else), these rules override any instinct to move on quickly:
   check-ins were seen as wasted tokens/time when the intent was always to
   verify once at the end anyway.
 
-## Process safety — killing is allowed; be careful, by exact pid
-The user's machine runs many other worktrees and lanes at the same time, and
-several lanes run identically-named processes (two `test_gimple_runner.py`
-trees were live at once on 2026-12-10). Killing is permitted — the owner's
-2026-12-10 directive replaces the earlier blanket ban with care rules:
-- **Identify before you kill.** `ps -o pid,ppid,etime,rss,command` on the
-  exact pid(s), and walk the tree (`ppid` children) so a shell wrapper, its
-  interpreter and a spawned case binary are each named knowingly. Kill only
-  processes you started yourself, ones an owner named, or a runaway you can
-  positively identify (pid, age, memory, what started it) as ownerless. If
-  identity is ambiguous it may be another lane's live work: wait, work
-  around it, or REPORT it in the round's output instead.
-- **Plain `kill <pid>` (SIGTERM), explicit pids only.** Never `pkill`,
-  `killall` or a name/pattern match — those reach same-named processes in
-  other lanes. Confirm each pid exited (`ps` shows nothing). Escalate to
-  `kill -9 <pid>` only for a pid whose identity you re-verified and which
-  ignored SIGTERM.
-- **Scope stays narrow.** An owner's "kill it" covers that pid and its
-  identified tree, for that request. The next stray process gets the same
-  identify-first treatment on its own merits, not a standing licence.
-The only sanctioned *automatic* killing mechanism remains `tools/memcap.py`'s
-own ceiling, and only inside the `tools/memslot.py` wrappers the tree's tests
-use.
+## Process safety — agents do not kill processes; the OWNER may authorise it
+The user's machine runs many other worktrees and lanes at the same time.
+By default agents in this tree must NOT run `pkill`, `kill`, `killall`, or any
+process-kill — not on `fire`/`python`/`lean` processes, not on orphaned
+processes from a previous session, not "to free memory". A still-running
+process belongs to someone (the user, another lane, a verification the user
+is watching): wait on it, work around it, or REPORT it in the round's
+output (pid, age, memory, what started it). The only sanctioned automatic
+killing mechanism is `tools/memcap.py`'s own ceiling, and only inside the
+`tools/memslot.py` wrappers the tree's tests use.
+
+**The owner can authorise a kill.** When the user (the owner of the machine)
+explicitly tells an agent to kill a process, that is permission for exactly
+what they named, and nothing wider:
+- kill only the pid(s) the user pointed at, or the ones the agent started
+  itself and the user told it to stop; look at `ps -o pid,etime,rss,command`
+  first so the target is the one reported;
+- use a plain `kill <pid>` (SIGTERM) and confirm it exited; never `kill -9`,
+  `pkill`, `killall` or a pattern/name match, which can reach another lane's
+  processes;
+- the authorisation is for that request only; the next stray process is
+  reported again, not killed.
 Recorded 2026-11-02 after a near-miss report; the owner exception added
 2026-11-05, when the user asked for a runaway 46 GB `fire.py --dump-full`
-(left by an agent's own aborted build) to be killed; relaxed 2026-12-10 to
-the careful-killing rules above, when the user directed "just be careful
-when killing" and had the agent kill its own 35-minute background
-`test_gimple_runner.py` tree (bash + python + case exe, each pid identified
-by a `ps` tree walk before the SIGTERM).
+(left by an agent's own aborted build) to be killed.
 
 ## Landings carry your uncommitted edits across (tools/stash_ff.py)
 The integrator gates in `../work-integ` (branch `integ`) and then moves master, which is checked out here. The final

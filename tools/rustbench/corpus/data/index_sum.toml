@@ -1,9 +1,0 @@
-id = "data/index_sum"
-equiv = "EXACT"
-op = "indexed sum over Vec/list (bounds-checked both sides)"
-sizes = [1024]
-seed = 12648430
-ops_per_rep = "size"
-[mode]
-overflow = "wrap (rust wrapping_add == fire UInt64 annotated locals/param, native C wrap; census-proven fw-element list subscript reads)"
-note = "splitmix constants spelled as signed int64 bit patterns (u64 const - 2**64) -- bit-identical under wrapping arithmetic; harness masks checksum to u64"

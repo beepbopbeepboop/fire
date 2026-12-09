@@ -44,8 +44,8 @@ _ss_runtime_objs_cache = None
 
 
 from exec_budget import (COMPILE_TIMEOUT_S as SHARED_COMPILE_TIMEOUT_S,
-                         LINK_TIMEOUT_S as SHARED_LINK_TIMEOUT_S,
-                         BudgetExceeded, run_captured)
+                      LINK_TIMEOUT_S as SHARED_LINK_TIMEOUT_S,
+                      RUN_TIMEOUT_S as SHARED_RUN_TIMEOUT_S)
 
 # Per-child budgets. These programs are snippets that run in milliseconds, so
 # these numbers are not a claim about how long they SHOULD take -- they only stop
@@ -73,20 +73,9 @@ from exec_budget import (COMPILE_TIMEOUT_S as SHARED_COMPILE_TIMEOUT_S,
 # what the TIMEOUT went through. They are literals now, and the assertion is
 # `test_suite.py`'s `test_no_stale_per_child_budget_is_left_as_a_literal`, which
 # reads this file's call sites off the AST rather than trusting this comment.
-#
-# …AND THE REMAINING HALF WAS THE BOUND ITSELF, not its size. Every RUN below was
-# `timeout=RUN_TIMEOUT_S`, a WALL clock, and a wall clock on a run is reachable
-# by a starved child at any gate load: 2026-12-09 reported a program that
-# executes in 0.15 s as `timed out after 120 seconds` in the full gate while the
-# same job passed alone (`exec_budget.py` records that incident). So every run
-# here goes through `exec_budget.run_captured` -> `run_program`, bounded by CPU
-# time (`RUN_CPU_BUDGET_S`, 10 s: load cannot inflate a child's CPU time, and the
-# slowest healthy child measured here is milliseconds — the one non-image child,
-# `fire.py run` of the `self`-escaping fixture, burns 0.9 s). A wedge still
-# fails: it burns CPU until it hits the bound. `COMPILE_TIMEOUT_S` and
-# `LINK_TIMEOUT_S` are COMPILES and keep their wall clocks.
 COMPILE_TIMEOUT_S = SHARED_COMPILE_TIMEOUT_S
 LINK_TIMEOUT_S = SHARED_LINK_TIMEOUT_S
+RUN_TIMEOUT_S = SHARED_RUN_TIMEOUT_S
 
 def _ss_runtime_objs(wd):
     global _ss_runtime_objs_cache
@@ -115,21 +104,13 @@ def _build_generator_program(mojo_src: str) -> str:
     return _build_generator_program_from_code(c_code, cpp_code)
 
 
-def _build_generator_program_from_code(c_code: str, cpp_code: str,
-                                       extra_objs: list | None = None) -> str:
+def _build_generator_program_from_code(c_code: str, cpp_code: str) -> str:
     """The half of _build_generator_program that takes ALREADY-generated
     code. Split out so a test whose source needed extra scaffolding on disk
     (a package, for a cross-module fixture) can hand in the compile
     product it produced itself instead of re-generating from a single
     string — the compile and the link have always been separate concerns and
-    only the single-source convenience had fused them.
-
-    `extra_objs` are already-compiled objects to put on the link line: the
-    `link_objects_out` entries `compile_to_gimple_with_cpp` returns for
-    TRANSITIVELY-IMPORTED sibling modules' own C++20-coroutine companions.
-    `fire.py build` links them the same way; without them a cross-module test
-    whose generator lives in a sibling module fails at link with undefined
-    `_mojogen_<mod>_<fn>_*` symbols."""
+    only the single-source convenience had fused them."""
     wd = tempfile.mkdtemp(prefix='mojo_gen_runner_')
     c_path = os.path.join(wd, 'prog.c')
     with open(c_path, 'w') as f:
@@ -193,8 +174,6 @@ def _build_generator_program_from_code(c_code: str, cpp_code: str,
         if r.returncode != 0:
             raise RuntimeError(f"g++ compile of .cpp failed: {r.stderr}")
         objs.append(os.path.join(wd, 'prog_gen.o'))
-    if extra_objs:
-        objs = objs + [o for o in extra_objs if o not in objs]
     if _has_cpp_bodies:
         import fire
         r = fire.link_executable(objs, exe, cxx=True)
@@ -262,8 +241,10 @@ def _build_foreign_package_run(entry_rel, entry_src, cwd):
     entry = os.path.join(cwd, 'fpp', entry_rel)
     with open(entry, 'w') as f:
         f.write(entry_src)
-    # CPython's answer for the same package: a RUN, so CPU-bounded.
-    cp = run_captured([sys.executable, '-m', 'fpp.' + entry_rel[:-3]], cwd=cwd)
+    # CPython's answer for the same package: a RUN, so RUN_TIMEOUT_S.
+    cp = subprocess.run([sys.executable, '-m', 'fpp.' + entry_rel[:-3]],
+                        cwd=cwd, capture_output=True, text=True,
+                        timeout=RUN_TIMEOUT_S)
     cpython_stdout = cp.stdout
     c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
         entry_src, do_imports=True, filename=entry)
@@ -273,7 +254,8 @@ def _build_foreign_package_run(entry_rel, entry_src, cwd):
             "generator should NOT be A3-eligible (the kwonly parameter is "
             "what forces it down the cpp path)")
     exe = _build_generator_program_from_code(c_code, cpp_code)
-    out = run_captured([exe], text=False).stdout.decode()
+    out = subprocess.run([exe], capture_output=True,
+                         timeout=RUN_TIMEOUT_S).stdout.decode()
     return out, cpython_stdout
 
 
@@ -292,7 +274,9 @@ def _build_foreign_package_run_files(entry_src, files, cwd):
     entry = os.path.join(pkg, 'main.py')
     with open(entry, 'w') as f:
         f.write(entry_src)
-    cp = run_captured([sys.executable, '-m', 'fpp.main'], cwd=cwd)
+    cp = subprocess.run([sys.executable, '-m', 'fpp.main'], cwd=cwd,
+                        capture_output=True, text=True,
+                        timeout=RUN_TIMEOUT_S)
     cpython_stdout = cp.stdout
     c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
         entry_src, do_imports=True, filename=entry)
@@ -302,7 +286,8 @@ def _build_foreign_package_run_files(entry_src, files, cwd):
             "should be cpp-path (the fixture's unrepresentable kwonly "
             "default is what forces it down the cpp path)")
     exe = _build_generator_program_from_code(c_code, cpp_code)
-    out = run_captured([exe], text=False).stdout.decode()
+    out = subprocess.run([exe], capture_output=True,
+                         timeout=RUN_TIMEOUT_S).stdout.decode()
     return out, cpython_stdout, cp
 
 
@@ -316,7 +301,7 @@ def _test_foreign_package_case(name, files, entry_src, want):
     try:
         wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
         got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
         return
@@ -351,7 +336,7 @@ def _test_foreign_a3_generator_handle(name, entry_src, want):
     try:
         wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
         got, cpy = _build_foreign_package_run('main.py', entry_src, wd)
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
         return
@@ -382,7 +367,7 @@ def _test_foreign_package_case(name, files, entry_src, want):
     try:
         wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
         got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
         return
@@ -505,7 +490,9 @@ def _foreign_module_qualified_generator_tuple_for():
         entry = os.path.join(wd, 'fpq', 'main.py')
         with open(entry, 'w') as f:
             f.write(entry_src)
-        cp = run_captured([sys.executable, '-m', 'fpq.main'], cwd=wd)
+        cp = subprocess.run([sys.executable, '-m', 'fpq.main'],
+                            cwd=wd, capture_output=True, text=True,
+                            timeout=RUN_TIMEOUT_S)
         cpython_stdout = cp.stdout
         c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
             entry_src, do_imports=True, filename=entry)
@@ -514,7 +501,8 @@ def _foreign_module_qualified_generator_tuple_for():
                 "expected a non-empty generated .cpp (consumer must take the "
                 "cpp C++20-coroutine path)")
         exe = _build_generator_program_from_code(c_code, cpp_code)
-        out = run_captured([exe], text=False).stdout.decode()
+        out = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
         if cpython_stdout != "18\n":
             print(f"FAIL  {name}: CPython baseline wrong (got {cpython_stdout!r})")
             _FAIL += 1
@@ -525,7 +513,7 @@ def _foreign_module_qualified_generator_tuple_for():
         else:
             print(f"FAIL  {name}: compiled stdout {out!r} != CPython {cpython_stdout!r}")
             _FAIL += 1
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
     except Exception as e:
@@ -572,106 +560,11 @@ def _regression_tables_callable_param_generator_handle_arg():
         "a\n1\n")
 
 
-def _regression_untyped_and_or_none_word_truth():
-    # The "object is not iterable" a generator called through a callable parameter
-    # with `suffix=None` raised: `suffix=None` is a
-    # boxed None WORD inside an untyped parameter, and the bare C `suffix && ...`
-    # read that non-zero box as true. `if suffix and not isinstance(suffix, str)`
-    # then ran `mojo_iter_word(None)` -> "object is not iterable". The `and` / `or`
-    # left operand now takes the runtime's truthiness (`mojo_truthy_word`).
-    #
-    # The repro as the bug doc has it: a generator reached through a callable
-    # parameter with `suffix=None` as a keyword. Runs through the C++ path (the
-    # dynamic call makes the generator a cpp-path body).
-    test_generator_matches_cpython(
-        "dyn_call_none_kw_generator_not_iterable",
-        """\
-def w(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-def it(root, suffix=None, *, get=w):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-def main():
-    n = 0
-    for f in it("r"):
-        n += 1
-    print(n)
-main()
-""",
-        """\
-def w(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-def it(root, suffix=None, *, get=w):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-def main():
-    n = 0
-    for f in it("r"):
-        n += 1
-    print(n)
-main()
-""")
-
-    # The A3 (stack-switch) twin of the same defect. `a=None` / `b=None` reach
-    # the body as `var a = __mojo_gen_arg(__c, i)`, a plain int64_t local, so
-    # the and/or left operand is a word whose truth only the runtime knows.
-    # Its truth test was already `mojo_truthy_word`, but the and/or RESULT
-    # temp (which is the selected operand, a None box = non-zero word) was
-    # tested with a raw `!= 0` by the `if`. `g()` took the `a and b` true arm
-    # and the `b or a` true arm: CPython says `not-both` / `neither`.
-    test_generator_matches_cpython(
-        "a3_generator_none_default_and_or_truth",
-        """\
-def g(a=None, b=None):
-    if a and b:
-        yield "both"
-    else:
-        yield "not-both"
-    if b or a:
-        yield "either"
-    else:
-        yield "neither"
-def main():
-    for v in g():
-        print(v)
-    for v in g(1, 2):
-        print(v)
-main()
-""",
-        """\
-def g(a=None, b=None):
-    if a and b:
-        yield "both"
-    else:
-        yield "not-both"
-    if b or a:
-        yield "either"
-    else:
-        yield "neither"
-def main():
-    for v in g():
-        print(v)
-    for v in g(1, 2):
-        print(v)
-main()
-""")
-
-
 def test_generator_stdout(name: str, mojo_src: str, expected_stdout: str):
     global _PASS, _FAIL
     try:
         exe = _build_generator_program(mojo_src)
-        out = run_captured([exe], text=False).stdout.decode()
+        out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
         if out == expected_stdout:
             print(f"PASS  {name}")
             _PASS += 1
@@ -766,7 +659,8 @@ def _cpython_stdout(py_src: str) -> str:
     p = os.path.join(wd, 'ref.py')
     with open(p, 'w') as f:
         f.write(py_src)
-    r = run_captured(['python3', p])
+    r = subprocess.run(['python3', p], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"the CPython reference program itself failed: {r.stderr}")
     return r.stdout
@@ -787,7 +681,8 @@ def test_generator_matches_cpython(name: str, mojo_src: str, cpython_src: str):
     try:
         want = _cpython_stdout(cpython_src)
         exe = _build_generator_program(mojo_src)
-        got = run_captured([exe], text=False).stdout.decode()
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
         if got == want:
             print(f"PASS  {name}")
             _PASS += 1
@@ -1162,176 +1057,6 @@ def main():
         print(v)
 main()
 """)
-
-
-def run_generator_tuple_unpack_reused_target_tests():
-    # The same reused-name defect as `run_sibling_loop_value_kind_tests`, but
-    # for a tuple-yielding generator: `_emit_generator_tuple_unpack` declared
-    # the target with `_declare_var`, which is first-decl-wins, and then chose
-    # the slot ACCESSOR from the name's EXISTING type (`vt`) instead of the
-    # slot's own static type. So a name an earlier loop had bound to a string
-    # read a boxed-word slot with `mojo_list_get_int` into a `char *` (printed
-    # the list pointer's bytes), and a name an earlier loop had bound to a list
-    # read an int/float/string slot through a `MojoList *` (SIGSEGV, or a
-    # pointer printed as a float). Each generator alone was always right; the
-    # defect needs the sibling loop that owns the stale declaration.
-    #
-    # Every case is oracle-compared against CPython on the same source.
-    for _case, _first, _yield_src in (
-            # An earlier string loop leaves `row` a `char *`; the slot's own
-            # static type is the int64_t default (a list literal at the yield
-            # site), which the generator boxes at run time.
-            ('str_then_word_list_slot', "['a']", "[1, 2]"),
-            # An earlier string loop leaves `row` a `char *`; a double slot
-            # must not be truncated through it.
-            ('str_then_double_slot', "['a']", "1.5"),
-            # An earlier list loop leaves `row` a `MojoList *`; the string and
-            # int slots must not be read through that pointer.
-            ('list_then_str_slot', "[[1]]", "'z'"),
-            ('list_then_int_slot', "[[1]]", "1"),
-            # An earlier int loop leaves `row` an `int64_t`; a double slot must
-            # not be coerced to an int word.
-            ('int_then_double_slot', "[1]", "1.5"),
-            # An earlier double loop leaves `row` a `double`; a string slot
-            # must not be stored as a double.
-            ('double_then_str_slot', "[1.5]", "'z'"),
-    ):
-        src = (
-            "def gen():\n"
-            f"    yield ({_yield_src}, 'f1')\n"
-            "\n"
-            "def main():\n"
-            f"    for row in {_first}:\n"
-            "        pass\n"
-            "    for row, fname in gen():\n"
-            "        print(row, fname)\n"
-            "\n"
-            "main()\n"
-        )
-        test_generator_matches_cpython(
-            'tuple_unpack_target_reused_' + _case, src, src)
-
-
-def run_generator_container_yield_tests():
-    # A container yielded by a compiled generator reaches the consumer as its
-    # pointer in one int64_t word. The consumer's `print(v)` decides how to
-    # spell that word at run time (`mojo_cstr_or_int_str`), and that decision
-    # had no arm for a registered SET, so the set printed as its address
-    # (`4349979056`). A set is rendered from its own elements, as
-    # `mojo_repr_boxed` already does for a set word. Oracle-compared against
-    # CPython. A DICT local is the other half: its yield is typed by the
-    # producer (`_yield_kind` -> 'dict'), so the consumer declares `MojoDict *`
-    # and `print(v)` renders the dict itself. A dict INSIDE a tuple, yielded or
-    # literal, is pinned below (the set arms' counterparts).
-    for _case, _yield_src in (
-            ('set_str_element', "{'q'}"),
-            ('set_int_element', "{1}"),
-            ('dict_str_key', "{'a': 1}"),
-            ('dict_int_key', "{7: 'x', 8: 'y'}"),
-    ):
-        src = (
-            "def gen():\n"
-            f"    s = {_yield_src}\n"
-            "    yield s\n"
-            "\n"
-            "def main():\n"
-            "    for v in gen():\n"
-            "        print(v)\n"
-            "\n"
-            "main()\n"
-        )
-        test_generator_matches_cpython(
-            'container_yield_scalar_' + _case, src, src)
-
-    # A set INSIDE a tuple: the tuple's slot is classified by
-    # _word_slot_store, which had no arm for a set word and stored it as an
-    # int, so `(s, 'f1')` printed the set's address. The same tuple built
-    # without a generator (a plain tuple literal) goes through the same
-    # append path, so it is pinned too. The plain case carries a trivial
-    # generator only because _build_generator_program requires one.
-    test_generator_matches_cpython(
-        'container_yield_tuple_set',
-        "def gen():\n"
-        "    s = {'q'}\n"
-        "    yield (s, 'f1')\n"
-        "\n"
-        "def main():\n"
-        "    for v in gen():\n"
-        "        print(v)\n"
-        "\n"
-        "main()\n",
-        "def gen():\n"
-        "    s = {'q'}\n"
-        "    yield (s, 'f1')\n"
-        "\n"
-        "def main():\n"
-        "    for v in gen():\n"
-        "        print(v)\n"
-        "\n"
-        "main()\n")
-    test_generator_matches_cpython(
-        'container_tuple_literal_set',
-        "def _unused():\n"
-        "    yield 0\n"
-        "\n"
-        "def main():\n"
-        "    t = ({'q'}, 'f2')\n"
-        "    print(t)\n"
-        "\n"
-        "main()\n",
-        "def main():\n"
-        "    t = ({'q'}, 'f2')\n"
-        "    print(t)\n"
-        "\n"
-        "main()\n")
-
-    # A DICT inside a tuple: the same four places a set needs (the slot kind
-    # the repr reads, the word store, the literal append, and the runtime's
-    # word renderer). Before this, the dict's slot was classified 'l' and the
-    # repr walked the dict as a list, so `(x, 'f1')` printed the address.
-    for _case, _yield_src in (
-            ('dict_str_key', "{'a': 1}"),
-            ('dict_int_key', "{7: 'x', 8: 'y'}"),
-    ):
-        test_generator_matches_cpython(
-            'container_yield_tuple_' + _case,
-            "def gen():\n"
-            f"    x = {_yield_src}\n"
-            "    yield (x, 'f1')\n"
-            "\n"
-            "def main():\n"
-            "    for v in gen():\n"
-            "        print(v)\n"
-            "\n"
-            "main()\n",
-            "def gen():\n"
-            f"    x = {_yield_src}\n"
-            "    yield (x, 'f1')\n"
-            "\n"
-            "def main():\n"
-            "    for v in gen():\n"
-            "        print(v)\n"
-            "\n"
-            "main()\n")
-    for _case, _elem in (
-            ('dict_str_key', "{'a': 1}, 'f1'"),
-            ('dict_str_key_2', "{'q': 2}, 'f2'"),
-    ):
-        test_generator_matches_cpython(
-            'container_tuple_literal_' + _case,
-            "def _unused():\n"
-            "    yield 0\n"
-            "\n"
-            "def main():\n"
-            f"    t = ({_elem})\n"
-            "    print(t)\n"
-            "\n"
-            "main()\n",
-            "def main():\n"
-            f"    t = ({_elem})\n"
-            "    print(t)\n"
-            "\n"
-            "main()\n")
 
 
 def run_next_return_position_tests():
@@ -1763,205 +1488,6 @@ def main():
         "_get_reader")
 
 
-def _regression_file_param_iteration():
-    # An UNANNOTATED parameter that is only iterated (`for line in infile:`)
-    # and is handed a file object. Under `do_imports` (the `fire.py build`
-    # path) the iteration-only evidence used to fall back to a `MojoList *`
-    # guess, so the file was walked with `mojo_list_len` on a FILE*: the loop
-    # body ran ZERO times and the output was empty (the c-analyzer consumer's
-    # `read_table` then raised `bad header ''`). The parameter must stay the
-    # kind-neutral word so the loop takes the runtime dispatch
-    # (`mojo_file_lines` first). Covers a plain function and a generator over
-    # the same parameter shape. Pinned on the cpp coroutine backend. The build
-    # goes through `do_imports=True` on purpose: the default single-TU path
-    # keeps the word and never shows the bug.
-    global _PASS, _FAIL
-    _d = os.path.join('.tmp', '_file_param_iteration')
-    os.makedirs(_d, exist_ok=True)
-    _data = os.path.abspath(os.path.join(_d, 'data.tsv'))
-    with open(_data, 'w', newline='') as _f:
-        _f.write('a\tb\n1\t2\n3\t4\n')
-    _entry = os.path.join(_d, 'entry.py')
-    src = f"""\
-def h(infile):
-    for line in infile:
-        print('P ' + repr(line))
-
-def g(infile):
-    for line in infile:
-        yield line
-
-def main():
-    p = r'''{_data}'''
-    h(open(p))
-    for x in g(open(p)):
-        print('G ' + repr(x))
-
-main()
-"""
-    with open(_entry, 'w') as _f:
-        _f.write(src)
-    try:
-        want = _cpython_stdout(src)
-        with coro.pinned('cpp'):
-            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-                src, do_imports=True, filename=_entry)
-            exe = _build_generator_program_from_code(c_code, cpp_code)
-        got = run_captured([exe], text=False).stdout.decode()
-        if got == want:
-            print("PASS  cpp_file_param_iteration")
-            _PASS += 1
-        else:
-            print(f"FAIL  cpp_file_param_iteration: CPython {want!r}, "
-                  f"compiled {got!r}")
-            _FAIL += 1
-    except Exception as e:
-        print(f"FAIL  cpp_file_param_iteration: {e}")
-        _FAIL += 1
-    finally:
-        for _pth in (_data, _entry):
-            try:
-                os.remove(_pth)
-            except OSError:
-                pass
-        try:
-            os.rmdir(_d)
-        except OSError:
-            pass
-
-
-def _regression_cross_module_iteration_only_param():
-    # CODEGEN_cpp_callable_default_open_arity, the CROSS-MODULE half of the
-    # iteration-only parameter. A definer that is only compiled together with
-    # its imports sees just ITS OWN module's call sites, and an
-    # iteration-only parameter routinely has call sites in more than one
-    # module. `_iter_significant_lines(lines)` is the c-analyzer shape:
-    # same-module `parse_entries` hands it a list
-    # (`entry.splitlines()`), another module hands it a FILE word. The list
-    # observation used to keep the `MojoList *` guess for the whole program,
-    # so the file was walked as a list (empty iteration, the consumer's
-    # `bad header ''`). The parameter must be the kind-neutral word unless a
-    # call site proves BOTH a container and a scalar (the mixed-evidence
-    # refusal).
-    #
-    # The two modules are real files, because the defect is exactly that the
-    # definer's own module cannot see the other module's call site; the
-    # sibling's C++20-coroutine companion object comes back through
-    # `link_objects_out`, as `fire.py build` links it.
-    global _PASS, _FAIL
-    _d = os.path.abspath(os.path.join('.tmp', '_xmod_iter_param'))
-    os.makedirs(_d, exist_ok=True)
-    _data = os.path.abspath(os.path.join(_d, 'data.tsv'))
-    with open(_data, 'w', newline='') as _f:
-        _f.write('a\tb\n1\t2\n3\t4\n')
-    with open(os.path.join(_d, 'strutil_like.py'), 'w') as _f:
-        _f.write(
-            "def parse_entries(entries):\n"
-            "    for entry in entries:\n"
-            "        lines = entry.splitlines()\n"
-            "        for line in _iter_significant_lines(lines):\n"
-            "            yield line\n"
-            "\n"
-            "\n"
-            "def _iter_significant_lines(lines):\n"
-            "    for line in lines:\n"
-            "        line = line.partition('#')[0]\n"
-            "        if not line.strip():\n"
-            "            continue\n"
-            "        yield line\n")
-    _entry = os.path.join(_d, 'entry.py')
-    src = f"""\
-import strutil_like
-
-def main():
-    p = r'''{_data}'''
-    with open(p) as f:
-        for line in strutil_like._iter_significant_lines(f):
-            print('L ' + repr(line))
-    for line in strutil_like.parse_entries(['x#y\\n', 'z\\n']):
-        print('P ' + repr(line))
-
-main()
-"""
-    with open(_entry, 'w') as _f:
-        _f.write(src)
-    try:
-        _cp = run_captured([sys.executable, _entry], cwd=_d)
-        if _cp.returncode != 0:
-            raise RuntimeError(
-                f"the CPython reference program itself failed: {_cp.stderr}")
-        want = _cp.stdout
-        _objs: list = []
-        with coro.pinned('cpp'):
-            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-                src, do_imports=True, filename=_entry, link_objects_out=_objs)
-            exe = _build_generator_program_from_code(c_code, cpp_code, _objs)
-        got = run_captured([exe], text=False).stdout.decode()
-        if got == want:
-            print("PASS  cpp_cross_module_iteration_only_param")
-            _PASS += 1
-        else:
-            print(f"FAIL  cpp_cross_module_iteration_only_param: CPython "
-                  f"{want!r}, compiled {got!r}")
-            _FAIL += 1
-    except Exception as e:
-        print(f"FAIL  cpp_cross_module_iteration_only_param: {e}")
-        _FAIL += 1
-    finally:
-        for _pth in (_data, _entry,
-                     os.path.join(_d, 'strutil_like.py')):
-            try:
-                os.remove(_pth)
-            except OSError:
-                pass
-        try:
-            os.rmdir(_d)
-        except OSError:
-            pass
-
-
-def _regression_csv_row_tuple_through_generator():
-    # CODEGEN_cpp_callable_default_open_arity, symptom B: a csv row that a
-    # compiled generator yields as `tuple(row)` printed its string slots as
-    # raw pointer integers, `(4339525964, 4339525966)` for `('a', 'b')`.
-    # `csv.reader`'s runtime appends each field with `mojo_list_append_str`,
-    # and that append dropped the 'p' kind on a list with no kinds row (an
-    # int slot is the only one an all-int list may hold unrecorded), so the
-    # row read as all-int and the word-typed consumer printed the pointers.
-    # Pinned on the cpp coroutine backend, with the reader passed as a
-    # callable parameter whose default is csv.reader (the read_table shape).
-    global _PASS, _FAIL
-    src = """\
-import csv
-
-def rows(lines, _get_reader=csv.reader):
-    for row in _get_reader(lines, delimiter='\\t'):
-        yield tuple(row)
-
-def main():
-    for r in rows(['a\\tb\\n', '1\\t2\\n']):
-        print(r)
-
-main()
-"""
-    try:
-        want = _cpython_stdout(src)
-        with coro.pinned('cpp'):
-            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(src)
-            exe = _build_generator_program_from_code(c_code, cpp_code)
-        got = run_captured([exe], text=False).stdout.decode()
-        if got == want:
-            print("PASS  cpp_csv_row_tuple_through_generator")
-            _PASS += 1
-        else:
-            print(f"FAIL  cpp_csv_row_tuple_through_generator: CPython "
-                  f"{want!r}, compiled {got!r}")
-            _FAIL += 1
-    except Exception as e:
-        print(f"FAIL  cpp_csv_row_tuple_through_generator: {e}")
-        _FAIL += 1
-
-
 def _regression_for_over_file_object():
     global _PASS, _FAIL
     # A compiled generator's `for line in <open file>` (fixed 2026-11-14; the
@@ -2089,7 +1615,9 @@ main()
         entry = os.path.join(pkg, 'main.py')
         with open(entry, 'w') as _f:
             _f.write(entry_src)
-        _cp = run_captured([sys.executable, '-m', 'fpp.main'], cwd=wd)
+        _cp = subprocess.run([sys.executable, '-m', 'fpp.main'], cwd=wd,
+                             capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
         c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
             entry_src, do_imports=True, filename=entry)
         if '__mgco_mlines_iter_lines' not in c_code:
@@ -2098,7 +1626,8 @@ main()
                 "iter_lines, so it does not exercise the stack-switch "
                 "file-object loop it exists for")
         _exe = _build_generator_program_from_code(c_code, cpp_code)
-        _got = run_captured([_exe], text=False).stdout.decode()
+        _got = subprocess.run([_exe], capture_output=True,
+                              timeout=RUN_TIMEOUT_S).stdout.decode()
         _want = "'one'\n'two'\n'a'\n'b'\n"
         if _cp.returncode != 0 or _cp.stdout != _want:
             raise RuntimeError(
@@ -2197,203 +1726,6 @@ main()
         src,
         "`with <context manager> as <name>:` over a manager")
 
-def _regression_callable_open_default_arity():
-    # `opener=open` is a callable DEFAULT, and a call through the parameter
-    # is a call through a function VALUE: `mojo_fnptr_call_N` dispatches on
-    # the call's own positional count. The default used to be a fixed
-    # three-argument C entry point, so `opener(a)` opened the file with
-    # whatever the unset `mode` register held (OSError "(mode '')"). It is a
-    # variadic callable now, bound by open()'s own signature at each call.
-    # Covers: one positional (`opener(a)`), a positional mode (`opener(a, 'r')`)
-    # and a keyword newline (`opener(a, newline='')`). Pinned on the cpp
-    # coroutine backend, where the bug lived.
-    _p = os.path.join('.tmp', '_callable_open_default_arity.txt')
-    with open(_p, 'w', newline='') as _f:
-        _f.write('abcd')
-    try:
-        mojo_src = f"""\
-def g(a, *, opener=open):
-    fh = opener(a)
-    data = fh.read()
-    yield data
-
-def h(a, *, opener=open):
-    fh = opener(a, 'r')
-    data = fh.read()
-    yield data
-
-def k(a, *, opener=open):
-    fh = opener(a, newline='')
-    data = fh.read()
-    yield data
-
-def main():
-    p = r'''{_p}'''
-    for v in g(p):
-        print(len(v))
-    for v in h(p):
-        print(len(v))
-    for v in k(p):
-        print(len(v))
-
-main()
-"""
-        cpy_src = mojo_src
-        with coro.pinned('cpp'):
-            test_generator_matches_cpython(
-                "cpp_callable_open_default_arity",
-                mojo_src,
-                cpy_src)
-    finally:
-        try:
-            os.remove(_p)
-        except Exception:
-            pass
-
-
-def _regression_builtin_open_call_in_generator():
-    # A DIRECT builtin `open(...)` call inside a generator body
-    # (`infile = open(filename)`, Tools/c-analyzer's `parse_entries`). The cpp
-    # coroutine emitter had no lowering for it, so the call fell to the honest
-    # "unresolved callee 'open(...)'" refusal, and the module's generator stub
-    # then silently emptied the SIBLING generator that does compile
-    # (`_iter_significant_lines`: the program printed nothing and exited 0).
-    # Covers the default form, the positional mode and the keyword newline,
-    # each consumed by a `for` in its generator, with a sibling generator over
-    # the same file. Pinned on the cpp coroutine backend.
-    _d = os.path.join('.tmp', '_builtin_open_call_in_generator')
-    os.makedirs(_d, exist_ok=True)
-    _data = os.path.abspath(os.path.join(_d, 'data.tsv'))
-    with open(_data, 'w', newline='') as _f:
-        _f.write('a\tb\n1\t2\n3\t4\n')
-    try:
-        mojo_src = f"""\
-def lines_of(filename):
-    infile = open(filename)
-    for line in infile:
-        yield line
-
-def modes_of(filename):
-    infile = open(filename, 'r')
-    for line in infile:
-        yield 'M ' + line
-
-def newline_of(filename):
-    infile = open(filename, newline='')
-    for line in infile:
-        yield 'N ' + line
-
-def sibling(lines):
-    for line in lines:
-        yield 'S ' + line
-
-def main():
-    p = r'''{_data}'''
-    for x in lines_of(p):
-        print(repr(x))
-    for x in sibling(lines_of(p)):
-        print(repr(x))
-    for x in modes_of(p):
-        print(repr(x))
-    for x in newline_of(p):
-        print(repr(x))
-
-main()
-"""
-        cpy_src = mojo_src
-        with coro.pinned('cpp'):
-            test_generator_matches_cpython(
-                "cpp_builtin_open_call_in_generator",
-                mojo_src,
-                cpy_src)
-    finally:
-        try:
-            os.remove(_data)
-        except Exception:
-            pass
-        try:
-            os.rmdir(_d)
-        except OSError:
-            pass
-
-
-def _regression_refused_generator_stub_raises():
-    # CODEGEN_generator_builtin_open_call_refused, the SILENT half. A generator
-    # the compiled path refuses (here: an unresolved callee) becomes a weak
-    # stub in a relaxed-imports module, and the stub used to print a line and
-    # `return 0`. A caller's `for v in refused(...)` then lowered to a
-    # file/list iteration over that 0 and ran ZERO times, exit 0, no output:
-    # a silent miscompile. The stub must now RAISE (a catchable
-    # NotImplementedError, the same decision the runtime's
-    # `mojo_unavailable_callable` makes for a non-generator callable).
-    #
-    # Checked in-process on the generated .ci (the module is relaxed, as an
-    # imported module is): the stub that a call reaches must raise, and the
-    # .ci must still compile under gcc -fgimple, which proves the generated
-    # code can name `mojo_raise_not_implemented`. The good sibling generator
-    # must keep its real coroutine definition.
-    import re
-    import shutil
-    import tempfile
-    from fire_compiler import Parser, py_tokenize
-    mod_path = os.path.abspath('_refused_stub_probe_module.py')
-    mod_src = (
-        "def refused(xs):\n"
-        "    for x in xs:\n"
-        "        yield mystery_callee_not_resolved(x)\n"
-        "\n"
-        "def good(xs):\n"
-        "    for x in xs:\n"
-        "        if x:\n"
-        "            yield x * 2\n"
-        "\n"
-        "def main():\n"
-        "    for v in good([1, 2, 3]):\n"
-        "        print(v)\n"
-        "    for v in refused([1]):\n"
-        "        print(v)\n"
-        "\n"
-        "main()\n")
-    global _PASS, _FAIL
-    tmp = tempfile.mkdtemp(prefix='refused_stub_')
-    try:
-        stmts = Parser(py_tokenize(mod_src)).with_filename(mod_path).parse_module()
-        gen = gimple_codegen.GimpleGen(do_imports=False, relaxed_imports=True)
-        gen._current_filename = mod_path
-        gen._compiling_file_paths.add(mod_path)
-        ci = gen.gen_module(stmts)
-        problems = []
-        m = re.search(r'#define (_MOJO_STUB_refused_\w+)\n(.*)\n', ci)
-        if not m:
-            problems.append('no weak stub defined for the refused generator')
-        elif 'mojo_raise_not_implemented' not in m.group(2):
-            problems.append('the refused generator\'s stub does not raise: '
-                            + m.group(2)[:200])
-        if 'mojo_print' in (m.group(2) if m else ''):
-            problems.append('the stub still reports through mojo_print instead of raising')
-        if not re.search(r'_mojogen_good_start\s*\(', ci):
-            problems.append('the compilable sibling `good` lost its coroutine body')
-        ci_path = os.path.join(tmp, 'refused_stub.ci')
-        with open(ci_path, 'w') as f:
-            f.write(ci)
-        r = subprocess.run([GCC, '-fgimple', '-fsyntax-only', ci_path],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            problems.append('gcc -fgimple -fsyntax-only rejected the .ci: '
-                            + (r.stderr or '')[-300:])
-        if problems:
-            print(f"FAIL  cpp_refused_generator_stub_raises: {'; '.join(problems)}")
-            _FAIL += 1
-        else:
-            print("PASS  cpp_refused_generator_stub_raises")
-            _PASS += 1
-    except Exception as e:
-        print(f"FAIL  cpp_refused_generator_stub_raises: {e}")
-        _FAIL += 1
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 def _regression_raise_mixed_tuple_literal_in_generator():
     # A compiled generator (cpp coroutine path) raising with a mixed-scalar
     # tuple message like `raise NotImplementedError((header, line))` must
@@ -2484,83 +1816,6 @@ def _regression_tables_module_qualified_tuple_for():
             "\n"
             "main()\n"),
         "x,y\na\nb\nc\n")
-
-
-def _regression_scriptutil_omitted_kwonly_pointer_defaults():
-    # COMPILE_FAIL_Tools_c-analyzer_c_common_scriptutil (rescued 2026-12-08):
-    # c_common/scriptutil.py's `_iter_filenames` delegates to
-    # `fsutil.process_filenames(filenames, relroot=relroot)` — the sibling
-    # module's generator taking keyword-only `start=None`, `include=None`,
-    # `exclude=None`, `relroot=USE_CWD` — OMITTING three of them. The
-    # callee's body rebinds `include`/`exclude` to sets and `start` to a
-    # string, so body inference widens its `_start` entry's slots to
-    # `MojoSet *`/`char *`, and the extern "C" declaration emitted for this
-    # very call (from the same api entry) says exactly that. The coroutine
-    # body's shared argument binder (`_cpp_generator_call_slot_pairs`)
-    # padded the omitted slots with `mojo_box_none()` — an int64_t — WITHOUT
-    # consulting the slot's declared ctype (every other padding site passes
-    # `param_ctype`), so g++ rejected the construction:
-    #
-    #     error: invalid conversion from 'int64_t' {aka 'long long int'}
-    #       to 'MojoSet*' [-fpermissive]
-    #
-    # and the one consumer that casts instead of rejecting
-    # (`_cpp_emit_generator_start_expr`) silently handed the callee a
-    # non-NULL garbage pointer where Python passes None. The pad now types
-    # `= None` against the slot's declared ctype: a null pointer on a
-    # pointer slot, the None box on a word slot (unchanged).
-    #
-    # The fixture is the real shape, minimized to ONE module: the foreign-
-    # package harness links only A3-lowered sibling generators (an A3
-    # generator's body lands in the entry's own compile; a cpp-path sibling
-    # is a separate linked object the harness does not build), and an A3
-    # callee types every parameter as an int64_t word — the pointer slots
-    # this bug needs only exist on the cpp path. So both generators live in
-    # the entry: `process_filenames` is cpp-path (the `relroot=USE_CWD`
-    # module-constant default is unrepresentable, exactly as in the real
-    # fsutil.py) with include/exclude widened to `MojoSet *` and `start` to
-    # `char *` by its body, and `_iter_filenames` is cpp-path (its own
-    # `tag=USE_CWD` kwonly default) delegating with only `relroot=`. The
-    # real cross-module spelling (`fsutil.process_filenames(...)`) resolves
-    # through the same shared binder; the padding under test is identical.
-    SRC = """\
-USE_CWD = '.'
-
-
-def process_filenames(filenames, *, start=None, include=None, exclude=None,
-                      relroot=USE_CWD):
-    if start:
-        start = start + '/fixed'
-    if include:
-        include = set(v for v in include)
-    if exclude:
-        exclude = set(v for v in exclude)
-    for filename in filenames:
-        yield filename
-
-
-def _iter_filenames(filenames, process, relroot, *, tag=USE_CWD):
-    if process is None:
-        yield from process_filenames(filenames, relroot=relroot)
-        return
-    for filename in filenames:
-        yield filename
-
-
-def filter_filenames(filenames, relroot):
-    for filename in _iter_filenames(filenames, None, relroot):
-        yield filename
-
-
-def main():
-    for filename in filter_filenames(['a.py', 'b.py'], '.'):
-        print(filename)
-
-
-main()
-"""
-    test_generator_matches_cpython(
-        "scriptutil_omitted_kwonly_pointer_defaults", SRC, SRC)
 
 
 def _cpp_coroutine_builtin_module_constant():
@@ -2848,95 +2103,6 @@ main()
     _fsutil_src = _fsutil_src.replace("@RUNTIME@", os.path.abspath("runtime"))
     test_generator_matches_cpython(
         "cpp_fsutil_iter_files_walk_tree_glob_tree", _fsutil_src, _fsutil_src)
-    # The narrowest shape of that failure. `suffix=".h"` reaches the generator
-    # as a kind-'p' STRING BOX (`mojo_box_from_str`), and the cpp lowering of
-    # `isinstance(suffix, str)` asked `mojo_boxed_is_str` directly, which
-    # rejects every box. So `not isinstance(suffix, str)` was True for a real
-    # string, the `tuple(suffix)` branch iterated the string word, and the
-    # program died with "object is not iterable". The branch is never taken
-    # for a str, so the program's output is just the string's own yield.
-    test_generator_matches_cpython(
-        "cpp_generator_isinstance_str_on_boxed_str_param", """\
-def gen_items(root, *, suffix=None):
-    yield root
-    yield suffix
-
-def it(root, suffix=None, *, get_files=gen_items):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    filenames = get_files(root, suffix=suffix)
-    for f in filenames:
-        yield f
-
-def main():
-    for f in it("r", ".h"):
-        print(f)
-
-main()
-""", """\
-def gen_items(root, *, suffix=None):
-    yield root
-    yield suffix
-
-def it(root, suffix=None, *, get_files=gen_items):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    filenames = get_files(root, suffix=suffix)
-    for f in filenames:
-        yield f
-
-def main():
-    for f in it("r", ".h"):
-        print(f)
-
-main()
-""")
-    # The same boxed-str suffix reaching a `str.endswith` in a compiled
-    # generator. `_str_affix_word` tested the bare word for "is a string",
-    # which a kind-'p' str box is not, so `f.endswith(suffix)` was False for
-    # every name and the filter dropped them all (printed 0, expected 1).
-    test_generator_matches_cpython(
-        "cpp_generator_endswith_boxed_str_suffix", """\
-def walk(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-
-def it(root, suffix=None, *, get=walk):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-
-def main():
-    n = 0
-    for f in it("r", ".h"):
-        n += 1
-    print(n)
-
-main()
-""", """\
-def walk(root, *, suffix=None):
-    for f in [root + "/a.h", root + "/b.c"]:
-        if suffix and not f.endswith(suffix):
-            continue
-        yield f
-
-def it(root, suffix=None, *, get=walk):
-    if suffix and not isinstance(suffix, str):
-        suffix = tuple(suffix)
-    for f in get(root, suffix=suffix):
-        yield f
-
-def main():
-    n = 0
-    for f in it("r", ".h"):
-        n += 1
-    print(n)
-
-main()
-""")
     # A compiled generator with a `float` parameter, held as a kw-only callable
     # default and called with KEYWORDS, goes through the runtime signature
     # (`mojo_gen_sig_register` / `mojo_dyn_call`). A `double` travels in a float
@@ -3140,385 +2306,6 @@ def main():
         print(v)
 main()
 """, "1\n2.5\n")
-
-    # Dynamic `re` inside a generator body (the Lib/gettext `_tokenize`
-    # shape that gates the stdlib closure): a lazily compiled pattern's
-    # finditer loop, `mo.lastgroup`, `mo.group(kind)`, and a `yield ''`
-    # beside them. The C++ emitter used to refuse these (yield-kind
-    # unresolved) or silently stub the calls to `0` (empty iteration);
-    # every case here is oracle-compared because the stub failure mode
-    # is a silently wrong/empty answer, not a refusal.
-    test_generator_matches_cpython("cpp_generator_re_finditer_group_beside_str_literal", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_finditer_lastgroup_beside_str_literal", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ ]+)")
-    for mo in pat.finditer(s):
-        yield mo.lastgroup
-    yield ''
-
-def main():
-    for x in g('a1 b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ ]+)")
-    for mo in pat.finditer(s):
-        yield mo.lastgroup
-    yield ''
-
-def main():
-    for x in g('a1 b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_gettext_tokenize_shape", """\
-import re
-def g(plural):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
-    for mo in pat.finditer(plural):
-        kind = mo.lastgroup
-        if kind == 'W':
-            continue
-        value = mo.group(kind)
-        yield value
-    yield ''
-
-def main():
-    for x in g('a1 b22 c333'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(plural):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
-    for mo in pat.finditer(plural):
-        kind = mo.lastgroup
-        if kind == 'W':
-            continue
-        value = mo.group(kind)
-        yield value
-    yield ''
-
-def main():
-    for x in g('a1 b22 c333'):
-        print(repr(x))
-main()
-""")
-
-    # The INLINE comparison shape: the run-time `re` result compared to a
-    # string literal WITHOUT binding it to a local first. The local-binding
-    # case above (`kind = mo.lastgroup; if kind == 'W'`) was content-based,
-    # but the inline spelling emitted a raw `char *` vs literal `==` — C++
-    # POINTER equality, so `break`/`continue`/`!=` never fired and the
-    # ordering operators compared addresses. Silent wrong output, no
-    # refusal, so every case here is oracle-compared against CPython:
-    # `_cpp_expr_static_ctype` now answers `char *` for the two run-time
-    # `re` result kinds `_cpp_expr` already spells as `char *` (the
-    # `group` IIFE and the `lastgroup` read), which sends the comparison
-    # through `mojo_cstr_cmp`.
-    test_generator_matches_cpython("cpp_generator_re_inline_group_compare_break", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        if mo.group(0) == '22':
-            break
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        if mo.group(0) == '22':
-            break
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_inline_group_compare_continue_ne", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        if mo.group(0) != '1':
-            yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        if mo.group(0) != '1':
-            yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_inline_lastgroup_compare_continue", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
-    for mo in pat.finditer(s):
-        if mo.lastgroup == 'W':
-            continue
-        yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a1 b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
-    for mo in pat.finditer(s):
-        if mo.lastgroup == 'W':
-            continue
-        yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a1 b22'):
-        print(repr(x))
-main()
-""")
-
-    # The ORDERING operators against an inline result: `_cpp_str_compare`
-    # lowers `<`/`<=`/`>`/`>=` by content only when BOTH sides are statically
-    # `char *`, so this is the second half of the same type answer (the raw
-    # spelling compared allocation addresses).
-    test_generator_matches_cpython("cpp_generator_re_inline_group_compare_order", """\
-import re
-def g(s):
-    pat = re.compile(r"[a-z]+")
-    for mo in pat.finditer(s):
-        if mo.group(0) < 'm':
-            yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a z b'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"[a-z]+")
-    for mo in pat.finditer(s):
-        if mo.group(0) < 'm':
-            yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a z b'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_module_finditer_loop", """\
-import re
-def g(s):
-    for mo in re.finditer(r"[0-9]+", s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    for mo in re.finditer(r"[0-9]+", s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_module_search_group", """\
-import re
-def g(s):
-    mo = re.search(r"[0-9]+", s)
-    yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    mo = re.search(r"[0-9]+", s)
-    yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_findall_loops", """\
-import re
-def g(s):
-    for t in re.findall(r"[0-9]+", s):
-        yield t
-    yield ''
-
-def h(s):
-    pat = re.compile(r"[0-9]+")
-    for t in pat.findall(s):
-        yield t
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-    for x in h('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    for t in re.findall(r"[0-9]+", s):
-        yield t
-    yield ''
-
-def h(s):
-    pat = re.compile(r"[0-9]+")
-    for t in pat.findall(s):
-        yield t
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-    for x in h('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    # The lazy-compile idiom: `global PAT; if PAT is None: PAT = re.compile(...)`
-    # must write the module-global field the read arm resolves to, not a
-    # fresh local -- the second call has to see the compiled pattern.
-    test_generator_matches_cpython("cpp_generator_re_lazy_global_pattern", """\
-import re
-PAT = None
-def g(s):
-    global PAT
-    if PAT is None:
-        PAT = re.compile(r"(?P<N>[0-9]+)", re.VERBOSE)
-    for mo in PAT.finditer(s):
-        yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-    for x in g('b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-PAT = None
-def g(s):
-    global PAT
-    if PAT is None:
-        PAT = re.compile(r"(?P<N>[0-9]+)", re.VERBOSE)
-    for mo in PAT.finditer(s):
-        yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-    for x in g('b22'):
-        print(repr(x))
-main()
-""")
-
-    # VERBOSE (and inline `(?x)`) on a flag-compiled pattern in a generator:
-    # the runtime engine's parser must skip layout whitespace/comments.
-    test_generator_matches_cpython("cpp_generator_re_compile_verbose_inline_flags", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)  # digits", re.VERBOSE)
-    mo = pat.search(s)
-    yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a42'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)  # digits", re.VERBOSE)
-    mo = pat.search(s)
-    yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a42'):
-        print(repr(x))
-main()
-""")
 
     # The for-loop target over a kind-mixed generator is a tagged word, so an
     # int operand's arithmetic answers by the box's kind: an int yield keeps
@@ -5258,12 +4045,13 @@ def main():
         print(v)
 """
     try:
-        import tempfile as _tf, os as _os
+        import subprocess as _sp, tempfile as _tf, os as _os
         _wd = _tf.mkdtemp(prefix='mojo_gen_escape_self_')
         _p = _os.path.join(_wd, 'prog.py')
         with open(_p, 'w') as _f:
             _f.write(_src)
-        _r = run_captured(['python3', 'fire.py', 'run', _p])
+        _r = _sp.run(['python3', 'fire.py', 'run', _p],
+                     capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         if _r.returncode == 0 and _r.stdout == "7\n":
             print(f"PASS  {_name}")
             globals()['_PASS'] = globals().get('_PASS', 0) + 1
@@ -6162,36 +4950,6 @@ def main():
     x = next(it)
     print(x)
     print(x is None)
-main()
-""")
-        # A `None` DEFAULT must register the SAME word the direct-call padding
-        # passes (`mojo_box_none()`). The runtime signature used to register
-        # the literal 0 for it, and a call that pads through
-        # `mojo_gen_default_word` (a local alias `f = g; f()`; a cross-module
-        # binding whose defaults snapshot is empty) delivered bare 0, so
-        # `print` rendered 0 where CPython prints None. `read_table(fix=None)`
-        # is the real shape: `_normalize_fix_read` tests `fix is None` and
-        # otherwise raises NotImplementedError(fix).
-        test_generator_matches_cpython(
-            "none_default_through_a_local_alias_on_cpp_path", """\
-def g(fix=None):
-    yield fix
-
-def main():
-    f = g
-    for v in f():
-        print(v)
-
-main()
-""", """\
-def g(fix=None):
-    yield fix
-
-def main():
-    f = g
-    for v in f():
-        print(v)
-
 main()
 """)
 
@@ -8610,61 +7368,7 @@ main()
         test_generator_matches_cpython("cpp_member_subscript_str_field", src, src)
 
 
-def run_list_of_rows_from_a_call_tests():
-    # A call's returned list of ROWS (`[(it, it + "!") for it in items]`, or the
-    # genexp of the same rows, as `glob._StringGlobber.scandir` returns) was
-    # typed by the row's SLOTS: the pre-pass answered the list's element as the
-    # tuple's own `char *`, so a generator that looped over the call's result
-    # read each row through `mojo_list_get_str` and `e[0]` indexed a string.
-    # Pinned three ways, each on the shape that used to break: a function
-    # returning the genexp, iterated by one name (`e[0]`) and by a tuple target
-    # (`a, b`); and a METHOD returning the list, consumed by a method generator
-    # through `self.scandir`. The expected text is CPython's, for the same source.
-    test_generator_stdout("list_of_rows_from_a_call_iterates_with_row_slot_types", """\
-def scandir(path: str):
-    items = [path, path + "x"]
-    return ((it, it + "!") for it in items)
-
-
-class G:
-    def scandir(self, path: str):
-        items = [path, path + "x"]
-        return [(it, it + "!") for it in items]
-
-    def walk(self, path: str, pat: str):
-        entries = self.scandir(path)
-        for a, b in entries:
-            yield a + pat + b
-
-
-def gen(path: str, pat: str):
-    entries = scandir(path)
-    for e in entries:
-        yield e[0] + pat
-
-
-def gen2(path: str, pat: str):
-    entries = scandir(path)
-    for a, b in entries:
-        yield a + pat + b
-
-
-def main():
-    for v in gen("ab", "-"):
-        print(v)
-    for v in gen2("ab", "-"):
-        print(v)
-    g = G()
-    for v in g.walk("ab", "-"):
-        print(v)
-
-
-main()
-""", 'ab-\nabx-\nab-ab!\nabx-abx!\nab-ab!\nabx-abx!\n')
-
-
 def run_tests():
-    run_list_of_rows_from_a_call_tests()
     run_cpp_member_subscript_tests()
     run_generator_tuple_repr_tests()
     run_nested_recursive_generator_getattr_tests()
@@ -8699,8 +7403,6 @@ def run_tests():
     run_next_method_tests()
     run_next_return_position_tests()
     run_sibling_loop_value_kind_tests()
-    run_generator_tuple_unpack_reused_target_tests()
-    run_generator_container_yield_tests()
     run_unary_minus_received_float_tests()
     run_module_global_generator_tests()
     run_nested_generator_capture_tests()
@@ -9925,26 +8627,6 @@ def main():
         print(x.val)
 """, "42\n43\n")
 
-    # The same integer-keyed dict, written AND read inside a compiled
-    # generator body: the set and the get must agree on the key domain (the
-    # `_kw` twins, not a stringified key), and a missing key falls to the
-    # default.
-    test_generator_stdout("generator_int_key_dict_set_then_get", """\
-def gen():
-    d: dict[Int, Int] = {}
-    for i in range(3):
-        d[i] = i * 10
-    for i in range(3):
-        yield d[i]
-    yield d.get(7, -1)
-
-def main():
-    for v in gen():
-        print(v)
-
-main()
-""", "0\n10\n20\n-1\n")
-
     # `cls.method(...)` call inside a compiled @classmethod generator —
     # resolved purely by NAME (the enclosing struct's own real compiled
     # classmethod), mirroring the `self.method(...)` call case's own
@@ -10944,29 +9626,6 @@ def main():
 main()
 """, "3.5\n")
 
-    # os.fwalk shape: `sys.audit(event, *args)` inside a generator body with
-    # keyword-only parameters. The cpp path refused every `sys.<member>()`
-    # but `exception()`, so the whole generator fell back to source
-    # interpretation ("Unsupported shape(s): g: sys.audit(...)"). This
-    # runtime installs no audit hooks: the event is a no-op, but its
-    # arguments are still evaluated, in order.
-    test_generator_stdout("generator_sys_audit_is_noop_and_evaluates_args", """\
-import sys
-
-def tag(x):
-    print("arg", x)
-    return x
-
-def g(top=".", *, follow=False, dir_fd=None):
-    sys.audit("os.fwalk", tag(top), follow, dir_fd)
-    yield top
-
-def main():
-    for v in g("x"):
-        print(v)
-main()
-""", "arg x\nx\n")
-
     # ---- Regression tests distilled from the 30 bugs/CODEGEN_generator_
     # function_Lib_*.md stdlib shapes that the doc/COROUTINE.html §5.5 A3
     # stack-switch cutover made compile (previously wholesale-refused by
@@ -11192,101 +9851,6 @@ def main():
             print(x)
             print(y)
 
-main()
-""")
-
-    # The nested-tuple slot used as a VALUE, not only destructured
-    # (bug:CODEGEN_tagged_nested_tuple_slot_read_as_a_value). The producer's
-    # slot word is a private `[tag, word, ...]` pair list, so an ordinary use
-    # of the slot leaked the layout: printing `row` spelled `[0, 1, 0, 2]`
-    # instead of `(1, 2)`, and `a, b = row` read the 4-slot pair list as the
-    # tuple and raised ValueError. `_emit_generator_tuple_unpack` now converts
-    # the box ONCE into an ordinary tuple-marked `MojoList *`
-    # (`mojo_tagged_tuple_unbox`), so printing, `len`, iteration and
-    # destructuring are the plain tuple consumers.
-    test_generator_matches_cpython("nested_tuple_slot_prints_and_destructures_as_a_tuple", """\
-def gen():
-    yield ((1, 2), 'f1')
-
-def main():
-    for row, fname in gen():
-        print(row, fname)
-        a, b = row
-        print(a, b)
-        print(len(row))
-main()
-""", """\
-def gen():
-    yield ((1, 2), 'f1')
-
-def main():
-    for row, fname in gen():
-        print(row, fname)
-        a, b = row
-        print(a, b)
-        print(len(row))
-main()
-""")
-
-    # The same VALUE view when the inner kinds (and the arity, via the
-    # `scan_opcodes` case above) vary per site: a str, a float, a None and a
-    # nested list must each keep its own kind through print, `len`,
-    # iteration and a destructuring bind.
-    test_generator_matches_cpython("nested_tuple_slot_value_view_mixed_kinds", """\
-def gen():
-    yield (1, 2), 'a'
-    yield ('x', 2.5), 'b'
-    yield (None, [1, 2]), 'c'
-
-def main():
-    for row, tag in gen():
-        print(row, tag)
-        print(len(row))
-        for x in row:
-            print(x)
-        a, b = row
-        print(a, b)
-main()
-""", """\
-def gen():
-    yield (1, 2), 'a'
-    yield ('x', 2.5), 'b'
-    yield (None, [1, 2]), 'c'
-
-def main():
-    for row, tag in gen():
-        print(row, tag)
-        print(len(row))
-        for x in row:
-            print(x)
-        a, b = row
-        print(a, b)
-main()
-""")
-
-    # The value view with the arity varying across sites (modulefinder's
-    # real `(name,)` / `(name, name)` / `(level, name, name)` shapes): the
-    # converted tuple's own length is what print/repr walks, so each row
-    # keeps the shape its yield site produced.
-    test_generator_matches_cpython("nested_tuple_slot_value_view_arity_varies", """\
-def scan():
-    yield 'store', ('mod',)
-    yield 'absolute_import', ('mod', 'mod')
-    yield 'relative_import', (2, 'mod', 'mod')
-
-def main():
-    for what, args in scan():
-        print(what, args)
-main()
-""", """\
-def scan():
-    yield 'store', ('mod',)
-    yield 'absolute_import', ('mod', 'mod')
-    yield 'relative_import', (2, 'mod', 'mod')
-
-def main():
-    for what, args in scan():
-        print(what, args)
 main()
 """)
 
@@ -12391,22 +10955,14 @@ def main():
     _foreign_a3_generator_handle_for_loop()
     _foreign_module_qualified_generator_tuple_for()
     _regression_tables_callable_param_generator_handle_arg()
-    _regression_untyped_and_or_none_word_truth()
     _foreign_cpp_module_global_value()
     _cpp_for_over_callable_local_is_named()
     _regression_read_table_callable_reader()
     _regression_read_table_callable_reader_untabled_refusal()
     _regression_with_tabled_open_in_generator()
-    _regression_callable_open_default_arity()
-    _regression_builtin_open_call_in_generator()
-    _regression_refused_generator_stub_raises()
-    _regression_file_param_iteration()
-    _regression_cross_module_iteration_only_param()
-    _regression_csv_row_tuple_through_generator()
     _regression_for_over_file_object()
     _regression_raise_mixed_tuple_literal_in_generator()
     _regression_tables_module_qualified_tuple_for()
-    _regression_scriptutil_omitted_kwonly_pointer_defaults()
     _cpp_coroutine_builtin_module_constant()
     _cpp_coroutine_exc_ctor_value()
 
@@ -14557,6 +13113,10 @@ def main():
 main()
 """, "ordinary parameters before its *args")
 
+    if _FAIL:
+        print(f"\n{_PASS} passed, {_FAIL} failed")
+        raise SystemExit(1)
+
     # A nested `def` or a nested `class` inside a coroutine body is its OWN
     # function scope, and the A3 rewrite used to descend into it: every
     # `_rewrite_*_stmts` in `mojo/middle/coro.py` recurses into a statement's
@@ -14694,9 +13254,9 @@ main()
 
     _test_method_returns_generator_via_subclass_inchain()
 
-    # No mid-run exit on a failure: every case must report, so the tally
-    # counts the whole file. The exit status is decided once, by the
-    # `__main__` block below (see the note there).
+    if _FAIL:
+        print(f"\n{_PASS} passed, {_FAIL} failed")
+        raise SystemExit(1)
     print(f"\n{_PASS} passed, {_FAIL} failed")
 
 

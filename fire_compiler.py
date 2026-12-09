@@ -9,12 +9,6 @@ import sys
 import dataclasses
 from dataclasses import dataclass, field
 
-# The ONE public-spelling -> canonical-module table (see module_aliases.py).
-# Applied HERE, while parsing an import, so every consumer of the AST — the
-# interpreter and the compiled backend alike — sees one spelling for a module
-# and therefore agrees on its qualifier and its host shim.
-from module_aliases import canonical_module_name as _canonical_module_name
-
 # ── Mojo pointer type shims ────────────────────────────────────────
 class _MojoPointerBase:
     def __init__(self, value=None): self._value = value
@@ -562,9 +556,6 @@ class SubscriptExpr:
     attrs: object = None   # keyword bracket params, e.g. MLIR op attrs [pred=..., _type=...]
     line: int = 0
     col: int = 0
-    # Names of `index`'s elements (None = positional) for a bracket that mixes
-    # positional and keyword items after a positional first item. None otherwise.
-    kw_names: object = None
 
 @dataclass
 class SliceExpr:
@@ -3828,23 +3819,18 @@ def _ast_field_names(node) -> list:
     tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
     per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
     classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
-    # Not a dataclass instance (a string, an int, None, a list): no fields, and NO cache entry.
-    # Compiled, `type(x)` of such a word is its type TAG, which for a string is read from the
-    # string's own first bytes, so every distinct string was a distinct key and the cache grew
-    # one empty list per string node (3,588 entries for ~100 AST classes).
-    if not dataclasses.is_dataclass(node):
-        return []
     _nc = type(node)
     if _nc in _AST_FIELD_NAMES:
         return _as_list(_AST_FIELD_NAMES[_nc])
     _names: list = []
-    for _f in dataclasses.fields(node):
-        _names.append(_f.name if hasattr(_f, 'type') else _f)
+    if dataclasses.is_dataclass(node):
+        for _f in dataclasses.fields(node):
+            _names.append(_f.name if hasattr(_f, 'type') else _f)
     _AST_FIELD_NAMES[_nc] = _names
     return _names
 
 
-def _scan_yield_bearing(node, out_ids, active: set):
+def _scan_yield_bearing(node, out_ids):
     """Walk `node`'s subtree collecting id() of every statement/expression
     node that has a YieldExpr/YieldFromExpr reachable within it, WITHOUT
     crossing into a nested FunctionDef/LambdaExpr body (a `yield` there
@@ -3872,24 +3858,12 @@ def _scan_yield_bearing(node, out_ids, active: set):
     found = False
     if isinstance(node, list):
         for item in node:
-            if _scan_yield_bearing(item, out_ids, active):
+            if _scan_yield_bearing(item, out_ids):
                 found = True
     else:
-        _fnames = _ast_field_names(node)
-        if len(_fnames) == 0:
-            return False
-        # A tree never meets one of its own ancestors, so refusing to re-enter a node that is already
-        # on the walk's current path changes nothing for an AST. It is what keeps a value that is NOT an
-        # AST node (a `Type`, whose canonical spelling's `.cls` is itself) from recursing forever when
-        # a field word turns out to be one: that was an unbounded descent in the compiled compiler.
-        _nid = id(node)
-        if _nid in active:
-            return False
-        active.add(_nid)
-        for _fname in _fnames:
-            if _scan_yield_bearing(getattr(node, _fname), out_ids, active):
+        for _fname in _ast_field_names(node):
+            if _scan_yield_bearing(getattr(node, _fname), out_ids):
                 found = True
-        active.discard(_nid)
     if found:
         out_ids.add(id(node))
     return found
@@ -3899,7 +3873,7 @@ def _detect_generator(body: list):
     """Given a FunctionDef's own body (list of statements), return
     (is_generator, yield_bearing_node_ids frozenset-or-None)."""
     out_ids = set()
-    found = _scan_yield_bearing(body, out_ids, set())
+    found = _scan_yield_bearing(body, out_ids)
     if not found:
         return False, None
     return True, frozenset(out_ids)
@@ -5230,16 +5204,6 @@ def _as_callexpr_node(e: object) -> CallExpr:
     return e
 
 
-def _as_lambda_node(e: object) -> LambdaExpr:
-    """See _as_ident_node: static LambdaExpr view of a boxed handle, so a
-    following `.params` / `.body` read compiles to a direct struct field load.
-    `infra_infer.callback_kind_param_names` reads both off an element of an
-    untyped `CallExpr.args` list; without the view the lambda's parameter
-    names come back boxed and the callback-kind table stays empty on the
-    self-hosted path, so `callback(x)` unboxes a False to 0 (funcs/34)."""
-    return e
-
-
 def _as_multiassignstmt_node(e: object) -> MultiAssignStmt:
     """See _as_ident_node: static MultiAssignStmt view of a boxed handle."""
     return e
@@ -5606,14 +5570,6 @@ class Parser:
     # meaningful immediately after a bracket list, and `_parse_funcdef` reads
     # it only inside the `if LBRACKET` branch that just set it.
     _last_bracket_variadics: list
-    # True when the LAST `_parse_subscript_item` returned a bare slice (a fresh
-    # `SliceExpr(obj=None, ...)` still waiting for its object), False when it
-    # returned a plain index expression. The caller reads this instead of
-    # testing the untyped item with `isinstance(.., SliceExpr)` and
-    # `.obj is None`: in the self-hosted binary both tests answered wrong, so
-    # EVERY `x[a:b]` stayed a SubscriptExpr around a slice and lowered as
-    # "TODO: unknown expr NoneType" + a one-element read.
-    _sub_item_was_slice: bool
 
     def __init__(self, tokens: list[Token]):
         self._tok = tokens
@@ -5628,7 +5584,6 @@ class Parser:
         self._lazy_import_blockers = []
         # Empty until a bracket list is parsed; see the class-level note.
         self._last_bracket_variadics = []
-        self._sub_item_was_slice = False
         # Diagnostics recorded while parsing in recovery mode. Each entry is a
         # SyntaxError (or a string message) describing a recovered parse error.
         # `parse_module(recover=True)` collects errors here and continues; the
@@ -5929,7 +5884,28 @@ class Parser:
         # Skip optional `raises` keyword and exception types (must come before return type)
         if self._is_kw("raises"):
             self._advance()  # skip raises
-            self._skip_raised_exception_types(("COLON", "NEWLINE", "EOF", "ARROW"))
+            # Skip exception type list: Type1, Type2, ... until we see -> or : or where
+            while self._peek().kind not in ("COLON", "NEWLINE", "EOF", "ARROW"):
+                # Stop at 'where' keyword to allow the where-clause handler below
+                if self._peek().kind == "NAME" and self._peek().value == "where": break
+                if self._peek().kind == "LPAREN":
+                    self._advance()
+                    depth = 1
+                    while depth > 0:
+                        t = self._advance()
+                        if t.kind == "LPAREN":
+                            depth += 1
+                        elif t.kind == "RPAREN":
+                            depth -= 1
+                        elif t.kind == "EOF":
+                            break
+                    continue
+                if self._peek().kind in ("NAME", "KW", "DOT", "STRING", "COMMA"):
+                    self._advance()
+                elif self._peek().kind == "LBRACKET":
+                    self._skip_bracketed()  # Skip subscripted exception types like ExcType[Param]
+                else:
+                    break
         # Skip function qualifiers (unified, register_passable, capturing, raises,
         # calling-convention markers thin/abi("C"), etc.)
         # ('raises' lexes as a keyword, the rest as names.)
@@ -6070,17 +6046,12 @@ class Parser:
         # (the LSP's diagnostic path) catches a body's SyntaxError and keeps
         # parsing the NEXT statement, so leftover state from the refused body
         # would make every later statement look like it is inside that finally.
-        # The `_lazy_import_blockers` pop rides in the same `finally:` for the
-        # same reason — on the straight-line path after it, a refused body
-        # left a stale "functions" blocker behind, refusing every later legal
-        # top-level `lazy import` (see
-        # test_lazy_import_recovery_does_not_leak_blockers).
         try:
             body = self._parse_block()
         finally:
             self._try_finally_stack = _saved_try_finally
             self._loop_depth = _saved_loop_depth
-            self._lazy_import_blockers.pop()
+        self._lazy_import_blockers.pop()
         is_generator, yield_bearing_node_ids = _detect_generator(body)
         return FunctionDef(name=name, params=params, return_type=ret,
                            body=body, decorators=decorators,
@@ -6348,15 +6319,8 @@ class Parser:
         struct_where, _ = self._parse_where_clauses()
         self._expect("COLON")
         self._lazy_import_blockers.append("classes")
-        # Pop in a `finally:`, not on the straight-line path: a SyntaxError
-        # from the body under `parse_module(recover=True)` propagates past a
-        # straight-line pop and would leave a stale "classes" blocker
-        # refusing every later legal top-level `lazy import` (the
-        # `_parse_funcdef` pattern).
-        try:
-            body = self._parse_block()
-        finally:
-            self._lazy_import_blockers.pop()
+        body = self._parse_block()
+        self._lazy_import_blockers.pop()
         fields  = param_fields + [s for s in body if isinstance(s, (VarDecl, AssignStmt))]
         methods = [s for s in body if isinstance(s, FunctionDef)]
 
@@ -6723,13 +6687,8 @@ class Parser:
                 self._advance()
         self._expect("COLON")
         self._lazy_import_blockers.append("classes")
-        # Exception-safe pop, as in `_parse_struct`: a refused trait body
-        # under `parse_module(recover=True)` must not leak the "classes"
-        # blocker into the statements that follow.
-        try:
-            body = self._parse_block()
-        finally:
-            self._lazy_import_blockers.pop()
+        body = self._parse_block()
+        self._lazy_import_blockers.pop()
         methods = [s for s in body if isinstance(s, FunctionDef)]
         # A trait's `comptime NAME: Type` is a REQUIREMENT; the same spelling
         # with a value (`comptime NAME: Type = default`, e.g. EnumLike's
@@ -6757,134 +6716,118 @@ class Parser:
         line = self._peek().line
         self._expect("KW", "try"); self._expect("COLON")
         self._lazy_import_blockers.append("try/except blocks")
-        # The blocker pop is in a `finally:` spanning the WHOLE try parse
-        # (body, handlers, else, finally), not on the straight-line path
-        # after it: a SyntaxError raised by any of those blocks propagates
-        # out of `_parse_block`, and under `parse_module(recover=True)`
-        # parsing then CONTINUES at the next statement — a straight-line
-        # pop would leave the stale "try/except blocks" blocker refusing
-        # every later legal top-level `lazy import` (the `_parse_funcdef`
-        # pattern; see test_lazy_import_recovery_does_not_leak_blockers).
-        try:
-            body = self._parse_block()
-            handlers = []
-            while self._is_kw("except"):
-                # The `except` keyword's own position: a handler is identified
-                # by it (ownership_destruct.exc_handler_key), so it must be
-                # recorded here, not left at the 0/0 default.
-                _hline = self._peek().line
-                _hcol = self._peek().col
+        body = self._parse_block()
+        handlers = []
+        while self._is_kw("except"):
+            self._advance()
+            # `except*` exception groups (PEP 654): the star is cosmetic for
+            # our tag-based dispatch — accept and ignore it.
+            if self._peek().kind == "OP" and self._peek().value == "*":
                 self._advance()
-                # `except*` exception groups (PEP 654): the star is cosmetic for
-                # our tag-based dispatch — accept and ignore it.
-                if self._peek().kind == "OP" and self._peek().value == "*":
-                    self._advance()
-                exc_type, exc_name = None, None
-                if self._peek().kind == "LPAREN":
-                    # Parenthesized tuple of exception types:
-                    #   except (ValueError, TypeError):
-                    # Stored as a list of dotted-name strings; codegen ORs the
-                    # tag match across every type in the tuple.
-                    self._advance()
-                    names = []
-                    while self._peek().kind != "RPAREN":
-                        names.append(self._parse_dotted_name())
-                        if self._peek().kind == "COMMA": self._advance()
-                        else: break
-                    self._expect("RPAREN")
-                    exc_type = names
-                    if self._is_kw("as"):
-                        self._advance(); exc_name = self._ident()
-                elif self._peek().kind != "COLON" and not self._is_kw("as"):
-                    # The common case is a single (possibly dotted) exception
-                    # type, e.g. `except ValueError:` / `except
-                    # asyncio.CancelledError:`. Try that fast path first (it's
-                    # stored as a plain string, which the interpreter's and
-                    # gimple_codegen's per-type tag dispatch special-case for
-                    # speed). But real Python's `except` clause actually takes a
-                    # full *expression* — a bare name is just the common
-                    # special case of that — evaluated once and checked against
-                    # the raised exception. So if what follows the dotted name
-                    # isn't the end of the clause (COLON or `as`), it wasn't a
-                    # plain dotted name after all (e.g. a function call like
-                    # `except get_error_types():`) — rewind and reparse it as a
-                    # general expression, using the same "expr but don't
-                    # swallow a following `as`" precedence trick _parse_with
-                    # uses for `with EXPR as alias:`.
-                    #
-                    # The dotted-name fast path only makes sense when the type
-                    # position actually starts with a NAME/KW token; anything
-                    # else (INT/FLOAT/STRING literals, etc. — not unambiguously
-                    # "no type here", but not name-shaped either, e.g. a
-                    # malformed `except 42:`) has no dotted-name shape to try at
-                    # all, so go straight to the general expression parse.
-                    if self._peek().kind in ("NAME", "KW"):
-                        saved = self._pos
-                        name = self._parse_dotted_name()
-                        if self._peek().kind == "COLON" or self._is_kw("as"):
-                            # Mojo's `except <target>:` binds the caught error to a
-                            # target (a bare lowercase name), unlike Python's
-                            # `except <Type>:` type pattern. A single bare
-                            # lowercase NAME with no `as` is a binding; anything
-                            # else (dotted path, uppercase type, `as` form) is a
-                            # type pattern. See modular's ParserStmts.cpp
-                            # parseTryStmt FIXME: `"except Kind" is supposed to be
-                            # a type pattern ... You need to use "except Kind as
-                            # name" to bind the error to a name.`
-                            if (self._peek().kind == "COLON" and '.' not in name
-                                    and name[:1].islower()):
-                                exc_type = None
-                                exc_name = name
-                            else:
-                                exc_type = name
-                        elif self._peek().kind == "COMMA":
-                            exc_type = name
-                            self._advance()
-                            exc_name = self._ident()
+            exc_type, exc_name = None, None
+            if self._peek().kind == "LPAREN":
+                # Parenthesized tuple of exception types:
+                #   except (ValueError, TypeError):
+                # Stored as a list of dotted-name strings; codegen ORs the
+                # tag match across every type in the tuple.
+                self._advance()
+                names = []
+                while self._peek().kind != "RPAREN":
+                    names.append(self._parse_dotted_name())
+                    if self._peek().kind == "COMMA": self._advance()
+                    else: break
+                self._expect("RPAREN")
+                exc_type = names
+                if self._is_kw("as"):
+                    self._advance(); exc_name = self._ident()
+            elif self._peek().kind != "COLON" and not self._is_kw("as"):
+                # The common case is a single (possibly dotted) exception
+                # type, e.g. `except ValueError:` / `except
+                # asyncio.CancelledError:`. Try that fast path first (it's
+                # stored as a plain string, which the interpreter's and
+                # gimple_codegen's per-type tag dispatch special-case for
+                # speed). But real Python's `except` clause actually takes a
+                # full *expression* — a bare name is just the common
+                # special case of that — evaluated once and checked against
+                # the raised exception. So if what follows the dotted name
+                # isn't the end of the clause (COLON or `as`), it wasn't a
+                # plain dotted name after all (e.g. a function call like
+                # `except get_error_types():`) — rewind and reparse it as a
+                # general expression, using the same "expr but don't
+                # swallow a following `as`" precedence trick _parse_with
+                # uses for `with EXPR as alias:`.
+                #
+                # The dotted-name fast path only makes sense when the type
+                # position actually starts with a NAME/KW token; anything
+                # else (INT/FLOAT/STRING literals, etc. — not unambiguously
+                # "no type here", but not name-shaped either, e.g. a
+                # malformed `except 42:`) has no dotted-name shape to try at
+                # all, so go straight to the general expression parse.
+                if self._peek().kind in ("NAME", "KW"):
+                    saved = self._pos
+                    name = self._parse_dotted_name()
+                    if self._peek().kind == "COLON" or self._is_kw("as"):
+                        # Mojo's `except <target>:` binds the caught error to a
+                        # target (a bare lowercase name), unlike Python's
+                        # `except <Type>:` type pattern. A single bare
+                        # lowercase NAME with no `as` is a binding; anything
+                        # else (dotted path, uppercase type, `as` form) is a
+                        # type pattern. See modular's ParserStmts.cpp
+                        # parseTryStmt FIXME: `"except Kind" is supposed to be
+                        # a type pattern ... You need to use "except Kind as
+                        # name" to bind the error to a name.`
+                        if (self._peek().kind == "COLON" and '.' not in name
+                                and name[:1].islower()):
+                            exc_type = None
+                            exc_name = name
                         else:
-                            self._pos = saved
-                            exc_type = self._parse_expr(0)
-                    else:
-                        exc_type = self._parse_expr(0)
-                    if self._is_kw("as"):
-                        self._advance(); exc_name = self._ident()
+                            exc_type = name
                     elif self._peek().kind == "COMMA":
+                        exc_type = name
                         self._advance()
                         exc_name = self._ident()
-                self._expect("COLON")
-                handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
-                                               body=self._parse_block(),
-                                               line=_hline, col=_hcol))
-            else_body = None
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON"); else_body = self._parse_block()
-            finally_body = None
-            _has_finally = False
-            if self._is_kw("finally"):
-                _has_finally = True
-                # Push try-finally context for PEP 765 check BEFORE parsing finally body.
-                # The pop is in a `finally:`, not on the straight-line path after
-                # it — the same exception-safety `_parse_funcdef`'s save/clear/
-                # restore of this stack already relies on. A SyntaxError raised
-                # BY the finally body (the PEP 765 refusal itself, or any other
-                # malformed statement in it) propagates out of `_parse_block`;
-                # under `parse_module(recover=True)` parsing then CONTINUES at
-                # the next statement, and a straight-line pop would leave the
-                # stale entry on the stack, making every later break/continue
-                # in a loop at this depth look like it jumps out of THIS
-                # finally (measured: a legal top-level `for ... break` after a
-                # refused module-level try/finally was refused as inside a
-                # finally that no longer exists).
-                self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
-                try:
-                    self._advance(); self._expect("COLON"); finally_body = self._parse_block()
-                finally:
-                    self._try_finally_stack.pop()
-            return TryStmt(body=body, handlers=handlers,
-                           else_body=else_body, finally_body=finally_body,
-                           line=line)
-        finally:
-            self._lazy_import_blockers.pop()
+                    else:
+                        self._pos = saved
+                        exc_type = self._parse_expr(0)
+                else:
+                    exc_type = self._parse_expr(0)
+                if self._is_kw("as"):
+                    self._advance(); exc_name = self._ident()
+                elif self._peek().kind == "COMMA":
+                    self._advance()
+                    exc_name = self._ident()
+            self._expect("COLON")
+            handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
+                                           body=self._parse_block()))
+        else_body = None
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON"); else_body = self._parse_block()
+        finally_body = None
+        _has_finally = False
+        if self._is_kw("finally"):
+            _has_finally = True
+            # Push try-finally context for PEP 765 check BEFORE parsing finally body.
+            # The pop is in a `finally:`, not on the straight-line path after
+            # it — the same exception-safety `_parse_funcdef`'s save/clear/
+            # restore of this stack already relies on. A SyntaxError raised
+            # BY the finally body (the PEP 765 refusal itself, or any other
+            # malformed statement in it) propagates out of `_parse_block`;
+            # under `parse_module(recover=True)` parsing then CONTINUES at
+            # the next statement, and a straight-line pop would leave the
+            # stale entry on the stack, making every later break/continue
+            # in a loop at this depth look like it jumps out of THIS
+            # finally (measured: a legal top-level `for ... break` after a
+            # refused module-level try/finally was refused as inside a
+            # finally that no longer exists).
+            self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
+            try:
+                self._advance(); self._expect("COLON"); finally_body = self._parse_block()
+            finally:
+                self._try_finally_stack.pop()
+        self._lazy_import_blockers.pop()
+        return TryStmt(body=body, handlers=handlers,
+                       else_body=else_body, finally_body=finally_body,
+                       line=line)
 
     def _parse_with(self):
         self._expect("KW", "with")
@@ -7330,8 +7273,7 @@ class Parser:
             value = self._parse_expr(0)
             cond = MatchCaseIf(pattern=pattern, value=value)
             self._expect("COLON"); body=self._parse_block()
-            elifs: list = []
-            else_body = None
+            elifs, else_body = [], None
             while self._is_kw("elif"):
                 self._advance()
                 ec = self._parse_if_cond()
@@ -7346,8 +7288,7 @@ class Parser:
             return ComptimeIfStmt(condition=cond,then_body=body,elifs=elifs,else_body=else_body)
         cond=self._parse_expr(0)
         self._expect("COLON"); body=self._parse_block()
-        elifs: list = []
-        else_body = None
+        elifs, else_body = [], None
         while self._is_kw("elif"):
             self._advance()
             ec = self._parse_if_cond()
@@ -7665,7 +7606,6 @@ class Parser:
         strings and its `isinstance(only, SliceExpr)` folded to False: every
         `x[a:b]` the self-hosted binary parsed stayed a `SubscriptExpr` around
         a bare slice (the stage1-vs-stage2 `.ast` divergence)."""
-        self._sub_item_was_slice = False
         start = None
         if self._peek().kind != "COLON":
             # A FUNCTION TYPE in index position: `unsafe_bitcast[def(*a: *T)
@@ -7689,7 +7629,6 @@ class Parser:
                 if self._peek().kind == "ARROW":
                     self._advance(); self._parse_type_ann()
                 if self._peek().kind != "COLON":
-                    self._sub_item_was_slice = False  # a nested slice inside `start` set it
                     return start  # plain index, not a slice
             else:
                 start = self._parse_expr(0)
@@ -7698,27 +7637,16 @@ class Parser:
                 if self._peek().kind == "ARROW":
                     self._advance(); self._parse_type_ann()
                 if self._peek().kind != "COLON":
-                    self._sub_item_was_slice = False  # a nested slice inside `start` set it
                     return start  # plain index, not a slice
         # At a COLON → this element is a slice.
         self._advance()
-        # Omitted bounds are plain `None` assignments, then a conditional
-        # re-assign -- not `X if c else None` expressions. The compiled
-        # compiler lowers a None arm of a conditional expression to a boxed
-        # None (`mojo_box_none()`), which the boxed-field `is not None` test
-        # does not see as None (its box is not a plain 0 word), so
-        # `x[1:]` / `x[::2]` took the stop path with a None node and emitted
-        # "TODO: unknown expr NoneType". `start` (above) has always been
-        # assigned this way and lowers correctly.
-        stop = None
-        if self._peek().kind not in ("RBRACKET", "COMMA", "COLON"):
-            stop = self._parse_expr(0)
+        stop = (None if self._peek().kind in ("RBRACKET", "COMMA", "COLON")
+                else self._parse_expr(0))
         step = None
         if self._peek().kind == "COLON":
             self._advance()
-            if self._peek().kind not in ("RBRACKET", "COMMA"):
-                step = self._parse_expr(0)
-        self._sub_item_was_slice = True
+            step = (None if self._peek().kind in ("RBRACKET", "COMMA")
+                    else self._parse_expr(0))
         return SliceExpr(obj=None, start=start, stop=stop, step=step)
 
     def _parse_postfix(self):
@@ -7879,13 +7807,6 @@ class Parser:
                         # so this covers 1-D slicing (a[1:2]), generic params
                         # (List[T, n]), and multi-dim slicing (a[0:2, ::]).
                         items = [self._parse_subscript_item()]
-                        _first_item_is_slice: bool = self._sub_item_was_slice
-                        # The name of each item (None when positional), kept
-                        # because `compile_info[k, target=A100.target]` leads with
-                        # a positional and so lands HERE: its keyword name must
-                        # survive or `target=` is unreadable. See `kw_names`.
-                        item_names = [None]
-                        has_keyword = False
                         while self._peek().kind == "COMMA":
                             self._advance()
                             if self._peek().kind == "RBRACKET": break
@@ -7893,25 +7814,19 @@ class Parser:
                             if self._peek().kind == "OP" and self._peek().value == "*":
                                 self._advance()
                                 items.append(self._parse_expr(0))
-                                item_names.append(None)
                             # Keyword argument: name = value (generic params)
                             elif self._peek().kind in ("NAME", "KW") and self._peek(1).kind == "ASSIGN":
-                                kw_name = self._peek().value
                                 self._advance()  # name
                                 self._advance()  # =
                                 items.append(self._parse_subscript_item())
-                                item_names.append(kw_name)
-                                has_keyword = True
                             # Ellipsis: ...
                             elif (self._peek().kind == "DOT" and
                                   self._peek(1).kind == "DOT" and
                                   self._peek(2).kind == "DOT"):
                                 self._advance(); self._advance(); self._advance()
                                 items.append(EllipsisLiteral())
-                                item_names.append(None)
                             else:
                                 items.append(self._parse_subscript_item())
-                                item_names.append(None)
                         self._expect("RBRACKET")
                         if len(items) == 1:
                             only = items[0]
@@ -7935,18 +7850,13 @@ class Parser:
                             # with the wrong bounds and object. `obj is None`
                             # distinguishes "still needs attaching" from
                             # "already a complete nested expression".
-                            if _first_item_is_slice:
+                            if isinstance(only, SliceExpr) and _as_slice_node(only).obj is None:
                                 _as_slice_node(only).obj = expr  # attach object to the bare slice
                                 expr = only
                             else:
                                 expr = SubscriptExpr(obj=expr, index=only)
                         else:
-                            # `attrs` stays None here: it would share its nodes
-                            # with `index`, which every AST walker would then see
-                            # twice. `kw_names` is the names alone.
-                            expr = SubscriptExpr(
-                                obj=expr, index=TupleExpr(elements=items),
-                                kw_names=item_names if has_keyword else None)
+                            expr = SubscriptExpr(obj=expr, index=TupleExpr(elements=items))
             elif t.kind == "LPAREN":
                 args, kwargs_list = self._parse_paren_args()
                 expr = CallExpr(func=expr, args=args, kwargs=kwargs_list, line=line, col=col)
@@ -8429,20 +8339,8 @@ class Parser:
                               and len(_selfdoc_check) > 1)
                 
                 if _is_selfdoc:
-                    # Mirror `_parse_fstring_parts` (resolve_shared.py): the
-                    # self-documenting text (the expression AS WRITTEN, `=`
-                    # and any surrounding whitespace included) becomes part
-                    # of the preceding literal, and the conversion defaults
-                    # to repr ONLY when neither an explicit conversion nor a
-                    # format spec was written — `{x=}` is `!r`, `{x=:.2f}`
-                    # keeps conversion None, `{x=!r:.2f}` keeps `r`. The old
-                    # `conv == '='` marker overwrote an explicit `!r`/`!s`
-                    # and left every consumer to re-derive (and mis-derive)
-                    # the expansion.
-                    parts.append(('lit', expr_src, '', ''))
                     expr_src = _selfdoc_check[:-1]  # Remove the '='
-                    if _conv == '' and _spec == '':
-                        _conv = 'r'
+                    _conv = '='  # special marker for self-documenting
                 
                 parts.append(('expr', expr_src.strip(), _spec, _conv))
             elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
@@ -8819,8 +8717,24 @@ class Parser:
         # Handle raises before arrow
         if self._is_kw("raises"):
             self._advance()
-            self._skip_raised_exception_types(
-                ("ARROW", "COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"))
+            while self._peek().kind not in ("ARROW", "COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"):
+                if self._peek().kind == "NAME" and self._peek().value == "where":
+                    break
+                if self._peek().kind == "LPAREN":
+                    self._advance()
+                    depth = 1
+                    while depth > 0:
+                        t = self._advance()
+                        if t.kind == "LPAREN": depth += 1
+                        elif t.kind == "RPAREN": depth -= 1
+                        elif t.kind == "EOF": break
+                    continue
+                if self._peek().kind in ("NAME", "KW", "DOT", "COMMA"):
+                    self._advance()
+                elif self._peek().kind == "LBRACKET":
+                    self._skip_bracketed()
+                else:
+                    break
         if self._peek().kind == "ARROW":
             self._advance()
             if self._is_kw("ref"):
@@ -8830,8 +8744,24 @@ class Parser:
             # Skip raises before return type in some forms
             if self._is_kw("raises"):
                 self._advance()
-                self._skip_raised_exception_types(
-                    ("COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"))
+                while self._peek().kind not in ("COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"):
+                    if self._peek().kind == "NAME" and self._peek().value == "where":
+                        break
+                    if self._peek().kind == "LPAREN":
+                        self._advance()
+                        depth = 1
+                        while depth > 0:
+                            t = self._advance()
+                            if t.kind == "LPAREN": depth += 1
+                            elif t.kind == "RPAREN": depth -= 1
+                            elif t.kind == "EOF": break
+                        continue
+                    if self._peek().kind in ("NAME", "KW", "DOT", "COMMA"):
+                        self._advance()
+                    elif self._peek().kind == "LBRACKET":
+                        self._skip_bracketed()
+                    else:
+                        break
             return_type = self._parse_type_ann()
             while self._peek().kind in ("NAME", "KW") and self._peek().value in (
                     "unified", "register_passable", "capturing", "raises"):
@@ -9303,54 +9233,6 @@ class Parser:
                 depth -= 1
             elif t.kind == "EOF": break
 
-    def _skip_raised_exception_types(self, stops):
-        """Consume the exception types after a `raises` keyword, up to a token
-        kind in `stops`.
-
-        The shapes the grammar allows after `raises` are a single name
-        (`raises StopIteration`), a dotted, possibly subscripted name
-        (`raises mod.Error`, `raises Error[Param]`) and a parenthesized list
-        (`raises (A, B)`). A top-level comma is consumed only when the caller
-        did not name COMMA as a stop: inside a parameter annotation the comma
-        is the parameter separator, not an exception separator, because a
-        multi-type list there must be parenthesized.
-
-        Shared by the three places a `raises` clause can appear: a function
-        signature, a lambda signature, and a `def(...)` type annotation. The
-        annotation case is what makes the shared implementation load-bearing:
-        consuming only the keyword left the exception name in the token stream,
-        and the enclosing parameter list read it as the NEXT parameter's name —
-        `def f(cb: def() raises StopIteration)` minted a phantom
-        `StopIteration` parameter, so the call-arity check refused the
-        one-argument call with `f() missing 1 required positional argument:
-        'StopIteration'`."""
-        while True:
-            t = self._peek()
-            if t.kind in stops:
-                return
-            # A `where` clause starts after the exception list.
-            if t.kind == "NAME" and t.value == "where":
-                return
-            if t.kind == "LPAREN":
-                self._advance()
-                depth = 1
-                while depth > 0:
-                    t = self._advance()
-                    if t.kind == "LPAREN":
-                        depth += 1
-                    elif t.kind == "RPAREN":
-                        depth -= 1
-                    elif t.kind == "EOF":
-                        return
-                continue
-            if t.kind == "LBRACKET":
-                self._skip_bracketed()
-                continue
-            if t.kind in ("NAME", "KW", "DOT", "STRING", "COMMA"):
-                self._advance()
-                continue
-            return
-
     def _parse_generic_params_capture(self):
         """Consume a `def f[dtype: DType, width: SIMDSize, //, ...](...)`
         generic/comptime parameter block like `_skip_bracketed`, but also
@@ -9670,18 +9552,7 @@ class Parser:
                 # calling-convention markers 'thin'/'abi("C")', etc.
                 # ('raises' lexes as a keyword, the rest as names.)
                 while self._peek().kind in ("NAME", "KW") and self._peek().value in ("capturing", "raises", "unified", "register_passable", "thin", "abi"):
-                    qualifier = self._advance().value
-                    if qualifier == "raises":
-                        # `raises` carries an exception TYPE, and inside a
-                        # parameter annotation the enclosing parameter list
-                        # ends at `,`/`)`: consuming only the keyword left the
-                        # type as the next parameter's name (a phantom
-                        # `StopIteration` parameter for
-                        # `def f(cb: def() raises StopIteration)`).
-                        self._skip_raised_exception_types(
-                            ("COMMA", "RPAREN", "RBRACKET", "COLON", "ARROW",
-                             "NEWLINE", "EOF", "LBRACE", "ASSIGN"))
-                        continue
+                    self._advance()
                     # capturing/abi may take a bracketed or parenthesized argument list
                     if self._peek().kind == "LBRACKET":
                         self._skip_bracketed()
@@ -10396,78 +10267,43 @@ class Parser:
         return stmts
 
     def _synchronize_top_level(self, start_pos: int):
-        """Recover after a parse error at module scope by skipping the refused
-        construct entirely and stopping at the start of the next top-level
-        declaration or statement. Must always make progress when not at EOF.
-
-        The refused construct's own indentation is what has to be tracked, not
-        just "the first non-layout token after a NEWLINE": when the error was
-        raised deep inside it (a `def` inside a `def`, a statement in a `try`
-        body), the first such token is still INSIDE the construct's block.
-        Resuming there reparsed the block's remaining statements as
-        module-level ones, invented `ReturnStmt`/`VarDecl` nodes, and made the
-        block's own DEDENT surface as a spurious "Unexpected DEDENT" that
-        swallowed the following legal statement. So skip until the nesting is
-        back to the depth `start_pos` began at, THEN stop — skipping the
-        construct's handler/finally clauses (`except`/`elif`/`else`/
-        `finally`), which sit at that same depth but belong to the statement
-        being abandoned.
-        """
+        """Recover after a parse error at module scope by skipping tokens until
+        the parser is positioned at a plausible start of the next top-level
+        declaration or statement. Must always make progress when not at EOF."""
         if self._pos == start_pos and not self._at_end():
             self._advance()
-        if self._at_end():
-            return
-        # Relative INDENT/DEDENT depth between the refused statement's start
-        # and the failure point, then maintained as layout tokens are skipped:
-        # 0 is the refused statement's own level, >0 is inside its blocks.
-        depth = 0
-        i = start_pos
-        while i < self._pos and i < len(self._tok):
-            k = self._tok[i].kind
-            if k == "INDENT":
-                depth += 1
-            elif k == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-            i += 1
-        # Finish the physical line the parser stopped on.
-        while not self._at_end() and self._peek().kind != "NEWLINE":
-            t = self._peek()
-            if t.kind == "INDENT":
-                depth += 1
-            elif t.kind == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-            self._advance()
-        # Then skip the construct's remaining body lines, the layout climbing
-        # back to its own level, and its own clause headers.
+        # Skip to a NEWLINE at module level, then consume layout/newlines until
+        # we reach a token that is not inside an indented block we failed in.
         while not self._at_end():
             t = self._peek()
-            k = t.kind
-            if k == "NEWLINE":
+            if t.kind == "NEWLINE":
                 self._advance()
+                # Consume blank lines and dedents back to module scope.
+                while not self._at_end():
+                    t2 = self._peek()
+                    if t2.kind in ("NEWLINE", "DEDENT"):
+                        self._advance()
+                        continue
+                    if t2.kind == "INDENT":
+                        # Still inside/entering an indented region (e.g. we
+                        # failed mid-block); consume and keep seeking module
+                        # level.
+                        self._advance()
+                        continue
+                    break
+                # At module scope now? A top-level token follows (no INDENT
+                # pending). Stop so the main loop can parse it.
+                if self._at_end():
+                    return
+                if self._peek().kind not in ("INDENT", "DEDENT"):
+                    return
                 continue
-            if k == "INDENT":
-                depth += 1
+            if t.kind == "DEDENT":
                 self._advance()
+                if not self._at_end() and self._peek().kind not in ("INDENT", "DEDENT", "NEWLINE"):
+                    return
                 continue
-            if k == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-                self._advance()
-                continue
-            if depth > 0:
-                # Still inside the refused construct's block body.
-                self._advance()
-                continue
-            if k == "KW" and t.value in ("except", "elif", "else", "finally"):
-                # A clause of the refused compound statement: drop its header
-                # line; the loop above then drops its indented body.
-                self._advance()
-                while not self._at_end() and self._peek().kind != "NEWLINE":
-                    self._advance()
-                continue
-            return
+            self._advance()
 
     def _parse_stmt_into(self, stmts: list):
         """Parse one statement and append it to `stmts`.
@@ -11238,11 +11074,6 @@ class Parser:
         while self._peek().kind == "DOT":
             self._advance()
             module += "." + self._ident()
-        # `import max.gpu.host` — resolve a public alias to the module this
-        # tree implements (see module_aliases.py). The alias keeps both
-        # backends on one spelling, which is what makes their module
-        # qualifiers agree.
-        module = _canonical_module_name(module)
         alias: str = None
         if self._is_kw("as"):
             self._advance(); alias = self._ident()
@@ -11274,10 +11105,6 @@ class Parser:
         elif not module:
             # No dots and no name: error
             self._expect("NAME")  # Will raise error
-        # Resolve a public alias (`from max.gpu.host import DeviceContext`) to
-        # the module this tree implements. See module_aliases.py — the same
-        # table the `import` form above and both backends use.
-        module = _canonical_module_name(module)
         if (self._peek().kind == "NAME" and self._peek().value == "lazy"
                 and self._peek(1).kind == "KW" and self._peek(1).value == "import"):
             raise SyntaxError(
@@ -11420,8 +11247,7 @@ class Parser:
         cond = self._parse_if_cond()
         self._expect("COLON")
         body = self._parse_block()
-        elifs: list = []
-        else_body = None
+        elifs, else_body = [], None
         self._skip_newlines()
         while self._is_kw("elif"):
             self._advance()

@@ -457,7 +457,6 @@ def pick_candidates(only=None, allow_dirty=(), quiet=False, ignore_verdict=(), p
     """Tasks whose worker has exited with commits, a clean tree and a DONE verdict: only a finished bug is integrated."""
     cands = []
     say = (lambda *_: None) if quiet else print
-    dropped = C.dropped_branches() if stuck_out is not None else {}   # only the LAND-doc filing consults it
     for name, t in sorted(C.load().items(), key=lambda kv: kv[1]["slot"]):
         if only and name not in only:
             continue
@@ -478,14 +477,9 @@ def pick_candidates(only=None, allow_dirty=(), quiet=False, ignore_verdict=(), p
         if (stuck_out is not None and st in ("exited-ok", "exited-err") and C.verdict(t) != "DONE" and C.ahead(t)
                 and not C.doc_exists_for(t.get("claims") or [])):
             # not DONE, so nothing lands it, and its doc is gone, so continue_partial has no doc to continue it on:
-            # without a LAND doc these commits would sit for ever. Unless the land worker already DROPped this tip:
-            # that LAND doc was deleted on purpose, and filing it again would re-ask a decided question.
-            tip = C.git("rev-parse", "--verify", "-q", t["branch"], cwd=C.MAIN, check=False)
-            if dropped.get(t["branch"]) == tip:
-                say("skip %s: its LAND doc was DROPped at this tip" % name)
-            else:
-                stuck_out.append((name, "worker says %s, not DONE, and no bug doc is left to continue it on"
-                                  % (C.verdict(t) or "nothing"), ""))
+            # without a LAND doc these commits would sit for ever
+            stuck_out.append((name, "worker says %s, not DONE, and no bug doc is left to continue it on"
+                              % (C.verdict(t) or "nothing"), ""))
             continue
         if C.verdict(t) != "DONE" and name not in ignore_verdict:
             say("skip %s: worker says %s, not DONE (the swarm continues it)" % (name, C.verdict(t) or "nothing")); continue
@@ -552,14 +546,7 @@ def land_doc(name, t, reason, detail=""):
     if sha:
         C.git("update-ref", C.ARCHIVE_REF + t["branch"], sha, cwd=C.MAIN, check=False)
     stamp = time.strftime("%F %T")
-    # The Status entry's detail gets the same sanitize as the summary below, on BOTH paths (a new
-    # doc and an append to an existing one): `hand_to_land_doc` puts the merge's conflicting-file
-    # paths in it, and a modify/delete conflict names a doc master has already deleted -- written
-    # verbatim, that path is a dangling citation from the entry's first commit, and a brand-new
-    # LAND doc's 0 ratchet ceiling makes doc-refs red on arrival. A citation that resolves is
-    # left alone, so a conflicting file that still exists keeps its path.
-    import dangling_doc_refs as DDR  # lazy: see the summary sanitize below
-    entry = "- %s: %s (%s)%s\n" % (stamp, reason, branch_age(t), ("\n  " + DDR.sanitize_text(detail.strip(), root=C.MAIN).replace("\n", "\n  ")) if detail.strip() else "")
+    entry = "- %s: %s (%s)%s\n" % (stamp, reason, branch_age(t), ("\n  " + detail.strip().replace("\n", "\n  ")) if detail.strip() else "")
     if os.path.exists(p):
         with open(p) as f:
             body = f.read()
@@ -568,12 +555,13 @@ def land_doc(name, t, reason, detail=""):
         with open(p, "w") as f:
             f.write(body.rstrip("\n") + "\n" + entry)
     else:
+        import dangling_doc_refs as DDR  # lazy: its checked_run -> build_config -> module_loader chain imports the compiler; the integrator needs it only when it files a doc
         # The task summary quotes the worker's task file, which names the bug doc as `bugs/<doc>.md`; when the
         # branch being filed is the fix, that doc has already been deleted, and the citation would be dangling
         # from the doc's first commit (a brand-new file has a 0 ceiling in the doc-refs ratchet). Sanitize it:
         # a citation of a doc this tree no longer has becomes the bare stem plus "(deleted)", in both ratchet
         # classes, and a citation that resolves is left alone.
-        summary = DDR.sanitize_text((t.get("summary") or "")[:300], root=C.MAIN)
+        summary = DDR.sanitize_text((t.get("summary") or "")[:300])
         claims = ", ".join(t.get("claims") or []) or "(none)"
         with open(p, "w") as f:
             f.write(

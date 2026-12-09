@@ -1,7 +1,5 @@
 """strings.mojo - Heap string builder for the formal backend.
 
-Status convention: hoststatus.mojo.
-
 This module provides a heap-allocated string builder for runtime string
 composition. The formal backend has no buffer for runtime string composition,
 so instead of building an interpolated string, we lower it to a series of
@@ -14,7 +12,7 @@ a growable buffer for string composition.
 # ── the admitted contracts ────────────────────────────────────────────────
 
 ADMITTED_EXIT_STATUS = 125
-"""The status an admitted call exits with; `formal/hostmods/subprocess.mojo` says why. 125 is INSIDE 0..255 and no exit code can be outside it, so this is a RESERVED nonzero status and the diagnostic on stdout is the channel that says "refused", not the number."""
+"""The status an admitted call exits with."""
 
 def _admitted(what: str) -> int:
     """Refuse to answer, naming the contract that would have to be trusted."""
@@ -82,7 +80,7 @@ def string_builder_free(builder: Pointer[UInt8]) -> Int:
 
 
 def string_builder_append(builder: Pointer[UInt8], s: String) -> Int:
-    """Append string to builder. Returns 0 on success, -1 on failure (hoststatus.mojo)."""
+    """Append string to builder. Returns 0 on success, -1 on failure."""
     if builder == 0:
         return -1
     
@@ -111,7 +109,7 @@ def string_builder_append(builder: Pointer[UInt8], s: String) -> Int:
 
 
 def string_builder_append_fmt(builder: Pointer[UInt8], fmt: String, args: ...) -> Int:
-    """Append formatted string to builder. Returns 0 on success, -1 on failure (hoststatus.mojo)."""
+    """Append formatted string to builder. Returns 0 on success, -1 on failure."""
     # For simplicity, we only support %s and %d format specifiers
     # A full implementation would parse the format string
     # For now, we just append the format string as-is (no formatting)
@@ -189,7 +187,7 @@ def _memcpy(dest: Pointer[UInt8], src: String, n: Int) -> Pointer[UInt8]:
     return dest
 
 
-@admitted("the address of the string's UTF-8 bytes, NUL-terminated")
+@admitted("string to pointer cast")
 def _str_to_ptr(s: String) -> Pointer[UInt8]:
     """Convert a String to Pointer[UInt8] for byte access."""
     return _admitted("_str_to_ptr")
@@ -197,43 +195,43 @@ def _str_to_ptr(s: String) -> Pointer[UInt8]:
 
 # ── admitted string builder field accessors ─────────────────────────────
 
-@admitted("the pointer word at byte offset 0 of the builder, its buffer address")
+@admitted("string builder get buffer")
 def _sb_get_buffer(builder: Pointer[UInt8]) -> Pointer[UInt8]:
     """Get the buffer pointer from a StringBuilder (offset 0)."""
     return _admitted("_sb_get_buffer")
 
 
-@admitted("the pointer word at byte offset 0 of the builder is overwritten with the buffer address, and this answers 0")
+@admitted("string builder set buffer")
 def _sb_set_buffer(builder: Pointer[UInt8], buf: Pointer[UInt8]) -> Int:
     """Set the buffer pointer in a StringBuilder (offset 0)."""
     return _admitted("_sb_set_buffer")
 
 
-@admitted("the 64-bit word at byte offset 8 of the builder, its length")
+@admitted("string builder get length")
 def _sb_get_length(builder: Pointer[UInt8]) -> Int:
     """Get the length from a StringBuilder (offset 8)."""
     return _admitted("_sb_get_length")
 
 
-@admitted("the 64-bit word at byte offset 8 of the builder is overwritten with the length, and this answers 0")
+@admitted("string builder set length")
 def _sb_set_length(builder: Pointer[UInt8], length: Int) -> Int:
     """Set the length in a StringBuilder (offset 8)."""
     return _admitted("_sb_set_length")
 
 
-@admitted("the 64-bit word at byte offset 16 of the builder, its capacity")
+@admitted("string builder get capacity")
 def _sb_get_capacity(builder: Pointer[UInt8]) -> Int:
     """Get the capacity from a StringBuilder (offset 16)."""
     return _admitted("_sb_get_capacity")
 
 
-@admitted("the 64-bit word at byte offset 16 of the builder is overwritten with the capacity, and this answers 0")
+@admitted("string builder set capacity")
 def _sb_set_capacity(builder: Pointer[UInt8], capacity: Int) -> Int:
     """Set the capacity in a StringBuilder (offset 16)."""
     return _admitted("_sb_set_capacity")
 
 
-@admitted("a 0 byte is written at the buffer address plus the length")
+@admitted("string builder null terminate")
 def _sb_null_terminate(builder: Pointer[UInt8], length: Int) -> Int:
     """Write null terminator at buffer + length."""
     return _admitted("_sb_null_terminate")
@@ -241,19 +239,19 @@ def _sb_null_terminate(builder: Pointer[UInt8], length: Int) -> Int:
 
 # ── qsort for string lists ──────────────────────────────────────────────────
 
-@admitted("the list's elements are NUL-terminated string pointers, sorted in place by bytewise strcmp order, and this answers 0")
+@admitted("qsort strings - sort list of strings in place")
 def qsort_strings(list_ptr: Pointer[UInt8]) -> Int:
     """Sort a formal heap list of strings in place using qsort.
     
     The list must be a formal heap list (Pointer[UInt8] to [count][elements...]).
     Each element is a String (Pointer[UInt8]).
     Uses qsort with strcmp for comparison.
-    Returns 0 on success (hoststatus.mojo).
+    Returns 0 on success.
     """
     return _admitted("qsort_strings")
 
 
-@admitted("the same list pointer it was given, after sorting in place; CPython's sorted returns a new list and list.sort returns None")
+@admitted("qsort strings returning sorted list")
 def qsort_strings_return(list_ptr: Pointer[UInt8]) -> Pointer[UInt8]:
     """Sort a formal heap list of strings in place and return the sorted list.
     

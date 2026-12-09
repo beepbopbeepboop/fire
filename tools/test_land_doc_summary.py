@@ -46,7 +46,7 @@ def _summary():
             % (GONE_PREFIXED, GONE_BARE, LIVE_PREFIXED, LIVE_BARE))
 
 
-def _file_land_doc(d, within=None, detail=""):
+def _file_land_doc(d, within=None):
     """Run land_doc against the throwaway tree `d`: both `control.MAIN` (where the doc is written
     and the branch is read) and `dangling_doc_refs.ROOT` (where the sanitize and the ratchet walk
     resolve existence) point at it, so one tree answers both questions. commit_doc is mocked (the
@@ -58,7 +58,7 @@ def _file_land_doc(d, within=None, detail=""):
     with mock.patch.object(C, "MAIN", d), mock.patch.object(DDR, "ROOT", d), \
          mock.patch.object(I, "commit_doc"), \
          mock.patch.object(I, "branch_age", return_value="last commit 2026-11-17; 1 commit(s) ahead of master, 0 behind it"):
-        p = I.land_doc("bug-x", t, "conflicts with master", detail)
+        p = I.land_doc("bug-x", t, "conflicts with master")
         if within:
             within()
         return p
@@ -77,29 +77,6 @@ class LandDocSummarySanitized(unittest.TestCase):
             self.assertIn("GONE_DOC_BARE (deleted)", body)
             self.assertIn(LIVE_PREFIXED, body)         # a citation that resolves is left alone
             self.assertIn(LIVE_BARE, body)
-
-    def test_deleted_citation_in_detail_is_rewritten_and_live_one_survives(self):
-        # The Status entry's detail is the other place land_doc writes a doc path verbatim:
-        # hand_to_land_doc puts the merge's conflicting files there, and a modify/delete
-        # conflict names a doc master has already deleted. That path must come out of the
-        # entry exactly as it comes out of the summary, on a NEW doc and on an APPEND to an
-        # existing one (two builds of the entry, one sanitize), while a conflicting file
-        # that still exists keeps its path.
-        with tempfile.TemporaryDirectory() as d:
-            os.makedirs(os.path.join(d, "bugs"))
-            open(os.path.join(d, "bugs", "OPEN_doc" + ".md"), "w").write("# open\n")
-            open(os.path.join(d, "NOTE_keep" + ".md"), "w").write("# note\n")
-            detail_new = ("Branch: work/bug-x\nConflicting files: %s, %s"
-                          % (GONE_PREFIXED, LIVE_PREFIXED))
-            body = open(_file_land_doc(d, detail=detail_new)).read()
-            self.assertNotIn(GONE_PREFIXED, body)
-            self.assertIn("GONE_doc_2026_11_17 (deleted)", body)
-            self.assertIn(LIVE_PREFIXED, body)
-            # Append path: the same detail shape on the SECOND filing for this branch.
-            detail_append = "Branch: work/bug-x\nConflicting files: %s" % GONE_BARE
-            body = open(_file_land_doc(d, detail=detail_append)).read()
-            self.assertNotIn(GONE_BARE, body)
-            self.assertIn("GONE_DOC_BARE (deleted)", body)
 
     def test_ratchet_stays_green_on_the_filed_doc(self):
         with tempfile.TemporaryDirectory() as d:
@@ -138,39 +115,6 @@ class LandDocSummarySanitized(unittest.TestCase):
             prefixed, bare = seen["verdict"]
             self.assertEqual([r for r, *_ in prefixed], [], "prefixed regressions: %r" % (prefixed,))
             self.assertEqual([r for r, *_ in bare], [], "bare regressions: %r" % (bare,))
-
-
-class LandDocJudgesExistenceOnMaster(unittest.TestCase):
-    """The citation is judged against the tree the doc is COMMITTED to (control.MAIN, master), not
-    the tree the integrator runs in (dangling_doc_refs.ROOT, the integ worktree). The integ tree is
-    reset to master only at its own pace, so it can still hold a doc that master deleted minutes
-    earlier. 2026-12-11: the litera-2 land doc was deleted on master at 14:57 by its own land commit
-    (c55dd0ace); the integ tree still had it at 15:28, so sanitize left the citation alone in the
-    litera-3 land doc, which then landed on master and red the doc-refs ratchet (the
-    `doc-refs-ratchet-regress` job). The sanitize must answer for master."""
-
-    def test_citation_of_doc_deleted_on_master_is_rewritten_even_if_integ_still_has_it(self):
-        with tempfile.TemporaryDirectory() as master, tempfile.TemporaryDirectory() as integ:
-            # master: the GONE doc is absent, as it is after its deleting land commit
-            os.makedirs(os.path.join(master, "bugs"))
-            open(os.path.join(master, "bugs", "OPEN_doc" + ".md"), "w").write("# open\n")
-            open(os.path.join(master, "NOTE_keep" + ".md"), "w").write("# note\n")
-            # integ: a stale tree that still carries the GONE doc under its prefixed name
-            os.makedirs(os.path.join(integ, "bugs"))
-            open(os.path.join(integ, "bugs", "GONE_doc_2026_11_17" + ".md"), "w").write("# stale\n")
-            open(os.path.join(integ, "bugs", "OPEN_doc" + ".md"), "w").write("# open\n")
-            open(os.path.join(integ, "NOTE_keep" + ".md"), "w").write("# note\n")
-            with mock.patch.object(C, "MAIN", master), mock.patch.object(DDR, "ROOT", integ), \
-                 mock.patch.object(I, "commit_doc"), \
-                 mock.patch.object(I, "branch_age", return_value="stub"):
-                p = I.land_doc("bug-x", {"branch": "work/bug-x", "summary": _summary(),
-                                         "claims": ["bug:X"]}, "conflicts with master")
-            body = open(p).read()
-            self.assertNotIn(GONE_PREFIXED, body,
-                             "the citation of a doc master has deleted survived because the "
-                             "integ tree still had it")
-            self.assertIn("GONE_doc_2026_11_17 (deleted)", body)
-            self.assertIn(LIVE_PREFIXED, body)
 
 
 if __name__ == "__main__":

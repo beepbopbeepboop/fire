@@ -188,7 +188,7 @@ def _selfhost_parsed_modules(sd: str) -> list:
     # function-level `from gimple_codegen import name` binds an int64_t on the
     # self-hosted path, and this name is a FUNCTION value.
     import gimple_codegen
-    _files: list[str] = sorted(gimple_codegen._selfhost_impl_py_files(sd)
+    _files = sorted(gimple_codegen._selfhost_impl_py_files(sd)
                     + [os.path.join(sd, n) for n in
                        ('fire_compiler.py', 'module_loader.py', 'monomorphize.py',
                         'ast_rewriter.py', 'imports.py', 'generated_dispatch.py',
@@ -1170,13 +1170,10 @@ def _gmi_prefold_host_const_assigns(self, _node_list: list):
             continue
         _src = _cn.value
         _hv = comptime_eval.host_const_value(_src)
-        # Truthiness, not `is None`: the compiled compiler answers "no host constant" with the erased
-        # None word, which `is None` never matches, so every top-level `v = 7` had its value replaced
-        # by the None box. A host constant that is falsy (0, '') is simply left unfolded.
-        if not _hv:
+        if _hv is None:
             continue
         _lit = _gmi_host_const_literal(_hv, _src)
-        if not _lit:
+        if _lit is None:
             continue
         _cn.value = _lit
         # The AST is shared by reference across passes and `_walk_ast` memoises
@@ -1515,13 +1512,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
     # calls in `_emit_struct_method`. A fresh walk is still the source of truth
     # for the pinning test `every_ast_mutation_site_invalidates_the_walk_memo`-
     # style guard in test_gimple.py.
-    # The key is ONE STRING, never a tuple. A tuple key is an untyped list
-    # value, and the self-hosted dict lowers `.get(list)` to an integer-keyed
-    # lookup on the list's ADDRESS (`mojo_dict_get_int_kw((int64_t)_key)`): a
-    # fresh key never equals a stored one, and a freed key's recycled address
-    # hits a stale entry, so a later struct replayed a sibling's answer (or
-    # garbage) and lost its own constructor fields (min/inherit.py: `Cat.lives`).
-    _key: str = str(id(body)) + ':' + str(id(param_types)) + ':' + _as_str(_sname)
+    _key = (id(body) * 2 + 1, id(param_types) * 2 + 1, str(_sname))  # odd: see exprtypes._nid
     _hit = _SELF_ASSIGN_MEMO.get(_key)
     if _hit is not None:
         _updates, _bool_hits, _dv_hits, _et_hits = _hit

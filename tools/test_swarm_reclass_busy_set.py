@@ -83,42 +83,6 @@ class ReclassBusySet(unittest.TestCase):
         self.run_apply_moves({}, {"SUITE_z": "hard"})
         self.assertTrue(os.path.exists(os.path.join(self.main, "bugs", "hard", "" + "SUITE_z" + ".md")))
 
-    def test_move_into_hard_indexes_the_doc(self):
-        """Regression for gate-doc-refs-stale-verdicts (f26e815e52): a reclass move into bugs/hard/ committed only
-        the doc, so it arrived with no row in the hand-maintained index `HardIndexIsTrue` checks and the
-        doc-refs-stale-verdicts job went red on master. The same breakage was hand-fixed four times by adding the
-        missing rows; the move itself must now keep the index in step."""
-        # Fixture doc names are joined at runtime, as elsewhere in this file: this file is scanned by the
-        # dangling-citation walk, so a literal fixture name would be counted as a citation of a deleted doc.
-        def row(stem):
-            return "| `" + stem + ".md` | see doc | workers |\n"
-        self.write_doc("hard/README.md",
-                       "# hard\n\n| doc | what it needs | for |\n|---|---|---|\n" + row("SUITE_other"))
-        self.write_doc("" + "SUITE_w" + ".md")
-        self.run_apply_moves({}, {"SUITE_w": "hard"})
-        self.assertTrue(os.path.exists(os.path.join(self.main, "bugs", "hard", "" + "SUITE_w" + ".md")))
-        readme = open(os.path.join(self.main, "bugs", "hard", "README.md")).read()
-        self.assertIn(row("SUITE_w").rstrip("\n"), readme,
-                      "a doc moved into bugs/hard/ must gain its index row in the same commit")
-        self.assertIn(row("SUITE_other").rstrip("\n"), readme,
-                      "the existing rows must survive the sync")
-
-    def test_move_out_of_hard_drops_its_index_row(self):
-        """The other direction: a row left behind for a doc that left bugs/hard/ names a file the index check
-        cannot find under bugs/hard/, so it fails the same job from the other side."""
-        def row(stem):   # joined, not literal: see above
-            return "| `" + stem + ".md` | see doc | workers |\n"
-        self.write_doc("hard/README.md",
-                       "# hard\n\n| doc | what it needs | for |\n|---|---|---|\n"
-                       + row("SUITE_v") + row("SUITE_other"))
-        self.write_doc("hard/" + "SUITE_v" + ".md")
-        self.run_apply_moves({}, {"SUITE_v": "mid"})
-        self.assertTrue(os.path.exists(os.path.join(self.main, "bugs", "mid", "" + "SUITE_v" + ".md")))
-        readme = open(os.path.join(self.main, "bugs", "hard", "README.md")).read()
-        self.assertNotIn("`" + "SUITE_v" + ".md`", readme,
-                         "a doc that left bugs/hard/ must lose its index row in the same commit")
-        self.assertIn(row("SUITE_other").rstrip("\n"), readme)
-
 
 class ReloadOwnCode(unittest.TestCase):
     def setUp(self):

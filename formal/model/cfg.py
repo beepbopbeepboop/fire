@@ -2970,22 +2970,6 @@ INT_KIND = "int"
 STR_KIND = "str"
 LIST_PREFIX = "list"
 
-# A TEMPLATE, as a kind rather than as prose: the value of a PEP 750
-# t-string literal, whose one word is the address of a
-# `MojoTStrTemplate` struct (`strings`/`interpolations`/`count`, built by
-# the runtime constructors `mojo_template_new`/`mojo_interpolation_new`).
-# It is a kind because it answers the string questions WRONGLY if it is
-# classified as one: `len(t)` is not a `strlen` over struct bytes, `%s`
-# must not walk the struct as text, `t + 1` is not an address arithmetic,
-# and reading offset 0 of the struct gives its STRINGS ARRAY POINTER, not
-# a count. Classified as a template, each of those rows names the value
-# it was asked about; classified as `str`/int/`None`, each would silently
-# answer from the struct's bytes. Its truthiness, by contrast, IS the
-# identity test (a Template has neither `__len__` nor `__bool__`, so it
-# is always truthy — see `truthy_lowering`'s default row, which this kind
-# deliberately does not override).
-TEMPLATE_KIND = "template"
-
 # A FRAME ADDRESS, as a kind rather than as prose.  It is the kind of a slot
 # whose agreed declared type is a struct of this module whose receiver is the
 # address of a frame of 8-byte slots (`struct_is_framed`), and it is a kind
@@ -4491,18 +4475,12 @@ def len_operand_lowering(kind, expr=None) -> str | None:
     shape that decides the answer, is the honest form: the answer does not
     depend on the kind being right, it depends on what the range lowers to.
 
-    That inconsistency stood until the kind table gained its row
-    (`_kind_of_call`'s `range` arm): a name bound to a `range(...)` now
-    classifies as the list of ints the materialised blob holds, so `len(r)`
-    and `r[0]` answer through the kind like any other blob. The shape check
-    stays because this function is also asked with `kind=None` by callers
-    that never classified the operand, and recognising the range by its
-    lowering is cheaper than classifying it twice. `print(range(3))`
-    changed with the kind, as this paragraph warned it would have to be
-    considered together with: it no longer formats the blob's address as a
-    number — it takes the container path and prints the elements. CPython
-    prints `range(0, 3)`; neither spelling is that, and nothing pins the old
-    number.
+    That inconsistency is left in place rather than papered over on both sides:
+    a `range(...)` is a list blob and calling it an `int` is wrong, but
+    `print(range(3))` currently formats it as a number and is therefore already
+    printing a blob address as if it were a count. Correcting the kind fixes
+    `len` and has to be considered together with that, which is a change to the
+    kind table rather than to the string representation.
 
     **`== STR_KIND` here and `string_operand_is_string` everywhere else is not an
     oversight, and it is the one decision this row has to get right.**
@@ -4524,13 +4502,11 @@ def len_operand_lowering(kind, expr=None) -> str | None:
     return None
 
 
-# The call-shaped things this path materialises as a `[count][elements]` blob.
-# `range` is the only member, and since `_kind_of_call` gained its row the
-# kind table classifies it as one too; this predicate stays for the
-# `kind=None` callers `len_operand_lowering`'s docstring names. The container
-# LITERALS are `list_kind(...)` by `ValueKinds.kind_of`, and a comprehension
-# too, so neither needs a row here. Named rather than inlined so that the
-# reason above has one place to live.
+# The call-shaped things this path materialises as a `[count][elements]` blob
+# and that the kind table does not (yet) classify as one. `range` is the only
+# member; the container LITERALS are already `list_kind(...)` by
+# `ValueKinds.kind_of`, and a comprehension too, so they need no row here.
+# Named rather than inlined so that the reason above has one place to live.
 _COUNTED_BLOB_CALLEES = ("range",)
 
 
@@ -4670,24 +4646,6 @@ def len_refusal(kind, spelled: str, slot_ann: str = None,
             f"purpose, ask for it as bytes: `os.str_len({spelled})` is the "
             f"`strlen` this path would otherwise have emitted, spelled so that "
             f"the reader knows it is bytes")
-    if kind == TEMPLATE_KIND:
-        # A Template has no `__len__` in CPython (`len(t)` raises
-        # TypeError there), and its struct's offset 0 is the strings
-        # ARRAY POINTER — reading it as a count is the plausible wrong
-        # number this table refuses everywhere else, here with the
-        # additional lie that the number would be an address.
-        return (
-            f"len({spelled}) is len() of a Template — a PEP 750 t-string "
-            f"value — and a Template has no length: CPython raises "
-            f"`TypeError: object of type 'string.templatelib.Template' "
-            f"has no len()`. On this path the Template's word is the "
-            f"address of its runtime struct, whose first field is the "
-            f"strings array pointer, so neither a `strlen` nor a blob "
-            f"count field answers the question. The counts a Template "
-            f"does carry are `len(...strings)` and "
-            f"`len(...interpolations)` in the source language; member "
-            f"access on a Template is refused by name on this path for "
-            f"now (see `template_member_refusal`)")
     if kind == TYPE_KIND:
         # Its own row rather than the `None` one above, and this is the whole of
         # what the TYPE_KIND kind is for. The source DOES say what the operand

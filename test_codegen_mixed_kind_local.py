@@ -19,24 +19,14 @@ equal CPython's on the same text. Exit 0 when every case matches.
 Usage:  python3 test_codegen_mixed_kind_local.py
 """
 import os
+import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import run_captured, wall_run_lines
 from test_gimple_runner import compile_mojo_to_gimple_exe
 
-# Every child run below (the CPython reference and each compiled exe) goes
-# through `exec_budget.run_captured`, bounded by CPU time, never a wall
-# `timeout=`. A wall budget reads a loaded machine as a program bug: this
-# file's compiled exes execute in ~8 ms of CPU, yet one was reported
-# `timed out after 120 seconds` in the full gate at d688f4bd33 while the
-# job passed alone — the same measured failure class `exec_budget.py`
-# documents for `runner` (2026-12-09). The CPU bound is the wedge
-# detector (a spinning exe is killed at its CPU budget and reported as
-# FAIL); the wall clock survives only as `run_captured`'s backstop for a
-# child that consumes no CPU at all. Raising the wall number (30 s, then
-# 120 s) only moved the starvation threshold; it did not remove it.
+TIMEOUT_S = 30
 
 CASES = {
     # The shape from the bug doc: bytes in one branch, a generator-tagged value
@@ -94,75 +84,6 @@ def main():
     print(buf)
 main()
 """,
-    # The tagged word from a mixed-return CALL (not a generator) beside a
-    # plain `None` binding: `compile_info_target`'s `target = None` then
-    # `target = _target_of(...)` (a tuple or None), whose whole-closure
-    # compile was refused ("also to a tagged generator word here") because
-    # `tagged_mixed_name` did not count a `_ret_may_hold_mixed` call as a
-    # tagged source. The name is box-holding; each arm renders by kind.
-    'mixed_return_call_beside_none': """\
-def pick(which: int):
-    if which == 0:
-        return ['nvidia', 'sm_80']
-    if which == 1:
-        return True
-    return None
-
-def f(which: int):
-    target = None
-    target = pick(which)
-    if target is None:
-        print('none')
-        return
-    print(target)
-
-def main():
-    f(0)
-    f(1)
-    f(2)
-main()
-""",
-    # A name bound to `None` and to a tuple DESTRUCTURE of a call, then copied
-    # into a container-declared name. `mixed_value_locals` used to skip the
-    # destructure's target (only `a, b = c, d` was visited), so the name looked
-    # None-only, was boxed, and the copy of the box into `arg` (a `MojoList *`)
-    # was refused: "a name bound to a container or pointer value ... cannot
-    # also hold a value of another C type". The destructure target is an
-    # unproven binding, so the name stays an ordinary slot.
-    'none_then_tuple_destructure_copied_to_container': """\
-def split(v: list) -> tuple:
-    return (v, 1)
-
-def f(x: list, y: list):
-    arg = x
-    p = None
-    p, k = split(y)
-    arg = p
-    print(len(arg))
-    print(k)
-
-def main():
-    f([1, 2], [3])
-main()
-""",
-    # A name bound ONLY to None, copied into a container-declared name. The
-    # None-only name `p` is box-holding (its one binding is None, so
-    # `mixed_value_locals` boxes it), and `arg = p` used to store that tagged
-    # box into `arg` (a `MojoList *`), which was refused. `p` is None on every
-    # path, so the copy is the NULL spelling a direct `arg = None` already is.
-    # `arg` is rebound before any read, so only the rebound list is observable.
-    'none_only_copy_into_container_name': """\
-def f(x: list, y: list):
-    arg = x
-    p = None
-    arg = p
-    arg = [1] + y
-    print(len(arg))
-
-def main():
-    f([1, 2], [3])
-main()
-""",
 }
 
 
@@ -170,7 +91,8 @@ def _cpython_stdout(src: str, wd: str) -> str:
     p = os.path.join(wd, 'ref.py')
     with open(p, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, p])
+    r = subprocess.run([sys.executable, p], capture_output=True, text=True,
+                       timeout=TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"the CPython reference program failed: {r.stderr}")
     return r.stdout
@@ -178,70 +100,14 @@ def _cpython_stdout(src: str, wd: str) -> str:
 
 def _compiled_stdout(src: str) -> str:
     exe = compile_mojo_to_gimple_exe(src)
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"the compiled program exited {r.returncode}: {r.stderr[:300]}")
     return r.stdout
 
 
-def _probe_tagged_mixed_name() -> bool:
-    """In-process pin for the predicate itself (the compiled cases above
-    cannot force the whole-closure table disagreement that refused
-    `compile_info_target`): a name bound to `None` and to a call to a
-    `_ret_may_hold_mixed` function is a tagged-mixed (box-holding) name;
-    bound ONLY to that call it is purely tagged (not mixed); with no mixed
-    callee registered the early exit still answers False."""
-    import fire_compiler as N
-    from gimple_codegen import GimpleGen
-    import mojo.backend_gimple.emit_infra as ginf
-
-    def gen_for(body, mixed):
-        gen = GimpleGen()
-        gen._cur_func_body = body
-        gen._cur_func_params = set()
-        gen._local_bindings_cache = {}
-        gen._ret_may_hold_mixed = set(mixed)
-        gen._generator_api = {}
-        return gen
-
-    call = N.CallExpr(func=N.IdentExpr('_target_of'),
-                      args=[N.IdentExpr('val')], kwargs=[])
-    mixed_body = [
-        N.AssignStmt(N.IdentExpr('target'), N.NoneLiteral()),
-        N.AssignStmt(N.IdentExpr('target'), call),
-    ]
-    tagged_only_body = [N.AssignStmt(N.IdentExpr('target'), call)]
-    ok = True
-    got = ginf.tagged_mixed_name(gen_for(mixed_body, {'_target_of'}), 'target')
-    print(f"{'PASS' if got else 'FAIL'}  probe: None beside a mixed-return call is tagged-mixed")
-    ok = ok and got
-    got = ginf.tagged_mixed_name(gen_for(tagged_only_body, {'_target_of'}), 'target')
-    print(f"{'PASS' if not got else 'FAIL'}  probe: a purely tagged name is not tagged-mixed")
-    ok = ok and not got
-    got = ginf.tagged_mixed_name(gen_for(mixed_body, set()), 'target')
-    print(f"{'PASS' if not got else 'FAIL'}  probe: no mixed callee registered stays unclaimed")
-    ok = ok and not got
-    return ok
-
-
-def _probe_every_run_is_cpu_bounded() -> bool:
-    """Pin: no child run in this file may carry a wall `timeout=` (CPU-bound
-    instead), via the one shared walk `exec_budget.wall_run_lines`. This is
-    the check that keeps the d688f4bd33 failure from returning silently the
-    next time someone sizes a run by the wall clock."""
-    wall = wall_run_lines(__file__)
-    ok = not wall
-    print(f"{'PASS' if ok else 'FAIL'}  probe: every run is CPU-bounded"
-          + ("" if ok else f" (wall timeout= at line(s) {wall})"))
-    return ok
-
-
 def main() -> int:
     failed = 0
-    if not _probe_tagged_mixed_name():
-        failed += 1
-    if not _probe_every_run_is_cpu_bounded():
-        failed += 1
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as wd:
         for name, src in CASES.items():
             try:

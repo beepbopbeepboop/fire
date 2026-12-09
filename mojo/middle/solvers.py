@@ -889,7 +889,7 @@ class FunctionCompilability:
         candidates = []
         for stmt in stmts:
             if isinstance(stmt, FunctionDef):
-                if stmt.return_type:
+                if stmt.return_type is not None:
                     _allp = True
                     for _pp0 in stmt.params:
                         if _ann_absent(_pp0[1]):
@@ -900,7 +900,7 @@ class FunctionCompilability:
                         candidates.append((stmt.name, stmt, False))
             elif isinstance(stmt, StructDef):
                 for method in stmt.methods:
-                    if method.return_type:
+                    if method.return_type is not None:
                         non_self_params = []
                         for _mp0 in method.params:
                             if _mp0[0] != 'self':

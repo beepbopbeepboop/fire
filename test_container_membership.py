@@ -36,7 +36,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -379,218 +379,6 @@ CASES = [
         "    print(e[1])",
         "    print(e[2])",
         "    return 0")),
-    # ── `list.count(<float>)` / `list.index(<float>)` -- same truncation ────
-    # Both fell through to the `_int` helpers, so the needle was truncated to
-    # int64_t at the call site (`mojo_list_count_int (d, 2.5)`): the scan
-    # looked for the integer 2, answered 0 / -1, and did it silently
-    # (CODEGEN_list_count_index_float_needle, FIXED and its doc deleted with
-    # the fix, so these cases are the record). The second list pins the
-    # off-by-slot direction: `[2.5, 2].index(2.5)` answered 1, the slot of a
-    # DIFFERENT value. (A float needle that matches NOTHING cannot be a case
-    # here: CPython's `list.index` raises ValueError on a miss, so the
-    # reference program cannot run -- the missing-needle `count` case below
-    # covers that direction.)
-    ("count-float-needle", _p(
-        "def main() -> Int:",
-        "    var d = [1, 2.5, 3]",
-        "    print(d.count(2.5))",
-        "    print(d.index(2.5))",
-        "    var e = [2.5, 2]",
-        "    print(e.count(2.5))",
-        "    print(e.index(2.5))",
-        "    return 0")),
-    # An integral float needle counts the int slots it equals (2.0 == 2 in
-    # Python), the same cross-kind rule the remove cases above pin.
-    ("count-float-needle-int-slot", _p(
-        "def main() -> Int:",
-        "    var e = [1, 2, 2.5, 2]",
-        "    print(e.count(2.0))",
-        "    print(e.index(2.0))",
-        "    return 0")),
-    # The false-positive direction of the same defect: `[1, 2, 3]` has no
-    # 2.5, but the truncated needle counted the integer 2 and answered 1.
-    ("count-float-needle-missing", _p(
-        "def main() -> Int:",
-        "    var m = [1, 2, 3]",
-        "    print(m.count(2.5))",
-        "    return 0")),
-    # ── `index` on a MISS raises ValueError; it does not answer -1 ───────────
-    # CPython's list.index / str.index / tuple.index raise ValueError when the
-    # needle is absent. The compiled path answered -1 (every list helper
-    # returns -1 on a miss and nothing turned that into a raise; str.index
-    # was dispatched to the find helper), exit 0, no diagnostic. Each domain
-    # below is a miss wrapped in try/except so the program's own output says
-    # whether the raise happened. `find` keeps answering -1 (the second print
-    # in each case), which is the half of the split that must not move.
-    # (The `index`-on-a-miss gap, with its failing-before record, is the
-    # commit that introduced mojo_index_or_raise.)
-    ("index-miss-int-raises", _p(
-        "def main() -> Int:",
-        "    var m = [1, 2, 3]",
-        "    try:",
-        "        print(m.index(9))",
-        "    except ValueError as e:",
-        "        print('int miss raised')",
-        "    print(m.index(2))",
-        "    return 0")),
-    ("index-miss-str-raises", _p(
-        "def main() -> Int:",
-        "    var m = [\"a\", \"b\"]",
-        "    try:",
-        "        print(m.index(\"z\"))",
-        "    except ValueError as e:",
-        "        print('str miss raised')",
-        "    print(m.index(\"b\"))",
-        "    return 0")),
-    ("index-miss-float-raises", _p(
-        "def main() -> Int:",
-        "    var d = [1, 2.5, 3]",
-        "    try:",
-        "        print(d.index(7.5))",
-        "    except ValueError as e:",
-        "        print('float miss raised')",
-        "    print(d.index(2.5))",
-        "    return 0")),
-    ("index-miss-none-raises", _p(
-        "def main() -> Int:",
-        "    var t = [0, \"\", 3]",
-        "    try:",
-        "        print(t.index(None))",
-        "    except ValueError as e:",
-        "        print('none miss raised')",
-        "    print(t.index(3))",
-        "    return 0")),
-    ("index-miss-container-raises", _p(
-        "def main() -> Int:",
-        "    var e = [(0, \"\"), (1, \"x\")]",
-        "    try:",
-        "        print(e.index((2, \"y\")))",
-        "    except ValueError as ex:",
-        "        print('container miss raised')",
-        "    print(e.index((1, \"x\")))",
-        "    return 0")),
-    ("tuple-index-miss-raises", _p(
-        "def main() -> Int:",
-        "    var t = (1, 2, 3)",
-        "    try:",
-        "        print(t.index(9))",
-        "    except ValueError as e:",
-        "        print('tuple miss raised')",
-        "    print(t.index(3))",
-        "    return 0")),
-    ("str-index-miss-raises", _p(
-        "def main() -> Int:",
-        "    var s = \"abc\"",
-        "    try:",
-        "        print(s.index(\"z\"))",
-        "    except ValueError as e:",
-        "        print('substring miss raised')",
-        "    print(s.find(\"z\"))",
-        "    print(s.index(\"c\"))",
-        "    return 0")),
-    # `rindex` is `index`'s mirror: a miss raises ValueError, and `rfind` on
-    # the same miss keeps answering -1. The compiled path answered -1 for
-    # rindex too (it shared rfind's helper, unwrapped).
-    ("str-rindex-miss-raises", _p(
-        "def main() -> Int:",
-        "    var s = \"abcabc\"",
-        "    try:",
-        "        print(s.rindex(\"z\"))",
-        "    except ValueError as e:",
-        "        print('substring miss raised')",
-        "    print(s.rfind(\"z\"))",
-        "    print(s.rindex(\"b\"))",
-        "    print(s.rindex(\"b\", 0, 3))",
-        "    return 0")),
-
-    # ── a needle over a list whose element type is `double` ─────────────────
-    # (Membership over a double-element list, the symptom behind the
-    # in-membership-ignores-the-kinds-row defect; the int needle is the one that
-    # failed.) A heterogeneous
-    # literal promotes its element type to double, and an int-only list that
-    # gained a float via extend() is widened to double too. The needle then
-    # fell to mojo_list_contains_double, which bit-casts the int and compares
-    # WORDS: the int slot's word (1) never equals the needle's double bits, so
-    # `1 in [1, 2.5]` answered False where CPython's `==` says True. The
-    # runtime's per-slot compare (mojo_list_contains_mixed_int) is the right
-    # answer for every such list, so each shape is pinned here against CPython.
-    ("int-needle-promoted-double-list", _p(
-        "def main() -> Int:",
-        "    var xs = [1, 2.5]",
-        "    print(1 in xs)",
-        "    print(2 in xs)",
-        "    print(2.5 in xs)",
-        "    print(9 in xs)",
-        "    return 0")),
-    ("int-needle-literal-double-control", _p(
-        "def main() -> Int:",
-        "    var xs = [1, 2.5]",
-        "    print(1 in [1, 2.5])",
-        "    print(2.5 in [1, 2.5])",
-        "    print(9 in [1, 2.5])",
-        "    print(1 in xs)",
-        "    return 0")),
-    ("int-needle-uniform-int-control", _p(
-        "def main() -> Int:",
-        "    var xs = [1, 2]",
-        "    print(1 in xs)",
-        "    print(3 in xs)",
-        "    return 0")),
-    ("int-needle-extend-widened-double", _p(
-        "def main() -> Int:",
-        "    var xs = [1, 2]",
-        "    xs.extend([3.5])",
-        "    print(1 in xs)",
-        "    print(3.5 in xs)",
-        "    print(9 in xs)",
-        "    return 0")),
-    ("int-needle-homogeneous-double-control", _p(
-        "def main() -> Int:",
-        "    var ds = [1.5, 2.5]",
-        "    print(1 in ds)",
-        "    print(2 in ds)",
-        "    print(1.5 in ds)",
-        "    return 0")),
-    # An EMPTY literal records `int64_t` as its element type (the answer
-    # `_infer_list_elem_type` gives for no elements), and appending a float
-    # to it left that record in place: `1 in ds` then took the int view and
-    # word-compared the needle against the slot's double bits, answering
-    # False for `ds = []; ds.append(1.0)` where CPython's `==` says True
-    # (CODEGEN_empty_list_pins_int_elem_then_append_double). The float
-    # needle was already True (it falls to the per-slot mixed compare), so
-    # both needles are pinned here. The second case is the doc's own check
-    # on the fix's reading: a list that holds an int AGAIN after the float
-    # append must keep answering both domains from its kinds row.
-    ("int-needle-empty-then-append-double", _p(
-        "def main() -> Int:",
-        "    var ds = []",
-        "    ds.append(1.0)",
-        "    print(1 in ds)",
-        "    print(1.0 in ds)",
-        "    print(2 in ds)",
-        "    return 0")),
-    ("int-needle-empty-append-double-then-int", _p(
-        "def main() -> Int:",
-        "    var ds = []",
-        "    ds.append(1.0)",
-        "    ds.append(2)",
-        "    print(1 in ds)",
-        "    print(2 in ds)",
-        "    print(2.0 in ds)",
-        "    print(1.5 in ds)",
-        "    return 0")),
-    # The FLOAT needle over the same promoted list: a double needle was
-    # bit-compared against an int slot's word, so `1.0 in [1, 2.5]` was False.
-    # `-0.0 in [0.0]` pins the double-list compare as floating equality (CPython
-    # says True; the bits of -0.0 and 0.0 differ).
-    ("float-needle-promoted-double-list", _p(
-        "def main() -> Int:",
-        "    var xs = [1, 2.5]",
-        "    print(1.0 in xs)",
-        "    print(2.0 in xs)",
-        "    print(2.5 in xs)",
-        "    print(-0.0 in [0.0, 1.5])",
-        "    return 0")),
 ]
 
 
@@ -608,7 +396,8 @@ def run_cpython(src: str, tmp: str):
     path = os.path.join(tmp, "ref.py")
     with open(path, "w") as f:
         f.write(_py_source(src))
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return p.stdout, p.returncode, p.stderr
 
 
@@ -637,7 +426,8 @@ def run_compiled(src: str, tmp: str, name: str):
     if r.returncode != 0:
         raise RuntimeError("generated C rejected by gcc -fgimple:\n"
                            + r.stderr[-3000:])
-    p = run_captured([exe])
+    p = subprocess.run([exe], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return p.stdout, p.returncode
 
 

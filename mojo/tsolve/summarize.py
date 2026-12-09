@@ -1,4 +1,4 @@
-"""The AST to `Program` pass of the whole-closure type solver (bugs/hard/GIR_type_solver.md, 2.3).
+"""The AST to `Program` pass of the whole-closure type solver (bugs/GIR_type_solver.md, 2.3).
 
 `summarize_closure(root_path, root_stmts, load)` walks the import closure of the
 root breadth-first, declares every module-level name, and then summarizes every
@@ -52,32 +52,12 @@ class _Mod:
         self.imports: dict = {}      # module ref -> abspath, or '' when external
         self.wildcards: list = []    # abspaths of `from m import *`
         self.submods: dict = {}      # `from pkg import sub`: local name -> abspath of pkg.sub
-        self.ann_ready = False       # ann_names is built (an erased None never tests `is None` self-hosted)
-        self.ann_names = {}          # cache: the annotation names visible in this module (4.2b)
+        self.ann_names = None        # cache: the annotation names visible in this module (4.2b)
 
 
 def _is_text_literal(e) -> bool:
     """A str literal (plain or f-string), not bytes and not a template string."""
     return isinstance(e, N.StringLiteral) and not e.is_bytes and not e.is_tstring
-
-
-def _is_none_value(e) -> bool:
-    """Is this expression the `None` literal?
-
-    The AST rewrite turns `None` into an `IdentExpr` named `None` (`ast_rewriter`),
-    so the node class alone is not the test; `_term` reads the name back as
-    `sty.NONE`. Both spellings are accepted so the shape rule does not depend on
-    which pass produced the node."""
-    if isinstance(e, N.NoneLiteral):
-        return True
-    return isinstance(e, N.IdentExpr) and e.name == 'None'
-
-
-def _bind(x) -> _Binding:
-    """An untyped read (a dict value) as a `_Binding`: the typed return makes every field read on
-    the result direct in the self-hosted compiler (an untyped receiver reads dynamically and
-    cannot see this class, `AttributeError: kind`)."""
-    return x
 
 
 class _Scope:
@@ -499,22 +479,6 @@ class _Pending:
         self.stmts: list = stmts
 
 
-class _CallArgs:
-    """One call's arguments, split by what can flow to a parameter (2.3).
-
-    `args`/`nodes` are the POSITIONAL terms and their expression nodes, aligned;
-    `names`/`kwvals` are the keyword names and their terms. A `*`/`**` spread is
-    in neither: it is not an argument (see `_Summarizer._call_arguments`). A
-    plain class rather than a tuple because `mojo/tsolve` is self-hosted code
-    and tuple unpacking is not part of the subset it may use (2)."""
-
-    def __init__(self, args: list, nodes: list, names: list, kwvals: list):
-        self.args: list = args
-        self.nodes: list = nodes
-        self.names: list = names
-        self.kwvals: list = kwvals
-
-
 class _Summarizer:
     def __init__(self, root_path: str, root_stmts: list, loader):
         self.prog: Program = Program()
@@ -579,7 +543,7 @@ class _Summarizer:
             # (`mojo_list_get_int` on a MojoDict: the self-hosted compiler
             # crashed on the first program that defines a class).
             cs: ClassSummary = cs0
-            fields: dict[str, int] = cs.fields
+            fields: dict = cs.fields
             for name in fields:
                 self.prog.field_index.setdefault(name, []).append(fields[name])
 
@@ -634,7 +598,7 @@ class _Summarizer:
             names[name] = _Binding('dyn', '', -1, '', '')
 
     def _declare_module_var(self, mod: _Mod, name: str, ann) -> None:
-        b = _bind(mod.names.get(name))
+        b = mod.names.get(name)
         if b is not None and b.kind == 'var':
             return
         var = self.prog.new_var(name)
@@ -644,7 +608,7 @@ class _Summarizer:
 
     def _declare_module_fn(self, mod: _Mod, node) -> None:
         key = func_key(mod.path, node.name)
-        prev = _bind(mod.names.get(node.name))
+        prev = mod.names.get(node.name)
         if prev is not None and prev.kind == 'func':
             # A second definition of one name: an overload set. Both are undecidable.
             self.prog.fns[prev.key].decidable = False
@@ -665,8 +629,8 @@ class _Summarizer:
             bases.append(b)
         cs = ClassSummary(name, mod.path, bases)
         self.class_list.append(cs)
-        if name in self.prog.classes:
-            prev: ClassSummary = self.prog.classes[name]
+        prev = self.prog.classes.get(name)
+        if prev is not None:
             prev.unique = False
             cs.unique = False
         else:
@@ -713,25 +677,19 @@ class _Summarizer:
             var = self.prog.new_var(pname)
             fs.params.append(var)
             fs.param_names.append(pname)
-            declared = True
             if pname.startswith('*'):
                 self.prog.pin(var, sty.DYN)
             elif i == 0 and fs.deco == 'classmethod':
                 self.prog.pin(var, sty.DYN)
             elif pname == 'self' and cls and cls in names:
                 self.prog.pin(var, sty.struct_of(names[cls]))
-                declared = False
             elif pname == 'self' and cls:
                 self.prog.pin(var, sty.DYN)
             elif ptype:
                 self.prog.pin_ann(var, ptype, names)
-            else:
-                declared = False
-            fs.param_declared.append(declared)
         fs.ret = self.prog.new_var(name + '.ret')
         if not cls and _is_cast_helper(node):
             fs.cast_ty = sty.from_annotation(node.return_type, names)
-            fs.is_cast = True
         if node.return_type:
             fs.annotated_ret = True
             self.prog.pin_ann(fs.ret, node.return_type, names)
@@ -741,16 +699,16 @@ class _Summarizer:
 
     def _resolve_wildcards(self, mod: _Mod) -> None:
         for path in mod.wildcards:
-            if path not in self.mods:
+            target = self.mods.get(path)
+            if target is None:
                 continue
-            target: _Mod = self.mods[path]
             for name in target.names:
                 if name.startswith('_') or name in mod.names:
                     continue
                 mod.names[name] = _Binding('alias', '', -1, path, name)
         # `from pkg import sub` names the submodule when `pkg` has no such name.
         for name in mod.submods:
-            b = _bind(mod.names.get(name))
+            b = mod.names.get(name)
             if b is None or b.kind != 'alias':
                 continue
             if self.resolve_name(b.src_mod, b.src_name) is None:
@@ -761,7 +719,7 @@ class _Summarizer:
         and `alias.Class` for each class a module binding `alias` (an `import m as alias` of a
         closure module) makes reachable (4.2b). Built from the imported module's statements,
         so it does not depend on the order the modules are declared in."""
-        if mod.ann_ready:
+        if mod.ann_names is not None:
             return mod.ann_names
         names = {}
         for name in self.class_names:
@@ -770,25 +728,24 @@ class _Summarizer:
             if not isinstance(st, N.ImportStmt):
                 continue
             target_path = mod.imports.get(st.module, '')
-            if target_path not in self.mods:
+            target = self.mods.get(target_path)
+            if target is None:
                 continue
-            target: _Mod = self.mods[target_path]
             alias = st.alias if st.alias else st.module
             for tst in target.stmts:
                 if isinstance(tst, N.StructDef) and tst.name in self.class_names:
                     names[alias + '.' + tst.name] = tst.name
         mod.ann_names = names
-        mod.ann_ready = True
         return names
 
-    def resolve_name(self, path: str, name: str, depth: int = 0) -> _Binding:
+    def resolve_name(self, path: str, name: str, depth: int = 0):
         """What `name` means at the top level of module `path` (following imports)."""
-        if path not in self.mods or depth > 32:
+        mod = self.mods.get(path)
+        if mod is None or depth > 32:
             return None
-        mod: _Mod = self.mods[path]
-        if name not in mod.names:
+        b = mod.names.get(name)
+        if b is None:
             return None
-        b: _Binding = _bind(mod.names[name])
         if b.kind == 'alias':
             if not b.src_mod:
                 return None
@@ -825,7 +782,6 @@ class _Summarizer:
         self._block(scope, node.body)
         self._run_deferred(scope)
         if not _terminates(node.body):
-            fs.note_return_shape('void')
             fall = const_term(sty.NONE)
             fs.ret_terms.append(fall)
             self._flow(fall, fs.ret)
@@ -865,9 +821,6 @@ class _Summarizer:
                 if names[n]:
                     self.prog.pin_ann(var, names[n], self._names_for(scope.mod))
             scope.locals[n] = _Binding('var', '', var, '', '')
-            if scope.fn is not None:
-                owner: FnSummary = scope.fn
-                owner.local_vars[n] = var
 
     # ── statements ──────────────────────────────────────────────────────
 
@@ -1020,8 +973,6 @@ class _Summarizer:
                 op = op[:len(op) - 1]
             if op == '/':
                 new = const_term(sty.FLOAT)
-            elif op == '*':
-                new = op_term('mul', '', [cur, val])
             elif op in _ARITH_OPS:
                 new = op_term('join', '', [cur, val])
             else:
@@ -1035,13 +986,8 @@ class _Summarizer:
             if scope.fn is None or scope.fn.ret < 0:
                 return
             if st.value is None:
-                scope.fn.note_return_shape('void')
                 term = const_term(sty.NONE)
             else:
-                if _is_none_value(st.value):
-                    scope.fn.note_return_shape('word')
-                else:
-                    scope.fn.note_return_shape('other')
                 term = self._term(scope, st.value)
             scope.fn.ret_terms.append(term)
             self._flow(term, scope.fn.ret)
@@ -1231,14 +1177,14 @@ class _Summarizer:
 
     # ── names ───────────────────────────────────────────────────────────
 
-    def _lookup(self, scope: _Scope, name: str) -> _Binding:
+    def _lookup(self, scope: _Scope, name: str):
         """The binding of `name` as seen from `scope`: a local of this body or an
         enclosing one, else the module's top level. None when it is not bound."""
         s = scope
         while s is not None:
             if name in s.globals:
                 return self.resolve_name(scope.mod.path, name)
-            b = _bind(s.locals.get(name))
+            b = s.locals.get(name)
             if b is not None:
                 if b.kind == 'alias':
                     return self.resolve_name(b.src_mod, b.src_name)
@@ -1303,15 +1249,14 @@ class _Summarizer:
             # `scope.cls` is the class of a method and '' elsewhere; the `cs` of a plain
             # function is a None passed through an untyped tuple slot, which the compiled
             # compiler carries as a non-null word that `is not None` cannot see through.
-            v: int = self.prog.find_field_var_in(scope.cs, node.member)
-            if v < 0:
+            v = self.prog.find_field_var_in(scope.cs, node.member)
+            if v is None:
                 return None
             return [v]
-        mname: str = node.member
-        if mname not in self.prog.field_index or not self.prog.field_index[mname]:
+        found = self.prog.field_index.get(node.member)
+        if not found:
             # No class declares this field: the store goes to the loose variable of its name.
-            return [self.prog.loose_var(mname)]
-        found: list[int] = self.prog.field_index[mname]
+            return [self.prog.loose_var(node.member)]
         return list(found)
 
     # ── expressions ─────────────────────────────────────────────────────
@@ -1526,11 +1471,6 @@ class _Summarizer:
             # repetition only an int, so the other operand cannot change the result type. Joining the
             # operands made `'calling ' + n.func.name` a `dyn` whenever the field was unknown.
             return const_term(sty.STR)
-        if op == '*':
-            # Repetition: `mul` keeps the repeated operand's type when the solver proves it
-            # a str/list/tuple (solve.mul_of) -- the non-literal form of the rule above.
-            # Joining made `text * times` a `dyn` for a str variable (params/04, params/20).
-            return op_term('mul', '', [left, right])
         if op in _ARITH_OPS:
             return op_term('join', '', [left, right])
         if op == '/':
@@ -1568,77 +1508,33 @@ class _Summarizer:
             k = self._term(scope, e.element)
             v = self._term(scope, e.value)
             return op_term('cont', 'dict', [k, v])
-        # A generator expression is an iterator: its type is not modelled. It must NOT be
-        # answered `dyn`: `dyn` is the solver's claim of a conflicting join, and the S3
-        # erasure (`emit_funcs._solver_erased_word`) reads that claim to make the
-        # function return the tagged word. A function returning a generator expression
-        # (`glob._StringGlobber.scandir`) then returned `int64_t` into a `MojoList *`
-        # local and the link-mode C unit stopped compiling. Making the enclosing function
-        # undecidable claims no answer, which is the design's rule for an unmodelled
-        # construct (see the module docstring).
+        # A generator expression is an iterator: its type is not modelled.
         self._term(scope, e.element)
-        self._undecidable(scope)
         return const_term(sty.DYN)
 
-    def _call_arguments(self, scope: _Scope, e):
-        """A call's argument terms, split into what can FLOW and what cannot (2.3).
-
-        Returns a `_CallArgs`: the positional terms and their expression nodes
-        (aligned), and the keyword names with their terms. `e.args` is one list
-        holding both positional expressions and the parser's `*`/`**` SPREADS
-        (a `UnaryOp` with that op), so the two cannot be told apart by index.
-
-        A spread is NOT an argument of its own: the rule is "`*args`/`**kw`
-        ignored". Flowing it as one gave it a parameter of its own and SHIFTED
-        every positional argument after it; worse, the type flowed was the
-        CONTAINER's. `def pick(first, second): return first` called as
-        `pick(*xs)` with `xs = [1, 2]` explained `pick` as `list[int]` where it
-        returns `int` — a wrong concrete answer, not an imprecise one. In an
-        import-cycle back-edge that answer is FROZEN as the function's return
-        ctype (`emit_funcs._early_return_decision`), so a caller emitted
-        `MojoList *` for a function returning `int64_t` and read the word as a
-        list (real: a `str(a.call_it())` through the cycle, where `call_it`
-        returns `pick(*xs)`, segfaulted inside `_mojo_repr_list`).
-
-        A spread's OPERAND is still evaluated, so a call nested in it keeps its
-        own flows, and a `*` ends positional assignment: `f(*a, x)` places `x`
-        at an arity only the run time knows, so no later positional term can
-        name a parameter. Keyword arguments (`f(**d, x=1)`) stay by name.
-        """
-        args = []
-        arg_nodes = []
-        star = False
-        for a in e.args:
-            t = self._term(scope, a)
-            if isinstance(a, N.UnaryOp) and (a.op == '*' or a.op == '**'):
-                star = True
-                continue
-            if star:
-                continue
-            args.append(t)
-            arg_nodes.append(a)
+    def _call(self, scope: _Scope, e) -> Term:
+        dotted = self._dotted(scope, e.func)
+        if dotted in externs.FUNCS:
+            self._terms(scope, e.args)
+            for pair in e.kwargs:
+                self._term(scope, pair[1])
+            return const_term(sty.from_annotation(externs.FUNCS[dotted], self._names_for(scope.mod)))
+        if dotted != '' and not self._is_attr_method(scope, e.func):
+            self._terms(scope, e.args)
+            for pair in e.kwargs:
+                self._term(scope, pair[1])
+            return const_term(sty.DYN)
+        args = self._terms(scope, e.args)
         names = []
         kwvals = []
         for pair in e.kwargs:
             names.append(pair[0])
             kwvals.append(self._term(scope, pair[1]))
-        return _CallArgs(args, arg_nodes, names, kwvals)
-
-    def _call(self, scope: _Scope, e) -> Term:
-        dotted = self._dotted(scope, e.func)
-        ca = self._call_arguments(scope, e)
-        args = ca.args
-        names = ca.names
-        kwvals = ca.kwvals
-        if dotted in externs.FUNCS:
-            return const_term(sty.from_annotation(externs.FUNCS[dotted], self._names_for(scope.mod)))
-        if dotted != '' and not self._is_attr_method(scope, e.func):
-            return const_term(sty.DYN)
         func = e.func
         if isinstance(func, N.IdentExpr):
             b = self._lookup(scope, func.name)
             if b is None:
-                return self._builtin(scope, func.name, ca.nodes, args, names, kwvals)
+                return self._builtin(scope, func.name, e.args, args, names, kwvals)
             if b.kind == 'func':
                 return self._static_call(b.key, args, names, kwvals)
             if b.kind == 'class':
@@ -1656,9 +1552,8 @@ class _Summarizer:
                     return const_term(sty.DYN)
             cname = self._class_name(scope, func.obj)
             if cname != '' and self.prog.class_is_unique(cname):
-                if self.prog.has_method_in(self.prog.classes[cname], func.member) and \
-                        self.prog.find_method_in(self.prog.classes[cname], func.member).deco != '':
-                    fs: FnSummary = self.prog.find_method_in(self.prog.classes[cname], func.member)
+                fs = self.prog.find_method_in(self.prog.classes[cname], func.member)
+                if fs is not None and fs.deco != '':
                     # `C.m(...)`: a static or class method, called without an instance.
                     self._feed(fs, self.prog.receiver_offset(fs), args + kwvals,
                                [''] * len(args) + names)
@@ -1670,35 +1565,26 @@ class _Summarizer:
                     self._flow(op_term('grow', func.member, grow_args), v)
             all_args = [recv] + args + kwvals
             kwnames = [''] * len(args) + names
-            mterm = op_term('method', func.member, all_args, kwnames)
-            # Every method term is the src of a flow, so the solver always evaluates it: its
-            # arg-to-param flows are made during evaluation (solve `flow_arguments`), and a call
-            # whose value is discarded — a bare statement, a `print(...)` argument — would
-            # otherwise never be evaluated and its arguments would never flow. The result joins
-            # a variable nothing reads (`Program.discarded_var`).
-            self._flow(mterm, self.prog.discarded_var())
-            return mterm
+            return op_term('method', func.member, all_args, kwnames)
         self._term(scope, func)
         return const_term(sty.DYN)
 
     def _static_call(self, key: str, args: list, names: list, kwvals: list) -> Term:
-        if key not in self.prog.fns:
+        fs = self.prog.fns.get(key)
+        if fs is None:
             return const_term(sty.DYN)
-        fs: FnSummary = self.prog.fns[key]
-        if fs.is_cast and len(args) == 1 and len(kwvals) == 0:
+        if fs.cast_ty is not None and len(args) == 1 and len(kwvals) == 0:
             # A cast helper hands its argument back with the type it names (4.2h).
             return Term('cast', fs.cast_ty, -1, '', [args[0]], [])
         self._feed(fs, 0, args + kwvals, [''] * len(args) + names)
         return Term('call', None, fs.ret, key, [], [])
 
     def _construct(self, cname: str, args: list, names: list, kwvals: list) -> Term:
-        if cname not in self.prog.classes:
+        cs = self.prog.classes.get(cname)
+        if cs is None or not cs.unique:
             return const_term(sty.DYN)
-        cs: ClassSummary = self.prog.classes[cname]
-        if not cs.unique:
-            return const_term(sty.DYN)
-        if '__init__' in cs.methods:
-            init: FnSummary = cs.methods['__init__']
+        init = cs.methods.get('__init__')
+        if init is not None:
             self._feed(init, 1, args + kwvals, [''] * len(args) + names)
         return const_term(sty.struct_of(cname))
 
@@ -1774,7 +1660,7 @@ def _param_slot(fs: FnSummary, name: str) -> int:
 
 
 def summarize_closure(root_path: str, root_stmts: list, loader) -> Program:
-    """The summary of the import closure of `root_stmts` (bugs/hard/GIR_type_solver.md, 2.3).
+    """The summary of the import closure of `root_stmts` (bugs/GIR_type_solver.md, 2.3).
 
     `loader.resolve(ref, importer_path)` returns a ModuleFile, or None for a module that is
     not in the closure (an external one)."""

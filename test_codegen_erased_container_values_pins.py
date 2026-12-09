@@ -5,10 +5,10 @@ Every `test_*` here is the Done-when test of a part that has LANDED: its bug
 doc is deleted and the assertion is now a standing pin. This is the registered
 `reg-codegen-erased-container-values` job, so it must stay green.
 
-The 2026-11-15 replan's last probes (`p1_alias`, `p2_alias_ctor`,
-`p3_comptime`, `ctor_dtype_spelling`, `simd_value_across_return`) moved here
-when their parts landed: every part of the bug is now covered by this file, and
-the open-probe harness that held them is gone.
+The per-part Done-when probes of the still-open parts (the 2026-11-15 replan:
+`ctor_dtype_spelling`, `simd_value_across_return`) live in
+test_codegen_erased_container_values.py and run by their bug docs' commands; a
+probe moves here, in the same commit that lands its part.
 
 They assert on the C of one generated function body, not on the whole module:
 the module header already contains `double` and `float` (`extern double
@@ -151,14 +151,14 @@ def test_part1_array_default_fill_unchanged():
 
 def test_part1_list_ctor_unchanged():
     # The List[Int] construction and element read that work today, pinned so
-    # the Array fix cannot change them: inline storage, and the kinded append
-    # of the list-kinds design. A list records its own per-slot kinds; an
-    # all-int list keeps the bare word, so the boxed read hands the int back
-    # unchanged and still raises IndexError out of range.
+    # the Array fix cannot change them: inline storage, typed int append/get.
     body = _body(_compile(LIST_SRC, 'lst'), 'lst_f')
     assert 'mojo_list_init (&_owned_storage1_l)' in body, body
-    assert "mojo_list_append_kinded (l, _t2, 'i', 'i')" in body, body
-    assert 'mojo_list_get_boxed (l, _t4)' in body, body
+    assert 'mojo_list_append_int (l, _t2)' in body, body
+    # An explicit subscript is the bounds-checked read: an out-of-range index raises
+    # IndexError (mojo_list_get_int_checked). The lenient mojo_list_get_int stays for
+    # loop-internal reads. Pinned here so the explicit read cannot silently go back.
+    assert 'mojo_list_get_int_checked (l, _t4)' in body, body
 
 
 # part2: Span(<tracked container>) inherits the element type.
@@ -207,11 +207,9 @@ def test_part2_list_ctor_across_return_keeps_element_type():
     fbody = _defn(c, 'list_elem_return_f32')
     assert 'mojo_list_get_int' not in fbody, fbody
     assert 'mojo_list_get_double' in fbody, fbody
-    # An int list's element kind is the list's own per-slot evidence, so the
-    # caller reads the word untyped instead of assuming the int accessor; the
-    # str kind keeps its own typed read.
+    # The two kinds that work today must not move.
     ibody = _defn(c, 'list_elem_return_i')
-    assert 'mojo_list_get_untyped' in ibody, ibody
+    assert 'mojo_list_get_int' in ibody, ibody
     assert 'mojo_list_get_double' not in ibody, ibody
     sbody = _defn(c, 'list_elem_return_s')
     assert 'mojo_list_get_str' in sbody, sbody
@@ -270,14 +268,12 @@ def test_part4_container_param_keeps_element_type():
     sbody = _defn(c, 'p4_container_param_span_take')
     assert '_mojo_at_char' not in sbody, sbody
     assert '_mojo_at_double' in sbody, sbody
-    # An integer element is read through the runtime's own kind: an
-    # `Array[Int, 4]` parameter is a `MojoList *` whose element kind was never
-    # recorded statically, so the static int accessor is the wrong answer.
+    # An integer element keeps its own typed read.
     for fn in ('p4_container_param_take_int',
                'p4_container_param_take_fixed_int'):
         body = _defn(c, fn)
         assert '(MojoList * a)' in body, body
-        assert 'mojo_list_get_untyped' in body, body
+        assert 'mojo_list_get_int' in body, body
         assert 'mojo_list_get_double' not in body, body
 
 
@@ -296,15 +292,13 @@ def test_part4_part1_simd_param_return_keep_ctype():
     assert 'float r;' in ubody, ubody
 
 
-def test_part4_part1_int_simd_is_width_true():
-    # The float-dtype arm above dispatches on a FLOAT dtype; an integer SIMD
-    # value resolves through the same dtype->C type table at its real width
-    # (Int32 is int32_t, exactly as Int is int64_t). Only the unannotated
-    # signature's return boundary widens to the int64_t word.
+def test_part4_part1_int_simd_unchanged():
+    # The float-dtype arm must dispatch on a FLOAT dtype: an integer SIMD
+    # spelling keeps its current int64_t lowering.
     c = _compile(SIMD_INT_SIG_SRC, 'simd_sig')
     idbody = _defn(c, 'simd_sig_gi')
     idsig = idbody.splitlines()[1].strip()
-    assert idsig.startswith('int32_t ') and idsig.endswith('(int32_t x)'), idbody
+    assert idsig.startswith('int64_t ') and idsig.endswith('(int64_t x)'), idbody
 
 
 # part5: Scalar[X] / SIMD[X, 1] resolve to the scalar C type of X. Its doc was
@@ -338,222 +332,6 @@ def test_part5_scalar_annotation_resolves_to_scalar_ctype():
     bad = {a: (gen._resolve_type(a), want) for a, want in expect_ct.items()
            if gen._resolve_type(a) != want}
     assert not bad, 'comptime annotation -> (got, want): %r' % (bad,)
-
-
-# ---------------------------------------------------------------------------
-# The probes that lived in test_codegen_erased_container_values.py while their
-# parts were open. Every part has landed (each doc was deleted with its fix),
-# so they are standing pins here and the registered
-# `reg-codegen-erased-container-values` job runs them.
-# ---------------------------------------------------------------------------
-
-# part 1 of the 2026-11-15 replan: a module-level `alias` of a type is expanded
-# wherever an annotation is resolved -- a parameter, a return, an explicitly
-# annotated local, and a container's element type.
-P1_ALIAS_SRC = (
-    'alias F2 = SIMD[DType.float32, 2]\n'
-    'alias F = Float32\n'
-    'alias I2 = SIMD[DType.int32, 2]\n'
-    '\n'
-    'def id_simd(x: F2) -> F2:\n'
-    '    return x\n'
-    '\n'
-    'def use_it(x: F2):\n'
-    '    var r = id_simd(x)\n'
-    '    return r\n'
-    '\n'
-    'def use_local(x: F2):\n'
-    '    var r: F2 = x\n'
-    '    return r\n'
-    '\n'
-    'def gi(x: I2) -> I2:\n'
-    '    return x\n'
-    '\n'
-    'def arr():\n'
-    '    var a = Array[F, 4](fill=0.0)\n'
-    '    return a[0]\n'
-)
-
-
-def test_p1_alias_expands_in_annotations():
-    c = _compile(P1_ALIAS_SRC, 'p1_alias')
-    assert 'indirect call via SubscriptExpr' not in c, c
-    idbody = _defn(c, 'p1_alias_id_simd')
-    idsig = idbody.splitlines()[1].strip()
-    assert idsig.startswith('float ') and idsig.endswith('(float x)'), idbody
-    assert re.search(r'^float \S+ \(float\);', c, re.M), c
-    ubody = _defn(c, 'p1_alias_use_it')
-    assert 'int64_t r;' not in ubody and 'float r;' in ubody, ubody
-    lbody = _defn(c, 'p1_alias_use_local')
-    assert 'int64_t r;' not in lbody and 'float r;' in lbody, lbody
-    # An integer alias feeds the same dtype table at its real width (Int32 is
-    # int32_t); expansion does not turn an integer alias into a float.
-    gbody = _defn(c, 'p1_alias_gi')
-    gsig = gbody.splitlines()[1].strip()
-    assert gsig.startswith('int32_t ') and gsig.endswith('(int32_t x)'), gbody
-    abody = _defn(c, 'p1_alias_arr')
-    assert 'mojo_list_get_int' not in abody, abody
-    assert 'mojo_list_get_double' in abody, abody
-
-
-# part 2 (alias as constructor callee): a module-level `alias` naming a
-# constructible type is expanded when it is the CALLEE of a constructor call
-# (`F2(1.0)`, `A4(fill=0.0)`), not only in an annotation.
-P2_ALIAS_CTOR_SRC = (
-    'alias F2 = SIMD[DType.float32, 2]\n'
-    'alias A4 = Array[Float32, 4]\n'
-    'alias I2 = SIMD[DType.int32, 2]\n'
-    '\n'
-    'def mk_simd():\n'
-    '    var v = F2(1.0)\n'
-    '    return v\n'
-    '\n'
-    'def mk_int():\n'
-    '    var v = I2(1)\n'
-    '    return v\n'
-    '\n'
-    'def mk_arr():\n'
-    '    var a = A4(fill=0.0)\n'
-    '    return a[0]\n'
-)
-
-
-def test_p2_alias_ctor_expands_callee():
-    c = _compile(P2_ALIAS_CTOR_SRC, 'p2_alias_ctor')
-    assert 'indirect call via SubscriptExpr' not in c, c
-    sbody = _defn(c, 'p2_alias_ctor_mk_simd')
-    assert 'int64_t v;' not in sbody and 'float v;' in sbody, sbody
-    # An integer alias stays on the integer ctor arm, at its real width; the
-    # int64_t word appears only at the unannotated return's widening.
-    ibody = _defn(c, 'p2_alias_ctor_mk_int')
-    assert 'int32_t v;' in ibody and 'int64_t v;' not in ibody, ibody
-    abody = _defn(c, 'p2_alias_ctor_mk_arr')
-    assert 'mojo_list_get_int' not in abody, abody
-    assert 'mojo_list_append_double' in abody, abody
-    assert 'mojo_list_get_double' in abody, abody
-
-
-# part 3: a `comptime` name bound to a float DType resolves in a module-scope
-# signature, in a function-scope annotated local, and in the dtype argument of
-# a SIMD constructor.
-P3_COMPTIME_SRC = (
-    'comptime dt = DType.float32\n'
-    '\n'
-    'def id_simd(x: SIMD[dt, 2]) -> SIMD[dt, 2]:\n'
-    '    return x\n'
-    '\n'
-    'def use_it(x: SIMD[dt, 2]):\n'
-    '    var r = id_simd(x)\n'
-    '    return r\n'
-    '\n'
-    'def mk():\n'
-    '    var v = SIMD[dt, 2](1.0)\n'
-    '    return v\n'
-    '\n'
-    'def use_local(x: SIMD[DType.float32, 2]):\n'
-    '    comptime d2 = DType.float32\n'
-    '    var r: SIMD[d2, 2] = id_simd(x)\n'
-    '    return r\n'
-    '\n'
-    'comptime dt64 = DType.float64\n'
-    'def id64(x: SIMD[dt64, 2]) -> SIMD[dt64, 2]:\n'
-    '    return x\n'
-)
-
-
-def test_p3_comptime_dtype_resolves_in_all_type_positions():
-    c = _compile(P3_COMPTIME_SRC, 'p3_comptime')
-    idbody = _defn(c, 'p3_comptime_id_simd')
-    idsig = idbody.splitlines()[1].strip()
-    assert idsig.startswith('float ') and idsig.endswith('(float x)'), idbody
-    assert re.search(r'^float \S+ \(float\);', c, re.M), c
-    ubody = _defn(c, 'p3_comptime_use_it')
-    assert 'int64_t r;' not in ubody and 'float r;' in ubody, ubody
-    mbody = _defn(c, 'p3_comptime_mk')
-    assert 'int64_t v;' not in mbody and 'float v;' in mbody, mbody
-    lbody = _defn(c, 'p3_comptime_use_local')
-    assert 'int64_t r;' not in lbody and 'float r;' in lbody, lbody
-    # float64 maps to double through the same dtype table.
-    dbody = _defn(c, 'p3_comptime_id64')
-    dsig = dbody.splitlines()[1].strip()
-    assert dsig.startswith('double ') and dsig.endswith('(double x)'), dbody
-
-
-# part 1 of the 2026-11-15 replan: a float SIMD/Scalar constructor whose dtype
-# is written with the SCALAR TYPE NAME (`SIMD[Float32, 4]`, `Scalar[Float32]`)
-# keeps that scalar C type, the same way the `DType.float32` / `.float32` /
-# `float32` spellings already do.
-CTOR_DTYPE_SPELLING_SRC = (
-    'def f32():\n'
-    '    var v = SIMD[Float32, 4](1.5)\n'
-    '    return v\n'
-    '\n'
-    'def f64():\n'
-    '    var w = SIMD[Float64, 2](2.5)\n'
-    '    return w\n'
-    '\n'
-    'def sc():\n'
-    '    var x = Scalar[Float32](0.5)\n'
-    '    return x\n'
-    '\n'
-    'def i32():\n'
-    '    var i = SIMD[Int32, 4](1)\n'
-    '    return i\n'
-)
-
-
-def test_ctor_dtype_spelling_simd_scalar_name_keeps_float_ctype():
-    c = _compile(CTOR_DTYPE_SPELLING_SRC, 'ctor_dtype_spelling')
-    assert 'indirect call via SubscriptExpr' not in c, c
-    for fn, decl in (('f32', 'float v;'), ('f64', 'double w;'),
-                     ('sc', 'float x;')):
-        body = _defn(c, 'ctor_dtype_spelling_' + fn)
-        assert decl in body, (fn, body)
-        assert 'int64_t ' + decl.split()[1] not in body, (fn, body)
-    # An Int32 dtype resolves to int32_t, its real width; the fix widens the
-    # dtype SPELLINGS the constructor arm recognizes, it does not turn every
-    # SIMD value into a float.
-    ibody = _defn(c, 'ctor_dtype_spelling_i32')
-    assert 'int32_t i;' in ibody, ibody
-
-
-# part 3 of the 2026-11-15 replan: an unannotated function whose return value
-# is a local bound to a float SIMD constructor keeps the float's scalar C type
-# (a SIMD value is scalar-erased, so `float` IS the value's type). The body's
-# local is already float; only the inferred SIGNATURE erases it to int64_t
-# today.
-SIMD_VALUE_RETURN_SRC = (
-    'def mk32():\n'
-    '    var v = SIMD[DType.float32, 4](1.5)\n'
-    '    return v\n'
-    '\n'
-    'def mk64():\n'
-    '    var w = SIMD[DType.float64, 2](2.5)\n'
-    '    return w\n'
-    '\n'
-    'def mi():\n'
-    '    var i = SIMD[DType.int32, 4](1)\n'
-    '    return i\n'
-    '\n'
-    'def use():\n'
-    '    var a = mk32()\n'
-    '    return a\n'
-)
-
-
-def test_simd_value_across_return_keeps_float_ctype():
-    c = _compile(SIMD_VALUE_RETURN_SRC, 'simd_value_return')
-    b32 = _defn(c, 'simd_value_return_mk32')
-    assert b32.splitlines()[1].strip().startswith('float '), b32
-    b64 = _defn(c, 'simd_value_return_mk64')
-    assert b64.splitlines()[1].strip().startswith('double '), b64
-    # The caller's local inherits the same answer.
-    ubody = _defn(c, 'simd_value_return_use')
-    assert 'float a;' in ubody, ubody
-    assert 'int64_t a;' not in ubody, ubody
-    # An integer SIMD value keeps the int64_t word.
-    ibody = _defn(c, 'simd_value_return_mi')
-    assert ibody.splitlines()[1].strip().startswith('int64_t '), ibody
 
 
 if __name__ == '__main__':
