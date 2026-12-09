@@ -407,6 +407,111 @@ def main():
     print(apply(agen, 3) != 0)
 """)
 
+    # The same value read inside an async GENERATOR body (`f = agen`
+    # in `agen2`): an agen body is a compiled coroutine body too, but
+    # `_gen_cpp_async_generator_unit` never established the per-unit
+    # `_cpp_declared`/`_cpp_func_scope_decls` context the plain-async
+    # and generator emitters both set, so the `@@FNVALUE` arm (gated
+    # on `_cpp_declared is not None`) never fired and the body emitted
+    # a bare `f = agen;` for a never-declared `f`. Build+run: the
+    # value is read in the agen body, the yielded word is driven out
+    # through `async for`, and prints 1.
+    _run_case("async_gen_value_in_async_gen_body_builds_and_runs", """\
+import asyncio
+
+async def agen(x):
+    yield x
+
+async def agen2(y):
+    f = agen
+    yield 1 if f != 0 else 0
+
+async def consume():
+    total = 0
+    async for v in agen2(3):
+        total = v
+    return total
+
+def main():
+    print(asyncio.run(consume()))
+""", want='1')
+
+    # The same missing per-unit context dropped EVERY local
+    # declaration and module-global read in an agen body (`x = G + y`
+    # emitted `x = ...` with no `int64_t x;` and a bare `G`). Pin the
+    # general plumbing, not just the function-value arm: build+run
+    # prints 42.
+    _run_case("async_gen_body_local_and_global_builds_and_runs", """\
+import asyncio
+
+G = 41
+
+async def agen(y):
+    x = G + y
+    yield x
+
+async def consume():
+    total = 0
+    async for v in agen(1):
+        total = v
+    return total
+
+def main():
+    print(asyncio.run(consume()))
+""", want='42')
+
+    # A plain async function read as a value inside an agen body hits
+    # the same missing context (the plain-async value arm is gated on
+    # `_cpp_declared` too). Compile-text pin.
+    _agen_body_plain_src = """\
+async def known_cb(x):
+    return x
+
+async def agen(y):
+    f = known_cb
+    yield y
+"""
+    try:
+        _pb_c, _pb_cpp = gimple_codegen.compile_to_gimple_with_cpp(
+            _agen_body_plain_src)
+        _pb_ok = ('f = (int64_t)(intptr_t)(void *)'
+                  '_mojoasync_known_cb_start;' in _pb_cpp
+                  and 'f = known_cb;' not in _pb_cpp)
+        _pb_detail = "" if _pb_ok else "plain async value in an async " \
+            "generator body does not target _mojoasync_known_cb_start"
+    except Exception as e:
+        _pb_ok, _pb_detail = False, f"compile failed: {e}"
+    check("plain_async_value_in_async_gen_body_targets_start",
+          _pb_ok, _pb_detail)
+
+    # A NON-word async generator (yields a `char *`, so no
+    # `<base>_start` value constructor exists — see `_async_value_api`)
+    # read as a value in a coroutine body used to resolve through the
+    # ordinary-function fallthrough to its bare csym, defined nowhere:
+    # the companion .cpp LINKED-failed with undefined `_agen_...`.
+    # It must refuse the whole module honestly instead (the same
+    # cannot-compile shape a direct non-word agen call gets), so the
+    # importer falls back to interpreting from source.
+    try:
+        gimple_codegen.compile_to_gimple_with_cpp("""\
+async def agen(x):
+    yield "hi"
+
+async def caller():
+    a = agen
+    return 1
+""")
+        _nw_ok, _nw_detail = False, "compiled without refusing a " \
+            "non-word async generator read as a value"
+    except RuntimeError as e:
+        _nw_ok = 'cannot compile module' in str(e) and 'agen' in str(e)
+        _nw_detail = "" if _nw_ok else f"refusal does not name the " \
+            f"cannot-compile shape: {e}"
+    except Exception as e:
+        _nw_ok, _nw_detail = False, f"wrong exception type: {e!r}"
+    check("nonword_async_gen_value_in_coroutine_body_refused",
+          _nw_ok, _nw_detail)
+
     print(f"\n{_PASS} passed, {_FAIL} failed")
     if _FAIL:
         raise SystemExit(1)
