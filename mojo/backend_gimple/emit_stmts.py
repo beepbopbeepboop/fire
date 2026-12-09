@@ -6593,6 +6593,27 @@ def _gen_stmt_ContinueStmt(gen, node):
         pass
 
 
+def _free_discarded_call_result(gen, call_node, lowered):
+    """Free what a bare, value-discarding statement call returned, when the
+    lowering PROVED the result is a value nothing else can reference.
+
+    `lowered` is the `(ctype, value)` pair the call lowering returned. The
+    guard is mandatory, not defensive: `owned_free_fn_for` answers for a C
+    TYPE (`char *` -> `free`, a list type -> `mojo_list_free`), not for this
+    value, so asking it directly would free a BORROWED result — a parameter,
+    a container a name already owns, a string literal's pool entry. Every
+    statement-call route that produces a value temp lowers through this
+    (the fresh-returning bare call, the `next`/`list`/`tuple`/builtin arms,
+    and the method-call fall-through), and each would otherwise repeat the
+    test. A `void` result lowers to `('void', '')`, which the guard declines.
+    `free_fresh_container` forgets the value, so a later consumer cannot free
+    it a second time.
+    """
+    _ctype, _val = lowered
+    if ginf.is_fresh_container_operand(gen, call_node, _val):
+        ginf.free_fresh_container(gen, _val, _ctype)
+
+
 def _gen_stmt_ExprStmt(gen, node):
     if isinstance(node.value, gimple_ctypes.CallExpr) and isinstance(node.value.func, gimple_ctypes.IdentExpr):
         raw_name = gen._ident_call_name(node.value.func)
@@ -6615,6 +6636,22 @@ def _gen_stmt_ExprStmt(gen, node):
         # compile-time checker before any other statement lowering.
         _constrained_res = ggc._try_lower_constrained(gen, node.value)
         if _constrained_res:
+            return
+        # A bare, value-discarding call to a function this module's own
+        # ownership analysis proved returns a BRAND-NEW container/string
+        # (`make()` where `make` builds and returns a list). The general
+        # path at the bottom of this function hands `_emit_call` an EMPTY
+        # result slot, so the result was not even named, let alone freed —
+        # `make ();`, a per-call leak of everything such a function built.
+        # The value path binds the result and records it in `gen._fresh_vals`
+        # (`gimple_codegen._lower_call`), so route there and release what it
+        # produced. The guard is `_lower_call`'s own local-shadow test, for
+        # the same reason: a local/parameter named like the module function
+        # is a different value (a function pointer), whose result the
+        # analysis says nothing about.
+        if raw_name in gen._fresh_returning and raw_name not in gen.var_types:
+            _free_discarded_call_result(gen, node.value,
+                                        gen._lower_call(node.value))
             return
         # A bare call to a GENERIC function with inferred parameters
         # (`invalid(Foo())`, no bracket): the instantiation is decided by
@@ -6775,7 +6812,8 @@ def _gen_stmt_ExprStmt(gen, node):
         # form worked and hid the gap).
         if (raw_name == 'next' and 1 <= len(node.value.args) <= 2
                 and not gen._locally_binds_name('next')):
-            gen._lower_call(node.value)
+            _free_discarded_call_result(gen, node.value,
+                                        gen._lower_call(node.value))
             return
         # A bare, value-discarding `list(x)` / `tuple(x)` statement
         # (e.g. `tuple(g())` used to force/drain a generator for its
@@ -6792,7 +6830,8 @@ def _gen_stmt_ExprStmt(gen, node):
         # iterable-conversion lowering; reuse it here and simply discard
         # its result, mirroring the identical `len` fix just above.
         if raw_name in ('list', 'tuple') and len(node.value.args) <= 1:
-            gen._lower_builtin_list(node.value)
+            _free_discarded_call_result(gen, node.value,
+                                        gen._lower_builtin_list(node.value))
             return
         # A bare call to a Python builtin is value-discarding, but the builtin's
         # dispatch lives in the value form (`_lower_call` -> `_lower_named_call`):
@@ -6803,7 +6842,8 @@ def _gen_stmt_ExprStmt(gen, node):
         # the one value-form builtin path and discard the result; the call is still
         # emitted (every call lowers to a temp). `print` returned above.
         if raw_name in ggc._PY_BUILTIN_NAMES and not gen._locally_binds_name(raw_name):
-            gen._lower_call(node.value)
+            _free_discarded_call_result(gen, node.value,
+                                        gen._lower_call(node.value))
             return
         # A statement `setattr(obj, name, v)` / `delattr(obj, name)`: the same
         # lowering the expression form gets in `_lower_call`, which stores
@@ -7254,7 +7294,8 @@ def _gen_stmt_ExprStmt(gen, node):
                                if len(node.value.args) == len(arg_pairs) else None)
             gen._emit_call(ret_type, '', fname, arg_pairs, _stmt_arg_nodes)
     else:
-        gen.lower_expr(node.value)
+        _free_discarded_call_result(gen, node.value,
+                                    gen.lower_expr(node.value))
 
 
 def _comptime_assert_fail(gen, node, msg):
