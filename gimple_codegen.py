@@ -1335,9 +1335,10 @@ class GimpleGen:
         # generator's own definition in the same translation unit.
         self._cpp_agen_start_refs: dict[str, list] = {}
         # Compiled ASYNC functions named as a generator-signature default
-        # (`@@FNVALUE` placeholders resolved to `<base>_start` at assembly,
+        # or read as a value inside a coroutine body (`@@FNVALUE`
+        # placeholders resolved to `<base>_start` at assembly,
         # module_gen._cpp_resolve_fnvalue_word): base -> param ctypes. Drives
-        # the extern "C" declarations ahead of the generator units.
+        # the extern "C" declarations ahead of the companion units.
         self._cpp_fnvalue_start_refs: dict[str, list] = {}
         # Set by _gen_cpp_async_generator_unit: whether the unit it just built
         # has a value word (int64_t yields only). Read at registration.
@@ -2656,6 +2657,12 @@ class GimpleGen:
         self._genexp_list_locals: dict[str, str] = {}
         self._param_generator_api: dict = {}
         self._all_async_fn_names: set = set()
+        # Bare names a coroutine body may name as an async-function VALUE
+        # (`f = known_cb`): free async functions and async closures, never a
+        # struct method or an async generator. Populated once per module by
+        # gen_module's early function scan; read by
+        # `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
+        self._cpp_async_value_names: set = set()
         self._bound_method_ret_types: dict = {}
         # Any callable VALUE -> that callee's real return type; see
         # emit_infra._reset_func's `_callable_ret_types` entry.

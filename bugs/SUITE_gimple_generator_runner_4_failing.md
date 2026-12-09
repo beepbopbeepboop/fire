@@ -1,7 +1,8 @@
 # SUITE: test_gimple_generator_runner.py has 4 failing cases on HEAD
 
-Found 2026-12-08 while verifying the generator-signature async-default fix
-(`bugs/CODEGEN_async_fn_value_in_cpp_companion_defaults_and_bodies.md`).
+Found 2026-12-08 while verifying the generator-signature default fix
+for a compiled async function (the companion `.cpp` used to spell such a
+default as the undefined bare csym).
 
 ## What was run
 

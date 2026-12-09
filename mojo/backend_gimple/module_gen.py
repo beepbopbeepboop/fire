@@ -6603,15 +6603,16 @@ def _async_value_api(self, c_name):
 def _cpp_resolve_fnvalue_word(self, name):
     """The C++ text of the module function `name` used as a VALUE inside a
     generator's runtime signature (`cpp_async._cpp_sig_default_word`'s
-    `@@FNVALUE:name@@` placeholder), answered now that the registrations are
+    `@@FNVALUE:name@@` placeholder) or read inside a coroutine body
+    (`cpp_core._cpx_ident_expr`), answered now that the registrations are
     final.
 
     An ordinary function keeps its bare csym (left to the `@@CSYM` pass that
     follows, which needs the overload suffix). A compiled async function
     answers its `<base>_start` entry instead — the same word the C-side
     `_funcptr_` table holds for it — and records the extern declaration the
-    companion TU needs ahead of the generator units, since a generator unit
-    can precede the async definition in the same translation unit."""
+    companion TU needs ahead of the units, since a unit can precede the async
+    definition in the same translation unit."""
     _api = _async_value_api(self, self._func_csym(name))
     if _api is None:
         # An ordinary function: its bare csym, with the extern declaration
@@ -6625,7 +6626,7 @@ def _cpp_resolve_fnvalue_word(self, name):
 
 
 def _cpp_resolve_fnvalue_placeholders(self, text: str) -> str:
-    """Replace every `@@FNVALUE:name@@` in one generator unit's C++ text."""
+    """Replace every `@@FNVALUE:name@@` in one companion C++ unit's text."""
     if '@@FNVALUE:' not in text:
         return text
     return re.sub(r'@@FNVALUE:([A-Za-z0-9_]+)@@',
@@ -7185,15 +7186,16 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('')
         if self._cpp_fnvalue_start_refs:
             # Extern "C" declarations of the `<base>_start` entries of compiled
-            # async functions a generator signature names as a default
-            # (`_cpp_resolve_fnvalue_word`). Their definitions live in this
-            # TU's own async units or a linked sibling's, and come after the
-            # generator units that name them, so the declaration must precede
-            # those units. `MojoAsync` is the typedef the preamble above
-            # already declares.
+            # async functions a generator signature names as a default or a
+            # coroutine body reads as a value (`_cpp_resolve_fnvalue_word`).
+            # Their definitions live in this TU's own async units or a linked
+            # sibling's, and come after the units that name them, so the
+            # declaration must precede those units. `MojoAsync` is the typedef
+            # the preamble above already declares.
             cpp_parts.append('/* Extern declarations for the start entries of')
             cpp_parts.append('   compiled async functions used as a generator')
-            cpp_parts.append('   signature default (defined in the async units). */')
+            cpp_parts.append('   signature default or read as a value in a')
+            cpp_parts.append('   coroutine body (defined in the async units). */')
             for _fb in sorted(self._cpp_fnvalue_start_refs):
                 _fparams = ', '.join(
                     p.replace('_Bool', 'bool') for p in self._cpp_fnvalue_start_refs[_fb]) or 'void'
@@ -17496,6 +17498,21 @@ def gen_module_impl(self, stmts: list):
                for _dv in (getattr(_gf, 'param_defaults', None) or {}).values())
         for _gf in sorted(_generator_fns.values(), key=lambda _x: _as_str(getattr(_x, 'name', ''))))
     self._all_async_fn_names: set[str] = {n.name for n in _async_fns.values()}
+    # ...and the subset a coroutine body may name as a bare VALUE. An async
+    # METHOD's value is only ever reached as `self.<name>` (a MemberExpr, not
+    # this IdentExpr arm), and an async GENERATOR's value word is its own
+    # `<base>_start`/MojoAgen path rather than the plain async `<base>_start`
+    # extern — so both are excluded, leaving the free functions (top-level,
+    # nested inside an ordinary function, and closures nested in one, the
+    # last two only discoverable by the AST walk this scan is). Read by
+    # `cpp_core._cpx_ident_expr`'s `@@FNVALUE` arm.
+    self._cpp_async_value_names: set = set()
+    for _avn_id, _avn_fn in _async_fns.items():
+        if _avn_id in _struct_method_ids:
+            continue
+        if _avn_fn.is_generator:
+            continue
+        self._cpp_async_value_names.add(_avn_fn.name)
 
     for _s in stmts:
         if isinstance(_s, StructDef) and _s.name in _C_KEYWORDS:
