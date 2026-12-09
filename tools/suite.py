@@ -4781,8 +4781,7 @@ test('swarm-why', [PY, 'tools/test_swarm_why.py'], mem='tiny',
 test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('enum-desugar', [PY, 'test_enum_desugar.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)',
-     disabled='bugs/gate-enum-desugar.md')
+     desc='registered by the estate audit (every test file runs)')
 test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='tiny',
      desc='a packaged importer does not search its own directory for a bare import; '
           'flat, entry-dir and relative imports still resolve')
