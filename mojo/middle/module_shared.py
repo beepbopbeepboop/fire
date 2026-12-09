@@ -659,13 +659,27 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list,
             _collect_import_modules_rec(modules_to_compile, stmt.body,
                                         _depth + 1, _bindings, _guarded)
         elif isinstance(stmt, TryStmt):
-            # Only the `try` BODY is walked (as before); the handlers, else
-            # and finally arms are not import sites this collector has ever
-            # recorded. The body is guarded when a handler catches a failed
-            # import.
+            # The `try` BODY is guarded when one of its handlers catches a
+            # failed import. Every other arm is walked with the OUTER guard
+            # only: a handler runs after the body's exception was caught, so
+            # the `try`'s own handlers do not guard an import in a handler,
+            # and `else`/`finally` run outside that guard too. An import in
+            # any arm is a real closure member; before, only the body was
+            # walked, so `except ImportError: import localmod` never compiled
+            # `localmod` (the call then linked against an undefined `localmod_f`).
             _collect_import_modules_rec(
                 modules_to_compile, stmt.body, _depth + 1, _bindings,
                 _guarded or comptime_eval.try_guards_import(stmt.handlers))
+            for _h in (stmt.handlers or []):
+                _collect_import_modules_rec(
+                    modules_to_compile, _h.body or [], _depth + 1,
+                    _bindings, _guarded)
+            _collect_import_modules_rec(
+                modules_to_compile, stmt.else_body or [], _depth + 1,
+                _bindings, _guarded)
+            _collect_import_modules_rec(
+                modules_to_compile, stmt.finally_body or [], _depth + 1,
+                _bindings, _guarded)
 
 def module_level_import_stmts(node_list: list) -> list:
     """Every `ImportStmt` a MODULE-level statement binds, in source order.
