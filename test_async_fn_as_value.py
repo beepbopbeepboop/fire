@@ -295,6 +295,93 @@ def outer():
     check("nested_async_fn_value_in_coroutine_body_targets_start",
           _nok, _ndetail)
 
+    # An async GENERATOR read as a value inside a compiled async body
+    # (`a = agen`): the same `_root_globals.agen` misspelling the plain
+    # async arm above fixed, because agen registrations live in
+    # `_async_gen_api` (not `_async_api`) and their value word is the
+    # `int64_t <base>_start(...)` constructor, not the plain-async
+    # `MojoAsync *` one. Build+run: the word is returned out of the
+    # async body and checked non-zero, i.e. it really is the
+    # frame-constructing entry point.
+    _run_case("coroutine_body_async_gen_value_builds_and_runs", """\
+import asyncio
+
+async def agen(x):
+    yield x
+
+async def caller():
+    a = agen
+    return a
+
+def main():
+    x = asyncio.run(caller())
+    print(x != 0)
+""")
+
+    # Compile-text pins for the same shape, BOTH source orders (the
+    # placeholder is resolved from the FINAL registrations, and the
+    # extern must come from the async-generator refs block, which
+    # spells `int64_t <base>_start (<name> <ctype>, ...)`).
+    def _coroutine_body_agen_value_reads_start(src):
+        import gimple_codegen
+        _c, _cpp = gimple_codegen.compile_to_gimple_with_cpp(src)
+        ok_word = 'a = (int64_t)(intptr_t)(void *)_mojoasyncgen_agen_start;' in _cpp
+        ok_no_global = '_root_globals.agen' not in _cpp
+        ok_extern = 'extern "C" int64_t _mojoasyncgen_agen_start (int64_t x);' in _cpp
+        return ok_word and ok_no_global and ok_extern, _cpp
+
+    _agen_fwd_src = """\
+async def agen(x):
+    yield x
+
+async def caller():
+    a = agen
+    return 1
+"""
+    _agen_rev_src = """\
+async def caller():
+    a = agen
+    return 1
+
+async def agen(x):
+    yield x
+"""
+    for _name, _src in (("coroutine_body_async_gen_value_targets_start",
+                         _agen_fwd_src),
+                        ("coroutine_body_async_gen_value_forward_reference",
+                         _agen_rev_src)):
+        try:
+            _ok, _cpp = _coroutine_body_agen_value_reads_start(_src)
+            _detail = "" if _ok else (
+                "companion .cpp does not store the agen _start word "
+                "(or still reads _root_globals.agen, or lacks the "
+                "int64_t agen extern)")
+        except Exception as e:
+            _ok, _detail = False, f"compile failed: {e}"
+        check(_name, _ok, _detail)
+
+    # The same value on the C side: an async generator used as an
+    # ordinary function value in an ordinary function. It used to fall
+    # through `_callable_value_symbol` (agen is in neither `_async_api`
+    # nor `func_return_types` under its own name) to a literal 0, and
+    # where a `_funcptr_` static WAS emitted it initialised from the
+    # bare csym, defined nowhere. Build+run through `apply`: calling
+    # the value constructs the async generator frame via
+    # `_mojoasyncgen_agen_start`, whose handle word is non-zero. This
+    # module has NO plain async function, so it also pins the C-side
+    # `extern int64_t <base>_start(...)` declaration being emitted for
+    # an agen-only module (the `_funcptr_` initializer needs it).
+    _run_case("ordinary_async_gen_as_value_builds_and_runs", """\
+async def agen(x):
+    yield x
+
+def apply(fn, v):
+    return fn(v)
+
+def main():
+    print(apply(agen, 3) != 0)
+""")
+
     print(f"\n{_PASS} passed, {_FAIL} failed")
     if _FAIL:
         raise SystemExit(1)
