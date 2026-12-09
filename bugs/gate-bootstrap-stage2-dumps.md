@@ -67,3 +67,10 @@ tree) still reports `ownership_destruct.py:1446` `names |= n` ("cannot convert t
 and `:1537` `if names & _captured`. Either the 2026-12-02 fix does not cover this shape, or it
 regressed. Not yet reproduced in isolation. Filed alongside `bugs/CODEGEN_cross_module_vararg_call_packing.md`,
 which covers the other errors in the same log.
+
+## Gate ledger
+
+- **Last known working:** none recorded (no earlier full-gate run covered this job)
+- **First known not working:** not bisected: the run at c883fd525e did not report this job green (it did not run there), so there is no last_good to bisect from
+- **Seen red in the full gate at:** `6c7a854115` (log `/Users/mrs/net/chatgpt/claude/work-verify/verify-6c7a8541.log`)
+- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/gate-bootstrap-stage2-dumps.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.

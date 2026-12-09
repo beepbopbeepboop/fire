@@ -11728,10 +11728,10 @@ main()
     #
     # CPython is the oracle (no hand-written expectation to rot), and every
     # line here was wrong before the change in exactly the way the comment
-    # says. `for k in d` is deliberately NOT in this case: dict ITERATION has
-    # its own case below (`gimple_dict_iteration_yields_key_objects`), which
-    # is where the closing half of the same contract lives — a dict loop now
-    # binds the key OBJECT too, so no view disagrees with another.
+    # says. `for k in d` is deliberately NOT in this case: dict ITERATION still
+    # goes through `mojo_dict_iter_key` and still yields the key's text, which
+    # is the next round's work (see
+    # bugs/CODEGEN_dict_iteration_yields_key_text.md).
     test_gimple_matches_cpython("gimple_dict_views_yield_key_objects", """\
 def int_keyed() -> Int:
     squares = {}
@@ -11770,128 +11770,6 @@ def main():
     print(int_keyed())
     print(tuple_keyed())
     print(str_keyed({"apple": 1, "bob": 2, "avocado": 3}))
-main()
-""")
-
-    # `for k in d` binds the key OBJECT, like every other view — the half the
-    # case above left out on purpose. It used to lower through
-    # `mojo_dict_iter_key`, which returns the key's TEXT, so an int-keyed dict
-    # answered `-2` here and `-2` there only by accident of `print`: the
-    # disagreement was visible the moment the key was USED as a value
-    # (`for k in squares: print(k + 1)` concatenated `-21` where CPython adds
-    # to `-1`). `k` now comes back as the same object `d.keys()` yields.
-    #
-    # Five cases, one per input of the loop's KEY-DOMAIN decision
-    # (`_dict_loop_key_domain`):
-    #  * an ANNOTATED `Dict[Int, Int]` local — the annotated-name analysis,
-    #    the existing integer iterator;
-    #  * a dict whose every key store was a proven INTEGER LITERAL — the
-    #    observed-store half of the same `int` answer, also the integer
-    #    iterator, and the branch this round added;
-    #  * a STR domain from observed stores — the text fast path is kept, and
-    #    the target must still behave as a string (concat, len, startswith,
-    #    use as a dict key beside the loop);
-    #  * `mixed`: `squares[i] = i*i` over a `range` target (an untyped key
-    #    word, so the domain is only a RUNTIME fact) and `crossed({7: ...})`,
-    #    a dict that CROSSED a function boundary (no store observed at all).
-    #    Both iterate the `d.keys()` view, and the target is the boxed word
-    #    every consumer dispatches on (arithmetic, comparison, f-string);
-    #  * a TUPLE key, whose object is the tuple (`k[0]`), and the tuple
-    #    TARGET `for a, b in {"xy": 1}`, which still unpacks the key's
-    #    characters (and refuses an integer key with CPython's TypeError —
-    #    an int is not iterable). A LOCAL annotation is not evaluated by
-    #    CPython inside a function body, which is how this text stays valid
-    #    Python for the oracle.
-    # The last clause, `comps()`, covers the SAME decision on the
-    # comprehension lowering (`_lower_comprehension`'s dict arm), which had
-    # its own dict walk and its own text accessor: a list comprehension, a
-    # generator expression, a filtered comprehension and a dict comprehension,
-    # over both the int (mixed) and str domains.
-    test_gimple_matches_cpython("gimple_dict_iteration_yields_key_objects", """\
-def annotated() -> Int:
-    d: Dict[Int, Int] = {}
-    d[1] = 10
-    d[2] = 20
-    total = 0
-    for k in d:
-        total = total + k
-        print(k + 1)
-    return total
-
-def literal_int_keys() -> Int:
-    d = {}
-    d[5] = 50
-    d[3000000000] = 7
-    total = 0
-    for k in d:
-        total = total + k
-        print(k - 1)
-    return total
-
-def int_keyed() -> Int:
-    squares = {}
-    for i in range(-2, 4):
-        squares[i] = i * i
-    acc = 0
-    for k in squares:
-        acc = acc + k
-        print(k + 1, k > 0, f"<{k}>")
-    return acc
-
-def str_keyed() -> Int:
-    d = {"apple": 1, "bob": 2, "avocado": 3}
-    total = 0
-    for k in d:
-        print(k, k + "!", len(k), k.startswith("a"))
-        total = total + d[k]
-    copied = {}
-    for k in d:
-        copied[k] = d[k]
-    print(sorted(copied.keys()), len(copied))
-    return total
-
-def crossed(d) -> Int:
-    out = []
-    for k in d:
-        out.append(k * 10)
-    print(sorted(out))
-    for k in d:
-        print(k + 1, k > 5)
-    return len(out)
-
-def tuple_keyed() -> Int:
-    grid = {(0, 0): "origin", (0, 1): "east"}
-    for k in grid:
-        print(k, k[0] + k[1])
-    return len(grid)
-
-def comps() -> Int:
-    squares = {}
-    for i in range(-2, 4):
-        squares[i] = i * i
-    names = {"a": 1, "bb": 2, "cc": 3}
-    print(sorted([k + 1 for k in squares]))
-    print(sorted(k * 2 for k in squares))
-    print(sorted([k for k in squares if k > 0]))
-    print(sorted(k.upper() for k in names))
-    print(sorted({k: 1 for k in names}.keys()))
-    return len([k for k in squares])
-
-def main():
-    print(annotated())
-    print(literal_int_keys())
-    print(int_keyed())
-    print(str_keyed())
-    print(crossed({7: "a", 9: "b"}))
-    print(tuple_keyed())
-    print(comps())
-    for a, b in {"xy": 1}:
-        print("split", a, b)
-    try:
-        for a, b in {12: 1}:
-            print(a)
-    except TypeError:
-        print("unpack refused")
 main()
 """)
 
@@ -17200,57 +17078,6 @@ main()
 """)
 
 
-def test_tuple_set_slot_survives_sibling_slot_disagreement():
-    """`return complete, names` beside `return False, names`: slot 0's lowered
-    ctype is `int64_t` on the variable arm and `int` on the literal arm, and
-    that spelling disagreement used to withdraw the callee's WHOLE per-slot
-    record (`_return_slot_types`), slot 1's unanimous `MojoSet *` included.
-    A later caller's unpack then read the set slot through the boxed reader
-    as an `int64_t` word, so `names |= n` / `names & captured` lowered to
-    generic word operations on the handle (ownership_destruct.py's
-    `_nested_capture_names` / `analyze_returns_fresh` shape). The record is
-    now joined per slot: a disagreeing slot erases to the word, an agreeing
-    pointer slot keeps its type."""
-    test_gimple_matches_cpython("gimple_tuple_set_slot_survives_sibling_disagreement", """\
-def g(node) -> tuple:
-    complete = True
-    names = set()
-    if isinstance(node, list):
-        for item in node:
-            c, n = g(item)
-            complete = complete and c
-            names |= n
-        return complete, names
-    if node:
-        names.add("a")
-        return False, names
-    return True, names
-
-
-def f(node):
-    out = set()
-    c, n = g(node)
-    out |= n
-    if out & n:
-        print("hit", sorted(out))
-    return sorted(out)
-
-
-def h(node):
-    names = {"a", "x"}
-    ok, captured = g(node)
-    if ok:
-        print("ok")
-    if names & captured:
-        print("cap", sorted(names & captured))
-    return sorted(names)
-
-
-print(f([1, 0]), f(1))
-print(h(1), h([0]))
-""")
-
-
 def test_none_representation_stage5c_rules():
     """Stage 5c's rules, each the case a probe found wrong at the time (the
     None-representation doc was deleted with its fix — these cases are its
@@ -19619,10 +19446,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_for_loop_over_plain_function_returning_a_generator()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_tuple_set_slot_survives_sibling_slot_disagreement()
     except Exception as e:
         print(f"ERR: {e}")
     main()

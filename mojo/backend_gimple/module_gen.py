@@ -6686,59 +6686,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('    }')
             cpp_parts.append('};')
             cpp_parts.append('')
-            # Dynamic await of a STORED handle (`await c` / `await
-            # self.c`): the await site knows only the handle word, not
-            # which compiled async function produced it, so it cannot
-            # use that function's typed `<base>_Awaiter`. The producing
-            # unit's `{base}_start` registered a type-erased operations
-            # record for the handle in the async runtime (see
-            # `mojo_dyn_async_ops_t` in fire_async_runtime.h); this one
-            # generic awaiter drives any such handle through it:
-            # await_ready polls the record's is_done (an unknown/NULL
-            # handle is "ready" so await_resume can fail loudly instead
-            # of suspending on a continuation nobody will ever wake),
-            # await_suspend records the awaiting coroutine as the
-            # callee's continuation and schedules the callee (the
-            # runtime's ready queue deduplicates the schedule when the
-            # handle was already queued, e.g. by create_task), and
-            # await_resume copies the record out (unregistering before
-            # destroy, so no stale entry survives the frame), reads the
-            # result word or rethrows the staged exception into the
-            # awaiting body exactly as a typed `<base>_Awaiter` does,
-            # and destroys the callee frame -- this awaiter owns the
-            # stored handle's lifetime from here on, exactly like the
-            # typed awaiter owns a direct composition call's.
-            cpp_parts.append('struct _mojoasync_DynAwaiter {')
-            cpp_parts.append('    void *handle;')
-            cpp_parts.append('    bool await_ready() const {')
-            cpp_parts.append('        if (!handle) return true;')
-            cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
-            cpp_parts.append('        return !ops || ops->is_done(handle);')
-            cpp_parts.append('    }')
-            cpp_parts.append('    void await_suspend(std::coroutine_handle<> caller_h) const {')
-            cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
-            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return; }')
-            cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
-            cpp_parts.append('        ops.set_continuation(handle, caller_h.address());')
-            cpp_parts.append('        mojo_async_schedule_ready(handle);')
-            cpp_parts.append('    }')
-            cpp_parts.append('    int64_t await_resume() const {')
-            cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
-            cpp_parts.append('        if (!ops_ptr) throw _MojoCppExc{ (int64_t)0, nullptr, nullptr };')
-            cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
-            cpp_parts.append('        int64_t _tid = 0; char *_msg = nullptr; void *_obj = nullptr;')
-            cpp_parts.append('        if (ops.take_exc(handle, &_tid, &_msg, &_obj)) {')
-            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
-            cpp_parts.append('            ops.destroy(handle);')
-            cpp_parts.append('            throw _MojoCppExc{ _tid, _msg, _obj };')
-            cpp_parts.append('        }')
-            cpp_parts.append('        int64_t _v = ops.value_word(handle);')
-            cpp_parts.append('        mojo_dyn_async_unregister(handle);')
-            cpp_parts.append('        ops.destroy(handle);')
-            cpp_parts.append('        return _v;')
-            cpp_parts.append('    }')
-            cpp_parts.append('};')
-            cpp_parts.append('')
         # Track enum class names emitted as __enum_ns_<cls_name> by
         # _gmi_transform_enum_classes, so the C++ preamble can declare them
         # before generator bodies reference them (e.g. c_parser/info.py's KIND).
@@ -7096,21 +7043,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                 cpp_parts.append(f'extern "C" {_xg_vct} {_xg_base}_value (MojoGenerator *);')
                 cpp_parts.append(f'extern "C" void {_xg_base}_destroy (MojoGenerator *);')
             cpp_parts.append('')
-        if getattr(self, '_cpp_agen_start_refs', None):
-            # Extern "C" declarations of the async-generator value constructors
-            # (`{base}_start`, see _gen_cpp_async_generator_unit) a coroutine
-            # body of this module calls. Same-module definitions come later in
-            # this TU; the redundant declaration ahead of them is ordinary C++.
-            cpp_parts.append('/* Extern declarations for async-generator value')
-            cpp_parts.append('   constructors called by this module\'s coroutine')
-            cpp_parts.append('   bodies (defined in this TU or a linked sibling). */')
-            for _ag_base in sorted(self._cpp_agen_start_refs):
-                _ag_parts = []
-                for _agpn, _agct in self._cpp_agen_start_refs[_ag_base]:
-                    _ag_parts.append(f'{_agct.replace("_Bool", "bool")} {_agpn}')
-                _ag_params = ', '.join(_ag_parts) or 'void'
-                cpp_parts.append(f'extern "C" int64_t {_ag_base}_start ({_ag_params});')
-            cpp_parts.append('')
         if getattr(self, '_cpp_runtime_gen_resume_used', False):
             # A cpp unit's `yield from` of a stack-switch sub-generator forwards
             # the sent word through the runtime's `__mojo_gen_resume` (cpp_core's
@@ -7158,60 +7090,12 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
         # functions). Point such slots at `<base>_start` instead: real
         # Python's "calling a generator FUNCTION constructs the
         # generator object without running its body", which is exactly
-        # what `_start` does. A compiled async function's bare csym is
-        # redirected the same way (its only bodies are the companion
-        # `_mojoasync_*` units) — see the async arms in `_funcptr_target`.
+        # what `_start` does.
         def _funcptr_target(c_name):
             for _gfn, _gapi in self._generator_api.items():
                 try:
                     if self._func_csym(_gfn) == c_name:
                         return f"{_gapi['base']}_start"
-                except Exception:
-                    continue
-            # A compiled ASYNC function has no ordinary C definition under
-            # its bare csym either (only its companion-.cpp
-            # `_mojoasync_*` units: `<base>_start/_is_done/_value/
-            # _destroy`), so a bare `(void *)<csym>` initializer died at
-            # `gcc -fgimple` with "'<csym>' undeclared here" the first
-            # time an async function was used as a VALUE (passed, returned,
-            # stored). Redirect it to `<base>_start` exactly as for a
-            # generator above: calling the value then constructs the
-            # coroutine frame without running its body, which is what
-            # `_start` does. Three registration maps to scan, mirroring
-            # the generator arm's try/except + `base` read:
-            #   * `_async_api` — top-level async functions (async methods
-            #     are keyed there by bare name too, carrying the same
-            #     bare-name collision hazard every other `_async_api`
-            #     consumer already carries; a method's own struct-method
-            #     csym never equals a free-function `_func_csym`, so a
-            #     method VALUE never matches here);
-            #   * `_nested_async_api` — async functions nested in an
-            #     ordinary top-level function, keyed
-            #     `"<enclosing>::<nested>"`: the scoped push into
-            #     `_async_api` under the bare name is popped again before
-            #     this emission runs, so this map is the only record left;
-            #   * `_async_closure_api` — async closures nested in a struct
-            #     method (or a comptime-bracket top-level function), keyed
-            #     `(outer_ctx, inner_name)`.
-            # Test doubles for this generator legitimately carry
-            # `_async_api = None` (test_gimple_cpp_core_arms), hence the
-            # `getattr(...) or {}` guards the generator map does not need.
-            for _afn, _aapi in (getattr(self, '_async_api', None) or {}).items():
-                try:
-                    if self._func_csym(_afn) == c_name:
-                        return f"{_aapi['base']}_start"
-                except Exception:
-                    continue
-            for _qfn, _napi in (getattr(self, '_nested_async_api', None) or {}).items():
-                try:
-                    if self._func_csym(_napi['nested_name']) == c_name:
-                        return f"{_napi['base']}_start"
-                except Exception:
-                    continue
-            for (_outer_ctx, _inner_name), _capi in (getattr(self, '_async_closure_api', None) or {}).items():
-                try:
-                    if self._func_csym(_inner_name) == c_name:
-                        return f"{_capi['base']}_start"
                 except Exception:
                     continue
             return c_name
@@ -17407,14 +17291,12 @@ def gen_module_impl(self, stmts: list):
     # `_method_receiver_kind` (not the parameter name) then decides whether
     # the method has a receiver at all.
     _struct_method_ids: set = set()
-    _struct_name_by_method_id: dict = {}
     for _s in stmts:
         if not isinstance(_s, StructDef):
             continue
         for _m in (getattr(_s, 'methods', None) or []):
             if isinstance(_m, FunctionDef):
                 _struct_method_ids.add(id(_m))
-                _struct_name_by_method_id[id(_m)] = _as_str(_s.name)
     self._all_generator_names: set = {n.name for n in _generator_fns.values()}
     # Whether any generator in this module yields `double`. A `for` over a
     # DYNAMIC generator handle (one returned through a function value) lowers
@@ -18814,11 +18696,8 @@ def gen_module_impl(self, stmts: list):
     # global-declaration scan, which runs AFTER `_gen_toplevel` and so
     # cannot fix this by itself). Mirrors `_gen_stmt_ImportStmt`'s own
     # dict shape exactly; guarded so it never overwrites a richer entry
-    # a `from X import Y` already set for the same local name. The walk is
-    # over module-level control flow too (`module_level_import_stmts`): an
-    # import nested in a live `try`/`if` binds a marker the same way, and
-    # registering only the top level made `try: import X` / `X.f()` a silent 0.
-    for s in module_level_import_stmts(stmts):
+    # a `from X import Y` already set for the same local name.
+    for s in stmts:
         if isinstance(s, ImportStmt):
             # `(module, local-name)` with DIRECT field reads for the primary
             # target (`s.module` / `s.alias`), not a `for _m,_a in
@@ -22263,9 +22142,6 @@ def gen_module_impl(self, stmts: list):
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
             'tuple_slot_ctypes': self._cpp_last_tuple_slot_ctypes,
             'mixed_slots': self._cpp_last_mixed_slots,
-            # A value word exists (`<base>_start` + the `MojoAgenVt` thunks):
-            # see _gen_cpp_async_generator_unit.
-            'agen_word': self._cpp_last_agen_word,
         }
         self.func_param_types[f"{base}_start"] = param_ctypes
         self._generator_cpp_units.append(cpp_text)
@@ -22291,7 +22167,6 @@ def gen_module_impl(self, stmts: list):
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
                 'tuple_slot_ctypes': self._cpp_last_tuple_slot_ctypes,
                 'mixed_slots': self._cpp_last_mixed_slots,
-                'agen_word': self._cpp_last_agen_word,
             }
             self.func_param_types[f"{base}_start"] = param_ctypes
             self._generator_cpp_units.append(cpp_text)
@@ -22370,8 +22245,7 @@ def gen_module_impl(self, stmts: list):
             if not _async_quick_eligible(s, frozenset(self._async_api.keys())):
                 continue
             try:
-                cpp_text, value_ctype, base, param_ctypes = self._gen_cpp_async_unit(
-                    s, struct_name=_struct_name_by_method_id.get(_gm_id))
+                cpp_text, value_ctype, base, param_ctypes = self._gen_cpp_async_unit(s)
             except _UnsupportedGeneratorShape as e:
                 self._cpp_refusal_reasons.setdefault(s.name, str(e))
                 _debug_note(f'async function {s.name!r} not eligible '
@@ -23580,15 +23454,6 @@ def gen_module_impl(self, stmts: list):
     # own-overlay, which is the table the field/read/store then resolve
     # through, so this conclusion survives it.)
     _phase17_apply_augmented_global_types(self, stmts)
-
-    # CODEGEN_fw_provenance_module_globals: qualify this module's
-    # annotated fixed-width globals (every write in the module
-    # fw-preserving) into `gen._fw_globals`, BEFORE the first body below
-    # is lowered — the qualification is a whole-module fact, and a
-    # function lowered earlier in source order must already see it (its
-    # reads go native only on the scan's proof, never on lowering order).
-    from mojo.backend_gimple import emit_exprs as _gex_fwglob
-    _gex_fwglob._fw_scan_module_globals(self, stmts, _phase17_mod)
 
     func_parts: list[str] = []
 
@@ -25855,16 +25720,6 @@ def gen_module_impl(self, stmts: list):
             parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
             parts.append(f"extern void {_base}_destroy (MojoAsync *);")
             parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
-        # Async generator VALUE constructors (see _gen_cpp_async_generator_unit):
-        # `int64_t <base>_start(...)` returns the word `await anext` advances.
-        for _api in self._async_gen_api.values():
-            if not _api.get('agen_word'):
-                continue
-            _agp_parts = []
-            for _agpt in (_api.get('params') or []):
-                _agp_parts.append(_as_str(_agpt[1]))
-            _agp = ', '.join(_agp_parts) or 'void'
-            parts.append(f"extern int64_t {_as_str(_api['base'])}_start ({_agp});")
         for _api in self._async_closure_api.values():
             _base, _vct = _api['base'], _api['value_ctype']
             _aptypes = ', '.join(_api.get('params') or []) or 'void'

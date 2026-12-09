@@ -2126,20 +2126,15 @@ def _register_link_imports(gen, stmts: list) -> list:
     # `mojo/middle/module_shared.py::_collect_import_modules`'s docstring).
     _marker_reads = _module_marker_attribute_reads(stmts)
 
-    def scan(stmt_list: list, guarded: bool):
-        # `guarded`: inside a `try` body whose handler catches a failed import
-        # (`comptime.try_guards_import`). The same rule the do_imports closure
-        # collector applies: a guarded missing module is handled at run time,
-        # so it is not refused here.
+    def scan(stmt_list: list):
         for stmt in stmt_list:
             if isinstance(stmt, gimple_ctypes.ImportStmt):
                 # A missing module is a compile-time error, in link mode too
                 # (modular: `error: unable to locate module 'X'`). Checked
                 # here, before the dylib/source resolution below silently
                 # skips an unresolvable name.
-                if not guarded:
-                    _raise_missing_module(gen, stmt.module,
-                                          f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
+                _raise_missing_module(gen, stmt.module,
+                                      f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
                 # `import M` needs TWO things registered here, and they are
                 # the only two arms of this ladder that ever matched a bare
                 # import — see the unreachable `elif isinstance(stmt,
@@ -2183,9 +2178,8 @@ def _register_link_imports(gen, stmts: list) -> list:
                     if _src2 and gen._submodule_source_path(_im_m):
                         gen._link_inline_modules.add(_im_m)
             elif isinstance(stmt, gimple_ctypes.FromImportStmt):
-                if not guarded:
-                    _raise_missing_module(gen, stmt.module,
-                                          f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
+                _raise_missing_module(gen, stmt.module,
+                                      f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
                 exports, from_reflection, source = _exports(stmt.module)
                 for _fip11 in (getattr(stmt, 'name_alias_strs', None) or []):
                     name = gimple_ctypes._fi_name(_fip11)
@@ -2474,8 +2468,7 @@ def _register_link_imports(gen, stmts: list) -> list:
                         decls.append(
                             f"extern {ret} {_csym} ({', '.join(ptypes) if ptypes else 'void'});")
             elif isinstance(stmt, gimple_ctypes.FunctionDef):
-                # A function body runs at call time, outside any enclosing try.
-                scan(stmt.body, False)
+                scan(stmt.body)
             elif isinstance(stmt, gimple_ctypes.IfStmt):
                 # Fold-aware, matching the lowering: an arm whose condition is
                 # provably false is not an import site (see
@@ -2492,20 +2485,11 @@ def _register_link_imports(gen, stmts: list) -> list:
                     _bodies.append(_elif_pair[1])
                 for _arm in comptime_eval.live_branch_bodies(
                         _bodies, _states, stmt.else_body):
-                    scan(_arm, guarded)
-            elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt)):
-                scan(stmt.body, guarded)
-            elif isinstance(stmt, gimple_ctypes.TryStmt):
-                # Same arm rule as `module_shared._collect_import_modules_rec`:
-                # only the body is guarded by the `try`'s own handlers; the
-                # handler, else and finally arms carry the outer guard.
-                scan(stmt.body, guarded or comptime_eval.try_guards_import(stmt.handlers))
-                for _h in (stmt.handlers or []):
-                    scan(_h.body or [], guarded)
-                scan(stmt.else_body or [], guarded)
-                scan(stmt.finally_body or [], guarded)
+                    scan(_arm)
+            elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt, gimple_ctypes.TryStmt)):
+                scan(stmt.body)
 
-    scan(stmts, False)
+    scan(stmts)
     return decls
 
 

@@ -1,5 +1,3 @@
-SPLIT: CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path-part2 (part1 landed: struct and async-generator-call `async with` lowered on the stack-switch path, pinned by test_coro_nested_async_capture.py)
-
 # CODEGEN: `async with` is lowered as a SYNC `with` on the stack-switch backend
 
 **Status 2026-12-05: scoped, not started.** Found while closing the async

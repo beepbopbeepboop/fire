@@ -14,7 +14,6 @@
 #include <queue>
 #include <vector>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <stdio.h>
 #include <time.h>
@@ -57,24 +56,9 @@ struct ReactorReg {
 };
 
 std::vector<mojo_coro_handle> g_ready;
-/* Handles currently sitting in g_ready. mojo_async_schedule_ready is
- * idempotent while a handle is queued: queueing the same handle twice
- * would resume it twice with no suspension in between (prematurely
- * resuming a coroutine that re-suspended on a timer, or resuming a
- * completed one -- both UB for std::coroutine_handle) -- and the
- * dynamic-await path legitimately re-schedules a handle that a
- * create_task-style producer already queued (the continuation is
- * registered by the awaiter, the wakeup must not be duplicated). */
-std::unordered_set<mojo_coro_handle> g_queued;
 std::priority_queue<TimerEntry, std::vector<TimerEntry>, TimerLater> g_timers;
 std::unordered_map<int, ReactorReg> g_read_regs;
 std::unordered_map<int, ReactorReg> g_write_regs;
-/* Type-erased per-handle operations for stored compiled-async handles
- * (`await c` / `await self.c`) -- see mojo_dyn_async_ops_t in the header.
- * Keyed by coroutine-frame address; an entry lives from the handle's
- * `{base}_start` registration until the erased awaiter that consumed it
- * unregisters it (immediately before destroying the frame). */
-std::unordered_map<void *, mojo_dyn_async_ops_t> g_dyn_async_ops;
 
 #if MOJO_HAVE_KQUEUE
 int g_kq = -1;
@@ -111,7 +95,7 @@ bool reactor_has_registrations() {
 void drain_due_timers() {
     uint64_t now = mojo_async_now_ns();
     while (!g_timers.empty() && g_timers.top().wake_time_ns <= now) {
-        mojo_async_schedule_ready(g_timers.top().handle);
+        g_ready.push_back(g_timers.top().handle);
         g_timers.pop();
     }
 }
@@ -122,8 +106,6 @@ extern "C" {
 
 void mojo_async_init(void) {
     g_ready.clear();
-    g_queued.clear();
-    g_dyn_async_ops.clear();
     while (!g_timers.empty()) {
         g_timers.pop();
     }
@@ -153,9 +135,6 @@ uint64_t mojo_async_now_ns(void) {
 }
 
 void mojo_async_schedule_ready(mojo_coro_handle h) {
-    if (!h) return;
-    if (g_queued.count(h)) return;
-    g_queued.insert(h);
     g_ready.push_back(h);
 }
 
@@ -232,10 +211,6 @@ void mojo_async_run_until_complete(void) {
         while (!g_ready.empty()) {
             mojo_coro_handle h = g_ready.front();
             g_ready.erase(g_ready.begin());
-            /* Unmark BEFORE resuming: the resumed coroutine may
-             * legitimately re-queue itself (or be re-queued by an
-             * awaiter it wakes) during this resume. */
-            g_queued.erase(h);
             resume_handle(h);
         }
 
@@ -273,13 +248,13 @@ void mojo_async_run_until_complete(void) {
             if (events[i].filter == EVFILT_READ) {
                 auto it = g_read_regs.find(fd);
                 if (it != g_read_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
+                    g_ready.push_back(it->second.handle);
                     g_read_regs.erase(it);
                 }
             } else if (events[i].filter == EVFILT_WRITE) {
                 auto it = g_write_regs.find(fd);
                 if (it != g_write_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
+                    g_ready.push_back(it->second.handle);
                     g_write_regs.erase(it);
                 }
             }
@@ -299,7 +274,7 @@ void mojo_async_run_until_complete(void) {
             if (ev & EPOLLIN) {
                 auto it = g_read_regs.find(fd);
                 if (it != g_read_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
+                    g_ready.push_back(it->second.handle);
                     g_read_regs.erase(it);
                     /* Re-arm for oneshot */
                     struct epoll_event ev2;
@@ -311,7 +286,7 @@ void mojo_async_run_until_complete(void) {
             if (ev & EPOLLOUT) {
                 auto it = g_write_regs.find(fd);
                 if (it != g_write_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
+                    g_ready.push_back(it->second.handle);
                     g_write_regs.erase(it);
                     /* Re-arm for oneshot */
                     struct epoll_event ev2;
@@ -408,28 +383,6 @@ void mojo_coro_destroy_generic(int64_t handle) {
     if (handle == 0) return;
     std::coroutine_handle<>::from_address(
         reinterpret_cast<void *>(handle)).destroy();
-}
-
-/* --- Type-erased operations for a stored compiled-async handle ---
- * See the mojo_dyn_async_ops_t doc comment in the header. Registration
- * happens exactly once per handle, from the producing unit's
- * `{base}_start` wrapper; re-registering the same address (a fresh
- * frame allocated where a destroyed one used to live) simply replaces
- * the stale record. */
-
-void mojo_dyn_async_register(void *handle, const mojo_dyn_async_ops_t *ops) {
-    if (!handle || !ops) return;
-    g_dyn_async_ops[handle] = *ops;
-}
-
-const mojo_dyn_async_ops_t *mojo_dyn_async_lookup(void *handle) {
-    auto it = g_dyn_async_ops.find(handle);
-    if (it == g_dyn_async_ops.end()) return nullptr;
-    return &it->second;
-}
-
-void mojo_dyn_async_unregister(void *handle) {
-    g_dyn_async_ops.erase(handle);
 }
 
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) — deliberate
