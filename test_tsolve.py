@@ -815,6 +815,92 @@ class SpreadArguments(unittest.TestCase):
         self.assertEqual(_ret({'main': src}, 'make'), 'list[float]')
 
 
+class UnknownJoinsWait(unittest.TestCase):
+    """A join with an operand whose value is unknown (`bot`) WAITS instead of answering
+    with the resolved operands alone.
+
+    `sty.join`'s bot identity is sound for a variable's state ("nothing arrived yet"), but the
+    solver also fed EVALUATED operands through it: an operand that evaluates to `bot` means "a
+    value of unknown type flows here", and joining it away under-approximates the value set.
+    `x // y if y else None` with no call-site evidence answered `none` — lowered to `void` —
+    and an import-cycle back-edge froze that `void` (`_early_return_decision` has no
+    disagreement check): the definition was emitted returning nothing and the caller read a
+    zero word where python prints the number (the compiled probe printed `0` for `7 // 2`).
+    The `has_bot_return` guard (4.3) exists to refuse such an answer; the absorption hid it
+    from the guard. The same rule now applies wherever an evaluated `bot` meets a join: the
+    `join` term, container contents, the field-name unanimity join and `dict.get` wait
+    (`bot`), while growing a RESOLVED container with an unknown element widens the element
+    to `dyn` (the append rule, f783d429a). Evidence resolves a wait to the same answer the
+    absorption used to guess."""
+
+    def test_a_ternary_of_an_unknown_and_none_does_not_answer_none(self):
+        # Before the fix: 'none' — `join(bot, NONE)` absorbed the unknown, so the function
+        # answered `void` for one that returns a number at runtime.
+        src = 'def f(x, y):\n    return x // y if y else None\n'
+        sol = _solve({'main': src})
+        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
+        self.assertEqual(sol.why_none('/t/main.py', 'f'), 'bot')
+
+    def test_evidence_resolves_the_unknown_and_the_join_answers(self):
+        src = ('def f(x, y):\n    return x // y if y else None\n'
+               'def g():\n    return f(7, 2)\n')
+        self.assertEqual(_ret({'main': src}, 'f'), 'dyn')
+
+    def test_a_ternary_of_an_unknown_and_a_str_does_not_answer_str(self):
+        # Before the fix: 'str' — the unknown side may not be a str at all.
+        src = 'def f(x):\n    return x if x else "s"\n'
+        sol = _solve({'main': src})
+        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
+
+    def test_a_str_evidence_still_answers_str(self):
+        src = ('def f(x):\n    return x if x else "s"\n'
+               'def g():\n    return f("q")\n')
+        self.assertEqual(_ret({'main': src}, 'f'), 'str')
+
+    def test_a_list_of_an_unknown_and_none_keeps_its_unknown(self):
+        # Before the fix: 'list[none]' — the contents answered only the None.
+        src = 'def f(v):\n    return [v, None]\n'
+        self.assertEqual(_ret({'main': src}, 'f'), 'list[bot]')
+
+    def test_list_contents_resolve_with_evidence(self):
+        src = ('def f(v):\n    return [v, None]\n'
+               'def g():\n    return f(1)\n')
+        self.assertEqual(_ret({'main': src}, 'f'), 'list[dyn]')
+
+    def test_a_setitem_of_an_unknown_widens_its_list(self):
+        # Before the fix: 'list[int]' — the unknown element was joined away from the
+        # resolved contents (the append rule was applied to `append` alone).
+        src = 'def f(v):\n    xs = [1]\n    xs[0] = v\n    return xs\n'
+        self.assertEqual(_ret({'main': src}, 'f'), 'list[dyn]')
+
+    def test_dict_get_of_unknown_contents_waits(self):
+        # Before the fix: 'none' — `d.get("a")` answered None (void) where the run time
+        # returns the stored, unknown value.
+        src = 'def f(v):\n    d = {"a": v}\n    return d.get("a")\n'
+        sol = _solve({'main': src})
+        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
+
+    def test_dict_get_with_evidence_still_answers(self):
+        src = ('def f(v):\n    d = {"a": v}\n    return d.get("a")\n'
+               'def g():\n    return f(3)\n')
+        self.assertEqual(_ret({'main': src}, 'f'), 'dyn')
+
+    def test_getattr_with_a_default_waits_for_the_unknown_field(self):
+        # Before the fix: 'int' — the default answered in place of the unknown field.
+        src = 'def f(o):\n    return getattr(o, "m", 5)\n'
+        sol = _solve({'main': src})
+        self.assertIsNone(sol.ret_sty('/t/main.py', 'f'))
+
+    def test_field_unanimity_waits_for_a_class_whose_field_is_unknown(self):
+        # Before the fix: 'int' — B's `n` (never written) was joined away and the read
+        # answered only A's pinned type.
+        src = ('struct A:\n    var n: Int\n'
+               'struct B:\n    var n\n'
+               'def h(x: Unknown):\n    return x.n\n')
+        sol = _solve({'main': src})
+        self.assertIsNone(sol.ret_sty('/t/main.py', 'h'))
+
+
 class ShadowReportMatching(unittest.TestCase):
     """`tools/tsolve_report.py` (stage S2): a solver row is matched to the backend symbol it names.
 

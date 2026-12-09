@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-land-compile-fail-tools-cases-generator-a-3 land?
+# Land: should finished branch fix-rescue-suite-gimplerunner-part2 land?
 
-**Branch:** `work/fix-rescue-land-compile-fail-tools-cases-generator-a-3` (task `fix-rescue-land-compile-fail-tools-cases-generator-a-3`; its tip is also saved as `refs/archive/work/fix-rescue-land-compile-fail-tools-cases-generator-a-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 5 behind it; task started 2026-12-09 12:33:34
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-rescue-land-compile-fail-tools-cases-generator-a-2 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude
-**Original claims:** bug:LAND-compile-fail-tools-cases-generator-a
+**Branch:** `work/fix-rescue-suite-gimplerunner-part2` (task `fix-rescue-suite-gimplerunner-part2`; its tip is also saved as `refs/archive/work/fix-rescue-suite-gimplerunner-part2`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-11; 5 commit(s) ahead of master, 4793 behind it; task started 2026-12-09 12:07:41
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-replan-suite-gimplerunner-part2 carries 5 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6596). Its or
+**Original claims:** bug:SUITE_gimplerunner-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 12:43:14: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 5 behind it; task started 2026-12-09 12:33:34)
-  Branch: work/fix-rescue-land-compile-fail-tools-cases-generator-a-3
+- 2026-12-09 12:08:22: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-11; 5 commit(s) ahead of master, 4793 behind it; task started 2026-12-09 12:07:41)
+  Branch: work/fix-rescue-suite-gimplerunner-part2
