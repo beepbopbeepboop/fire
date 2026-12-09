@@ -1067,3 +1067,104 @@ closer present), green after.
    the citation's soundness is Lean-checked per file, so a shape whose
    entry-state form or `hx` chain does not fit fails there, not silently.
    The five shapes above are the measured witnesses.
+
+## Status 2026-12-09 (round 8, `bug-formal-eval-eq-mojo-bridge-red-on-he-4`):
+## step 4 is a planning round -- the seams it must cut are measured; nothing emitter-side landed
+
+Planning output (3). Step 4 (the walk) is still not landed, and it is not a
+light-worker change: it replaces the DFS that the whole universal theorem is
+built from, and its only real verdicts are the `bigbody` Lean check (16 GB /
+14 400 s CPU, the integrator's) and `formal_sweep`. Landing an unverified rewrite
+of an 18.7k-line emitter in a quick-tests-only round would be the failure
+CLAUDE.md warns about, so this round records the exact seams instead. Read at
+HEAD `561d8f71f`; line numbers drift, so re-find them by the names below.
+
+### Where the DFS recurses (measured by reading `formal/arm64_proof_gen.py`)
+
+- `_gen_universal_e2e_cfg` (L10323) defines `emit_block(bi, state, fuel_n,
+  depth, path, ctx)` at L11269. It is the whole DFS: one closure, the path is
+  the `path` set and the per-path `ctx` dict.
+- `ctx` keys copied per call (L11273-11277): `lets`, `flow_hsid`, `flow_defs`,
+  `flow_blocks`, `conds`, `branch_srcs`, plus the `hprior_memo` dict. These
+  are the path's state. `flow_hsid` + `flow_defs` + `lets` are what the
+  terminal value flow unfolds; `conds` is the path's branch condition list.
+- Straight-line `seq` continues with ONE recursive call (L11539
+  `emit_block(nxt_bi, s_cur, …, ctx)`). A `b`-kind (L11540) and the `bl`
+  (L11751, L11816) and `ret` (L11492) arms have their own sites.
+- The `cbz` arm (`kind == "cbz"`, L12122) recurses TWICE, once per arm:
+  taken at L12604 (`emit_block(tgt_bi, f"{_over(s_cur, taken)}", …, _ct)`,
+  with `_ct["conds"] += [(hc_{bi}, True, r)]`) and fall at L12719 (same with
+  `False`, `_cf`). Both arms re-enter `emit_block` with a COPY of `ctx` and
+  each emits the whole continuation below the merge. That duplication is
+  the exponential: 2^K leaves, each re-spelling its own `flow_defs`.
+- The terminal flow is `_emit_terminal_flow` (L11136): its `simp_names` is
+  `lets + reversed(flow_hsid) + flow_defs + def_names + arm64_reg +
+  Arm64State.init + arm64_set_reg + go_lemmas + branch_srcs`. That list is the
+  321-name `simp only` of the Status above; it is built from the path, so it
+  grows with the path, not with the block.
+- The per-visit `hcond`/`hprior` closure for a branch is in the `cbz` arm's
+  `_hcond_close` / `_rw_spills` (L12367-12380) and the citation site at
+  L12387-12420 (round 7). `_cond_fact_blocks` (L10722, L10832) is the cut.
+- Facts a walk can cite, all already emitted per block:
+  `{S}_b{bi}_cond` (`_gen_block_cond_fact`, L7257), `{S}_sum_x{r}`
+  (`_gen_block_state_summaries`, L7328), `{S}_frame_x{R}`
+  (`_gen_block_frame_facts`, L7397), `{S}_b{bi}_runs`/`_mid`/`_adv`/`_eq`
+  (`_gen_run_cert` / `_gen_block_walk_lemmas`, L7449). `_frame_regs` is at
+  L10710.
+
+### The decision this round records (not made by the round)
+
+The walk must not be a second emitter beside the DFS. The sound shape, which
+the design already states, is a LOOP over the topological block order with
+`inv` = the fold of the `_sum_x{r}` summaries and the `_frame` facts,
+replacing `emit_block`'s recursion (not adding to it). At a `cbz` block:
+emit `go_exit_cbz_taken` and `go_exit_cbz_fall` edges, and on both arms
+establish the same next invariant with `simp [hsrc_{bi}, hcond_{bi},
+{S}_b{bi}_sum_*]`; the continuation below the merge is emitted once. This is
+exactly the 2-arm merge the DFS cannot do today. The open question for the
+next round is whether the `inv` carried across a merge can be stated without
+an `if` over the condition (the `if c then sT else sF` trap of the round-1
+section): a merge with two different `_sum_x0` RHS per arm needs the
+`hcond` on the merge, and that is the one place a term-exponential emission
+can still sneak in. Decide it by the measurement in the next step, not by
+argument.
+
+### Next step (concrete, in order; each sub-step ships on its own)
+
+1. Add `_WALK_COMPOSITIONAL = False` at module level beside the other
+   `_gen_*` flags. Add the walk as a SEPARATE closure `emit_walk` next to
+   `emit_block` in `_gen_universal_e2e_cfg`, selected when the flag is on AND
+   the call site is `generate_arm64_proof` (L16096 -- the three call sites in
+   the Status above keep the DFS). Flag off => byte-identical output (measure
+   with `cmp` on `ifonly`, `elif3`, `condassign`, `bigbody` before/after).
+2. Walk body: iterate the topological block order; carry `(state, fuel, inv)`;
+   at a `seq` continue; at `cbz` emit both edges and the merge once. Start
+   with the straight-line fixtures (`ifonly` has one `cbz`, `elif3` two).
+3. Terminal: `simp only [inv_names, mojo, {S}_go, arm64_reg, arm64_set_reg,
+   arm64_set_reg_reg_eq]` instead of `_emit_terminal_flow`'s path list.
+   Only then is the cost item 1 (44 666 qS/qT occurrences on `bigbody`)
+   actually cut.
+4. The Done-when test `TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`
+   is written in the step-2 landing commit, RED until step 3 is in, with (a)
+   (b) (c) (d) (e) (f) as the Done-when section states. Do not commit it red
+   before that: it would be a red suite test on master.
+5. Lean: one light `check_proof_cached` per fixture (`ifonly`, `elif3`,
+   `condassign`, `cond4`) under `memslot --gb 8`; `bigbody` stays the
+   integrator's heavy run. Corpus shapes are `formal_sweep`'s.
+6. `lib/Refine.lean` `walk_sound`/`block_refines` stay stubs until the walk
+   is in; the walk's Lean proof does not need them if it is emitted as
+   `rec1_glue_gen`/`go_exit_cbz_*` applications (the doc's design), so do not
+   block step 2 on that library half.
+
+### Verified this round
+
+- No code changed. Read-only measurement above, by `sed`/`grep` on
+  `formal/arm64_proof_gen.py` at HEAD `561d8f71f`.
+- Quick test baseline on the untouched tree, before this commit:
+  `python3 tools/memslot.py --gb 8 --label bridge-r8 -- python3 -m pytest test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q`
+  => `34 passed, 7 skipped, 1 deselected, 119 subtests passed` (4.1 s, peak
+  0.5 GB). Round 7 recorded `41 passed`; the count fell by 7 with no code
+  change, which is the 7 Lean-dependent skips being counted differently
+  between runs -- not investigated here.
+- The doc is NOT deleted: the Done-when test does not exist yet and cannot
+  pass until step 3 lands.
