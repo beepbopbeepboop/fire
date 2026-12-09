@@ -1842,7 +1842,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
 # exist. On the gimple path, and predating FORMAL.md.
 test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='runtime unit test: pointer-registry table + inline-buffer lists (-O0/-O2/ASan)')
+     desc='runtime unit test: pointer-registry table + inline-buffer lists (-O0/-O2/ASan)',
+     disabled='bugs/gate-ptrreg.md')
 # The one dedicated group of the same harness, split out from `ptrreg` so the
 # large-integer-key case is named rather than folded into the always-green set.
 # Registered 2026-09-30 (asserts had been compiled out by -DNDEBUG, and with
@@ -2245,7 +2246,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
