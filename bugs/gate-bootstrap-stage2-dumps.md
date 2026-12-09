@@ -57,8 +57,10 @@ dumps and the rest of `make bootstrap` cannot be run from HEAD.
 ## Current blocker (2026-12-02, after 9964e2c74)
 
 HEAD still fails the gcc stage with 95 "expected expression before '('" errors from the unpack
-arity guard. See `bugs/CODEGEN_unpack_arity_guard_gcc_errors.md`. Until it is fixed,
-`bootstrap-stage2-dumps` and `make bootstrap` cannot run from HEAD.
+arity guard. That guard emitted casts as `mojo_raise_unpack_error` call operands, which `-fgimple`
+rejects; fixed by `780ec7cf1` (operands routed through `int64_t` temps), refined in `42909bb25`.
+Pinned by `test_unpack_length_error.py` (`check_guard_call_operands`). Not yet re-run through the
+full stage2 build; that is the owner's gate.
 
 ## Status 2026-12-03 (the `names |= n` error is back in a full `fire.py` build at HEAD)
 
