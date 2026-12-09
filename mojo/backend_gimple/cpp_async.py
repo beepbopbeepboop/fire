@@ -4427,7 +4427,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # the word the thunks hand back IS the yielded value, so any other yield
     # type would be silently truncated. Its absence leaves `g = f()` honestly
     # refused rather than handing out a value that cannot be advanced.
-    gen._cpp_last_agen_word = cpp_value_ctype == 'int64_t'
+    gen._cpp_last_agen_word = gimple_ctypes.TypeLattice.is_word(cpp_value_ctype)
     if gen._cpp_last_agen_word:
         # Plain loop, not a genexpr with a tuple-unpack target joined into a
         # string (the self-hosted trap noted at _gen_sig_params_str above).
