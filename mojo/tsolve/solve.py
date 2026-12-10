@@ -91,13 +91,13 @@ class _Solver:
             dst = flow.dst
             if prog.pinned[dst] or val.kind == 'bot':
                 continue
-            old = prog.vars[dst]
+            old = self.prog.vars[dst]
             if dst in prog.kind_pinned:
                 new = sty.kind_join(prog.kind_pinned[dst], old, val)
             else:
                 new = sty.join(old, val)
             if not sty.same_key(new, old):
-                prog.vars[dst] = new
+                self.prog.set_var(dst, new)
                 # Typed: an untyped `.get(...)` word iterates as a file (`mojo_file_lines`), and an
                 # unparametrized `dict` yields its keys as text; `dict[int, bool]` is the int-key iterator.
                 readers: dict[int, bool] = self.depends.get(dst, {})

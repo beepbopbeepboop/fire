@@ -158,6 +158,12 @@ class Program:
         self.var_names.append(name)
         return len(self.vars) - 1
 
+    def set_var(self, var: int, ty: sty.STy) -> None:
+        """Store a variable's solution. Called through the typed `self.prog` so the store lands in the
+        real list; `prog = self.prog` then `prog.vars[dst] = new` in `Solver.run` did not persist in the
+        compiled compiler (the variable stayed `list[bot]` and the solver never reached a fixpoint)."""
+        self.vars[var] = ty
+
     def pin(self, var: int, ty) -> None:
         self.vars[var] = ty
         self.pinned[var] = True
