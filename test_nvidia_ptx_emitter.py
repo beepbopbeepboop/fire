@@ -143,6 +143,57 @@ class TestParamDeclarations(unittest.TestCase):
         self.assertIn('ld.param.b32', ptx)
 
 
+MIXED_ORDER_KERNEL = '''
+@gpu
+def kern(len: Int, x: Float32, out: UnsafePointer[Float32, MutAnyOrigin]):
+    out[0] = x
+'''
+
+
+def _entry_params(ptx: str) -> list[str]:
+    """The parameter names of the `.entry` line, in declaration order."""
+    m = re.search(r'\.entry\s+\w+\((.*?)\)\s*$', ptx, re.MULTILINE)
+    assert m is not None, f'no .entry signature in:\n{ptx}'
+    return [p.split()[-1] for p in m.group(1).split(',') if p.strip()]
+
+
+class TestLaunchAbi(unittest.TestCase):
+    """The `.entry` signature is exactly the argument list the host passes.
+
+    `device_glue_nvidia._mg_run` marshals every buffer, then every scalar, in
+    declaration order, and passes nothing else. The index variables are
+    registers initialised in the prologue, never kernel parameters.
+    """
+
+    def test_index_variables_are_not_kernel_parameters(self) -> None:
+        ptx = _emit(VEC_ADD)
+        self.assertEqual(_entry_params(ptx),
+                         ['in0', 'in1', 'output', 'len'], ptx)
+        for name in ('__gid', '__bid', '__lid', '__grid', '__block'):
+            self.assertNotIn(f'.param .b32 {name}', ptx)
+
+    def test_buffers_precede_scalars_in_the_signature(self) -> None:
+        # The source declares the scalar first; the host still passes the
+        # buffer first, so the signature must put it first too.
+        ptx = _emit(MIXED_ORDER_KERNEL)
+        self.assertEqual(_entry_params(ptx), ['out', 'len', 'x'], ptx)
+
+    def test_index_registers_are_read_from_special_registers(self) -> None:
+        ptx = _emit(VEC_ADD)
+        for line in ('mov.u32 __lid, %tid.x;',
+                     'mov.u32 __bid, %ctaid.x;',
+                     'mov.u32 __grid, %nctaid.x;',
+                     'mov.u32 __block, %ntid.x;',
+                     'mad.lo.u32 __gid, %ctaid.x, %ntid.x, %tid.x;'):
+            self.assertIn(line, ptx)
+        for name in ('__gid', '__lid'):
+            self.assertIn(f'.reg .b32 {name};', ptx)
+        # No index register is ever loaded from a parameter slot, and the
+        # body reads the register itself.
+        self.assertNotIn('[__gid]', ptx)
+        self.assertIn('mov.b32 tid, __gid;', ptx)
+
+
 class TestScalarWidthContract(unittest.TestCase):
     """The emitter's `.param` width equals the bytes the host hands over."""
 

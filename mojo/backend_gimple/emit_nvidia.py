@@ -415,8 +415,16 @@ class NvidiaEmitter(Float8DeviceRefusals):
             self._emit(f'.reg {t} {reg};')
         for name, t in self._ltypes.items():
             self._emit(f'.reg {t} {name};')
+        # The index space: declare each register, then read it from the
+        # hardware special registers. PTX needs every .reg ahead of the first
+        # executable instruction, which is why both the declarations and the
+        # initialisers sit here, after the parameter loads.
+        for rname, _init in nops.INDEX_SPECIAL_REGISTERS:
+            self._emit(f'.reg .b32 {rname};')
         for load in self._param_loads:
             self._emit(load)
+        for _rname, init in nops.INDEX_SPECIAL_REGISTERS:
+            self._emit(init)
         self._ind = 1
         self.lines.extend(body)
         self._ind = 0
@@ -424,7 +432,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
         return self.text()
 
     def _signature(self) -> str:
-        parts = []
+        buffers: list[str] = []
+        scalars: list[str] = []
         for pname, _ptype in self.params:
             pname = _as_str(pname)
             # Kernel arguments are scalars or global/const pointers by
@@ -444,29 +453,27 @@ class NvidiaEmitter(Float8DeviceRefusals):
                 # type stays in `_ptypes` (that is what loads/stores are
                 # typed by); only the declaration is the address.
                 space = ptx_t.split()[0]
-                parts.append(f'.param {space} .u64 {pname}')
+                buffers.append(f'.param {space} .u64 {pname}')
                 reg = self._new_reg('.u64')
                 self._param_regs[pname] = reg
                 self._param_loads.append(f'ld.param.u64 {reg}, [{pname}];')
             else:
                 # A SCALAR kernel argument is passed by value.
-                parts.append(f'.param {ptx_t} {pname}')
+                scalars.append(f'.param {ptx_t} {pname}')
                 reg = self._new_reg(ptx_t)
                 self._param_regs[pname] = reg
                 self._param_loads.append(
                     f'ld.param{ptx_t} {reg}, [{pname}];')
-        # The index parameters, unconditionally. A kernel's parallelism IS
-        # its index space, so these are not optional decoration -- and
-        # emitting all of them always keeps the signature a function of the
-        # KERNEL rather than of the body's current text.
-        for _pname, _decl in nops.INDEX_PARAMS:
-            self._ptypes[_pname] = '.b32'
-            parts.append(_decl)
-            reg = self._new_reg('.b32')
-            self._param_regs[_pname] = reg
-            self._param_loads.append(f'ld.param.b32 {reg}, [{_pname}];')
+        # The host (device_glue_nvidia._mg_run) marshals every buffer, then
+        # every scalar, each in declaration order. The .entry has to present
+        # the same argument list or each scalar is read from another slot.
+        # The index variables are NOT parameters: the driver never supplies
+        # them, so they are registers initialised in the prologue (see
+        # nvidia_ops.INDEX_SPECIAL_REGISTERS).
+        for rname, _init in nops.INDEX_SPECIAL_REGISTERS:
+            self._ptypes[rname] = '.b32'
         kw = '.entry ' if self.kernel else '.func '
-        return f'{kw}{self.name}({", ".join(parts)})'
+        return f'{kw}{self.name}({", ".join(buffers + scalars)})'
 
     def _param_type(self, pname: str, ptype) -> str:
         """PTX type for a kernel parameter.
@@ -814,9 +821,9 @@ class NvidiaEmitter(Float8DeviceRefusals):
                         raise NvidiaUnsupported(
                             f'kernel {self.name}: {base}.{member} -- a GPU '
                             'index has three components, x, y and z.')
-                    # `idx` names the generated index PARAMETER; the body
-                    # reads the register that parameter was loaded into.
-                    return self._param_regs.get(idx, idx)
+                    # `idx` names the generated index REGISTER, initialised
+                    # in the prologue from the special registers.
+                    return idx
                 ti = nops.thread_index_register(member)
                 if ti is not None:
                     return ti
