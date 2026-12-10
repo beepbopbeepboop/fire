@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-formal-pep750-tstring-proof-mod` (task `bug-land-formal-pep750-tstring-proof-mod`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 3 commit(s) ahead of master, 95 behind it; task started 2026-12-10 00:39:47
-**Original work:** Fix the bug in bugs/LAND-formal-pep750-tstring-proof-model-pa-2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original work:** Fix the PEP 750 part-2 landing bug (the x86_64 machine-side Template tie, landed 2026-12-10) at its ROOT CAUSE. Read its Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
 **Original claims:** bug:LAND-formal-pep750-tstring-proof-model-pa-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

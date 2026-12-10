@@ -1582,7 +1582,11 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                       opt: bool = False):
     """Compile `ordered` for `arch` and wrap it in its binary container.
 
-    Returns (code, info, external_syms, binary). Mach-O needs two passes: the
+    Returns (code, info, external_syms, binary, runtime_calls, runtime_libs),
+    where the last two are what `_runtime_library_for` put on this image's
+    link line — returned, rather than recomputed by the caller, so the
+    caller's own account of its link line (`linked_dylibs`) names the
+    libraries this function actually linked. Mach-O needs two passes: the
     entry offset (and so the base address the code is emitted for) depends on
     whether the image carries the extern machinery, which is only known after
     the first pass has seen every call site. ELF has one fixed base, so a
@@ -1674,7 +1678,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                                external_syms=external_syms,
                                deps=needed,
                                globals_image=globals_image(fmt))
-        return code, info, external_syms, binary, runtime_calls
+        return code, info, external_syms, binary, runtime_calls, runtime_libs
 
     # The extern entry offset depends on the linked dylibs: each adds a load
     # command, and the code starts after the whole list. `has_globals` moves it
@@ -1828,7 +1832,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
                 # computed in `entry` — is identical here.
                 entry=entry,
                 data_base=(_seg_base if _data else None))
-    return code, info, all_external_syms, binary, runtime_calls
+    return code, info, all_external_syms, binary, runtime_calls, runtime_libs
 
 
 def _without_own_template_bodies(source_path: str, stmts: list,
@@ -2580,11 +2584,11 @@ def compile_formal(source_path: str, output: str = None,
         linked = linked + [d for d in import_manifests
                            if d["install_name"] not in have]
 
-    # runtime_libs and runtime_calls already computed earlier for stub address computation
-    # (in _codegen_and_link). They are not in scope here, so we need to compute them.
-    # But for the executable path, this is done in _codegen_and_link.
-    # For dylib path, it's done at line 23804.
-    pass
+    # The runtime libraries for this image are computed inside
+    # `_codegen_and_link` (the executable path) and returned by it, below;
+    # they are merged into `linked` there so `result["linked_dylibs"]`
+    # names every library the image actually carries. The dylib path
+    # (`compile_formal_dylib`) computes its own and merges them itself.
 
 
     # `comptime f(...)` is resolved by RUNNING f through this same backend
@@ -2638,13 +2642,20 @@ def compile_formal(source_path: str, output: str = None,
     print(f"DEBUG compile_formal: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
     for fn in ordered:
         print(f"DEBUG compile_formal:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
-    code, info, external_syms, binary, runtime_calls = _codegen_and_link(
-        arch, fmt, ordered, test_input, dylibs=linked,
-        comptime_hook=comptime_hook,
-        structs=structs, source_path=source_path,
-        import_aliases=_import_aliases(stmts),
-        extern_decls=_external_declarations(linked),
-        opt=opt)
+    code, info, external_syms, binary, runtime_calls, runtime_libs = \
+        _codegen_and_link(
+            arch, fmt, ordered, test_input, dylibs=linked,
+            comptime_hook=comptime_hook,
+            structs=structs, source_path=source_path,
+            import_aliases=_import_aliases(stmts),
+            extern_decls=_external_declarations(linked),
+            opt=opt)
+    # The runtime libraries `_codegen_and_link` put on this image's line are
+    # part of `linked` from here on, so the result reports the whole line.
+    # Deduped by install name, the same merge the import manifests above.
+    _have = {d["install_name"] for d in linked}
+    linked = linked + [d for d in runtime_libs
+                       if d["install_name"] not in _have]
 
     if output is None:
         stem = os.path.splitext(os.path.basename(source_path))[0] or "a.out"
@@ -22263,29 +22274,36 @@ def runtime_library(arch: str, fmt: str):
     downstream can tell the runtime from an imported module, and nothing
     downstream has to know.
 
-    `fmt != "macho"` returns None, and the reason is the CONTAINER rather than
-    the link line's capacity. `build_elf` takes a `deps` list and writes one
-    `DT_NEEDED` per entry, which is how an ELF image imports a module library
-    today, so "an ELF image cannot name a second library" was never true and
-    the docstring said it for as long as this function existed. What does not
-    exist is an ELF BUILD of `runtime/`: `build_stdlib_dylib.runtime_dylib`
-    builds a Mach-O dylib — its own `_arch_or_die` checks the Mach-O that came
-    out — and there is no ELF counterpart beside it. So the manifest this
-    function would hand back names a file an ELF loader cannot open, which is
-    exactly what `_audit_link_line_containers` exists to refuse, four bytes of
-    magic from each file; the caller falls back to the shared refusal, which
-    names the container rather than the link line. Returning None and letting
-    the refusal speak is the honest failure; the alternative — silently linking
-    nothing and reporting a successful build — is the failure class this whole
-    programme exists to remove.
+    Only the HOST's container can be built here. `runtime_dylib` compiles
+    `runtime/` with the host toolchain and links it in the host's own
+    container (`build_stdlib_dylib._dylink` is `-dynamiclib` on Darwin and
+    `gcc -shared` elsewhere), so the artifact it returns is Mach-O on a
+    macOS host and ELF on a Linux host, whatever `fmt` the caller asked
+    for. Handing back the manifest for the wrong container would name a
+    file the image's loader cannot open — exactly what
+    `_audit_link_line_containers` exists to refuse, four bytes of magic
+    from each file — so a `fmt` that is not the host's container
+    (`default_format(arch)`) returns None, covering both an unknown `fmt`
+    and the cross-host ask (an ELF image on a macOS host, which has no ELF
+    linker or Linux sysroot to build the runtime with, and symmetrically
+    a Mach-O image on Linux). The caller falls back to the shared refusal,
+    which names the missing symbol; returning None and letting the refusal
+    speak is the honest failure, where silently linking nothing and
+    reporting a successful build is the failure class this whole programme
+    exists to remove. On a host whose container IS `fmt` — ELF on Linux —
+    the runtime is built and its manifest returned through the same route
+    as Mach-O, and `_audit_link_line_containers` still refuses any library
+    (this one included, handed in from elsewhere) whose container differs
+    from the image's.
 
-    A Mach-O target that cannot BUILD the library is an error rather than a
-    None. `runtime_dylib` needs a working host toolchain, and on a host without
-    one there is no library to link, no word-shaped call to make, and no
-    diagnostic the refusal could improve on: the refusal already says the link
-    line does not define the name, and it would be right.
+    A target in the host's container that cannot BUILD the library is an
+    error rather than a None. `runtime_dylib` needs a working host
+    toolchain, and on a host without one there is no library to link, no
+    word-shaped call to make, and no diagnostic the refusal could improve
+    on: the refusal already says the link line does not define the name,
+    and it would be right.
     """
-    if fmt != "macho":
+    if fmt != default_format(arch):
         return None
     from build_stdlib_dylib import runtime_dylib    # lazy: see the note below
     dylib = os.path.abspath(runtime_dylib(arch=arch))
@@ -22408,20 +22426,24 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
     §3.1 for the word-shaped surface (1161 entry points, 564 of them word-shaped,
     measured over every header in `runtime/`).
     """
-    import sys
-    print(f"DEBUG _runtime_library_for: arch={arch}, fmt={fmt}", file=sys.stderr)
     named = _runtime_word_calls(ordered)
-    
+
     # Also check for capturing lambdas that need heap_malloc
     has_captures = any(
-        getattr(fn, "_capture_names", None) 
+        getattr(fn, "_capture_names", None)
         for fn in (ordered or [])
     )
-    print(f"DEBUG _runtime_library_for: named={named}, has_captures={has_captures}", file=sys.stderr)
-    
+
     # Need runtime dylib if there are mojo_* calls OR capturing lambdas
-    if not named and not has_captures or fmt != "macho":
-        print(f"DEBUG _runtime_library_for: returning empty", file=sys.stderr)
+    if not named and not has_captures:
+        return [], []
+    # The host toolchain builds the runtime only in the host's own
+    # container (see `runtime_library`), so on a cross-host ask there is
+    # no runtime library to offer for EITHER the core or an optional unit:
+    # putting a host-container optional unit on the other container's line
+    # is exactly what `_audit_link_line_containers` refuses to write.
+    # Offer nothing and let the downstream refusal name the symbol.
+    if fmt != default_format(arch):
         return [], []
     libs_out = []
     covered = set()
@@ -22430,44 +22452,34 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
     # reported by the downstream bind/audit path with the library on the line).
     # Also add when there are capturing lambdas that need heap_malloc.
     lib = runtime_library(arch, fmt)
-    print(f"DEBUG _runtime_library_for: lib={lib}", file=sys.stderr)
     if lib is not None:
         amap = lib.get("map") or {}
         core_covers = [n for n in named if n in amap]
-        print(f"DEBUG _runtime_library_for: core_covers={core_covers}, named={named}, has_captures={has_captures}", file=sys.stderr)
         if core_covers or named or has_captures:
             libs_out.append(lib)
             covered.update(core_covers)
-            print(f"DEBUG _runtime_library_for: added lib to libs_out", file=sys.stderr)
     # Optional units in registry order, after core. A name is covered by the
     # first library whose map contains it.
-    try:
-        import build_config
-        from build_stdlib_dylib import optional_runtime_dylib
-        for unit in build_config.optional_unit_names():
-            ns = build_config.optional_unit_namespace(unit)
-            if not ns:
-                continue
-            still = [n for n in named if n not in covered and n.startswith(ns)]
-            if not still:
-                continue
-            dylib = optional_runtime_dylib(unit, arch=arch)
-            if not os.path.exists(dylib_manifest_path(dylib)):
-                runtime_manifest(dylib)
-            mlib = load_dylib_manifests([dylib])[0]
-            mmap = mlib.get("map") or {}
-            unit_covers = [n for n in still if n in mmap]
-            if unit_covers:
-                if mlib not in libs_out:
-                    libs_out.append(mlib)
-                covered.update(unit_covers)
-    except Exception as e:
-        import sys
-        print(f"DEBUG _runtime_library_for: exception in optional units: {e}", file=sys.stderr)
-        raise
-    print(f"DEBUG _runtime_library_for: libs_out={libs_out}", file=sys.stderr)
+    import build_config
+    from build_stdlib_dylib import optional_runtime_dylib
+    for unit in build_config.optional_unit_names():
+        ns = build_config.optional_unit_namespace(unit)
+        if not ns:
+            continue
+        still = [n for n in named if n not in covered and n.startswith(ns)]
+        if not still:
+            continue
+        dylib = optional_runtime_dylib(unit, arch=arch)
+        if not os.path.exists(dylib_manifest_path(dylib)):
+            runtime_manifest(dylib)
+        mlib = load_dylib_manifests([dylib])[0]
+        mmap = mlib.get("map") or {}
+        unit_covers = [n for n in still if n in mmap]
+        if unit_covers:
+            if mlib not in libs_out:
+                libs_out.append(mlib)
+            covered.update(unit_covers)
     if not libs_out:
-        print(f"DEBUG _runtime_library_for: libs_out is empty, returning empty", file=sys.stderr)
         return [], []
     return libs_out, [n for n in named if n in covered]
 

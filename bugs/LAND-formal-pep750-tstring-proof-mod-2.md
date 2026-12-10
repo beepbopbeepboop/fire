@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-none-literal-unboxed-positio-2 land?
+# Land: should finished branch bug-land-formal-pep750-tstring-proof-mod-2 land?
 
-**Branch:** `work/bug-codegen-none-literal-unboxed-positio-2` (task `bug-codegen-none-literal-unboxed-positio-2`; its tip is also saved as `refs/archive/work/bug-codegen-none-literal-unboxed-positio-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 187 behind it; task started 2026-12-09 22:39:22
-**Original work:** An earlier attempt left 4 commit(s) on branch work/bug-codegen-none-literal-unboxed-positio, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/C
-**Original claims:** bug:CODEGEN_none_literal_unboxed_positions
+**Branch:** `work/bug-land-formal-pep750-tstring-proof-mod-2` (task `bug-land-formal-pep750-tstring-proof-mod-2`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 32 behind it; task started 2026-12-10 03:42:45
+**Original work:** Fix the bug in bugs/LAND-formal-pep750-tstring-proof-mod.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or rep
+**Original claims:** bug:LAND-formal-pep750-tstring-proof-mod
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 23:31:39: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 187 behind it; task started 2026-12-09 22:39:22)
-  Branch: work/bug-codegen-none-literal-unboxed-positio-2
-  Conflicting files: bugs/GIR_type_solver.md
+- 2026-12-10 04:23:43: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 32 behind it; task started 2026-12-10 03:42:45)
+  Branch: work/bug-land-formal-pep750-tstring-proof-mod-2
+  Conflicting files: bugs/OPEN_WORK.md

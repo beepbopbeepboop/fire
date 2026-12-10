@@ -2207,6 +2207,28 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         _untyped_elem_box = (isinstance(node.value, gimple_ctypes.SubscriptExpr)
                              and gimple_ctypes.TypeLattice.is_word(vtype)
                              and gen._word_bind_box(v) and gen._word_is_dyn(v))
+        # Will THIS store land in the module-global field? The same three
+        # shapes the two global-store branches below route on (toplevel,
+        # a `global` declaration in this function, and BUG-2026-018's
+        # bare-name write to an own global no local shadows), decided NOW,
+        # before the keep-box arm below can declare a shadowing local and
+        # change the answer.
+        _will_global_store = (
+            _as_str(tname) in gen._global_var_types
+            and (gen._in_toplevel_gen
+                 or tname in gen._func_declared_globals
+                 or (tname not in gen.var_types
+                     and getattr(gen, '_global_to_module', {}).get(tname) in (
+                         None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
+        # A box-holding global destination keeps the box: unwrapping a None
+        # box with `mojo_box_word` below stores the bare word 0 in the
+        # field, and every later read (now marked a box read by the seeded
+        # `_box_global_names`) would spell that 0 as its own bits — a plain
+        # `x = None` into a toplevel box global, a `global x; x = None`, or
+        # the BUG-2026-018 bare-name form all printed `0`
+        # (CODEGEN_none_literal_unboxed_positions remainders 1 and 2).
+        _box_global_dest = (_will_global_store
+                            and _as_str(tname) in getattr(gen, '_box_global_names', ()))
         _keep_tagged_box = (gimple_ctypes.TypeLattice.is_word(vtype)
                             and (gen._word_bind_tagged(v)
                                  or _for_copy or _call_tagged or _untyped_elem_box)
@@ -2214,7 +2236,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             and (_call_tagged or _untyped_elem_box or _tern_none_rhs
                                  or _as_str(tname) in getattr(gen, '_tuple_none_targets', ())
                                  or ginf.tagged_next_bind_name(gen, _as_str(tname))
-                                 or ginf.tagged_recv_name(gen, _as_str(tname))))
+                                 or ginf.tagged_recv_name(gen, _as_str(tname))
+                                 or (_box_global_dest and gen._word_bind_box(v))))
         # A MIXED name (`x = 0` beside `x = v` over a tagged generator) is a
         # box-holding local too, so every int64 store into it must be a box:
         # a plain value is boxed here (`mojo_box_int`), and the local keeps
@@ -2285,6 +2308,26 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _decl_t_before is not None
             and gimple_ctypes.TypeLattice.ends_in_star(str(_decl_t_before))
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_decl_t_before) or gimple_ctypes.TypeLattice.is_cstr(_decl_t_before)))
+        if (_unboxable_ptr and not _box_holding
+                and gen._is_none_literal(node.value)):
+            # A DIRECT `x = None` into a pointer-declared name is the NULL
+            # spelling in that slot, not a tagged-generator claim on it:
+            # `_lower_NoneLiteral`'s temp is bind-tagged (the word-destination
+            # keep-box rule above needs that), but a `MojoList *` slot cannot
+            # hold the box, and the name's other stores (`args = dec.args`
+            # beside `args = None` in `Parser._validate_align_decorators`)
+            # stopped the whole module
+            # compiling at the refusal below. Replace the value with the
+            # plain word 0 the pre-boxing lowering emitted (`info = 0LL`):
+            # the store coerces it to the NULL pointer, exactly as before,
+            # and a word-typed destination never reaches here (`_var_of`
+            # above already refused keep-box for a pointer declaration).
+            # A pointer GLOBAL field needs no conversion: its branches
+            # below route through `_safe_coerce_emit`, which unwraps a
+            # boxed word to 0 before casting to the pointer type.
+            v = gen._new_val('int64_t', '0')
+            vtype = 'int64_t'
+            _tagged_bind = False
         if _tagged_bind and _unboxable_ptr and not _box_holding:
             raise RuntimeError(
                 f"{tname!r}: a name bound to a container or pointer value "
@@ -2300,7 +2343,22 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             raise RuntimeError(
                 f"internal: copy of a tagged for-loop target into {tname!r} "
                 f"did not keep the box (source {_copy_src!r})")
-        if _keep_tagged_box:
+        if _keep_tagged_box and _will_global_store:
+            # A store into a module GLOBAL keeps the box in the global's own
+            # field (the global-store branch below writes it). `_will_
+            # global_store` covers the toplevel store, a `global`-declared
+            # store in a function, and the BUG-2026-018 bare-name route —
+            # all three write the field, so none of them may declare the
+            # shadowing local the `elif` below declares for a genuine local.
+            # Declaring a local here as well made the name two storages: the
+            # store went to `_root_globals.<name>` while every later bare read
+            # of the name resolved to the stray local, which was never
+            # assigned (CODEGEN_none_literal_unboxed_positions: a toplevel
+            # `x = [None][0]` printed a raw address). So no local is declared;
+            # the global is recorded as box-holding and each read of it is
+            # marked a box by `_lie_global_window`.
+            gen._box_global_names.add(_as_str(tname))
+        elif _keep_tagged_box:
             if tname not in gen.var_types:
                 gen._declare_var(tname, 'int64_t')
             _tn = gen._cname(tname)
@@ -8139,6 +8197,9 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     if node.finally_body:
         _hframe = ginf.new_emit_frame('try')
         _hframe.bb_finally = gen._new_bb()
+        # The try's region was popped at the `bb_exc` landing before this
+        # handler ran, so a return here must not pop it a second time.
+        _hframe.region_open = False
         ginf.push_emit_frame(gen, _hframe)
     try:
         _bscope = ginf._open_block_scope(gen)

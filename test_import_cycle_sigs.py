@@ -39,10 +39,10 @@ do not decide between `void` and the word is now not claimed at all
 (`Solution.ret_ctype`), so the measurement stands and no `void` is frozen. Checks
 the ledger has no `conflict`/`weak`/`shadow` line and no `early a.sorter`; the
 program's OUTPUT is not compared because `str(...)` of a word-returning `None`
-still prints `0` where python prints `None`, which is
-`bugs/CODEGEN_none_literal_unboxed_positions.md` (a different bug, with the solver
-making no decision — the same program without the cycle prints the same wrong
-output).
+still prints `0` where python prints `None` — the None-boxing bug (a different
+bug, with the solver making no decision — the same program without the cycle
+prints the same wrong output; its literal positions are fixed and pinned by
+`test_gimple_none_literal_unboxed_positions.py`).
 
 Run directly: python3 test_import_cycle_sigs.py
 """

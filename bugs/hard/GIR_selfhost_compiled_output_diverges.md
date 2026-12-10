@@ -708,6 +708,34 @@ recurs, capture `log show --predicate 'process == "kernel"'` for the minute of t
    registry/address reuse), so its first step is the arena and the `free` dispatch with collection disabled and
    `test_runtime_diff.py` / the bootstrap byte-identity check green, then collection behind an env switch.
 
+## Status 2026-12-10 (the compiler closure compiles module by module: 90 of 90; the second bootstrap is not built yet)
+
+Measured with `fire.py dylib` semantics (`build_stdlib_dylib.build`, CAS-cached, one module per
+process, 6 at a time): the 90 modules of the self-host closure each build to an object on their own
+in about 4 min warm / 15 min cold (it was 62 of 90 at the start of the day). What landed
+(commits 39f1bc3c1..e75722029 on gir-perf2, merged to master):
+
+- Symbols: a module under a package is qualified by its package path (`mojo/middle/types.py` is
+  `mojo_middle_types`), so definer, call site and extern stub agree; a function-local
+  `from X import f` records the call's C symbol for the end-of-module extern; a project sibling's
+  export entry is rebuilt from the definer's parse so unannotated parameters hash the same.
+- Imported Python classes: an importer re-parses the home module, so a class whose fields are
+  `self.x: T = v` in `__init__` has NO fields there. `py_class_init_fields` derives the layout when
+  every stored field is annotated; otherwise the old behaviour. 107 closure classes are NOT
+  derivable; annotating them (plus a lint) is the remaining work for typed access across modules.
+- Container-kind guesses by field name coerce instead of refusing (`_guessed_container_reads`).
+- `build_stdlib_dylib` runs the A3 generator lowering for `.py` modules, so no C++20 coroutine
+  definitions are left that this path cannot link (elaborate, myinterpreter were the last two).
+  `MOJO_DYLIB_RELAXED=1` (stub unsupported generators instead of refusing) is no longer needed.
+- Two whole-program link failures found by `fire.py build fire.py` and fixed: `_gmm_sms_key`
+  parameter types, and a generator's bare name shadowing `coro._walk` (master fixed it too).
+
+Not done: (1) the second bootstrap (link the 90 objects into one dylib + a `fire.py` driver, run
+tiny programs against CPython); `fire.py dylib <90 files>` is serial and timed out at 40 min, so use
+the per-module parallel loop and link the objects. `--link-dylib` is formal-only. (2) the
+self-hosted solver `AttributeError: key` has not been re-run since these fixes. (3) a full
+`--dump-full` has still not finished.
+
 ## Status 2026-12-09 (a conservative GC is always on; the unpack ValueError is fixed; the full dump has not finished yet)
 
 - **Landed (see `doc/GC.md`):** the conservative mark-sweep collector (`runtime/fire_gc.inc`), on by default (`MOJO_GC=0` off).

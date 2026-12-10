@@ -10,17 +10,16 @@ introduced by the merge.
 
 ## What I saw
 
-Six files cite more deleted docs than `tools/dangling_refs_baseline.py` allows:
+Three files cite more deleted docs than `tools/dangling_refs_baseline.py` allows
+(measured 2026-12-10 on the tree this doc rides in on, after the PEP 750 part-2
+landing's own citations were rewritten to name the bug):
 
-    bugs/FORMAL_elf_runtime_not_built-part4.md          1 over (baseline 0)
+    bugs/FORMAL_elf_runtime_not_built-part4.md          2 over (baseline 0)
     bugs/LAND-formal-macho-load-routines-64-cmd-si.md   1 over (baseline 0)
-    bugs/LAND-formal-pep750-tstring-proof-mod.md        1 over (baseline 0)
     bugs/LAND-formal-receiver-position.md               1 over (baseline 0)
-    test_elf_arches.py                                  1 over (baseline 0)
-    bugs/GATE_dangling_doc_refs_ratchet_over_baseline.md  2 over (bare baseline 0)
 
-The last row is this file: it is the one that cites a deleted document, which
-is why it is worded without the document names below.
+This file is worded without the deleted documents' names, so it is not itself
+one of the citing files.
 
 ## What I expected
 
