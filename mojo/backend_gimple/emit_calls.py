@@ -1344,7 +1344,7 @@ def _lower_generator_next(gen, av: str, api: dict) -> tuple[str, str]:
     gen._emit_label(bb_exhausted)
     gen._emit_generator_pending_exc_check(av, base, False, bb_stopiter)
     gen._emit_label(bb_stopiter)
-    gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
     _stop_value_attach(gen, av, base)
     gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
@@ -1424,7 +1424,7 @@ def _lower_generator_send(gen, node: gimple_ctypes.CallExpr, av: str, api: dict)
     gen._emit_label(bb_exhausted)
     gen._emit_generator_pending_exc_check(av, api['base'], False, bb_stopiter)
     gen._emit_label(bb_stopiter)
-    gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
     _stop_value_attach(gen, av, api['base'])
     gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
@@ -1482,7 +1482,7 @@ def _lower_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str, api: dict
     # flag, which is what makes the caller's `except` see it.
     gen._emit_generator_pending_exc_check(av, api['base'], False, bb_stopiter)
     gen._emit_label(bb_stopiter)
-    gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
     _stop_value_attach(gen, av, api['base'])
     gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
@@ -6465,7 +6465,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `next(it)` / `next(it, default)` on a resumable list-iterator local
     # (bound earlier by `it = iter(<list>)`, tracked in `_list_iter_cursor`).
     # Reads the element at the shared cursor and advances it; exhaustion
-    # raises a real tagged StopIteration via the SAME mojo_exc_type_set()/
+    # raises a real tagged StopIteration via the SAME mojo_exc_set_empty()/
     # mojo_raise() path `raise StopIteration` and next()-on-a-generator use
     # (so an enclosing `except StopIteration:` catches it), unless a 2nd
     # `default` argument opts out — real Python `next(it, default)` semantics.
@@ -8396,7 +8396,7 @@ def _lower_next_iter_cursor(gen, node, rec, args) -> tuple[str, str]:
         dt, dv = gen.lower_expr(args[1])
         gen._safe_coerce_emit(dt, vct, dv, result)
     else:
-        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+        gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
         gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
     gen._emit_label(bb_merge)
@@ -8460,7 +8460,7 @@ def _lower_next_over_comprehension(gen, node: gimple_ctypes.CallExpr) -> tuple[s
         dt, dv = gen.lower_expr(node.args[1])
         gen._safe_coerce_emit(dt, elem, dv, result)
     else:
-        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+        gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
         gen._rt_void('mojo_raise', [])
         # `mojo_raise()` does not return, but the merge block below still
         # needs `result` definitely-assigned on every incoming edge for
@@ -8551,7 +8551,7 @@ def _lower_next_iter_container(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
         dt, dv = gen.lower_expr(node.args[1])
         gen._safe_coerce_emit(dt, elem, dv, result)
     else:
-        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+        gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
         gen._rt_void('mojo_raise', [])
         # mojo_raise() does not return, but the merge block still needs
         # `result` definitely-assigned on every incoming edge for GIMPLE's

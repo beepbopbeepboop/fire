@@ -455,6 +455,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_exc_text_new': ['char *', 'int64_t', 'char *', 'MojoList *'],
     'mojo_exc_type_get': ['int64_t'],
     'mojo_exc_type_set': ['void', 'int64_t'],
+    'mojo_exc_set_empty': ['void', 'int64_t'],
     'mojo_exc_value_get': ['int64_t'],
     'mojo_exc_value_set': ['void', 'int64_t'],
     'mojo_f8_round': ['double', 'double', 'int', 'int', 'int', 'int'],

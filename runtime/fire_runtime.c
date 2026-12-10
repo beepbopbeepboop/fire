@@ -972,6 +972,18 @@ void *_mojo_exc_obj = NULL;
 void mojo_exc_obj_set(void *obj) { _mojo_exc_obj = obj; }
 void *mojo_exc_obj_get(void) { return _mojo_exc_obj; }
 
+/* The type tag of an exception raised WITHOUT a message (`raise StopIteration`,
+ * a list iterator's exhaustion, a generator's). Its text is the empty string
+ * the handler binds as `e`, so `str(e)` is '' and `repr(str(e))` is "''" as in
+ * CPython. The message and object slots are overwritten, not left holding
+ * whatever the previous raise set: a bound `e` read that stale text before. */
+void mojo_exc_set_empty(int64_t type_id)
+{
+    mojo_exc_type_set(type_id);
+    mojo_exc_msg_set(strdup(""));
+    mojo_exc_obj_set(strdup(""));
+}
+
 /* A heap copy of `s` the runtime owns: registered so it is recognised as a
  * string, and never freed by an unwind, which is what makes it safe to hand to
  * an exception that outlives the frame that built the text. */
@@ -26676,10 +26688,7 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
         MojoListIter *it = (MojoListIter *)(intptr_t)w;
         if (it->pos >= mojo_list_len(it->l)) {
             if (has_default) return dflt;
-            char *m = strdup("");
-            mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
-            mojo_exc_msg_set(m);
-            mojo_exc_obj_set(m);
+            mojo_exc_set_empty(_MOJO_EXC_TAG_STOPITERATION);
             mojo_raise();
             return 0;
         }
@@ -26694,10 +26703,7 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
     void *h = (void *)(intptr_t)w;
     if (!((bool (*)(void *))sg->resume)(h)) {
         if (has_default) return dflt;
-        char *m = strdup("");
-        mojo_exc_type_set(_MOJO_EXC_TAG_STOPITERATION);
-        mojo_exc_msg_set(m);
-        mojo_exc_obj_set(m);
+        mojo_exc_set_empty(_MOJO_EXC_TAG_STOPITERATION);
         mojo_raise();
         return 0;
     }

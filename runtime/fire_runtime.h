@@ -641,6 +641,7 @@ void *      mojo_exc_obj_get(void);
 /* Exception type tag (see fire_runtime.c for the dispatch rationale). */
 extern int64_t _mojo_exc_type;
 void    mojo_exc_type_set(int64_t type_id);
+void    mojo_exc_set_empty(int64_t type_id);
 int64_t mojo_exc_type_get(void);
 
 /* ── Cleanup-thunk registry (doc/OWNERSHIP_MODEL.md, exception-handling
