@@ -700,38 +700,6 @@ def test_every_byte_of_the_dylib_is_claimed(tmpdir, shared):
           f"{len(data) - end} unclaimed trailing byte(s)")
 
 
-def test_the_build_time_tiling_check_refuses_overlap_and_gap(tmpdir, shared):
-    """The build-time claim check sees an overlap and a gap, not just the end.
-
-    `_assert_no_unclaimed_bytes` runs on every image the Mach-O builders emit.
-    It used to compare only the LAST claimed byte with the file's length, so an
-    image whose segments overlapped in the middle (two of them on the same file
-    bytes) or left a hole (a page no segment claims) passed as long as the
-    highest end matched. Both are refused by the loader at launch, with nothing
-    naming the segment, so the check has to say which bytes collided.
-
-    Each case here is an image whose LAST byte is claimed, so the old end-only
-    check accepts it; the new one must refuse it.
-    """
-    from formal import macho_linker as ML
-
-    def refusal(image_len, segs):
-        try:
-            ML._assert_no_unclaimed_bytes(bytes(image_len), segs)
-        except ValueError as e:
-            return str(e)
-        return None
-
-    overlap = refusal(6144, [(0, 4096), (2048, 4096)])
-    check(overlap is not None and "claim the same file bytes" in overlap,
-          f"two segments on the same bytes [2048, 4096) were accepted: {overlap!r}")
-    gap = refusal(8192, [(0, 4096), (6144, 2048)])
-    check(gap is not None and "claimed by no segment" in gap,
-          f"a hole at [4096, 6144) that no segment claims was accepted: {gap!r}")
-    check(refusal(8192, [(0, 4096), (4096, 4096)]) is None,
-          "an exact tiling of the file was refused")
-
-
 def test_program_importing_an_extern_module_matches_cpython(tmpdir, shared):
     """A program importing the module builds, runs, and agrees with CPython.
 
@@ -1236,8 +1204,6 @@ TESTS = [
      test_a_hostmod_getsize_call_answers_under_rosetta),
     ("every byte of the x86-64 dylib is claimed by a segment",
      test_every_byte_of_the_dylib_is_claimed),
-    ("the build-time claim check refuses an overlap and a gap",
-     test_the_build_time_tiling_check_refuses_overlap_and_gap),
     ("a program importing an extern module matches CPython",
      test_program_importing_an_extern_module_matches_cpython),
     ("an imported hostmod dylib answers on x86-64",

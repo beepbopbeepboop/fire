@@ -747,25 +747,8 @@ def _gen_stmt_VarDecl(gen, node):
         if ((gen._in_toplevel_gen or node.name in getattr(gen, '_func_declared_globals', ()))
                 and node.name in gen._global_var_types):
             actual_dst = gen._global_dst_ctype(node.name)
-        # The binding's OWN annotation, when it names a container ELEMENT type
-        # (`List[String]` -> `char *`). An empty-literal initializer's element
-        # record is the STORAGE default `_lower_list_literal` pins on every
-        # `[]` — "a STORAGE default, not evidence", in that function's own
-        # words — so when the annotation answers, that default must not be
-        # carried onto the name: the copy below is gated on
-        # `not _init_is_empty`, the annotation seed further down writes the
-        # annotation's own answer, and `_track_pointer_actual_type` below is
-        # told not to carry the default either. Without this,
-        # `var kept: List[String] = []` — filled only from a callee, so no
-        # append in THIS function ever refined the record — reached the
-        # subscript reads as `int64_t` and printed its string slots as
-        # pointer decimals.
-        _ann_et = _annotation_container_elem_type(gen, node.type_ann, actual_dst)
-        _init_is_empty = (_ann_et is not None
-                          and _is_empty_container_literal(node.value))
         _record_bool_valued(gen, node.name, node.value)
-        if ((gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype))
-                and v in gen._elem_types and not _init_is_empty):
+        if (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)) and v in gen._elem_types:
             _elem_put(gen, node.name, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[node.name] = gen._nested_elem_types[v]
@@ -891,8 +874,7 @@ def _gen_stmt_VarDecl(gen, node):
         # record instead of leaving a stale one. See
         # bugs/RUNTIME_int64_key_above_2gb_dereferenced_as_pointer.md.
         gen._track_pointer_actual_type(node.name, actual_dst, v, vtype,
-                                       rhs_is_none=gen._is_none_literal(node.value),
-                                       carry_elem=not _init_is_empty)
+                                       rhs_is_none=gen._is_none_literal(node.value))
         if _gbanner:
             # BUG-2026-037: the store below lands on the globals-struct
             # FIELD (`_write_dest`'s `_in_toplevel_gen` arm), so carry the
@@ -921,10 +903,12 @@ def _gen_stmt_VarDecl(gen, node):
             _fw_seed = False
             if (isinstance(node.type_ann, str)
                     and _as_str(node.type_ann) in _gex_fw._FW_INT_DTYPE_ANN):
-                _cv = _gex_fw._const_int_fold_text(gen, node.value)
+                _cv = _gex_fw._eval_const_int_fold(gen, node.value)
                 _fw_seed = (v in gen._fw_temps
                             or _gex_fw._fw_store_evidence(gen, node.value, v)
-                            or _cv != '')
+                            or (_cv is not None and isinstance(_cv, int)
+                                and not isinstance(_cv, bool)
+                                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF))
             else:
                 _fw_seed = _gex_fw._fw_store_evidence(gen, node.value, v)
                 if not _fw_seed:
@@ -941,8 +925,10 @@ def _gen_stmt_VarDecl(gen, node):
                     # shadows, loop/branch stores, walrus and comprehension
                     # targets all put the count at 2 or mark the name
                     # ineligible (`boundnames.single_store_names`).
-                    _cv = _gex_fw._const_int_fold_text(gen, node.value)
-                    if (_cv != ''
+                    _cv = _gex_fw._eval_const_int_fold(gen, node.value)
+                    if (_cv is not None and isinstance(_cv, int)
+                            and not isinstance(_cv, bool)
+                            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
                             and _as_str(node.name)
                             in _gex_fw._fw_single_store_names(gen)):
                         # The TWO-SET design: the mark goes to
@@ -1054,8 +1040,7 @@ def _dyn_word_locals_add(gen, name: str) -> None:
 
 
 def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
-                               rhs_is_none: bool = False,
-                               carry_elem: bool = True) -> None:
+                               rhs_is_none: bool = False) -> None:
     """When storing a pointer value into an int64_t-declared local (either
     because the local's own type was widened joining another assignment
     site in the same function, or it's simply this codegen's
@@ -1070,19 +1055,6 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
     fire_compiler.py's own _strip_string_prefix_and_quotes, where
     `len(rest)`/`rest[0]` on the tuple-unpacked `rest` misread it as a
     MojoList* and segfaulted deep in mojo_list_get_int.
-
-    `carry_elem=False` suppresses the `_elem_types`/`_nested_elem_types`
-    carry from the VALUE below. The binding paths pass it when the RHS is
-    a syntactically EMPTY container literal and the binding's own
-    annotation names the container's element type: that record is the
-    STORAGE default `_lower_list_literal` pins on every `[]` ("a STORAGE
-    default, not evidence" — see its comment), and carrying it onto the
-    name overwrote the annotation the binding had just seeded, so
-    `var kept: List[String] = []` — filled only from a callee, so no
-    append ever refined the record — read back through
-    `mojo_list_get_int_checked` and printed its string slots as pointer
-    decimals. The annotation's element type is the evidence; the empty
-    literal's default is not.
 
     `_as_str(tname)` — a CHOKEPOINT guard (the same pattern `_new_temp`
     uses for `ctype`). `tname` here is an IdentExpr's `.name` FIELD read
@@ -1126,8 +1098,7 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
     if not gimple_ctypes.TypeLattice.is_word(dst):
         if v in gen._struct_field_owners:
             gen._struct_field_owners[tname] = list(gen._struct_field_owners[v])
-        if (carry_elem and gimple_ctypes.TypeLattice.is_list(dst)
-                and v in gen._elem_types):
+        if gimple_ctypes.TypeLattice.is_list(dst) and v in gen._elem_types:
             _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
@@ -2511,12 +2482,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _note_global_store_types(gen, tname, vtype, v, node.value)
             return
         # Regular local variable assignment
-        # Set True below when the RHS is a syntactically EMPTY container
-        # literal and the binding's annotation names the element type: the
-        # literal's record is the storage default, not evidence, so the
-        # value->name element carries below must not let it outrank the
-        # annotation (same gate as the VarDecl path's `_init_is_empty`).
-        _init_is_empty = False
         if tname not in gen.var_types:
             # A name bound to more than one distinct container kind has no
             # container pointer type at all, so it is declared as the box and
@@ -2794,12 +2759,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _et = _annotation_container_elem_type(gen, _ann_as, ctype)
             if _et:
                 _elem_put(gen, tname, _et)
-                if _is_empty_container_literal(node.value):
-                    # The RHS is a syntactically EMPTY container literal: its
-                    # element record is the storage default, not evidence, so
-                    # the value->name carries below are gated on it and the
-                    # annotation's answer above is what the reads see.
-                    _init_is_empty = True
         # A heap-boxed mutable capture: _write_dest returns `*name` (the
         # deref, pointee-typed lvalue), so the coercion target must be
         # the POINTEE ctype, not the box pointer ctype — otherwise the
@@ -2821,8 +2780,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         if _reified is not None:
             vtype, v = dst, _reified
 
-        if ((gimple_ctypes.TypeLattice.is_set(dst) or gimple_ctypes.TypeLattice.is_list(dst))
-                and v in gen._elem_types and not _init_is_empty):
+        if (gimple_ctypes.TypeLattice.is_set(dst) or gimple_ctypes.TypeLattice.is_list(dst)) and v in gen._elem_types:
             _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
@@ -2947,8 +2905,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             if v in gen._struct_formats:
                 gen._struct_formats[tname] = gen._struct_formats[v]
         gen._track_pointer_actual_type(tname, dst, v, vtype,
-                                       rhs_is_none=gen._is_none_literal(node.value),
-                                       carry_elem=not _init_is_empty)
+                                       rhs_is_none=gen._is_none_literal(node.value))
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
         # BUG-2026-035 residual D: the store hook. `_write_dest` (inside the
         # call above) just discarded this name's fw provenance — the store
@@ -2970,8 +2927,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # nested/conditional position, which the census marks ineligible)
             # puts the count at 2 and disqualifies both sides. The contract
             # rule holds: flow/20's `x = 1` + reassigning loop is two stores.
-            _cv = _gex_fw._const_int_fold_text(gen, node.value)
-            if (_cv != ''
+            _cv = _gex_fw._eval_const_int_fold(gen, node.value)
+            if (_cv is not None and isinstance(_cv, int)
+                    and not isinstance(_cv, bool)
+                    and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
                     and _as_str(tname) in _gex_fw._fw_single_store_names(gen)):
                 # Two-set design, as the VarDecl hook above: `_fw_const_locals`
                 # (arithmetic evidence), NOT `_fw_locals` (the contract side
@@ -3779,7 +3738,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _rhs_b = gen._rt_call('MojoBytes *', 'mojo_bytes_from_list', [f"{v}"])
             else:
                 _rhs_b = gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(vtype, v))
-            if not stgt.step:
+            if stgt.step is None:
                 start_v, stop_v = gen._lower_slice_bounds(stgt)
                 gen._rt_void('mojo_bytearray_splice', [f"{obj_v}", f"{start_v}", f"{stop_v}", f"{_rhs_b}"])
                 return
@@ -3791,7 +3750,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # Python too (splices in the dict's keys) — DESIGN.html R1/R5,
         # shares _materialize_as_list with the tuple/list-unpack targets.
         rhs = gen._materialize_as_list(vtype, v)
-        if not stgt.step:
+        if stgt.step is None:
             # `x[:] = y` / `x[a:b] = y` — a real element-shifting splice
             # (delete [start:stop), insert y's elements at start, grow or
             # shrink). Shares `_lower_slice_bounds` (and thus the exact
@@ -3817,13 +3776,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # matters for the sign of `k` (Python's slice.indices rules).
             step_t, step_v = gen.lower_expr(stgt.step)
             step64 = gen._to_int64(step_t, step_v)
-            if stgt.start:
+            if stgt.start is not None:
                 st_t, st_v = gen.lower_expr(stgt.start)
                 start64 = gen._to_int64(st_t, st_v)
                 has_start = '1'
             else:
                 start64, has_start = '0', '0'
-            if stgt.stop:
+            if stgt.stop is not None:
                 sp_t, sp_v = gen.lower_expr(stgt.stop)
                 stop64 = gen._to_int64(sp_t, sp_v)
                 has_stop = '1'
@@ -4178,8 +4137,11 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 _gex_fw._fw_note_field_store(gen, struct_name,
                                              node.target.member, node.value, v)
             else:
-                _fw_cv = _gex_fw._const_int_fold_text(gen, node.value)
-                _fw_ldm = (_fw_cv != '' and _fw_cv != '0' and _fw_cv != '-1')
+                _fw_cv = _gex_fw._eval_const_int_fold(gen, node.value)
+                _fw_ldm = (_fw_cv is not None and isinstance(_fw_cv, int)
+                           and not isinstance(_fw_cv, bool)
+                           and _fw_cv not in (0, -1)
+                           and -0x8000000000000000 <= _fw_cv <= 0x7FFFFFFFFFFFFFFF)
                 if not (_fw_aug_op in ('//', '%') and _fw_ldm):
                     _gex_fw._fw_note_field_store_force(gen, struct_name,
                                                        node.target.member)
@@ -8512,7 +8474,7 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     gen._emit_label(bb_ok)
 
 
-def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
+def _gen_stmt_TryStmt(gen, node):
     # See _reset_func's own comment on `_func_used_setjmp` -- this
     # function's body is about to emit a real `setjmp`, so whichever
     # enclosing `__GIMPLE`-tagged emitter (_gen_struct_method /
@@ -8752,19 +8714,13 @@ def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
             # OR the equality check across every known descendant's tag,
             # not just the handler's own type.
             handler_name = gen._handler_exc_name(h)
-            # A list with explicit de-duplication, not `set()` + `|=` + `sorted(set)`: the compiled
-            # compiler lowered that empty set to a NULL and `sorted` segfaulted in `mojo_set_sorted`
-            # for every typed `except` handler.
-            descendant_list = []
+            descendant_names = set()
             for _hn in gen._handler_exc_all_names(h):
-                for _dn in gen._exc_descendants.get(_hn, [_hn]):
-                    _dn = _as_str(_dn)
-                    if _dn not in descendant_list:
-                        descendant_list.append(_dn)
-            if len(descendant_list) == 0:
-                descendant_list.append(_as_str(handler_name))
+                descendant_names |= gen._exc_descendants.get(_hn, {_hn})
+            if len(descendant_names) == 0:
+                descendant_names = {handler_name}
             is_match = None
-            for dname in sorted(descendant_list):
+            for dname in sorted(descendant_names):
                 tid = gen._exc_type_id(dname)
                 tid_t = gen._new_temp('int64_t')
                 gen._cast_into(tid_t, 'int64_t', f"{tid}")

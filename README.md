@@ -157,7 +157,7 @@ which covers store, read, `.get`, `in` and bool keys) passes inside today's
 
 ## What remains
 
-The queue is `bugs/` — **51 open docs** (34 top-level + 17 in `bugs/hard/`),
+The queue is `bugs/` — **54 open docs** (36 top-level + 18 in `bugs/hard/`),
 indexed by `bugs/OPEN_WORK.md` for the formal side. This file does not
 duplicate the list; the families, most recent first:
 
@@ -168,9 +168,7 @@ duplicate the list; the families, most recent first:
   ValueError, `int(float)` answers the double's exact integer and raises for
   inf/NaN, and a range bound that cannot be materialized refuses with a
   catchable OverflowError instead of OOM/hang. Its lazy-range direction
-  (`r = range(2**100); r[0]` answers `0 1`) landed 2026-12-10: a range value
-  carries start/stop/step, so indexing is lazy and only `list(range(...))`
-  of an unmaterializable count refuses.
+  (`r = range(2**100); r[0]`) is still open, `CODEGEN_bignum_coercion_site_gaps`.
   `CODEGEN_unmarked_param_bignum_cmp` (an unannotated param receiving a
   bignum is never marked; ordering compares run on the box pointer),
   `CODEGEN_huge_int_literals_wrap_at_parse` (bare out-of-int64 literals

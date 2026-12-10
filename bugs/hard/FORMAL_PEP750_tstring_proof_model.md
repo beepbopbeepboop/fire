@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part5, FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
+SPLIT: none open (parts 1, 3 and 4 landed on arm64; part2, the x86_64 constructor tie for the field-less shape, lands with the x86 tie commit and its doc is deleted). The with-field x86 tie is still in Remaining below; see the last Status entry.
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -475,18 +475,6 @@ shape's chain theorem is Lean-checked, but the with-field FULL arm64 file is
 blocked by the separately-filed two-out-of-image-calls limit, so the
 refusal-guard-is-honest clause still governs that one shape's full file.
 
-**Status of the Done-when as of the seventh round**: MET, on its own words.
-The arm64 PARTIAL above is stale: the two-out-of-image-calls limit was lifted
-(4bc6a8084), and layer 6 of
-`test_a_tstring_value_proof_states_the_built_template` generates the
-with-field FULL arm64 file and Lean-checks it with 0 sorries — both shapes
-full-filed. x86_64 keeps ✓ as measured in the fifth round (full proof, the
-model term is the Template); its with-field MACHINE-side tie is part5, breadth
-beyond the Done-when's words, which ask for the generated proof and the model
-term, not the machine tie on both architectures. The refusal test is replaced ✓.
-The doc stays open for the remainder the parts do not carry (the seventh
-round's Status entry lists them with their blockers), not for its Done-when.
-
 ### 2026-12-09 (sixth round): replanned into easy parts
 
 This doc is at `hard`, which the pool cannot serve, so the remaining work is
@@ -530,66 +518,3 @@ Still open here: the x86_64 mirror of these reads (x86_64 still refuses every
 Template field read by name, with the same text, so the refusal rows agree);
 `print(t)`; `.conversion` and `.format_spec` stay refused on both architectures.
 The proof generator's member refusal is unchanged.
-
-### 2026-12-10 (seventh round): replanned again — parts 5, 6, 7 carry the remaining work
-
-Parts 1-4 all landed and their docs are deleted (1: UTF-8 byte pinning,
-0c68f4f8c; 2: the field-less x86 tie, 3c6440635; 3+4: the arm64 member reads,
-900a428c2). The previous SPLIT line said "none open" while naming the
-with-field x86 tie as remaining; this round parts the rest of the open work
-into three easy docs (see the SPLIT line at the top), each with its own
-runnable Done-when test, and records the unparted remainder with the blockers
-measured this round.
-
-The parts:
-- `-part5`: the x86_64 WITH-FIELD machine-side tie — the previous SPLIT
-  line's remaining item. Measured: every piece it needs exists — the
-  `CtorReturnX86` / `InterpolationNewReturnsX86` / `TemplateNewReturnsX86`
-  contracts (lib/X86.lean L3856-3888, System V `x86CallView`), `x86_exec_go_exit`
-  and its step lemmas (L3560-3605), the `<fn>_code` def the x86 generator
-  emits (formal/x86_64_proof_gen.py L97), and the shared site gating
-  (`arm64_proof_gen._template_chain_sites`, L17890). What is missing is only
-  the renderer: `_gen_template_post_extern_chains_x86` (L789) gives sites with
-  interps a NOTE. The arm64 `_template_chain_text` (L17977) is the shape to
-  mirror; states are binders because x86 emits no `<fn>_pre_<i>` defs (the
-  field-less tie's own docstring, L828-832, says so). Its Done-when Lean-checks
-  the with-field x86 file at the field-less test's two trust-boundary sorries.
-- `-part6`: the x86_64 MIRROR of the arm64 member reads (900a428c2):
-  `t.strings[i]`, `t.interpolations[i].value`, `.expression`. x86 refuses
-  every Template field read by name today (the two "arm64 twin" refusal arms,
-  formal/x86_64_codegen.py L8070 and L10000); the part routes the five
-  answered tstring rows through the both-arch runner and mirrors arm64's
-  acceptance set exactly, in both directions.
-- `-part7`: the `.format_spec` read on both architectures — the `char *` at
-  offset 24, the same shape as `.expression` (arm64 extends the 900a428c2
-  loader; x86 rides part6's mirrored loader, so part7 depends on part6 for its
-  x86 half). Replaces the `tstring_member_format_spec_is_refused` row with a
-  build row; `.conversion` stays refused (below).
-
-NOT parted, with the blockers measured this round (host CPython 3.15.2, so
-the next round does not re-derive them):
-- `.conversion` reads: CPython gives `None` for `{n}` and the single-char
-  string `'r'` for `{n!r}` (conversion is `!conv`; measured: `t"n={n:r}"`
-  puts `'r'` in format_spec and leaves conversion `None`), and the
-  interpreter matches (prints `None` / `r`). The C struct holds ONE char byte
-  at offset 16 (0 = none) with no NUL-terminated string behind it, so a
-  CPython-matching read is a run-time None-or-str choice the word flow cannot
-  statically type — a semantics decision plus a small emitter program, not a
-  field-read extension. Not easy-sized; a decision is needed first.
-- `print(t)` repr walk: CPython renders
-  `Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', None, ''),))`
-  — per-type value reprs, quoted string chunks with escapes, the
-  None-or-char conversion union. A rendering program on the emitters, not a
-  field read; the sixth round left it unparted and this round agrees.
-- The proof generator's member refusal: a proof stating `t.strings[0]` needs
-  a heap-read model domain — the strings array holds `strdup` copies at
-  run-time-allocated addresses, which `TemplateAt` pins as memory predicates,
-  not static words, and the `UInt64` word flow has no heap-read term.
-  Research-scale Lean work, not easy-sized.
-- Typed/nested-binding breadth: the chain gates refuse non-dead-top-level
-  bindings by design ("no chain is emitted rather than one mapped by
-  guesswork", `_template_chain_sites`); widening them is the same breadth
-  question, not a part.
-- The ELF runtime container stays filed on its own at
-  bugs/hard/FORMAL_elf_runtime_not_built.md, not as a part (container
-  program), as the sixth round decided.

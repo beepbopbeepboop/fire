@@ -708,35 +708,6 @@ recurs, capture `log show --predicate 'process == "kernel"'` for the minute of t
    registry/address reuse), so its first step is the arena and the `free` dispatch with collection disabled and
    `test_runtime_diff.py` / the bootstrap byte-identity check green, then collection behind an env switch.
 
-## Status 2026-12-10b (the self-hosted compiler runs: 155 of 293 corpus programs byte-identical)
-
-`fire.py build fire.py` now links in link mode (12 min warm, 27 MB `mojoc`) and the binary compiles.
-The measurement is `--dump-full` of each program in `tools/pydiff_ok.txt` by the binary against
-`python3 fire.py --dump-full`, `cmp` on the `.ci` (run from a directory that does NOT contain the
-program: the binary's `_SELFHOST_DIR` is its cwd, so a program beside it is taken for compiler source).
-Series: 8 same -> 17 -> **155 same / 110 differ / 28 crash** (293 programs).
-
-Fixed on the way (each found by a 3-line program, not the closure): `-fgimple` externs spelled with the
-definer's class in a shared translation unit (`module_gen`, `funcs_shared._upgrade_home_struct_*`);
-`--emit`/`--sanitize` erased-None (`fire.py`, `driver.py`); `_generator_api_for_call` result tested
-`is not None` (a plain call took the generator path); the constant folder's boxed None became the
-literal `NoneLL` (`_const_int_fold_text`); the type solver read `STy` fields through the dynamic
-getattr table (typed returns/params in `mojo/tsolve`, `Solution.prog: Program`).
-
-Remaining, measured on the 155/110/28 run: crashes `AttributeError: bit_length` x13, `copy.deepcopy`
-not compiled in x4, `tsolve: no fixpoint` x3, `object is not subscriptable` x1. Smallest diffs (2-6
-lines) are all the `Type` wall below.
-
-**The `Type` wall, tried again and reverted (commit 4f63488ff, reverted by 3fda802e8).** A NAME import
-`from mojo.ir.types import Type as _GirType` in `mojo/middle/types.py` + `emit_infra.py` (so `isinstance`
-is true) with typed `_tname/_tptr/_tstar` readers links fine, but EVERY program then segfaults at startup
-in `ast_rewriter_build_trie` (`_list_raw_push` on a string pointer) before any `Type` is touched: the new
-import changes module initialization order in the linked binary and an `ast_rewriter` global list is not
-initialised yet. So the next step is not more typing: either keep the import out of `types.py` (put the
-`isinstance` discriminator in a leaf module that nothing in the init chain depends on), or stop storing
-`Type` in `_actual_types` / `_elem_types` for the compiled path (they are declared `dict[str, str]`).
-Probe: `r.xs = []; r.xs.append(E(..)); print(r.xs[1].amount)` -> `_t.amount` where Python emits `_t->amount`.
-
 ## Status 2026-12-10 (the compiler closure compiles module by module: 90 of 90; the second bootstrap is not built yet)
 
 Measured with `fire.py dylib` semantics (`build_stdlib_dylib.build`, CAS-cached, one module per

@@ -11,7 +11,7 @@ backend's heap list layout (see formal/hostmods/heap.mojo).
 # ── the admitted contracts ────────────────────────────────────────────────
 
 ADMITTED_EXIT_STATUS = 125
-"""The status an admitted call exits with; `formal/hostmods/subprocess.mojo` says why. 125 is INSIDE 0..255 and no exit code can be outside it, so this is a RESERVED nonzero status and the diagnostic on stdout is the channel that says "refused", not the number."""
+"""The status an admitted call exits with."""
 
 def _admitted(what: str) -> int:
     """Refuse to answer, naming the contract that would have to be trusted."""

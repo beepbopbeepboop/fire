@@ -395,19 +395,10 @@ struct RunRequest:
 
 struct CompletedProcess:
     """`subprocess.CompletedProcess` — one field here so `.returncode` is a
-    field access through a one-field struct (the receiver IS its field).
-
-    The constructor declares CPython's full signature, `(args, returncode,
-    stdout=None, stderr=None)`: the compiler binds a keyword to the parameter it
-    NAMES and refuses one that names nothing, so a constructor that declared only
-    `returncode` failed the build of every `CompletedProcess(..., stdout=...)`
-    call (`test_formal_admitted.py`'s `subprocess` group).  `args`, `stdout` and
-    `stderr` are accepted and not stored: none of them is a word in this model,
-    and `returncode` is the only field CPython's `.returncode` reads.
-    """
+    field access through a one-field struct (the receiver IS its field)."""
     var returncode: int
 
-    def __init__(self, args, returncode: int, stdout=0, stderr=0):
+    def __init__(self, returncode: int):
         self.returncode = returncode
 
 def completed_process_returncode(status: CompletedProcess) -> int:
@@ -525,7 +516,7 @@ def run(args, capture_output=0, text=0, timeout=0, check=0, input=0, cwd="",
     incoming arguments (8 in registers, rest on stack for ARM64).
     """
     rc = _admitted("subprocess.run")
-    return CompletedProcess(args, rc)
+    return CompletedProcess(rc)
 
 @admitted("the child's exit status word: 0..255 for a normal exit, or -N for a death by signal N; a non-zero status is returned rather than raised")
 def call(args, timeout=0, cwd="", env="", shell=0) -> int:

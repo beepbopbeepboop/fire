@@ -73,7 +73,7 @@ from mojo.middle.exprtypes import module_qualifier
 # again through `sys.modules[__name__]`, which the compiled compiler has no
 # `modules` attribute for: every compile in the self-hosted binary died with
 # `AttributeError: modules` before emitting anything.
-from mojo.middle.literal_bindings import binding_index, scope_index, unique_literal_value
+from mojo.middle.literal_bindings import binding_index, unique_literal_value
 _ENV = 'MOJO_CORO'
 _MODE = 'stackswitch'
 _OLD_MODE = 'cpp'
@@ -7602,7 +7602,7 @@ def _lower_callable_choices(stmts: list) -> None:
                 fs = good[nm]
                 branches = []
                 for k, fname in enumerate(fs):
-                    loop = _deep_copy_stmt(st)
+                    loop = _copy.deepcopy(st)
                     loop.iterable.func = N.IdentExpr(name=fname, line=st.line, col=st.col)
                     branches.append(loop)
                 chain = branches[-1:]
@@ -7621,22 +7621,6 @@ def _lower_callable_choices(stmts: list) -> None:
         elif isinstance(st, N.StructDef):
             for m in (getattr(st, 'methods', None) or []):
                 _rewrite_fn(m)
-
-
-def _is_str_capture(name: str, outer, outer_idx: dict) -> bool:
-    """Is the enclosing name `name` a str, so that a moved generator must take
-    it as a `str` parameter? Either an annotated `str` parameter of `outer`, or
-    a local whose ONE binder in `outer`'s scope is a string literal
-    (`label = "L"` / `var label = "L"`, the same single-binder rule
-    `literal_bindings.unique_literal_value` applies everywhere else). Any
-    other capture keeps the `object` parameter it always had: typing a str
-    capture as `object` made the caller pass the raw pointer and the moved
-    body read it as an integer (a silent garbage print)."""
-    for _pn, _pa in outer.params:
-        if _pn.lstrip('*') == name:
-            return _pa in _STRING_ANNS
-    val = unique_literal_value(name, outer_idx, {})
-    return isinstance(val, N.StringLiteral) and not val.is_bytes
 
 
 def _evidently_int_name(name: str, body: list) -> bool:
@@ -7769,7 +7753,7 @@ def _lower_escaping_generators(stmts: list) -> None:
             for _d in _descendants(_st.name):
                 if any(getattr(_dm, 'name', None) == _m.name for _dm in (_d.methods or [])):
                     continue
-                _d.methods.append(_deep_copy_stmt(_m))
+                _d.methods.append(_copy.deepcopy(_m))
     for _st in stmts:
         if isinstance(_st, N.FunctionDef):
             owners.append((_st, None))
@@ -7931,7 +7915,6 @@ def _lower_escaping_generators(stmts: list) -> None:
         for st in outer.body:
             if not (isinstance(st, N.FunctionDef) and st.name in cand):
                 _direct_calls(st, False)
-        outer_idx = scope_index(outer)
         for nm, c in cand.items():
             inner = c['node']
             caps = c['caps']
@@ -7962,8 +7945,6 @@ def _lower_escaping_generators(stmts: list) -> None:
                     gen_def.params.append(('__esc_self', owner_struct))
                 elif _evidently_int_name(cn, inner.body):
                     gen_def.params.append((cn, None))
-                elif _is_str_capture(cn, outer, outer_idx):
-                    gen_def.params.append((cn, 'str'))
                 else:
                     gen_def.params.append((cn, 'object'))
             gen_def.params.extend(_dyn)

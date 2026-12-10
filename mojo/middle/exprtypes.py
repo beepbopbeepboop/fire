@@ -1373,24 +1373,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 # function — an undecodable C declaration, refused only as
                 # a g++ syntax error).
                 return 'int64_t'
-            _ct = known[e.func.name]
-            if _is_known_struct_ptr_ctype(_ct, known_structs):
-                # An INSTANCE call (`d(foo)` on a `Dec *` local): the
-                # value is `__call__`'s return, exactly as the
-                # MemberExpr-method branch below types `d.__call__(foo)`
-                # and the SubscriptExpr branch types `obj[k]` by
-                # `__getitem__` — never the receiver's own type, which
-                # typed `decorated = d(foo)` as `Dec *` and refused the
-                # later await of the returned closure. Unresolvable
-                # here (no method-return registry, or no `__call__`
-                # return recorded): None, the conservative answer this
-                # function documents, not a guess.
-                if method_return_types is not None:
-                    _rt = method_return_types.get(f'{_base_ctype(_ct)}___call__')
-                    if TypeLattice.is_py_scalar(_rt) or _is_known_struct_ptr_ctype(_rt, known_structs):
-                        return _rt
-                return None
-            return _ct
+            return known[e.func.name]
         if fn_return_types is not None:
             _frt = fn_return_types.get(e.func.name)
             if isinstance(_frt, str) and (TypeLattice.is_boxable(_frt) or (TypeLattice.ends_in_star(_frt) and known_structs is not None and (_base_ctype(_frt) in known_structs))):
@@ -2312,23 +2295,6 @@ def _dict_literal_spread_operand(key_expr):
     return None
 
 
-def _is_dict_spread_pair(key_expr) -> bool:
-    """True when a dict-literal pair is a `**spread` pair.
-
-    The DECISION half of `_dict_literal_spread_operand`, as a real bool. The
-    operand helper returns None for an ordinary pair, and `is None` / `is not
-    None` on that return is not reliable on the self-hosted path: the erased
-    None comes back as the word 0 and tests the wrong way, so every ordinary
-    `{k: v}` pair was skipped as a spread (dict value types were never
-    sampled, and `{"a": "x"}` lowered to an empty dict plus a bogus
-    `mojo_dict_update(d, NULL)` -- `containers/22_dict_setdefault_update.py`).
-    Callers that only need the yes/no ask this instead.
-    """
-    if isinstance(key_expr, UnaryOp) and key_expr.op == '**':
-        return True
-    return False
-
-
 def dict_value_kind(gen, node):
     """The kind a dict VALUE node stores under, or None when the node does not say.
 
@@ -2411,7 +2377,7 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
     it recorded `int64_t` for a dict whose real values are strings.
     """
     for _pair in (pairs or ()):
-        if _is_dict_spread_pair(_pair[0]):
+        if _dict_literal_spread_operand(_pair[0]) is not None:
             continue
         _vt = _elem_name(gen._quick_type(_pair[1]))
         if _vt in _FLOAT_TYPES:
@@ -2456,7 +2422,7 @@ def dict_literal_val_ctype(gen, pairs) -> str:
     kind = None
     saw_none = False
     for _pair in (pairs or ()):
-        if _is_dict_spread_pair(_pair[0]):
+        if _dict_literal_spread_operand(_pair[0]) is not None:
             continue
         _vk = dict_value_kind(gen, _pair[1])
         if _vk == 'none':
