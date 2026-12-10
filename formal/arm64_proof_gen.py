@@ -17117,6 +17117,11 @@ def generate_arm64_proof(prog, code, info) -> str:
         _template_chains = _gen_template_post_extern_chains(
             func_name, code, base_addr, extern_calls, fn, tc, _vscope,
             _tpl_func_entry, _tpl_func_end)
+    # The section, pre-spaced: empty for every program without a chain, so
+    # the generated file stays BYTE-IDENTICAL for them — the verdict cache
+    # is content-addressed, and "inert elsewhere" has to mean the bytes are
+    # the same bytes, not "the same theorems with two more blank lines".
+    _template_section = ("\n" + _template_chains + "\n") if _template_chains else ""
 
     # **The decode lemmas cover the EXECUTABLE region only, not the string
     # data.**  `_exec_code_limit` is that boundary and its docstring carries the
@@ -17640,9 +17645,7 @@ set_option linter.unusedVariables false
 {code_defs}
 
 {run_test}
-
-{_template_chains}
-
+{_template_section}
 /-- Per-instruction decode lemmas: each address decodes to the emitted word. -/
 {decode_lemmas}
 
