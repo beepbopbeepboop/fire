@@ -102,12 +102,29 @@ class WordFacts:
 
     # ── records ───────────────────────────────────────────────────────────
     def _info(self, name, create: bool):
-        """The record for `name`, or None. Reads do not create one: a temp no
-        writer has described is Plain by absence, and the per-function record
-        map must not grow with every name a predicate happens to ask about."""
-        _rec = self._values.get(name)
-        if _rec is None and create:
-            _rec = ValueInfo()
+        """The record for `name`. Never None.
+
+        Reads do not create one: a temp no writer has described is Plain by
+        absence, and the per-function record map must not grow with every name
+        a predicate happens to ask about. An absent name's read answer is a
+        FRESH Plain record (kind PLAIN, no flags), which every predicate
+        already answers as "no fact" -- so the predicates test flags directly
+        and never `is None`.
+
+        This used to be `self._values.get(name)` followed by `if _rec is None`.
+        In the self-hosted compiled compiler a `.get()` miss is the truthy
+        None box, not None, so `_rec is None` was False and the predicate read
+        the flags of a garbage record: `has_slot_kinds` answered True for
+        names that never had a kind row (funcs/27: `print(tagged(...))` went
+        to `mojo_repr_list_kinds`), and `mark_slot_kinds(name)` with create
+        wrote into that garbage instead of creating the record (classes/20:
+        `titles = [e.title() for e in staff]` lost its kind mark and printed
+        through `_mojo_repr_list`). Presence test, then indexed read, never
+        `.get()` plus `is None`."""
+        if name in self._values:
+            return self._values[name]
+        _rec = ValueInfo()
+        if create:
             self._values[name] = _rec
         return _rec
 
@@ -211,13 +228,12 @@ class WordFacts:
         `bind_tagged`, which is `BindBox` + the tag, not `is_tagged`)."""
         if src == dst:
             return
-        _s = self._info(src, False)
-        if _s is None:
+        # An absent source carries nothing: return before the destination
+        # record is created, as the None test did. Presence, not `is None`.
+        if src not in self._values:
             return
-        _d = self._info(dst, False)
-        if _d is None:
-            _d = ValueInfo()
-            self._values[dst] = _d
+        _s = self._values[src]
+        _d = self._info(dst, True)
         if _s.kind == KIND_INT:
             if _d.kind == KIND_PLAIN or _d.kind == KIND_ERASED:
                 _d.kind = KIND_INT

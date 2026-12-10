@@ -6338,11 +6338,11 @@ _LITERAL_KIND_CLONE_CTYPE = {
 
 
 def _literal_arg_kind(a):
-    """The container-or-str-or-none kind a call argument PROVABLY is, or None.
+    """The container-or-str-or-none kind a call argument PROVABLY is, or '?'.
 
     Only literals qualify: ``None`` is ``none``, a string literal is ``str``,
     and a list/tuple, dict or set display is its container. Anything else (a
-    name, a call, a number) is None, and a call site whose argument is None
+    name, a call, a number) is '?', and a call site whose argument is '?'
     blocks the clone pass for its function, so the existing behaviour stands
     for it.
     """
@@ -6358,7 +6358,13 @@ def _literal_arg_kind(a):
         return 'dict'
     if isinstance(a, gimple_ctypes.SetExpr):
         return 'set'
-    return None
+    # Not a literal: the str sentinel '?', never Python None. The self-hosted
+    # compiler erases an untyped None to the word 0, so `kind is None` on a
+    # value read back out of `_per_call` is False there and a non-literal
+    # argument counted as a kind of its own (funcs/36: `fib(n, memo)` vs
+    # `fib(5, {})` cloned `fib` as `fib_as_dict`/`fib_as_0`). Callers test
+    # `_as_str(kind) == '?'`.
+    return '?'
 
 
 def _gmi_specialize_literal_kind_clones(stmts: list) -> list:
@@ -6453,7 +6459,7 @@ def _gmi_specialize_literal_kind_clones(stmts: list) -> list:
             _kinds = set()
             _unknown = False
             for _row in _per_call:
-                if _row[_pi] is None:
+                if _as_str(_row[_pi]) == '?':
                     _unknown = True
                     break
                 _kinds.add(_row[_pi])

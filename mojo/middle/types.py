@@ -202,12 +202,14 @@ def _elem_name(elem) -> str:
     spelling-defaulted scope merge, or a `Type`-unaware AST literal. `.name`
     is the exact inverse of `type_named` for the spellings the tables hold,
     so every text edge takes this rather than guessing."""
-    if isinstance(elem, gir_types.Type):
-        # Typed view: `elem.name` on the untyped parameter is a dynamic getattr, which hands back the
-        # field's BOX in the compiled compiler -- the box pointer read as this `str` was garbage
-        # ("Z\x03(") and `_actual_types[t] = elem` then lost a list element's struct type.
-        _et: gir_types.Type = elem
-        return _as_str(_et.name)
+    # The Type test and the `.name` read both live in mojo/ir/types.py, where
+    # `Type` is a bare name (see `type_spelling_of`). Doing the isinstance here
+    # as `gir_types.Type` made it False in the self-hosted compiler, and the
+    # Type object then went down the text path below and came out as the box
+    # pointer read as a string ("Z(" in a lambda's parameter list).
+    _sp = gir_types.type_spelling_of(elem)
+    if _sp:
+        return _sp
     return _as_str(elem)
 
 
