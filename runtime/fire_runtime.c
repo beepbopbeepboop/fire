@@ -3058,6 +3058,27 @@ int64_t mojo_box_from_bytes(void *b)
     return (int64_t)(uintptr_t)bx;
 }
 
+/* A struct instance in a TAGGED word: kind 'o', bits = the instance pointer. The
+ * consumer's class-pattern test and attribute reads go through
+ * mojo_box_ptr_word; the box itself is never dereferenced as a struct. */
+int64_t mojo_box_from_ptr(int64_t p)
+{
+    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
+    if (!bx) return p;
+    bx->magic = MOJO_BOX_MAGIC;
+    bx->bits = p;
+    bx->kind = 'o';
+    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
+    return (int64_t)(uintptr_t)bx;
+}
+
+int64_t mojo_box_ptr_word(int64_t w)
+{
+    if (!mojo_is_boxed(w)) return w;
+    MojoBox *bx = (MojoBox *)(intptr_t)w;
+    return bx->kind == 'o' ? bx->bits : w;
+}
+
 /* None in a TAGGED word (a generator that yields None beside values, read by a
  * for loop): the one kind-'n' box, allocated once and shared, so a generator
  * yielding None in a loop does not grow the box registry per yield.
@@ -14689,6 +14710,28 @@ char *mojo_str(void *obj) {
     /* Treat as small integer and convert */
     snprintf(buffer, sizeof(buffer), "%" PRIdPTR, val);
     return buffer;
+}
+
+char *mojo_str_word(void *obj) {
+    /* The word renderer a compiled generator/coroutine body's f-string and
+     * `%`-format lowering uses for a value whose C type is the untyped
+     * int64_t word. Such a word is EITHER a small int or a pointer-sized
+     * string/box, and mojo_str() already reads both of those.
+     *
+     * The one value it reads WRONG is the int 0: `obj == NULL` answers
+     * "None", because mojo_str's top arm reserves NULL for the None
+     * rendering. In this body model an int64_t word's 0 is not None —
+     * `print()` of the same word compiles to `printf("%lld", ...)` and says
+     * 0, and a None LITERAL is answered "None" by the compiler before this
+     * renderer is reached. So 0 is the integer zero here.
+     *
+     * Without this split, every zero int interpolated into a generator's
+     * f-string printed "None"; a blanket "int64_t means int" change instead
+     * broke the pointer words (a captured `name: String` is passed as its
+     * pointer's bits), so the choice has to be made at RUN time from the
+     * value, as mojo_str does. */
+    if (obj == NULL) return mojo_str_from_int(0);
+    return mojo_str(obj);
 }
 
 char *mojo_repr_int(int64_t obj) {

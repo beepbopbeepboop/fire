@@ -2106,9 +2106,16 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
     # A plain `yield <value>` makes this False — a generator that really
     # mixes scalars and tuples still refuses below.
     _word_only = False
+    # True once two DIFFERENT struct-pointer yields have joined into the tagged
+    # word (see the struct-join arm below). From then on EVERY yield must be a
+    # struct pointer: a bare, None or scalar yield would otherwise match the
+    # 'int64_t' sentinel by equality and be read as a struct word.
+    _struct_join = False
     for n in _walk_own_body(fn.body):
         if isinstance(n, YieldExpr):
             if n.value is None:
+                if _struct_join:
+                    return None
                 if ctype is None:
                     ctype = 'int64_t'
                 continue
@@ -2134,11 +2141,25 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             # must be decided by real types from here on (see the
             # `_word_only` declaration above).
             _word_only = False
+            if _struct_join:
+                if not _is_known_struct_ptr(t, known_structs):
+                    return None
+                continue
             if ctype is None:
                 ctype = t
             elif ctype != t:
                 if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
+                if (_is_known_struct_ptr(ctype, known_structs)
+                        and _is_known_struct_ptr(t, known_structs)):
+                    # Two DIFFERENT struct pointers (`yield Table(..)` beside
+                    # `yield Section(..)`): no single C pointer type holds both,
+                    # so the promise becomes the TAGGED word. Each site is boxed
+                    # by its struct (cpp_async._cpp_tag_struct_yield_sites) and
+                    # the consumer reads the word through a class pattern.
+                    ctype = 'int64_t'
+                    _struct_join = True
+                    continue
                 if TypeLattice.is_cstr(ctype) or TypeLattice.is_cstr(t):
                     # Widen to the common `char *` representation ONLY when
                     # both sides are pointer-shaped — which is all the
@@ -2242,13 +2263,20 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             # async unit's value-ctype walk came back None and the whole
             # function was refused.
             t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-            if t is None:
+            if t is None or _struct_join:
                 return None
             if ctype is None:
                 ctype = t
             elif ctype != t:
                 return None
     return ctype
+
+
+def _is_known_struct_ptr(ct, known_structs) -> bool:
+    """True when `ct` is a pointer to a user struct of this module (`Table *`).
+    Used by the yield join to recognise the one pointer join it can tag."""
+    return (bool(known_structs) and isinstance(ct, str) and ct.endswith(' *')
+            and ct[:-2] in known_structs)
 
 def _dict_literal_spread_operand(key_expr):
     """The mapping a `**expr` pair spreads, or None if this pair is not one.
