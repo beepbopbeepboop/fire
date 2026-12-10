@@ -58,10 +58,27 @@ Output identical to `python3 main.py`: `a`, `b`, `<empty>`, exit 0.
 Not the erased-return change: this branch had no method adoption in effect (`ledger` summary `adopted=0`),
 and the crash is with a `str` item list as well as a mixed one.
 
-## Next step
+## Status (2026-12-10, root cause localized; not yet fixed)
 
-Read the generated C for `a.py`'s module-level code when the class is imported (`fire.py build` with the
-dump flag for the `.ci`/`.c` of `a`), find which emitter produces `mojo_set_add_str` in `_toplevel` (likely a
-class-body or default-argument set/dict literal being hoisted into the importer's `_toplevel`), and fix the
-emitter so the import's module initialisation is emitted in the definer's unit. Quick test: a `test_import_*`
-case with this two-file shape added next to the existing import tests.
+The `mojo_set_add_str` in `_toplevel` is not a set literal being hoisted. It is the method NAME `add`:
+
+- Probe `.tmp/probe2` (same as above with `add` renamed to `push`) builds and prints `a`, `2`, `<empty>`,
+  exit 0, which matches `python3 main.py`. So the abort is specific to a method named `add` on an imported
+  class instance.
+- `fire.py --dump main.py` (single-unit form) shows the cause. `q = a.Queue()` lowers to an `int64_t`
+  (`_t5 = _t4`, the module-marker word), and `q.add("a")` then reaches the int-word receiver arm of
+  `emit_methods._lmc_scalar_receiver`: `method in ('add', 'discard')` coerces the receiver to `MojoSet *`
+  (emit_methods.py ~6745-6748) and emits `mojo_set_add_str` on it. The rename works only because `push` is
+  not in that method list and falls through to the dynamic `_mojo_dispatch_getattr` path.
+- So the defect is the TYPE of `a.Queue()`: an imported class constructor reached through a module attribute
+  is typed as a scalar word, not as `Queue *`. Any name in that int-word method list (`add`, `get`, `append`,
+  `pop`, `copy`, `count`, ...) on such a receiver is then misdispatched to a container.
+
+Next step (not started): (1) in the BUILD path (not `--dump`), read the C that `a.Queue()` lowers to and find
+where its return ctype is decided (the module-attribute call, `resolve_module_attr_ref` / the marker fallback in
+`emit_methods`); the fix is to type a constructor of a compiled local class as its struct pointer, from the
+definer's `StructDef`. (2) Quick test: a `test_import_*` case with `class Queue` in `a.py` and `q.add("a")` in
+`main.py`, expecting output equal to python's. Before the fix it aborts with exit 134.
+
+Also still to check: whether the int-word dispatch list in `_lmc_scalar_receiver` should coerce a word receiver
+to a container at all when the receiver is a known struct pointer's word (a second, independent defect).

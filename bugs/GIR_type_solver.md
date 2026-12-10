@@ -747,3 +747,13 @@ until then each stage has its own acceptance, in order:
   doc; (b) then build step 4 (importer marks an imported `Cls.m` whose definer body is in the definer's
   `_mixed_return_bodies` set, via the `register_module_member_value` pattern, keyed by the C symbol); (c) then steps
   1-3 in the same commit as the `ErasedMethodCrossModule` test. Quick test for (b) and (c) is the two-module probe above.
+- 2026-12-10 (S3 methods, round 3: the blocker's root cause localized; no solver code landed). The recommended
+  first item, "fix the import abort", was re-probed. The abort is NOT a set literal hoisted from `a.py`. It is
+  triggered by the method NAME `add`: with `add` renamed to `push` the same two-module program builds and prints
+  python's output (`.tmp/probe2`). The cause is that `q = a.Queue()` is typed as a scalar word (the module-marker
+  `int64_t`), so `q.add(...)` takes the int-word receiver arm and coerces `q` to `MojoSet *`. The full write-up,
+  with the next step, is in `bugs/CODEGEN_imported_class_import_bad_free_at_toplevel.md` (Status).
+  Consequence for this doc, unchanged: steps 1-3 (erasure) still need step 4 (importer side) in the same round,
+  and the cross-module test must not use a method named `add`/`get`/`pop`/`count`/`copy` (those reach the int-word
+  dispatch list) until the constructor typing in the CODEGEN doc is fixed. The `ErasedMethodCrossModule` probe
+  should use `push`/`take`. The rest of the step-4 plan stands.
