@@ -383,6 +383,52 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
         'the receiver LAND doc no longer names the bug by its symptom'
 
 
+def test_gate_doc_refs_af228_gains_are_retargeted():
+    """The gate filing at af228f61dd (last working a919d90d6d, first bad
+    66987893e7 -- the segment aa38ff597 fixed; the job went red AGAIN after
+    that re-enable, on two gains, each a citation of a doc deleted with its
+    fix --
+      * the two-path disjunction doc was deleted by 41ec1df3b, which did not
+        regenerate `bugs/OPEN_WORK.md`, so the derived index kept its row
+        (and the index's other added docs were likewise missing -- the fix
+        is `formal_doc_index.py --write`, not a hand-dropped row); and
+      * the stale-GATE-doc deletion 58eee558d removed the ratchet-over-
+        baseline doc that the mod-8 LAND doc's integrator-written Status
+        entry had named as a conflicting file, by its `bugs/` path.
+    The OPEN_WORK row is gone with the regenerated index, and the LAND
+    entry now names the bug and its deleting commit instead of the path.
+    This pin asserts the citing texts themselves so raising a baseline
+    ceiling cannot mask a reintroduced citation; the deleted stems are
+    assembled below so this file does not itself become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the af228 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    disj = 'FORMAL_arm64_disjunction_over_conditional_out_of_image_calls'
+    with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
+        open_work = f.read()
+    assert 'bugs/' + disj + '.md' not in open_work, \
+        'the open-work index cites the deleted disjunction doc by path again'
+    assert disj + '.md' not in open_work, \
+        'the open-work index cites the deleted disjunction doc again'
+    gate_stem = 'GATE_dangling_doc_refs_ratchet_over_baseline'
+    land8 = os.path.join(
+        HERE, 'bugs', 'LAND-formal-pep750-tstring-proof-mod-8' + '.md')
+    assert os.path.exists(land8), \
+        'the mod-8 LAND doc is gone; its decision is still open, so the ' \
+        'citation should have been retargeted, not the doc deleted'
+    with open(land8, encoding='utf-8') as f:
+        land8_text = f.read()
+    assert gate_stem + '.md' not in land8_text, \
+        'the mod-8 LAND doc cites the deleted GATE doc again'
+    assert 'bugs/' + gate_stem not in land8_text, \
+        'the mod-8 LAND doc cites the deleted GATE doc by path again'
+    assert '58eee558d' in land8_text, \
+        'the mod-8 LAND doc no longer names the deleting commit'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -397,4 +443,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_svc_and_gpu_citations_are_retargeted()
     test_gate_doc_refs_2026_12_09_gain_is_retargeted()
     test_gate_doc_refs_c57b6813_gains_are_retargeted()
+    test_gate_doc_refs_af228_gains_are_retargeted()
     print('regression: PASS')

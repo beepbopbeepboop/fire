@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-10 05:28:41: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 43 behind it; task started 2026-12-10 04:47:47)
   Branch: work/bug-land-formal-pep750-tstring-proof-mod-8
-  Conflicting files: bugs/GATE_dangling_doc_refs_ratchet_over_baseline.md
+  Conflicting files: GATE_dangling_doc_refs_ratchet_over_baseline (deleted in 58eee558d, with its three citing files fixed)
