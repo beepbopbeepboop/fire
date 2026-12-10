@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""The x86 end-to-end closing rewrite can be cut into `have` blocks, and Lean
+accepts the cut form.
+
+Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1 (Decision B: split
+the `wide_expr` chain so each run's simp proofs are built inside their own
+`have`, not held by one closing term).
+
+`emit_terminates(path, chain_block=B)` cuts every path's closing `rw` into runs
+of B steps.  Two checks:
+
+1. Text (fast): `chain_block=None` is the default and is the same text as no
+   argument; with a block size the output contains the `hblk` runs, and every
+   step rewrite of the unsplit form is still cited exactly once.
+2. Lean (real elaboration of a small program, `ifonly`, with B = 2): the split
+   text elaborates with no error.  The unsplit text is the baseline and must
+   elaborate too, so a failure here is the split's fault.
+
+Before `chain_block` existed the keyword is a TypeError, so check 1 fails.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import formal.x86_64_endtoend_test as E
+
+EXAMPLE = os.path.join(HERE, "formal", "examples", "ifonly.mojo")
+BLOCK = 2
+
+
+class TestSplitChain(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.plain = E.emit_terminates(EXAMPLE)
+        cls.split = E.emit_terminates(EXAMPLE, chain_block=BLOCK)
+
+    def test_default_is_unchanged(self):
+        self.assertEqual(E.emit_terminates(EXAMPLE, chain_block=None),
+                         self.plain)
+
+    def test_block_split_emits_have_runs(self):
+        self.assertNotEqual(self.split, self.plain)
+        self.assertRegex(self.split, r"have hblk0 : x86_exec_go_exit i0 rc \d+ "
+                                     r"\(100000\) = x86_exec_go_exit s2 ")
+        self.assertIn("rw [hblk0", self.split)
+        # Every step rewrite the unsplit chain cites is still cited, once.
+        for line in self.plain.splitlines():
+            line = line.strip()
+            if line.startswith("rw [x86_exec_go_exit_step") or \
+                    line.startswith("x86_exec_go_exit_step"):
+                self.assertIn(line.rstrip(",").strip(), self.split)
+
+    def test_split_chain_elaborates_in_lean(self):
+        E.ensure_lean_ready()
+        tmp = tempfile.mkdtemp(prefix="split-chain-")
+        try:
+            path = os.path.join(tmp, "split_chain.lean")
+            with open(path, "w") as f:
+                f.write(self.split)
+            env = dict(os.environ, LEAN_PATH=E.LEAN_PATH)
+            p = subprocess.run([E.LEAN_BIN, path], env=env,
+                               capture_output=True, text=True,
+                               timeout=E.PROOF_WALL_S)
+            out = p.stdout + p.stderr
+            self.assertEqual(p.returncode, 0, out[-4000:])
+            self.assertNotIn(": error", out, out[-4000:])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

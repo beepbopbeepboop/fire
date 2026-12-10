@@ -151,3 +151,39 @@ measurement is committed.
     integrator's one heavy `measure_proof_peaks.py wide_expr` run.
   - The doc is not deleted. The fit line is still 6554 MB and the record is
     7987 MB, so the bug is open.
+- 2026-12-10 (round 4, Decision B infrastructure landed; `wide_expr` NOT yet
+  split, peak NOT re-measured). Landed in `formal/x86_64_endtoend_test.py`:
+  - `_Rule(str)`: each walk step rule now records the two state names it runs
+    between (`before`, `after`). The state is NOT recoverable from the
+    step index: the walk's `k` is the global instruction index, not the path
+    depth (on `ifonly` the path has 25 rules at a leaf whose `k` is 29), so
+    `rules[j]` cannot be assumed to read `s_j`. Text-identical everywhere.
+  - `_emit_leaf_rw(emit, steps, tail, exit_addr, block)`: both leaf closers
+    (halt leaf, exit `node.addr`; step leaf, exit `0`) go through it.
+    `block=None` emits the old single `rw` byte for byte (checked: `ifonly`,
+    `condassign`, `both`, `multi_export` identical to HEAD).
+    `block=B` emits `have hblk<m> : x86_exec_go_exit <before> rc <E> (100000 - 1
+    … ) = x86_exec_go_exit <after> rc <E> (…) := by rw [...]` per run of B
+    steps, then `rw [hblk0, …, tail]`. The fuel literal must be parenthesised:
+    unparenthesised `x86_exec_go_exit s rc E 100000 - 1` parses as
+    `(x86_exec_go_exit …) - 1` (HSub on `Option X86State`, the first failure
+    seen).
+  - `emit_terminates(path, chain_block=None)`.
+  - Lean check (`test_formal_x86_endtoend_split_chain.py`, 3 tests, OK):
+    `ifonly` with `chain_block=2` elaborates in `lean` with 0 errors, the same
+    as the unsplit text (both under `memslot --gb 8`, peak 1.7 GB). Also
+    A standalone two-step `have` block with a literal fuel also elaborates.
+    `lib/*.olean` were built in this worktree by
+    `formal.lean.ensure_library` (untracked, not committed).
+  - Quick tests run: `test_formal_x86_endtoend_split_chain.py`,
+    `..._hval_cost_baseline.py`, `..._fork_hval.py`, `..._hmem_named_once.py`,
+    `test_formal_lean_proof_memory_ceiling.py`: all pass.
+  Still missing, in order: (1) pick the block size for `wide_expr` (B is
+  unmeasured; 16 is the doc's suggestion) and pass `chain_block` for it from
+  the `wide_expr` emission, in one commit with its `PINNED["wide_expr"]`
+  `chars` update (the text grows by the `have` lines); (2) the `wide_expr`
+  Lean elaboration of the split text, which is heavy and so belongs to the
+  integrator; (3) the heavy peak measurement
+  `python3 tools/measure_proof_peaks.py wide_expr` (integrator, alone under
+  memslot). Option A (hoisting the shared simp set) is still not done. The doc
+  stays open: the peak still says 7987 MB, which does not fit 6554 MB.
