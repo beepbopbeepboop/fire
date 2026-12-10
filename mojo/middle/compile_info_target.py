@@ -175,11 +175,14 @@ def nvidia_compile_info_refusals(stmts):
         if _callee_leaf(node.obj) != 'compile_info':
             continue
         pairs = _bracket_pairs(node)
-        target = None
+        # A vendor STRING, '' when the call names no NVIDIA descriptor: the compiled compiler
+        # cannot hold "a pair or None" in one local (a container joined with a null word).
+        vendor = ''
         for nm, val in pairs:
             if nm == 'target':
-                target = _target_of(val, imported)
-        if target is None or target[0] != 'nvidia':
+                _tgt = _target_of(val, imported)
+                vendor = _tgt[0] if _tgt is not None else ''
+        if vendor != 'nvidia':
             continue
         name = _kernel_name(pairs)
         if name is not None and name in kernels:
