@@ -1,5 +1,17 @@
 # CODEGEN: `globals()[name] = value` for a name the module never binds aborts the compiled analyzer
 
+**Status (2026-12-09, third round, worker `bug-codegen-globals-subscript-store-new-2`): the
+Done-when is met on a tree containing this branch and master's `c29b54a90`.** Measured:
+`python3 test_module_globals_compiled.py` 5/5 PASS on this branch (including
+`run-time globals() store of new names matches CPython`, the reproducer above). Then, in a
+scratch worktree with `c29b54a90` cherry-picked onto this branch (conflicts only in this doc
+and the deleted cache-name doc; the code merged cleanly),
+`python3 test_analyzer_build.py` exits 0: "analyzer.py builds and matches CPython (177 MB peak
+RSS)". **This branch does not contain `c29b54a90`, so this doc is NOT deleted here.** The
+integrator, landing on master, should `git rm bugs/CODEGEN_globals_subscript_store_new_module_global.md`
+and run `python3 tools/dangling_doc_refs.py --ratchet` in that landing commit (after
+`test_analyzer_build.py` passes on the integrated tree).
+
 **Status (2026-12-09, second round): the store, the read and `globals()`
 enumeration are fixed, including in an imported module. The compiled analyzer
 builds again (it did not, after the first overflow landing). The acceptance
