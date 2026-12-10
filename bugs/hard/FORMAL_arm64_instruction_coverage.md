@@ -1,3 +1,5 @@
+SPLIT: FORMAL_arm64_instruction_coverage-part1, FORMAL_arm64_instruction_coverage-part2, FORMAL_arm64_instruction_coverage-part3, FORMAL_arm64_instruction_coverage-part4
+
 # FORMAL: the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it
 
 **Status: Python side FIXED ON MASTER (`aca4f2bbf`); the regression pin is landed by the LAND/ADAPT decision on `work/fix-rescue-formal-arm64-instruction-coverage` (2026-12-09, cherry-pick `8cfafccf4` onto master `1a805c4d0`, extended to all ten entries). OPEN for the Lean closure check and the extend-option census.**
