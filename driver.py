@@ -84,8 +84,14 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
     def _client():
         cf, of = os.path.join(wd, 'client.c'), os.path.join(wd, 'client.o')
         open(cf, 'w').write(c_code)
-        subprocess.run([gcc, *objflags, '-c', '-o', of, cf], check=True,
-                       capture_output=True)
+        r = subprocess.run([gcc, *objflags, '-c', '-o', of, cf],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            # The compiler's own words, and the unit kept on disk: a bare
+            # CalledProcessError says only that gcc failed.
+            errs = [l for l in r.stderr.splitlines() if ': error:' in l]
+            raise BuildFailed(f"compiling the client unit {cf} failed:\n"
+                              + '\n'.join(errs[:20] or r.stderr.splitlines()[-20:]))
         return open(of, 'rb').read()
 
     client_o = cas.get_or_build(ckey, '.o', _client)[0]
