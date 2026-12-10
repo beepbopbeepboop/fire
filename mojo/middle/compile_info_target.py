@@ -62,7 +62,7 @@ def _callee_leaf(func):
     return None
 
 
-def _walk(root):
+def _cit_walk(root):
     """Every AST node under `root` (lists, tuples and dicts included)."""
     stack = [root]
     while stack:
@@ -169,7 +169,7 @@ def nvidia_compile_info_refusals(stmts):
         return []
     kernels = {st.name: st for st in stmts if isinstance(st, N.FunctionDef)}
     wanted = set()
-    for node in _walk(stmts):
+    for node in _cit_walk(stmts):
         if not isinstance(node, N.SubscriptExpr):
             continue
         if _callee_leaf(node.obj) != 'compile_info':

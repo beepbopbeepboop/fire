@@ -224,7 +224,7 @@ def _gmm_as_str(x) -> str:
     return x
 
 
-def _gmm_sms_key(struct_name, method) -> str:
+def _gmm_sms_key(struct_name: str, method: str) -> str:
     """Same-module `str`-returning wrapper around the imported `_sms_key`
     (the `_gmm_as_str` pattern — see its docstring). A module-level call to
     the IMPORTED `fire_compiler._sms_key` has its `-> str` return type go
