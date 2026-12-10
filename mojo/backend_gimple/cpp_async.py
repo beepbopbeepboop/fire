@@ -38,6 +38,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_names
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.calls_shared import _variadic_param_shape
 import mojo.ir.build as build
 from mojo.middle.types import _FOREIGN_CALLABLES
 import mojo.middle.solvers as gimple_solvers
@@ -3807,17 +3808,34 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # read in the enclosing scope (see `_callable_value_symbol`); the
     # runtime's bound-method dispatch (`mojo_fnptr_call_N` /
     # `mojo_dyn_call`) already calls `fn(self, args...)`, so no runtime
-    # change is needed. Mutating captures (threaded by pointer) and a
-    # variadic own signature (the arity the dispatcher would use is
-    # the call site's, not the packed pair `_start` takes) keep the
-    # bare `_start` value -- both already refuse/misbehave there today
-    # and neither is widened here.
+    # change is needed. Mutating captures (threaded by pointer) keep
+    # the bare `_start` value -- already refusing/misbehaving there
+    # today and not widened here.
+    #
+    # A VARIADIC own signature (`async def inner(*args, **kwds)`) is
+    # the exception that proves the rule above: generic dispatch feeds
+    # a bound method USER arguments positionally, but `_start` wants
+    # the PACKED pair, so `inner(20, 22)` through the word handed `20`
+    # to the `MojoList *` slot (contextlib inner part8). The word is
+    # therefore a `MojoVarargFn` instead: `_mojo_vararg_invoke` packs
+    # the tail itself and calls the trampoline
+    # `(env, fixed..., packed, k)` -- exactly the signature the
+    # trampoline already builds from `param_ctypes`. Detection reads
+    # the RAW `fn.params` names: `param_ctypes` strips the stars when
+    # it is built (`pn[1:]` / `pn[2:]`), so the previous guard here,
+    # which tested `param_ctypes` names for a leading `*`, could never
+    # fire. `n_fixed`/`kind` spell exactly as the GIMPLE path's lifted
+    # variadic lambda does (`emit_calls.py`): leading non-star
+    # parameters, then kind 0 (`*` only) / 1 (both) / 2 (`**` only).
+    # `_mojo_vararg_invoke` caps fixed parameters at 4, so a unit with
+    # more keeps today's bound-method emission rather than widening
+    # the runtime here.
     _own_n = len(param_ctypes) - len(extra_captures or [])
-    _own_variadic = False
-    for _opn, _oct in param_ctypes[:_own_n]:
-        if gimple_ctypes._as_str(_opn).startswith('*'):
-            _own_variadic = True
-    if extra_captures and not mut_capture_names and not _own_variadic:
+    _vararg_n_fixed, _vararg_kind = _variadic_param_shape(
+        [_pn for _pn, _pt in (fn.params or [])])
+    _own_variadic = _vararg_kind >= 0
+    _wrap_vararg = _own_variadic and _vararg_n_fixed <= 4
+    if extra_captures and not mut_capture_names and (not _own_variadic or _wrap_vararg):
         _env_t = f"{base}_closure_env"
         _cap_sig_parts = []
         _env_field_lines = []
@@ -3853,7 +3871,10 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         lines.append(f'extern "C" void *{base}_make_closure ({", ".join(_cap_sig_parts)}) {{')
         lines.append(f"    {_env_t} *_e = new {_env_t};")
         lines.extend(_cap_assign_lines)
-        lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
+        if _wrap_vararg:
+            lines.append(f"    return mojo_vararg_fn_new ((void *){base}_tramp, (void *)_e, {_vararg_n_fixed}, {_vararg_kind}, 1);")
+        else:
+            lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
         lines.append("}")
     return '\n'.join(render_lines(lines)), value_ctype, base, [ct for _, ct in param_ctypes]
 

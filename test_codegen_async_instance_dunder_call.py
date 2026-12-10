@@ -21,9 +21,9 @@ The nested-inner decorator shape (`AsyncContextDecorator.__call__`
 returning an async `inner`) therefore runs end-to-end in BOTH
 spellings, and a non-closure `__call__` returning an int types its
 result local as that int. (The variadic-`inner` spelling
-`async def inner(*args, **kwds)` still fails at run time in BOTH
-spellings — its closure trampoline is a bound method the positional
-dispatcher misfeeds; that is inner part8, filed separately.)
+`async def inner(*args, **kwds)` was the distinct defect filed as
+inner part8 and landed separately — see
+test_codegen_async_variadic_closure_call.py.)
 
 Built with the same harness as test_regress_codegen_async_with_aenter_boxed.py.
 """

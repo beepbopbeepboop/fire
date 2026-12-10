@@ -110,7 +110,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol
+from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -27529,11 +27529,8 @@ def gen_module_impl(self, stmts: list):
             _mc_caps = _api.get('captures') or []
             _mc_names = _api.get('param_names') or []
             _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
-            _mc_var = False
-            for _mcn in _mc_own:
-                if _as_str(_mcn).startswith('*'):
-                    _mc_var = True
-            if _mc_caps and not _api.get('mut_capture_names') and not _mc_var:
+            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
+            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
                 _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
                 parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
         # Async generator VALUE constructors (see _gen_cpp_async_generator_unit):
@@ -27557,11 +27554,8 @@ def gen_module_impl(self, stmts: list):
             _mc_caps = _api.get('captures') or []
             _mc_names = _api.get('param_names') or []
             _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
-            _mc_var = False
-            for _mcn in _mc_own:
-                if _as_str(_mcn).startswith('*'):
-                    _mc_var = True
-            if _mc_caps and not _api.get('mut_capture_names') and not _mc_var:
+            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
+            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
                 _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
                 parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
         parts.append('')
