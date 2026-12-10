@@ -8371,6 +8371,15 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             gen_def.params.extend(_dyn)
             if _bool_caps_for_def:
                 gen_def._mojo_bool_capture_params = _bool_caps_for_def
+            # Every parameter typed `object` here is a DYNAMIC word the caller
+            # hands over boxed (an escaping closure's capture, or an unannotated
+            # parameter no call-site kind describes). Stamped on the def so the
+            # caller keeps the box (`infra_infer.param_boxed_names`) and the C++
+            # companion prints it by its tag (`cpp_async`), without widening
+            # that to every user-annotated `object` parameter.
+            _dyn_word_params = {_pn for _pn, _pa in gen_def.params if _pa == 'object'}
+            if _dyn_word_params:
+                gen_def._mojo_dynamic_params = _dyn_word_params
             moved.append(gen_def)
             if not c['escapes']:
                 outer.body[c['ix']] = N.PassStmt(line=ln, col=col)

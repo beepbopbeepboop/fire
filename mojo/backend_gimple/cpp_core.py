@@ -9636,7 +9636,13 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                 sep_before = '' if is_first else ' '
                 fmt = '%s' if gimple_ctypes.TypeLattice.is_cstr(arg_ctype) else ('%s' if gimple_ctypes.TypeLattice.is_double(arg_ctype) else '%lld')
                 # For double use mojo_repr_float, for bool use conditional, for char* direct, for int cast
-                if gimple_ctypes.TypeLattice.is_double(arg_ctype):
+                if _cpp_is_tagged_word_expr(gen, s.value.args[i]):
+                    # `arg_exprs` already holds the `mojo_repr_boxed(...)` text
+                    # of a tagged word: a char*, so it is printed as a string,
+                    # never cast to the integer its word happens to be.
+                    fmt = '%s'
+                    val_expr = ae
+                elif gimple_ctypes.TypeLattice.is_double(arg_ctype):
                     val_expr = f"mojo_repr_float((double)({ae}))"
                 elif gimple_ctypes.TypeLattice.is_bool(arg_ctype):
                     val_expr = f"({ae}) ? \"True\" : \"False\""
