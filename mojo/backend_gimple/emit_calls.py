@@ -3978,26 +3978,6 @@ def _lower_llvm_intrinsic(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         fn = {'llvm.ctpop': 'mojo_ctpop', 'llvm.ctlz': 'mojo_ctlz',
               'llvm.cttz': 'mojo_cttz', 'llvm.bswap': 'mojo_bswap'}[name]
         return 'int64_t', gen._call_expr('int64_t', fn, ops[:1] + [('int64_t', str(width))])
-    if name == 'llvm.copysign' and len(pairs) == 2:
-        # std.math's `copysign` writes the float case as this intrinsic
-        # (`llvm_intrinsic["llvm.copysign", SIMD[dtype, width]](m, s)`, and
-        # a width-1 SIMD erases to `double`/`float`): the libm
-        # `copysign`/`copysignf`, both already in `_LIBM_FN_RETVALS` so the
-        # preamble declares them. Without this arm the call took the trap
-        # below and `tanh` (which ends in `copysign((-e)/(e+2), xc)`)
-        # exited 1 at run time.
-        _cs_t, _cs_v = pairs[0]
-        if (gimple_ctypes.TypeLattice.is_double(_cs_t)
-                or gimple_ctypes.TypeLattice.is_c_float(_cs_t)):
-            _cs_v2 = gen._coerce_to_type(pairs[1][0], _cs_t, pairs[1][1]) \
-                if pairs[1][0] != _cs_t else gen._ensure_local(pairs[1][0], pairs[1][1])
-            _cs_sym = ('copysignf' if gimple_ctypes.TypeLattice.is_c_float(_cs_t)
-                       else 'copysign')
-            _cs_raw = gen._new_temp(_cs_t)
-            gen._emit_call(_cs_t, _cs_raw, _cs_sym,
-                           [(_cs_t, gen._ensure_local(_cs_t, _cs_v)), (_cs_t, _cs_v2)])
-            return _cs_t, _cs_raw
-        return _trap_unsupported_intrinsic(gen, name)
     if name == 'llvm.expect' and pairs:
         return pairs[0]
     if name == 'llvm.assume':
@@ -5607,19 +5587,6 @@ def _lower_out_param_call(gen, node):
     return gen.lower_expr(gimple_ctypes.IdentExpr(_first_tmp))
 
 
-def _literal_body_has_nul(body: str) -> bool:
-    """True when the RAW body of a string literal has an escape that decodes to NUL.
-
-    Matched on the source text (`\\x00`, `\\0`, `\\000`, `\\u0000`, `\\U00000000`,
-    `\\N{NULL}`), never on the decoded value: a NUL-bearing str cannot be held as
-    a C string, so the decoded text is no evidence of anything. A doubled
-    backslash is removed first, so `\\\\x00` (a backslash and `x00`) is not a NUL."""
-    _bare = re.sub(r'\\\\', '', body)
-    if re.search(r'\\(?:x0{2}|u0{4}|U0{8}|N\{NULL\}|0{1,3}(?:[^0-7]|$))', _bare):
-        return True
-    return False
-
-
 def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """The repr()/str() call arm: lower the argument and answer the runtime repr/str of it.
 
@@ -5637,22 +5604,18 @@ def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # the runtime's quoting, which is already exact.
     _rlit = node.args[0]
     if (isinstance(_rlit, gimple_ctypes.StringLiteral)
-            and not getattr(_rlit, 'is_bytes', False)
-            and _literal_body_has_nul(_as_str(getattr(_rlit, 'value', '')))):
-        # Decided on the RAW body, not the decoded text: a NUL-bearing decoded
-        # str is a truncated C string in the self-hosted binary, so testing it
-        # for a NUL character matched every literal (`'\x00' in s` is True for
-        # any s there) and every `repr("...")` was folded into a constant.
+            and not getattr(_rlit, 'is_bytes', False)):
         _rtxt = decode_c_escapes(_as_str(getattr(_rlit, 'value', '')))
-        # `_c_escape` must NOT see the repr's own backslashes: it
-        # turns a raw NUL into a C octal escape, and the string then
-        # ends at that NUL again (`repr("\x00")` printed `'`). The
-        # repr text keeps the two characters `\` `x`, so the
-        # backslash is doubled for the C source first.
-        _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
-        return 'char *', gen._new_val(
-            'char *', gen._intern_string(
-                gimple_ctypes._c_escape(_rtext)))
+        if '\x00' in _rtxt:
+            # `_c_escape` must NOT see the repr's own backslashes: it
+            # turns a raw NUL into a C octal escape, and the string then
+            # ends at that NUL again (`repr("\x00")` printed `'`). The
+            # repr text keeps the two characters `\` `x`, so the
+            # backslash is doubled for the C source first.
+            _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
+            return 'char *', gen._new_val(
+                'char *', gen._intern_string(
+                    gimple_ctypes._c_escape(_rtext)))
     rat, rav = gen.lower_expr(node.args[0])
     # The operand NODE as well as its lowered type: a bool's C type here
     # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
@@ -6264,30 +6227,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
             and node.func.obj.name == 'llvm_intrinsic'):
         return _lower_llvm_intrinsic(gen, node)
-    # `type_of(x)(from_bits=v)`: the value whose BIT PATTERN is `v`, read as
-    # the type of `x` (`std.math._ldexp_impl`'s `x * type_of(x)(from_bits=...)`).
-    # The positional arm below casts, which is a CONVERSION, not a bit read, so
-    # the kwarg form needs its own: without it the callee fell to the
-    # callable-value path, which called a runtime `type_of` that does not
-    # exist (`Undefined symbols: "_type_of"` at link, measured on the isolated
-    # `_ldexp_impl` instance). A float target reinterprets through the one
-    # bits-to-float lowering `SIMD[...](from_bits=)` already uses; an integer
-    # word target is the word itself.
-    _fb_kwargs = [_v for _k, _v in (getattr(node, 'kwargs', None) or [])
-                  if _as_str(_k) == 'from_bits']
-    if (isinstance(node.func, gimple_ctypes.CallExpr)
-            and isinstance(node.func.func, gimple_ctypes.IdentExpr)
-            and node.func.func.name == 'type_of'
-            and len(node.func.args) == 1 and not node.args
-            and len(_fb_kwargs) == 1
-            and not gen._locally_binds_name('type_of')):
-        _ot, _ov = gen.lower_expr(node.func.args[0])
-        if _ot in _FLOAT_BITCAST_CTYPES:
-            _vt, _vv = gen.lower_expr(_fb_kwargs[0])
-            return _emit_bits_to_float(gen, _ot, _vt, _vv)
-        if _ot == 'int64_t':
-            _vt, _vv = gen.lower_expr(_fb_kwargs[0])
-            return _ot, gen._cast(_ot, f'{_vv}')
     # `type_of(x)(v)`: the value `v` converted to the type of `x` (the stdlib's
     # idiom for the element type of a SIMD operand). Lowered directly; a runtime
     # `type_of` symbol does not exist.
@@ -9315,7 +9254,7 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     Returns the keys value, or the literal text 'NULL' when there is no
     `key=` to apply — which is how both callers spell "no keys".
     """
-    if not key_expr:
+    if key_expr is None:
         return 'NULL'
     # Bind each element to a real local and lower a synthesized
     # `key(<element>)` CALL through the ordinary call path, rather than
@@ -9659,15 +9598,10 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # differently depending on which backend handled it.
     kwargs = getattr(node, 'kwargs', []) or []
     key_expr = None
-    # A bool flag, not `key_expr is not None`: in the self-hosted binary an
-    # object-typed None is the erased word 0, so `is not None` on it lies
-    # and `sorted(x, reverse=True)` built a key loop calling a null key.
-    has_key = False
     reverse = False
     for _k, _v in kwargs:
         if _k == 'key':
             key_expr = _v
-            has_key = True
         elif _k == 'reverse':
             # `reverse=<anything truthy>`; only a literal False/0 is
             # statically decidable, and anything else is treated as True
@@ -9684,7 +9618,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # the self-hosted compiler's own string-pool registration
     # (`module_gen`, sorted by pool NAME) came out in dict-key order and every
     # stage2 `.ci` differed from stage1's in that constructor.
-    if keyed and (has_key or reverse):
+    if keyed and (key_expr is not None or reverse):
         return _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse)
     # sorted(dict.items()) — a list of (key, value) tuples sorted by key.
     # Without this, mojo_sorted's int64-payload sort orders the tuple
@@ -10675,40 +10609,6 @@ def _lower_self_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # "" when outside a method body) before any body lowering.
     sname = _as_str(gen._current_struct_name)
     if sname:
-        # `Self(...)` is an ordinary construction of the RECEIVER's type, and
-        # the value it produces has that struct's pointer type — exactly what
-        # the explicit `{sname}(...)` spelling produces. `node.kwargs` is a
-        # direct field read, not the 3-arg getattr, for the reason the struct-
-        # constructor arm below spells out: on the self-hosted path the 3-arg
-        # getattr goes through `_mojo_dispatch_getattr`, which cannot see a
-        # plain dataclass list field and silently answers the None default —
-        # that would drop every keyword (`Self(uninitialized=True)`,
-        # `Self(capacity=0)`, ...) and pick the wrong `__init__` overload.
-        if sname in getattr(gen, '_local_struct_names', ()):
-            # A struct DEFINED in this unit. No separately-compiled object can
-            # ever define `<sname>___new` for it, and nothing in this compiler
-            # emits such a definition at all (the decl this function used to
-            # fall back to, at module_gen's `_self_ctor_stubs` emission, is
-            # the only mention in the tree). So the old fall-through was a
-            # dangling link reference for every same-module struct — measured
-            # 2026-12-09: `var t = Self()` inside `P.__init__` gave
-            # `Undefined symbols: _P___new`, while the explicit `var t = P()`
-            # spelling of the same program linked and ran (pin:
-            # test_self_call_in_method.py).
-            #
-            # Delegate to the SAME arm an explicit `{sname}(...)` call site
-            # takes, so the two spellings cannot drift: it resolves the
-            # `__init__` overload from the real argument types and still has
-            # the fieldwise / single-signature fallbacks when none fits (a
-            # pre-check here that gave up on an unresolved overload would
-            # resurrect the dead stub call). The result keeps the struct
-            # pointer type: boxing it to `int64_t` typed `var t = Self()` as
-            # an integer local, which lost both the field store (`t.a = ...`
-            # became a dynamic setattr) and the `self = t` receiver store
-            # (`_gen_stmt_AssignStmt` recognises a local typed as the struct
-            # pointer — the quoted reason it did not fire).
-            return gen._lower_struct_constructor(
-                sname, list(node.args), node.kwargs)
         # A struct whose `{sname}___new` THIS unit will not emit: an in-TU
         # materialized struct (`_intu_structs`), and also an ELABORATED
         # INSTANCE whose object carries no `__new__` at all — std's `Span` is
@@ -10728,18 +10628,19 @@ def _lower_self_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # body `self = Self(Self.T())` left `CopyCounter_...___new`
             # undefined at ladder link). Construct inline exactly the way a
             # call site would — allocation + the `__init__` overload the real
-            # argument types select — and hand back the struct pointer the
-            # constructor allocated (`var my_dict = Self()` on a materialized
-            # generic must stay a struct-typed local for its own stores and
-            # the `self = ...` receiver store to see it).
+            # argument types select — and box the pointer the way the
+            # historical `___new` call's result boxed it (the consumer casts
+            # the word back to the struct pointer).
             _cands = gen._struct_method_signatures.get(
                 _sms_key(sname, '__init__'))
             _chosen = (gen._resolve_overload(_cands, node.args,
-                                             node.kwargs)
+                                             getattr(node, 'kwargs', None) or [])
                        if _cands else None)
             if _chosen is not None:
-                return gen._lower_struct_constructor(
-                    sname, list(node.args), node.kwargs)
+                _ct, _cv = gen._lower_struct_constructor(
+                    sname, list(node.args),
+                    getattr(node, 'kwargs', None) or [])
+                return 'int64_t', gen._cast('int64_t', f"{_cv}")
             # No overload the real argument types select: the old path's
             # stub call stands (honest — the call site would fail the same
             # resolution), never a partial inline.
@@ -11879,13 +11780,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # pads them at the call, which is why the doc is kept rather than deleted.
     _supplied_params = _gld.params_supplied_at_calls(gen, node)
     captures = []
-    # Index walk, not `for pname, default in node.params`: a two-element
-    # for-target unpack boxes both slots on the self-hosted path, so `pname`
-    # came out as a boxed word and `pname in _supplied_params` / the
-    # `default` isinstance test were wrong under the compiler's own codegen.
-    for _cp in node.params:
-        pname = _cp[0]
-        default = _cp[1]
+    for pname, default in node.params:
         if pname in _supplied_params:
             continue
         if isinstance(default, gimple_ctypes.IdentExpr) and default.name in gen.var_types:
@@ -11965,12 +11860,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # own params/bindings and anything reachable only through a default
     # argument (`lambda e, self=self: ...`, the existing capture form).
     _bound = set()
-    # Names via the shared helper (index-based), not a two-element unpack:
-    # a boxed `_pn` never equals the bare name in `_bound`, so every
-    # parameter read in the body looked like a captured enclosing local and
-    # the lambda grew a spurious `_env` (the `main_lambda_N_env` structs and
-    # the `Z( w)` declarations in the self-hosted .ci).
-    for _pn in _gld._param_names(node):
+    for _pn, _pd in node.params:
         _bound.add(_pn)
     for _n2 in _ast_walk(node.body):
         if isinstance(_n2, gimple_ctypes.AssignStmt) and isinstance(_n2.target, gimple_ctypes.IdentExpr):
@@ -12271,7 +12161,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     _inferred = getattr(ci, 'inferred_params', None)
     if _inferred:
         _mirrored = []
-        for _pn in _gld._param_names(node):
+        for _pn, _ in node.params:
             _bare = _pn.lstrip('*')
             _ct = _inferred.get(_pn) or _inferred.get(_bare)
             if not _ct:
@@ -13269,7 +13159,7 @@ def _note_literal_arg_node(gen, node, pair) -> tuple:
 
 
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
-                                          arg_pairs: list, expected_params: list):
+                                          arg_pairs, expected_params):
     """`f(*iterable)` against a callee with KNOWN, FIXED positional params
     (no `*args`/`**kwargs` of its own — those forwarding shapes are
     deliberately excluded below): real Python unpacks the iterable's
@@ -18436,7 +18326,7 @@ def _lower_slice_bounds(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
     — shared by _lower_slice (read a sub-range) and the DelStmt lowering
     for `del container[a:b]` (remove a sub-range in place), since both
     need the identical bound normalization."""
-    if node.start:
+    if node.start is not None:
         _st, sv = gen.lower_expr(node.start)
         # Use the REAL type lower_expr just gave `sv`, not _quick_type's
         # static estimate — _quick_type(IntLiteral) always guesses
@@ -18457,7 +18347,7 @@ def _lower_slice_bounds(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         start_v = gen._to_int64(_st, sv)
     else:
         start_v = '0'
-    if node.stop:
+    if node.stop is not None:
         _et, ev = gen.lower_expr(node.stop)
         stop_v = gen._to_int64(_et, ev)
     else:
@@ -18487,8 +18377,8 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
         gen._struct_slot_kinds[t] = src
         return
     bounds = []
-    for part in (node.start, node.stop, node.step):
-        if not part:
+    for part in (node.start, node.stop, getattr(node, 'step', None)):
+        if part is None:
             bounds.append(None)
         elif isinstance(part, gimple_ctypes.IntLiteral):
             bounds.append(part.value)
@@ -18552,7 +18442,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         return 'MojoStr *', t
 
     if gimple_ctypes.TypeLattice.is_bytes(ot):
-        if node.step:
+        if getattr(node, 'step', None) is not None:
             _kt, kv = gen.lower_expr(node.step)
             step_v = gen._to_int64(_kt, kv)
         else:
@@ -18570,14 +18460,14 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         _emit_slice_step_zero_check(gen, step_v)
         # Omitted start: pass the OMITTED sentinel (not 0) so mojo_bytes_slice
         # can pick the right endpoint for a negative step (`b[::-1]`).
-        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if not node.start else start_v
+        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if node.start is None else start_v
         t = gen._rt_call('MojoBytes *', 'mojo_bytes_slice', [f"{ov}", f"{bstart_v}", f"{stop_v}", step_v])
         return 'MojoBytes *', t
 
     if gimple_ctypes.TypeLattice.is_memoryview(ot):
         # mv[a:b] -> a sub-view into the SAME buffer (no copy). Step not
         # supported for a non-contiguous view; sentinel start like bytes.
-        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if not node.start else start_v
+        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if node.start is None else start_v
         t = gen._rt_call('MojoMemoryView *', 'mojo_memoryview_slice', [f"{ov}", f"{bstart_v}", f"{stop_v}", '1'])
         return 'MojoMemoryView *', t
 
@@ -18596,19 +18486,19 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         # has_* flags tell the runtime which bounds were omitted —
         # _lower_slice_bounds's defaults (0 start / STOP_OMITTED stop) are
         # ignored when the flag is 0.
-        if node.step:
+        if getattr(node, 'step', None) is not None:
             _kt, kv = gen.lower_expr(node.step)
             step_v = gen._to_int64(_kt, kv)
             _stepv = _emit_slice_step_zero_check(gen, step_v)
-            _hs = '0' if not node.start else '1'
-            _he = '0' if not node.stop else '1'
+            _hs = '0' if node.start is None else '1'
+            _he = '0' if node.stop is None else '1'
             # Materialize the bounds: a cast expression (what `_to_int64`
             # returns for a narrower word) is not a valid raw-GIMPLE call
             # argument.
             _ovv = gen._new_val('MojoList *', ov)
             _sv = gen._new_val('int64_t', start_v)
             _ev = (gen._new_val('int64_t', stop_v)
-                   if node.stop else '0')
+                   if node.stop is not None else '0')
             t = gen._rt_call('MojoList *', 'mojo_list_slice_step', [_ovv, f"{_hs}", _sv, f"{_he}", f"{_ev}", f"{_stepv}"])
         else:
             t = gen._rt_call('MojoList *', 'mojo_list_slice', [f"{ov}", f"{start_v}", f"{stop_v}"])
@@ -18638,7 +18528,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         new_data = gen._cast('char *', new_data_i)
         build.assign(gen, f'{t}->_data', f'{new_data}')
         old_len = gen._new_val('int64_t', f"{ov}->_len")
-        if node.stop:
+        if node.stop is not None:
             # GIMPLE strict mode: a bare literal stop bound (e.g. `[:0]`)
             # comes back from _to_int64 uncast (its _ensure_local fast path
             # treats a bare digit as "already fine"), so re-cast defensively
@@ -18655,14 +18545,14 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_cstr(ot):
         # A spelled step (`s[::2]`, `s[::-1]`) keeps its step: the step-less
         # helper below answered the whole string for both.
-        if node.step:
+        if getattr(node, 'step', None) is not None:
             _kt, kv = gen.lower_expr(node.step)
             _stepv = _emit_slice_step_zero_check(gen, gen._to_int64(_kt, kv))
-            _hs = '0' if not node.start else '1'
-            _he = '0' if not node.stop else '1'
+            _hs = '0' if node.start is None else '1'
+            _he = '0' if node.stop is None else '1'
             _sv = gen._new_val('int64_t', start_v)
             _ev = (gen._new_val('int64_t', stop_v)
-                   if node.stop else '0')
+                   if node.stop is not None else '0')
             t = gen._rt_call('char *', 'mojo_cstr_slice_step',
                              [f"{ov}", f"{_hs}", _sv, f"{_he}", f"{_ev}", f"{_stepv}"])
             return 'char *', t

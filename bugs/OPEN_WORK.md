@@ -83,22 +83,17 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_x86_64_extern_executable_overlapping_segments.md` | **unclaimed** | FORMAL x86-64 extern executable: __DATA and __LINKEDIT claim the same file bytes |
 
-### `formal/model` — 1 document, 1 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_x86_cross_module_default_args_refused.md` | `bug-formal-x86-cross-module-default-args` | FORMAL x86_64: cross-module calls with defaulted arguments are refused |
-
 ### `formal/x86_64_endtoend_test` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
 
-### `unclassified` — 1 document, 0 claimed
+### `unclassified` — 2 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
+| `bugs/FORMAL_hostmods_status_docs_uncited_hoststatus.md` | `bug-formal-hostmods-status-docs-uncited` | Census red: `status docs cite hoststatus` (heap.mojo, strings.mojo) |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
 
 ---

@@ -9300,12 +9300,12 @@ def _try_lower_slice_region_eq(gen, slice_node, other_node, negate: bool):
     oth_t, oth_v = gen.lower_expr(other_node)
     if not gimple_ctypes.TypeLattice.is_cstr(oth_t):
         return None
-    if slice_node.start:
+    if slice_node.start is not None:
         _st, sv = gen.lower_expr(slice_node.start)
         start_v = gen._to_int64(_st, sv)
     else:
         start_v = '0'
-    if slice_node.stop:
+    if slice_node.stop is not None:
         _et, ev = gen.lower_expr(slice_node.stop)
         stop_v = gen._to_int64(_et, ev)
     else:

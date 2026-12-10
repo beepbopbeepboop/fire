@@ -164,47 +164,6 @@ def main():
     print(c.m(1))
     print(C.s(1))
 ''',
-    # A decorator reached through an imported MODULE (`@d_lib.twice`) is an
-    # attribute of the module binding, not a variable whose name has a dot in
-    # it. The parser stores the spelling as the single string "d_lib.twice",
-    # and the interpreter evaluated that string as a bare `IdentExpr`, so it
-    # raised `name 'd_lib.twice' is not defined` — on the engine that is the
-    # documented oracle. The compiled path applies the decorator (the
-    # `from d_lib import twice` spelling was fixed there; the dotted spelling
-    # is `test_gimple.py`'s
-    # `decorator_from_an_imported_module_is_applied_at_runtime`), so before
-    # this case the two engines disagreed and CPython was on the compiled
-    # side.
-    "decorator_reached_through_an_imported_module": {
-        'd_lib': '''\
-def twice(f):
-    def wrap(x):
-        return f(x) * 2
-    return wrap
-
-def scale(k):
-    def apply(f):
-        def wrap(x):
-            return f(x) * k
-        return wrap
-    return apply
-''',
-        'prog': '''\
-import d_lib
-
-@d_lib.twice
-def step(x):
-    return x + 1
-
-@d_lib.scale(3)
-def tripled(x):
-    return x + 1
-
-def main():
-    print(step(7))
-    print(tripled(7))
-''',
-    },
     # Compile-time-only decorator names must NOT be applied as runtime
     # decorators: `@staticmethod` selects a binding rule, it is not a
     # function to call. Applying it would be a NameError at class-definition

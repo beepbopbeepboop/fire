@@ -1,9 +1,9 @@
-# Land: should finished branch bug-formal-x86-cross-module-default-args land?
+# Land: should finished branch fix-rescue-compile-fail-decorator-application-dropped land?
 
-**Branch:** `work/bug-formal-x86-cross-module-default-args` (task `bug-formal-x86-cross-module-default-args`; its tip is also saved as `refs/archive/work/bug-formal-x86-cross-module-default-args`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 21 behind it; task started 2026-12-10 10:49:16
-**Original work:** Fix the bug in bugs/FORMAL_x86_cross_module_default_args_refused.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test
-**Original claims:** bug:FORMAL_x86_cross_module_default_args_refused
+**Branch:** `work/fix-rescue-compile-fail-decorator-application-dropped` (task `fix-rescue-compile-fail-decorator-application-dropped`; its tip is also saved as `refs/archive/work/fix-rescue-compile-fail-decorator-application-dropped`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 8 behind it; task started 2026-12-10 10:06:36
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-mid-compile-fail-decorator-applicati carries 3 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-3842). I
+**Original claims:** bug:COMPILE_FAIL_decorator_application_dropped
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 11:23:25: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 21 behind it; task started 2026-12-10 10:49:16)
-  Branch: work/bug-formal-x86-cross-module-default-args
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-10 10:44:15: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 8 behind it; task started 2026-12-10 10:06:36)
+  Branch: work/fix-rescue-compile-fail-decorator-application-dropped

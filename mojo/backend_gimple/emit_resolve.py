@@ -4660,50 +4660,6 @@ def _generic_paths_with_module(gen, source, module_src) -> dict:
     out = _generic_paths_for(gen)
     for _m in re.finditer(r'^def ([A-Za-z_]\w*)\s*\[', module_src or '', re.M):
         out.setdefault(_m.group(1), source)
-    # Plus every generic FUNCTION the callee's own module imports
-    # (`std.math` imports `polynomial_evaluate` from `.polynomial`): a
-    # materialized body calling one (`_exp_taylor` ->
-    # `polynomial_evaluate[...]`) has no other way to name its source in
-    # the isolated unit — the import line is narrowed out there (bracketed
-    # callees stay out of `_instance_import_text`) and the caller's imports
-    # never named it, so the call stubbed to 0 (measured: `_exp_taylor`'s
-    # isolated C `/* indirect call via SubscriptExpr */` -> 0, and
-    # `exp(1.0)` printed 1.0). Resolve through the callee module's own
-    # import lines in `module_src` — absolute modules by parsed import
-    # (direct declaration, then re-export hops, as `_param_struct_paths`
-    # does for structs; deliberately NOT `gen._find_generic_source`, whose
-    # per-generator visited guard makes a second lookup of the same
-    # (module, name) answer None), relative modules (`from .polynomial
-    # import ...`) by the callee FILE's own directory, which is the one
-    # naming authority always at hand here.
-    _fi = _scan_from_imports_flat(module_src or '')
-    _j = 0
-    while _j < len(_fi):
-        _fmod = _fi[_j]
-        _fnames = _fi[_j + 1]
-        _j += 2
-        for _part in _as_str(_fnames).split(','):
-            _part = _part.strip()
-            if not _part:
-                continue
-            if ' as ' in _part:
-                _orig, _local = (_s.strip() for _s in _part.split(' as ', 1))
-            else:
-                _orig = _local = _part
-            if _local in out:
-                continue
-            _src = None
-            if _fmod.startswith('.'):
-                _src = _relative_generic_fn_source(source, _fmod, _orig)
-            else:
-                _src = _module_declares_generic_fn(gen, _fmod, _orig)
-                if not _src:
-                    for _hop in _struct_import_hops(gen, _fmod, _orig):
-                        _src = _module_declares_generic_fn(gen, _hop, _orig)
-                        if _src:
-                            break
-            if _src:
-                out[_local] = _src
     return out
 
 
@@ -4801,46 +4757,6 @@ def _module_declares_generic_struct(gen, module: str, base: str):
         return None
     if gimple_ctypes.source_declares(_src, ['struct'], base, '['):
         return _p
-    return None
-
-
-def _module_declares_generic_fn(gen, module: str, name: str):
-    """`module`'s own source path when it declares a generic `fn name[...]`
-    free function, else None — the function twin of
-    `_module_declares_generic_struct` above (same cached-parse reading, same
-    refusal to spend `_find_generic_source`'s visited guard)."""
-    try:
-        _p, _src, _mod = gen._parsed_import(module)
-    except Exception:
-        return None
-    if not _p or not _src:
-        return None
-    if gimple_ctypes.source_declares(_src, ['fn', 'def'], name, '['):
-        return _p
-    return None
-
-
-def _relative_generic_fn_source(source_path, mod: str, name: str):
-    """The file a RELATIVE `from .mod import name` in the module at
-    `source_path` names, when that file declares generic `fn name[...]` —
-    resolved against the importing FILE's directory (one leading dot =
-    same package, each extra dot one directory up), which needs no module
-    registry. None when the file is absent or declares no such generic."""
-    if not source_path or not mod.startswith('.'):
-        return None
-    _dots = len(mod) - len(mod.lstrip('.'))
-    _rest = mod.lstrip('.')
-    _base = os.path.dirname(os.path.abspath(str(source_path)))
-    for _ in range(_dots - 1):
-        _base = os.path.dirname(_base)
-    _parts = [p for p in _rest.split('.') if p]
-    _cand = os.path.join(_base, *_parts) + '.mojo' if _parts else os.path.join(_base, '__init__.mojo')
-    try:
-        _text = open(_cand).read()
-    except OSError:
-        return None
-    if gimple_ctypes.source_declares(_text, ['fn', 'def'], name, '['):
-        return _cand
     return None
 
 
@@ -4970,12 +4886,7 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             # Self.Types[i]); "instantiating" those just substitutes symbol for
             # symbol and recurses without converging — the call must stay
             # generic and resolve when the OUTER generic is instantiated.
-            # A comptime LIST-literal argument (`polynomial_evaluate[[1.0,
-            # ...]]`, a VALUE parameter) is concrete too: `_is_concrete_type_arg`
-            # reads its outer base as '' and declines it, which stubbed
-            # `_exp_taylor`'s polynomial call to 0 in its isolated unit.
-            if not all(gimple_exprtypes._is_concrete_type_arg(t)
-                       or t.lstrip().startswith('[') for t in type_args):
+            if not all(gimple_exprtypes._is_concrete_type_arg(t) for t in type_args):
                 return None
             # A type arg can itself be a generic-struct instantiation
             # (e.g. `alloc[MoveOnly[Int]]`). elaborate.py's monomorphizer
