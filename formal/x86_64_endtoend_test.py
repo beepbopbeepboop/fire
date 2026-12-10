@@ -3982,7 +3982,66 @@ def emit(path, expected):
     return "\n".join(L) + "\n"
 
 
-def emit_terminates(path):
+class _Rule(str):
+    """An `x86_exec_go_exit_step` rewrite, and the two states it runs between.
+
+    It is a `str`, so the walk's `rules` lists stay lists of text (joined,
+    concatenated and spliced exactly as before); `before`/`after` are the
+    state names the step reads and writes, which the split-chain emitter needs
+    and which cannot be recovered from the text.
+    """
+
+    def __new__(cls, text, before, after):
+        self = str.__new__(cls, text)
+        self.before, self.after = before, after
+        return self
+
+
+def _emit_leaf_rw(emit, steps, tail, exit_addr, block):
+    """Emit a path's closing rewrite, optionally cut into `have` blocks.
+
+    `steps[j]` is the `_Rule` that takes the run from `steps[j].before` to
+    `steps[j].after`, with fuel `100000 - 1 - ...` (j ones).  `tail` is the
+    closing `x86_exec_go_exit_at`, which does not move the state.  `exit_addr`
+    is the exit pc every step is taken to.
+
+    With `block` None this is the single `rw` it always was, byte for byte.
+    With `block` = B the steps are cut into runs of B, and each run becomes
+    `have hblk<m> : x86_exec_go_exit s_a rc E F_a = x86_exec_go_exit s_b rc E
+    F_b := by rw [...]`; the closing `rw` then cites the haves in order.  The
+    fuel literal is spelled out, so the `have` statement matches the goal the
+    previous run left (checked by elaboration in
+    test_formal_x86_endtoend_split_chain.py).
+    """
+    if block is None or len(steps) <= block:
+        emit("rw [%s]" % ",\n    ".join(steps + tail))
+        return
+
+    def fuel(j):
+        return "(" + " - ".join(["100000"] + ["1"] * j) + ")"
+
+    names = []
+    for m, a in enumerate(range(0, len(steps), block)):
+        b = min(a + block, len(steps))
+        emit("have hblk%d : x86_exec_go_exit %s rc %d %s = "
+             "x86_exec_go_exit %s rc %d %s := by"
+             % (m, steps[a].before, exit_addr, fuel(a),
+                steps[b - 1].after, exit_addr, fuel(b)))
+        emit("  rw [%s]" % ",\n      ".join(steps[a:b]))
+        names.append("hblk%d" % m)
+    emit("rw [%s]" % ",\n    ".join(names + tail))
+
+
+#: Per-stem block size for the closing `rw` (see `_emit_leaf_rw`).  Keyed by the
+#: example's stem so every caller that emits a stem's termination text (the
+#: corpus, `measure_proof_peaks.py`, the cost pins) gets the same text.
+#: `wide_expr` is the Decision B target: its 178-step chain is cut into 16-step
+#: `have` runs so the simp proofs of one run are released before the next.
+#: Its peak is unmeasured with the split (the integrator measures it).
+CHAIN_BLOCK = {"wide_expr": 16}
+
+
+def emit_terminates(path, chain_block=None):
     """For EVERY input, the model runs this image to the exit pc.
 
     This is the theorem that scales.  `emit` states the value left in `rax`,
@@ -3999,6 +4058,9 @@ def emit_terminates(path):
     joins the `simp` sets, so a step after a fork resolves its `rip` from the
     branch's own successor equation.
     """
+    if chain_block is None:
+        chain_block = CHAIN_BLOCK.get(
+            os.path.splitext(os.path.basename(path))[0])
     code, info, insns, shapes = _plan(path)
     base, entry = info["base_addr"], info["func_offset"]
     root = _tree(code, info, shapes)
@@ -4290,8 +4352,9 @@ def emit_terminates(path):
             emit("have hhalt%d : %s.rip = %d := by" % (k, state, node.addr))
             emit("  simp only [%s]" % ("i0, X86State.init" if hs_in is None
                                        else hs_in))
-            emit("rw [%s]" % ",\n    ".join(
-                rules + ["x86_exec_go_exit_at (by decide) hhalt%d" % k]))
+            _emit_leaf_rw(emit, rules,
+                          ["x86_exec_go_exit_at (by decide) hhalt%d" % k],
+                          node.addr, chain_block)
             emit("simp")
             return
 
@@ -4416,8 +4479,8 @@ def emit_terminates(path):
                      if n not in ("mem_read_bytes", "mem_write_bytes")] \
             if fs_path else []
         if k == 0:
-            step_rule = ("x86_exec_go_exit_step (by decide) (by simp only "
-                         "[i0, X86State.init] <;> decide) h0")
+            step_rule = _Rule("x86_exec_go_exit_step (by decide) (by simp only "
+                              "[i0, X86State.init] <;> decide) h0", state, nxt)
         else:
             # **The set is read off `fs_path`, which is what `hs_in` describes.**
             # `fs_path` holds the form of every step walked before this one, so
@@ -4429,9 +4492,10 @@ def emit_terminates(path):
             # moment a successor wrapped itself in a definition that is not a
             # `match` on a literal: `x86_set_flag4` after the `imul` row was
             # corrected, and `x86_set_reg_narrow` after the `setcc` row was.
-            step_rule = ("x86_exec_go_exit_step (by decide) (by simp [%s]) h%d"
-                         % (_path_simp(fs_path, (hs_in or ("hs%d" % k),),
-                                       extra=cases), k))
+            step_rule = _Rule(
+                "x86_exec_go_exit_step (by decide) (by simp [%s]) h%d"
+                % (_path_simp(fs_path, (hs_in or ("hs%d" % k),),
+                              extra=cases), k), state, nxt)
 
         if node.kind == "jcc":
             # The condition is over the state the branch READS -- the one this
@@ -4597,8 +4661,9 @@ def emit_terminates(path):
                 emit("      try (simp only [mem_read_bytes, ite_true]) <;>")
                 emit("      first | decide | omega")
             emit("  all_goals sorry")
-            full = rules + [step_rule, "x86_exec_go_exit_at (by decide) hrip"]
-            emit("rw [%s]" % ",\n    ".join(full))
+            _emit_leaf_rw(emit, rules + [step_rule],
+                          ["x86_exec_go_exit_at (by decide) hrip"], 0,
+                          chain_block)
             emit("simp")
             return
 
