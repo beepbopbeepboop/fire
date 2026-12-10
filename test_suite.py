@@ -4118,6 +4118,81 @@ def test_log_has_passes_screen_does_not():
     check('log: the plan is recorded', 'plan:' in text, 'no plan in the log')
 
 
+def test_a_non_clean_run_keeps_its_transcript_after_the_next_run():
+    """A failed run's transcript survives the NEXT run to the same log path.
+
+    Filed 2026-12-10: the gate filed `ptrreg` red, and by the time the doc
+    was worked `build/suite.log` held a later run, so the failure text --
+    the one thing that says which case failed -- was gone. A clean run may
+    keep overwriting the one rolling log; a run with a FAIL, ERROR,
+    TIMEOUT or RESOURCE verdict must leave a copy at a head-named sibling
+    path and announce it in the tail, where the rolling path is printed.
+    """
+    log_path = os.path.join(HERE, 'build', 'test-suite-preserve.log')
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    head = subprocess.run(['git', '-C', HERE, 'rev-parse', 'HEAD'],
+                          capture_output=True, text=True).stdout.strip()
+    preserved = os.path.join(
+        os.path.dirname(log_path),
+        f'test-suite-preserve-{head[:9] or "unknown"}.log')
+    for p in (log_path, preserved):
+        if os.path.exists(p):
+            os.unlink(p)
+    marker = 'PRESERVED-FAILURE-TEXT'
+    with Sandbox(good=dict(cmd=ok_cmd('print("fine")')),
+                 bad=dict(cmd=ok_cmd(f'print("{marker}"); raise SystemExit(1)'))):
+        # A clean run creates no preserved copy: the rolling log is the
+        # only transcript, exactly as before.
+        rc, _ = run(['good'], jobs=1, log=log_path, quiet=False)
+        check('transcript: a clean run passes', rc == 0, f'got {rc}')
+        check('transcript: a clean run creates no preserved copy',
+              not os.path.exists(preserved),
+              f'{preserved} exists after a clean run')
+        # The non-clean run: announced in the tail, present on disk, and
+        # carrying the failing job's output.
+        rc, out = run(['good', 'bad'], jobs=2, log=log_path, quiet=False)
+        check('transcript: the non-clean run still fails', rc == 1, f'got {rc}')
+        check('transcript: the preserved path is announced in the tail',
+              f'failure transcript preserved: {preserved}' in out, out[-400:])
+        text = open(preserved).read() if os.path.exists(preserved) else ''
+        check('transcript: the non-clean run leaves its transcript behind',
+              marker in text,
+              'no preserved copy, or it does not carry the failure output')
+        # The next run to the same path rewrites the rolling log (that is
+        # the behaviour that destroyed the evidence) ...
+        rc, out = run(['good'], jobs=1, log=log_path, quiet=False)
+        check('transcript: the following clean run passes', rc == 0, f'got {rc}')
+        check('transcript: ... and really did rewrite the rolling log',
+              marker not in open(log_path).read(),
+              'the rolling log still holds the old run, so its survival '
+              'below would prove nothing')
+        # ... but the preserved copy is untouched by it.
+        check('transcript: the preserved copy survives that next run',
+              marker in (open(preserved).read()
+                         if os.path.exists(preserved) else ''),
+              'the next run overwrote the only copy of the failure text')
+    # The naming, on the default path the gate actually uses, and the set
+    # of verdicts that trigger preservation (EXPECTED is a known failure
+    # the run already reports as clean, so it must not qualify).
+    naming = getattr(suite, '_preserved_log_path', None)
+    check('transcript: build/suite.log preserves to suite-<head9>.log',
+          naming is not None
+          and naming('build/suite.log', 'abc123def')
+          == 'build/suite-abc123def.log',
+          f'got {naming("build/suite.log", "abc123def") if naming else None!r}')
+    must = getattr(suite, '_transcript_must_survive', None)
+    check('transcript: FAIL/ERROR/TIMEOUT/RESOURCE trigger preservation',
+          must is not None and all(must({'x': s}) for s in
+                                   (suite.FAIL, suite.ERROR, suite.TIMEOUT,
+                                    suite.RESOURCE)),
+          'a verdict that destroys evidence must preserve it')
+    check('transcript: PASS/SKIP/EXPECTED/DISABLED do not',
+          must is not None and not any(must({'x': s}) for s in
+                                       (suite.PASS, suite.SKIP, suite.EXPECTED,
+                                        suite.DISABLED)),
+          'a clean verdict must not leave a preserved copy behind')
+
+
 # ── the result cache in front of the runner (checked_run.py) ───────────────
 #
 # `checked_run.py` decides whether a check re-runs or replays a recorded result,
@@ -7523,6 +7598,7 @@ def main():
                test_a_skipped_dep_skips_its_dependents,
                test_dependent_waits_for_the_whole_fanout,
                test_log_has_passes_screen_does_not,
+               test_a_non_clean_run_keeps_its_transcript_after_the_next_run,
                test_checked_run_key_covers_what_it_names,
                test_checked_run_replays_a_pass_and_reruns_a_failure,
                test_cached_spec_names_its_own_test,
