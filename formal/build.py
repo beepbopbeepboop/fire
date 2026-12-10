@@ -1514,7 +1514,7 @@ def _advertised_but_absent(path: str, exports: list) -> list:
     # `f"_{s}"`, and a conditional prepend in `_export_trie`) that disagreed for
     # every ABI symbol already beginning with an underscore, which is what a
     # module whose own NAME does is. `formal/build.py` writes the audit and
-    # `tools/formal_sweep.py::_macho_symbol` reads it, and all three now ask one
+    # `tools/formal_sweep.py`'s export-trie arm reads it, and all three now ask one
     # function, so a fourth spelling cannot be introduced here without this line
     # changing too.
     return [s for s in advertised if macho_export_name(s) not in defined]
