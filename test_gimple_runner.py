@@ -4803,6 +4803,27 @@ def main():
 main()
 """, "in g caller\n1 caller main\nin g caller\n2 caller main\n")
 
+    # A traceback read from an exception stays valid after many later raises:
+    # the runtime frees a superseded frame snapshot only when no `__traceback__`
+    # was read from it, so the frame kept here must still name its function.
+    test_gimple_stdout("gimple_traceback_frame_survives_later_raises", """\
+def keep():
+    try:
+        1/0
+    except ZeroDivisionError as e:
+        fr = e.__traceback__.tb_frame
+    return fr
+
+def main():
+    f = keep()
+    for i in range(1000):
+        try:
+            1/0
+        except ZeroDivisionError:
+            pass
+    print(f.f_code.co_name)
+""", "keep\n")
+
     # `frame.clear()`: an EXECUTING frame refuses (RuntimeError); a finished
     # one (a traceback frame kept past its function's return) clears. A frame
     # is an int64 word, so `.clear()` is recognised by where the receiver came
@@ -7663,6 +7684,80 @@ def main():
             seen = seen + c
     print(seen)
 """, "100000\n(x[x{}x]) tokens\nacac\n", 60)
+
+    # Owned string accumulators (ownership_destruct.analyze_str_accumulators)
+    # free the value each `x = x + e` replaces. Each of these shapes lets the
+    # value escape or be read later, so it must NOT be freed: a wrong free
+    # changes the printed text, and the bounded-memory probe runs under
+    # MallocScribble, which scribbles freed memory. The same probe also covers
+    # the accumulators that DO qualify (the `build` loop, the `lit_only` store).
+    test_gimple_bounded_memory("gimple_str_accumulator_escapes_are_not_freed", """\
+def take_len(s: String) -> Int:
+    return len(s)
+
+def f1() -> String:
+    var out = String("a")
+    var y = out
+    out = out + "b"
+    out = out + "c"
+    return y + "|" + out
+
+def f2(n: Int) -> String:
+    var out = String("")
+    for i in range(n):
+        out = out + String(i)
+    var s = f"{out}"
+    out = out + "!"
+    return s + "/" + out
+
+def f3() -> String:
+    var out = String("")
+    for i in range(3):
+        out = out + "x"
+        var n = take_len(out)
+        out = out + String(n)
+    return out
+
+def f4() -> String:
+    var out = String("q")
+    out = out + out
+    out = out + "z"
+    return out
+
+def f5() -> String:
+    var out = String("")
+    for c in "abc":
+        out = out + c
+    var t = out.strip()
+    out = out + "-"
+    return t + out
+
+def build(n: Int) -> String:
+    var acc = "start"
+    var i = 0
+    while i < n:
+        if i % 2 == 0:
+            acc = acc + "e"
+        else:
+            acc = acc + "o"
+        if len(acc) > 12:
+            return acc + "!"
+        i += 1
+    return acc
+
+def main():
+    print(f1())
+    print(f2(4))
+    print(f3())
+    print(f4())
+    print(f5())
+    print(build(3))
+    print(build(20))
+    var total = 0
+    for k in range(20000):
+        total += len(build(k % 9))
+    print(total)
+""", "a|abc\n0123/0123!\nx1x3x5\nqqz\nabcabc-\nstarteoe\nstarteoeoeoeo!\n182215\n", 40)
 
     test_gimple_stdout("gimple_string_local_aliased_by_strip_or_str_is_not_freed", """\
 def work(n: Int, kept: List[String]) -> Int:

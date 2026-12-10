@@ -1766,6 +1766,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 gen._owned_free_pushed = set()
                 gen._owned_stack_allocated = set()
                 gen._scoped_free_candidates = set()
+                gen._str_accumulators = set()
                 gen._scope_armed = set()
                 gen._scope_live = []
                 gen._scope_live_depth = []

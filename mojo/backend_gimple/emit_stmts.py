@@ -686,6 +686,12 @@ def _gen_stmt_VarDecl(gen, node):
         gen._layout_hint = layout
     if node.value is not None:
         vtype, v = gen.lower_expr(node.value)
+        # An owned string accumulator (ownership_destruct.analyze_str_accumulators)
+        # starts from a heap copy of its literal, so the reassignments that free
+        # what they replace never free static text (ginf.str_accumulator_store).
+        if (isinstance(node.name, str) and _as_str(node.name) in gen._str_accumulators
+                and gimple_ctypes.TypeLattice.is_cstr(vtype)):
+            v = ginf.str_accumulator_value(gen, v)
         # A `var`-declared name bound to more than one scalar kind in this
         # function is the int64_t box, exactly as its plain-assignment twin
         # (`ginf.mixed_scalar_locals`): box the initializer by its kind.
@@ -1966,6 +1972,11 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         ('int64_t', gen._to_int64(_fv_t, _fv_v))])
         return
     vtype, v = gen.lower_expr(node.value)
+    if (isinstance(node.target, gimple_ctypes.IdentExpr)
+            and _as_str(node.target.name) in gen._str_accumulators):
+        # Reassigning an owned string accumulator: free the value it replaces
+        # (ginf.str_accumulator_store). The store below is unchanged.
+        v = ginf.str_accumulator_store(gen, node.target, vtype, v)
     if isinstance(node.target, gimple_ctypes.IdentExpr):
         # `_as_str`: the `.name` field is an untyped word on the self-hosted
         # path, and as a `var_types` key it must be the canonical `char *`

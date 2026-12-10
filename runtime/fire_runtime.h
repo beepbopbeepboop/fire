@@ -2657,6 +2657,10 @@ char *mojo_str_cat(char *a, char *b);
  * N-1 buffers per printed container; see mojo_str_cat_free's own comment in
  * fire_runtime.c. `b` is untouched, so a shared static on the right is safe. */
 char *mojo_str_cat_free(char *a, char *b);
+/* A malloc'd copy of `s` the caller owns and may free (NULL reads as ""). See
+ * mojo_str_own's comment in fire_runtime.c: the owned-string-accumulator
+ * lowering's declaration uses it so the first value is never a static literal. */
+char *mojo_str_own(char *s);
 char *mojo_str_from_int(int64_t v);
 /* `printf` a pointer through a caller-owned format — the `<function f at
  * 0x...>` spelling `print(f)` needs, because a function value is a `void *`

@@ -76,7 +76,7 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
     _seed_addressed_locals, _type_of
@@ -4425,6 +4425,31 @@ def _emit_str_cat(gen, lv: str, rv: str, free_left: bool = False, free_right: bo
         gen._fresh_vals.discard(rv)
     gen._fresh_str_tmps.add(t)
     return t
+
+
+def str_accumulator_value(gen, v: str) -> str:
+    """A heap copy of `v` that the accumulator owns (`mojo_str_own`): the value
+    an owned string accumulator's declaration starts from, and the value of a
+    reassignment whose new value is not already a fresh temp."""
+    return gen._call_expr('char *', 'mojo_str_own', [('char *', v)])
+
+
+def str_accumulator_store(gen, target, vtype: str, v: str) -> str:
+    """A reassignment of an owned string accumulator (`analyze_str_accumulators`:
+    its declaration already gave it a heap value). Returns the value to store.
+
+    The value it replaces is freed AFTER the new one is computed and BEFORE the
+    store, so `out = out + ch` reads `out` through the cat and then releases
+    it. A new value that is not a fresh temp is copied first, so the value
+    freed here can never be the value the store keeps. A non-`char *` store
+    frees nothing (it leaks the old value, the safe direction)."""
+    if not gimple_ctypes.TypeLattice.is_cstr(vtype):
+        return v
+    if v not in gen._fresh_str_tmps:
+        v = str_accumulator_value(gen, v)
+    _ot, old = gen.lower_expr(target)
+    gen._emit_call('void', '', 'free', [('char *', old)])
+    return v
 
 
 def _is_fresh_operand(gen, node, val: str) -> bool:
@@ -14569,6 +14594,10 @@ def _reset_scope_state(gen) -> None:
     # body became `[]`, which every "how is this local USED?" question then
     # answered vacuously, i.e. "no mention, so nothing can hold it, free it".
     gen._scoped_free_candidates = set()
+    # The owned string accumulators (see `str_accumulator_store`). Per function,
+    # so a lifted closure or a struct method starts with none, and the parent's
+    # set is restored on the way out (emit_loops' lifted-closure save block).
+    gen._str_accumulators = set()
     gen._scope_armed = set()
     gen._scope_live = []
     gen._scope_live_depth = []
@@ -14587,6 +14616,7 @@ def _reset_scope_state(gen) -> None:
     # field's element type from an assignment, only from this table.
     _fet = gen._field_elem_types.setdefault('GimpleGen', {})
     _fet['_scoped_free_candidates'] = 'char *'
+    _fet['_str_accumulators'] = 'char *'
     _fet['_scope_armed'] = 'char *'
     _fet['_scope_live'] = 'char *'
     _fet['_scope_live_fn'] = 'char *'
@@ -14981,6 +15011,7 @@ def begin_function(gen, fn) -> None:
     gen._owned_free_pushed = set()
     gen._owned_stack_allocated = set()
     _reset_scope_state(gen)
+    gen._str_accumulators = _compute_str_accumulators(fn)
     gen._cur_func_body = fn.body
     gen._int_keyed_dicts = _compute_int_keyed_dicts(fn)
     gen._scoped_free_candidates = _compute_scoped_free_candidates(fn, gen._owned_free_candidates, gen._analysis_funcs, gen._analysis_structs)
