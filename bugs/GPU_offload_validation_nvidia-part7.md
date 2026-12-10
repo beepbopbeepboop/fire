@@ -117,6 +117,24 @@ renamed or localised symbol (`nm` on the binary). Fix the naming seam in the
 emitter, not in the driver. Then add `test_gpu_offload_validation_nvidia_part7.py`
 with a volatile OOB store, and delete this doc in the commit where it passes.
 
+## Status (2026-12-09, worker round 3 — fix already on master; pinning test added)
+
+The defect is not present on master. Measured on a `git archive master`
+snapshot (scratch only; this branch is 155 commits behind master and has no
+`--sanitize` code), with the new `test_gpu_offload_validation_nvidia_part7.py`
+(committed here): `-O3` and `-O0` `--sanitize address` builds of the
+`step_b`/`step_a` probe both exit non-zero, report `heap-buffer-overflow`,
+and name `step_b` in the stack; the plain `-O3` build runs with no sanitizer
+report. Passes in about 4.5 min under `tools/memslot.py --gb 8`.
+
+On this branch's base the same test fails with `Error reading --sanitize`
+(exit 1), i.e. for the wrong reason, as expected.
+
+Remaining, not doable on this branch (rule 4 forbids rebasing it): once the
+branch is integrated onto master, run `test_gpu_offload_validation_nvidia_part7.py`
+there, then `git rm bugs/GPU_offload_validation_nvidia-part7.md` and run
+`python3 tools/dangling_doc_refs.py --ratchet` in that same commit.
+
 ## Scope
 
 - `driver.py` sanitizer build (from part 6): ensure the `-O3` sanitizer
