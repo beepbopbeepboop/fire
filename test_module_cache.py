@@ -2385,6 +2385,7 @@ def test_in_tu_instantiation(wd):
     from module_loader import STDLIB_PATH
     import build_stdlib_dylib as bsd
     import mojo.backend_gimple.elab_intu as EI
+    from gimple_codegen import GimpleGen
 
     def _compile(rel):
         path = _os.path.join(STDLIB_PATH, rel)
@@ -2426,9 +2427,11 @@ def test_in_tu_instantiation(wd):
                                   'list.mojo'),
         }
         struct_field_types: dict = {}
-
-        def _generic_source_text(self, path):
-            return open(path).read() if _os.path.exists(path) else ''
+        # elab_intu reads the template through the real helper; borrow it so
+        # the fake cannot drift from the generator's contract again
+        # (the whole-file abort at test_in_tu_instantiation, AttributeError on
+        # '_G' object has no attribute '_generic_source_text').
+        _generic_source_text = GimpleGen._generic_source_text
     check("intu#1: an iterator whose only overload is `__iter__` is carried "
           "(`_Empty`, `_Once`, `_RepeatIterator`)",
           all(EI._protocol_only_overloads(_G(), n)

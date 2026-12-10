@@ -30,6 +30,10 @@ MODULE_ALIASES = {
     # path's `runtime/host_shims/std_gpu_host.mojo` are all keyed on the
     # canonical spelling below.
     'max.gpu.host': 'std.gpu.host',
+    # The per-architecture descriptor submodule (`A100`, `GPUInfo`). Its own
+    # canonical name, not a prefix rewrite: the table is exact spellings only,
+    # so `max.gpu.host` above does not reach `max.gpu.host.info`.
+    'max.gpu.host.info': 'std.gpu.host.info',
 }
 
 

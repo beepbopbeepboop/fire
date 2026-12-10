@@ -16938,6 +16938,7 @@ def main():
                   test_slice_equals_after_a_multibyte_character,
                   test_caught_exception_prints_its_message,
                   test_except_around_builtin_errors_matches_cpython,
+                  test_empty_message_exception_str_repr_is_empty_string,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
                   test_gimple_values_print_as_pointers_inside_containers,
@@ -19705,6 +19706,75 @@ main()
 """)
 
 
+def test_empty_message_exception_str_repr_is_empty_string():
+    """`repr(str(e))` of a handler-bound exception whose message is empty is
+    `''`, as in CPython -- it printed `None`, because the bound object for a
+    message-less raise was a NULL `char *` and `repr` of a `char *` spells NULL
+    as None. The concatenation `"[" + str(e) + "]"` already read NULL as `""`,
+    which is why the two shapes disagreed. Covers every producer of a
+    message-less StopIteration/raise that `mojo_exc_set_empty` serves: a
+    compiled bare `raise StopIteration` (and `raise ValueError`), the
+    zero-argument constructor `raise StopIteration()`, a generator's exhaustion
+    on `next()`, and a list iterator's exhaustion. The last two used to answer
+    the PREVIOUS raise's text (the runtime's slots were only ever overwritten),
+    so a "boom" raise before them is what pins the stale-text half of the bug.
+    The non-empty message keeps printing its text."""
+    test_gimple_stdout("gimple_empty_message_exception_str_repr", """\
+def bare_stop():
+    try:
+        raise StopIteration
+    except StopIteration as e:
+        print(repr(str(e)))
+        print("[" + str(e) + "]")
+
+def bare_value():
+    try:
+        raise ValueError
+    except ValueError as e:
+        print(repr(str(e)))
+
+def empty_parens():
+    try:
+        raise StopIteration()
+    except StopIteration as e:
+        print(repr(str(e)))
+        print("[" + str(e) + "]")
+
+def with_text():
+    try:
+        raise StopIteration("boom")
+    except StopIteration as e:
+        print(repr(str(e)))
+
+def gen_exhausted():
+    def g():
+        yield 1
+    it = g()
+    next(it)
+    try:
+        next(it)
+    except StopIteration as e:
+        print(repr(str(e)))
+
+def list_iter_exhausted():
+    it = iter([1])
+    next(it)
+    try:
+        next(it)
+    except StopIteration as e:
+        print(repr(str(e)))
+
+def main():
+    bare_stop()
+    bare_value()
+    empty_parens()
+    with_text()
+    gen_exhausted()
+    list_iter_exhausted()
+main()
+""", "''\n[]\n''\n''\n[]\n'boom'\n''\n''\n")
+
+
 def test_except_around_builtin_errors_matches_cpython():
     """The builtin operations below raise real, catchable exceptions on the
     compiled path, as they do in CPython: `int("x")` a ValueError (it used to
@@ -20479,6 +20549,24 @@ main()
 """)
 
 
+def test_fieldless_struct_user_repr_in_container():
+    """A struct with NO fields and NO __init__, but a user __repr__, must
+    render through that __repr__ inside a list and a dict -- not as the
+    object's address. The struct gets no reflective field dump, so the
+    element shim must still exist and call the user's symbol directly."""
+    test_gimple_matches_cpython("gimple_fieldless_struct_user_repr_in_container", """\
+class L:
+    def __repr__(self):
+        return "L<lit>"
+
+def main():
+    print([L()])
+    print({"j": L()})
+
+main()
+""")
+
+
 def _run_child_peak_rss_kb(exe_path: str) -> int:
     """Run `exe_path` in its own process and return ITS peak resident set in
     KB. A probe interpreter does the running, so `RUSAGE_CHILDREN` holds only
@@ -20571,6 +20659,89 @@ def test_struct_repr_fresh_single_value_not_leaked():
               f"(the fresh __repr__ string is leaked once per print)")
         _FAIL += 1
     assert ok, f"{name}: peak {peak_kb // 1024} MB, exit {got.returncode}"
+
+
+def _assert_repr_route_not_leaked(name: str, src: str, expect_stdout: bytes) -> None:
+    """Compile `src`, run it, and require the expected stdout and a peak RSS
+    under 16 MB. Shared by the str()/repr() route leak tests: a fresh `__repr__`
+    string (or a dump) reached through a consumer that never frees it grows the
+    peak by ~1 KB per iteration, so 30000 iterations is ~30 MB."""
+    global _PASS, _FAIL
+    exe_path = compile_mojo_to_gimple_exe(src, filename='x.py')
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
+    peak_kb = _run_child_peak_rss_kb(exe_path)
+    ok = got.returncode == 0 and got.stdout.strip() == expect_stdout and peak_kb < 16 * 1024
+    if ok:
+        print(f"PASS  {name}: peak {peak_kb // 1024} MB")
+        _PASS += 1
+    else:
+        print(f"FAIL  {name}: exit {got.returncode} stdout {got.stdout!r} "
+              f"peak {peak_kb // 1024} MB (a str()/repr() result is leaked "
+              f"once per iteration)")
+        _FAIL += 1
+    assert ok, f"{name}: peak {peak_kb // 1024} MB, exit {got.returncode}"
+
+
+_FRESH_R_CLASS = (
+    'class R:\n'
+    '    def __init__(self):\n'
+    '        self.x = 1\n'
+    '    def __repr__(self):\n'
+    '        return f"R<{self.x}>" + "y" * 1000\n'
+    '\n'
+)
+
+
+def test_struct_field_dump_fresh_repr_field_not_leaked():
+    """`len(str(h))` on a dataclass holding a fresh-`__repr__` struct field:
+    the str route's struct arm (`_mojo_dispatch_repr`) result is never released.
+    Expected peak under 16 MB; measured RED at 32 MB before the fix."""
+    _assert_repr_route_not_leaked(
+        "gimple_struct_field_dump_fresh_repr_not_leaked",
+        _FRESH_R_CLASS +
+        '@dataclass\n'
+        'class H:\n'
+        '    r: R\n'
+        '\n'
+        'def main():\n'
+        '    h = H(R())\n'
+        '    total = 0\n'
+        '    for i in range(30000):\n'
+        '        total = total + len(str(h))\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n',
+        expect_stdout=b'30270000')
+
+
+def test_struct_str_and_repr_of_fresh_repr_not_leaked():
+    """`len(str(r))` and `len(repr(r))` on a bare struct with a fresh `__repr__`
+    must not leak the dunder's result per iteration."""
+    _assert_repr_route_not_leaked(
+        "gimple_struct_str_of_fresh_repr_not_leaked",
+        _FRESH_R_CLASS +
+        'def main():\n'
+        '    r = R()\n'
+        '    total = 0\n'
+        '    for i in range(30000):\n'
+        '        total = total + len(str(r))\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n',
+        expect_stdout=b'30120000')
+    _assert_repr_route_not_leaked(
+        "gimple_struct_repr_of_fresh_repr_not_leaked",
+        _FRESH_R_CLASS +
+        'def main():\n'
+        '    r = R()\n'
+        '    total = 0\n'
+        '    for i in range(30000):\n'
+        '        total = total + len(repr(r))\n'
+        '    print(total)\n'
+        '\n'
+        'main()\n',
+        expect_stdout=b'30120000')
 
 
 def test_struct_repr_mixed_return_shapes_matches_cpython():
@@ -20749,6 +20920,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_bytes_keyed_dict_second_struct_repr()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_fieldless_struct_user_repr_in_container()
     except Exception as e:
         print(f"ERR: {e}")
     main()

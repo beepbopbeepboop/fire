@@ -225,7 +225,19 @@ static inline void _gc_mark_word(uintptr_t w) {
     _gc_sp_n++;
 }
 
-static void _gc_scan_range(uintptr_t lo, uintptr_t hi) {
+/* A conservative scanner reads every word of a root range by design, including the words AddressSanitizer
+   poisons on the machine stack (redzones, alloca guards) and any other unaddressable bytes it finds there.
+   Those reads are the mechanism, not a bug: a word that names no block is simply not marked. Under ASan
+   (the runtime's -fsanitize=address unit) the instrumented load aborts the process, so the scanners opt out
+   of instrumentation. The attribute is applied to every function that reads a root range directly, and
+   noinline keeps the instrumentation decision on the function that carries it. */
+#if defined(__clang__) || defined(__GNUC__)
+#define _GC_SCANNER __attribute__((no_sanitize_address, noinline))
+#else
+#define _GC_SCANNER
+#endif
+
+_GC_SCANNER static void _gc_scan_range(uintptr_t lo, uintptr_t hi) {
     lo = (lo + 7) & ~(uintptr_t)7;
     for (; lo + sizeof(uintptr_t) <= hi; lo += sizeof(uintptr_t))
         _gc_mark_word(*(uintptr_t *)lo);

@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-suite-gimplerunner-part2 land?
+# Land: should finished branch bug-compile-fail-tools-scripts-summarize-2 land?
 
-**Branch:** `work/fix-rescue-suite-gimplerunner-part2` (task `fix-rescue-suite-gimplerunner-part2`; its tip is also saved as `refs/archive/work/fix-rescue-suite-gimplerunner-part2`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-11; 5 commit(s) ahead of master, 4793 behind it; task started 2026-12-09 12:07:41
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-replan-suite-gimplerunner-part2 carries 5 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6596). Its or
-**Original claims:** bug:SUITE_gimplerunner-part2
+**Branch:** `work/bug-compile-fail-tools-scripts-summarize-2` (task `bug-compile-fail-tools-scripts-summarize-2`; its tip is also saved as `refs/archive/work/bug-compile-fail-tools-scripts-summarize-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-11-02; 8 commit(s) ahead of master, 6680 behind it; task started 2026-12-09 16:01:34
+**Original work:** An earlier attempt left 7 commit(s) on branch work/bug-compile-fail-tools-scripts-summarize, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/m
+**Original claims:** bug:COMPILE_FAIL_Tools_scripts_summarize_stats
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 12:08:22: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-11; 5 commit(s) ahead of master, 4793 behind it; task started 2026-12-09 12:07:41)
-  Branch: work/fix-rescue-suite-gimplerunner-part2
+- 2026-12-09 17:10:14: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-11-02; 8 commit(s) ahead of master, 6680 behind it; task started 2026-12-09 16:01:34)
+  Branch: work/bug-compile-fail-tools-scripts-summarize-2
+  Conflicting files: mojo/backend_gimple/cpp_async.py, mojo/backend_gimple/cpp_core.py, mojo/middle/closures.py, mojo/middle/coro.py, mojo/middle/exprtypes.py, mojo/middle/types.py, test_regress_codegen_generator_closure_factory.py

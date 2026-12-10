@@ -117,10 +117,11 @@ CFG_LEAF_TAG = "arm64-cfg-leaf"
 #: The eight CFG leaves the trust audit's table named, and the five range-loop
 #: ones and two loop-contract ones it did not, because the audit enumerated
 #: `all_goals (first | done | sorry)` and the other seven are spelled
-#: differently.  All fifteen are here: a registry that quietly omits the
+#: differently.  All seventeen are here: a registry that quietly omits the
 #: admissions it was built to account for is the same defect one level up.
-#: The two the overflow flip (2026-11-02) added are at the bottom, with the
-#: walk shape that first reaches them.
+#: The two the overflow flip (2026-11-02) added are at the bottom; the
+#: eighteenth, `wp-walk-terminal`, is the compositional walk's
+#: (`_gen_wp_walk`) own terminal and is listed next to `walk-terminal`.
 CFG_LEAF_SITES = {
     # `emit_block`'s terminal: the end of the value-flow chain, after the
     # per-block fold and the frame-slot reads.  Reached by EVERY program's
@@ -7367,9 +7368,19 @@ def _hcond_closer_lines(ind: str, chain, fls, src: str, spill_lines,
     # Handle CCMP: flags may be of form
     # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
     lines.append(f"{ind}  try (split <;> simp_all)")
+    # The `by_cases` hypothesis `h` is IN SCOPE for `bv_decide`, which reads
+    # every hypothesis, and it still names the source-level terms (`t8s n`,
+    # `UInt64.ofNat 3`).  Those are opaque to bit-blasting, so `bv_decide`
+    # abstracts them as atoms and reports a spurious counterexample (`3 =
+    # 2^64-1`, `t8s n = 2^63-1`) on a goal that is decidable.  So `h` is
+    # UNFOLDED with the same definitions as the goal, not cleared: a clear
+    # drops a real fact (`h : n = 0` is what its goal needs).  The `try split`
+    # pair removes the `if` a narrowing (`t8s`/`t16s`/`t32s`) unfolds to, in the
+    # goal and in `h`; a closer with no `if` (a zero-extend) is unaffected.
     lines.append(f"{ind}  by_cases h : ({src}) <;> simp ["
                  + _simp_list("h", fls, "Arm64State.init", tw_defs)
-                 + "] <;> bv_decide")
+                 + "] <;> (try simp only [" + tw_defs + "] at h)"
+                 + " <;> (try split) <;> (try split at h) <;> bv_decide")
     return lines
 
 
@@ -7382,7 +7393,8 @@ def _block_def_names(S: str, m: int) -> list:
 
 def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
                          run_pcs: list, exit_expr: str, src: str,
-                         var_regs: dict, tw_defs: str) -> str:
+                         var_regs: dict, tw_defs: str,
+                         narrow_bounds: dict = None) -> str:
     """Emit one block's GENERIC condition fact, `{S}_cond` (step 2 of
     `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
 
@@ -7407,8 +7419,11 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
 
     The proof is the per-visit closer (`_hcond_closer_lines`) with the block's
     own defs and the entry hypotheses in its simp set, and no `hsid` rewrite:
-    there is no path to unfold.  Nothing is wired to the walk yet; the
-    declaration is emitted beside the summaries it sits with.
+    there is no path to unfold.  The walk's `cbz` arm cites it (the caller
+    records the blocks it emitted in `_cond_fact_blocks`): a visit rewrites
+    with its own `hsid_<bi>` and applies this fact at its entry state, so the
+    closer is paid once per block, not once per path through it.  Shapes the
+    cut above excludes keep the per-path closer at the visit.
     """
     if not run_pcs or not src:
         return ""
@@ -7428,8 +7443,17 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
         return ""
     S = f"{name}_{tag}"
     vars_ = [v for v in var_regs if re.search(rf"\b{re.escape(v)}\b", src)]
-    binders = "".join(f" ({v} : UInt64) (hx_{v} : st.x{var_regs[v]} = {v})"
-                      for v in vars_)
+    # A narrow typed parameter carries its range as a binder, exactly as the
+    # universal theorem does (`_narrow_param_hyps`).  Without it the emitted
+    # statement is FALSE for an out-of-range word: Lean's counterexample for
+    # `sgt8_b2_cond` is `n = 2^63-1` (and `2^64-129`), and the closer refused
+    # it correctly.  The bound is the same `1 << (width-1)` the universal
+    # theorem uses, so the two facts agree on what the parameter can be.
+    narrow_bounds = narrow_bounds or {}
+    binders = "".join(
+        f" ({v} : UInt64) (hx_{v} : st.x{var_regs[v]} = {v})"
+        + (f" ({v}w : {v} < {narrow_bounds[v]})" if v in narrow_bounds else "")
+        for v in vars_)
     hx_names = [f"hx_{v}" for v in vars_]
     condtxt = _branch_condtxt(r, f"({exit_expr})", w, bidx)
     fls = _branch_flag_lemmas(block, words)
@@ -9842,6 +9866,44 @@ def _cfg_reachable_indices(blocks: list, func_entry: int, trap: set,
     return reach
 
 
+def _taken_edge_leads_to_a_trap(start: int, by_start: dict, trap: set,
+                                lo: int, hi: int) -> bool:
+    """True when the block at `start` is the head of an arm the machine ENDS in.
+
+    The overflow guard's taken edge is the head of its trap arm, and the arm
+    is not always one block: `_emit_int_overflow_trap_block`'s diagnostic is a
+    linear run into the exit tail, so the head is a `seq` block falling
+    through to the `BL` block and then the `svc` tail.  `_trap_terminating`
+    marks the tail and the `BL` block but not a linear head -- its fixed point
+    propagates trap-ness through a block's OWN `BL` terminus, not through
+    fall-through, and widening it there would change what the universal walk
+    EXPANDS (a bounded stop is entered but not expanded), which is a different
+    question from this one.
+
+    So this asks the arm's own question: following single-successor
+    fall-throughs -- a `seq` block's successor is the next instruction's
+    block, a `BL` block's is its fall-through, because the call returns
+    there -- does the machine reach a block in `trap`?  A branch with two
+    live edges, a jump out of `[lo, hi)`, a missing block, or a revisit
+    answers False: the shape read here is the emitter's linear trap arm, not
+    a general halt analysis.
+    """
+    seen = set()
+    cur = start
+    while True:
+        if cur in seen or not (lo <= cur < hi):
+            return False
+        seen.add(cur)
+        b = by_start.get(cur)
+        if b is None:
+            return False
+        if cur in trap:
+            return True
+        if b["kind"] not in ("seq", "bl"):
+            return False
+        cur = b["instrs"][-1] + 4
+
+
 def _overflow_normal_path(words: dict, entry: int, func_end: int):
     """The NORMAL path of an export whose only interior branches are overflow traps.
 
@@ -9857,14 +9919,19 @@ def _overflow_normal_path(words: dict, entry: int, func_end: int):
 
     `pcs` is every instruction the normal path executes, in execution order, and
     `guards` is `(cbz_pc, trap_pc)` for each overflow branch on it: the branch
-    whose TAKEN edge is a trap, so the normal path has it NOT taken.  Those guards
-    are what a concrete non-overflow precondition is built from.
+    whose TAKEN edge is the head of an arm the machine ENDS in
+    (`_taken_edge_leads_to_a_trap`), so the normal path has it NOT taken.  Those
+    guards are what a concrete non-overflow precondition is built from.
 
-    Returns None for anything else: a branch whose taken edge is not a trap, a
-    `BL` (a call is not followed here), a jump into a trap, a revisited block (a
-    loop), or a path that falls off the export's extent without a `RET`.  The
-    same `_cfg_blocks` / `_trap_terminating` the rest of the generator reads, so
-    "trap" means what it means everywhere else.
+    Returns None for anything else: a branch whose taken edge is not such an
+    arm head, a `BL` (a call is not followed here), a jump into a trap, a
+    revisited block (a loop), or a path that falls off the export's extent
+    without a `RET`.  The same `_cfg_blocks` / `_trap_terminating` the rest of
+    the generator reads, so "trap" means what it means everywhere else -- with
+    the arm head's own chain read by `_taken_edge_leads_to_a_trap`, because the
+    emitter's trap arm is a linear diagnostic INTO the exit tail and its head
+    block is not one `_trap_terminating` marks (it propagates through a `BL`
+    terminus, not through fall-through).
     """
     blocks = _cfg_blocks(words, entry, func_end)
     by_start = {b["start"]: b for b in blocks}
@@ -9889,7 +9956,8 @@ def _overflow_normal_path(words: dict, entry: int, func_end: int):
             nxt = b["targets"][0]
         elif kind == "cbz":
             fall, taken = b["targets"]
-            if taken not in trap:
+            if not _taken_edge_leads_to_a_trap(taken, by_start, trap,
+                                               entry, func_end):
                 return None
             guards.append((last, taken))
             nxt = fall
@@ -9898,6 +9966,28 @@ def _overflow_normal_path(words: dict, entry: int, func_end: int):
         if not (entry <= nxt < func_end):
             return None
         start = nxt
+
+
+def _bl_is_same_image_call(words: dict, pc: int, func_entry: int,
+                           end: int) -> bool:
+    """True when the `BL` at `pc` calls a word inside `[func_entry, end)`.
+
+    ONE rule, read by both `_unfollowable_calls`' kind and
+    `_same_image_call_plan`'s again/outside split: a second copy of these
+    conditions is a second answer to the same question, and the two answers
+    drifted -- the plan called an UNLINKED `BL` a call back into the image.
+    A `BL` whose target is its OWN address is the unlinked form of a call to
+    an external symbol: the emitter leaves the branch's relocation for the
+    linker, so the bytes this walk reads carry offset 0 and `_branch_target`
+    answers `pc`.  The linked image has the real target outside the function
+    (measured: the stack-floor trap's `BL` to the runtime's write helper,
+    `bl .` here and `0x100058718` after link), and no program in this image
+    calls itself through a `BL` to its own address, so it is an opaque call,
+    not a same-image one.  A `BL` with no decodable target answers False with
+    it.
+    """
+    tgt = _branch_target(words, pc)
+    return tgt is not None and tgt != pc and func_entry <= tgt < end
 
 
 def _unfollowable_calls(code: bytes, base: int, func_entry: int,
@@ -9963,16 +10053,12 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         nxt = by_start.get(pc + 4)
         if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
             continue                                   # bounded stop: no return
-        # A `BL` whose target is its OWN address is the unlinked form of a call
-        # to an external symbol: the emitter leaves the branch's relocation for
-        # the linker, so the bytes this walk reads carry offset 0 and
-        # `_branch_target` answers `pc`.  The linked image has the real target
-        # outside the function (measured: the stack-floor trap's `BL` to the
-        # runtime's write helper, `bl .` here and `0x100058718` after link),
-        # and no program in this image calls itself through a `BL` to its own
-        # address, so it is an opaque call, not a same-image one.
-        kind = ("opaque" if (tgt == pc or not (func_entry <= tgt < end))
-                else "intralocal")
+        # The kind is `_bl_is_same_image_call`'s answer -- the ONE rule for
+        # "same image or not", which `_same_image_call_plan`'s again/outside
+        # split also reads, so the two cannot answer differently.
+        kind = ("intralocal"
+                if _bl_is_same_image_call(words, pc, func_entry, end)
+                else "opaque")
         out.append({"kind": kind, "pc": pc, "target": tgt, "func_end": end})
     return out
 
@@ -10062,11 +10148,13 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             # a `BL` out of it is a call the model stops at — which is the
             # halt-address family's own question, decided by `_unfollowable_calls`
             # above. Saying "recursion" about a `printf` sends a reader after a
-            # program that has none.
+            # program that has none.  The split reads `_bl_is_same_image_call`,
+            # the ONE rule: an UNLINKED `BL` (a `printf`, whose relocation the
+            # linker fills) targets a word outside the image, so it is an
+            # OUT-of-image call, not one back into this image.
             again, outside = [], []
             for pc in inner:
-                tgt = _branch_target(words, pc)
-                (again if (tgt is not None and func_entry <= tgt < end)
+                (again if _bl_is_same_image_call(words, pc, func_entry, end)
                  else outside).append(pc)
             what = []
             if again:
@@ -11454,6 +11542,13 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
 
     # --- per-block straight-line runs certificates ---
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
+    # Blocks whose generic branch fact (`_gen_block_cond_fact`) was emitted.
+    # The emission site below is the ONE place that decides that (its cut
+    # excludes short-circuit chains and range-loop heads), and the walk's
+    # `cbz` arm reads this set to cite the fact instead of re-closing the
+    # condition per visit -- one recorded answer, not a second copy of the
+    # cut at the visit.
+    _cond_fact_blocks = set()
     _rli_top = _range_loop_head_info(fn, blocks) if fn is not None else None
     for bi, block in enumerate(blocks):
         if (block["start"] in _branch_trap_targets
@@ -11559,9 +11654,13 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                   or any(v["s"] == block["start"] for v in _sc_by_merge.values()))
         _cb_loop_head = (_rli_top is not None and _rli_top[0] == block["start"])
         if _cb_src is not None and not _cb_sc and not _cb_loop_head:
-            A(_gen_block_cond_fact(
+            _cfact = _gen_block_cond_fact(
                 name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
-                _var_regs, _tw_defs))
+                _var_regs, _tw_defs,
+                narrow_bounds=dict(_narrow_param_bound(fn)) if fn else None)
+            if _cfact:
+                _cond_fact_blocks.add(bi)
+            A(_cfact)
         A("")
     A("")
 
@@ -13134,7 +13233,70 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 IND, chain, _fls, _src, spill(), _tw_defs):
                             A(_ln)
 
-                    if _cset_bi != bi:
+                    # Cite the block's generic `_cond` fact when this block
+                    # emitted one (`_cond_fact_blocks`, decided once at the
+                    # emission site) and this visit is the ordinary branch
+                    # that fact states.  The fact is about the block's exit
+                    # state over its ENTRY state, so the visit rewrites with
+                    # its own `hsid_<bi>` and applies the fact at `state`,
+                    # passing one entry hypothesis per source variable: the
+                    # `hprior_<pb>_<v>` fact for the block this visit's entry
+                    # state is built from.  That entry state reaches this
+                    # block as `s_<pb>` itself (a `seq`/`b` continuation) or
+                    # as `{ s_<pb> with pc := … }` (a branch edge), and a
+                    # pc-only update leaves every other field -- the tested
+                    # register among them -- definitionally `s_<pb>`'s, which
+                    # is what lets the `hprior` term check against the fact's
+                    # `hx_<v> : st.x<R> = <v>` binder.  Any other entry form
+                    # (a call's return local, the initial state) has no such
+                    # fact in scope and keeps the per-path closer below, as
+                    # do the shapes the fact's own cut excludes (a
+                    # short-circuit chain's branch or merge, a range-loop
+                    # head, a branch a prior block decides).
+                    _cite_hx = []
+                    _cite_ok = (bi in _cond_fact_blocks and _sc_self is None
+                                and not (_sc_ctx is not None
+                                         and _sc_ctx["m"] == block["start"])
+                                and _hcond_neg and not is_contract
+                                and cert_name is not None and m_run > 0)
+                    if _cite_ok:
+                        # The fact's binders, in the fact's own order: the
+                        # same comprehension `_gen_block_cond_fact` spells.
+                        _cite_vars = [v for v in _var_regs
+                                      if re.search(rf"\b{re.escape(v)}\b", _src)]
+                        _entry_base = None
+                        _sb = re.fullmatch(r"s_(\d+)", state)
+                        if _sb is not None:
+                            _entry_base = int(_sb.group(1))
+                        else:
+                            _ov = _PC_OVERRIDE_RE.fullmatch(state)
+                            if _ov is not None:
+                                _sb = re.fullmatch(r"s_(\d+)", _ov.group(1))
+                                if _sb is not None:
+                                    _entry_base = int(_sb.group(1))
+                        # A narrow parameter's fact also binds its range
+                        # (`{v}w : {v} < bound`, `_gen_block_cond_fact`'s
+                        # `narrow_bounds`), and the universal theorem binds
+                        # the same hypothesis (`_narrow_param_hyps`, same
+                        # `_narrow_param_bound` reader), in scope here -- so
+                        # the application passes it after the entry fact, in
+                        # the fact's own binder order.  Without it the
+                        # application is a function awaiting the range proof.
+                        _cite_narrow = (dict(_narrow_param_bound(fn))
+                                        if fn else {})
+                        for _v in _cite_vars:
+                            _hp = f"hprior_{_entry_base}_{_v}"
+                            if _entry_base is None or _hp not in _hpriors:
+                                _cite_ok = False
+                                break
+                            _cite_hx.append(f" {_v} {_hp}")
+                            if _v in _cite_narrow:
+                                _cite_hx.append(f" {_v}w")
+                    if _cite_ok:
+                        A(f"{IND}  rw [hsid_{bi}]")
+                        A(f"{IND}  exact {name}_b{bi}_cond ({state}) hpc_{bi}"
+                          f"{''.join(_cite_hx)}")
+                    elif _cset_bi != bi:
                         # The cset is in a PRIOR block on this path, so this
                         # block's own `qT` chain ends in that block's exit local
                         # and every block between has to be unfolded for the

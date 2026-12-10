@@ -7116,6 +7116,81 @@ def note_field_slot_kinds(gen, ov, field=None) -> None:
         _fm[_fn] = 1
 
 
+def fold_kinds_may_mix(gen, dst, src) -> bool:
+    """Whether folding `src`'s slots into `dst` can leave a list whose slots
+    one static accessor cannot describe.
+
+    The three places one list's slots are folded into another --
+    `dst.extend(src)`, a `*src` element of a list/tuple display, and
+    `dst + src` -- all end with the runtime describing the result by its
+    OWN per-slot kinds row (`mojo_list_extend` copies each slot under the
+    kind THAT slot has, `mojo_list_concat` lays the two rows end to end,
+    fire_runtime.c), while the codegen side keeps only ONE static element
+    type for the result. When the two sides' kinds agree the static
+    accessor is exact and the value stays as it is. When they disagree --
+    a double folded onto an all-int list, a marked heterogeneous source,
+    a string beside ints -- the result must take the read-side mark
+    (`gen._word_mark_slot_kinds`) so every later subscript read asks the
+    runtime row instead (`_ls_list`'s boxed arm), exactly as a
+    heterogeneous literal does. Without the mark
+    `xs = [1, 2]; xs.extend([3.5]); print(xs[0])` read the int slot
+    through the double accessor (5e-324) while `print(xs)` was already
+    correct -- the row was right, the accessor choice was wrong. The
+    pinning cases are `extend_float_onto_rowless` / `spread_fresh` /
+    `concat_mixed` in `test_container_subscript_static_kinds.py`.
+
+    Three questions, in order:
+
+    * Does either side ALREADY carry per-slot kinds the read side must
+      honour -- the `_word_has_slot_kinds` mark (a heterogeneous/None/
+      spread-bearing literal, a kinded append, a concat result), or a
+      `_struct_slot_kinds` entry that disagrees with itself (a mixed
+      `struct.unpack` format, a returned heterogeneous literal)? A
+      homogeneous scalar literal answers no here by design: its single
+      accessor is exact about its OWN slots, and marking one is what
+      sent `u[0]` on a plain `[7, 8]` through the boxed reader
+      (`print(u[0]+1)` printed `8.0` -- see `_lower_list_literal`'s
+      read-side-marker comment).
+    * Do the two sides' recorded element types map to DIFFERENT alphabet
+      bytes (`TypeLattice.slot_kind_byte`)? `int` and `int64_t` both map
+      to 'i' and describe the same slot kind, so they must not mark each
+      other; `double` vs `int64_t`, `char *` vs `int64_t`, a container
+      vs a scalar all do. This is the question a homogeneous non-int
+      source answers -- `[3.5]` records a runtime row ('d') and NO
+      read-side mark, so the first question alone misses it.
+    * Is one side's element a PYTHON BOOL and the other's not? A bool
+      and an int are the same 0/1 word and `slot_kind_byte` maps both to
+      'i', but the row's 'b' byte is the only thing that tells
+      `[1, 2, True]` from `[1, 2, 1]` -- the append arm marks every bool
+      append for exactly this reason.
+
+    Membership tests before indexed reads, never an untyped `.get()`: a
+    `.get` miss on these tables is the shared None box (truthy, non-zero)
+    on the self-hosted path.
+    """
+    _dst = _as_str(dst)
+    _src = _as_str(src)
+    for _nm in [_dst, _src]:
+        if gen._word_has_slot_kinds(_nm):
+            return True
+        if _nm in gen._struct_slot_kinds:
+            _sk = gen._struct_slot_kinds[_nm]
+            if isinstance(_sk, _RuntimeKinded):
+                return True
+            if len(set(_sk)) > 1:
+                return True
+    if _dst in gen._elem_types and _src in gen._elem_types:
+        _de = gen._elem_types[_dst]
+        _se = gen._elem_types[_src]
+        if (gimple_ctypes.TypeLattice.slot_kind_byte(_de)
+                != gimple_ctypes.TypeLattice.slot_kind_byte(_se)):
+            return True
+        if (gimple_ctypes.TypeLattice.is_bool(_de)
+                != gimple_ctypes.TypeLattice.is_bool(_se)):
+            return True
+    return False
+
+
 def body_may_fall_off(body) -> bool:
     """Can execution reach the end of `body` without a `return` / `raise`?
 
@@ -9041,8 +9116,8 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         # is spelled by the route that owns that decision.
         _rsn = et[:-2].strip()
         if _rsn:
-            _rcall = user_dunder_repr_call(gen, _rsn, et, ev,
-                                           ('__str__', '__repr__'))
+            _rcall = struct_repr_owned_call(gen, _rsn, et, ev,
+                                            ('__str__', '__repr__'))
             if _rcall is not None:
                 return _rcall
             if _rsn in gen.struct_field_types:
@@ -10869,6 +10944,70 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
         gen._container_callable_ret[container_val] = ''
 
 
+def set_struct_elem_operands(gen, ctype, val):
+    """The runtime operands that make a STRUCT value a set element, or None.
+
+    Returns `(eq_operand, hash_temp, repr_operand, type_name)`:
+    the `void *` naming the struct's `_mojo_struct_eq_<S>` comparator, the
+    value hash computed by the struct's own `__hash__`, the `void *` naming
+    its element-repr shim (or a NULL word), and the struct's name as the
+    element's TYPE DOMAIN.
+
+    A set slot is compared only against slots of the same domain, so a set
+    holding two different struct types never calls one type's `__eq__` on
+    the other's layout. One helper rather than a copy per lowering site: the
+    literal, the comprehension, `.add`, `discard`/`remove` and the `in` probe
+    must all agree on the domain string and on which hash they store, or the
+    same value added one way is invisible to the probe written another.
+    """
+    shim = gmp.struct_set_eq_shim(gen, ctype)
+    if not shim:
+        return None
+    hashv = ggc._struct_hash_value(gen, ctype, val)
+    if hashv is None:
+        return None
+    sn = gimple_exprtypes._struct_name_of(ctype)
+    if not sn:
+        return None
+    eq_operand = elem_repr_operand(gen, shim)
+    rshim = gimple_exprtypes.struct_elem_repr_shim(gen, ctype)
+    repr_operand = (elem_repr_operand(gen, rshim) if rshim
+                    else gen._new_val('void *', '0'))
+    return eq_operand, hashv, repr_operand, gen._intern_string(sn)
+
+
+def emit_set_add_struct(gen, set_val: str, ctype, val) -> bool:
+    """Add a struct value to a set under its value-equality domain. False
+    when `ctype` is not a value-comparable struct (caller keeps its own
+    fallback)."""
+    ops = set_struct_elem_operands(gen, ctype, val)
+    if ops is None:
+        return False
+    eq_operand, hashv, repr_operand, type_name = ops
+    gen._emit_call('void', '', 'mojo_set_add_struct',
+                   [('MojoSet *', set_val), ('void *', val),
+                    ('int64_t', hashv), ('char *', type_name),
+                    ('void *', eq_operand), ('void *', repr_operand)])
+    return True
+
+
+def emit_set_probe_struct(gen, fname: str, set_val: str, ctype, val,
+                          result_var: str = '') -> bool:
+    """`mojo_set_<fname>_struct(set, val, hash, type, eq)` — the contains /
+    discard / remove family, which shares one operand shape. `contains`
+    writes its int answer into `result_var`."""
+    ops = set_struct_elem_operands(gen, ctype, val)
+    if ops is None:
+        return False
+    eq_operand, hashv, _repr_operand, type_name = ops
+    gen._emit_call('int' if fname == 'contains' else 'void', result_var,
+                   f'mojo_set_{fname}_struct',
+                   [('MojoSet *', set_val), ('void *', val),
+                    ('int64_t', hashv), ('char *', type_name),
+                    ('void *', eq_operand)])
+    return True
+
+
 def elem_repr_operand(gen, shim: str) -> str:
     """The `void *` OPERAND naming the element-repr shim, for the runtime call.
 
@@ -12442,6 +12581,42 @@ def _repr_owned_by_callee(gen, struct_name: str) -> bool:
     return bool(gen._repr_returns_fresh.get(_key, False))
 
 
+def struct_repr_owned_call(gen, struct_name: str, ctype: str, cval: str, prefer):
+    """`char *` expression for `str(x)` / `repr(x)` of a struct value whose
+    result the caller OWNS and must release, or None when the struct is not one
+    this compile registered a field table for (the caller then keeps its own
+    fallback).
+
+    Two answers, tried in order, both noted fresh (`_note_fresh_result`) so a
+    consumer that reads the value once (`len`, `+`, an f-string cat) frees it,
+    the same as a fresh container operand:
+
+    - The user dunder (`user_dunder_repr_call`, the lookup `repr()` and `str()`
+      share). Its result is owned only when `__repr__` is proven to return a
+      fresh string (`_repr_owned_by_callee`); a `__str__` or an unproven
+      `__repr__` is shared and is NOT noted fresh.
+    - `_mojo_dispatch_repr_owned`, the owned twin of `_mojo_dispatch_repr`: a
+      reflected struct's dump is a fresh buffer and its NULL and shared arms
+      are copied. The shared `_mojo_dispatch_repr` itself is not owned (its
+      `repr(x)` caller has no release point for its static arms), so it stays
+      as it is for the callers that do not free.
+    """
+    _pown = (user_dunder_repr_owner(gen, struct_name, prefer) == '__repr__'
+             and _repr_owned_by_callee(gen, struct_name))
+    _dcall = user_dunder_repr_call(gen, struct_name, ctype, cval, prefer,
+                                   owned=_pown)
+    if _dcall is not None:
+        if _pown:
+            gen._note_fresh_result(_dcall)
+        return _dcall
+    if struct_name not in gen.struct_field_types:
+        return None
+    _vp = gen._cast('void *', cval)
+    _rcall = gen._call_expr('char *', '_mojo_dispatch_repr_owned', [('void *', _vp)])
+    gen._note_fresh_result(_rcall)
+    return _rcall
+
+
 def _peek_returns_niche_word(gen, struct_name: str) -> bool:
     """True when `<struct>.peek`'s registered C return type is the nullable
     pointer WORD that lowers `Optional[Pointer[...]]`.
@@ -12865,11 +13040,15 @@ def _gen_print(gen, args: list, kwargs: list = None):
             continue
         # A user struct value: `print(x)` is `print(str(x))`, which is the
         # struct's `__str__`, else its `__repr__` (the same lookup `str(x)`
-        # uses). With neither the value falls through as it did. This arm did
-        # not exist, so `print(p)` printed the object's ADDRESS as a decimal
-        # while `str(p)` / `repr(p)` were right.
+        # uses). With neither, CPython's `str(x)` falls back to `repr(x)`, and
+        # this compile's answer to that is the reflection-generated
+        # `_mojo_repr_<S>`: the field dump for a `@dataclass`, or the
+        # `<module.Name object at 0x...>` spelling for a plain class. This arm
+        # did not exist, so `print(p)` printed the object's ADDRESS as a
+        # decimal while `str(p)` / `repr(p)` were right — and a `@dataclass`
+        # has no `__str__` at all, so it could never reach the dunder arm.
         if isinstance(atype, str) and gimple_ctypes.TypeLattice.ends_in_star(atype) and not gimple_ctypes.TypeLattice.is_voidp(atype):
-            _psn = atype[:-2].strip()
+            _psn = gimple_exprtypes._struct_name_of(atype)
             if _psn in gen.struct_field_types:
                 _pprefer = ('__str__', '__repr__')
                 # The print owns the dunder's result only when the dunder is
@@ -12885,6 +13064,18 @@ def _gen_print(gen, args: list, kwargs: list = None):
                         # Freed after the last `mojo_print` that copies it.
                         _owned_reprs.append(_pcall)
                     resolved_parts.append(('char *', _pcall))
+                    continue
+                # No dunder: the generated dump, which allocates on every arm
+                # (field dump, user-`__repr__` copy, `None` and the plain-class
+                # `<module.Name object at 0x...>` spelling all `strdup`), so
+                # the print owns it and frees it with the other repr buffers.
+                _pdump = gimple_exprtypes.struct_repr_dump_struct(gen, atype)
+                if _pdump:
+                    _pdv = gen._cast(f'{_pdump} *', f"{aval}")
+                    _pv = gen._call_expr('char *', f'_mojo_repr_{_pdump}',
+                                         [(f'{_pdump} *', _pdv)])
+                    _owned_reprs.append(_pv)
+                    resolved_parts.append(('char *', _pv))
                     continue
         resolved_parts.append((atype, aval))
     parts = resolved_parts

@@ -403,6 +403,70 @@ def main() raises:
         _PASS += 1
 
 
+def test_user_generic_struct_parameter_reads_the_instance():
+    """A user generic struct as a PARAMETER annotation resolves to the
+    monomorphized instance, so its methods and fields read the real value.
+
+    `def read(b: Box[Int])` erased `Box[Int]` to a bare word (`int64_t`) in the
+    callee: `b.get()` then lowered to a dict-shaped fallback and the program
+    printed `0` with exit 0 — no diagnostic. The instance itself was emitted
+    (`var b = Box[Int](7)` in `main` registers `Box_1_T_3_Int`), so the bug was
+    purely the annotation: `_resolve_type` never materialized a generic-struct
+    mention, and the generic struct's layout was not registered before the
+    callee's body was lowered. Two shapes are pinned: a method call through the
+    parameter (the doc's repro) and a method reading two fields through it.
+    """
+    global _PASS, _FAIL
+    name = 'user_generic_struct_parameter_reads_the_instance'
+    cases = [
+        ("""\
+struct Box[T: AnyType]:
+    var v: T
+    def __init__(out self, v: T):
+        self.v = v
+    def get(self) -> T:
+        return self.v
+
+def read(b: Box[Int]) -> Int:
+    return b.get()
+
+def main() raises:
+    var b = Box[Int](7)
+    print(read(b))
+""", '7'),
+        ("""\
+struct Pair[T: AnyType]:
+    var a: T
+    var b: T
+    def __init__(out self, a: T, b: T):
+        self.a = a
+        self.b = b
+    def sum(self) -> T:
+        return self.a + self.b
+
+def total(p: Pair[Int]) -> Int:
+    return p.sum()
+
+def main() raises:
+    var p = Pair[Int](30, 12)
+    print(total(p))
+""", '42'),
+    ]
+    problems = []
+    for src, want in cases:
+        got, c_src, err = program_stdout_linked(src)
+        if got is None:
+            problems.append(err or 'the program did not build and run')
+        elif got.strip() != want:
+            problems.append(f'stdout {got!r}, want {want + chr(10)!r}')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
+
+
 def test_dotted_base_does_not_graft_a_later_local_class():
     """`class K(enum.Enum)` beside this module's own `class Enum`.
 
@@ -12373,6 +12437,55 @@ print("%r" % p)
         print(f"PASS  {name}")
         _PASS += 1
 
+    def test_dataclass_instance_direct_print_value():
+        """`print(obj)` of a `@dataclass` instance prints its field dump.
+
+        A `@dataclass` synthesizes its repr at COMPILE time (the reflection
+        generated `_mojo_repr_<S>`), so the instance has no `__str__`/
+        `__repr__` for `_gen_print`'s dunder arm to find: its single-argument
+        form fell to the generic numeric tail and printed the instance
+        POINTER as a decimal, while `print([obj])` and `print(str(obj))`
+        printed the right text (they reach the dump through the container
+        element shim and the `str()` fallback). CPython on the same text is
+        the expectation, on BOTH pipelines, since `_gen_print`'s struct arm is
+        shared by them.
+        """
+        global _PASS, _FAIL
+        name = 'dataclass_instance_direct_print_value'
+        src = '''\
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class P:
+    x: int
+    y: str
+
+a = P(1, "a")
+print(a)
+print(a, 7)
+print([a])
+print(str(a))
+'''
+        want = cpython_stdout(src)
+        if want is None:
+            print(f"FAIL  {name}: CPython cannot run the fixture")
+            _FAIL += 1
+            return
+        bad = []
+        for mode, runner in (('single-TU', program_stdout),
+                             ('link-mode', program_stdout_linked)):
+            got, _c_src, err = runner(src)
+            if got is None:
+                bad.append(f'{mode}: {err}')
+            elif got != want:
+                bad.append(f'{mode}: printed {got!r}, CPython printed {want!r}')
+        if bad:
+            print(f"FAIL  {name}: " + '; '.join(bad))
+            _FAIL += 1
+            return
+        print(f"PASS  {name}")
+        _PASS += 1
+
     def test_aliased_and_reexported_imports_resolve_to_the_defining_module():
         """`from M import X as A` and `from R import X` where `R` only
         RE-EXPORTS `X`, on both the single-TU and link-mode pipelines, with
@@ -16675,6 +16788,7 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_self_delegating_generator_kind_ignores_its_own_yield_from(), 'test_self_delegating_generator_kind_ignores_its_own_yield_from')
     _run_isolated(lambda: test_user_defined_dunder_repr_is_called(), 'test_user_defined_dunder_repr_is_called (line 12700)')
     _run_isolated(lambda: test_user_defined_dunder_repr_value(), 'test_user_defined_dunder_repr_value (line 12701)')
+    _run_isolated(lambda: test_dataclass_instance_direct_print_value(), 'test_dataclass_instance_direct_print_value')
     _run_isolated(lambda: test_aliased_and_reexported_imports_resolve_to_the_defining_module(), 'test_aliased_and_reexported_imports_resolve_to_the_defining_module (line 12702)')
     _run_isolated(lambda: test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype(), 'test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype (line 12703)')
     _run_isolated(lambda: test_inlined_def_only_module_registers_no_toplevel_without_a_body(), 'test_inlined_def_only_module_registers_no_toplevel_without_a_body')
@@ -17750,6 +17864,8 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
+    _run_isolated(test_user_generic_struct_parameter_reads_the_instance,
+                  'user_generic_struct_parameter_reads_the_instance')
     _run_isolated(test_dotted_base_does_not_graft_a_later_local_class,
                   'dotted_base_does_not_graft_a_later_local_class')
     _run_isolated(test_preseeded_ast_struct_tables_match_the_dataclasses,

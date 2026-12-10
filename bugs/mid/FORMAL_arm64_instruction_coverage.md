@@ -9,7 +9,7 @@ Measured 2026-12-09 on master `1a805c4d0` (before the pin) and on the landed bra
   `1 failed, 20 passed, 287 deselected, 330 subtests passed`. The one failure in
   both runs is `TestStepOkDerivesFromStepResult` entry 35 (`svc`), which pins the
   old binder name `hx`. It is NOT this bug: the generator deliberately names the
-  binder `svc_write_assumed`. Owned by `bugs/FORMAL_svc_step_result_binder_pin_stale.md`.
+  binder `svc_write_assumed`. Owned by the stale svc entry-35 pin, fixed in commit `0a94a8f6b`.
 - The FP pin `TestRegister31.test_the_fp_scalar_class_is_spelled_as_the_model_is`
   passes (10 subtests, one per entry 70-79), and is non-vacuous: with the
   `SCVTF` (78) arm of `formal/arm64_proof_gen.py::_step_rhs` mutated from
@@ -66,6 +66,6 @@ change (`30f60e1a0`) on that branch are also already on master
 ## Done when
 
 - The named quick test above is green, which needs the `svc` pin fixed by
-  `FORMAL_svc_step_result_binder_pin_stale`.
+  the stale svc entry-35 pin fix, commit `0a94a8f6b`.
 - Remaining 1 is closed by the integrator's `formal-call-proofgen` and `formal` runs.
 - Remaining 2 is either modelled or written up as its own census.

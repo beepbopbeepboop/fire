@@ -2228,6 +2228,95 @@ main()
     _fsutil_src = _fsutil_src.replace("@RUNTIME@", os.path.abspath("runtime"))
     test_generator_matches_cpython(
         "cpp_fsutil_iter_files_walk_tree_glob_tree", _fsutil_src, _fsutil_src)
+    # The narrowest shape of that failure. `suffix=".h"` reaches the generator
+    # as a kind-'p' STRING BOX (`mojo_box_from_str`), and the cpp lowering of
+    # `isinstance(suffix, str)` asked `mojo_boxed_is_str` directly, which
+    # rejects every box. So `not isinstance(suffix, str)` was True for a real
+    # string, the `tuple(suffix)` branch iterated the string word, and the
+    # program died with "object is not iterable". The branch is never taken
+    # for a str, so the program's output is just the string's own yield.
+    test_generator_matches_cpython(
+        "cpp_generator_isinstance_str_on_boxed_str_param", """\
+def gen_items(root, *, suffix=None):
+    yield root
+    yield suffix
+
+def it(root, suffix=None, *, get_files=gen_items):
+    if suffix and not isinstance(suffix, str):
+        suffix = tuple(suffix)
+    filenames = get_files(root, suffix=suffix)
+    for f in filenames:
+        yield f
+
+def main():
+    for f in it("r", ".h"):
+        print(f)
+
+main()
+""", """\
+def gen_items(root, *, suffix=None):
+    yield root
+    yield suffix
+
+def it(root, suffix=None, *, get_files=gen_items):
+    if suffix and not isinstance(suffix, str):
+        suffix = tuple(suffix)
+    filenames = get_files(root, suffix=suffix)
+    for f in filenames:
+        yield f
+
+def main():
+    for f in it("r", ".h"):
+        print(f)
+
+main()
+""")
+    # The same boxed-str suffix reaching a `str.endswith` in a compiled
+    # generator. `_str_affix_word` tested the bare word for "is a string",
+    # which a kind-'p' str box is not, so `f.endswith(suffix)` was False for
+    # every name and the filter dropped them all (printed 0, expected 1).
+    test_generator_matches_cpython(
+        "cpp_generator_endswith_boxed_str_suffix", """\
+def walk(root, *, suffix=None):
+    for f in [root + "/a.h", root + "/b.c"]:
+        if suffix and not f.endswith(suffix):
+            continue
+        yield f
+
+def it(root, suffix=None, *, get=walk):
+    if suffix and not isinstance(suffix, str):
+        suffix = tuple(suffix)
+    for f in get(root, suffix=suffix):
+        yield f
+
+def main():
+    n = 0
+    for f in it("r", ".h"):
+        n += 1
+    print(n)
+
+main()
+""", """\
+def walk(root, *, suffix=None):
+    for f in [root + "/a.h", root + "/b.c"]:
+        if suffix and not f.endswith(suffix):
+            continue
+        yield f
+
+def it(root, suffix=None, *, get=walk):
+    if suffix and not isinstance(suffix, str):
+        suffix = tuple(suffix)
+    for f in get(root, suffix=suffix):
+        yield f
+
+def main():
+    n = 0
+    for f in it("r", ".h"):
+        n += 1
+    print(n)
+
+main()
+""")
     # A compiled generator with a `float` parameter, held as a kw-only callable
     # default and called with KEYWORDS, goes through the runtime signature
     # (`mojo_gen_sig_register` / `mojo_dyn_call`). A `double` travels in a float
