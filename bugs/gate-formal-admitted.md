@@ -23,6 +23,32 @@ is green. Then delete this doc in that commit and run
 
 ## Status
 
+**2026-12-10 (work/bug-gate-formal-admitted-4): failure 2 — first slice landed
+(`asyncio.sleep`). Still red: 1, 2 (87 rows missing), 8.**
+
+- `TRUTH['asyncio.sleep']` added to `test_formal_admitted.py`. It times
+  `asyncio.run(asyncio.sleep(0.2))` on CPython's loop and requires elapsed ≥ the
+  delay less the monotonic clock's resolution, then requires the admission to
+  say "sleep" or "delay". Checked both ways: the real loop passes, and a no-op
+  `asyncio.sleep` is refused with the measured 0.0002s.
+- Not covered by this row, and still open: `asyncio.sleep`'s docstring says it
+  "Returns the `delay` value as an admitted status word". CPython returns
+  `None`. That is a return-shape claim, not the sleep assumption the row checks,
+  so it is left for the same text decision as `asyncio.run`.
+- Remaining `asyncio` rows (`run`, `create_task`) still need the decision
+  recorded below (what the handle is; what `run` returns).
+- Failure 1 (`_SUBPROCESS_VALUE_ABSENT`) is still undecided. Measured on this
+  commit: the three names come from `_spelled_surface`'s value reads over every
+  `.py` in the repo, and all of them are CPython-side reads, not Mojo-program
+  reads: `-> subprocess.CompletedProcess` annotations in
+  `test_regress_gpu_offload_validation_modular_part*.py` and
+  `test_module_cache.py`, `run=subprocess.run` as a default in
+  `tools/probe_triage.py:61`, and `except _subprocess.CalledProcessError` in
+  `tools/elab_fail_census.py`. The model never compiles those. The open choice
+  is between (a) a `_SUBPROCESS_VALUE_ABSENT` row per name saying they are
+  CPython-side reads, and (b) narrowing the value-read walk to the Mojo surface.
+  Not decided here; it is the controller's call.
+
 **2026-12-10 (work/bug-gate-formal-admitted-2, round 2): failure 7 (`spctor`) — fixed.
 Failures still red: 1, 2, 8. Failure 8 has been split out (below).**
 

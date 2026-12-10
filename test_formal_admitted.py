@@ -1163,6 +1163,31 @@ for _name in ("get_original_bases", "new_class", "prepare_class",
         lambda c, _n=_name: _types_function_problems(_n, c))
 
 
+@_truth("asyncio.sleep")
+def _truth_asyncio_sleep(c):
+    """`asyncio.sleep(d)` on CPython's own loop waits at least `d` seconds.
+
+    Measured on the real loop rather than read off the text: a `sleep` that
+    returned at once would satisfy the word "sleeps" in the admission and still
+    be a false one.  The slack is the loop's own: asyncio considers a timer due
+    up to the monotonic clock's resolution early, so a measured elapsed time is
+    only held to `delay` less that resolution.
+    """
+    import asyncio
+    import time
+    delay = 0.2
+    slack = time.get_clock_info("monotonic").resolution
+    t0 = time.monotonic()
+    asyncio.run(asyncio.sleep(delay))
+    elapsed = time.monotonic() - t0
+    bad = []
+    if elapsed + slack < delay:
+        bad.append(f"{c.qualified}: CPython's asyncio.sleep({delay}) returned "
+                   f"after {elapsed:.4f}s, so it does not wait for the delay")
+    bad += _missing(c, "sleep", "delay")
+    return bad
+
+
 # The contracts whose probe needs a scratch file, so they are called with the
 # run's temp directory rather than with a directory of their own.
 TRUTH_NEEDS_TMPDIR = frozenset({"ctypes.cdll_open", "threading.lock_acquire"})
