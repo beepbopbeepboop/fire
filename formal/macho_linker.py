@@ -36,7 +36,10 @@ DYSYMTAB_CMD = 0x0B
 SOURCE_VERSION_CMD = 0x1A
 FUNCTION_STARTS_CMD = 0x2B
 DATA_IN_CODE_CMD = 0x29
-RPATH_CMD = 0x1C
+# LC_RPATH is a REQUIRED dyld command (LC_REQ_DYLD, 0x80000000 | 0x1C). Without
+# the bit a loader that does not know the number skips it, so an rpath written
+# as 0x1C is silently ignored, and the probe's reader could not see it either.
+RPATH_CMD = 0x8000001C
 CODE_SIGNATURE_CMD = 0x1D
 ROUTINES_64_CMD = 0x11
 
@@ -143,7 +146,7 @@ def macho_export_name(c_name: str) -> str:
     while a consumer's bind stream said `pkg__helper_twice_…`, so dyld asked for
     `_pkg__helper_twice_9f63a2`, found nothing, and died at load — and the
     library's own audit, which re-derived the export name with the SAME
-    unconditional prepend `tools/formal_sweep.py::_macho_symbol` uses, refused
+    unconditional prepend the probe's trie arm used to apply, refused
     the build first, with a message blaming a name the image did not lack.
 
     It is exported because the reader side is a question too, not just the
@@ -755,7 +758,12 @@ def chained_imports(image: bytes) -> list:
     out = []
     for i in range(count):
         (raw,) = struct.unpack_from("<I", image, base + imports_off + 4 * i)
+        # The library ordinal is SIGNED: 1..n name a library on the link line,
+        # and the negative values are dyld's special lookups (-1 main
+        # executable, -2 flat namespace, -3 weak). 0xFD is -3, not 253.
         ordinal = raw & 0xFF
+        if ordinal > 0x7F:
+            ordinal -= 0x100
         name_off = raw >> 9              # bit 8 is the weak flag, not part of it
         end = image.index(b"\0", base + symbols_off + name_off)
         out.append((ordinal,
