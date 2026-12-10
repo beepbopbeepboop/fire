@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-formal-elf-runtime-not-built-pa-2` (task `bug-land-formal-elf-runtime-not-built-pa-2`; its tip is also saved as `refs/archive/work/bug-land-formal-elf-runtime-not-built-pa-2`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 3 commit(s) ahead of master, 42 behind it; task started 2026-12-10 02:26:29
-**Original work:** Fix the bug in bugs/LAND-formal-elf-runtime-not-built-part3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
+**Original work:** Fix the bug `runtime_library` returns the ELF runtime on an ELF link line (FORMAL ELF part 3, landed) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
 **Original claims:** bug:LAND-formal-elf-runtime-not-built-part3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
