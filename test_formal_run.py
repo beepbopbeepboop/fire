@@ -21438,6 +21438,15 @@ WAVE7_G2_CASES = [
      "    printf(\"g=%d\", G)\n"
      "    return 0\n",
      0, "g=0"),
+    # The `None` LITERAL under `%d` is the same singleton a module constant is
+    # substituted to, so the same fold reaches it: the word 0. It was a refusal
+    # before the module-constant fix — the over-capture is one spelling away —
+    # so this row pins the literal half of that decision too.
+    ("none_literal_is_the_word_zero",
+     "def main(k: Int) -> Int:\n"
+     "    printf(\"n=%d\", None)\n"
+     "    return 0\n",
+     0, "n=0"),
     # …and arithmetic on it is arithmetic on the word, which is the other half
     # of "representable": the fold is not confined to being printed.
     ("none_module_constant_arithmetics_as_zero",
