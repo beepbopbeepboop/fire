@@ -104,7 +104,8 @@ specs, lemmas, and any Template value on the machine.
 Not done (the real fix, in order):
 1. Formal codegen (arm64 AND x86_64) must build a Template object for a
    `TstringLiteral` instead of interning the placeholder text. Needs the runtime
-   struct/constructor from `bugs/RUNTIME_PEP750_Template_Interpolation.md`.
+   struct/constructor for the PEP 750 Template type (the runtime's
+   Template/Interpolation value does not exist in this tree yet).
 2. Proof model: model that Template value (a term over `Template.mk strings
    interps`), and state `mojo_template_new` as its spec in `lib/ProofLib.lean`.
 3. Then remove the refusal guard added above and replace its test with a
