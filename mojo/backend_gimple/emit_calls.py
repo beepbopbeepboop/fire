@@ -6361,12 +6361,14 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # method): the int64_t word `<base>_start` returns, advanced later by
     # `await anext(...)` in a coroutine body (see _gen_cpp_async_generator_unit).
     _ag_api = (getattr(gen, '_async_gen_api', None) or {}).get(fname_raw)
-    if _ag_api is not None and _ag_api.get('agen_word'):
+    # Truthiness, not `is not None`: an absent api is None, which the self-hosted binary holds
+    # as the erased word 0 (a plain call then took the generator path and crashed).
+    if _ag_api and _ag_api.get('agen_word'):
         return 'int64_t', _emit_async_generator_start_call(gen, node, _ag_api)
     _call_api, _call_api_from_import = _generator_api_for_call(gen, fname_raw)
-    if _call_api is not None and _call_api_from_import:
+    if _call_api and _call_api_from_import:
         return _emit_imported_generator_start(gen, node, _call_api, fname_raw)
-    if _call_api is not None:
+    if _call_api:
         return 'MojoGenerator *', _emit_generator_start_call(
             gen, node, _call_api, fname_raw)
     # A coroutine nested INSIDE an ordinary function (`@parameter async def
@@ -6410,7 +6412,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw.endswith('_start')
             and gimple_ctypes.TypeLattice.is_generator(gen.func_return_types.get(fname_raw))):
         _sym_api = _generator_api_for_start_symbol(gen, fname_raw)
-        if _sym_api is not None:
+        if _sym_api:
             return 'MojoGenerator *', _emit_generator_start_call(
                 gen, node, _sym_api, _sym_api['base'])
     # Same construction, but the callee is a generator this module only
