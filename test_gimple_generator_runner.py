@@ -560,6 +560,57 @@ def _regression_tables_callable_param_generator_handle_arg():
         "a\n1\n")
 
 
+def _regression_untyped_and_or_none_word_truth():
+    # The "object is not iterable" a generator called through a callable parameter
+    # with `suffix=None` raised: `suffix=None` is a
+    # boxed None WORD inside an untyped parameter, and the bare C `suffix && ...`
+    # read that non-zero box as true. `if suffix and not isinstance(suffix, str)`
+    # then ran `mojo_iter_word(None)` -> "object is not iterable". The `and` / `or`
+    # left operand now takes the runtime's truthiness (`mojo_truthy_word`).
+    #
+    # The repro as the bug doc has it: a generator reached through a callable
+    # parameter with `suffix=None` as a keyword. Runs through the C++ path (the
+    # dynamic call makes the generator a cpp-path body).
+    test_generator_matches_cpython(
+        "dyn_call_none_kw_generator_not_iterable",
+        """\
+def w(root, *, suffix=None):
+    for f in [root + "/a.h", root + "/b.c"]:
+        if suffix and not f.endswith(suffix):
+            continue
+        yield f
+def it(root, suffix=None, *, get=w):
+    if suffix and not isinstance(suffix, str):
+        suffix = tuple(suffix)
+    for f in get(root, suffix=suffix):
+        yield f
+def main():
+    n = 0
+    for f in it("r"):
+        n += 1
+    print(n)
+main()
+""",
+        """\
+def w(root, *, suffix=None):
+    for f in [root + "/a.h", root + "/b.c"]:
+        if suffix and not f.endswith(suffix):
+            continue
+        yield f
+def it(root, suffix=None, *, get=w):
+    if suffix and not isinstance(suffix, str):
+        suffix = tuple(suffix)
+    for f in get(root, suffix=suffix):
+        yield f
+def main():
+    n = 0
+    for f in it("r"):
+        n += 1
+    print(n)
+main()
+""")
+
+
 def test_generator_stdout(name: str, mojo_src: str, expected_stdout: str):
     global _PASS, _FAIL
     try:
@@ -11408,6 +11459,7 @@ def main():
     _foreign_a3_generator_handle_for_loop()
     _foreign_module_qualified_generator_tuple_for()
     _regression_tables_callable_param_generator_handle_arg()
+    _regression_untyped_and_or_none_word_truth()
     _foreign_cpp_module_global_value()
     _cpp_for_over_callable_local_is_named()
     _regression_read_table_callable_reader()
