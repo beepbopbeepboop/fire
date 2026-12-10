@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-fix-rescue-gate-type-string-ratchet land?
+# Land: should finished branch bug-land-formal-runtime-link-suite-red-o-4 land?
 
-**Branch:** `work/fix-proof-fix-rescue-gate-type-string-ratchet` (task `fix-proof-fix-rescue-gate-type-string-ratchet`; its tip is also saved as `refs/archive/work/fix-proof-fix-rescue-gate-type-string-ratchet`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 2 commit(s) ahead of master, 22 behind it; task started 2026-12-10 12:05:04
-**Original work:** Branch work/fix-rescue-gate-type-string-ratchet (a finished worker branch; original task: You are RESCUING work a dead attempt left behind: branch work/bug-gate-type-string-ratchet carries 1 commit(s)
-**Original claims:** bug:gate-type-string-ratchet
+**Branch:** `work/bug-land-formal-runtime-link-suite-red-o-4` (task `bug-land-formal-runtime-link-suite-red-o-4`; its tip is also saved as `refs/archive/work/bug-land-formal-runtime-link-suite-red-o-4`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 7 commit(s) ahead of master, 6 behind it; task started 2026-12-10 12:31:34
+**Original work:** An earlier attempt left 5 commit(s) on branch work/bug-land-formal-runtime-link-suite-red-o-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:LAND-formal-runtime-link-suite-red-o
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 12:31:57: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 2 commit(s) ahead of master, 22 behind it; task started 2026-12-10 12:05:04)
-  Branch: work/fix-proof-fix-rescue-gate-type-string-ratchet
-  Conflicting files: test_type_string_ratchet_call_sites.py
+- 2026-12-10 13:03:15: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 7 commit(s) ahead of master, 6 behind it; task started 2026-12-10 12:31:34)
+  Branch: work/bug-land-formal-runtime-link-suite-red-o-4
+  Conflicting files: bugs/OPEN_WORK.md

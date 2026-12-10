@@ -51,7 +51,11 @@ An `is_int_word` swap at this site would keep the census at 0 and take
 the word arm for a 4-byte `int` (casting where the lowering must fall
 through to the generic fnptr dispatch); the old `== 'int64_t'` answers
 False for a `Type` value, which the stage-4 bridge must accept. Both
-wrong choices fail one of the cases below.
+wrong choices fail one of the cases below. The unsigned word and a
+missing type likewise take no arm. (The rescue branch for this fix,
+cbd393a9c, pinned the same sites against a real `GimpleGen`; its
+Type-form unsigned/missing-type cases are adapted into the fake-gen
+form below, which asserts the exact fall-through.)
 
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
@@ -244,6 +248,29 @@ def main() -> int:
     check("type_of(x)(from_bits=b), x int -> no word arm",
           lambda: _lower_call(_gen_i, _bits_node()), ('FNPTR', 'FNPTR'))
     check("the fall-through casts nothing", lambda: _gen_i.casts, [])
+    # The Type spelling of the non-word int: an is_int_word swap takes
+    # this arm too (the predicates answer alike for a Type and its
+    # spelling), so the string case above does not pin it alone.
+    _gen_ti = _BitsGen(gir_types.INT)
+    check("type_of(x)(from_bits=b), x Type(INT) -> no word arm",
+          lambda: _lower_call(_gen_ti, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the Type(INT) fall-through casts nothing", lambda: _gen_ti.casts, [])
+    # The unsigned word is not THE word, in either spelling: `is_uword`
+    # is is_word's unsigned twin, and a site that accepted both would
+    # cast a UInt64 target's bits through the signed word arm.
+    _gen_u = _BitsGen('uint64_t')
+    check("type_of(x)(from_bits=b), x uint64_t -> no word arm",
+          lambda: _lower_call(_gen_u, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the uint64_t fall-through casts nothing", lambda: _gen_u.casts, [])
+    _gen_tu = _BitsGen(gir_types.U64)
+    check("type_of(x)(from_bits=b), x Type(U64) -> no word arm",
+          lambda: _lower_call(_gen_tu, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the Type(U64) fall-through casts nothing", lambda: _gen_tu.casts, [])
+    # A missing type is not the word and must not crash the arm test.
+    _gen_n = _BitsGen(None)
+    check("type_of(x)(from_bits=b), x None -> no word arm",
+          lambda: _lower_call(_gen_n, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the None fall-through casts nothing", lambda: _gen_n.casts, [])
 
     for b in bad:
         print('  FAIL  ' + b)
