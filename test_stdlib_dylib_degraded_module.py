@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as wd:
     bsd.compile_module_to_c = _degraded
     try:
         bsd._stdlib_compile_cache.clear()
-        path, name, ofile, exports, error, hit = bsd._compile_module_job(
+        path, name, ofile, exports, error, hit, _inst = bsd._compile_module_job(
             src_path, wd, use_cache=False)
         check("degraded module is refused, not linked",
               error is not None and ofile is None,
@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as wd:
         # The cached build path must also refuse, and must not publish the
         # degraded object into the shared CAS.
         bsd._stdlib_compile_cache.clear()
-        path2, name2, ofile2, exports2, error2, hit2 = bsd._compile_module_job(
+        path2, name2, ofile2, exports2, error2, hit2, _inst2 = bsd._compile_module_job(
             src_path, wd, use_cache=True)
         check("degraded module is refused on the cached build path",
               error2 is not None and ofile2 is None,
@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory() as wd:
 # replay would not exercise the elaboration at all.
 with tempfile.TemporaryDirectory() as wd:
     math_path = os.path.join(module_loader.STDLIB_PATH, "std", "math", "math.mojo")
-    path, name, ofile, exports, error, hit = bsd._compile_module_job(
+    path, name, ofile, exports, error, hit, _inst = bsd._compile_module_job(
         math_path, wd, use_cache=False)
     check("std/math/math.mojo compiles into an object (no dylib skip)",
           error is None and ofile is not None and os.path.exists(ofile),

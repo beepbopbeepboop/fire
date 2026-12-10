@@ -20,6 +20,15 @@ the defining module's own translation unit.
 Also pins the two safety rules: a module that only DECLARES a generic (nobody
 asks for an instance) still emits nothing for it and the dylib loads, and an
 AMBIGUOUS same-name request is declined rather than resolved by source order.
+
+And pins the OTHER route (case 2b): a call the elaborator CAN bind names a
+concrete instantiation, which `monomorphize` compiles into its own CAS object.
+That object must be on the dylib's link line; otherwise the dylib carries the
+caller's `extern` and no definition, and every client that uses it fails with
+`undefined reference to <mangled instance>` — the `@inline(.always)`
+`polynomial_evaluate` failure in `std/math/math.mojo`. The test's own cold path
+is compiled first so `build` takes the CAS-HIT path, which is the half that
+reads the published instance-object sidecar.
 """
 import os
 import subprocess
@@ -113,6 +122,60 @@ with tempfile.TemporaryDirectory(prefix='p9_generic_instances_') as td:
     check('the definer-only dylib loads', dylib_load_error(only) is None)
     check('the definer-only dylib references no undefined stdlib symbol',
           not unresolved_stdlib_refs(only))
+
+# 2b. The OTHER route: a call the elaborator CAN bind. `poly[T: AnyType, //,
+# coefficients: List[Int]]` deduces `T` from the argument and takes the comptime
+# VALUE argument from the explicit bracket, so the caller names a CONCRETE
+# instantiation (`poly_1_T_3_Int_12_coefficients_2_cs`): codegen emits an
+# `extern` declaration and hands the body to `monomorphize.instantiate`, which
+# compiles it into its own CAS object. That object must be on the dylib's link
+# line. Before the fix it was not, so the dylib carried the declaration and no
+# definition and every client's link failed with `undefined reference to
+# poly_1_T_3_Int_12_coefficients_2_cs` — the real case is `std/math/math.mojo`'s
+# four `@inline(.always)` `polynomial_evaluate` instances (the
+# `undefined reference to polynomial_evaluate_...` class; the decorator is
+# incidental, every elaborated generic instance took this route).
+POLY = (
+    '@inline(.always)\n'
+    'def poly[T: AnyType, //, coefficients: List[Int]](x: T) -> T:\n'
+    '    return x + coefficients[1]\n'
+)
+POLY_USE = (
+    'from .p9_poly import poly\n'
+    '\n'
+    'comptime cs: List[Int] = [10, 20, 30]\n'
+    '\n'
+    '\n'
+    'def use(x: Int) -> Int:\n'
+    '    return poly[cs](x)\n'
+)
+
+with tempfile.TemporaryDirectory(prefix='p9_poly_instance_') as td:
+    ppath = os.path.join(td, 'p9_poly.mojo')
+    upath = os.path.join(td, 'p9_poly_use.mojo')
+    with open(ppath, 'w') as f:
+        f.write(POLY)
+    with open(upath, 'w') as f:
+        f.write(POLY_USE)
+    # The caller is compiled FIRST on purpose: the instance object is then
+    # already in the CAS and the `build` below takes the HIT path, reading the
+    # published instance-object sidecar. A cold-only test would miss that half.
+    ru = B._compile_module_job(upath, td, True)
+    inst = sorted(s for s in _nm(['nm', '-u', ru[2]])
+                  if 'poly_1_T_3_Int_12_coefficients' in s)
+    check('the caller references a concrete monomorphized instance symbol',
+          len(inst) == 1)
+    if len(inst) == 1:
+        sym = inst[0]
+        withinst = os.path.join(td, 'poly_instance.dylib')
+        B.build([upath, ppath], withinst, jobs=1)
+        check('the dylib DEFINES the caller\'s concrete instance',
+              sym in _nm(['nm', '-g', '-U', withinst]))
+        check('the dylib does not leave the concrete instance undefined',
+              sym not in _nm(['nm', '-u', withinst]))
+        from tools.stdlib_dylib_ratchet import dylib_load_error
+        check('the dylib carrying the generic instance loads',
+              dylib_load_error(withinst) is None)
 
 # 4. Overload selection is PROVABLE, and an ambiguous request is declined: two
 #    same-name generic templates whose erased signatures differ must never be
