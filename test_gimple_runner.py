@@ -20949,6 +20949,27 @@ main()
 """)
 
 
+def test_gimple_list_of_bignum_range_raises_cpython_message():
+    """`list(range(2 ** 100))` raises OverflowError with CPython's exact text,
+    catchable by `except OverflowError` in the compiled binary.
+
+    This is the materialization shape the bignum range refusal exists for: the
+    lazy-range work (CODEGEN_bignum_coercion_site_gaps-part1/2) must keep this
+    answer, because CPython raises exactly here when a range is materialized.
+    The refusal test above only exercises `len(range(...))`; this pins the
+    message text itself, which no other test does.
+    """
+    test_gimple_stdout("gimple_list_bignum_range_message", """\
+def main():
+    try:
+        x = list(range(2 ** 100))
+        print("no raise", len(x))
+    except OverflowError as e:
+        print(e)
+main()
+""", "Python int too large to convert to C ssize_t\n")
+
+
 def test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython():
     """A `struct`-shaped field store of a bignum keeps the exact value.
 
@@ -21390,6 +21411,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_gimple_range_bignum_bound_refuses_instead_of_materializing()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_list_of_bignum_range_raises_cpython_message()
     except Exception as e:
         print(f"ERR: {e}")
     try:
