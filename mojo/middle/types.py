@@ -1036,7 +1036,15 @@ class TypeLattice:
             return 'p'
         if cls.is_bytes(_elem):
             return 's'
-        if cls.is_list(_elem) or cls.is_dict(_elem) or cls.is_set(_elem):
+        # A SET and a DICT have no letter of their own, and 'l' is the
+        # nested-LIST arm: the repr walks a 'l' slot as a MojoList, so a set or
+        # dict pointer under it printed garbage / its address (`({'q'}, 'f1')`
+        # in a tuple). 'o' is the runtime's "kind unknown, dispatch on the
+        # value" slot, and the value dispatch (mojo_repr_word ->
+        # mojo_repr_boxed) renders a registered set or dict from its contents.
+        if cls.is_set(_elem) or cls.is_dict(_elem):
+            return 'o'
+        if cls.is_list(_elem):
             return 'l'
         return 'i'
 
@@ -1045,7 +1053,7 @@ class TypeLattice:
     # bare `'p'`. The header is the one definition of the letters; this is the
     # one definition of their names.
     SLOT_KIND_CONST = {'i': 'INT', 'd': 'DOUBLE', 's': 'BYTES',
-                       'p': 'STR', 'l': 'LIST', 'n': 'NONE'}
+                       'p': 'STR', 'l': 'LIST', 'n': 'NONE', 'o': 'OBJ'}
 
     @classmethod
     def slot_kind_const(cls, b: str) -> str:
@@ -1071,6 +1079,8 @@ class TypeLattice:
             name = 'LIST'
         elif b == 'n':
             name = 'NONE'
+        elif b == 'o':
+            name = 'OBJ'
         else:
             raise KeyError(b)
         return 'MOJO_KIND_' + name

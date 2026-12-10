@@ -1107,6 +1107,128 @@ def run_generator_tuple_unpack_reused_target_tests():
             'tuple_unpack_target_reused_' + _case, src, src)
 
 
+def run_generator_container_yield_tests():
+    # A container yielded by a compiled generator reaches the consumer as its
+    # pointer in one int64_t word. The consumer's `print(v)` decides how to
+    # spell that word at run time (`mojo_cstr_or_int_str`), and that decision
+    # had no arm for a registered SET, so the set printed as its address
+    # (`4349979056`). A set is rendered from its own elements, as
+    # `mojo_repr_boxed` already does for a set word. Oracle-compared against
+    # CPython. A DICT local is the other half: its yield is typed by the
+    # producer (`_yield_kind` -> 'dict'), so the consumer declares `MojoDict *`
+    # and `print(v)` renders the dict itself. A dict INSIDE a tuple, yielded or
+    # literal, is pinned below (the set arms' counterparts).
+    for _case, _yield_src in (
+            ('set_str_element', "{'q'}"),
+            ('set_int_element', "{1}"),
+            ('dict_str_key', "{'a': 1}"),
+            ('dict_int_key', "{7: 'x', 8: 'y'}"),
+    ):
+        src = (
+            "def gen():\n"
+            f"    s = {_yield_src}\n"
+            "    yield s\n"
+            "\n"
+            "def main():\n"
+            "    for v in gen():\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n"
+        )
+        test_generator_matches_cpython(
+            'container_yield_scalar_' + _case, src, src)
+
+    # A set INSIDE a tuple: the tuple's slot is classified by
+    # _word_slot_store, which had no arm for a set word and stored it as an
+    # int, so `(s, 'f1')` printed the set's address. The same tuple built
+    # without a generator (a plain tuple literal) goes through the same
+    # append path, so it is pinned too. The plain case carries a trivial
+    # generator only because _build_generator_program requires one.
+    test_generator_matches_cpython(
+        'container_yield_tuple_set',
+        "def gen():\n"
+        "    s = {'q'}\n"
+        "    yield (s, 'f1')\n"
+        "\n"
+        "def main():\n"
+        "    for v in gen():\n"
+        "        print(v)\n"
+        "\n"
+        "main()\n",
+        "def gen():\n"
+        "    s = {'q'}\n"
+        "    yield (s, 'f1')\n"
+        "\n"
+        "def main():\n"
+        "    for v in gen():\n"
+        "        print(v)\n"
+        "\n"
+        "main()\n")
+    test_generator_matches_cpython(
+        'container_tuple_literal_set',
+        "def _unused():\n"
+        "    yield 0\n"
+        "\n"
+        "def main():\n"
+        "    t = ({'q'}, 'f2')\n"
+        "    print(t)\n"
+        "\n"
+        "main()\n",
+        "def main():\n"
+        "    t = ({'q'}, 'f2')\n"
+        "    print(t)\n"
+        "\n"
+        "main()\n")
+
+    # A DICT inside a tuple: the same four places a set needs (the slot kind
+    # the repr reads, the word store, the literal append, and the runtime's
+    # word renderer). Before this, the dict's slot was classified 'l' and the
+    # repr walked the dict as a list, so `(x, 'f1')` printed the address.
+    for _case, _yield_src in (
+            ('dict_str_key', "{'a': 1}"),
+            ('dict_int_key', "{7: 'x', 8: 'y'}"),
+    ):
+        test_generator_matches_cpython(
+            'container_yield_tuple_' + _case,
+            "def gen():\n"
+            f"    x = {_yield_src}\n"
+            "    yield (x, 'f1')\n"
+            "\n"
+            "def main():\n"
+            "    for v in gen():\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n",
+            "def gen():\n"
+            f"    x = {_yield_src}\n"
+            "    yield (x, 'f1')\n"
+            "\n"
+            "def main():\n"
+            "    for v in gen():\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n")
+    for _case, _elem in (
+            ('dict_str_key', "{'a': 1}, 'f1'"),
+            ('dict_str_key_2', "{'q': 2}, 'f2'"),
+    ):
+        test_generator_matches_cpython(
+            'container_tuple_literal_' + _case,
+            "def _unused():\n"
+            "    yield 0\n"
+            "\n"
+            "def main():\n"
+            f"    t = ({_elem})\n"
+            "    print(t)\n"
+            "\n"
+            "main()\n",
+            "def main():\n"
+            f"    t = ({_elem})\n"
+            "    print(t)\n"
+            "\n"
+            "main()\n")
+
+
 def run_next_return_position_tests():
     # `next(<generator>)` in a function's RETURN position used to be typed as
     # the scalar BOX, so the enclosing function declared `int64_t h(void)` and
@@ -7618,6 +7740,7 @@ def run_tests():
     run_next_return_position_tests()
     run_sibling_loop_value_kind_tests()
     run_generator_tuple_unpack_reused_target_tests()
+    run_generator_container_yield_tests()
     run_unary_minus_received_float_tests()
     run_module_global_generator_tests()
     run_nested_generator_capture_tests()
