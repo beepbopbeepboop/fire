@@ -143,7 +143,7 @@ CASES = {
     ),
     # The lambda shape: the lambda's parameter `x` is a str only through the
     # call `cb('x')` inside `f`, so its append must be typed char * from that
-    # evidence (CODEGEN_lambda_param_type_from_callback_call_site). Without it
+    # evidence (a lambda handed to a higher-order call). Without it
     # the append takes the int branch and print walks the string as an int.
     'global-list-lambda-callback-str': (
         "def f(cb):\n"
@@ -156,8 +156,7 @@ CASES = {
         "print(seen)\n"
     ),
     # The same lambda shape with `seen` a LOCAL of the function that makes the
-    # higher-order call (CODEGEN_lambda_param_type_from_callback_call_site,
-    # Next step 1): the callback evidence must reach the lambda here too.
+    # higher-order call: the callback evidence must reach the lambda here too.
     'local-list-lambda-callback-str': (
         "def f(cb):\n"
         "    cb('x')\n"
@@ -167,9 +166,8 @@ CASES = {
         "    print(seen)\n"
         "g()\n"
     ),
-    # Non-literal argument (CODEGEN_lambda_param_type_from_callback_call_site,
-    # Next step 2): `cb(name)` passes the VARIABLE `name`, whose one binder in
-    # f's scope is a string literal. The callee receives that literal's value,
+    # Non-literal argument: `cb(name)` passes the VARIABLE `name`, whose one
+    # binder in f's scope is a string literal. The callee receives that literal's value,
     # so the lambda's parameter is `char *` exactly as for `cb('x')`.
     'global-list-lambda-callback-name': (
         "seen = []\n"
@@ -189,6 +187,31 @@ CASES = {
         "def g():\n"
         "    seen = []\n"
         "    f(lambda x: seen.append(x))\n"
+        "    print(seen)\n"
+        "g()\n"
+    ),
+    # Forwarded callable: `h` hands its own parameter `cb` to `f`, which calls
+    # it with a string. The lambda's parameter is `char *` through two hops.
+    'global-list-lambda-callback-forwarded': (
+        "seen = []\n"
+        "def f(cb):\n"
+        "    cb('x')\n"
+        "def h(cb):\n"
+        "    f(cb)\n"
+        "def g():\n"
+        "    global seen\n"
+        "    h(lambda x: seen.append(x))\n"
+        "g()\n"
+        "print(seen)\n"
+    ),
+    'local-list-lambda-callback-forwarded': (
+        "def f(cb):\n"
+        "    cb('x')\n"
+        "def h(cb):\n"
+        "    f(cb)\n"
+        "def g():\n"
+        "    seen = []\n"
+        "    h(lambda x: seen.append(x))\n"
         "    print(seen)\n"
         "g()\n"
     ),
