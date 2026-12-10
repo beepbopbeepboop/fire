@@ -8262,6 +8262,42 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                            [('MojoList *', ov), ('double', av), ('char', "'" + _prior + "'")])
             gen._word_mark_slot_kinds(ov)
             ginf.note_field_slot_kinds(gen, ov)
+            # Widen the recorded element type to `double` when the list is
+            # still int-typed -- the `int64_t` an empty literal pins through
+            # `_infer_list_elem_type`, or no record at all. Without this a
+            # later `1 in ds` (for `ds = []; ds.append(1.0)`) reads the
+            # recorded int64_t element type, picks the int view, and
+            # word-compares the needle against the slot's double bits
+            # (CODEGEN_empty_list_pins_int_elem_then_append_double); the
+            # float needle survived only because it falls to the per-slot
+            # mixed compare. This is the same widening `extend` already does
+            # (`xs = [1, 2]; xs.extend([3.5])`).
+            #
+            # Gated on the int pin because a list positively recorded as
+            # another kind (a str list's `char *`, a struct pointer list)
+            # must keep that record: the kinds row above already describes
+            # this slot as 'd', and the membership arm's per-slot helpers
+            # compare each slot in its own domain, whereas recording
+            # `double` over a str list would send a str needle to the
+            # double suffix. A later int append does not re-refine (the int
+            # arm records no element type), so an int appended afterwards
+            # keeps the double record and the kinds row carries its 'i'
+            # slot -- `1 in ds` still answers through the double-list
+            # per-slot compare, as `extend`'s widened lists already do.
+            if ov not in gen._elem_types:
+                _widen_to_double = True
+            else:
+                _cur_elem = gen._elem_types[ov]
+                _widen_to_double = (
+                    gimple_ctypes.TypeLattice.is_unsolved(_cur_elem)
+                    or gimple_ctypes.TypeLattice.is_int_word_or_bool(_cur_elem))
+            if _widen_to_double:
+                _refine_list_elem(gen, ov, 'double')
+                if ov in gen._struct_field_owners:
+                    for _sn, _fn in gen._struct_field_owners[ov]:
+                        if _sn not in gen._field_elem_types:
+                            gen._field_elem_types[_sn] = {}
+                        gen._field_elem_types[_sn][_fn] = 'double'
         elif gimple_exprtypes.is_python_bool_expr(gen, args[0]):
             # A Python bool is the same 0/1 word as an int (`_Bool` lowers to
             # `int`), so the value alone cannot tell the printer which spelling
