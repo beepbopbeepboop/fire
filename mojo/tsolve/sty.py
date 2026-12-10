@@ -61,7 +61,12 @@ def same_key(a: STy, b: STy) -> bool:
     # Compare the typed FIELDS directly. `ka = a.key; ka == kb` through untyped locals lowered to a
     # `char *` ADDRESS compare in the compiled compiler (disassembly: `cmp x1, x0`, no `mojo_cstr_cmp`),
     # while `a.key == b.key` on typed STy parameters lowers to `mojo_cstr_cmp` (as `join` relies on).
-    return a.key == b.key
+    # An `if` condition, not `return a.key == b.key`: disassembly of the binary showed the returned
+    # comparison lowered to a bare address compare (`cmp x1, x0`) while the same comparison in
+    # `join`'s `if` lowers to `mojo_cstr_cmp`.
+    if a.key == b.key:
+        return True
+    return False
 
 
 def _arg_key(args: list, i: int) -> str:
