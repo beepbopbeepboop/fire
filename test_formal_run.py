@@ -16,6 +16,7 @@ broken one differ in load-command details, and this is the test that notices.
     python3 test_formal_run.py [-v] [case ...]
 """
 import argparse
+import ast
 import glob
 import os
 import platform
@@ -24,10 +25,11 @@ import subprocess
 import sys
 import tempfile
 
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 120
-RUN_TIMEOUT = 60
 
 # (name, source, expected exit status, expected stdout substring)
 #
@@ -5792,8 +5794,7 @@ def run_module_case(name, files, want_exit, want_stdout, tmpdir, verbose):
             return False, (f"[{arch or 'host'}] build reported success and "
                            f"wrote no binary")
         argv = ["arch", "-x86_64", out] if arch == "x86_64" else [out]
-        run = subprocess.run(argv, capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured(argv)
         who = arch or "the host backend"
         if run.returncode != want_exit:
             return False, (f"[{who}] exit status {run.returncode}, expected "
@@ -15411,8 +15412,10 @@ WAVE6_TRUTHY_CASES = [
     # `while s:` on the empty string DID NOT TERMINATE before this: the loop
     # condition was the address, the address is never zero, and the body was
     # never even reachable to change it. So this case is a timeout, not a wrong
-    # answer, and RUN_TIMEOUT is what it used to run into. `i=0` is the whole
-    # assertion: the body never runs, which is what an empty string means.
+    # answer, and the run budget is what it used to run into (a WEDGE, which
+    # `run_program` now catches by CPU time in ~10 s instead of by wall clock in
+    # 60). `i=0` is the whole assertion: the body never runs, which is what an
+    # empty string means.
     ("truthy_while_empty_string_terminates",
      "def main(n):\n"
      "    e = \"\"\n"
@@ -16480,7 +16483,7 @@ def run_stderr_case(name, source, want_exit, needles, tmpdir, verbose,
         # replaced the broken character with U+FFFD and every needle would
         # still have matched. That is how a truncated diagnostic reads as a
         # complete one.
-        run = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT)
+        run = run_captured([out], text=False)
         try:
             stderr = run.stderr.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -16644,7 +16647,7 @@ def run_case(name, source, want_exit, want_stdout, tmpdir, verbose):
         return False, "build reported success but wrote no binary"
 
     # The formal entry function's return value becomes the process exit status.
-    run = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     if run.returncode != want_exit:
         return False, (f"exit status {run.returncode}, expected {want_exit}"
                        + (f"; stderr: {run.stderr.strip()[:120]}" if run.stderr.strip() else ""))
@@ -16756,9 +16759,8 @@ def reduced_stack_cases(tmpdir, verbose=False):
             # budget does not (and dies of SIGSEGV). The shallow depth is per
             # arch because a frame is (see `_REDUCED_STACK_SOURCES`), so it
             # still answers under the same reduced limit.
-            run = subprocess.run(
-                ["/bin/sh", "-c", "ulimit -s 2048; exec \"$0\"", out],
-                capture_output=True, text=True, timeout=RUN_TIMEOUT)
+            run = run_captured(
+                ["/bin/sh", "-c", "ulimit -s 2048; exec \"$0\"", out])
             want = 2 if depth >= 5000 else 0
             if run.returncode != want:
                 out_rows.append((
@@ -16849,9 +16851,9 @@ def reduced_stack_reads_the_limit(tmpdir, verbose=False):
             # 2048 KiB is below the 7.5 MiB budget; 4096 KiB is above both the
             # deep depth and the arm64 frame that would otherwise be the story.
             for limit, want_here in (("2048", want), ("4096", 0)):
-                run = subprocess.run(
+                run = run_captured(
                     ["/bin/sh", "-c", "ulimit -s %s; exec \"$0\"" % limit,
-                     out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+                     out])
                 if run.returncode != want_here:
                     rows.append((
                         arch, depth, False,
@@ -16925,8 +16927,7 @@ def run_both_arch_case(name, source, want_exit, want_stdout, tmpdir, verbose):
         if not os.path.isfile(out):
             return False, (f"--backend={backend} reported success but wrote no "
                            f"binary")
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.returncode != want_exit:
             return False, (f"--backend={backend} exited {run.returncode}, "
                            f"expected {want_exit}"
@@ -16967,8 +16968,7 @@ def run_cpython_pair_case(name, source, cpython_source, tmpdir, verbose):
     # others.
     with open(py, "w") as f:
         f.write(cpython_source + "\nmain()\n")
-    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    ref = run_captured([sys.executable, py])
     if ref.returncode != 0:
         return False, (f"the CPython reference itself failed (exit "
                        f"{ref.returncode}): {ref.stderr.strip()[-200:]}")
@@ -16979,8 +16979,7 @@ def run_cpython_pair_case(name, source, cpython_source, tmpdir, verbose):
                                 backend=backend)
         if rc != 0:
             return False, f"--backend={backend} did not build: {text.strip()[-300:]}"
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.stdout != want:
             return False, (f"--backend={backend} printed {run.stdout!r}, CPython "
                            f"printed {want!r}")
@@ -20570,8 +20569,7 @@ def run_set_union_case(name, source, cpython_source, tmpdir, verbose):
     py = os.path.join(tmpdir, name + ".py")
     with open(py, "w") as f:
         f.write(cpython_source + "\nmain()\n")
-    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    ref = run_captured([sys.executable, py])
     if ref.returncode != 0:
         return False, (f"the CPython reference itself failed (exit "
                        f"{ref.returncode}): {ref.stderr.strip()[-200:]}")
@@ -20585,8 +20583,7 @@ def run_set_union_case(name, source, cpython_source, tmpdir, verbose):
         if rc != 0:
             return False, (f"{backend} REFUSED a set union it lowers: "
                            f"{text.strip()[-300:]}")
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.stdout != want:
             return False, (f"{backend} answered {run.stdout.strip()!r}, CPython "
                            f"{want.strip()!r}")
@@ -27693,6 +27690,23 @@ def main():
 
 
     passed = failed = 0
+    # Regression pin for bugs/GATE_run_wall_budget_still_load_reachable.md: no
+    # child run in this file may be bounded by a wall `timeout=`. A wall budget
+    # reads a loaded machine as a compiler bug (2026-12-09: a program that
+    # executes in 0.15 s reached a 120 s wall budget while passing alone), so
+    # every run goes through `run_captured` -> `exec_budget.run_program`, which
+    # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
+    # `exec_budget.wall_timeout_lines`, shared with the other pins, so it cannot
+    # drift from the call sites it pins.
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    if wall:
+        failed += 1
+        print(f"  FAIL  every_run_is_cpu_bounded: wall-clock timeout= at "
+              f"line(s) {wall}; route the run through run_captured")
+    else:
+        passed += 1
+        print("  PASS  every_run_is_cpu_bounded")
     # Before the builds, because it is the only group here that needs no
     # compiler: a census regression should say so in a second rather than after
     # a minute of images.
@@ -27806,6 +27820,8 @@ def main():
                 else:
                     ok, detail = run_cpython_pair_case(
                         name, source, cpython_source, tmpdir, args.verbose)
+            except BudgetExceeded as exc:
+                ok, detail = False, str(exc)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
@@ -27840,6 +27856,8 @@ def main():
                 else:
                     ok, detail = run_case(name, source, want_exit, want_stdout,
                                           tmpdir, args.verbose)
+            except BudgetExceeded as exc:
+                ok, detail = False, str(exc)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask

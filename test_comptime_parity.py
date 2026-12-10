@@ -32,6 +32,7 @@ notice.
 
 Run:  python3 test_comptime_parity.py
 """
+import ast
 import os
 import subprocess
 import sys
@@ -42,7 +43,12 @@ import textwrap
 # executable that build produced (a RUN), and `fire.py run` — which is not a
 # build at all but this project's own INTERPRETER executing the program, so it
 # is a RUN and was 300 s for a reason that no longer holds.
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+#
+# A RUN is bounded by CPU time, not by a wall clock: see `exec_budget.py`'s
+# section "the RUN bound that load cannot reach" and
+# `bugs/GATE_run_wall_budget_still_load_reachable.md`. `run_captured` is the
+# CPU-bounded `subprocess.run`.
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -83,8 +89,23 @@ def _run(src, tmp, i, exe):
                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if b.returncode != 0:
         return None, b.stdout, b.stderr
-    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([out])
     return r.stdout, r.stdout, r.stderr
+
+
+def _wall_run_lines():
+    """Line numbers of every call in this file bounded by a wall `timeout=`.
+
+    Regression pin for `bugs/GATE_run_wall_budget_still_load_reachable.md`: the
+    two `fire.py run` sites and the built image above were `timeout=`
+    RUN_TIMEOUT_S, and a wall budget reads a loaded machine as a compiler bug
+    (2026-12-09: a `runner` case that executes in 0.15 s reached a 120 s wall
+    budget while passing alone). Every run now goes through `run_captured`, so
+    this must stay empty; `exec_budget.wall_timeout_lines` is the shared walk,
+    so the pin cannot drift from the call sites it pins.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        return wall_timeout_lines(ast.parse(f.read()))
 
 
 def _refused_as_comptime(stderr: str) -> bool:
@@ -96,6 +117,15 @@ def main() -> int:
     src = os.path.join(tmp, "t.mojo")
     exe = os.path.join(tmp, "t")
     failures, notes = [], []
+
+    # Regression pin (see `_wall_run_lines`): a run bounded by wall clock is
+    # reachable by gate load, and that is what this suite's two interpreter
+    # runs and its built image used to be.
+    wall = _wall_run_lines()
+    if wall:
+        failures.append(f"wall-clock timeout= on a run at line(s) {wall}; "
+                        f"route it through run_captured / "
+                        f"exec_budget.run_program")
 
     # 1. Everything that works must keep working, identically on both paths.
     for i, (label, toplevel) in enumerate(AGREE):
@@ -111,8 +141,7 @@ def main() -> int:
                 f.write(pre + "fn main():\n" + textwrap.indent(body, "    ") + "\n")
         iout, iout2, ierr = _run(src, tmp, i, exe) if False else (None, None, None)
         # interpreted
-        ri = subprocess.run([PY, "fire.py", "run", src], cwd=HERE,
-                            capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+        ri = run_captured([PY, "fire.py", "run", src], cwd=HERE)
         # compiled
         cout, _, cerr = _run(src, tmp, 100 + i, exe)
         checks = 1
@@ -133,8 +162,7 @@ def main() -> int:
     for i, (label, body, parenthesised) in enumerate(KNOWN_DIVERGENCE):
         with open(src, "w") as f:
             f.write(PRELUDE + "fn main():\n" + textwrap.indent(body, "    ") + "\n")
-        ri = subprocess.run([PY, "fire.py", "run", src], cwd=HERE,
-                            capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+        ri = run_captured([PY, "fire.py", "run", src], cwd=HERE)
         cout, _, cerr = _run(src, tmp, 200 + i, exe)
         if cout is None:
             failures.append(f"{label}: the build now FAILS. That is a change in "

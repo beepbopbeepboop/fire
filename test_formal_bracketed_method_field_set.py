@@ -72,15 +72,17 @@ expected value is a second implementation of the question.
     python3 test_formal_bracketed_method_field_set.py [-v] [case ...]
 """
 import argparse
+import ast
 import os
 import subprocess
 import sys
 import tempfile
 
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
-RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 # The architecture whose DIFFERENTIAL cases below are run on.  It is a single
 # name because the cases are the ones x86-64 REFUSED rather than answering
@@ -1254,8 +1256,7 @@ def run_cpython(source, tmpdir):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(source)
-    return subprocess.run([sys.executable, path], capture_output=True, text=True,
-                          timeout=RUN_TIMEOUT)
+    return run_captured([sys.executable, path])
 
 
 def run_diff_case(case, tmpdir, verbose):
@@ -1280,8 +1281,7 @@ def run_diff_case(case, tmpdir, verbose):
                        f"{text.strip()[-300:]}")
     if not os.path.isfile(out):
         return False, f"--backend={COMPTIME_ABI} built but wrote no binary"
-    run = subprocess.run([out], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     if run.returncode != want.returncode:
         return False, (f"--backend={COMPTIME_ABI} exit status {run.returncode}, "
                        f"CPython {want.returncode}")
@@ -1381,8 +1381,7 @@ def run_known_gap_case(case, tmpdir, verbose):
                        f"case and its bug doc are stale: {text.strip()[-300:]}")
     if not os.path.isfile(out):
         return False, f"--backend={COMPTIME_ABI} built but wrote no binary"
-    run = subprocess.run([out], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     if run.stdout == want.stdout:
         return False, (f"--backend={COMPTIME_ABI} now AGREES with CPython "
                        f"({run.stdout!r}): the gap is FIXED — delete this case "
@@ -1413,8 +1412,7 @@ def run_x86_abi_case(case, tmpdir, verbose):
                            f"specialization: {text.strip()[-300:]}")
         if not os.path.isfile(out):
             return False, f"--backend={backend} built but wrote no binary"
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.stdout != want:
             return False, (f"--backend={backend} printed {run.stdout!r}, "
                            f"the case is about {want!r}")
@@ -1443,6 +1441,23 @@ def main(argv=None):
                ("known gap", KNOWN_GAPS, run_known_gap_case))
     passed = failed = 0
     failures = []
+    # Regression pin for bugs/GATE_run_wall_budget_still_load_reachable.md: a
+    # run bounded by a wall clock is reachable by gate load, and this file's
+    # CPython oracle and the images it compares against were `RUN_TIMEOUT`.
+    # Every run goes through `run_captured` -> `exec_budget.run_program`, which
+    # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
+    # `exec_budget.wall_timeout_lines`, shared with the other pins.
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    if wall:
+        failed += 1
+        msg = (f"wall-clock timeout= at line(s) {wall}; route the run through "
+               f"run_captured / exec_budget.run_program")
+        failures.append(f"  FAIL  every_run_is_cpu_bounded: {msg}")
+        print(f"  FAIL  every_run_is_cpu_bounded: {msg}")
+    else:
+        passed += 1
+        print("  PASS  every_run_is_cpu_bounded")
     with tempfile.TemporaryDirectory() as tmpdir:
         for label, cases, runner in runners:
             for case in cases:
@@ -1451,6 +1466,8 @@ def main(argv=None):
                     continue
                 try:
                     ok, why = runner(case, tmpdir, args.verbose)
+                except BudgetExceeded as exc:
+                    ok, why = False, str(exc)
                 except subprocess.TimeoutExpired as exc:
                     ok, why = False, f"timed out: {exc}"
                 if ok:

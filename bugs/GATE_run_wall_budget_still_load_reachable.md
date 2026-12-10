@@ -139,6 +139,102 @@ were left alone. `test_formal_imports.py`'s pin keeps its own
 `wait()`-exempting rule and was not switched to the shared walk, for that
 reason.
 
+### Fourth round (2026-12-10): four suites, and `run_captured` in BYTES too
+
+Landed:
+
+* `exec_budget.run_captured(..., text=False)` keeps both streams as BYTES, the
+  way `subprocess.run(text=False)` does, so a row that decodes a stream ITSELF
+  can move under the CPU bound. That row is `test_formal_run.py`'s
+  invalid-UTF-8 `write` case: `text=True` decodes with `'replace'`, which
+  substitutes U+FFFD for exactly the byte that case exists to find, so the
+  conversion had to preserve the policy and not just the return type.
+  `test_runner.py` pins both policies in
+  `budget_run_captured_returns_the_subprocess_shape` (the 22nd harness case).
+* `SWEEP_TIMEOUT_S` joined `NON_RUN_BUDGET_NAMES`: it bounds a whole-tree
+  compile (the stdlib sweep), so the pin must not read a call carrying it as a
+  run site.
+* `python3 exec_budget.py --census [--run-budget] [--sites]` is the campaign's
+  census, built on the same AST walk (`wall_timeout_sites`) the per-file pins
+  use. Every earlier round recounted the tree by hand and this doc carries three
+  different totals for that reason. At this commit the broad walk is **660 wall
+  `timeout=` sites in 299 files** and the run-budget-named subset -- the
+  tree-wide pin's definition, see below -- is **346 in 161 files**.
+
+Suites converted this round, each with its own `test_every_run_is_cpu_bounded`
+(HEAD = the shared walk over the file before this round, worktree = after):
+
+| file | suite | run sites | the walk, HEAD -> worktree | measured |
+|---|---|---|---|---|
+| `test_module_cache.py` | `modcache` (check, gate) | 6 | `[72, 1460, 1527, 1534, 1618, 1621]` -> `[]` | 189/0 before, 190/0 after (the pin); 1.1 GB / 435 s before, 0.5 GB / 94 s after (load differs; neither bound fired) |
+| `test_formal_run.py` | `formal-run` (proofs) | 10 | `[5795, 16483, 16647, 16759, 16852, 16928, 16970, 16982, 20573, 20588]` -> `[]` | 1352 PASS / **11 FAIL** before, 1353 PASS / the same 11 after (the extra PASS is the pin; the failure lines are byte-identical), 770 s / 1.2 GB before, 854 s / 1.0 GB after |
+| `test_comptime_parity.py` | `comptime-parity` (proofs) | 3 | `[86, 114, 136]` -> `[]` | 9/9 checks before and after, 5.3 s, 0.1 GB |
+| `test_formal_bracketed_method_field_set.py` | `formal-bracketed-method-field-set` (check) | 4 | `[1257, 1283, 1384, 1416]` -> `[]` | 26/0 before, 27/0 after (the pin), 5.5 s, 0.2 GB |
+
+The compiles in those files were left alone, and deliberately: `modcache`'s
+four `fire.py build` children and its `--dump-full` keep `COMPILE_TIMEOUT_S` /
+`SWEEP_TIMEOUT_S`, and the formal files keep `BUILD_TIMEOUT`. A compile is a
+wall budget on purpose (gcc cannot be CPU-starved into a wedge), which is the
+same line `NON_RUN_BUDGET_NAMES` draws for the pins.
+
+`test_formal_run.py` also catches `BudgetExceeded` explicitly around each case
+(beside the existing `subprocess.TimeoutExpired`, which is still what a BUILD
+raises), so a wedge prints the bound's own message -- "burned 10s of CPU without
+finishing ... that is a wedge, not load" -- instead of a bare traceback.
+
+Its 11 red cases are PRE-EXISTING and not from this conversion: the same eleven
+names, with byte-identical failure lines, fail on HEAD's file and on the
+converted one (`formal-run` is in `proofs` only, so they do not reach the gate).
+They are a codegen backlog -- three arm64 `float_of_*` builds, two stale
+"refusal" rows that now build, a comprehension/site-refusal wording mismatch, an
+x86_64 SIGSEGV in `byref_cross_module_one_field_mutator`, and three more -- and
+they are recorded here rather than filed as a new doc because the formal lane
+already has 31 documents and this round did not determine whether any of the 11
+is one of them. Whoever owns that lane should sweep them; this round measured
+that the run-budget conversion changed none of them.
+
+#### The tree-wide pin's definition, before anyone counts again
+
+The tracked number is the **run-budget-named** sites, not every `timeout=`
+keyword. `tools/suite.py`'s job timeouts are wall clocks on purpose (the
+harness's own last resort), `test_memslot.py`'s are lock waits, and
+`wall_timeout_lines` counts those too. So the tree-wide pin is a name-based
+walk -- a call whose `timeout=` value's last component is in `RUN_BUDGET_NAMES`
+-- composed with `test_suite.py`'s existing `STALE_PER_CHILD_BUDGETS` ratchet,
+which already owns the sites that spell their budget as a number. That split is
+what makes the pin checkable without a subprocess-vs-wait classifier: the
+budget's NAME is the file's statement that the child is a program.
+`exec_budget.py --census --run-budget` is that walk.
+
+Remaining after this round, largest first (`--census --run-budget`):
+
+    test_gimple.py                          59   (suite `gimple`; claimed)
+    test_gimple_generator_runner.py         12   (`gimplegenerators`; claimed)
+    test_gimple_runner.py                   11   (`gimplerunner`; claimed)
+    test_formal_os.py                        7   (`formal-os`; claimed)
+    test_formal_admitted.py                  4   (`formal-admitted`; claimed)
+    test_casesgen_analyzer_p3p2_regressions_build.py 3
+    test_casesgen_dataclass_ctor_literal_union_build.py 3
+    test_formal_core_hostmods.py             3
+    test_formal_dylib.py                     3   (`formal-dylib`)
+    test_formal_interop.py                   3
+    test_formal_monomorph.py                 3
+    test_formal_optional.py                  3   (`formal-optional`; claimed)
+    test_formal_returned_frame.py            3
+    test_formal_sweep.py                     3
+    ... then 2s and 1s, 161 files in all.
+
+The claimed rows are the blocker for the tree-wide pin going green, not for this
+campaign's method: each name above is a suite whose files another lane is
+editing, and converting a file under another lane's uncommitted edits is how a
+merge conflict becomes a silent revert of one side's conversion. The passed
+files (`modcache` and `linkmode` in `check`, this round's two formal suites) are
+the ones no other worker claimed.
+
+Next step: `test_formal_core_hostmods.py` (3 named run sites, 17 on the broad
+walk) and then the `test_formal_*` 3s, each with its pin and a measured run;
+the claimed rows land when their lanes do.
+
 ### First round (earlier 2026-12-10)
 
 **Two suites converted (`gimple-async-runner`, `formal-argparse`), the rest still open.**
@@ -201,3 +297,11 @@ as a compile bug.
 The pin in `test_gimple_async_runner.py` generalises: a tree-wide version of
 `_run_children_are_cpu_bounded` (AST walk over every `test_*.py` and
 `tools/*.py`, zero wall run sites) passes. Only then is this doc deleted.
+
+"Run sites" is the **run-budget-named** count, not every `timeout=` keyword
+(see "The tree-wide pin's definition" above): `python3 exec_budget.py --census
+--run-budget` must end with `0 wall `timeout=` site(s) in 0 file(s)`, and
+`test_suite.py`'s `STALE_PER_CHILD_BUDGETS` ratchet must be empty for the sites
+that spell their budget as a number. The broad walk (`--census` without
+`--run-budget`) is a census, not the criterion: it also holds `tools/suite.py`'s
+job timeouts and the lock waits, which are wall clocks on purpose.
