@@ -3132,12 +3132,6 @@ class GimpleGen:
         self._has_toplevel_code: bool = False  # set per-module; whether root has top-level statements
         self._module_globals: dict[str, list[tuple[str, str, str]]] = {}  # module_name -> [(name, c_type, mojo_type), ...] (shared)
         self._module_global_inits: dict[str, dict[str, str]] = {}  # module_name -> {name -> init_code} (shared)
-        # Module keys whose source contains a `globals()[k] = v` store: such a
-        # module owns a run-time overflow namespace for names it never binds
-        # (`emit_infra.MODULE_OVERFLOW_FIELD`). Shared across every nested
-        # temp_gen like `_module_globals`, so a read in a function body and the
-        # store in the module body agree on whether the namespace exists.
-        self._module_dyn_globals: set = set()
         # Which "unresolved import" stub symbols (e.g. GimpleGen's own
         # methods, referenced-but-not-yet-compiled from a nested fragment)
         # have already had their `#ifndef GUARD ... #endif`-guarded stub
@@ -3386,7 +3380,6 @@ class GimpleGen:
         self._literal_storage: str = ''        # see emit_infra.emit_container_new
         self._literal_storage_ctype: str = ''
         self._scoped_free_candidates: set = set()
-        self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
@@ -5306,9 +5299,8 @@ class GimpleGen:
                            kwargs: list = None) -> tuple:
         return gmp._lower_dict_method(self, ov, method, args, kwargs)
     def _lower_list_method(self, ov: str, method: str, args: list,
-                           kwargs: list = None, recv_global=None) -> tuple:
-        return gmp._lower_list_method(self, ov, method, args, kwargs,
-                                      recv_global=recv_global)
+                           kwargs: list = None) -> tuple:
+        return gmp._lower_list_method(self, ov, method, args, kwargs)
     def _lower_set_method(self, ov: str, method: str, args: list) -> tuple:
         return gmp._lower_set_method(self, ov, method, args)
     def _lower_pointer_method(self, ov: str, ot: str, method: str, args: list) -> tuple:

@@ -1,5 +1,3 @@
-SPLIT: gate-ab-native-part1, gate-ab-native-part2, gate-ab-native-part3, gate-ab-native-part4
-
 # Gate: `ab-native` is red because the native compiler's output differs from the reference's
 
 **Job:** `ab-native`. Filed 2026-11-25 by the full gate at `ec1c68c09` (165 passed, 5 failed; the other three were fixed the same day).

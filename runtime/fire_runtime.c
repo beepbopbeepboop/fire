@@ -729,7 +729,6 @@ int64_t mojo_frame_for_gen(int64_t gen, int64_t old_word, const char *name, cons
 #define _MOJO_EXC_TAG_ZERODIVISIONERROR 1715583614
 #define _MOJO_EXC_TAG_OVERFLOWERROR 337338640
 #define _MOJO_EXC_TAG_KEYERROR 1044929265
-#define _MOJO_EXC_TAG_NAMEERROR 75414458
 #define _MOJO_EXC_TAG_INDEXERROR 635713773
 #define _MOJO_EXC_TAG_UNICODEENCODEERROR 1332678121
 #define _MOJO_EXC_TAG_UNICODEDECODEERROR 1979787742
@@ -805,11 +804,6 @@ void mojo_frame_clear(int64_t w)
 typedef struct MojoTb { MojoFrameRec *frame; struct MojoTb *next; } MojoTb;
 static MojoFrameRec *_mojo_tb_snap = NULL;
 static int _mojo_tb_snap_n = 0;
-/* Set once `mojo_traceback` hands out a pointer into the current snapshot (a
- * MojoTb record, or a frame word read through one). Only then can anything
- * the program holds still point into it, so only then may it outlive the
- * exception that produced it. */
-static int _mojo_tb_snap_exported = 0;
 static void *_mojo_tb_key_obj = NULL;
 static char *_mojo_tb_key_msg = NULL;
 
@@ -823,16 +817,8 @@ void _mojo_tb_snapshot(void)
         snap[i] = _mojo_frames[i];
         snap[i].back = i > 0 ? &snap[i - 1] : NULL;
     }
-    /* The previous snapshot is released unless a traceback was read from it:
-     * an unexported one has no holder left (every pointer into it is created
-     * only by mojo_traceback), so every raise used to leak one whole copy of
-     * the frame stack. An exported one is still leaked on purpose, since a
-     * program may keep its `e.__traceback__` or frame past the handler. */
-    if (_mojo_tb_snap && !_mojo_tb_snap_exported)
-        free(_mojo_tb_snap);
-    _mojo_tb_snap = snap;
+    _mojo_tb_snap = snap;                         /* the previous snapshot is leaked: a traceback may outlive its handler */
     _mojo_tb_snap_n = n;
-    _mojo_tb_snap_exported = 0;
     _mojo_tb_key_obj = _mojo_exc_obj;
     _mojo_tb_key_msg = _mojo_exc_msg;
 }
@@ -848,7 +834,6 @@ int64_t mojo_traceback(int64_t catcher_depth)
         if (tail) tail->next = t; else head = t;
         tail = t;
     }
-    if (head) _mojo_tb_snap_exported = 1;
     return (int64_t)(intptr_t)head;
 }
 int64_t mojo_tb_frame(int64_t t)  { return t ? (int64_t)(intptr_t)((MojoTb *)(intptr_t)t)->frame : 0; }
@@ -1036,10 +1021,6 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     h->magic = MOJO_EXC_TEXT_MAGIC;
     h->type = type;
     h->args = args;
-    /* `BaseException.args` is a tuple in CPython, so the stored list carries the
-     * tuple marker: `print(e.args)` spells it `('msg',)`, and a mutating call on
-     * it is refused like any tuple's. The raise site has finished appending. */
-    mojo_mark_as_tuple(args);
     char *text = blk + sizeof(_MojoExcTextHdr);
     if (msg) memcpy(text, msg, n);
     text[n] = '\0';
@@ -1047,19 +1028,11 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     return text;
 }
 
-/* `e.args` of a handler-bound exception. An object built by `mojo_exc_text_new`
- * answers the args list the raise stored. A runtime-raised object has no header
- * (it is a plain registered string), and for those CPython's args is `(msg,)`,
- * or `()` when there is no message, so build that instead of answering NULL. */
 MojoList *mojo_exc_args(void *obj) {
-    if (obj) {
-        _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)obj - sizeof(_MojoExcTextHdr));
-        if (h->magic == MOJO_EXC_TEXT_MAGIC) return h->args;
-    }
-    MojoList *l = mojo_list_new();
-    if (obj && *(char *)obj) mojo_list_append_str(l, (char *)obj);
-    mojo_mark_as_tuple(l);  /* args is a tuple, as above */
-    return l;
+    if (!obj) return NULL;
+    _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)obj - sizeof(_MojoExcTextHdr));
+    if (h->magic != MOJO_EXC_TEXT_MAGIC) return NULL;
+    return h->args;
 }
 
 /* Exception type tag: a small int id (assigned per exception class name at
@@ -15556,19 +15529,6 @@ char *mojo_str_cat(char *a, char *b) {
     return result;
 }
 
-/* A malloc'd copy of `s` that the caller owns and may free (NULL reads as "").
- * The string-accumulator lowering (ownership_destruct.analyze_str_accumulators)
- * gives its local a heap value up front: a string literal is static storage,
- * and the local's later reassignments free the value they replace, so the
- * first value must never be a literal. */
-char *mojo_str_own(char *s) {
-    if (!_mojo_cstr_ptr_ok(s)) s = "";
-    size_t n = strlen(s);
-    char *r = malloc(n + 1);
-    if (r) memcpy(r, s, n + 1);
-    return r;
-}
-
 char *mojo_path_join(char *base, char *name) {
     /* posixpath.join(a, b): an absolute `b` replaces `a`; otherwise `a` and `b`
      * are joined with exactly one '/', and an EMPTY `b` still adds the trailing
@@ -17028,21 +16988,6 @@ void mojo_raise_key_error(char *key) {
     snprintf(msg, sizeof msg, "%s", key ? key : "?");
     char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_KEYERROR);
-    mojo_exc_msg_set(heap_msg);
-    mojo_exc_obj_set(heap_msg);
-    mojo_raise();
-}
-
-/* `NameError: name '<name>' is not defined` -- the same typed mechanism as
- * mojo_raise_key_error above, tagged `(zlib.crc32(b"NameError") & 0x7fffffff)
- * or 1` as the codegen's `_exc_type_id` computes it, so `except NameError`
- * matches it. Raised by mojo_globals_overflow_get_boxed on a read of a module
- * name that neither the module's struct nor its overflow namespace holds. */
-void mojo_raise_name_error(char *name) {
-    char msg[320];
-    snprintf(msg, sizeof msg, "name '%s' is not defined", name ? name : "?");
-    char *heap_msg = strdup(msg);
-    mojo_exc_type_set(_MOJO_EXC_TAG_NAMEERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
     mojo_raise();
@@ -19039,33 +18984,6 @@ void mojo_dict_update(MojoDict *dst, MojoDict *src) {
      * bug one call away. The source wins where both have one, matching "src
      * overwrites dst" for the values themselves. */
     if (src->val_repr) dst->val_repr = src->val_repr;
-}
-
-/* The run-time overflow namespace of a compiled module (CODEGEN_globals_
- * subscript_store_new_module_global). `globals()[k] = v` for a name that has
- * no field in the module's `_<mod>_globals` struct lands here, keyed by the
- * name, so a later bare-name read of that name finds it. A read of a name
- * absent from both is CPython's NameError, not a placeholder 0. */
-int64_t mojo_globals_overflow_get_boxed(MojoDict *ov, char *name) {
-    if (!ov || !mojo_dict_contains(ov, name)) mojo_raise_name_error(name);
-    return mojo_dict_subscript_boxed(ov, name);
-}
-
-/* `globals()` snapshot: append the overflow entries the struct fields did not
- * already supply, in the order they were stored (CPython's module dict order
- * for names created after the module's own bindings). A name that is ALSO a
- * struct field keeps the field's value -- the field is the live binding. */
-void mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov) {
-    if (!dst || !ov) return;
-    int64_t *order = mojo_dict_order_indices(ov);
-    int64_t n = order ? ov->used : 0;
-    for (int64_t oi = 0; oi < n; oi++) {
-        _DictSlot *s = &ov->slots[order[oi]];
-        if (!s->key) continue;
-        if (mojo_dict_contains(dst, s->key)) continue;
-        _dict_set_raw_seq_kind_k(dst, s->key, s->val, -1, s->kind, s->keykind);
-    }
-    free(order);
 }
 
 /* dict.setdefault(key, default): return the value for `key`, inserting

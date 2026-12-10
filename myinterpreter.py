@@ -24,8 +24,6 @@ from dataclasses import dataclass, Field, MISSING
 import fire_compiler as N
 from mojo.middle.simd_width import is_valid_width as _simd_width_is_valid
 import mojo.middle.device_encoding as _mojo_device_encoding
-from mojo.middle.compile_info_target import GPU_DESCRIPTOR_TARGETS as _GPU_DESCRIPTOR_TARGETS
-from mojo.middle.compile_info_target import nvidia_compile_info_refusals as _nvidia_compile_info_refusals
 from mojo.middle.float8_dtype import FLOAT8_TYPE_NAMES as _FLOAT8_DTYPE_NAMES
 from mojo.middle.float8_dtype import SCALAR_TYPE_SPELLINGS as _SCALAR_DTYPE_SPELLINGS
 from mojo.middle.float8_dtype import conversion_message as _float8_conversion_message
@@ -1926,21 +1924,14 @@ def static_module_diagnostics(stmts, filename, source, werror=False):
     for key, rec in (_static_call_records(stmts, filename, source)
                      + _static_conversion_records(stmts, filename, source)):
         records.append(((0,) + tuple(key), rec))
-    # `compile_info[kern, ..., target=<NVIDIA>]` refusals (GPU offload
-    # validation NVIDIA part 2): one line per kernel, in mangled-name order,
-    # after the records. Shared with the compiled path's device_select pre-pass.
-    nvidia_lines = [
-        f"{filename or '<input>'}:{line}:{col}: error: {text}"
-        for _name, line, col, text in _nvidia_compile_info_refusals(stmts)]
-    if not records and not nvidia_lines:
+    if not records:
         return None, 0
     if werror:
         for r in records:
             r[1].kind = 'error'
     records.sort(key=lambda r: r[0])
-    errors = sum(1 for r in records if r[1].kind == 'error') + len(nvidia_lines)
-    text = [_render_record_text(r[1], filename, source) for r in records] + nvidia_lines
-    return '\n'.join(text), errors
+    errors = sum(1 for r in records if r[1].kind == 'error')
+    return '\n'.join(_render_record_text(r[1], filename, source) for r in records), errors
 
 
 def _callee_start(func):
@@ -5045,7 +5036,7 @@ class _MojoGPUInfo:
 # passes as `compile_info[..., target=A100.target]`. Mirrored by the compiled
 # path's `runtime/host_shims/std_gpu_host_info.mojo`; keep the two in step.
 _MOJO_A100 = _MojoGPUInfo(name="A100", api="cuda",
-                          target=_MojoGPUTarget(*_GPU_DESCRIPTOR_TARGETS["A100"]))
+                          target=_MojoGPUTarget("nvidia", "sm_80"))
 
 
 class _MojoGPUInfoType:

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-formal-arm64-universal-theorem-canno-2 land?
+# Land: should finished branch bug-compile-fail-tools-gdb-libpython-2 land?
 
-**Branch:** `work/bug-formal-arm64-universal-theorem-canno-2` (task `bug-formal-arm64-universal-theorem-canno-2`; its tip is also saved as `refs/archive/work/bug-formal-arm64-universal-theorem-canno-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 88 behind it; task started 2026-12-09 23:05:59
-**Original work:** An earlier attempt left 3 commit(s) on branch work/bug-formal-arm64-universal-theorem-canno, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted t
-**Original claims:** bug:FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls
+**Branch:** `work/bug-compile-fail-tools-gdb-libpython-2` (task `bug-compile-fail-tools-gdb-libpython-2`; its tip is also saved as `refs/archive/work/bug-compile-fail-tools-gdb-libpython-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-11-02; 11 commit(s) ahead of master, 6745 behind it; task started 2026-12-09 18:56:44
+**Original work:** An earlier attempt left 9 commit(s) on branch work/bug-compile-fail-tools-gdb-libpython, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/COMPI
+**Original claims:** bug:COMPILE_FAIL_Tools_gdb_libpython
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 23:20:19: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 88 behind it; task started 2026-12-09 23:05:59)
-  Branch: work/bug-formal-arm64-universal-theorem-canno-2
-  Conflicting files: bugs/hard/FORMAL_PEP750_tstring_proof_model.md
+- 2026-12-09 19:46:24: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-11-02; 11 commit(s) ahead of master, 6745 behind it; task started 2026-12-09 18:56:44)
+  Branch: work/bug-compile-fail-tools-gdb-libpython-2
+  Conflicting files: mojo/backend_gimple/cpp_core.py, mojo/backend_gimple/emit_calls.py, mojo/backend_gimple/module_gen.py, mojo/middle/coro.py, mojo/middle/infra_infer.py, test_gimple.py

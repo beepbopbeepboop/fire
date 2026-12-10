@@ -10385,34 +10385,26 @@ def _bl_is_same_image_call(words: dict, pc: int, func_entry: int,
     return tgt is not None and tgt != pc and func_entry <= tgt < end
 
 
-def _bl_is_bounded_stop_call(words: dict, pc: int, by_start: dict) -> bool:
-    """True when the `BL` at `pc` returns into a bounded stop: its fall-through
-    block is the straight-line `SYS_exit` tail, so the call never comes back.
-
-    ONE rule, read by `_unfollowable_calls` (which does not count such a `BL`
-    at all) and by `_callee_calls` (which must not count it as a call out of
-    the image when it judges a callee a straight-line leaf).  A second copy of
-    this test is a second answer: the leaf scan counted the trap arm's `BL`
-    while `_unfollowable_calls` skipped it, and `main -> helper (n*2)` was
-    refused as "calls OUT of the image" for a call the run never returns from.
-    `by_start` is the block partition of the walked range, keyed by start pc.
-    """
-    nxt = by_start.get(pc + 4)
-    return nxt is not None and _is_svc_exit(words, nxt["instrs"][-1],
-                                            frozenset(by_start))
-
-
 def _unfollowable_calls(code: bytes, base: int, func_entry: int,
                         func_end: int) -> list:
     """Every `BL` in `[func_entry, func_end)` the CFG walk cannot follow, in
     address order — the LIST `_call_boundary` takes its first element from.
 
-    The list exists because one is not always enough.  The walk discharges a
-    call out of the image by HALTING at it (`exit_at`), and it halts only on the
-    path whose last instruction sits immediately before that one address.  A
-    program with TWO such calls has a path that reaches the second without ever
-    passing the first, and the walk walks it and executes the `BL` as if it were
-    a self-call — which ended at
+    The list exists because an image can carry several.  The walk discharges an
+    out-of-image call by HALTING at it (`exit_at`), and it halts only on the
+    path whose last instruction sits immediately before that one address — so
+    the caller takes the FIRST opaque entry here as the halt (the list is in
+    address order) and names the rest in the boundary note it emits.  A call
+    after the first is unreachable in the model by construction, and the
+    theorem's claim is the first call's reachability, so no second exit address
+    is needed; what a second call does still need is a proper statement, which
+    is `_gen_extern_test`'s per-call `extern_*_step_*` fact and the conditional
+    post-call theorems.
+
+    **The list was once a refusal, and its absence from that role is the fix
+    this docstring records.**  Before the halt-at-first rule the walk walked
+    past the first `BL` and executed the second as if it were a self-call,
+    which ended at
 
         ValueError: unsupported: recursion argument bound (not a dec1 pattern)
 
@@ -10426,10 +10418,9 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
             print(2)
             return 0
 
-    where the `else` path reaches `print(2)` without touching `print(1)`.
-    Turning that into a named refusal is `generate_arm64_proof`'s job (it knows
-    whether the caller can say anything better); this function's job is only to
-    be able to tell it there are two.
+    where the `else` path reaches `print(2)` without touching `print(1)`; that
+    shape is still refused, as it must be, but by `_reached_without_a_condition`
+    (the first call is behind a source condition) rather than by the count.
 
     **A `BL` in a block that cannot return is not here at all**, and the rule is
     stated on the machine rather than on the symbol: the call's continuation is
@@ -10454,6 +10445,7 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         end = func_end
     blocks = _cfg_blocks(words, func_entry, end)
     by_start = {b["start"]: b for b in blocks}
+    leaders = frozenset(by_start)
     out = []
     for pc in sorted(p for p in words if func_entry <= p < end - 4):
         if _step_branch_index(words[pc]) != 15:       # 15 = BL
@@ -10461,7 +10453,8 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         tgt = _branch_target(words, pc)
         if tgt is None or tgt == func_entry:
             continue                                   # self-call: contracted
-        if _bl_is_bounded_stop_call(words, pc, by_start):
+        nxt = by_start.get(pc + 4)
+        if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
             continue                                   # bounded stop: no return
         # The kind is `_bl_is_same_image_call`'s answer -- the ONE rule for
         # "same image or not", which `_same_image_call_plan`'s again/outside
@@ -10488,27 +10481,6 @@ def _walk_range(words: dict, func_entry: int, func_end=None) -> int:
         return func_end
     rets = [pc for pc, w in words.items() if w == 0xd65f03c0 and pc >= func_entry]
     return max(rets) + 4 if rets else 0
-
-
-def _callee_calls(words: dict, callee: int, func_entry: int,
-                  end: int, by_start: dict) -> tuple:
-    """`(again, outside)`: the `BL`s in `[callee, end)` the walk must account
-    for, split by `_bl_is_same_image_call` -- `again` calls back into this
-    image (recursion), `outside` calls out of it.  A `BL` into a bounded stop
-    is not counted in either (`_bl_is_bounded_stop_call`: the run ends there,
-    and `_unfollowable_calls` does not count it either).  One split, read by
-    both of the plan's refusals, so the recursion refusal and the out-of-image
-    refusal cannot disagree about which `BL` is which.  `by_start` is the block
-    partition of `[func_entry, end)`, keyed by start pc."""
-    again, outside = [], []
-    for pc in sorted(words):
-        if not (callee <= pc < end) or _step_branch_index(words[pc]) != 15:
-            continue
-        if _bl_is_bounded_stop_call(words, pc, by_start):
-            continue
-        (again if _bl_is_same_image_call(words, pc, func_entry, end)
-         else outside).append(pc)
-    return again, outside
 
 
 def _same_image_call_plan(code: bytes, base: int, func_entry: int,
@@ -10550,25 +10522,6 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
     if not intra:
         return {}, ""
     where = ", ".join(f"{c['pc']:#x} -> {c['target']:#x}" for c in intra)
-    blocks = _cfg_blocks(words, func_entry, end)
-    by_start = {b["start"]: b for b in blocks}
-    starts = set(by_start)
-    # Recursion is decided BEFORE the duplicate-target check: a self-call makes
-    # its callee a target of two `BL`s (the caller's and its own), so the
-    # duplicate check would otherwise name the recursion "two call sites of
-    # one callee", a different defect than the one the callee has.  The
-    # recursive callee's own `BL` back into the image is the answer, read by
-    # `_callee_calls` -- the same split the inner scan below reads.
-    for c in intra:
-        again, _ = _callee_calls(words, c["target"], func_entry, end, by_start)
-        if again:
-            return None, (
-                f"the callee at {c['target']:#x} is not a straight-line leaf, "
-                f"because it calls back into this image at "
-                f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
-                f"not a return-address map: the frame bound and the fuel "
-                f"descent of the recursion contract would have to be re-proved "
-                f"for a second function")
     targets = [c["target"] for c in intra]
     if len(set(targets)) != len(targets):
         return None, (
@@ -10576,6 +10529,8 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             f"of them target the same callee: its blocks would be entered from "
             f"two call sites, so one return address does not serve them and the "
             f"block certificates cannot be told apart")
+    blocks = _cfg_blocks(words, func_entry, end)
+    starts = {b["start"] for b in blocks}
     plan = {}
     for c in intra:
         if not (func_entry <= c["target"] < end):
@@ -10587,20 +10542,41 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             return None, (
                 f"the callee's entry {c['target']:#x} is not a block start of the "
                 f"walk, so no certificate would exist for its first run")
-        # A `BL` back into THIS IMAGE was refused as recursion above, so what
-        # is left here is a `BL` out of it: the call the model stops at, which
-        # is the halt-address family's own question, decided by
-        # `_unfollowable_calls`. Saying "recursion" about a `printf` sends a
-        # reader after a program that has none.
-        _, outside = _callee_calls(words, c["target"], func_entry, end, by_start)
-        if outside:
+        inner = [pc for pc, w in words.items()
+                 if c["target"] <= pc < end and _step_branch_index(w) == 15]
+        if inner:
+            # Two different things, and the refusal must not call both of them
+            # RECURSION: a `BL` back into THIS IMAGE is a call the walk would have
+            # to follow again (and its frame bound and fuel descent with it), while
+            # a `BL` out of it is a call the model stops at — which is the
+            # halt-address family's own question, decided by `_unfollowable_calls`
+            # above. Saying "recursion" about a `printf` sends a reader after a
+            # program that has none.  The split reads `_bl_is_same_image_call`,
+            # the ONE rule: an UNLINKED `BL` (a `printf`, whose relocation the
+            # linker fills) targets a word outside the image, so it is an
+            # OUT-of-image call, not one back into this image.
+            again, outside = [], []
+            for pc in inner:
+                (again if _bl_is_same_image_call(words, pc, func_entry, end)
+                 else outside).append(pc)
+            what = []
+            if again:
+                what.append(
+                    f"it calls back into this image at "
+                    f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
+                    f"not a return-address map: the frame bound and the fuel "
+                    f"descent of the recursion contract would have to be re-proved "
+                    f"for a second function")
+            if outside:
+                what.append(
+                    f"it calls OUT of the image at "
+                    f"{', '.join(hex(p) for p in outside)}, so the run stops there "
+                    f"and the theorem becomes reachability of that call — which "
+                    f"the callee's own return address cannot also be, because the "
+                    f"two answers are about different terminals")
             return None, (
                 f"the callee at {c['target']:#x} is not a straight-line leaf, "
-                f"because it calls OUT of the image at "
-                f"{', '.join(hex(p) for p in outside)}, so the run stops there "
-                f"and the theorem becomes reachability of that call — which "
-                f"the callee's own return address cannot also be, because the "
-                f"two answers are about different terminals")
+                f"because " + "; and ".join(what))
         if not any(b["kind"] == "ret" and b["start"] < c["target"] for b in blocks):
             return None, (
                 f"the caller has no return of its own before {c['target']:#x}, so "
@@ -17850,36 +17826,37 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"the shape named above.")
     # Counted as OPAQUE calls and not as "calls minus the one the map followed":
     # every intra-image call is followed once the plan above returned (it returns
-    # all of them or refuses), so the calls that still need a halt address are
-    # exactly the out-of-image ones — and a program may now have more than one
-    # FOLLOWED intra-image call, which the old `len(_calls) - 1` miscounted as an
-    # unfollowable one.
-    n_opaque = sum(1 for c in _calls if c["kind"] == "opaque")
-    if n_opaque > 1:
-        # The halt address is ONE address and the walk reaches it only on the
-        # paths that pass it, so a second unfollowable call has a path of its own
-        # and the walk executes it as if it were a self-call — landing in the
-        # recursion arm of `_gen_universal_e2e_cfg` and raising
-        # `ValueError: unsupported: recursion argument bound (not a dec1
-        # pattern)` for a program with no recursion.  That is a crash where a
-        # refusal is what the generator owes the reader: `NotImplementedError` is
-        # the type every other limit in this file raises, and it is the one
-        # `tools/formal_proof_breadth.py` classifies as `proof-refused` rather
-        # than as a defect in the generator.
-        where = ", ".join(f"{c['pc']:#x} -> {c['target']:#x} ({c['kind']})"
-                          for c in _calls if c["kind"] == "opaque")
-        raise NotImplementedError(
-            f"universal theorem: {n_opaque} calls this walk cannot follow "
-            f"({where}), every one of them OUT OF THE IMAGE, and ONE halt "
-            f"address cannot discharge "
-            f"them.  The run "
-            f"reaches {_opaque['pc']:#x} only on the paths that pass it, so a "
-            f"second call has paths of its own -- the honest statement would be "
-            f"a disjunction over the call addresses, which is one exit address "
-            f"more than this framework has.  The semantic model is emitted and "
-            f"correct for all of them; what is missing is the machine half.  "
-            f"Raised here rather than left to the walk, which reported this as "
-            f"a recursion problem.")
+    # all of them or refuses), so the calls still past the model's boundary are
+    # exactly the out-of-image ones.  The list is used for the BOUNDARY NOTE
+    # below, not as a refusal.
+    _opaque_calls = [c for c in _calls if c["kind"] == "opaque"]
+    n_opaque = len(_opaque_calls)
+    # **One halt address serves an image with any number of out-of-image calls,
+    # because of what the theorem CLAIMS rather than what the walk can do.**  A
+    # function that calls out of the image gets `<fn>_reaches_call_at_<p>`: "the
+    # model's run reaches the first out-of-image call, for every input".  The
+    # model has no bytes for the callee, so `arm64_step` answers `none` past the
+    # first call and no execution the model can follow -- and no theorem here
+    # claims to follow one -- reaches a later call.  A later call is past the
+    # boundary the theorem names, and every fact this file states about it is
+    # the machine's own BL step (`_gen_extern_test`'s `extern_*_step_*`) or a
+    # post-call claim conditional on the callee returning
+    # (`<fn>_post_extern_given_callee_returns`, and the t-string
+    # `<fn>_post_extern_template_*` chain).  So there is nothing for a second
+    # exit address to say.
+    #
+    # That is why there is no longer a count-based refusal here.  It used to
+    # refuse `n_opaque > 1` with "ONE halt address cannot discharge them", which
+    # made the two-`print` program -- and the PEP 750 t-string Done-when, whose
+    # one binding calls `mojo_interpolation_new` then `mojo_template_new` -- a
+    # named refusal although the reachability claim was provable and true.  The
+    # count was checked instead of the claim: the claim is `_opaque`, the FIRST
+    # out-of-image call in address order, and the walk halts there before any
+    # later call is reached.  What still refuses a multi-call program is the
+    # CONDITIONAL check below, which is a fact about reachability rather than
+    # about the count: a first call that only one path reaches needs the
+    # disjunction (one terminal per path), and that shape remains refused by
+    # name above the walk.
     if _opaque is not None and _trap_stop:
         # TWO terminals, one halt address: the out-of-image call the
         # reachability statement halts at, AND a trap block the walk closes
@@ -17939,7 +17916,11 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"which is what it did, with eleven Lean errors, on "
             f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
             f"is emitted and correct; what is missing is the machine half for a "
-            f"call on a path a condition selects.")
+            f"call on a path a condition selects -- the honest statement is a "
+            f"disjunction over the paths (one terminal per call, closed where "
+            f"the condition selects it), which this framework does not have.  "
+            f"A second call AFTER an unconditionally-reached first one needs no "
+            f"such disjunction and is proved (the theorem halts at the first).")
 
     # The `ast` VALUE is built here rather than beside `eval_eq_mojo_section`
     # above, and the reason is the check just made: `_stmts_ast` reaches
@@ -18037,13 +18018,16 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"that says\n"
             f"   so, which is why it names both theorems instead of "
             f"describing the\n"
-            f"   boundary.  Two out-of-image calls are REFUSED by name "
-            f"(`_cfg_decomposition_\n"
-            f"   refusal`) rather than substituted, because the walk halts on "
-            f"one address\n"
-            f"   only and a program with two of them has a path that reaches "
-            f"the second\n"
-            f"   without passing the first.\n\n"
+            f"   boundary.  The theorem's claim stops at the FIRST out-of-image "
+            f"call\n"
+            f"   ({_opaque['pc']:#x}); a call after it is past the model's "
+            f"boundary and is\n"
+            f"   stated separately, as the `BL` step it is "
+            f"(`extern_<sym>_step[...]`), not\n"
+            f"   as another halt address.  A call the FIRST one cannot promise "
+            f"for every\n"
+            f"   input -- one a source condition selects -- is still refused by "
+            f"name.\n\n"
             f"   What IS proved below is the whole of what the model supports: "
             f"the run\n"
             f"   from the function entry reaches the call, for every input. -/")
@@ -18124,6 +18108,44 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"itself is machine-checked separately (`_extern_test`'s step "
             f"theorem), so what the BL does to the link register and program "
             f"counter is a proved fact, not an assumption. -/\n")
+        if n_opaque > 1:
+            # NAME the calls this theorem does not (and cannot) discharge.  A
+            # proof that stops at the first of several calls is honest only if
+            # it says so: a reader who saw one `reaches_call_at_` theorem and no
+            # sentence about the others would read the boundary as the program's
+            # end.  The per-call facts are named by KIND rather than by theorem
+            # name because `_gen_extern_test` suffixes them per symbol (and
+            # disambiguates duplicate symbols with an index), so a name written
+            # here could drift from the one it emits.
+            _all_at = ", ".join(f"{c['pc']:#x}" for c in _opaque_calls)
+            _later = ", ".join(f"{c['pc']:#x}" for c in _opaque_calls
+                               if c["pc"] != _opaque["pc"])
+            _opaque_note += (
+                f"\n"
+                f"/- THE OTHER OUT-OF-IMAGE CALLS.  This image calls out of it "
+                f"{n_opaque} times (`BL`s at {_all_at}); the theorem\n"
+                f"  below is about {_opaque['pc']:#x}, the FIRST of them, and "
+                f"that is the whole of\n"
+                f"  what one halt address claims.  The later call(s) -- "
+                f"{_later} -- are past the\n"
+                f"  model's boundary by construction: `arm64_step` answers "
+                f"`none` at the first\n"
+                f"  call's target, so no execution the model follows reaches "
+                f"them, and no\n"
+                f"  theorem in this file claims it does.  Each is still "
+                f"machine-checked as the\n"
+                f"  `BL` instruction it is (`extern_<sym>_step[...]`), and every "
+                f"claim about what\n"
+                f"  happens AFTER a call is stated conditionally on the callee "
+                f"returning\n"
+                f"  (`..._post_extern_given_callee_returns`, and the t-string "
+                f"`..._post_extern_\n"
+                f"  template_*` chains).  A disjunction over per-path terminals "
+                f"is needed only\n"
+                f"  when the FIRST call is reached on some inputs and not "
+                f"others; that shape is\n"
+                f"  refused above the walk (`_reached_without_a_condition`), "
+                f"not here. -/\n")
     universal_text = _gen_universal_e2e_cfg(func_name, code, base_addr, func_entry_addr,
                                             recursive=_is_recursive(fn),
                                             go_lemmas=_go_simp_lemmas(fn),

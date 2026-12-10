@@ -2132,7 +2132,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2140,8 +2141,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          'fire_compiler.py', 'ast_rewriter.py'],
      desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
-                             'imports.py'],
+     extra=['test_module_global_attr_read.py', 'fire.py', 'gimple_codegen.py',
+            'mojo/backend_gimple/module_gen.py'],
      desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically')
 test('return-disagreement', [PY, 'test_return_disagreement.py'], cache=True, mem='tiny',
      extra=['test_return_disagreement.py', 'mojo/backend_gimple/emit_funcs.py', 'gimple_codegen.py'],

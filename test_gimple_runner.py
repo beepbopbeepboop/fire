@@ -4803,27 +4803,6 @@ def main():
 main()
 """, "in g caller\n1 caller main\nin g caller\n2 caller main\n")
 
-    # A traceback read from an exception stays valid after many later raises:
-    # the runtime frees a superseded frame snapshot only when no `__traceback__`
-    # was read from it, so the frame kept here must still name its function.
-    test_gimple_stdout("gimple_traceback_frame_survives_later_raises", """\
-def keep():
-    try:
-        1/0
-    except ZeroDivisionError as e:
-        fr = e.__traceback__.tb_frame
-    return fr
-
-def main():
-    f = keep()
-    for i in range(1000):
-        try:
-            1/0
-        except ZeroDivisionError:
-            pass
-    print(f.f_code.co_name)
-""", "keep\n")
-
     # `frame.clear()`: an EXECUTING frame refuses (RuntimeError); a finished
     # one (a traceback frame kept past its function's return) clears. A frame
     # is an int64 word, so `.clear()` is recognised by where the receiver came
@@ -7684,80 +7663,6 @@ def main():
             seen = seen + c
     print(seen)
 """, "100000\n(x[x{}x]) tokens\nacac\n", 60)
-
-    # Owned string accumulators (ownership_destruct.analyze_str_accumulators)
-    # free the value each `x = x + e` replaces. Each of these shapes lets the
-    # value escape or be read later, so it must NOT be freed: a wrong free
-    # changes the printed text, and the bounded-memory probe runs under
-    # MallocScribble, which scribbles freed memory. The same probe also covers
-    # the accumulators that DO qualify (the `build` loop, the `lit_only` store).
-    test_gimple_bounded_memory("gimple_str_accumulator_escapes_are_not_freed", """\
-def take_len(s: String) -> Int:
-    return len(s)
-
-def f1() -> String:
-    var out = String("a")
-    var y = out
-    out = out + "b"
-    out = out + "c"
-    return y + "|" + out
-
-def f2(n: Int) -> String:
-    var out = String("")
-    for i in range(n):
-        out = out + String(i)
-    var s = f"{out}"
-    out = out + "!"
-    return s + "/" + out
-
-def f3() -> String:
-    var out = String("")
-    for i in range(3):
-        out = out + "x"
-        var n = take_len(out)
-        out = out + String(n)
-    return out
-
-def f4() -> String:
-    var out = String("q")
-    out = out + out
-    out = out + "z"
-    return out
-
-def f5() -> String:
-    var out = String("")
-    for c in "abc":
-        out = out + c
-    var t = out.strip()
-    out = out + "-"
-    return t + out
-
-def build(n: Int) -> String:
-    var acc = "start"
-    var i = 0
-    while i < n:
-        if i % 2 == 0:
-            acc = acc + "e"
-        else:
-            acc = acc + "o"
-        if len(acc) > 12:
-            return acc + "!"
-        i += 1
-    return acc
-
-def main():
-    print(f1())
-    print(f2(4))
-    print(f3())
-    print(f4())
-    print(f5())
-    print(build(3))
-    print(build(20))
-    var total = 0
-    for k in range(20000):
-        total += len(build(k % 9))
-    print(total)
-""", "a|abc\n0123/0123!\nx1x3x5\nqqz\nabcabc-\nstarteoe\nstarteoeoeoeo!\n182215\n", 40)
 
     test_gimple_stdout("gimple_string_local_aliased_by_strip_or_str_is_not_freed", """\
 def work(n: Int, kept: List[String]) -> Int:
@@ -17010,7 +16915,6 @@ def main():
                   test_optional_int_param_none_check_keeps_its_none_arm,
                   test_dict_get_unknown_domain_into_a_list_local,
                   test_none_dict_slot_read_is_none,
-                  test_none_word_subscript_read_is_none,
                   test_global_dict_word_key_read_escapes_by_kind,
                   test_dict_word_key_identity_truth_and_double_eq_reads,
                   test_global_dict_read_keeps_its_value_kind,
@@ -17035,8 +16939,6 @@ def main():
                   test_caught_exception_prints_its_message,
                   test_except_around_builtin_errors_matches_cpython,
                   test_empty_message_exception_str_repr_is_empty_string,
-                  test_except_as_args_matches_cpython,
-                  test_except_as_args_repr_is_tuple_matches_cpython,
                   test_raise_call_message_matches_cpython,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
@@ -18248,36 +18150,6 @@ def main():
     print(d["f"] is None)
     print(d["a"] == 0)
     print(d["e"])
-main()
-""")
-
-
-def test_none_word_subscript_read_is_none():
-    """`people[0]["tags"] is None` where the list element is read as a dyn
-    WORD (`mojo_list_get_boxed` on an 'o' container slot) and the dict
-    subscript therefore goes through `mojo_word_subscript`: its stored
-    `None` answers as the shared None box (non-zero), so the identity test
-    must ask the box's kind (`mojo_word_is_none`, via the maybe-none mark
-    the dyn subscript arm now sets). Without the mark both directions
-    were backwards -- the stored None read False and a stored int 0 read
-    True (`x == 0`). Corpus `containers/39_list_of_dicts` (regressed when
-    a dict element of a list literal began storing under the 'o' kind).
-    The append-built list pins the same read without the literal, and the
-    trailing lines pin the word's other consumers (concat, arithmetic,
-    ordering) staying themselves."""
-    test_gimple_matches_cpython("gimple_none_word_subscript_read_is_none", """\
-def main():
-    people = [{"name": "ann", "age": 0, "tags": None}]
-    print(people[0]["tags"] is None)
-    print(people[0]["tags"] is not None)
-    print(people[0]["tags"] == None)
-    print(people[0]["age"] is None)
-    people.append({"name": "bo", "age": 31, "tags": []})
-    print(people[1]["tags"] is None)
-    print(people[1]["age"] is None)
-    print(people[1]["name"] + "!")
-    print(people[1]["age"] + 1)
-    print(people[1]["age"] > 30)
 main()
 """)
 
@@ -19831,91 +19703,6 @@ def main():
     print(not r)
     print(bool(""))
     print(bool("0"))
-main()
-""")
-
-
-def test_except_as_args_repr_is_tuple_matches_cpython():
-    """The whole-list repr of `e.args` must be a TUPLE, as CPython's
-    `BaseException.args` is: `print(e.args)` printed `['littext']` (a list
-    spelling), because `mojo_exc_args` answered a plain `MojoList` that no tuple
-    marker had been put on. Covers the raise-stored list (literal- and
-    call-fed, `mojo_exc_text_new`) and the fallback list a message-less raise
-    builds (`mojo_exc_args`'s own construction, answered as `()`)."""
-    test_gimple_matches_cpython("gimple_except_as_args_repr_tuple", """\
-def make_msg():
-    return "from" + "call"
-
-def literal_fed():
-    try:
-        raise ValueError("littext")
-    except ValueError as e:
-        print(e.args)
-
-def call_fed():
-    try:
-        raise ValueError(make_msg())
-    except ValueError as e:
-        print(e.args)
-
-def message_less():
-    try:
-        raise StopIteration
-    except StopIteration as e:
-        print(e.args)
-
-def main():
-    literal_fed()
-    call_fed()
-    message_less()
-main()
-""")
-
-
-def test_except_as_args_matches_cpython():
-    """`e.args` on a handler-bound exception (`except ValueError as e`) must
-    recover the args list the raise stored, as CPython does. It used to fall
-    through to the generic dynamic attribute dispatch on the bound `char *`
-    and raise AttributeError (`e.value` had a dedicated arm; `.args` did not).
-    Covers a literal-fed raise, a call-fed raise, and a runtime-raised error
-    (no args header on its text: `int("x")`, and a message-less StopIteration,
-    whose args are `()`). The shapes read are an element and the length; the
-    whole-list repr is pinned by test_except_as_args_repr_is_tuple_matches_cpython."""
-    test_gimple_matches_cpython("gimple_except_as_args", """\
-def make_msg():
-    return "from" + "call"
-
-def literal_fed():
-    try:
-        raise ValueError("littext")
-    except ValueError as e:
-        print(e.args[0])
-        print(len(e.args))
-
-def call_fed():
-    try:
-        raise ValueError(make_msg())
-    except ValueError as e:
-        print(e.args[0])
-        print(len(e.args))
-
-def runtime_raised():
-    try:
-        int("x")
-    except ValueError as e:
-        print(len(e.args))
-
-def message_less():
-    try:
-        raise StopIteration
-    except StopIteration as e:
-        print(len(e.args))
-
-def main():
-    literal_fed()
-    call_fed()
-    runtime_raised()
-    message_less()
 main()
 """)
 

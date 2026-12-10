@@ -1,7 +1,7 @@
 # FORMAL: the universal theorem cannot discharge TWO out-of-image calls — one halt address
 
 Filed 2026-12-09 while landing the PEP 750 t-string proof model
-(`bugs/hard/FORMAL_PEP750_tstring_proof_model.md`). That bug's Done-when program
+(`bugs/FORMAL_PEP750_tstring_proof_model.md`). That bug's Done-when program
 (`def main(n) -> Int: t = t"n={n}"; return 0`) makes TWO out-of-image calls
 (`mojo_interpolation_new` then `mojo_template_new`), so it cannot get an
 arm64 proof on this tree — and the blocker is not t-string-specific: it is
@@ -91,6 +91,50 @@ inside it.
    stub pre-states in
    `test_formal_call_proof_gen.py::TestGeneratorSource::test_a_tstring_value_proof_states_the_built_template`,
    layer 5); what remains is the full file generating and Lean-checking.
+
+## Done when
+
+`test_formal_call_proof_gen.py::TestCallProofs.test_two_straight_line_calls_are_proved_
+and_the_boundary_names_both` passes on
+
+    def main(n) -> Int:
+        print(1)
+        print(2)
+        return 0
+
+— exactly one `main_reaches_call_at_<first>` theorem, the boundary note names
+both call sites, and both `BL`s are proved as machine steps — and the t-string
+Done-when's arm64 half,
+`TestGeneratorSource.test_a_tstring_value_proof_states_the_built_template`
+layer 6, generates the WITH-FIELD full file with `main_post_extern_template_0`
+and Lean-checks it with no sorry.
+
+## Status 2026-12-09 — fixed at the claim, not at the count
+
+The refusal was wrong about what the theorem claims. `<fn>_reaches_call_at_<p>`
+claims reachability of the FIRST out-of-image call, and the model has no bytes
+for the callee, so no execution it follows reaches a later one: one halt
+address serves any number of later calls. Each of those is still
+machine-checked as its own `BL` step (`extern_*_step_*`), and every post-call
+fact is stated conditionally on the callee returning
+(`_post_extern_given_callee_returns`, the t-string chain). The `n_opaque > 1`
+refusal is gone; the CONDITIONAL refusal (`_reached_without_a_condition`) is
+unchanged and is now the only refusal a multi-call program can hit.
+
+Measured with the fix: `print(1); print(2)` generates a proof with no sorry
+(`main_reaches_call_at_0x…`, the boundary note names both sites); the
+with-field t-string full file generates, carries
+`main_post_extern_template_0`, and has no sorry in the text. Lean checking the
+generated files needs the `lib/ProofLib.olean` build, which peaks **9.6 GB** —
+over this worker's 8 GB ceiling — so the typecheck is the integrator's
+(`make prooflib` + `test_formal_call_proof_gen.py::TestLean` and the t-string
+test's layer 6).
+
+The remaining shape is a first call on only ONE path, which needs a
+disjunction over the paths; that is still refused by name and is not this
+doc's count. A call after an `if`/`else` MERGE that is reached on every input
+is a separate FALSE refusal, filed as
+`bugs/FORMAL_conditional_call_after_a_merge_is_falsely_refused.md`.
 
 ## Interim state (what landed 2026-12-09 around this gap)
 

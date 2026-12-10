@@ -1993,12 +1993,6 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `not in gen.var_types`, and this adds no var_types entry).
     if name in gen._module_alias_names:
         return 'int64_t', gen._new_val('int64_t', '0')
-    # A module with a run-time `globals()[k] = v` store: a name that is
-    # neither bound in the module nor a local answers from the module's
-    # overflow namespace (CODEGEN_globals_subscript_store_new_module_global).
-    # Before the placeholder, which would have read such a name as 0.
-    if ginf.module_has_overflow_dict(gen):
-        return ginf.lower_module_overflow_read(gen, name)
     # Unknown identifier (compile-time param, undeclared external, etc.).
     # Emit a placeholder so GCC doesn't see an undeclared reference.
     t = gen._new_temp('int64_t')
@@ -4438,15 +4432,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         _ev = gen._call_expr('int64_t', 'mojo_exc_value_get', [])
         gen._word_mark_dyn(_ev)
         return 'int64_t', _ev
-
-    # `ex.args` of a name bound by `except ... as ex`: the args list the raise stored in
-    # the exception object's header (`mojo_exc_text_new`). The bound value is the text
-    # itself, so the receiver `ov` is passed through as the object pointer. Without this
-    # arm `.args` fell through to dynamic attribute dispatch on the `char *` and raised
-    # AttributeError.
-    if node.member == 'args' and gen._is_except_as_member_target(node.obj):
-        _av = gen._call_expr('MojoList *', 'mojo_exc_args', [('void *', ov)])
-        return 'MojoList *', _av
 
     # .value on char * (StringLiteral.value, kgen.string.value) → identity, the string itself
     if node.member == 'value' and gimple_ctypes.TypeLattice.is_cstr(ot):

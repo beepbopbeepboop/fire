@@ -606,104 +606,6 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                 gen._closure_call_site_types.setdefault(lifted, {})[pname] = _as_str(cts[0])
 
 
-def _gmi_callable_param_literal_args(fdef, cname: str, arity: int):
-    """What a top-level def's body passes to its own callable parameter `cname`.
-
-    Returns `{position: ctype}` for each position that EVERY call `cname(...)`
-    in `fdef`'s body supplies as an unambiguous `char *` literal, or `{}` when
-    `cname` is rebound in the body (the callee is then unknowable) or when no
-    call supplies a position at all. A call that passes a non-literal, or too
-    few arguments, makes that position ambiguous and it is left out."""
-    for nd in _walk_ast(fdef.body):
-        if isinstance(nd, gimple_ctypes.AssignStmt) \
-                and isinstance(nd.target, gimple_ctypes.IdentExpr) \
-                and _as_str(nd.target.name) == cname:
-            return {}
-    calls: list = []
-    for call in _gmi_iter_calls(fdef.body):
-        if isinstance(call.func, gimple_ctypes.IdentExpr) \
-                and _as_str(call.func.name) == cname:
-            calls.append(call)
-    if not calls:
-        return {}
-    out: dict = {}
-    for pos in range(arity):
-        ctype = None
-        ok = True
-        for call in calls:
-            args = call.args or []
-            if pos >= len(args):
-                ok = False
-                break
-            ct = _gmi_literal_ctype(args[pos])
-            if ct is None or not gimple_ctypes.TypeLattice.is_cstr(_as_str(ct)):
-                ok = False
-                break
-            if ctype is None:
-                ctype = _as_str(ct)
-            elif ctype != _as_str(ct):
-                ok = False
-                break
-        if ok and ctype is not None:
-            out[pos] = ctype
-    return out
-
-
-def _gmi_lambda_callback_call_site_evidence(gen, stmts: list) -> None:
-    """Ground an UNANNOTATED lambda parameter in what the callee passes to the
-    callable it was handed to.
-
-        def f(cb):
-            cb('x')
-        f(lambda x: seen.append(x))
-
-    The lambda's `x` has no evidence of its own: its only type information is
-    the call `cb('x')` inside `f`. Nothing carried that back, so `x` was
-    lowered as `int64_t` and the append took the integer branch, which then
-    printed the string as a decimal address. Here the lambda argument is
-    stamped with the callee's literal call evidence in `_call_site_param_types`,
-    the same node stamp `_lower_LambdaExpr` already reads for `map`/`sorted`
-    (see `_bind_callable_element_param`). That stamp is a FALLBACK in
-    `_gen_lifted_closure`: a parameter the lambda's own body types still wins.
-
-    Narrow, like the other call-site passes: a free-function callee with
-    matching arity, a lambda argument in that position, a callable parameter
-    that is not rebound, and unanimous `char *` literal evidence at every call
-    to it. Anything else leaves the lambda exactly as it was."""
-    defs: dict = {}
-    for st in stmts:
-        if isinstance(st, gimple_ctypes.FunctionDef):
-            defs[_as_str(st.name)] = st
-    for call in _gmi_iter_calls(stmts):
-        if not isinstance(call.func, gimple_ctypes.IdentExpr):
-            continue
-        # Membership-gated, not `.get`: on the self-hosted path a missing key
-        # reads back as 0, which would be taken for a def.
-        _fname = _as_str(call.func.name)
-        if _fname not in defs:
-            continue
-        fdef = defs[_fname]
-        args = call.args or []
-        if len(args) != len(fdef.params):
-            continue
-        for i, arg in enumerate(args):
-            if not isinstance(arg, gimple_ctypes.LambdaExpr):
-                continue
-            cname = _as_str(fdef.params[i][0])
-            if cname.startswith('*'):
-                continue
-            lam_params = arg.params
-            evid = _gmi_callable_param_literal_args(fdef, cname, len(lam_params))
-            if not evid:
-                continue
-            stamp = getattr(arg, '_call_site_param_types', None) or {}
-            for j in range(len(lam_params)):
-                if j not in evid or not _ann_absent(lam_params[j][1]):
-                    continue
-                stamp.setdefault(_as_str(lam_params[j][0]), evid[j])
-            arg._call_site_param_types = stamp
-
-
 # The container KIND a `_container_param_kinds` entry carries for each ctype.
 # One table because `_gmi_apply_call_site_param_evidence` and
 # `_gmi_apply_forwarded_param_evidence` are the two writers and a second copy
@@ -4599,35 +4501,6 @@ def _unique_module_globals(items: list) -> list:
     return out
 
 
-def _overflow_field_line() -> str:
-    """The one field declaration of a module's run-time `globals()` overflow
-    namespace (`emit_infra.MODULE_OVERFLOW_FIELD`): a module whose source
-    stores `globals()[k] = v` for a name it never binds creates that name in
-    this dict (CODEGEN_globals_subscript_store_new_module_global). Every
-    emitter of a `_<mod>_toplev` struct must declare it under the same
-    condition, or the first emission to win the toplevel guard leaves the
-    struct without the member the store and read reference."""
-    from mojo.backend_gimple import emit_infra as _gx_inf
-    return f"  MojoDict * {gimple_ctypes._c_field_name(_gx_inf.MODULE_OVERFLOW_FIELD)};"
-
-
-def _toplevel_struct_field_lines(items: list, has_overflow) -> list:
-    """The field declarations of a `_<mod>_toplev` struct: one per unique
-    module global (`_unique_module_globals`), plus the overflow namespace
-    field when the module owns one. The single rendering shared by the
-    module's own block and the sibling-module preamble, whose guarded
-    typedefs are interchangeable -- they must declare identical fields."""
-    lines = []
-    for _gt in _unique_module_globals(items):
-        # Index, don't unpack: reading the c_type/name out of the 3-tuple
-        # boxes the str slots on the self-hosted path (see the note in
-        # `_gmp_emit_imported_toplevel_decls`).
-        lines.append(f"  {_as_str(_gt[1])} {_c_field_name(_as_str(_gt[0]))};")
-    if has_overflow:
-        lines.append(_overflow_field_line())
-    return lines
-
-
 def _gmi_assigns_global_at_toplevel(stmt_list: list, gname: str) -> bool:
     """True when the module body `stmt_list` binds `gname` itself at top
     level (a plain/annotated assignment, a `var`, or one target of a chained
@@ -7348,9 +7221,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                     if _gfname in _CPP_KEYWORD_FIELDS:
                         _gfname = f"_kw_{_gfname}"
                     cpp_parts.append(f'  {_gct} {_gfname};')
-                _dyn_mods = getattr(self, '_module_dyn_globals', None)
-                if _dyn_mods is not None and ('root' if _mref_mod == 'root' else _mref_mod) in _dyn_mods:
-                    cpp_parts.append(_overflow_field_line())
                 cpp_parts.append(f'}} {_mt};')
                 cpp_parts.append(f'extern struct {_mt} {_mg};')
             for _fname in sorted(self._cpp_module_func_refs):
@@ -17026,16 +16896,14 @@ def _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare: dict, our_mo
             parts.append(f'#ifndef {_toplev_guard}')
             parts.append(f'#define {_toplev_guard}')
             parts.append(f'typedef struct {struct_name} {{')
-            _dyn_mods = getattr(self, '_module_dyn_globals', None)
-            _has_overflow = _dyn_mods is not None and mod_str in _dyn_mods
-            for _fl in _toplevel_struct_field_lines(_known_fields, _has_overflow):
+            for _kf in _unique_module_globals(_known_fields):
                 # Index, don't unpack: reading `_kf_ctype`/`_kf_name` out of the
                 # 3-tuple re-boxes the str slots to int64_t on the self-hosted
                 # path, so the field decl came out `<addr> ANY;` — a live heap
                 # pointer as the C type, different every run (only visible in the
                 # multi-module `--dump-full` closure, where OTHER modules' toplev
                 # structs are emitted). Broke stage2-vs-stage3 bootstrap identity.
-                parts.append(_fl)
+                parts.append(f'  {_as_str(_kf[1])} {_c_field_name(_as_str(_kf[0]))};')
             parts.append(f'}} {struct_name};')
             parts.append('#endif')
             parts.append(f'extern struct {struct_name} {global_var};')
@@ -18356,7 +18224,6 @@ def gen_module_impl(self, stmts: list):
     # masking them behind an unrelated module failure. Conservative by
     # construction (see device_select.validate_enqueue_arguments).
     _gmi_device_select.validate_enqueue_arguments(stmts)
-    _gmi_device_select.validate_nvidia_compile_info(stmts)
 
     # Increment 3 (doc/GPU_OFFLOAD_PLAN.html): synthesise a device function
     # for a recognised parallel loop nest, so ordinary Python offloads with
@@ -20827,9 +20694,6 @@ def gen_module_impl(self, stmts: list):
     # `_gmi_apply_call_site_param_evidence`.
     _gmi_apply_call_site_param_evidence(self, stmts)
     _gmi_closure_call_site_param_evidence(self, stmts)
-    # A lambda HANDED to a free function is grounded the same way, in what that
-    # function's body passes to the callable parameter it lands in.
-    _gmi_lambda_callback_call_site_evidence(self, stmts)
     # ...and then in what a FORWARDED parameter's callee concluded, which
     # `_infer_param_types` cannot see (the body of a pure forwarder says
     # nothing) and the literal call sites cannot see either (the argument IS
@@ -24937,15 +24801,6 @@ def gen_module_impl(self, stmts: list):
     from mojo.backend_gimple import emit_exprs as _gex_fwglob
     _gex_fwglob._fw_scan_module_globals(self, stmts, _phase17_mod)
 
-    # CODEGEN_globals_subscript_store_new_module_global: a module that stores
-    # `globals()[k] = v` owns a run-time overflow namespace for the names it
-    # creates (emit_infra.MODULE_OVERFLOW_FIELD). Recorded HERE, before the
-    # first body below, because a read of such a name can precede the store
-    # in source order; the globals struct declares the field further down.
-    from mojo.backend_gimple import emit_infra as _gex_ginf
-    if _gex_ginf.scan_module_has_globals_store(stmts):
-        self._module_dyn_globals.add(_phase17_mod)
-
     # BUG CODEGEN_fw_provenance_struct_fields: the fw-field demotion census —
     # BEFORE the first body emission, so the demotion set is complete when the
     # first field read is lowered. A store in a later-defined function must
@@ -26887,16 +26742,12 @@ def gen_module_impl(self, stmts: list):
     _gmp_fill_missing_global_decls(self, _declared_global_inits, _declared_globals, _fi_table_names, _this_mod_inits, all_global_scan, current_mod_name)
 
     _mg_list = self._module_globals.get(current_mod_name) or []
-    # The overflow namespace's field (see the scan above) makes the struct
-    # needed even for a module with no other global.
-    _overflow_here = ((str(current_mod_name) if current_mod_name else "root")
-                      in self._module_dyn_globals)
     # `len(...) > 0`, NOT bare truthiness: the self-hosted compiler's
     # `if <empty MojoList>:` tests the pointer, not the length, so
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-    if len(_mg_list) > 0 or _overflow_here:
+    if len(_mg_list) > 0:
         globals_list = _unique_module_globals(_mg_list)
         current_mod_str = str(current_mod_name) if current_mod_name else "root"
         safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
@@ -26913,8 +26764,9 @@ def gen_module_impl(self, stmts: list):
         # (`50764586080 ANY;`) and the whole `_<mod>_toplev` struct failed
         # GCC with "expected specifier-qualifier-list before numeric
         # constant" on the shimless `--dump-full`.
-        for _fl in _toplevel_struct_field_lines(globals_list, _overflow_here):
-            globals_struct_lines.append(_fl)
+        for _gt in globals_list:
+            _gn = _as_str(_gt[0]); _ct = _as_str(_gt[1])
+            globals_struct_lines.append(f"  {_ct} {_c_field_name(_gn)};")
         globals_struct_lines.append(f"}} {typedef_name};")
         globals_struct_lines.append('#endif')
         globals_struct_lines.append("")
@@ -26971,9 +26823,6 @@ def gen_module_impl(self, stmts: list):
                 else:
                     init_val = '0'
             globals_struct_lines.append(f"  .{_c_field_name(gname)} = {init_val},")
-        if _overflow_here:
-            globals_struct_lines.append(
-                f"  .{gimple_ctypes._c_field_name(_gex_ginf.MODULE_OVERFLOW_FIELD)} = 0,")
         globals_struct_lines.append("};")
         globals_struct_lines.append("")
 

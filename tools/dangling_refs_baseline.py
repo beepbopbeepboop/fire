@@ -37,6 +37,7 @@ BASELINE = {
     'consolidate_string_pool.py': 1,
     'doc/ABI.md': 7,
     'docs/imported-decorators-plan.md': 1,
+    'docs/tagged_generator_mixed_type-box.md': 1,
     'elaborate.py': 1,
     'fire.py': 2,
     'fire_compiler.py': 1,
