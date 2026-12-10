@@ -75,8 +75,7 @@ class FnSummary:
         self.ret_terms: list = []         # every term that flows into `ret` (returns and fall-off)
         self.none_shape: str = ''         # how a solved `none` return lowers (see `note_return_shape`)
         self.deco: str = ''               # '' | 'staticmethod' | 'classmethod' (4.2e)
-        self.is_cast = False              # a CAST HELPER (4.2h); `cast_ty is not None` is always true self-hosted (erased None)
-        self.cast_ty = sty.DYN            # the annotated return of a CAST HELPER, else unused (4.2h)
+        self.cast_ty = None               # the annotated return of a CAST HELPER, else None (4.2h)
         self.node = None                  # the FunctionDef, for the backend's annotation routine (4.4)
 
     def note_return_shape(self, shape: str) -> None:

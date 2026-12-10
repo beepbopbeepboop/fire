@@ -267,31 +267,3 @@ Where does `contextlib.AsyncExitStack` come from for the compiler?
 Under 1 this round would land the shim plus Part 1 ctor recognition. Under 2 it
 would land the resolver first. Under 3 it would land only the test change. No
 code is changed in this round.
-
-### Status (2026-12-10): decision made — option 1, hand-ported Mojo std shim
-
-The user chose option 1 on 2026-12-10.
-
-Plan for the executing round (claim this doc; one bug per round):
-
-1. Hand-port `std/contextlib.mojo`: `_BaseExitStack`, `AsyncExitStack`
-   (and the module-level names they use, e.g. `_sentinel`,
-   `_lookup_special` if the port needs them), written in the subset the
-   compiler already accepts, following the established host-module
-   pattern (cf. `formal/hostmods/contextlib.mojo`, which today carries
-   `nullcontext` only — extend/merge there or in `std/`, wherever the
-   runtime shim registration actually reads from; confirm with
-   `module_loader.host_shim_source` before writing).
-2. Register the shim so `from contextlib import AsyncExitStack` in a
-   compiled coroutine body resolves the class (the acceptance shape
-   above) instead of refusing as an unresolved callee.
-3. Part 2 (same landing only if the refusals say so; otherwise file as
-   the next part): `push_async_callback`, `__aenter__`, `__aexit__` on
-   the shim class.
-4. Tests: `python3 test_await_imported_class_ctor.py` (Done-when) plus
-   a same-module-ctor regression (`test_await_captured_callable.py`).
-   Integrator gate: stdlib compile; the `skip <module>:` count must
-   not rise (a new stdlib module is first-class there, not a skip).
-
-Sequencing note (2026-12-10): inner part 7 (instance `__call__` in a
-coroutine body) was claimed and worked first; this part is next.

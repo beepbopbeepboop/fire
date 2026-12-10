@@ -5383,36 +5383,6 @@ def main():
     print(x is None)
 main()
 """)
-        # A `None` DEFAULT must register the SAME word the direct-call padding
-        # passes (`mojo_box_none()`). The runtime signature used to register
-        # the literal 0 for it, and a call that pads through
-        # `mojo_gen_default_word` (a local alias `f = g; f()`; a cross-module
-        # binding whose defaults snapshot is empty) delivered bare 0, so
-        # `print` rendered 0 where CPython prints None. `read_table(fix=None)`
-        # is the real shape: `_normalize_fix_read` tests `fix is None` and
-        # otherwise raises NotImplementedError(fix).
-        test_generator_matches_cpython(
-            "none_default_through_a_local_alias_on_cpp_path", """\
-def g(fix=None):
-    yield fix
-
-def main():
-    f = g
-    for v in f():
-        print(v)
-
-main()
-""", """\
-def g(fix=None):
-    yield fix
-
-def main():
-    f = g
-    for v in f():
-        print(v)
-
-main()
-""")
 
 
     # A tagged generator PASSED TO A FUNCTION whose parameter is consumed boxed

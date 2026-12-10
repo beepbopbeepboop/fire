@@ -54,27 +54,6 @@ campaign says they should. Control: the conditional shapes the check is FOR —
 `if n > 100: print(1)` and the two arms of `TWO_OPAQUE_CALLS` — must still
 refuse, because there the call really is reached on only one path.
 
-## Status (this session)
-
-The reachability half is FIXED and committed (`155e48c59`, post-dominance in
-`_reached_without_a_condition`).  Verified: the control `if n > 100: print(1)`
-(with nothing after it) still refuses — the halt *is* `print(1)`, reached on
-one path only — and `two calls out of the image` now proves on arm64 (the
-halt is the first out-of-image call in address order, the runtime `getrlimit`
-emitted before the conditional, reached on every path; the `print(1)` behind
-the branch is past the halt).  `check_widening` went from FAIL=3 to FAIL=2.
-
-The remaining 2 are the two merge rows themselves, and they refuse by a
-*separate, pre-existing* limitation, not the reachability: the walk's CFG is
-the export's OWN range and it refuses any block of kind `bl` whose callee is
-in the image but outside the export's extent (the runtime helper the compiler
-emits for the overflow check, outside either export's range).  The
-reachability fix unmasked that second refusal; it was not the bug filed here.
-That barrier has no bug doc of its own and needs its own fix (let the walk
-walk an in-image callee outside the export's range, or scope the callee as
-intralocal).  This doc should not be called closed until that barrier is
-also gone, because the merge rows' expected "proof" is what this doc names.
-
 ## Next step
 
 Replace "a path crosses no source conditional" with "every path reaches it":

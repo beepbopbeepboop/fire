@@ -14,7 +14,6 @@ engine is AST-driven and hooks the existing whole-program analysis in
 `DispatchSolver` (gimple_codegen.py); the *cache contract* it relies on is this
 module's `instantiate()`.
 """
-import hashlib
 import json
 import os
 import re
@@ -1584,17 +1583,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # real file and point `_current_filename` at it — the exact same
         # convention module_may_have_supported_generator/build_executable
         # use for the top-level module's own file.
-        # The mangled SYMBOL is the function's C name and may be arbitrarily
-        # long — a comptime LIST argument mangles by value, e.g.
-        # `polynomial_evaluate[...459 chars of coefficients...]` from
-        # `std.math._exp_taylor`. The scratch FILES here are not the symbol:
-        # cap their names (a >255-byte component is ENAMETOOLONG, which the
-        # caller's broad elaboration decline swallowed into a silent stub —
-        # measured on `exp(1.0)` -> 1.0). The hash keeps distinct long names
-        # on distinct files; the symbol itself is untouched.
-        _fname = mangled if len(mangled) <= 200 else (
-            'inst_' + hashlib.sha256(mangled.encode()).hexdigest()[:32])
-        mfile = os.path.join(wd, _fname + '.mojo')
+        mfile = os.path.join(wd, mangled + '.mojo')
         with open(mfile, 'w') as f:
             f.write(concrete)
         # `module_name=''`, NOT `module_name=mangled`. This is load-bearing and
@@ -1689,7 +1678,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
             sys.stderr.write('BUILD %s gen=%s nobj=%d links=%r\n' % (
                 mangled[:36], hex(id(gen)), len(gen._link_objects),
                 [str(x).split('/')[-1][:10] for x in gen._link_objects]))
-        cfile, ofile = os.path.join(wd, _fname + '.c'), os.path.join(wd, _fname + '.o')
+        cfile, ofile = os.path.join(wd, mangled + '.c'), os.path.join(wd, mangled + '.o')
         with open(cfile, 'w') as f:
             f.write(c)
         # The gcc stderr travels in the exception. `check=True` raises
@@ -1731,8 +1720,8 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 f"is at {cfile}\n" + '\n---\n'.join(_seen_err))
         if gen.generated_cpp:
             gxx = find_gxx()
-            cppfile = os.path.join(wd, _fname + '_async.cpp')
-            cppofile = os.path.join(wd, _fname + '_async.o')
+            cppfile = os.path.join(wd, mangled + '_async.cpp')
+            cppofile = os.path.join(wd, mangled + '_async.o')
             with open(cppfile, 'w') as f:
                 f.write(gen.generated_cpp)
             subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', cppofile, cppfile], check=True)

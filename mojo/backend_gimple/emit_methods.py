@@ -2833,63 +2833,6 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                                    f'mojo_maybe_bound_call_{len(node.args)}', _dynm_args)
         gen._word_mark_dyn(_dynm_res)
         return 'int64_t', _dynm_res
-    # `recv.__floor__()` / `__ceil__()` / `__trunc__()` on a FLOAT scalar
-    # (std's `SIMD.__floor__` is elementwise `pop.floor`, std/simd.mojo, and
-    # a `SIMD[float, 1]` erases to `double`/`float`, so `std.math.floor`'s
-    # `value.__floor__()` arrives here): the libm `floor`/`ceil`/`trunc`
-    # (and f-forms), all already in `_LIBC_SIGS`. Without this arm the call
-    # took the echo stub below and answered the RECEIVER unchanged, so
-    # `exp`'s range reduction kept k = 1.9426... unfloored and `exp(1.0)`
-    # printed 1.4142135623738712 (measured). `__round__` is deliberately
-    # NOT here: `pop.round` is ties-to-even (`nearbyint`), not C `round`.
-    if (method in ('__floor__', '__ceil__', '__trunc__')
-            and len(node.args) == 0 and not node.kwargs
-            and (gimple_ctypes.TypeLattice.is_double(ot)
-                 or gimple_ctypes.TypeLattice.is_c_float(ot))):
-        _ff_sym = {'__floor__': 'floor', '__ceil__': 'ceil',
-                   '__trunc__': 'trunc'}[method]
-        if gimple_ctypes.TypeLattice.is_c_float(ot):
-            _ff_sym += 'f'
-        _ff_raw = gen._new_temp(ot)
-        gen._emit_call(ot, _ff_raw, _ff_sym, [(ot, ov_local)])
-        return ot, _ff_raw
-    # `recv.clamp(lower, upper)` on a FLOAT scalar (std's `SIMD.clamp` is
-    # `max(min(self, upper), lower)`, std/simd.mojo): the echo stub below
-    # answered the receiver, so `exp`'s `x.clamp(-709..., 709...)` never
-    # clamped (measured `double.clamp() stubbed` in the caller-TU `exp`;
-    # harmless only while the input was already in range). Two ternary
-    # selects — min then max — in `ot`, mirroring the definition; `av_local`
-    # already holds args[0] (lower) lowered and coerced to `ot` above.
-    if (method == 'clamp' and len(node.args) == 2 and not node.kwargs
-            and (gimple_ctypes.TypeLattice.is_double(ot)
-                 or gimple_ctypes.TypeLattice.is_c_float(ot))):
-        _cl_hi_t, _cl_hi_v = gen.lower_expr(node.args[1])
-        _cl_hi = (gen._coerce_to_type(_cl_hi_t, ot, _cl_hi_v)
-                  if _cl_hi_t != ot else gen._ensure_local(_cl_hi_t, _cl_hi_v))
-        _cl_min = gen._new_val(ot, f"{ov_local} < {_cl_hi} ? {ov_local} : {_cl_hi}")
-        _cl_res = gen._new_val(ot, f"{_cl_min} < {av_local} ? {av_local} : {_cl_min}")
-        return ot, _cl_res
-    # `recv.fma(multiplier, accumulator)` on a FLOAT scalar (a
-    # `SIMD[float, 1]` erases to `double`/`float`, so std's
-    # `SIMD.fma` — `self*multiplier + accumulator`, std/simd.mojo —
-    # arrives here): the libm `fma`/`fmaf` (already in `_LIBC_SIGS`, so the
-    # preamble declares it). Without this arm the call took the echo stub
-    # below and answered the RECEIVER, so `std.math.polynomial`'s Horner
-    # loop (`result.fma(x, c)`) never accumulated — measured with the
-    # comptime-float reads fixed beside it: `exp(1.0)` -> 2.0.
-    # `av_local` already holds args[0] lowered and coerced to `ot` above.
-    if (method == 'fma' and len(node.args) == 2 and not node.kwargs
-            and (gimple_ctypes.TypeLattice.is_double(ot)
-                 or gimple_ctypes.TypeLattice.is_c_float(ot))):
-        _fbt, _fbv = gen.lower_expr(node.args[1])
-        _fbv_local = (gen._coerce_to_type(_fbt, ot, _fbv) if _fbt != ot
-                      else gen._ensure_local(_fbt, _fbv))
-        _fsym = ('fmaf' if gimple_ctypes.TypeLattice.is_c_float(ot)
-                 else 'fma')
-        _fraw = gen._new_temp(ot)
-        gen._emit_call(ot, _fraw, _fsym,
-                       [(ot, ov_local), (ot, av_local), (ot, _fbv_local)])
-        return ot, _fraw
     # Other scalar methods: pass the receiver through unchanged
     for ea in node.args[1:]: gen.lower_expr(ea)
     return gen._stub_result(ot, ov_local, f'{ot}.{method}() stubbed')
@@ -7406,11 +7349,6 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         dflt_is_none = bool(_is_none_literal(args[1]))
     else:
         dflt_ty, dflt_val = None, None
-    # Whether a default was SUPPLIED, as a bool. `dflt_val` is None for an absent
-    # default, but `None` is the erased word 0 on the self-hosted path, where
-    # `dflt_val is not None` answered True for `d.pop(k)` and sent the call down
-    # the refusal below with dflt_ty '' (funcs/21, containers/21_dict_del_pop.py).
-    _dflt_given = len(args) > 1
     if not val_known:
         # An unobserved dict takes the DEFAULT's type as its result type:
         # that is the only thing known about what the slot holds, and it is
@@ -7448,7 +7386,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     # that judgement, and it is asked of BOTH the slot's type and the default's.
     _tagged_ok = (not _container_vt) and _pop_tagged_ok(val_type)
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
-            and val_mixed and not _dflt_given):
+            and val_mixed and dflt_val is None):
         _pb = gen._call_expr(
             'int64_t', 'mojo_dict_pop_boxed',
             [('MojoDict *', ov), (key_type, key_val)])
@@ -7457,7 +7395,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         gen._word_mark_dyn(_pb)
         return 'int64_t', _pb
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
-            and _dflt_given and _pop_tagged_ok(dflt_ty)
+            and dflt_val is not None and _pop_tagged_ok(dflt_ty)
             and (val_mixed or dflt_is_none
                  or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
         _pbv, _pbt = ginf.box_word_value(gen, args[1], dflt_ty, dflt_val)
@@ -7468,7 +7406,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         gen._word_mark_tagged(_pt)
         gen._word_mark_dyn(_pt)
         return 'int64_t', _pt
-    if val_known and not _tagged_ok and not dflt_is_none and _dflt_given \
+    if val_known and not _tagged_ok and not dflt_is_none and dflt_val is not None \
             and _dict_val_domain(val_type) != _dict_val_domain(dflt_ty):
         # A value type with NO tagged spelling — a struct pointer, whose repr
         # is the dict's recorded `val_repr` shim and therefore not a property of
@@ -7483,7 +7421,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             f"default of the dict's own value type, or a dict whose value "
             f"type is not statically known)")
     if (val_known and not _pop_spread_done and not _container_vt
-            and _dflt_given and not dflt_is_none
+            and dflt_val is not None and not dflt_is_none
             and not _pop_tagged_ok(dflt_ty)):
         # The same refusal for the other half: a DEFAULT with no tagged
         # spelling (a dict or set default — see `_pop_tagged_ok`) on a dict
@@ -7513,7 +7451,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         _absent = gen._new_val('double', '0.0')
     else:
         _absent = '0'
-    if not _dflt_given or dflt_is_none:
+    if dflt_val is None or dflt_is_none:
         dflt_expr, dflt_ct = _absent, val_type
     elif gimple_ctypes.TypeLattice.is_cstr(val_type):
         dflt_expr, dflt_ct = dflt_val, 'char *'

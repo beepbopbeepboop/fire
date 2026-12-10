@@ -52,8 +52,7 @@ class _Mod:
         self.imports: dict = {}      # module ref -> abspath, or '' when external
         self.wildcards: list = []    # abspaths of `from m import *`
         self.submods: dict = {}      # `from pkg import sub`: local name -> abspath of pkg.sub
-        self.ann_ready = False       # ann_names is built (an erased None never tests `is None` self-hosted)
-        self.ann_names = {}          # cache: the annotation names visible in this module (4.2b)
+        self.ann_names = None        # cache: the annotation names visible in this module (4.2b)
 
 
 def _is_text_literal(e) -> bool:
@@ -71,13 +70,6 @@ def _is_none_value(e) -> bool:
     if isinstance(e, N.NoneLiteral):
         return True
     return isinstance(e, N.IdentExpr) and e.name == 'None'
-
-
-def _bind(x) -> _Binding:
-    """An untyped read (a dict value) as a `_Binding`: the typed return makes every field read on
-    the result direct in the self-hosted compiler (an untyped receiver reads dynamically and
-    cannot see this class, `AttributeError: kind`)."""
-    return x
 
 
 class _Scope:
@@ -634,7 +626,7 @@ class _Summarizer:
             names[name] = _Binding('dyn', '', -1, '', '')
 
     def _declare_module_var(self, mod: _Mod, name: str, ann) -> None:
-        b = _bind(mod.names.get(name))
+        b = mod.names.get(name)
         if b is not None and b.kind == 'var':
             return
         var = self.prog.new_var(name)
@@ -644,7 +636,7 @@ class _Summarizer:
 
     def _declare_module_fn(self, mod: _Mod, node) -> None:
         key = func_key(mod.path, node.name)
-        prev = _bind(mod.names.get(node.name))
+        prev = mod.names.get(node.name)
         if prev is not None and prev.kind == 'func':
             # A second definition of one name: an overload set. Both are undecidable.
             self.prog.fns[prev.key].decidable = False
@@ -726,7 +718,6 @@ class _Summarizer:
         fs.ret = self.prog.new_var(name + '.ret')
         if not cls and _is_cast_helper(node):
             fs.cast_ty = sty.from_annotation(node.return_type, names)
-            fs.is_cast = True
         if node.return_type:
             fs.annotated_ret = True
             self.prog.pin_ann(fs.ret, node.return_type, names)
@@ -745,7 +736,7 @@ class _Summarizer:
                 mod.names[name] = _Binding('alias', '', -1, path, name)
         # `from pkg import sub` names the submodule when `pkg` has no such name.
         for name in mod.submods:
-            b = _bind(mod.names.get(name))
+            b = mod.names.get(name)
             if b is None or b.kind != 'alias':
                 continue
             if self.resolve_name(b.src_mod, b.src_name) is None:
@@ -756,7 +747,7 @@ class _Summarizer:
         and `alias.Class` for each class a module binding `alias` (an `import m as alias` of a
         closure module) makes reachable (4.2b). Built from the imported module's statements,
         so it does not depend on the order the modules are declared in."""
-        if mod.ann_ready:
+        if mod.ann_names is not None:
             return mod.ann_names
         names = {}
         for name in self.class_names:
@@ -773,15 +764,14 @@ class _Summarizer:
                 if isinstance(tst, N.StructDef) and tst.name in self.class_names:
                     names[alias + '.' + tst.name] = tst.name
         mod.ann_names = names
-        mod.ann_ready = True
         return names
 
-    def resolve_name(self, path: str, name: str, depth: int = 0) -> _Binding:
+    def resolve_name(self, path: str, name: str, depth: int = 0):
         """What `name` means at the top level of module `path` (following imports)."""
         mod = self.mods.get(path)
         if mod is None or depth > 32:
             return None
-        b = _bind(mod.names.get(name))
+        b = mod.names.get(name)
         if b is None:
             return None
         if b.kind == 'alias':
@@ -1221,14 +1211,14 @@ class _Summarizer:
 
     # ── names ───────────────────────────────────────────────────────────
 
-    def _lookup(self, scope: _Scope, name: str) -> _Binding:
+    def _lookup(self, scope: _Scope, name: str):
         """The binding of `name` as seen from `scope`: a local of this body or an
         enclosing one, else the module's top level. None when it is not bound."""
         s = scope
         while s is not None:
             if name in s.globals:
                 return self.resolve_name(scope.mod.path, name)
-            b = _bind(s.locals.get(name))
+            b = s.locals.get(name)
             if b is not None:
                 if b.kind == 'alias':
                     return self.resolve_name(b.src_mod, b.src_name)
@@ -1660,7 +1650,7 @@ class _Summarizer:
         fs = self.prog.fns.get(key)
         if fs is None:
             return const_term(sty.DYN)
-        if fs.is_cast and len(args) == 1 and len(kwvals) == 0:
+        if fs.cast_ty is not None and len(args) == 1 and len(kwvals) == 0:
             # A cast helper hands its argument back with the type it names (4.2h).
             return Term('cast', fs.cast_ty, -1, '', [args[0]], [])
         self._feed(fs, 0, args + kwvals, [''] * len(args) + names)

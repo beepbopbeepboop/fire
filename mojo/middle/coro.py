@@ -7602,7 +7602,7 @@ def _lower_callable_choices(stmts: list) -> None:
                 fs = good[nm]
                 branches = []
                 for k, fname in enumerate(fs):
-                    loop = _deep_copy_stmt(st)
+                    loop = _copy.deepcopy(st)
                     loop.iterable.func = N.IdentExpr(name=fname, line=st.line, col=st.col)
                     branches.append(loop)
                 chain = branches[-1:]
@@ -7769,7 +7769,7 @@ def _lower_escaping_generators(stmts: list) -> None:
             for _d in _descendants(_st.name):
                 if any(getattr(_dm, 'name', None) == _m.name for _dm in (_d.methods or [])):
                     continue
-                _d.methods.append(_deep_copy_stmt(_m))
+                _d.methods.append(_copy.deepcopy(_m))
     for _st in stmts:
         if isinstance(_st, N.FunctionDef):
             owners.append((_st, None))

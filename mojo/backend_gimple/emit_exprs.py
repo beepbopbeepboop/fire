@@ -1201,27 +1201,10 @@ def _note_func_value(gen, word: str, name: str, ctype: str = None) -> None:
 
 
 def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
-    """`name` bound in the current scope's comptime values: a bool as a bool literal, a string as its literal, an int as a constant, a float as a double literal, and None as a null word.
+    """`name` bound in the current scope's comptime values: a bool as a bool literal, a string as its literal, an int as a constant, and None as a null word.
 
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
     _ct = gen._comptime_vals.get(name)
-    if isinstance(_ct, float):
-        # A comptime FLOAT binding (`comptime c_last = coeffs[n - 1]` in
-        # std.math.polynomial's `_horner_evaluate`, folded by
-        # `_gen_stmt_ComptimeVarStmt`): without this arm the read fell to
-        # the `/* ct param or undeclared */` placeholder 0 in `_lower_IdentExpr`
-        # even though the value WAS recorded — every Horner evaluation then
-        # ran with zero coefficients (`exp(1.0)` -> 2.0 through the polynomial
-        # route). bool is checked first below only because bool subclasses
-        # int, not float, so order vs. float does not matter.
-        _ftxt = repr(_ct)
-        if _ftxt == 'inf':
-            _ftxt = 'INFINITY'
-        elif _ftxt == '-inf':
-            _ftxt = '-INFINITY'
-        elif _ftxt == 'nan':
-            _ftxt = 'NAN'
-        return 'double', gen._new_val('double', _ftxt)
     if isinstance(_ct, bool):
         # `1`/`0`, not C's `true`/`false`: `_new_val` turns an integer literal
         # into the `(_Bool)` cast GIMPLE needs, while `true` is only an
@@ -5589,11 +5572,11 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     # Scoped tightly (plain char* slice target, no step, other operand a
     # plain char*) so it only ever fires for the shape it was measured
     # against, not a broad speculative rewrite of slice comparisons.
-    if node.op in ('==', '!=') and isinstance(node.left, gimple_ctypes.SliceExpr) and not node.left.step:
+    if node.op in ('==', '!=') and isinstance(node.left, gimple_ctypes.SliceExpr) and node.left.step is None:
         fast = gen._try_lower_slice_region_eq(node.left, node.right, negate=(node.op == '!='))
         if fast is not None:
             return fast
-    if node.op in ('==', '!=') and isinstance(node.right, gimple_ctypes.SliceExpr) and not node.right.step:
+    if node.op in ('==', '!=') and isinstance(node.right, gimple_ctypes.SliceExpr) and node.right.step is None:
         fast = gen._try_lower_slice_region_eq(node.right, node.left, negate=(node.op == '!='))
         if fast is not None:
             return fast
@@ -6230,14 +6213,8 @@ def _const_int_fold_text(gen, node) -> str:
     _digits = _t[1:] if _t.startswith('-') else _t
     if _digits == '' or not _digits.isdigit():
         return ''
-    # Range-check the DECIMAL TEXT, never `int(_t)`: in the compiled path the
-    # text of a big value (2 ** 100) round-trips through int() as a 64-bit
-    # wrap (to 0 here), which passed the bound and emitted the unbounded
-    # literal as a native `1267650600228229401496703205376LL`, so
-    # `(2 ** 100) & 255` was computed as native C (min/big_int_bitwise).
-    # Equal-length digit strings compare in numeric order, so this is exact.
-    _lim = '9223372036854775808' if _t.startswith('-') else '9223372036854775807'
-    if len(_digits) > 19 or (len(_digits) == 19 and _digits > _lim):
+    _n = int(_t)
+    if not (-0x8000000000000000 <= _n <= 0x7FFFFFFFFFFFFFFF):
         return ''
     return _t
 
@@ -10733,63 +10710,33 @@ def _membership_container_type(gen, right_node) -> str | None:
 
 def _lower_in_range(gen, x_val: str, range_args: list,
                     negate: bool) -> tuple[str, str]:
-    """`x in range(...)` without building the range value.
-
-    The plain two-compare spelling is only sound when every operand is a
-    PROVEN plain int word (`_word_is_int_word`): a bound or needle that is
-    an unbounded int travels as an 'I' box, whose word is a heap address,
-    and comparing addresses answered membership by allocation luck
-    (`(2**100 + 2) in range(2**100, 2**100 + 5)` was False); a float needle
-    compared in double lost the exact conversion; and a three-argument
-    range answered False unconditionally. Everything outside the proven
-    spelling goes through the runtime's bounds-taking membership helpers
-    (`mojo_range_contains_words` / `_double_words`), which answer from the
-    same exact quotient a built lazy range does — step included — in
-    O(limbs), never by materializing the range."""
-    bounds = [gen.lower_expr(a) for a in range_args[:3]]
-    if not bounds:
-        bounds = [('int64_t', '0')]   # `range()`: no bounds to lower; the
-        # word path below answers False for the empty range (the arity
-        # error itself is the ordinary range() call's business).
-    if len(bounds) == 1:
-        start_v, stop_v, step_v = '0', bounds[0][1], '1'
-    elif len(bounds) == 2:
-        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], '1'
-    else:
-        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], bounds[2][1]
-    proven_plain = (len(bounds) < 3
-                    and gen._word_is_int_word(x_val)
-                    and all(gen._word_is_int_word(v) for _, v in bounds))
-    if proven_plain:
+    if len(range_args) == 1:
+        _, n_val = gen.lower_expr(range_args[0])
         t1 = gen._new_temp('_Bool')
         t2 = gen._new_temp('_Bool')
         t3 = gen._new_temp('_Bool')
-        gen._binop_into(t1, x_val, '>=', start_v)
-        gen._binop_into(t2, x_val, '<', stop_v)
+        gen._binop_into(t1, x_val, '>=', '0')
+        gen._binop_into(t2, x_val, '<', n_val)
         gen._binop_into(t3, t1, '&', t2)
-        if negate:
-            ti = gen._new_temp('int')
-            tn = gen._new_temp('_Bool')
-            build.assign(gen, f'{ti}', f'(int) {t3}')
-            gen._binop_into(tn, ti, '==', '0')
-            return '_Bool', tn
-        return '_Bool', t3
-    needle_t = gimple_ctypes.TypeLattice.is_double(
-        gimple_ctypes._var_of(gen, x_val)) or gimple_ctypes.TypeLattice.is_c_float(
-        gimple_ctypes._var_of(gen, x_val))
-    if needle_t:
-        res = gen._rt_call('int', 'mojo_range_contains_double_words',
-                           [gen._cast('int64_t', start_v),
-                            gen._cast('int64_t', stop_v),
-                            gen._cast('int64_t', step_v),
-                            gen._cast('double', x_val)])
+    elif len(range_args) == 2:
+        _, a_val = gen.lower_expr(range_args[0])
+        _, b_val = gen.lower_expr(range_args[1])
+        t1 = gen._new_temp('_Bool')
+        t2 = gen._new_temp('_Bool')
+        t3 = gen._new_temp('_Bool')
+        gen._binop_into(t1, x_val, '>=', a_val)
+        gen._binop_into(t2, x_val, '<', b_val)
+        gen._binop_into(t3, t1, '&', t2)
     else:
-        res = gen._rt_call('int', 'mojo_range_contains_words',
-                           [gen._cast('int64_t', start_v),
-                            gen._cast('int64_t', stop_v),
-                            gen._cast('int64_t', step_v),
-                            gen._cast('int64_t', x_val)])
-    return _in_question_result(gen, res, negate)
+        # Skip emitting comment to avoid GIMPLE global-passing issues
+        t3 = gen._new_val('_Bool', "0")
+    if negate:
+        ti = gen._new_temp('int')
+        tn = gen._new_temp('_Bool')
+        build.assign(gen, f'{ti}', f'(int) {t3}')
+        gen._binop_into(tn, ti, '==', '0')
+        return '_Bool', tn
+    return '_Bool', t3
 
 
 def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str, str]:
@@ -11267,21 +11214,6 @@ def _lower_external_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     cname = ''
     if isinstance(_e0, gimple_ctypes.StringLiteral):
         cname = _as_str(_e0.value)
-    if not cname and _e0 is not None:
-        # A comptime-bound name (`comptime libm_name = 'expm1' + ...` then
-        # `_external_call_const[libm_name, ...](x)` — std.math's
-        # `_call_libm`): the name IS a compile-time string, recorded in
-        # `_comptime_vals` by the ComptimeVarStmt handler, so fold it the
-        # same way every other comptime read folds. Without this the call
-        # took the literal-only fallback below and answered 0, so
-        # `_call_libm['expm1']` returned 0.0 for every input (and `tanh`
-        # with it).
-        try:
-            _folded_name = gen._eval_const(_e0)
-        except Exception:
-            _folded_name = None
-        if isinstance(_folded_name, str):
-            cname = _folded_name
     if not cname:
         t = gen._new_temp('int')
         build.assign(gen, f'{t}', f'0', f'  /* external_call with non-literal name */')
@@ -12098,28 +12030,11 @@ def refs_only_locals(gen) -> set:
             _globals = getattr(gen, '_global_var_types', None) or {}
             _params = ginf.cur_func_param_set(gen)
             for _nm in classes:
-                # `_as_set`: `classes` is a dict of sets, but the compiled
-                # dict read erases the value to int64_t, so `_ks <= {...}`
-                # raised "'<=' not supported between 'int' and 'set'" for
-                # every plain int local read (`m = n; print(m)`), which
-                # silently turned f"{n}" into the literal text "{n}".
-                _ks = _as_set(classes[_nm])
+                _ks = classes[_nm]
                 if (_nm in bad or _nm in annotated or _nm in _globals
                         or _nm in _params):
                     continue
-                # Every kind in the set is 'none' or 'refs' -- spelled as a
-                # loop, not `_ks <= {...}`: the self-hosted compiler lowers
-                # the set-subset `<=` on an untyped dict value as an ordering
-                # compare of an int word against a set, which raises (caught
-                # by the f-string interpolation try, so `f"{v}"` came out as
-                # the literal text "{v}"). Same spelling as infra_infer's
-                # `_kinds_within`.
-                _all_refs = bool(_ks)
-                for _kk in _ks:
-                    if _as_str(_kk) not in ('none', 'refs'):
-                        _all_refs = False
-                        break
-                if _all_refs:
+                if _ks and _ks <= {'none', 'refs'}:
                     out.add(_nm)
     gen._refs_only_names = out
     return out
@@ -12528,10 +12443,10 @@ def _lower_dict_literal(gen, node: gimple_ctypes.DictExpr) -> tuple[str, str]:
         # raised this on every input including an empty file and wrote a
         # 0-byte `.ci` at exit 0 — `test_selfhost.py`'s
         # `run_produced_binary` red with no gcc error anywhere.
-        if not gimple_exprtypes._is_dict_spread_pair(key_expr):
+        _spread = gimple_exprtypes._dict_literal_spread_operand(key_expr)
+        if _spread is None:
             _emit_dict_pair_store(gen, t, key_expr, val_expr)
             continue
-        _spread = gimple_exprtypes._dict_literal_spread_operand(key_expr)
         # `mojo_dict_update` re-inserts each live pair under its own
         # keykind/kind, which is what keeps a spread's contents addressable by
         # the same reads a literal store would have made them (the same

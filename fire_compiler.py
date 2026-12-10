@@ -7693,22 +7693,13 @@ class Parser:
                     return start  # plain index, not a slice
         # At a COLON → this element is a slice.
         self._advance()
-        # Omitted bounds are plain `None` assignments, then a conditional
-        # re-assign -- not `X if c else None` expressions. The compiled
-        # compiler lowers a None arm of a conditional expression to a boxed
-        # None (`mojo_box_none()`), which the boxed-field `is not None` test
-        # does not see as None (its box is not a plain 0 word), so
-        # `x[1:]` / `x[::2]` took the stop path with a None node and emitted
-        # "TODO: unknown expr NoneType". `start` (above) has always been
-        # assigned this way and lowers correctly.
-        stop = None
-        if self._peek().kind not in ("RBRACKET", "COMMA", "COLON"):
-            stop = self._parse_expr(0)
+        stop = (None if self._peek().kind in ("RBRACKET", "COMMA", "COLON")
+                else self._parse_expr(0))
         step = None
         if self._peek().kind == "COLON":
             self._advance()
-            if self._peek().kind not in ("RBRACKET", "COMMA"):
-                step = self._parse_expr(0)
+            step = (None if self._peek().kind in ("RBRACKET", "COMMA")
+                    else self._parse_expr(0))
         return SliceExpr(obj=None, start=start, stop=stop, step=step)
 
     def _parse_postfix(self):

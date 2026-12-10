@@ -10825,10 +10825,9 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
 def _reached_without_a_condition(code: bytes, base: int, func_entry: int,
                                  func_end: int, pc: int,
                                  cond_branches=None) -> bool:
-    """Whether the run reaches `pc` (the halt / out-of-image call) for EVERY
-    input — i.e. whether `pc` post-dominates `func_entry`: every path from the
-    entry to a terminal (RET, a bounded stop, or the halt itself) passes
-    through the block containing `pc`.
+    """Whether `pc` is reachable from `func_entry` on a path that crosses no
+    SOURCE conditional — i.e. on a path whose shape the run cannot decide
+    differently for a different entry value.
 
     The question the universal theorem's own premise asks, asked of the CFG
     instead of of Lean. `arm64_go_exit` is emitted with `exit_pc` = the first
@@ -10897,61 +10896,41 @@ def _reached_without_a_condition(code: bytes, base: int, func_entry: int,
     # test at the other end of the function is a source conditional reachable
     # from the entry too. So the state is `(block, crossed)` and the answer is
     # True when a block CONTAINING `pc` is reached with `crossed` False.
-    # The theorem's premise is "the run REACHES the halt address", and it is
-    # native_decide'd against the concrete init: the proof needs the halt on
-    # EVERY path, not on one path that happens to be condition-free.  So this
-    # is a MUST question — `pc` post-dominates the entry — replacing the old
-    # MAY walk (a path crossing no source conditional), which refused
-    # if/else-merge halts that are in fact reached on every input.  The
-    # `cond_branches` argument is kept for the existing call site but no longer
-    # read: post-dominance is a pure CFG property and needs no source-condition
-    # filter.
-    pc_block = next((b for b in blocks if pc in b["instrs"]), None)
-    if pc_block is None:
-        return True                    # pc not in the function: leave it to Lean
-    # Successor edges, exactly as the old walk read them.
-    order = [b["start"] for b in blocks]
-    succ = {}
-    for b in blocks:
-        s = b["start"]
-        if b["kind"] == "seq":
-            i = order.index(s)
-            nxt = order[i + 1] if i + 1 < len(order) else None
-            succ[s] = [nxt] if nxt is not None else []
-        else:
-            succ[s] = [t for t in b["targets"] if t is not None and t in by_start]
-    # Terminals: RET blocks, the halt block itself, and dead ends (a block with
-    # no successors that is not the halt — a bounded stop / non-returning stop).
-    exits = {b["start"] for b in blocks if b["kind"] == "ret"}
-    exits.add(pc_block["start"])
-    for s, sucs in succ.items():
-        if not sucs and s not in exits:
-            exits.add(s)               # dead end: a bounded stop
-    # Reverse post-dominators to a fixpoint: exit -> {exit};
-    # s -> {s} U (intersection of successors' sets).  `pc_block` is in the
-    # entry's set iff every path from the entry to a terminal passes through
-    # it, i.e. the halt is reached on every input.
-    all_s = set(order)
-    post = {s: ({s} if s in exits else set(all_s)) for s in order}
-    changed = True
-    while changed:
-        changed = False
-        for s in order:
-            if s in exits:
-                new = {s}
-            else:
-                sucs_s = succ.get(s, [])
-                if not sucs_s:
-                    new = {s}          # dead end not in exits (loop?) -> terminal
-                else:
-                    inter = set(all_s)
-                    for t in sucs_s:
-                        inter &= post.get(t, set(all_s))
-                    new = {s} | inter
-            if new != post[s]:
-                post[s] = new
-                changed = True
-    return pc_block["start"] in post.get(func_entry, set())
+    seen = set()
+    queue = [(func_entry, False)]
+    while queue:
+        start, crossed = queue.pop()
+        if (start, crossed) in seen or start not in by_start:
+            continue
+        seen.add((start, crossed))
+        block = by_start[start]
+        if pc in block["instrs"] and not crossed:
+            return True
+        if block["kind"] == "b":
+            tgt = block["targets"][0]
+            if tgt is not None:
+                queue.append((tgt, crossed))
+        elif block["kind"] == "cbz":
+            # A source condition on THIS block is crossed by every path through
+            # it, so a successor inherits `crossed` OR this block's own
+            # condition. A branch that is not a source condition is the
+            # emitter's own structure and crosses nothing, so it keeps the
+            # caller's flag.
+            #
+            # BOTH edges of a branch that is not a source condition.  The walk
+            # cannot know which way an emitter-internal branch goes — `a // b`
+            # puts its `__div0` call on the TAKEN edge of the guard's own
+            # `CBZ Xb` — and following both is the over-approximating answer,
+            # which is the permissive direction for a question whose failure
+            # mode is a false refusal.
+            step = crossed or bool(cond_branches
+                                   and block["instrs"][-1] in cond_branches)
+            queue.extend((t, step) for t in block["targets"] if t is not None)
+        elif block["kind"] == "seq":
+            i = order.index(start)
+            if i + 1 < len(order):
+                queue.append((order[i + 1], crossed))
+    return False
 
 
 def _must_source_selections(code: bytes, base: int, func_entry: int,
