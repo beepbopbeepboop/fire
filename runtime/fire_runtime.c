@@ -23785,8 +23785,8 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
  * the record exactly; `list(r)` and every other materialization goes through
  * `mojo_range_len`, which raises CPython's OverflowError ("Python int too
  * large to convert to C ssize_t") when the count does not fit `Py_ssize_t`,
- * before any element is built. (bugs/CODEGEN_bignum_coercion_site_gaps-
- * part1; iteration of a lazy VALUE by a variable `for` is the remaining
+ * before any element is built. (the bignum coercion-site gaps, part 1;
+ * iteration of a lazy VALUE by a variable `for` is the remaining
  * consumer family, along with its typed-`bool` len spelling.) */
 /* Normalize one bound that is NOT an 'I' box: a float box is CPython's
  * TypeError, any other box converts through `mojo_box_int`. The 'I' arm

@@ -1919,6 +1919,13 @@ BUILTIN_PROGRAMS = {
                 print(int(float("nan")))
             except ValueError:
                 print("nan ValueError")
+            r = range(2 ** 100)
+            print(r[0], r[1])
+            print(range(2 ** 100, 2 ** 100 + 5)[0])
+            try:
+                list(range(2 ** 100))
+            except OverflowError:
+                print("materialize OverflowError")
     """),
 }
 
@@ -1948,8 +1955,9 @@ CPYTHON_COMPARABLE = {
     # int/float rows, stability): plain Python, so CPython witnesses all
     # three engines getting it right, not merely agreeing.
     "bignum_list_ordering",
-    # chr's bound check and int(float)'s exact bignum answer: plain Python,
-    # so CPython witnesses that the compiled path is RIGHT and not merely
+    # chr's bound check, int(float)'s exact bignum answer and the lazy bignum
+    # range (r[0]/r[1] answer, list(range(2**100)) refuses): plain Python, so
+    # CPython witnesses that the compiled path is RIGHT and not merely
     # agreeing with the interpreter.
     "bignum_coercion_sites",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.

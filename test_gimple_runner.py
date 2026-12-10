@@ -21020,6 +21020,37 @@ main()
 """)
 
 
+def test_gimple_range_bignum_materialize_refuses_and_lazy_index_matches():
+    """The whole part-3 acceptance in one CPython-diffed program: a bignum
+    `range` indexes lazily (`r[0]`, `r[1]` answer like CPython) while the one
+    operation that must materialize it, `list(range(2 ** 100))`, still raises
+    CPython's OverflowError, catchable, with CPython's exact message.
+
+    The lazy value (parts 1-2) is what makes the lazy-index half possible; the
+    refusal is the materialization answer CPython itself gives. The ordinary
+    int64 ranges are the controls: their list-backed representation must stay
+    unchanged. Kept separate from `test_gimple_range_bignum_lazy_getitem_matches_cpython`
+    because this is the part-3 contract (lazy indexing AND the materialization
+    refusal in the same compiled program), while part 1's test is the richer
+    lazy-value sweep.
+    """
+    test_gimple_matches_cpython("gimple_range_bignum_materialize_and_lazy_index", """\
+def main():
+    r = range(2 ** 100)
+    print(r[0], r[1])
+    print(range(2 ** 100, 2 ** 100 + 5)[0])
+    try:
+        xs = list(range(2 ** 100))
+        print("no raise", len(xs))
+    except OverflowError as e:
+        print(e)
+    print(list(range(2 ** 100, 2 ** 100 + 3)))
+    print(list(range(5)))
+    print(list(range(10, 0, -3)))
+main()
+""")
+
+
 def test_gimple_list_of_bignum_range_raises_cpython_message():
     """`list(range(2 ** 100))` raises OverflowError with CPython's exact text,
     catchable by `except OverflowError` in the compiled binary.
@@ -21486,6 +21517,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_gimple_range_bignum_lazy_getitem_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_range_bignum_materialize_refuses_and_lazy_index_matches()
     except Exception as e:
         print(f"ERR: {e}")
     try:
