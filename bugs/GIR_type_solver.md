@@ -267,6 +267,14 @@ Determinism: modules in BFS order, flows in creation order, a FIFO worklist with
 | `dict` / `set` | `MojoDict *` / `MojoSet *` |
 | `struct` C | `gen._resolve_type(C)` (it knows the struct's emitted C name) |
 
+A `none` RETURN is the one row the lattice cannot settle alone: the backend spells
+a function that never produces a value `void`, and one whose `return` produces
+Python's `None` the boxed word (measured; and it never ADOPTS `void`). So
+`Solution.ret_ctype` lowers a solved `none` by the SHAPE its return sites allow
+(`FnSummary.none_shape`, `lower.none_ret_ctype`) — `void` for a fall-off or bare
+`return`, the boxed word for `return None` — and claims nothing when the sites do
+not decide it. The row above is the mapping once the answer is claimed.
+
 When GIR stage 4 (one type vocabulary) lands, this returns a `mojo.ir.types.Type`
 instead of a string. That changes this file only.
 
@@ -563,59 +571,14 @@ until then each stage has its own acceptance, in order:
     lowers a None literal in a direct `return` / tuple-literal slot / list-literal element
     to `0LL` / a raw address instead of `mojo_box_none()`, printing `0` / an address where
     python prints `None`; no cycle involved (the reference path), so it dominates that
-    probe's output. `bugs/GIR_type_solver_freeze_void.md` — a RESOLVED `none` answer (a
-    function with an explicit `return` whose value is None) still lowers to `void` and
-    freezes at a back-edge: a `conflict` ledger row against the measured `int64_t` (the S1
-    acceptance "no conflicts" is violable), and the report mislabels the row REFINED
-    ("S3 adopts the solver's") when the backend never adopts `void`
-    (`_return_disagreement(void, int64_t)` = conflict).
-- 2026-12-09 (S2 work-down): **repetition is not a join — `str * int` answers `str`.** The
-  summarizer joined the operands of every `*`, so `text * times` with `text` a str VARIABLE
-  (the literal rule in `summarize` already knew `'ab' * n` is a str) answered `dyn`: three
-  ERASED corpus rows (`params/04:repeat_text`, `params/20:describe` and, through its call,
-  `wrap`). Fix: `*` (and `*=`) build a `mul` term (`summarize`), evaluated in `solve.mul_of`
-  — a determinate repeated operand (`str`/`list`/`tuple`) with an `int`/`bool`/`bot`
-  multiplier keeps its type (a tuple answers the list of its joined slots, its arity being
-  multiplied by an unknown factor); a determinate side decides alone, as the literal rule
-  does; with no determinate side a `bot` operand waits and anything else is the operands'
-  join (numeric promotion included, `int * float` still `float`).
-  - Tests: `test_tsolve.py::Repetition` (9 rows; 7 fail before — the two corpus shapes,
-    annotated either way round, `(text + sep) * count`, a str times an unknown/bool
-    multiplier, list repetition, tuple repetition, `*=`; numeric multiplication and the
-    unknown-operand decline pin unchanged behaviour). `test_tsolve.py` 147/147.
-  - Measurement: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` —
-    **MATCH 285 → 288, CONFLICT 0** (the gate), ERASED 11 → 8, TOTAL SOLVER unchanged (574):
-    exactly the three repetition rows flip, no row is gained or lost. The 8 remaining ERASED
-    rows are honest `dyn`s (mixed-type queue items, closure factories, `type(v).__name__`);
-    the 2 REFINED rows are the `void` freeze filed above and `BinaryTree._insert`, a METHOD
-    the S3 adoption (free functions only, through `_record_home_def_return_type`) does not
-    reach yet.
-  - Not measured here: the self-host closure (no dump this lane may build) — `mul` only
-    refines `dyn` to the type Python produces, so the closure ledger should shed `erased`
-    rows the same way; S3's remaining work is unchanged (the `erased` adoption to the boxed
-    word, deleting the four `_gmp_infer_return_types*` passes).
-- 2026-12-09 (S3, methods): the adoption reaches methods. `emit_funcs._gen_struct_method` (the definition of an
-  UNANNOTATED, non-overloaded method) now calls `_adopt_solver_refinement` under the solver's `Cls.m` key, so a method
-  whose backend-measured return is the boxed word takes the solver's `char *`/`_Bool` like a free function does. The
-  helper takes the solver's key and a ledger label separately (`solver_name`, `label`) instead of assuming a free name.
-  Probe: `class Cache` with `where(self, key): return self.path if key else None` builds, prints what CPython prints,
-  and the ledger has `adopted Cache.where solver=char * measured=int64_t`. Test: `test_tsolve.py::MethodAdoption`
-  (build + run + ledger line). Limits: the test checks the ledger, not the emitted C, because the pre-fix binary
-  prints the same output (the boxed word still prints correctly at this call site). Overloaded methods keep the measured
-  answer. The prototype is taken from the same inference pass, so this is verified only by the probe build, not by the
-  closure; the self-host `bootstrap-verify` byte-identity run has not been done for this change. The 2 REFINED rows
-  of the corpus report that were methods (`BinaryTree._insert`) should now be adopted: re-run
-  `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` to confirm (not run here: a corpus sweep is the integrator's).
-  Remaining S3: the `erased` rows, and deleting the four `_gmp_infer_return_types*` passes.
-  - Verified 2026-12-09 on `work/bug-gir-type-solver` (the two commits above, not rebased): `python3 test_tsolve.py`
-    148/148 OK (under `memslot --gb 8`), and `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` gives
-    **MATCH 289, CONFLICT 0** (the gate), REFINED 1, ERASED 8, SOLVER ONLY 0. The remaining REFINED row is
-    `params/39_sorted_copy_vs_inplace.py:sort_and_return` (`return items.sort()`, solver `void`, backend `int64_t`):
-    this branch predates `01179824f` on master, which lowers a solved `none` by its return shape, so that row is
-    resolved there; the report's `classify_mismatch` label is fixed there too. The method-adoption row
-    (`BinaryTree._insert`) is no longer REFINED, as this commit predicted.
-  - Branch state: `master` has 62 commits this branch lacks, and the solver files diverged (master has the
-    `none_shape` lowering and the unknown-join wait; this branch has the `mul` term and the method adoption). The
-    two branch commits are not on master (`git cherry`), so the integrator must reconcile them on landing.
-    Remaining S3 work (the `erased` adoption to the boxed word, deleting the four `_gmp_infer_return_types*`
-    passes) needs a whole-closure `bootstrap-verify` run and is not quick-testable here.
+    probe's output. The other half of the `void` problem — a RESOLVED `none` answer (a
+    function with an explicit `return` whose value is None) still lowering to `void` and
+    freezing at a back-edge, a `conflict` ledger row against the measured `int64_t` (the S1
+    acceptance "no conflicts" is violable), with the report mislabelling the row REFINED
+    ("S3 adopts the solver's") although the backend never adopts `void`
+    (`_return_disagreement(void, int64_t)` = conflict) — was fixed on 2026-12-09: a solved
+    `none` is lowered by the SHAPE its return sites allow (`void` for a fall-off or bare
+    `return`, the boxed word for `return None`), and is not claimed at all when the sites
+    do not decide it (`FnSummary.none_shape`, `Solution.ret_ctype`,
+    `lower.none_ret_ctype`; pinned by `test_tsolve.py::NoneReturnShapes` and
+    `test_import_cycle_sigs.py`'s fourth case).
