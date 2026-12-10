@@ -1275,6 +1275,67 @@ def asr64 (x : UInt64) (sh : UInt64) : UInt64 :=
     (x >>> UInt64.ofNat s) ||| ((0xffffffffffffffff : UInt64) <<< UInt64.ofNat (64 - s))
   else x >>> UInt64.ofNat s
 
+/-- `(a >>> 63) = 0` when `a` is below `2^63` — the sign extract the emitter's
+    `*` overflow check feeds to `ASR`. -/
+theorem shift_right_63_eq_zero_of_toNat_lt (a : UInt64)
+    (h : a.toNat < 9223372036854775808) : (a >>> 63) = 0 := by
+  apply UInt64.toNat_inj.1
+  rw [UInt64.toNat_shiftRight]
+  simp only [UInt64.toNat_ofNat]
+  rw [Nat.shiftRight_eq_div_pow]
+  exact Nat.div_eq_of_lt h
+
+/-- `ASR x, #63` is `0` when `x` is non-negative. -/
+theorem asr64_63_eq_zero_of_toNat_lt (a : UInt64)
+    (h : a.toNat < 9223372036854775808) : asr64 a 63 = 0 := by
+  have h0 : (a >>> 63) = 0 := shift_right_63_eq_zero_of_toNat_lt a h
+  have h1 : ¬ ((a >>> 63) = 1) := by rw [h0]; decide
+  simp only [asr64]
+  simp only [show ((63 : UInt64).toNat % 64) = 63 from rfl]
+  simp [h0]
+
+/-- **The emitter's `*` overflow check is ZERO when the product cannot
+    overflow.**  `formal/arm64_codegen.py::_emit_int_alu_checked` tests a product
+    with `SMULH X2, X0, X1 ; MUL X0, X0, X1 ; ASR X1, X0, #63 ; EOR X2, X2, X1 ;
+    CBNZ X2`: the high half must equal the sign extension of the low half, and
+    the `EOR` of the sign extension into the high half is that test.  For a
+    MASKED operand (`x &&& m`, the shape a source `& 0xFFFF` leaves) and a
+    multiplier below `2^31`, a mask below `2^32` makes the product fit in 63
+    bits: the high half is 0, the sign bit is 0, and the XOR is 0 -- the `CBNZ`
+    can never be taken.  This is the fact a dead integer-overflow guard's proof
+    needs on the normal path (`formal/arm64_proof_gen.py`, the `hguard_{bi}`
+    `have`); the side conditions are `toNat`s of LITERALS at every call site, so
+    `simp (disch := decide)` discharges them. -/
+theorem smulh64_overflow_check_eq_zero_of_band (x m c : UInt64)
+    (hm : m.toNat < 4294967296) (hc : c.toNat < 2147483648) :
+    smulh64 (x &&& m) c ^^^ asr64 ((x &&& m) * c) 63 = 0 := by
+  have hmx : (x &&& m).toNat < 4294967296 := by
+    rw [UInt64.toNat_and]
+    have hle : x.toNat &&& m.toNat <= m.toNat := Nat.and_le_right
+    omega
+  have hprod63 : (x &&& m).toNat * c.toNat < 9223372036854775808 := by
+    calc (x &&& m).toNat * c.toNat
+        < 4294967296 * 2147483648 :=
+          Nat.mul_lt_mul_of_lt_of_le hmx (Nat.le_of_lt hc) (by decide)
+      _ = 9223372036854775808 := by decide
+  have hprod : (x &&& m).toNat * c.toNat < 18446744073709551616 :=
+    Nat.lt_trans hprod63 (by decide)
+  have hx0 : (x &&& m) >>> 63 = 0 :=
+    shift_right_63_eq_zero_of_toNat_lt _ (by omega)
+  have hc0 : c >>> 63 = 0 := shift_right_63_eq_zero_of_toNat_lt c (by omega)
+  have hum : umulh64 (x &&& m) c = 0 := by
+    simp only [umulh64]
+    rw [Nat.div_eq_of_lt hprod]
+    rfl
+  have hsm : smulh64 (x &&& m) c = 0 := by
+    simp [smulh64, hum, hx0, hc0]
+  have hmul : ((x &&& m) * c).toNat < 9223372036854775808 := by
+    rw [UInt64.toNat_mul, Nat.mod_eq_of_lt hprod]
+    exact hprod63
+  have hasr : asr64 ((x &&& m) * c) 63 = 0 := asr64_63_eq_zero_of_toNat_lt _ hmul
+  rw [hsm, hasr]
+  decide
+
 /-- **Signed order on two's-complement 64-bit words.**
 
 The AST-eval model below is a model of the SOURCE language, and the source

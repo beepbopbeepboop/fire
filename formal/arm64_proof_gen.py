@@ -7905,6 +7905,97 @@ def _block_def_names(S: str, m: int) -> list:
             + [f"{S}_qT{k}" for k in range(1, m)])
 
 
+def _block_cond_inputs(block: dict, words: dict):
+    """The ENTRY registers (and stack slots) the block's branch condition reads.
+
+    A backward slice over the block's own run, from the branch's tested register
+    or flags to the values it depends on: it is the precise form of "does this
+    block DECIDE the condition, or does it consume a value an earlier block
+    computed?".  `_gen_block_cond_fact` renders the source expression in terms of
+    the PARAMETERS, so its statement is true only when everything the branch
+    reads is either written by the block's own run or bound by an `hx_*`
+    hypothesis.  Binding the registers the block writes once and then reading
+    them back through a spill (the emitter's mask sequence does this) is
+    resolved: the slice follows the `STP`/`LDP` pair to the value stored.
+
+    Returns `(regs, slots, flags, unknown)`: what is still needed from the entry
+    state, and whether the slice could not follow an instruction (an unmodelled
+    word, an SP-reading form, a memory write this pass does not pair), in which
+    case the caller must not emit the fact.
+    """
+    instrs = block["instrs"]
+    if not instrs:
+        return set(), set(), True, True
+    w_b = words.get(instrs[-1])
+    idx_b = _step_branch_index(w_b) if w_b is not None else None
+    need_r, need_s, need_f, unknown = set(), set(), False, False
+    if idx_b == 51:
+        need_f = True
+    elif idx_b in (16, 17, 52, 53):
+        need_r.add(w_b & 0x1f)
+    else:
+        unknown = True
+    # `sp` relative to the block's entry, so a spill pair's slots can be named.
+    run = []
+    sp = 0
+    for pc in instrs[:-1]:
+        w = words.get(pc)
+        idx = _step_branch_index(w) if w is not None else None
+        before = sp
+        if idx == 21:                                    # STP pre-index
+            imm7 = (w >> 15) & 0x7f
+            sp += (imm7 - 128 if imm7 & 0x40 else imm7) * 8
+        elif (idx in (9, 10, 11, 12) and (w & 0x1f) == 31
+                and ((w >> 5) & 0x1f) == 31):
+            sp += _imm12_scaled(w) * (1 if idx in (9, 10) else -1)
+        run.append((w, idx, before, sp))
+    for w, idx, before, after in reversed(run):
+        if idx is None:
+            unknown = True
+            continue
+        rd, rn, rt2 = w & 0x1f, (w >> 5) & 0x1f, (w >> 10) & 0x1f
+        if idx == 21:                                    # STP pre-index
+            for off, r in ((after, rd), (after + 8, rt2)):
+                if off in need_s:
+                    need_s.discard(off)
+                    if r != 31:
+                        need_r.add(r)
+            continue
+        if idx == 22:                                    # LDP post-index
+            for off, r in ((before, rd), (before + 8, rt2)):
+                if r in need_r:
+                    need_r.discard(r)
+                    need_s.add(off)
+            continue
+        if idx == 18:                                    # LDR (unsigned offset)
+            if rd in need_r:
+                need_r.discard(rd)
+                if rn == 31:
+                    need_s.add(after + ((w >> 10) & 0xfff) * 8)
+                else:
+                    unknown = True
+            continue
+        rhs = _step_rhs(w, idx)
+        sets_flags = idx in (6, 13, 54, 66, 67, 80, 81, 88, 70)
+        writes = _regs_written(w, idx)
+        if rhs is None or writes is None:
+            if rd in need_r or (sets_flags and need_f):
+                unknown = True
+            continue
+        live = (rd in need_r and rd != 31) or (sets_flags and need_f)
+        if not live:
+            continue
+        need_r.discard(rd)
+        if sets_flags and need_f:
+            need_f = False
+        if "mem_read" in rhs or "arm64_reg_or_sp" in rhs:
+            unknown = True
+        for m in re.findall(r"arm64_reg (\d+) s", rhs):
+            if int(m) != 31:
+                need_r.add(int(m))
+    return need_r, need_s, need_f, unknown
+
+
 def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
                          run_pcs: list, exit_expr: str, src: str,
                          var_regs: dict, tw_defs: str,
@@ -7925,11 +8016,14 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
 
     Only the shapes whose truth does not depend on the path are emitted:
     * a `B.cond` (bit 51) whose block's own run writes `nzcv`;
-    * a `CBZ`/`CBNZ` whose tested register is a CSET destination of this block.
+    * a `CBZ`/`CBNZ` whose tested register is a CSET destination of this block;
+    * and, for both, only when `_block_cond_inputs`' backward slice finds that
+      everything the branch reads is written by the block's own run or bound by
+      one of the `hx_*` hypotheses.
     Anything else returns "" -- the cut is stated here, not left to the caller,
     so a block's fact is never emitted with a hypothesis it cannot have.  The
     caller also excludes short-circuit chains and range-loop heads, whose
-    `hcond` is path-dependent (`_sc_self`/`_sc_ctx`, `_range_loop_head_info`).
+    `hcond` is path-dependent (`_sc_self`/`_sc_ctx`/`_range_loop_head_info`).
 
     The proof is the per-visit closer (`_hcond_closer_lines`) with the block's
     own defs and the entry hypotheses in its simp set, and no `hsid` rewrite:
@@ -7957,6 +8051,25 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
         return ""
     S = f"{name}_{tag}"
     vars_ = [v for v in var_regs if re.search(rf"\b{re.escape(v)}\b", src)]
+    # A fact is only TRUE when the block's run recomputes the condition from the
+    # registers the statement binds.  The statement renders the source
+    # expression in terms of the PARAMETERS (`vars_`), so a block that starts
+    # from a value an EARLIER block computed -- `a = (n & 0xFFFF)` in one block,
+    # `b = (a + 3) & 0xFFFF` in the next -- would claim the carried-in register
+    # equals that expression, which the entry state does not say.  Measured: the
+    # fact for `if b > 100` after `b = (a + 3) & 0xFFFF` was FALSE (`bv_decide`'s
+    # counterexample is the free entry `x0`), and it was cited by the walk, so
+    # the whole proof failed.  `_block_cond_inputs` is the backward slice that
+    # decides it precisely: a register the block spills and reloads around its
+    # own computation is NOT an input, and only a value the branch REALLY
+    # depends on closes the cut.  When it refuses, the walk keeps its per-path
+    # closer, which unfolds the earlier blocks.
+    hx_regs = {var_regs[v] for v in vars_}
+    _need_r, _need_s, _need_f, _unknown = _block_cond_inputs(block, words)
+    closed = (not _unknown and not _need_s and not _need_f
+              and _need_r <= hx_regs)
+    if not closed:
+        return ""
     # A narrow typed parameter carries its range as a binder, exactly as the
     # universal theorem does (`_narrow_param_hyps`).  Without it the emitted
     # statement is FALSE for an out-of-range word: Lean's counterexample for
@@ -10384,6 +10497,502 @@ def _stack_floor_guard_dead_fall(b: dict, words: dict, trap: set) -> bool:
     return _step_branch_index(w_b) == 51 and (w_b & 0xf) == 2   # B.HS
 
 
+# ── range facts along the CFG: the integer-overflow guard's DEAD edge ────────
+#
+# The compiler guards `+`/`-`/`*` with a branch into an exit trap
+# (`formal/arm64_codegen.py::_emit_int_alu_checked`): `ADDS`/`SUBS` then `B.VS`,
+# and for `*` the `SMULH`/`MUL`/`ASR`/`EOR`/`CBNZ` sequence.  The trap is a
+# bounded stop, so a `halt_only` theorem over a function that carries one is
+# refused at `_gen_universal_e2e_cfg`'s `none => False` gate even when the guard
+# can never fire.
+#
+# It very often CANNOT fire, and the compiler itself is what proves it: a source
+# mask (`b = (a + 3) & 0xFFFF`) leaves `b` in `[0, 0xFFFF]`, and `b * 2` or
+# `b - 7` stay inside the signed 64-bit range from there.  This pass reads that
+# fact off the emitted code: a small forward abstract interpretation over the
+# same CFG `_cfg_blocks` builds, with a SIGNED interval per general register (the
+# reading `arm64_adds_flags`/`arm64_subs_flags` test) and one per stack slot at a
+# `sp`-relative offset, and a "the V flag MAY be set" bit for the flags.
+#
+# It answers ONE question -- which TAKEN edges of the emitter's overflow guard
+# are provably not taken -- and deliberately not "what is the value": every
+# instruction it does not model makes the registers it writes unbounded (all of
+# them when `_regs_written` does not know), which can only withhold a dead edge,
+# never invent one.  The dead edge is fed to `_cfg_trap_analysis` beside the
+# stack-floor guard's, so the reachability walk and the emitted proof read the
+# same set; the Lean side still PROVES the branch condition false for each such
+# edge (the `hguard_{bi}` `have`), so a wrong interval here is a failing proof,
+# not a false theorem -- the same contract `_stack_floor_guard_dead_fall` states.
+_IV_MIN, _IV_MAX = -(1 << 63), (1 << 63) - 1
+_IV_TOP = (_IV_MIN, _IV_MAX)
+
+
+def _iv_hull(a: tuple, b: tuple) -> tuple:
+    return (min(a[0], b[0]), max(a[1], b[1]))
+
+
+def _iv_add(a: tuple, b: tuple) -> tuple:
+    lo, hi = a[0] + b[0], a[1] + b[1]
+    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
+
+
+def _iv_sub(a: tuple, b: tuple) -> tuple:
+    lo, hi = a[0] - b[1], a[1] - b[0]
+    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
+
+
+def _iv_mul(a: tuple, b: tuple) -> tuple:
+    ps = (a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1])
+    lo, hi = min(ps), max(ps)
+    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
+
+
+def _iv_smulh(a: tuple, b: tuple) -> tuple:
+    """The signed HIGH half of `a * b`.
+
+    Zero exactly when every product the intervals admit is a non-negative
+    value below 2^63, which is the fact the emitter's `CBNZ` tests.
+    """
+    lo, hi = _iv_mul(a, b)
+    if lo >= 0 and hi <= _IV_MAX:
+        return (0, 0)
+    return _IV_TOP
+
+
+def _iv_band_mask(a: tuple, mask: int) -> tuple:
+    """`a &&& mask` for a non-negative mask.
+
+    The result is ALWAYS in `[0, mask]` whatever the signed interval of `a` is
+    -- a mask reads the two's-complement bits, not the signed value -- and the
+    upper bound tightens to `a`'s own when the interval already says `a >= 0`.
+    """
+    if mask < 0:
+        return _IV_TOP
+    if mask > _IV_MAX:
+        # A mask with bit 63 set does not bound the SIGNED reading at all:
+        # e.g. `x &&& 0xFFFF_FFFF_FFFF_FFFF` is `x`.  Unbounded is the only
+        # sound answer an interval can give.
+        return _IV_TOP
+    return (0, min(a[1], mask) if a[0] >= 0 else mask)
+
+
+def _iv_asr(a: tuple, k: int) -> tuple:
+    if not 0 <= k < 64:
+        return _IV_TOP
+    return (a[0] >> k, a[1] >> k)
+
+
+def _iv_lsr(a: tuple, k: int) -> tuple:
+    if not 0 <= k < 64 or a[0] < 0:
+        return _IV_TOP
+    return (a[0] >> k, a[1] >> k)
+
+
+def _iv_lsl(a: tuple, k: int) -> tuple:
+    if not 0 <= k < 64 or a[0] < 0:
+        return _IV_TOP
+    lo, hi = a[0] << k, a[1] << k
+    return (lo, hi) if hi <= _IV_MAX else _IV_TOP
+
+
+def _iv_band(a: tuple, b: tuple) -> tuple:
+    if a[0] == a[1] and a[0] >= 0:
+        return _iv_band_mask(b, a[0])
+    if b[0] == b[1] and b[0] >= 0:
+        return _iv_band_mask(a, b[0])
+    return _IV_TOP
+
+
+def _iv_bor(a: tuple, b: tuple) -> tuple:
+    if a[0] == a[1] and b[0] == b[1]:
+        return (a[0] | b[0], a[0] | b[0])
+    return _IV_TOP
+
+
+def _iv_eor(a: tuple, b: tuple) -> tuple:
+    if a[0] == a[1] and b[0] == b[1]:
+        return (a[0] ^ b[0], a[0] ^ b[0])
+    if a == (0, 0):
+        return b
+    if b == (0, 0):
+        return a
+    return _IV_TOP
+
+
+def _iv_neg(a: tuple) -> tuple:
+    lo, hi = -a[1], -a[0]
+    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
+
+
+def _iv_signed(v: int) -> int:
+    """`v` as the signed reading of the UInt64 word it is."""
+    v &= (1 << 64) - 1
+    return v - (1 << 64) if v > _IV_MAX else v
+
+
+def _range_state_top() -> dict:
+    """Every register unbounded, no stack slot known, `sp` at the entry offset."""
+    return {"x": [_IV_TOP] * 31, "slot": {}, "smask": {}, "sp": 0, "v": True,
+            "mul": None, "mask": [None] * 31}
+
+
+def _range_join(a: dict, b: dict) -> dict:
+    """A state that over-approximates both inputs (the only sound join)."""
+    ma, mb = a.get("mul"), b.get("mul")
+    mul = (None if ma is None or mb is None
+           else (_iv_hull(ma[0], mb[0]), _iv_hull(ma[1], mb[1])))
+    return {"x": [_iv_hull(p, q) for p, q in zip(a["x"], b["x"])],
+            "slot": {k: _iv_hull(a["slot"][k], b["slot"][k])
+                     for k in a["slot"] if k in b["slot"]},
+            "smask": {k: (a["smask"][k] if a["smask"][k] == b["smask"][k]
+                          else None)
+                      for k in a["smask"] if k in b["smask"]},
+            "sp": a["sp"] if a["sp"] == b["sp"] else None,
+            "v": a["v"] or b["v"], "mul": mul,
+            "mask": [p if p == q else None for p, q in
+                     zip(a["mask"], b["mask"])]}
+
+
+def _range_read(x, r: int) -> tuple:
+    """`arm64_reg r` — the zero register outside the SP-immediate forms."""
+    return (0, 0) if r == 31 else x[r]
+
+
+def _range_step(st: dict, w: int) -> dict:
+    """The abstract effect of one instruction, or a fully unknown successor.
+
+    The transfer functions are the ones the emitter uses on the way to its own
+    guard.  Anything else unbounds what it writes (all registers when
+    `_regs_written` cannot say) and sets the flags bit (V MAY be set), so no
+    dead edge can rest on an instruction this pass does not understand.
+    """
+    idx = _step_branch_index(w)
+    x, slot, sp, v = list(st["x"]), dict(st["slot"]), st["sp"], st["v"]
+    smask = dict(st.get("smask") or {})
+    mul = st.get("mul")
+    mask = list(st.get("mask") or [None] * 31)
+    rd, rn, rm = w & 0x1f, (w >> 5) & 0x1f, (w >> 16) & 0x1f
+    rt2 = (w >> 10) & 0x1f
+
+    def wr(r, iv, m=None):
+        if r != 31:
+            x[r] = iv
+            mask[r] = m
+
+    def top_all():
+        return {"x": [_IV_TOP] * 31, "slot": {}, "sp": sp, "v": True,
+                "mul": None, "mask": [None] * 31, "smask": {}}
+
+    if idx is None:
+        return top_all()
+    if idx in (9, 10, 11, 12):                          # ADD/SUB (immediate)
+        imm = _imm12_scaled(w)
+        if rd == 31 and rn == 31:                       # sp +=/-= immediate
+            if sp is not None:
+                sp = sp + imm if idx in (9, 10) else sp - imm
+        elif rn == 31:                                  # the sp ADDRESS: unknown
+            wr(rd, _IV_TOP)
+        else:
+            base = _range_read(x, rn)
+            # `ADD Xd, Xn, #0` is the emitter's register move: the mask
+            # provenance travels with it.
+            m = mask[rn] if imm == 0 and rn != 31 else None
+            wr(rd, _iv_add(base, (imm, imm)) if idx in (9, 10)
+               else _iv_sub(base, (imm, imm)), m)
+    elif idx in (2, 3):                                 # ADD/SUB (register)
+        sh = (w >> 10) & 0x3f
+        a, b = _range_read(x, rn), _iv_lsl(_range_read(x, rm), sh)
+        wr(rd, _iv_add(a, b) if idx == 2 else _iv_sub(a, b))
+    elif idx == 66:                                     # ADDS / CMN
+        a, b = _range_read(x, rn), _range_read(x, rm)
+        wr(rd, _iv_add(a, b))
+        v = not (a[0] + b[0] >= _IV_MIN and a[1] + b[1] <= _IV_MAX)
+    elif idx == 54:                                     # ADDS / CMN (SP form)
+        wr(rd, _IV_TOP if rn == 31 else
+           _iv_add(_range_read(x, rn), _range_read(x, rm)))
+        v = True
+    elif idx in (6, 88):                                # SUBS / CMP
+        sh = (w >> 10) & 0x3f
+        a, b = _range_read(x, rn), _iv_lsl(_range_read(x, rm), sh)
+        wr(rd, _iv_sub(a, b))
+        v = not (a[0] - b[1] >= _IV_MIN and a[1] - b[0] <= _IV_MAX)
+        if idx == 88 and rn == 31:                      # extended form reads SP
+            wr(rd, _IV_TOP)
+            v = True
+    elif idx == 13:                                     # CMP (immediate)
+        imm = _imm12_scaled(w)
+        a, b = _range_read(x, rn), (imm, imm)
+        v = not (a[0] - b[1] >= _IV_MIN and a[1] - b[0] <= _IV_MAX)
+    elif idx in (86, 87):                               # ADD/SUB (extended)
+        if rn == 31 or rm == 31:                        # SP-reading form: unknown
+            wr(rd, _IV_TOP)
+        else:
+            a, b = _range_read(x, rn), _range_read(x, rm)
+            wr(rd, _iv_add(a, b) if idx == 86 else _iv_sub(a, b))
+    elif idx == 1:                                      # MOV (ORR Rd,RZR,Rm)
+        wr(rd, _range_read(x, rn), mask[rn] if rn != 31 else None)
+    elif idx == 5:                                      # NEG
+        wr(rd, _iv_neg(_range_read(x, rm)))
+    elif idx == 4:                                      # MUL (low half)
+        wr(rd, _iv_mul(_range_read(x, rn), _range_read(x, rm)))
+    elif idx in (55, 68):                               # SMULH
+        a, c = _range_read(x, rn), _range_read(x, rm)
+        wr(rd, _iv_smulh(a, c))
+        # Remember the operands: the `CBNZ` four instructions later tests the
+        # XOR of this high half with the low product's sign, and the Lean fact
+        # that discharges it (`smulh64_overflow_check_eq_zero_of_band`) needs
+        # one operand SYNTACTICALLY masked and the other an exact literal --
+        # those are what its side conditions are `decide`-able from.  Keep the
+        # pair `(mask constant, multiplier)` only in that shape.
+        mul = None
+        if mask[rn] is not None and c[0] == c[1]:
+            mul = (mask[rn], c[0])
+        elif mask[rm] is not None and a[0] == a[1]:
+            mul = (mask[rm], a[0])
+    elif idx == 7:                                      # AND (register)
+        a, b = x[rn] if rn != 31 else (0, 0), x[rm] if rm != 31 else (0, 0)
+        bit = None
+        if a[0] == a[1] and a[0] >= 0:
+            bit = a[0]
+        elif b[0] == b[1] and b[0] >= 0:
+            bit = b[0]
+        wr(rd, _iv_band(a, b), bit)
+        v = False
+    elif idx == 8:                                      # EOR (register)
+        wr(rd, _iv_eor(_range_read(x, rn), _range_read(x, rm)))
+        v = False
+    elif idx == 25:                                     # ORR (register)
+        wr(rd, _iv_bor(_range_read(x, rn), _range_read(x, rm)))
+        v = False
+    elif idx == 33:                                     # ORN (register)
+        wr(rd, _IV_TOP)
+        v = False
+    elif idx == 67:                                     # TST
+        v = False
+    elif idx in (39, 40, 41):                           # AND #imm truncates
+        bit = {39: 0xff, 40: 0xffff, 41: 0xffffffff}[idx]
+        wr(rd, _iv_band_mask(_range_read(x, rn), bit), bit)
+        v = False
+    elif idx in (23, 24):                               # MOVZ
+        imm = (w >> 5) & 0xffff
+        wr(rd, (imm, imm))
+    elif idx in (28, 29):                               # MOVN
+        imm = (w >> 5) & 0xffff
+        full = 0xffffffff if idx == 28 else 0xffffffffffffffff
+        val = _iv_signed(full - imm)
+        wr(rd, (val, val))
+    elif idx in (26, 27):                               # MOVK
+        hw = (w >> 21) & 0x3
+        imm = (w >> 5) & 0xffff
+        old = x[rd]
+        if old[0] == old[1]:
+            field = (1 << 16) - 1
+            word = (old[0] & ((1 << 64) - 1)) & ~(field << (hw * 16))
+            word |= imm << (hw * 16)
+            val = _iv_signed(word)
+            wr(rd, (val, val))
+        else:
+            wr(rd, _IV_TOP)
+    elif idx == 48:                                     # LSR (immediate)
+        wr(rd, _iv_lsr(_range_read(x, rn), (w >> 16) & 0x3f))
+    elif idx == 49:                                     # ASR (immediate)
+        wr(rd, _iv_asr(_range_read(x, rn), (w >> 16) & 0x3f))
+    elif idx == 50:                                     # LSL (immediate)
+        wr(rd, _iv_lsl(_range_read(x, rn), 63 - ((w >> 10) & 0x3f)))
+    elif idx in (36, 37, 38):                           # SXTB / SXTH / SXTW
+        bits = {36: 8, 37: 16, 38: 32}[idx]
+        a = _range_read(x, rn)
+        lo, hi = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+        wr(rd, a if lo <= a[0] and a[1] <= hi else _IV_TOP)
+    elif idx == 30:                                     # CSET
+        wr(rd, (0, 1))
+    elif idx == 21:                                     # STP (pre-index)
+        imm7 = (w >> 15) & 0x7f
+        delta = (imm7 - 128 if imm7 & 0x40 else imm7) * 8
+        if sp is not None:
+            sp += delta
+            slot[sp] = _range_read(x, rd)
+            slot[sp + 8] = _range_read(x, rt2)
+            smask[sp] = mask[rd] if rd != 31 else None
+            smask[sp + 8] = mask[rt2] if rt2 != 31 else None
+        else:
+            slot = {}
+            smask = {}
+    elif idx == 22:                                     # LDP (post-index)
+        imm7 = (w >> 15) & 0x7f
+        if sp is not None:
+            wr(rd, slot.get(sp, _IV_TOP), smask.get(sp))
+            wr(rt2, slot.get(sp + 8, _IV_TOP), smask.get(sp + 8))
+            sp += imm7 * 8
+        else:
+            wr(rd, _IV_TOP)
+            wr(rt2, _IV_TOP)
+    elif idx == 18:                                     # LDR (unsigned offset)
+        imm12 = (w >> 10) & 0xfff
+        if rn == 31 and sp is not None:
+            wr(w & 0x1f, slot.get(sp + imm12 * 8, _IV_TOP),
+               smask.get(sp + imm12 * 8))
+        else:
+            wr(w & 0x1f, _IV_TOP)
+    elif idx == 31:                                     # STR (unsigned offset)
+        imm12 = (w >> 10) & 0xfff
+        if rn == 31 and sp is not None:
+            slot[sp + imm12 * 8] = _IV_TOP
+            smask.pop(sp + imm12 * 8, None)
+    elif idx == 32:                                     # LDP (signed offset)
+        imm7 = (w >> 15) & 0x7f
+        off = imm7 * 8 if imm7 < 64 else -((128 - imm7) * 8)
+        if rn == 31 and sp is not None:
+            wr(rd, slot.get(sp + off, _IV_TOP), smask.get(sp + off))
+            wr(rt2, slot.get(sp + off + 8, _IV_TOP), smask.get(sp + off + 8))
+        else:
+            wr(rd, _IV_TOP)
+            wr(rt2, _IV_TOP)
+    elif idx in (77, 79):                               # float -> GPR
+        wr(rd, _IV_TOP)
+    elif idx in (70, 80, 81):                           # flag-setting odds
+        v = True
+    else:
+        written = _regs_written(w, idx)
+        if written is None:
+            return top_all()
+        for r in written:
+            wr(r, _IV_TOP)
+        # An instruction this pass does not model may WRITE MEMORY (the narrow
+        # stores, the register-offset forms).  A slot this pass still believes a
+        # value for would then be stale, so kill the slot map: the loads that
+        # follow read `_IV_TOP`, which can only withhold a dead edge.
+        rhs = _step_rhs(w, idx)
+        if rhs is None or "mem_write" in rhs:
+            slot = {}
+            smask = {}
+        v = True
+    return {"x": x, "slot": slot, "smask": smask, "sp": sp, "v": v,
+            "mul": mul, "mask": mask}
+
+
+_OVERFLOW_SMULH = (55, 68)
+_OVERFLOW_ADDS = (54, 66)
+_OVERFLOW_SUBS = (6, 88)
+
+
+def _overflow_guard_shape(block: dict, words: dict):
+    """`"vs"`/`"mul"` when this block's tail is the emitter's overflow guard.
+
+    Recognised SYNTACTICALLY, like `_stack_floor_guard_dead_fall`: the
+    instruction sequences are `arm64_codegen._emit_int_alu_checked`'s own, and
+    the only edges this pass may report dead are theirs -- a source condition's
+    branch, which is also a `cbz`-kinded block, is left to the source-condition
+    machinery and never marked dead here.
+    """
+    instrs = block["instrs"]
+    if len(instrs) < 2:
+        return None
+    idxs = [_step_branch_index(words.get(pc)) for pc in instrs]
+    if any(i is None for i in idxs):
+        return None
+    if (idxs[-1] == 51 and (words[instrs[-1]] & 0xf) == 6
+            and idxs[-2] in _OVERFLOW_ADDS + _OVERFLOW_SUBS):
+        return "vs"
+    if idxs[-1] == 17 and len(idxs) >= 5:
+        tail = idxs[-5:]
+        eor, cbnz = words[instrs[-2]], words[instrs[-1]]
+        if (tail[0] in _OVERFLOW_SMULH and tail[1] == 4 and tail[2] == 49
+                and tail[3] == 8 and tail[4] == 17
+                and ((words[instrs[-3]] >> 16) & 0x3f) == 63
+                and (words[instrs[-5]] & 0x1f) == ((eor >> 5) & 0x1f)
+                and (eor & 0x1f) == (cbnz & 0x1f)):
+            return "mul"
+    return None
+
+
+def _overflow_guard_taken_possible(st: dict, pc: int, words: dict,
+                                   shape: str) -> bool:
+    """Whether the guard's TAKEN edge can be taken from this abstract state."""
+    if shape == "mul":
+        if st["x"][words[pc] & 0x1f] != (0, 0):
+            return True
+        # The tested register is 0 only because the operands' product was
+        # proved to fit.  The emitted proof discharges that with
+        # `smulh64_overflow_check_eq_zero_of_band`, whose preconditions are the
+        # SYNTACTIC shape `smulh64 (x &&& m) c` with `m`/`c` literals -- so a
+        # product that fits some other way keeps the guard LIVE (a refusal)
+        # rather than producing a proof the library cannot close.
+        m = st.get("mul")
+        if m is None:
+            return True
+        bits, c = m
+        return not (0 <= bits < (1 << 32) and 0 <= c < (1 << 31))
+    return bool(st["v"])
+
+
+def _overflow_guard_dead_taken(blocks: list, words: dict) -> set:
+    """The overflow-guard taken edges no input can take, as `(start, target)`.
+
+    A forward fixpoint over the CFG's joined abstract states; see the section
+    comment above.  Returns only edges belonging to `_overflow_guard_shape`
+    blocks, so the rest of the CFG's reachability is untouched.
+    """
+    dead = set()
+    if not blocks:
+        return dead
+    by_start = {}
+    for i, b in enumerate(blocks):
+        by_start.setdefault(b["start"], i)
+    entry = min(by_start)
+    states = {by_start[entry]: _range_state_top()}
+    work = [by_start[entry]]
+    for _ in range(100000):
+        if not work:
+            break
+        bi = work.pop()
+        block = blocks[bi]
+        st = states[bi]
+        for pc in block["instrs"][:-1]:
+            if pc in words:
+                st = _range_step(st, words[pc])
+        shape = _overflow_guard_shape(block, words)
+        kind, last = block["kind"], block["instrs"][-1]
+        succ = []
+        if kind == "seq":
+            if last + 4 in by_start:
+                succ.append((by_start[last + 4], st))
+        elif kind == "b":
+            tgt = block["targets"][0]
+            if tgt in by_start:
+                succ.append((by_start[tgt], st))
+        elif kind == "bl":
+            # The callee can clobber any caller-saved register and any stack
+            # slot; the `sp` it must restore is the one fact that survives.
+            after = _range_state_top()
+            after["sp"] = st["sp"]
+            if last + 4 in by_start:
+                succ.append((by_start[last + 4], after))
+        elif kind == "cbz":
+            fall, taken = block["targets"]
+            possible = True
+            if shape is not None and last in words:
+                possible = _overflow_guard_taken_possible(st, last, words,
+                                                          shape)
+                if not possible:
+                    dead.add((block["start"], taken))
+            if fall in by_start:
+                succ.append((by_start[fall], st))
+            if taken in by_start and possible:
+                succ.append((by_start[taken], st))
+        for sj, sst in succ:
+            old = states.get(sj)
+            if old is None:
+                states[sj] = sst
+                work.append(sj)
+            else:
+                merged = _range_join(old, sst)
+                if merged != old:
+                    states[sj] = merged
+                    work.append(sj)
+    return dead
+
+
 def _cfg_trap_analysis(blocks: list, words: dict) -> tuple:
     """The four facts about bounded stops every CFG reader needs, in ONE place.
 
@@ -10396,8 +11005,10 @@ def _cfg_trap_analysis(blocks: list, words: dict) -> tuple:
       * `trap`    -- `_trap_terminating`: the blocks the machine cannot return
                      from (an exit `svc` tail, or a `BL` into one);
       * `dead`    -- the `(block start, target)` trap edges the MODEL never
-                     takes, i.e. the stack-floor guard's `B.HS` fall-through
-                     (`_stack_floor_guard_dead_fall`);
+                     takes: the stack-floor guard's `B.HS` fall-through
+                     (`_stack_floor_guard_dead_fall`) and the integer-overflow
+                     guard's branch when its operands cannot overflow
+                     (`_overflow_guard_dead_taken`);
       * `halt`    -- the narrower set of blocks whose OWN last instruction is a
                      known exit `svc`.  A trap `BL` is in `trap` but is not one
                      of these: its fall-through is what halts, and the `BL`
@@ -10411,6 +11022,7 @@ def _cfg_trap_analysis(blocks: list, words: dict) -> tuple:
     leaders = frozenset(b["start"] for b in blocks)
     dead = {(b["start"], b["targets"][0]) for b in blocks
             if _stack_floor_guard_dead_fall(b, words, trap)}
+    dead |= _overflow_guard_dead_taken(blocks, words)
     halt = {b["start"] for b in blocks
             if _is_svc_exit(words, b["instrs"][-1], leaders)}
     return trap, dead, halt, leaders
@@ -10453,6 +11065,35 @@ def _cfg_reachable_indices(blocks: list, func_entry: int, trap: set,
             succ.append(fall[i0])
         stack.extend(j for j in succ if j not in reach)
     return reach
+
+
+def _reachable_trap_stop(blocks: list, words: dict) -> bool:
+    """Whether a run can enter a block that ends in a trap `BL`.
+
+    The `_trap_stop` cut the universal theorem's `none` branch is stated from
+    (see `_gen_universal_e2e_cfg`): there is a block a run can reach whose last
+    instruction is a `BL` whose fall-through cannot return, so the model halts
+    there and the lemma closes the path.  The walk computes it from the reach
+    set it already has; this helper is the PRE-WALK reader
+    (`generate_arm64_proof` decides the none-branch and the refinement machine
+    half before the walk runs).  Both used to scan EVERY block of the
+    partition, which counted the arm of a dead edge -- the integer-overflow
+    guard's trap, when the guard provably never fires, or the stack-floor
+    guard's -- as a stop no run makes, and forced `none => True` (a weaker
+    statement, and a type error at `DylibExport.total_of_halts`) onto a program
+    whose run never halts.  Reachability is the difference: an edge in
+    `_dead_edges` is not a path, so its arm's `BL` is not a stop a run makes.
+
+    Same three helpers as the walk and the dylib termination obligation
+    (`_cfg_trap_analysis`, `_cfg_reachable_indices`), so the statement and the
+    proof cannot disagree about which blocks a run executes.
+    """
+    if not blocks:
+        return False
+    trap, dead, _halt, _leaders = _cfg_trap_analysis(blocks, words)
+    entry = blocks[0]["start"]
+    reach = _cfg_reachable_indices(blocks, entry, trap, dead)
+    return any(_is_trap_bl(blocks[i], words, trap) for i in reach)
 
 
 def _taken_edge_leads_to_a_trap(start: int, by_start: dict, trap: set,
@@ -11624,10 +12265,19 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # guard's `svc` tail, and the model steps through that tail rather than
     # halting in it — so `none => True` would be stated for a program whose
     # model run never halts early, a weakening of every universal theorem in
-    # the corpus for nothing.
+    # the corpus for nothing.  The reach set adds the other half of that cut: a
+    # `BL` no run can REACH (the arm of a dead overflow/stack-floor guard edge)
+    # is not a stop the run makes either.
     _trap, _dead_edges, _halt_blocks, _leaders = _cfg_trap_analysis(blocks,
                                                                    words)
-    _trap_stop = any(_is_trap_bl(b, words, _trap) for b in blocks)
+    # The reachable blocks, computed ONCE here: the `_trap_stop` cut below and
+    # every certificate loop further down are the same set, so asking
+    # `_cfg_reachable_indices` twice (or letting `_reachable_trap_stop` redo the
+    # trap analysis) would be two answers to one question.
+    _order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
+    _reach_i = _cfg_reachable_indices(blocks, func_entry, _trap, _dead_edges)
+    _reach = [blocks[i] for i in _order if i in _reach_i]
+    _trap_stop = any(_is_trap_bl(blocks[i], words, _trap) for i in _reach_i)
     _halt_info = {}
     # The dynamic write `svc`s this walk may ASSUME instead of refusing: one
     # helper decides, so the binder here, the refusal classifier's skip, and
@@ -11719,9 +12369,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # with the dylib termination obligation so the two cannot disagree about
     # which blocks a run executes; the comment on that function records the
     # bounded-stop and dead-edge rules the walk's certificates depend on.
-    _order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
-    _reach_i = _cfg_reachable_indices(blocks, func_entry, _trap, _dead_edges)
-    _reach = [blocks[i] for i in _order if i in _reach_i]
+    # `_order` / `_reach_i` / `_reach` are computed with the trap analysis
+    # above, so the statement's `_trap_stop` and this certificate loop are the
+    # same reachability answer, computed once.
     # A reachable block with a LIVE branch target in a halt block: that
     # edge's `go_exit` is `none`, so the universal statement needs the
     # `none => True` arm.  It is NOT `_trap_stop` (the run test is still a
@@ -13745,6 +14395,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     and _bidx == 16:
                 _reg_const = _cbz_reg_const(block, words, r)
             _taken_dead = (_reg_const is not None and _reg_const != 0)
+            # The emitter's overflow guard whose trap edge the range pass
+            # proved dead (`_overflow_guard_dead_taken`).  `_taken_dead` above
+            # is the compile-time-constant CBZ; this is the other half, and
+            # the two are separate because the contradiction's shape is the
+            # opposite one (`hC` vs the taken proposition).
+            _taken_edge_dead = (block["start"], taken) in _dead_edges
             if cbz_force == "taken":
                 raise ValueError("unsupported: forced-taken cbz branch condition")
             elif cbz_force == "fall":
@@ -13786,6 +14442,45 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # This theorem is about the FALL arm (`hsel : src`), so the
                 # taken goal -- whose premise is `¬src` -- is empty.
                 A(f"{BIND}exact absurd hsel hsrc_{bi}")
+            elif _taken_edge_dead:
+                # The overflow guard's trap edge is DEAD: the range pass
+                # (`_overflow_guard_dead_taken`) proved the tested operand
+                # cannot overflow for any entry value, so the trap arm is not
+                # part of any run.  The proof obligation is the branch
+                # CONDITION's negation, and it is discharged here from the
+                # block's own defs plus the path's -- the same shape the
+                # stack-floor guard's `hguard` below uses, with `bv_decide`
+                # instead of `native_decide` because the state still mentions
+                # the free entry parameter: the fact is a bitvector identity
+                # over every `n`, which is exactly what `bv_decide` decides.  A
+                # wrong interval is therefore a FAILING proof, not a false
+                # theorem.
+                A(f"{BIND}have hguard_{bi} : ¬({_condtxt}) := by")
+                if m_run > 0 and cert_name is not None:
+                    A(f"{BIND}  rw [hsid_{bi}]")
+                _unfold = list(reversed(ctx.get("flow_hsid") or [])) + list(
+                    ctx.get("flow_defs") or []) + list(def_names) + [
+                    'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
+                    'arm64_adds_flags', 'arm64_subs_flags',
+                    'arm64_matches_condition', 'movk_insert']
+                A(f"{BIND}  simp only [{', '.join(_unfold)}]")
+                # The `*` guard is the one whose operand is a MODEL function
+                # (`smulh64`, `Nat` division) that no bit-blaster sees through;
+                # `smulh64_overflow_check_eq_zero_of_band` is the library fact
+                # that the emitter's `SMULH`/`MUL`/`ASR`/`EOR` chain tests 0
+                # when the product cannot overflow, with the masked operand and
+                # the literal multiplier as its arguments.  It comes FIRST in
+                # the simp set on purpose: `UInt64`'s own `xor = 0 ↔ _ = _` simp
+                # lemma rewrites the same proposition to `smulh = asr` before the
+                # band lemma can match (measured), and with the lemma first the
+                # goal closes outright.  For the `B.VS` guards the lemma simply
+                # does not match and the rest of the set does what it did.
+                A(f"{BIND}  try simp (disch := decide) "
+                  f"[smulh64_overflow_check_eq_zero_of_band, "
+                  f"mem_read_after_write_u64, mem_read_after_write_u64_ne, "
+                  f"mem_read_two_writes_same]")
+                A(f"{BIND}  first | done | decide | bv_decide")
+                A(f"{BIND}exact absurd hc_{bi} hguard_{bi}")
             elif _taken_dead:
                 _hsid_rev = list(reversed(ctx.get("flow_hsid") or []))
                 _bdefs = list(ctx.get("flow_defs") or [])
@@ -19256,9 +19951,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     _trap_stop = False
     if _trap_end:
         _trap_blocks = _cfg_blocks(_trap_words, func_entry_addr, _trap_end)
-        _trap_stop = any(
-            _is_trap_bl(b, _trap_words, _trap_terminating(_trap_blocks, _trap_words))
-            for b in _trap_blocks)
+        _trap_stop = _reachable_trap_stop(_trap_blocks, _trap_words)
 
 
     # A call out of the image changes what the universal theorem can SAY, not
@@ -19349,21 +20042,22 @@ def generate_arm64_proof(prog, code, info) -> str:
     # name above the walk.
     if _opaque is not None and _trap_stop:
         # TWO terminals, one halt address: the out-of-image call the
-        # reachability statement halts at, AND a trap block the walk closes
-        # at its own call.  The reachability statement (`none => False` —
-        # "the run REACHES the halt address") cannot cover the trap path, and
-        # the trap statement (`none => True` — "the run halts at the trap, or
-        # returns the model") cannot claim the call is reached: one `match`
-        # is one shape.  The trap's `BL` is not counted as an unfollowable
-        # call (the terminal rule in `_unfollowable_calls`), so without this
-        # check the two terminals would silently share one halt address and
-        # the theorem would state one of them while proving the other.
+        # reachability statement halts at, AND a bounded stop a run can enter.
+        # The reachability statement (`none => False` — "the run REACHES the
+        # halt address") cannot cover the trap path, and the trap statement
+        # (`none => True` — "the run halts at the trap, or returns the model")
+        # cannot claim the call is reached: one `match` is one shape.
         #
         # EXCEPTION: when the opaque call is the program's call (e.g. printf)
         # and the trap is from compiler-inserted error handling, prefer the
         # external call semantics - treat as if no trap stop for the purpose
         # of this specific conflict, letting the external call handler deal with it.
         # This allows programs with printf to be proved.
+        #
+        # With `_reachable_trap_stop` (reach-based) above, a DEAD guard's trap
+        # no longer sets `_trap_stop` at all, so what reaches here is a trap a
+        # run can really enter; the reset is master's tested handling for it
+        # (the genuine two-terminal shape is `_two_path_call_terminals` below).
         _trap_stop = False
     _two_path = None
     if _opaque is not None and not _reached_without_a_condition(
