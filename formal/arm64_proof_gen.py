@@ -15124,6 +15124,16 @@ def _sign_extend_mask(idx: int) -> int:
     return bit if idx == 14 else bit << 5
 
 
+#: The `open` line every emitted proof file carries, after its imports.
+#: The step-RESULT right-hand sides spell the scalar FP helpers unqualified
+#: (`faddBits`, `fcmp_nzcv`, `scvtfBits`, ... — see `_step_rhs`), and those are
+#: defined in `IEEE754` (`lib/IEEE754.lean`).  `ProofLib` opens that namespace
+#: for its own text, but an `import` does not carry an `open` to the importer,
+#: so a generated file that does not open it again reads `faddBits` as an
+#: unknown identifier and every FP step-result lemma fails to elaborate.
+_PROOF_OPENS = "open IEEE754\n"
+
+
 def _gen_step_result_lemmas(name: str, code: bytes, base: int,
                             limit: int = None, extra_idx: list = None) -> str:
     """Generate per-instruction step-RESULT lemmas (arm64_step s code = <rhs>).
@@ -19198,7 +19208,7 @@ def _generate_frame_proof(prog, code, info, methods, func_name, base_addr,
 import ProofLibSteps
 import work
 import Refine
-
+{_PROOF_OPENS}
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false
@@ -20336,7 +20346,7 @@ import ProofLibSteps
 import work
 import Refine
 import Contracts
-
+{_PROOF_OPENS}
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false

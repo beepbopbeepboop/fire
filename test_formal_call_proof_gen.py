@@ -2098,6 +2098,48 @@ the text; it does not find out whether any word can arrive there.  So:
                             f"the generator spells `{asm}` with {helper!r} but "
                             f"the model's branch {key!r} does not use it")
 
+    def test_fp_scalar_block_closes_in_lean(self):
+        """A one-word FP block's step-RESULT lemma checks under Lean, with no sorry.
+
+        `test_the_fp_scalar_class_is_spelled_as_the_model_is` pins the TEXT of
+        the `fadd` right-hand side; it cannot say whether Lean accepts it.  This
+        runs the real thing: `fadd d0, d1, d2` and the block's `ret` are
+        assembled, their step-result lemmas are generated with the same
+        emitters the proof generator uses, and the file is checked by `lean`
+        against ProofLib.
+
+        Before `_PROOF_OPENS` the file did not open `IEEE754`, so `faddBits`
+        was an unknown identifier and the `fadd` lemma did not elaborate
+        (`Function expected at faddBits`).  The helper is defined in IEEE754,
+        and `import` does not carry an `open` to the importer, so the fix is in
+        the header the generator emits.  Skipped when Lean or ProofLib is not
+        built, like the other Lean probes in this file.
+        """
+        if not _lean() or not os.path.isfile(
+                os.path.join(HERE, "lib", "ProofLib.olean")):
+            self.skipTest("Lean library not built")
+        import formal.arm64_proof_gen as G
+        fadd = _assembler_word("fadd d0, d1, d2")
+        ret = _assembler_word("ret")
+        self.assertIsNotNone(fadd, "clang refuses `fadd d0, d1, d2`")
+        code = struct.pack("<II", fadd, ret)
+        self.assertEqual(sorted(G._step_result_plan(code)), [0, 1],
+                         "the fadd word and the ret both need a step-result lemma")
+        header = "import ProofLib\nimport ProofLibSteps\nimport work\n" + G._PROOF_OPENS
+        text = (header + "\n"
+                + G._gen_code_defs("fp_probe", code, 0, 0) + "\n\n"
+                + G._gen_decode_lemmas("fp_probe", code, 0) + "\n\n"
+                + G._gen_step_result_lemmas("fp_probe", code, 0))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p = os.path.join(tmp, "fp_scalar_probe.lean")
+            with open(p, "w") as f:
+                f.write(text)
+            res = _check_proof(p)
+            self.assertIsNotNone(res)
+            ok, detail, n = res
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, "the FP probe uses a sorry: " + detail[-400:])
+
     def test_no_arm_of_the_generic_rhs_builder_raises(self):
         """EVERY index the decoder can produce builds a right-hand side.
 
