@@ -120,3 +120,50 @@ Next round's first step: implement `mojo_range_lazy`/`mojo_range_len`/
 `mojo_range_get` in the runtime with the one `r[0]` path, make the Done-when
 test pass, then the `len` arm, then the `MojoList *` → `MojoRange *` split in
 `emit_calls.py`. Commit each landed piece with its own dated Status line.
+
+### Status (2026-12-10, round 2): Reading A is impossible — premise corrected
+
+The round-1 guide's decision (Reading A: pick `MojoRange *` when a bound is
+statically boxed) cannot be implemented as written, because the compiler never
+sees a bignum statically. Measured with `gimple_codegen.compile_to_gimple` on
+`r = range(2 ** 100); print(r[0], r[1])`, the generated C is:
+
+    _t3 = mojo_ipow (_t1, _t2);      /* 'mojo_ipow': int64_t result, rt_sigs.py:592 */
+    _t5 = mojo_range (_t4, _t3);     /* MojoList * r */
+
+The bound `2 ** 100` is an `int64_t` WORD at the C level. Whether it is a
+bignum is only known at run time, from `mojo_is_boxed(w)` /
+`bx->kind == 'I'` (`_range_bound_word`, `fire_runtime.c` ~23469). Every
+static-type rule in the guide therefore resolves `range(...)` to `MojoList *`
+for bignum and int64 bounds alike. Nothing in this round changed in the code.
+
+### Decision needed (readings laid out)
+
+The value has to carry its representation at run time. Which shape:
+
+- **R1 (recommended): runtime-tagged range value.** `mojo_range`/`mojo_range3`
+  return the existing `MojoList *` for int64 bounds (unchanged) and a
+  `MojoRange *` record for a boxed bound. The `void *`-returning range result
+  is then tagged, and every consumer that reads `MojoList` inline must check
+  the tag first. Consumer inventory, measured: `emit_calls.py:2219, 2316,
+  2443` and `emit_resolve.py:5718` (inline `->len`), 177 `mojo_list_get_int`
+  sites in `mojo/backend_gimple/`, plus repr and iteration walkers. The tag can
+  be the first word of `MojoRange` aliasing `MojoList`'s `data` slot, so a
+  missed site reads a magic pointer and fails loudly rather than silently.
+  Cost: the widest change in this lane; it needs its own round per consumer
+  family, with the rule that a tagged value reaching an unhandled site raises
+  an explicit error (`mojo_range_unsupported_shape`), never a silent wrong
+  answer.
+- **R2: refuse the lazy shape at the consumer.** Keep the OverflowError
+  refusal for `r = range(bignum)` as shipped. Declare this bug out of scope
+  for lazy values and close the doc with the refusal as the decided semantics.
+  This is what the 2026-12-08 fix already implements. Cheap, but it does not
+  satisfy the acceptance list (`r[0]` must print `0`).
+- **R3: lazy record as a MojoList with a sentinel `len`.** Rejected (see the
+  round-1 guide): `->len` reads inline return a garbage length silently.
+
+Question for the owner: R1 or R2? Under R1 the next round starts with the
+runtime record and the tag check (`mojo_range_lazy`, `mojo_range_len`,
+`mojo_range_get`, the tag) and then one consumer family per round. Under R2
+this bug doc is deleted with a pinning test for the current refusal, and the
+lazy-value work is filed as a feature.
