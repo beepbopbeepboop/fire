@@ -167,3 +167,64 @@ emitter sites so the next round starts here instead of re-searching.
   `_gen_block_walk_lemmas`; (3) replace the two `hfr` simps with a `rw`
   chain of those lemmas in chain order; (4) add the pin from the plan above
   and run it (generation only), then the secondary Lean check.
+
+### 2026-12-10 -- partial: per-block `{S}_mem_frame` lemma landed (step 1; sites not yet changed)
+
+**Landed (formal/arm64_proof_gen.py).** `_gen_block_walk_lemmas` now takes
+`frame_defs` and, when the block's net `sp` shift is zero
+(`_reduced_sp_num(run_pcs, words) == 0`), emits beside `_adv`/`_eq`:
+
+    theorem {S}_mem_frame (st : Arm64State) :
+        (exit).sp = st.sp ∧
+        mem_read_u64 (exit).mem st.sp.toNat = mem_read_u64 st.mem st.sp.toNat ∧
+        mem_read_u64 (exit).mem (st.sp + 8).toNat = mem_read_u64 st.mem (st.sp + 8).toNat
+
+proved by `simp only` on the block's defs then `refine ⟨?_,?_,?_⟩ <;> simp
+(disch := omega)` with the same memory-frame simp set the sites use. It is
+generic in `st`, so it is declared once per block, not once per arm. The
+`svc` binder is threaded as for `_adv`.
+
+**Measured.**
+- `seq2` (`TestTheNestedMergeWalkTypechecks`, Lean, 8 GB cap): PASSES with
+  the lemmas present (85 s, peak 4.0 GB, 0 sorry). `ProofLib.olean` was built
+  first with `python3 tools/suite.py -j1 prooflib`.
+- `bigbody` generation: 1 275 244 -> 1 299 879 bytes (+24.6 KB, 27 new
+  lemmas). **Byte acceptance is NOT met yet**: the sites are not changed, so
+  the lemmas are unused overhead until step 2 lands. The bigbody Lean verdict
+  for the new lemmas is NOT checked here (integrator's heavy run).
+- The inline frame-step simp is still at all 11 cont/universal sites (no
+  site changed).
+- Pin added: `TestBridgeSimpset.test_every_sp_preserving_block_declares_a_frame_lemma`
+  (generation only; passes; the baseline has zero `_mem_frame` so it fails there).
+- `TestBridgeSimpset` 20/20 pass.
+
+**Design finding that changes step 2 (read before writing it).** The plan's
+premise "no arm writes sp" is false. Prologue, epilogue and pre/post-index
+blocks move `sp` (for example `seq2_b8_qT1` does `sp := sp - 16` and
+`seq2_b8_qT4` does `sp := sp + 16`; `seq2_b12_qT3` adds 16). A frame fact
+stated as `exit.sp = st.sp` is false for those, so the first attempt failed in
+Lean with `st.sp - 16 - 16 - 16 = st.sp`. The gate above (net zero) is the
+correct boundary for this lemma. The ret block itself (`seq2_b12`, net +16) is
+NOT covered, and it is the block whose `x30` read the carries are about.
+
+**Next step (step 2, not started).** The carries compare `(qS_{m-1} E).x30`
+with `(qS_{m-1} st).x30` where the walk's chain E includes the ret block's
+predecessors. Since the ret block itself moves `sp`, the carry cannot be
+composed from `_mem_frame` alone. Two options for the next round:
+1. A second lemma per sp-moving block of the form
+   `exit.sp = st.sp + UInt64.ofNat d` (d from `_reduced_sp_num`) with the
+   frame reads stated at `st.sp + d + 8`, then composed along the chain. The
+   ret block's read address is then `st.sp + d_chain + 8`, and the carry
+   statement must be stated at that address (or the chain must be shown to
+   have net-zero `d`, which `seq2`'s prefix does: b8 is -16 +16).
+2. Compose only the net-zero prefix. In `seq2` the chain before the ret block
+   is net zero and each block in it has `_mem_frame`, so the arm's `hfr`
+   becomes a `rw` chain of those lemmas. Whether that prefix is always net
+   zero in the `bigbody` shapes is the first thing to measure.
+Either way the sites to change are `_ret_and_terminal` `hfr_{R_bi}` and
+`_emit_cont_arm` `hfr` (the two literals; 11 expansions).
+
+**Still open for this doc:** step 2 (site replacement), the Done-when pin
+(`test_the_frame_carries_are_named_not_inline_simps`, to be added together
+with step 2 so it is green when committed), byte acceptance, and the bigbody
+Lean verdict.
