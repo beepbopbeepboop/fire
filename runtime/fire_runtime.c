@@ -804,6 +804,11 @@ void mojo_frame_clear(int64_t w)
 typedef struct MojoTb { MojoFrameRec *frame; struct MojoTb *next; } MojoTb;
 static MojoFrameRec *_mojo_tb_snap = NULL;
 static int _mojo_tb_snap_n = 0;
+/* Set once `mojo_traceback` hands out a pointer into the current snapshot (a
+ * MojoTb record, or a frame word read through one). Only then can anything
+ * the program holds still point into it, so only then may it outlive the
+ * exception that produced it. */
+static int _mojo_tb_snap_exported = 0;
 static void *_mojo_tb_key_obj = NULL;
 static char *_mojo_tb_key_msg = NULL;
 
@@ -817,8 +822,16 @@ void _mojo_tb_snapshot(void)
         snap[i] = _mojo_frames[i];
         snap[i].back = i > 0 ? &snap[i - 1] : NULL;
     }
-    _mojo_tb_snap = snap;                         /* the previous snapshot is leaked: a traceback may outlive its handler */
+    /* The previous snapshot is released unless a traceback was read from it:
+     * an unexported one has no holder left (every pointer into it is created
+     * only by mojo_traceback), so every raise used to leak one whole copy of
+     * the frame stack. An exported one is still leaked on purpose, since a
+     * program may keep its `e.__traceback__` or frame past the handler. */
+    if (_mojo_tb_snap && !_mojo_tb_snap_exported)
+        free(_mojo_tb_snap);
+    _mojo_tb_snap = snap;
     _mojo_tb_snap_n = n;
+    _mojo_tb_snap_exported = 0;
     _mojo_tb_key_obj = _mojo_exc_obj;
     _mojo_tb_key_msg = _mojo_exc_msg;
 }
@@ -834,6 +847,7 @@ int64_t mojo_traceback(int64_t catcher_depth)
         if (tail) tail->next = t; else head = t;
         tail = t;
     }
+    if (head) _mojo_tb_snap_exported = 1;
     return (int64_t)(intptr_t)head;
 }
 int64_t mojo_tb_frame(int64_t t)  { return t ? (int64_t)(intptr_t)((MojoTb *)(intptr_t)t)->frame : 0; }

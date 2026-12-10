@@ -4803,6 +4803,27 @@ def main():
 main()
 """, "in g caller\n1 caller main\nin g caller\n2 caller main\n")
 
+    # A traceback read from an exception stays valid after many later raises:
+    # the runtime frees a superseded frame snapshot only when no `__traceback__`
+    # was read from it, so the frame kept here must still name its function.
+    test_gimple_stdout("gimple_traceback_frame_survives_later_raises", """\
+def keep():
+    try:
+        1/0
+    except ZeroDivisionError as e:
+        fr = e.__traceback__.tb_frame
+    return fr
+
+def main():
+    f = keep()
+    for i in range(1000):
+        try:
+            1/0
+        except ZeroDivisionError:
+            pass
+    print(f.f_code.co_name)
+""", "keep\n")
+
     # `frame.clear()`: an EXECUTING frame refuses (RuntimeError); a finished
     # one (a traceback frame kept past its function's return) clears. A frame
     # is an int64 word, so `.clear()` is recognised by where the receiver came
