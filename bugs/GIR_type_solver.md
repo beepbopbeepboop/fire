@@ -683,3 +683,49 @@ until then each stage has its own acceptance, in order:
     `c_oracle check` is expected to differ for every erased function (the C signature changed) and must be
     re-baselined by the owner, not compared as identical. (3) Deleting the four `_gmp_infer_return_types*` passes in S3
     still waits on (1) and (2).
+- 2026-12-10 (S3 erased for METHODS: planning round, no code landed). Measured: a one-class probe
+  (`Queue.dequeue`: `if not items: return "<empty>"` / `return self.items.pop(0)`, the corpus `classes/11` shape)
+  run through `python3 tools/tsolve_report.py -v --corpus <dir>` gives
+  `ERASED: main.py:Queue.dequeue solver=int64_t backend(Queue_dequeue)=char *` (solver `dyn`, backend pointer), and
+  `python3 fire.py build` of the same program prints exactly what `python3 main.py` prints (`<empty>`, `a`, `2`,
+  `<empty>`), with no `adopted`/`weak`/`conflict` ledger line. So the same-module shape is correct today; the change
+  is a signature change, not a fix of a visible output. (A `fire.py build` of a one-file probe took several minutes
+  of wall time here; run it backgrounded.)
+  The next step is the method twin of the free-function `erased` arm. Four pieces, in the order they must land:
+  1. **Pre-pass (the ordering point).** `module_gen._gmp_collect_boxed_return_names` (module_gen.py:17730; called at
+     :23987, before any body is emitted) already walks `all_structs_for_methods`. Add there, for each unannotated,
+     non-overloaded method `Cls.m` whose solver row is `dyn`: the same `_solver_erased_word(self, 'Cls.m', measured)`
+     decision, then `_mark_erased_body(self, body)` and add `Cls_m` to `_ret_may_hold_mixed`. The measured type must be
+     the one the definer computes: `_gen_struct_method` (emit_funcs.py:6815-6834) calls
+     `gen._infer_return_type(node.body, node)` after seeding `var_types` from `_infer_local_var_types`, and a bare
+     `_infer_return_type(body)` (what the free-function branch uses) may not match it for a `self.field` return. Share
+     one helper between the pre-pass and the definer rather than letting two inferences decide the same thing.
+  2. **Definer.** `emit_funcs._gen_struct_method` (line 6832): pass `body=node.body` to `_adopt_solver_refinement`
+     so the `erased` arm (emit_funcs.py:2740) applies; it already keys `Cls.m`, which is what the solver uses
+     (`summary.func_key`). The forward declaration (Phase 2b) reads `func_return_types[bare_key]`, which this sets.
+  3. **Call sites in this unit.** `emit_methods.py:11430` already marks a method result boxed and tagged when
+     `Cls_m` is in `_ret_may_hold_mixed`; step 1 supplies the name. No change needed there beyond confirming it runs
+     for the `Cls_m` key (the bare key, not the mangled one, is the one an in-file method has).
+  4. **Cross-module callers: NOT YET VERIFIED, and the reason this is not landed.** An importer that calls an imported
+     class's method reads the return from the definer's published/measured ctype (`_home_def_return_type_of`, and the
+     declared-return path `emit_methods._imported_method_declared_ret` at emit_methods.py:10541). Its
+     `_ret_may_hold_mixed` only holds names of its own unit, so unless it also marks the method it reads a definer's
+     tagged word as a `char *` and prints an address. The free-function analogue is handled in
+     `funcs_shared.register_module_member_value` (funcs_shared.py:1930: it re-derives the definer's body and adds the
+     symbol). The method needs the same re-derivation, keyed by the definer's `Cls.m` body. First step of the next
+     round: write the two-module probe (`a.py` defines the class, `b.py` calls `a.Queue().dequeue()` and prints the
+     result) and read which path the importer's call takes before writing the fix.
+  Tests that prove it (none exist yet; add to `test_tsolve.py` next to `ErasedAdoption`):
+    - `ErasedMethod` (single module): the Queue probe above; the ledger reads
+      `adopted Queue.dequeue solver=dyn measured=char *`, no `weak`/`conflict` line, stdout equals python's.
+    - `ErasedMethodCrossModule` (two modules): the importer prints the same as python, with the importer's own
+      call marked boxed (a probe of `obj.m()` where the method returns an int on one arm and a str on the other).
+    - `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: CONFLICT 0 (the gate), ERASED 2 -> 0
+      (`classes/11 Queue.dequeue`, `classes/25 Pair.__getitem__`), MATCH rises by the same count. A MATCH drop is a
+      regression to explain. The corpus run generates C in process: run it under `memslot --gb 8`, not bare.
+  Named heavy checks for the integrator, NOT run here: `compile_stdlib.py` (FAILED `U` must not rise),
+  `build_stdlib_dylib.py` (`skip` must not rise), `bootstrap-verify` (stage trees byte-identical).
+  Recommendation: land steps 1-3 and the two-module test in ONE round, because step 1 without step 4 is a miscompile
+  for any importer of an erased method. The `Pair.__getitem__` row is a dunder method reached from subscript syntax
+  (`p[0]`); whether that lowering goes through `emit_methods`' named-method path is NOT yet read, so check it as a
+  separate item in step 3.
