@@ -16475,6 +16475,10 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'obj': 'int64_t',
             'index': 'int64_t',
             'attrs': 'MojoList *',
+            # Names aligned with `index` for a bracket with a positional lead
+            # and keyword items (see fire_compiler.py SubscriptExpr.kw_names);
+            # None otherwise, so it is nullable like `attrs`.
+            'kw_names': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
         }
@@ -16737,7 +16741,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self._field_nested_elem_types.setdefault('FunctionDef', {})['params'] = 'char *'
         self._field_nested_elem_types.setdefault('LambdaExpr', {})['params'] = 'char *'
 
-        self.struct_nullable_container_fields['SubscriptExpr'] = {'attrs'}
+        self.struct_nullable_container_fields['SubscriptExpr'] = {'attrs', 'kw_names'}
         self.struct_nullable_container_fields['IfStmt'] = {'else_body'}
         self.struct_nullable_container_fields['WhileStmt'] = {'else_body'}
         self.struct_nullable_container_fields['ForStmt'] = {'else_body'}
