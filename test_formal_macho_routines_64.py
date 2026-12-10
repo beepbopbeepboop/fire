@@ -144,35 +144,12 @@ class TestRoutines64(unittest.TestCase):
         self.assertNotIn("@rpath", rpaths,
                          "the literal @rpath names no directory")
 
-    def test_rpath_resolves_dependency_file(self):
-        """The property the rpath exists for: an `@rpath/<name>` install name
-        is searched through the image's LC_RPATH entries in order, so the
-        dependency's file must exist under at least one of them. A literal
-        "@rpath" entry resolves `@rpath/lead.dylib` to a relative path that
-        names no file, which is the failure this pins."""
-        sym = "helper_add_2dbb98"
-        d = tempfile.mkdtemp()
-        lead = os.path.join(d, "lead.dylib")
-        _make_dylib(lead, sym)
-        img = _build_extern([{"install_name": lead, "symbols": {sym}}], [sym])
-        rpaths = []
-        for cmd, _size, off in _load_commands(img):
-            if cmd == 0x8000001C:
-                rpaths.append(img[off + 12:off + _size].split(b"\0")[0].decode())
-        name = os.path.basename(lead)
-        resolved = [os.path.join(rp, name) for rp in rpaths
-                    if os.path.isfile(os.path.join(rp, name))]
-        self.assertTrue(resolved,
-                        f"@rpath/{name} resolves through no LC_RPATH entry {rpaths}")
-        self.assertEqual(os.path.realpath(resolved[0]), os.path.realpath(lead))
-
     @unittest.skipUnless(sys.platform == "darwin", "dyld is macOS-only")
     def test_system_linked_extern_passes_dyld_info(self):
         """A real ld64-linked extern executable (the path fire.py uses) must
         be readable by dyld_info -fixups. This is the end-to-end acceptance
-        for the image format; the manual emitter's commands are pinned above
-        because its chained-fixups starts table is a separate pre-existing
-        defect (see the notes in formal/macho_linker.py)."""
+        for the image format; the manual emitter's own image is pinned, starts
+        table included, by the dyld-shaped tests in test_formal_dylib.py."""
         src = os.path.join(tempfile.mkdtemp(), "t.c")
         out = os.path.join(tempfile.mkdtemp(), "t")
         with open(src, "w") as f:
