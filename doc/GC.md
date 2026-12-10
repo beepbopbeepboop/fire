@@ -80,3 +80,9 @@ treatment of long-lived AST data. Limits: conservative (no compaction); interior
 `[ptr, ptr+size)`; single-threaded; macOS only (dyld image walk, `pthread_get_stackaddr_np`); standalone
 coroutine tests get weak libc fallbacks (`MOJO_GC_WEAK_FALLBACK`) and so never collect; `strdup` is
 redirected only inside `fire_runtime.c`.
+
+## Per-module build as the debugging loop (2026-12-10)
+
+Debug a self-host divergence on ONE module, not the closure: `fire.py dylib <file.py>` compiles a
+single module in seconds (CAS-cached) and shows its own gcc errors. All 90 closure modules build
+this way; run them six at a time, never through the serial `fire.py dylib <all files>`.
