@@ -3730,7 +3730,7 @@ _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
 class ClosureLoader:
     """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/mid/GIR_type_solver.md, 2.3).
+    (bugs/GIR_type_solver.md, 2.3).
 
     It returns the file `_compile_imported_module` compiles for `ref`: the first
     existing candidate of `_module_candidate_paths_from`, the same lookup the compile

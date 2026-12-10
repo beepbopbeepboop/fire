@@ -1181,28 +1181,6 @@ void mojo_print_init(void) {
 }
 #endif
 
-/* A `str` carries its NUL character as the two bytes C0 80 (modified UTF-8:
- * an overlong encoding no valid UTF-8 text produces, so it cannot collide
- * with real text). The compiled literal emitter writes it that way
- * (`mojo/middle/types.py` `_c_escape`), and every byte-to-output path must
- * turn it back into one 0x00 byte: the `char *` ABI keeps its terminator
- * because the pair has no 0 byte in it. Writes the first n bytes of s. */
-static void mojo_str_put_n(FILE *f, const char *s, size_t n)
-{
-    size_t run = 0;
-    for (size_t i = 0; i < n; i++) {
-        if ((unsigned char)s[i] == 0xC0 && i + 1 < n && (unsigned char)s[i + 1] == 0x80) {
-            if (run) fwrite(s + i - run, 1, run, f);
-            run = 0;
-            fputc(0, f);
-            i++;
-        } else {
-            run++;
-        }
-    }
-    if (run) fwrite(s + n - run, 1, run, f);
-}
-
 void mojo_print(char *str) {
     /* Use printf directly (no Python dependency).
      *
@@ -1233,10 +1211,7 @@ void mojo_print(char *str) {
         fflush(stdout);
         return;
     }
-    {
-        const char *_out = str ? str : "None";
-        mojo_str_put_n(stdout, _out, strlen(_out));
-    }
+    printf("%s", str ? str : "None");
     fflush(stdout);
 }
 
@@ -1249,10 +1224,7 @@ void mojo_print(char *str) {
 void mojo_print_stderr(char *str) {
     /* The same NULL-means-None rule as `mojo_print` above, for the same
      * reason: the two are the same statement with a different FILE*. */
-    {
-        const char *_out = str ? str : "None";
-        mojo_str_put_n(stderr, _out, strlen(_out));
-    }
+    fprintf(stderr, "%s", str ? str : "None");
     fflush(stderr);
 }
 
@@ -7271,7 +7243,7 @@ int mojo_str_contains(char *haystack, char *needle)
 }
 
 char mojo_str_char_at(MojoStr *s, int64_t i) { return s->data[i < 0 ? i + s->len : i]; }
-void mojo_str_print(MojoStr *s) { mojo_str_put_n(stdout, s->data, (size_t)s->len); }
+void mojo_str_print(MojoStr *s) { fwrite(s->data, 1, (size_t)s->len, stdout); }
 
 /* ── bytes ──────────────────────────────────────────────────────────────*/
 /* The single MojoBytes allocator, so `readonly` has exactly one default:
@@ -7407,18 +7379,7 @@ MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors)
     MojoCodec codec = mojo_codec_lookup(encoding);
     const unsigned char *p = (const unsigned char *)s;
     int64_t n = (int64_t)strlen(s);
-    if (codec == MOJO_CODEC_UTF8) {
-        /* The UTF-8 bytes of the str, with each NUL character (C0 80, see
-         * mojo_str_put_n) written as the one 0x00 byte it is. */
-        MojoBytes *ub = mojo_bytes_alloc(n);
-        int64_t k = 0;
-        for (int64_t i = 0; i < n; i++) {
-            if (p[i] == 0xC0 && i + 1 < n && p[i + 1] == 0x80) { ub->data[k++] = 0; i++; }
-            else ub->data[k++] = p[i];
-        }
-        ub->len = k;
-        return ub;
-    }
+    if (codec == MOJO_CODEC_UTF8) return mojo_bytes_new_lit(s, n);
     /* ascii and latin-1 both encode one code point to one byte, so the
      * result length is the code-point count. Pass 1 counts it and refuses the
      * first character the codec cannot hold, before anything is allocated. */
@@ -7793,7 +7754,6 @@ static char *_mojo_decode_lenient(const unsigned char *d, int64_t n, int ascii_o
     int64_t i = 0;
     while (i < n) {
         unsigned c = d[i];
-        if (c == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; i++; continue; }
         if (c < 0x80) { s[k++] = (char)c; i++; continue; }
         if (ascii_only) goto bad_one;
         {
@@ -7862,8 +7822,7 @@ char *mojo_bytes_decode(MojoBytes *b, char *encoding, char *errors)
         size_t k = 0;
         for (int64_t i = 0; i < n; i++) {
             unsigned c = b->data[i];
-            if (c == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; }
-            else if (c < 0x80) s[k++] = (char)c;
+            if (c < 0x80) s[k++] = (char)c;
             else { s[k++] = (char)(0xC0 | (c >> 6)); s[k++] = (char)(0x80 | (c & 0x3F)); }
         }
         s[k] = 0;
@@ -7915,15 +7874,9 @@ char *mojo_bytes_decode(MojoBytes *b, char *encoding, char *errors)
             }
         }
     }
-    /* Every 0x00 byte is the NUL character of the str: C0 80 (see
-     * mojo_str_put_n). A raw 0 here would end the string at that byte. */
-    char *s = malloc((size_t)n * 2 + 1);
-    size_t k = 0;
-    for (int64_t i = 0; i < n; i++) {
-        if (b->data[i] == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; }
-        else s[k++] = (char)b->data[i];
-    }
-    s[k] = 0;
+    char *s = malloc((size_t)n + 1);
+    if (n) memcpy(s, b->data, (size_t)n);
+    s[n] = 0;
     return s;
 }
 
@@ -9411,14 +9364,9 @@ char *mojo_char_to_str(char c) {
     return s;
 }
 
-/* chr(0): the NUL character, held as its str encoding C0 80 (see mojo_str_put_n).
- * A one-byte table entry would be an empty string to every `char *` reader. */
-static char _mojo_nul_char[3] = { (char)0xC0, (char)0x80, 0 };
-
 #ifndef NO_CONSTRUCTORS
 static void __attribute__((constructor)) _mojo_register_char_table(void) {
     for (int i = 0; i < 256; i++) mojo_str_register(_mojo_char_tbl[i]);
-    mojo_str_register(_mojo_nul_char);
 }
 #endif
 
@@ -9536,7 +9484,6 @@ char *mojo_chr(int64_t code) {
         mojo_raise_value_error((char *)"chr() arg not in range(0x110000)");
         return mojo_char_to_str(0);  /* unreached */
     }
-    if (code == 0) return _mojo_nul_char;
     return mojo_char_to_str((char)code);
 }
 
@@ -11292,10 +11239,7 @@ int64_t mojo_dict_slot_boxed(MojoDict *d, char *key)
  * spelling (the int-to-key conversion made it), so it stays bare, as CPython's
  * `KeyError: 5` does; any other text is a str key and is repr-quoted, as
  * CPython's `KeyError: 'x'` is. A NULL key is the str-typed None. */
-static void _raise_key_error_owned(char *heap_msg, MojoList *args);
-static MojoList *_key_args_text(const char *key);
-static MojoList *_key_args_str(const char *key);
-static MojoList *_key_args_none(void);
+static void _raise_key_error_owned(char *heap_msg);
 static void _release_key_text(char *s);
 
 /* The owned KeyError message for a missing key given as TEXT: the text itself
@@ -11308,24 +11252,14 @@ static char *_key_error_text_msg(char *key)
 }
 
 static void _raise_key_error_text(char *key)
-{ _raise_key_error_owned(_key_error_text_msg(key), _key_args_text(key)); }
+{ _raise_key_error_owned(_key_error_text_msg(key)); }
 
 /* The KeyError for a missing BYTES key: CPython's `KeyError: b'y'` is
  * `repr(key)`, and mojo_bytes_repr is that repr (NULL is None). Bytes keys
  * live in their own key domain, so they never reach `_raise_key_error_text`,
- * whose str/int provenance test has no answer for them. Its args element is
- * the bytes object itself, copied: `(b'y',)`. */
+ * whose str/int provenance test has no answer for them. */
 static void _raise_key_error_bytes(MojoBytes *key)
-{
-    MojoList *args;
-    if (!key) {
-        args = _key_args_none();
-    } else {
-        args = mojo_list_new();
-        mojo_list_append_kinded_bytes(args, (int64_t)(uintptr_t)mojo_bytes_copy(key));
-    }
-    _raise_key_error_owned(mojo_bytes_repr(key), args);
-}
+{ _raise_key_error_owned(mojo_bytes_repr(key)); }
 
 static _DictSlot *_dict_subscr_slot(MojoDict *d, char *key)
 {
@@ -11398,7 +11332,7 @@ int64_t mojo_dict_get_or_tagged(MojoDict *d, char *key, int64_t dflt)
 static _DictSlot *_dict_subscr_slot_none(MojoDict *d)
 {
     _DictSlot *sl = _dict_lookup_k(d, "", 3);
-    if (!sl) mojo_raise_key_error_none();
+    if (!sl) mojo_raise_key_error((char *)"None");
     return sl;
 }
 
@@ -12368,7 +12302,7 @@ void mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
     if (!mojo_set_contains_struct(s, ptr, hash, type, eq)) {
         if (repr) {
             char *r = ((char *(*)(int64_t))repr)((int64_t)(intptr_t)ptr);
-            if (r) { _raise_key_error_owned(r, _key_args_str(r)); return; }
+            if (r) { _raise_key_error_owned(r); return; }
         }
         char buf[256];
         snprintf(buf, sizeof buf, "%s", type ? type : "struct");
@@ -12661,7 +12595,9 @@ void mojo_set_discard_str(MojoSet *s, char *v)
 void mojo_set_remove_int(MojoSet *s, int64_t v)
 {
     if (!mojo_set_contains_int(s, v)) {
-        mojo_raise_key_error_int(v);
+        char buf[32];
+        snprintf(buf, sizeof buf, "%lld", (long long)v);
+        mojo_raise_key_error(buf);
     }
     mojo_set_discard_int(s, v);
 }
@@ -12674,7 +12610,7 @@ void mojo_set_remove_str(MojoSet *s, char *v)
 
 void mojo_set_remove_none(MojoSet *s)
 {
-    if (!mojo_set_contains_none(s)) mojo_raise_key_error_none();
+    if (!mojo_set_contains_none(s)) mojo_raise_key_error((char *)"None");
     mojo_set_discard_none(s);
 }
 
@@ -12687,9 +12623,8 @@ void mojo_set_remove_word(MojoSet *s, int64_t w)
          * mojo_cstr_or_int_str's contract, because mojo_raise does not return. */
         char *k = mojo_cstr_or_int_str(w);
         char *msg = _key_error_text_msg(k);
-        MojoList *args = _key_args_text(k);   /* copies a str key out of `k` */
         mojo_cstr_or_int_release(w, k);
-        _raise_key_error_owned(msg, args);
+        _raise_key_error_owned(msg);
     }
     mojo_set_discard_word(s, w);
 }
@@ -15185,13 +15120,7 @@ char *mojo_repr_str(char *s) {
     *p++ = quote;
     for (const char *c = s; *c; c++) {
         unsigned char uc = (unsigned char)*c;
-        /* The NUL character of a str is C0 80 (see mojo_str_put_n): CPython
-         * shows it as `\x00`, and the pair is consumed whole. */
-        if (uc == 0xC0 && (unsigned char)c[1] == 0x80) {
-            *p++ = '\\'; *p++ = 'x'; *p++ = '0'; *p++ = '0';
-            c++;
-        }
-        else if (*c == quote || *c == '\\') { *p++ = '\\'; *p++ = *c; }
+        if (*c == quote || *c == '\\') { *p++ = '\\'; *p++ = *c; }
         else if (*c == '\n') { *p++ = '\\'; *p++ = 'n'; }
         else if (*c == '\r') { *p++ = '\\'; *p++ = 'r'; }
         else if (*c == '\t') { *p++ = '\\'; *p++ = 't'; }
@@ -16229,21 +16158,61 @@ int64_t mojo_open_file_ex(char *path, char *mode, char *newline) {
 #endif
 }
 
-/* The builtin `open` as a dynamic-call WORD, i.e. the default of a parameter
- * spelled `_open=open` (Tools/c-analyzer's `read_table`). A compiled
- * generator that takes `_open=open` gets its signature registered so calls by
- * value can bind the other defaults by name (`csv.reader` for `_get_reader`,
- * the tab for `sep`); `_cpp_sig_default_word` refuses to spell a default it
- * does not know, and refusing ONE default used to drop the WHOLE signature,
- * so `_get_reader` arrived as 0 and `read_table` jumped to address 0.
- * `mojo_dyn_call` passes plain functions integer words, so the three
- * positional/keyword values arrive as (path, mode, newline). */
-int64_t mojo_open_default(int64_t path, int64_t mode, int64_t newline)
+/* The builtin `open` as a callable VALUE: the default of a parameter spelled
+ * `_open=open` (Tools/c-analyzer's `read_table`) or `opener=open`, and what a
+ * generator's signature registers for it (`_cpp_sig_default_word`).
+ *
+ * A variadic callable, like csv.reader's (`mojo_csv_reader_vf`), NOT a
+ * fixed-arity C function. A call through a function value reaches it with the
+ * arguments the call site actually wrote (`mojo_fnptr_call_N` and
+ * `mojo_dyn_call` dispatch on the vararg registry, see `mojo_vararg_call_N`),
+ * so `opener(a)` binds only `file` and `_open(p, newline='')` binds `newline`
+ * by its Python name. A fixed three-argument entry point read whatever the
+ * caller left in the `mode` and `newline` registers: `opener(a)` opened the
+ * file with mode `''`. Binding is by Python's own `open()` signature here,
+ * `(file, mode='r', newline=None)`: `file` is the fixed leading parameter,
+ * `mode` may be positional or keyword, `newline` keyword only (the only way
+ * to pass it), and anything else is a TypeError rather than a dropped argument.
+ * The defaults are `mojo_open_file_ex`'s: a NULL mode is "r", a NULL newline
+ * is "not provided". */
+int64_t mojo_open_vf(int64_t path, MojoList *packed, MojoDict *kw)
 {
-    return mojo_open_file_ex((char *)(intptr_t)path,
-                             mode ? (char *)(intptr_t)mode : NULL,
-                             newline ? (char *)(intptr_t)newline : NULL);
+    int64_t np = packed ? mojo_list_len(packed) : 0;
+    int has_mode_kw = kw && mojo_dict_contains(kw, (char *)"mode");
+    int has_nl_kw = kw && mojo_dict_contains(kw, (char *)"newline");
+    int64_t n_kw = kw ? mojo_dict_len(kw) : 0;
+    if (np > 1) {
+        mojo_raise_type_error((char *)"open() takes at most 2 positional arguments (file, mode)");
+        return 0;
+    }
+    if (n_kw > (int64_t)has_mode_kw + has_nl_kw) {
+        mojo_raise_type_error((char *)"open() got an unexpected keyword argument (expected 'mode' or 'newline')");
+        return 0;
+    }
+    if (np == 1 && has_mode_kw) {
+        mojo_raise_type_error((char *)"open() got multiple values for argument 'mode'");
+        return 0;
+    }
+    char *mode = np == 1 ? (char *)(intptr_t)mojo_list_get_int(packed, 0)
+               : has_mode_kw ? (char *)(intptr_t)mojo_dict_get_int(kw, (char *)"mode")
+               : NULL;
+    char *newline = has_nl_kw ? (char *)(intptr_t)mojo_dict_get_int(kw, (char *)"newline") : NULL;
+    return mojo_open_file_ex((char *)(intptr_t)path, mode, newline);
 }
+
+/* The word `open` is registered under: a data symbol holding the vararg
+ * callable, as `mojo_csv_reader_w` is for csv.reader. */
+static MojoVarargFn *_open_vfn = 0;
+void *mojo_open_w = 0;
+#ifndef NO_CONSTRUCTORS
+__attribute__((constructor)) static void _mojo_open_init(void)
+{
+    if (!_open_vfn) {
+        _open_vfn = mojo_vararg_fn_new((void *)mojo_open_vf, 0, 1, 1, 0);
+    }
+    mojo_open_w = (void *)_open_vfn;
+}
+#endif
 
 /* ── REPL and utility functions ──────────────────────────────────────*/
 
@@ -17447,95 +17416,32 @@ void mojo_raise_attribute_error(char *attr) {
  * Raised by mojo_str_format_dict on a missing key, matching real Python's
  * dict-keyed %-formatting. */
 
-/* KeyError's two spellings of one key. CPython keeps them apart:
- * `str(KeyError(k))` is repr(k), and `KeyError(k).args` is `(k,)` with the key
- * itself. So every raise builds an args LIST holding the key as the key's own
- * type (an int, None, or the str text), and a message that is the repr. Both
- * ride in one exc-text block (mojo_exc_text_new), which is what a handler's
- * `e` binds and what `e.args` reads back from.
- *
- * The args builders below each return a fresh list the caller hands to
- * _raise_key_error_owned. A text element is COPIED: the key it came from is
- * usually a transient the caller frees after the raise, and mojo_raise never
- * returns to free it, so the copy has to be taken here. */
-static MojoList *_key_args_none(void) {
-    MojoList *l = mojo_list_new();
-    mojo_list_append_kinded_none(l);
-    return l;
-}
-
-static MojoList *_key_args_int(int64_t v) {
-    MojoList *l = mojo_list_new();
-    mojo_list_append_kinded_int(l, v);
-    return l;
-}
-
-static MojoList *_key_args_str(const char *key) {
-    if (!key) return _key_args_none();
-    MojoList *l = mojo_list_new();
-    mojo_list_append_str(l, mojo_str_dup_registered((char *)key));
-    return l;
-}
-
-/* The args for a key given as TEXT: a pool block that `_key_is_int_text` /
- * `_key_is_bool_text` names is an integer (or bool) key, and anything else is
- * a str key. A bool key keeps its bool, so `(True,)` is not `(1,)`. */
-static MojoList *_key_args_text(const char *key) {
-    int64_t iv;
-    if (key && _key_is_bool_text(key) && _canon_int(key, &iv)) {
-        MojoList *l = mojo_list_new();
-        mojo_list_append_kinded_bool(l, iv);
-        return l;
-    }
-    if (key && _key_is_int_text(key) && _canon_int(key, &iv)) return _key_args_int(iv);
-    return _key_args_str(key);
-}
-
-/* The one KeyError raise: `heap_msg` is the message (owned here, copied into
- * the exception block and freed), and `args` the args list (owned by the
- * block from here on). Every spelling below ends here, so the tag and the
- * slot-sets cannot drift between them. */
-static void _raise_key_error_owned(char *heap_msg, MojoList *args) {
-    char *obj = mojo_exc_text_new(_MOJO_EXC_TAG_KEYERROR, heap_msg, args);
-    free(heap_msg);
+/* The one KeyError raise: `heap_msg` is the exception's message, owned by the
+ * exception from here on. Both spellings below end here, so the tag and the
+ * three set-calls cannot drift between them. */
+static void _raise_key_error_owned(char *heap_msg) {
     mojo_exc_type_set(_MOJO_EXC_TAG_KEYERROR);
-    mojo_exc_msg_set(obj);
-    mojo_exc_obj_set(obj);
+    mojo_exc_msg_set(heap_msg);
+    mojo_exc_obj_set(heap_msg);
     mojo_raise();
 }
 
-/* The message is `key` AS GIVEN: the caller has already spelled it (a struct's
- * type name, a stack-spelled int). Its args element is the key's text, or the
- * int/bool when the text is a pool block the int-key conversion produced. An
- * int key the caller holds as an int64 should use mojo_raise_key_error_int,
- * and a None key mojo_raise_key_error_none, so the args are typed. A str key
- * must go through mojo_raise_key_error_str, which is CPython's repr. */
+/* The message is `key` AS GIVEN: the caller has already spelled it (an int's
+ * decimal, a None, a struct's type name). A str key must go through
+ * mojo_raise_key_error_str instead, which is CPython's repr. */
 void mojo_raise_key_error(char *key) {
     char msg[256];
     snprintf(msg, sizeof msg, "%s", key ? key : "?");
-    _raise_key_error_owned(strdup(msg), _key_args_text(key));
-}
-
-/* `KeyError: <v>` for an INT key: the message is the decimal, and the args
- * element is the int itself, so `e.args` is `(7,)`. */
-void mojo_raise_key_error_int(int64_t v) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%lld", (long long)v);
-    _raise_key_error_owned(strdup(buf), _key_args_int(v));
-}
-
-/* `KeyError: None` for the None key: the args element is None, not "None". */
-void mojo_raise_key_error_none(void) {
-    _raise_key_error_owned(strdup("None"), _key_args_none());
+    _raise_key_error_owned(strdup(msg));
 }
 
 /* `KeyError` for a missing STR key. CPython's `str(KeyError(k))` is `repr(k)`,
  * so the message is the key quoted and escaped by mojo_repr_str (the same
- * repr() the rest of the runtime uses), with no 256-byte truncation, and the
- * args element is the key unquoted. A NULL key is the str-typed None. */
+ * repr() the rest of the runtime uses), with no 256-byte truncation. A NULL
+ * key is the str-typed None, whose repr is `None`. */
 void mojo_raise_key_error_str(char *key) {
-    if (!key) { mojo_raise_key_error_none(); return; }
-    _raise_key_error_owned(mojo_repr_str(key), _key_args_str(key));
+    if (!key) { mojo_raise_key_error((char *)"None"); return; }
+    _raise_key_error_owned(mojo_repr_str(key));
 }
 
 /* `NameError: name '<name>' is not defined` -- the same typed mechanism as
@@ -23528,7 +23434,7 @@ int64_t mojo_dict_subscript_int_kw(MojoDict *d, int64_t kw)
         return v;
     }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return sl->val;
 }
 
@@ -23542,7 +23448,7 @@ int64_t mojo_dict_subscript_boxed_kw(MojoDict *d, int64_t kw)
         return v;
     }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return _dict_slot_boxed(sl);
 }
 
@@ -23556,7 +23462,7 @@ double mojo_dict_subscript_double_kw(MojoDict *d, int64_t kw)
         return v;
     }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     double v;
     memcpy(&v, &sl->val, sizeof(v));
     return v;
@@ -23572,7 +23478,7 @@ char *mojo_dict_subscript_str_kw(MojoDict *d, int64_t kw)
         return v;
     }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return (char *)(uintptr_t)sl->val;
 }
 
@@ -23628,7 +23534,7 @@ int64_t mojo_dict_subscript_tagged_kw(MojoDict *d, int64_t kw)
         return v;
     }
     _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) mojo_raise_key_error_int(iw);
+    if (!sl) mojo_raise_key_error(mojo_str_from_int(iw));
     return _dict_slot_tagged(sl);
 }
 
@@ -23812,11 +23718,11 @@ void mojo_dict_del_item_kw(MojoDict *d, int64_t kw)
         mojo_dict_key_free(ck);
         return;
     }
-    if (!d) { mojo_raise_key_error_int(iw); return; }
+    if (!d) { mojo_raise_key_error(mojo_str_from_int(iw)); return; }
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
     _DictSlot *sl = _dict_lookup_ik(d, iw);
-    if (!sl) { mojo_raise_key_error_int(iw); return; }
+    if (!sl) { mojo_raise_key_error(mojo_str_from_int(iw)); return; }
     _dict_remove_slot(d, sl);
 }
 /* The same two steps as mojo_dict_pop_double, over whichever key DOMAIN the

@@ -38,7 +38,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_names
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.calls_shared import _variadic_param_shape
+from mojo.middle.calls_shared import _variadic_param_shape, _RUNTIME_CALLABLE_VALUES
 import mojo.ir.build as build
 from mojo.middle.types import _FOREIGN_CALLABLES
 import mojo.middle.solvers as gimple_solvers
@@ -1282,15 +1282,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_str_word_locals = gcc_._cpp_str_word_polymorphic_locals(gen, fn, param_ctypes)
     # Locals of this unit that hold a TAGGED word (a generator's boxed slot
     # bound by a for loop or `x = next(g)`); see cpp_core._cpp_is_tagged_word_expr.
-    # Parameters the caller passes as DYNAMIC words (`_mojo_dynamic_params`, see
-    # `coro._lower_escaping_generators`): an escaping generator's captured name
-    # or an unannotated parameter no single call-site kind describes. A bool,
-    # float or str argument arrives boxed, and the word is only read back as its value by
-    # `mojo_repr_boxed` -- a `%lld` of the word prints `False` as `0`. So they
-    # are tagged exactly like a for-loop/`next()` local (see
-    # cpp_core._cpp_is_tagged_word_expr). `mojo_repr_boxed` renders a plain int
-    # word as itself, so an int argument prints as before.
-    gen._cpp_tagged_word_names = set(getattr(fn, '_mojo_dynamic_params', ()) or ())
+    gen._cpp_tagged_word_names = set()
     # Locals of this unit that hold a STRUCT-tagged word (name -> struct names of
     # its boxes), and the narrowing a `case C():` match puts in force for its body
     # (name -> C). See cpp_core._cpp_mark_struct_tagged_word / cpp_async._cpp_match_stmt.
@@ -2015,19 +2007,16 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False,
     return None
 
 
-_RUNTIME_CALLABLE_WORDS = {
-    'os.walk': 'mojo_os_walk_w',
-    'glob.glob': 'mojo_glob_w',
-    'glob.iglob': 'mojo_glob_w',
-    'csv.reader': 'mojo_csv_reader_w',
-}
+#: `module.attr` callables as function VALUES: the same table calls_shared
+#: keeps for every other lowering, not a second copy of it.
+_RUNTIME_CALLABLE_WORDS = _RUNTIME_CALLABLE_VALUES
 
-#: Builtins that can be a parameter DEFAULT and have a runtime entry point
-#: taking the arguments `mojo_dyn_call` passes a plain function (integer
-#: words). `open` is the real one: `_open=open` in Tools/c-analyzer's
-#: `read_table`.
+#: Builtins that can be a parameter DEFAULT and have a runtime callable VALUE.
+#: `open` is the real one: `_open=open` in Tools/c-analyzer's `read_table`,
+#: and `opener=open`. Its word is a variadic callable (`mojo_open_w`), so a
+#: call through the value binds `open`'s arguments by its own signature.
 _BUILTIN_DEFAULT_WORDS = {
-    'open': 'mojo_open_default',
+    'open': 'mojo_open_w',
 }
 
 

@@ -1283,13 +1283,9 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         return '_Bool'
     if isinstance(e, StringLiteral):
         return 'char *'
-    # `self.<field>` is resolved from the receiver's own field table, and
-    # must be decided HERE, before the module-global arm below: that arm
-    # matches ANY `<name>.<attr>` read, so with `module_global_types` threaded
-    # (every cpp unit passes it) it answered None for `self.thing` before
-    # self_fields was ever consulted, refusing `async def __aenter__(self):
-    # return self.thing` (Lib/contextlib.py's aclosing/nullcontext) even
-    # though the field's type was known.
+    if isinstance(e, MemberExpr) and module_global_types is not None \
+            and isinstance(e.obj, IdentExpr):
+        return module_global_types.get(f"{e.obj.name}.{e.member}")
     if isinstance(e, MemberExpr) and isinstance(e.obj, IdentExpr) and (e.obj.name == 'self'):
         if self_fields is None:
             return None
@@ -1299,9 +1295,6 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if _is_known_struct_ptr_ctype(ft, known_structs):
             return ft
         return None
-    if isinstance(e, MemberExpr) and module_global_types is not None \
-            and isinstance(e.obj, IdentExpr):
-        return module_global_types.get(f"{e.obj.name}.{e.member}")
     if isinstance(e, IdentExpr):
         if e.name in ('None', 'True', 'False'):
             return 'int64_t'

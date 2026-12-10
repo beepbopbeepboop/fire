@@ -35,15 +35,13 @@ def _fixture_record(stem="wide_expr"):
         "lean_version": "Lean (version 4.32.2)",
         "mem_limit_mb": 8192,
         "ran_at": "2026-11-23T00:00:00+00:00",
-        "text_sha256": "0" * 64,
     }
 
 
 class TestMeasureProofPeaksSchema(unittest.TestCase):
 
-    def test_stems_are_the_three_memory_ceiling_proofs_and_the_bridge_proof(self):
-        self.assertEqual(M.X86_STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
-        self.assertEqual(M.STEMS, M.X86_STEMS + ("bigbody_proof",))
+    def test_stems_are_the_three_memory_ceiling_proofs(self):
+        self.assertEqual(M.STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
 
     def test_dry_run_subprocess_exits_zero_with_m8192_per_stem(self):
         p = subprocess.run([sys.executable, HARNESS, "--dry-run"],
@@ -168,34 +166,14 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
     def test_schema_rejects_bad_records(self):
         bad = {
             "missing field": {k: v for k, v in _fixture_record().items() if k != "ran_at"},
-            "missing fingerprint": {k: v for k, v in _fixture_record().items()
-                                    if k != "text_sha256"},
             "negative peak": dict(_fixture_record(), peak_rss_mb=-1),
             "float peak": dict(_fixture_record(), peak_rss_mb=1.5),
             "wrong ceiling": dict(_fixture_record(), mem_limit_mb=6144),
             "wrong stem": dict(_fixture_record(), stem="wide_recv"),
-            "malformed fingerprint": dict(_fixture_record(), text_sha256="nope"),
         }
         for label, rec in bad.items():
             with self.subTest(label), self.assertRaises(ValueError):
                 M.validate_record("wide_expr", rec)
-
-    def test_fingerprint_is_the_sha256_of_the_measured_text(self):
-        """The record's fingerprint is the text's sha256, and changes with it.
-
-        Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1 -- a record
-        used to carry only `ran_at`, the time it was WRITTEN, while the proof
-        text is generated when the run STARTS; a run that straddled a text
-        change recorded a stale peak that passed the freshness check. The
-        fingerprint ties the peak to the exact text measured.
-        """
-        import hashlib
-        text = "theorem t : 1 = 1 := by rfl\n"
-        self.assertEqual(M.text_sha256(text),
-                         hashlib.sha256(text.encode("utf-8")).hexdigest())
-        self.assertNotEqual(M.text_sha256(text), M.text_sha256(text + " "))
-        rec = dict(_fixture_record(), text_sha256=M.text_sha256(text))
-        M.validate_record("wide_expr", rec)
 
     def test_killed_or_refused_stem_keeps_its_returncode(self):
         # A ceiling kill or a Lean refusal is a real record, not a dropped one:

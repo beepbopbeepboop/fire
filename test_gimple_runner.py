@@ -5034,131 +5034,6 @@ def main():
 main()
 """, "/t/d/abc.c\nTrue\n", filename='joinword.py')
 
-    # ROOT CAUSE (symptom: `os.path.join(self.attr, f"...")` dropped its first
-    # operand when `self.attr` was None-initialised and later bound to a str):
-    # `self.x = None` in `__init__` stored the shared None BOX into a field
-    # whose other store is a reference, while the field's `is None` test
-    # compared it with the NULL word (`mojo_box_word(None)` == 0). So the test
-    # was False after the field was bound, and `os.path.join` then read the
-    # box's bytes as a path. Stage 5c rule 1: a refs-only field stores None as
-    # the NULL word. Both spellings below must agree with CPython.
-    test_gimple_stdout("gimple_none_attribute_later_bound_to_str_literal", """\
-class J:
-    def __init__(self):
-        self.name = None
-    def go(self) -> bool:
-        if self.name is None:
-            self.name = "/t/d"
-        print(self.name)
-        print(self.name is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='nonefield.py')
-
-    test_gimple_stdout("gimple_none_field_identity_after_str_store_in_method", """\
-class K:
-    def __init__(self):
-        self.tag = None
-    def set_tag(self):
-        self.tag = "t"
-
-def main():
-    k = K()
-    print(k.tag is None)
-    k.set_tag()
-    print(k.tag, k.tag is None, k.tag is not None)
-main()
-""", "True\nt False True\n", filename='nonefield2.py')
-
-    # The GENERAL form of the arm above: a field's references-only class can
-    # come from a call RESULT, not only from a literal. `make` returns `str`,
-    # so its C return type (`char *`) proves the store is a reference. This
-    # went `unknown` before `value_class_of` read the callee's return type, so
-    # the field kept the None box and `self.p is None` was False -- the same
-    # wrong answer that made `os.path.join(self.attr, ...)` emit a control
-    # byte.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_str_call", """\
-def make(a: str, b: str) -> str:
-    return a + "/" + b
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = make("/t", "d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='callfield.py')
-
-    # `os.path.normpath` / `abspath` / `realpath` are the other `os.path`
-    # members `mojo.middle.exprtypes` types as `char *`; the references-only
-    # arm must know them too, or a field bound from one keeps the None box.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_normpath", """\
-import os
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = os.path.normpath("/t/./d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='normpathfield.py')
-
-    # An ANNOTATED parameter has no call-site observation (the annotation is
-    # the representation decision), so a `self.<f> = <param>` store used to be
-    # `unknown`: with `v: str` the field then stored the None BOX and
-    # `self.name is None` was False after `__init__`.
-    test_gimple_stdout("gimple_none_field_identity_after_param_store", """\
-class K:
-    def __init__(self):
-        self.name = None
-    def set_name(self, v: str):
-        self.name = v
-
-def main():
-    k = K()
-    print(k.name is None, k.name is not None)
-    k.set_name("abc")
-    print(k.name is None, k.name is not None)
-main()
-""", "True False\nFalse True\n", filename='paramstore.py')
-
-    # The scalar half of the same annotation arm: `v: int` proves a scalar
-    # store, so None beside it must be the BOX (rule 2), not the NULL word.
-    test_gimple_stdout("gimple_none_field_identity_after_annotated_int_param", """\
-class C:
-    def __init__(self):
-        self.n = None
-    def set(self, v: int):
-        self.n = v
-
-def main():
-    c = C()
-    print(c.n is None)
-    c.set(5)
-    print(c.n, c.n is None)
-main()
-""", "True\n5 False\n", filename='intparam.py')
-
     # Unpacking `(list, list, dict)` returned by a call read each slot with
     # `mojo_list_get_boxed`, which boxed the list slots: `out` then pointed at a
     # box header and the first `for s in out` crashed (the self-hosted compiler
@@ -17260,7 +17135,6 @@ def main():
                   test_and_chain_with_a_bool_call_on_a_class_defined_later,
                   test_repr_of_struct_union_return_results_and_their_list,
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
-                  test_struct_union_word_is_none_matches_cpython,
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
@@ -17408,35 +17282,6 @@ def main():
     g(kept)
     print(kept[0] + "|" + kept[1])
 """, "a|a\n")
-
-    # The float spellings `Double` and `Float` were absent from the scalar
-    # type table (`mojo/middle/types.py::_TYPE_MAP`), so they resolved to the
-    # int64 word: a `List[Double]` filled only from a callee read its doubles
-    # back as integer bit patterns (`9225623836668461056` is 2.5's bits), and
-    # scalar `Double` arithmetic was integer arithmetic (`2.5 * 2.0` printed
-    # 4). `Float64`/`Float32`/`float` were always correct.
-    test_gimple_stdout("gimple_list_double_elem_callee_filled", """\
-def fill(k: List[Double]):
-    k.append(2.5)
-
-def main():
-    var ds: List[Double] = []
-    fill(ds)
-    fill(ds)
-    print(ds[0] + ds[1])
-""", "5.0\n")
-
-    test_gimple_stdout("gimple_scalar_double_and_float_are_floats", """\
-def half(x: Double) -> Double:
-    return x / 2.0
-
-def main():
-    var a: Double = 2.5
-    print(a * 2.0)
-    print(half(a))
-    var f: Float = 3.0
-    print(f + 0.5)
-""", "5.0\n1.25\n3.5\n")
 
     test_gimple_matches_cpython("gimple_python_unpack_length_raises_value_error", """\
 def pair(text):
@@ -19487,63 +19332,6 @@ main()
 """)
 
 
-def test_struct_union_word_is_none_matches_cpython():
-    """`r = self.pick(k)` where `pick` is a METHOD returning one of several
-    unrelated struct types or `None`: the return slot is a word marked
-    struct-union, and its `None` arm is the SHARED NONE BOX (`mojo_box_none()`),
-    not the bare word 0. The local that binds a method call result keeps that
-    box (`r = _t1` in the generated C), so the identity lowering -- which
-    unboxed only the `None` LITERAL to 0 -- compared `r` with 0, answered all
-    four None tests backwards for the None arm (`r is None` False, `r is not
-    None` True, `r == None` False, `r != None` True), and appended a spurious
-    `None` element to a list built from such a call. Real: the compiled parser
-    appended a spurious `None` node to its statement list
-    (`gimple_parser_shaped_node_list_none_returns`). `_lbt_boxed_none_compare`
-    now takes a struct-union word the same way it takes a MAYBE_NONE one: the
-    answer is the box's kind (`mojo_word_is_none`)."""
-    test_gimple_matches_cpython("gimple_struct_union_word_is_none", """\
-from dataclasses import dataclass
-
-@dataclass
-class Pos:
-    line: int
-
-@dataclass
-class Tok:
-    text: str
-
-class P:
-    def __init__(self):
-        self.n = 0
-    def pick(self, kind):
-        if kind == 0:
-            return Pos(1)
-        if kind == 1:
-            return Tok('t')
-        return None
-    def probe(self, kind):
-        r = self.pick(kind)
-        print(r is None, r is not None, r == None, r != None)
-        if r is None:
-            print('none arm')
-        else:
-            print('struct arm')
-
-def main():
-    p = P()
-    p.probe(0)
-    p.probe(1)
-    p.probe(2)
-    r = p.pick(2)
-    if r is None:
-        print('skipped the None arm')
-    if p.pick(0) is not None:
-        print('kept the struct arm')
-
-main()
-""")
-
-
 def test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy():
     """`def reg(info): ... elif isinstance(info, dict): info = dict(info);
     info['return_type']` -- a parameter the compiler cannot type is an `int64_t`
@@ -19886,25 +19674,6 @@ def main():
 
 main()
 """)
-
-
-def test_generator_over_sorted_dict_keys_is_string_typed():
-    """The minimal dict-key shape, on its own: `list(p for p in sorted(d))`
-    over a dict's keys printed the keys' pointer decimals
-    (`[4322308320, 4322308352]`) instead of `['x', 'y']`.
-
-    The genexp body is synthesized as a module-level generator that captures
-    `d`, so `d`'s dict-ness reaches it only through the container half of the
-    call-site contract (`_CALLSITE_PARAM_CONTAINERS`). That entry must type
-    `p` as the key kind, not be shadowed by the bare `'dict'` scalar kind the
-    call-site table may already hold for `d`."""
-    test_gimple_stdout("gimple_generator_sorted_dict_keys_string", """\
-def main():
-    texts = {"x": "1", "y": "2"}
-    print(list(p for p in sorted(texts)))
-
-main()
-""", "['x', 'y']\n")
 
 
 def test_for_loop_over_plain_function_returning_a_generator():
@@ -21764,10 +21533,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_generator_string_value_slot_over_inline_sorted()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_generator_over_sorted_dict_keys_is_string_typed()
     except Exception as e:
         print(f"ERR: {e}")
     try:

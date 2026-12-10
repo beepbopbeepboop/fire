@@ -31,7 +31,6 @@ from fire_compiler import (
     _as_str, _pair_key,
 )
 import regex_compile
-import ownership_destruct
 import mlir
 # Direct imports of fire_compiler's target helpers (not `gimple_ctypes.X`): the
 # re-export is invisible to the self-hosted call lowering while this module is
@@ -3240,20 +3239,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     and gimple_ctypes.TypeLattice.is_word(field_type)
                     and _mixed_target):
                 v, vtype = ginf.box_word_value(gen, node.value, vtype, v)
-            elif (ginf.is_none_literal_node(node.value)
-                    and gimple_ctypes.TypeLattice.is_word(field_type)
-                    and ginf.field_value_class(
-                        gen, struct_name, node.target.member, 0) == 'refs'):
-                # Stage 5c rule 1: a REFS-ONLY field (every non-None store is
-                # a reference) represents None as the bare NULL word, because
-                # a live reference is never 0. The read side already spells
-                # that word as None (`_lower_MemberExpr`'s `refs_none` mark)
-                # and the `is None` test compares it with `0`; storing the
-                # shared None box here instead made `self.x is None` False
-                # after `self.x = None` and `self.x = "..."` in a method
-                # (`__init__` / `go` pattern), so the first `os.path.join`
-                # ran on the box's bytes.
-                v, vtype = '0', 'int64_t'
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
             # BUG CODEGEN_fw_provenance_struct_fields: the field-store hook —
@@ -5298,13 +5283,6 @@ def _gen_stmt_IfStmt(gen, node):
         return gen._gen_stmt_ComptimeIfStmt(node)
     # Handle pattern match if: if case pattern = value:
     cond = node.condition
-    # Fresh-operand snapshot for the post-truthiness free after the common
-    # `_ensure_bool_cond` below: set ONLY on the plain (non-pattern) path,
-    # so a pattern binding -- which re-reads the value into the arm body --
-    # is never freed out from under that body.
-    _truth_node = None
-    _truth_val = ''
-    _truth_type = ''
     if type(cond).__name__ == 'MatchCaseIf' or getattr(getattr(cond, '__class__', None), '__name__', '') == 'MatchCaseIf':
         try:
             pattern = cond.pattern
@@ -5547,14 +5525,7 @@ def _gen_stmt_IfStmt(gen, node):
             pass
     else:
         cond_type, cond_v = gen.lower_expr(node.condition)
-        _truth_node = node.condition
-        _truth_val = cond_v
-        _truth_type = cond_type
     cond_v  = gen._ensure_bool_cond(cond_type, cond_v)
-    if _truth_node is not None:
-        # The truthiness read is emitted; a fresh condition temp's only
-        # consumer was that read, so it is freed here, before the branch.
-        ginf.free_fresh_read_operand(gen, _truth_node, _truth_type, _truth_val)
     bb_true     = gen._new_bb()
     bb_merge    = gen._new_bb()
     # Explicit length tests, NOT `bool(node.elifs or node.else_body)` — an
@@ -5617,9 +5588,7 @@ def _gen_stmt_IfStmt(gen, node):
         # truthiness test (`if (result_var)`), treating the empty string ""
         # as truthy and emitting `  = call (...)` with an empty LHS (the
         # list_ops/list_append corruption).
-        _ec_val0 = ev
         ev = gen._ensure_bool_cond(ec_t, ev)
-        ginf.free_fresh_read_operand(gen, ec, ec_t, _ec_val0)
         gen._cond_goto(f"{ev}", next_true, f"{next_false}")
         gen._emit_label(next_true)
         _elif_narrowed = gen._apply_isinstance_narrowings(ec)
@@ -6465,12 +6434,7 @@ def _gen_stmt_WhileStmt(gen, node):
     gen._goto(bb_cond)
     gen._emit_label(bb_cond)
     cond_type, cond_v = gen.lower_expr(node.condition)
-    _cond_val0 = cond_v
     cond_v = gen._ensure_bool_cond(cond_type, cond_v)
-    # Freed behind the truthiness read, in the condition block itself: the
-    # loop jumps back to bb_cond, so each iteration's fresh temp is freed
-    # by its own iteration's free.
-    ginf.free_fresh_read_operand(gen, node.condition, cond_type, _cond_val0)
     gen._cond_goto(f"{cond_v}", bb_body, bb_after)
     gen._loop_depth += 1
     gen._emit_label(bb_body, f'count(guessed_local({10 ** gen._loop_depth}))')
@@ -7444,20 +7408,12 @@ def _gen_stmt_ExprStmt(gen, node):
 
         # Handle keyword arguments for regular function calls
         kwargs = getattr(node.value, 'kwargs', []) or []
-        # The keyword NAMES go through the same same-module `str` view the
-        # value-receiving path uses (`_lower_named_call`'s `kwarg_dict` build,
-        # emit_calls `_ggc_as_str`). Without it a name keeps the erased word
-        # type the self-hosted compiled path gives a `(str, Expr)` tuple
-        # element, so `'b' in kwarg_dict` misses in the padding loop below,
-        # `b`'s default lands in its slot, and `my_func(x, b=20)` as a bare
-        # statement passes 10 instead of 20 (funcs/26_kwargs_sorted_items).
-        kwarg_dict = {ggc._ggc_as_str(kname): gen.lower_expr(kexpr)
-                      for kname, kexpr in kwargs}
+        kwarg_dict = {kname: gen.lower_expr(kexpr) for kname, kexpr in kwargs}
         # The ORIGINAL nodes, for the same reason the value-receiving call
         # path keeps them: `None`/`False`/a container lower to words the C
         # type cannot distinguish, and `_pack_kwargs_dict` needs the
         # expression to pick the kind-aware setter.
-        _kwarg_exprs = {ggc._ggc_as_str(kname): kexpr for kname, kexpr in kwargs}
+        _kwarg_exprs = {kname: kexpr for kname, kexpr in kwargs}
 
         # `def f(fixed, *args, trailing_kwonly=default, ...)` called as
         # a bare, value-discarding statement (e.g. importlib/_bootstrap.
@@ -7676,10 +7632,6 @@ def _gen_stmt_ExprStmt(gen, node):
             _stmt_arg_nodes = (node.value.args
                                if len(node.value.args) == len(arg_pairs) else None)
             gen._emit_call(ret_type, '', fname, arg_pairs, _stmt_arg_nodes)
-            # The bare-statement twin of `_lower_named_call`'s free: a fresh
-            # argument of a non-escaping parameter of this unit's local def
-            # is owed a free once the call has returned.
-            _ec_stmt._free_fresh_args_of_local_call(gen, raw_name, fname, node.value, arg_pairs)
     else:
         _free_discarded_call_result(gen, node.value,
                                     gen.lower_expr(node.value))
@@ -8256,7 +8208,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if not _exc_obj_bound and _box_dest is None \
                 and bind_name in gen._exc_free_names:
             _exc_free_ptr = bound
-    elif ownership_destruct.exc_handler_key(handler) in gen._exc_free_bare:
+    elif id(handler) in gen._exc_free_bare:
         # A nameless handler (bare `except:` / typed with no `as`) the
         # analysis cleared (analyze_bare_exc_handlers): capture the live
         # exception object now, at handler entry, so the fall-through free

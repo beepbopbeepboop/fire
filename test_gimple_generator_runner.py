@@ -1991,6 +1991,60 @@ main()
         src,
         "`with <context manager> as <name>:` over a manager")
 
+def _regression_callable_open_default_arity():
+    # `opener=open` is a callable DEFAULT, and a call through the parameter
+    # is a call through a function VALUE: `mojo_fnptr_call_N` dispatches on
+    # the call's own positional count. The default used to be a fixed
+    # three-argument C entry point, so `opener(a)` opened the file with
+    # whatever the unset `mode` register held (OSError "(mode '')"). It is a
+    # variadic callable now, bound by open()'s own signature at each call.
+    # Covers: one positional (`opener(a)`), a positional mode (`opener(a, 'r')`)
+    # and a keyword newline (`opener(a, newline='')`). Pinned on the cpp
+    # coroutine backend, where the bug lived.
+    _p = os.path.join('.tmp', '_callable_open_default_arity.txt')
+    with open(_p, 'w', newline='') as _f:
+        _f.write('abcd')
+    try:
+        mojo_src = f"""\
+def g(a, *, opener=open):
+    fh = opener(a)
+    data = fh.read()
+    yield data
+
+def h(a, *, opener=open):
+    fh = opener(a, 'r')
+    data = fh.read()
+    yield data
+
+def k(a, *, opener=open):
+    fh = opener(a, newline='')
+    data = fh.read()
+    yield data
+
+def main():
+    p = r'''{_p}'''
+    for v in g(p):
+        print(len(v))
+    for v in h(p):
+        print(len(v))
+    for v in k(p):
+        print(len(v))
+
+main()
+"""
+        cpy_src = mojo_src
+        with coro.pinned('cpp'):
+            test_generator_matches_cpython(
+                "cpp_callable_open_default_arity",
+                mojo_src,
+                cpy_src)
+    finally:
+        try:
+            os.remove(_p)
+        except Exception:
+            pass
+
+
 def _regression_raise_mixed_tuple_literal_in_generator():
     # A compiled generator (cpp coroutine path) raising with a mixed-scalar
     # tuple message like `raise NotImplementedError((header, line))` must
@@ -11539,6 +11593,7 @@ def main():
     _regression_read_table_callable_reader()
     _regression_read_table_callable_reader_untabled_refusal()
     _regression_with_tabled_open_in_generator()
+    _regression_callable_open_default_arity()
     _regression_for_over_file_object()
     _regression_raise_mixed_tuple_literal_in_generator()
     _regression_tables_module_qualified_tuple_for()

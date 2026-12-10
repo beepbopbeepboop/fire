@@ -703,19 +703,12 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
     # printed the keys' pointer words. The parameter stays in
     # `_CALLSITE_PARAM_CONFLICTS` (it is untypable as a VALUE), so a `yield`
     # of the dict itself is still refused by `_ambiguous_yielded_params`.
-    # The call-site SCALAR table above may already have bound this name to the
-    # bare kind `'dict'` (a dict's pointer word, which `_yield_kind` answers for
-    # a dict-typed value). That string carries no key kind, so it must not
-    # shadow the container fact: `for p in sorted(d)` then types `p` by the
-    # container's key kind. The tuple answers `_yield_kind` the same way
-    # (`'dict'`), so the replacement cannot change a yielded dict's slot.
     _pct_env = _CALLSITE_PARAM_CONTAINERS.get(_fname, {})
     for _cpn in _pct_env:
         _cpp = _pct_env[_cpn]
         if isinstance(_cpp, tuple) and len(_cpp) >= 2 \
                 and gimple_ctypes.TypeLattice.is_dict(_cpp[0]):
-            if env.get(_cpn, 'dict') == 'dict':
-                env[_cpn] = ('dict', 'p')
+            env.setdefault(_cpn, ('dict', 'p'))
     # Lambda-bound locals: `f = lambda: <body>` makes `f()` answer the body's
     # kind, so `r = f()` / `yield f()` are typed the way `r = h()` for a named
     # `def h` already is (`_callee_return_kind`). Recorded BEFORE the walk
@@ -7865,7 +7858,7 @@ def _provably_bool_expr(expr, enc, mod_index, enc_idx_cache) -> bool:
     if isinstance(expr, N.BinaryOp) and expr.op in _YIELD_CMP_OPS:
         return True
     if (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
-            and _NUMERIC_CTORS.get(expr.func.name) == 'b'):
+            and expr.func.name in ('bool', 'Bool')):
         return True
     if not isinstance(expr, N.IdentExpr):
         return False
@@ -8378,15 +8371,6 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             gen_def.params.extend(_dyn)
             if _bool_caps_for_def:
                 gen_def._mojo_bool_capture_params = _bool_caps_for_def
-            # Every parameter typed `object` here is a DYNAMIC word the caller
-            # hands over boxed (an escaping closure's capture, or an unannotated
-            # parameter no call-site kind describes). Stamped on the def so the
-            # caller keeps the box (`infra_infer.param_boxed_names`) and the C++
-            # companion prints it by its tag (`cpp_async`), without widening
-            # that to every user-annotated `object` parameter.
-            _dyn_word_params = {_pn for _pn, _pa in gen_def.params if _pa == 'object'}
-            if _dyn_word_params:
-                gen_def._mojo_dynamic_params = _dyn_word_params
             moved.append(gen_def)
             if not c['escapes']:
                 outer.body[c['ix']] = N.PassStmt(line=ln, col=col)
