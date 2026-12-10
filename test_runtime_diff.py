@@ -1253,6 +1253,51 @@ BUILTIN_PROGRAMS = {
             except Error as e:
                 print("caught")
     """),
+    # `except ... as e` binds the MESSAGE TEXT in both engines: the compiled
+    # path has bound the registered message `char *` (args list in a header
+    # before it) since 87ab6cfbf, and every consumer (`print`/`str`/f-string,
+    # `len`, concatenation, string methods, a `List[String]` element read,
+    # `e.args`, `e.value`) is built on that representation. The interpreter
+    # bound the raised exception OBJECT instead, so `len(e)`, `e + "|"`,
+    # `e.upper()` and the append-then-read below raised TypeError under
+    # `fire.py run` while printing fine compiled. Both engines now bind the
+    # text (the interpreter binds a str carrying the exception's `.args` /
+    # `.value` / re-raise identity), so they agree. Deliberately NOT in
+    # CPYTHON_COMPARABLE: CPython binds the instance and `len(e)` raises
+    # there — this dialect's compiled semantics are the pinned ones, and
+    # this case exists to stop the two FIRE engines drifting apart again.
+    "except_as_binding_is_message_text": textwrap.dedent("""\
+        def boom(n: Int) raises:
+            raise Error("zero")
+
+        def g(kept: List[String]):
+            try:
+                boom(0)
+            except Error as e:
+                kept.append(e)
+
+        def main():
+            var kept: List[String] = []
+            g(kept)
+            g(kept)
+            print(kept[0] + "|" + kept[1])
+            try:
+                boom(0)
+            except Error as e:
+                print(e)
+                print(len(e))
+                print(e + "|")
+                print(str(e))
+                print(e.args)
+                print(e == "zero")
+                print(isinstance(e, str))
+                print(e.upper())
+            try:
+                raise StopIteration(5)
+            except StopIteration as e:
+                print(e.value)
+                print(str(e))
+    """),
     "generator_simple": textwrap.dedent("""\
         def gen():
             yield 1
