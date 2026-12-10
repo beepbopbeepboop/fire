@@ -1304,8 +1304,9 @@ class ErasedAdoption(unittest.TestCase):
         self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
 
     def test_only_a_free_function_is_erased(self):
-        # A method keeps its measured pointer: its call sites are not keyed by bare name
-        # (`_ret_may_hold_mixed`), so a word return would not be unboxed at them.
+        # The erased arm applies only where a body is given: a method passes its own body
+        # (`_gen_struct_method`), a caller that does not own one (or a protocol dunder, see
+        # `MethodErasable`) gets the measured answer.
         from mojo.backend_gimple import emit_funcs
 
         class _Ty:
@@ -1336,6 +1337,79 @@ class ErasedAdoption(unittest.TestCase):
         got = emit_funcs._adopt_solver_refinement(gen, 'f', 'm.f', 'MojoBoundMethod *', body=body)
         self.assertEqual(got, 'int64_t')
         self.assertIn(emit_funcs.gimple_exprtypes._nid(body), gen._mixed_return_bodies)
+
+
+class MethodErasable(unittest.TestCase):
+    """S3 `erased` for methods: a named method is erasable; a protocol dunder is not.
+
+    A dunder is reached by its operator (`p[0]` lowers to `__getitem__` through
+    `_lower_struct_subscript_dunder`), whose result type is the callee's measured type,
+    not the call-site tag. Erasing one prints the word as an address (the corpus
+    `classes/25_getitem_method.py`), so it keeps its pointer until the operators read the tag.
+    """
+
+    def test_named_methods_are_erasable_and_dunders_are_not(self):
+        from mojo.backend_gimple import emit_funcs
+        self.assertTrue(emit_funcs.method_erasable('dequeue'))
+        self.assertTrue(emit_funcs.method_erasable('push'))
+        self.assertFalse(emit_funcs.method_erasable('__getitem__'))
+        self.assertFalse(emit_funcs.method_erasable('__len__'))
+
+
+class ErasedMethodAdoption(unittest.TestCase):
+    """S3 `erased` for METHODS, across a module boundary (bugs/GIR_type_solver.md).
+
+    `Queue.dequeue` returns a str on one arm and a value from a list the solver cannot
+    type on the other: the solver answers `dyn`, the backend measured `char *`. The
+    definer returns the tagged word (its arms boxed by kind) and the importer, which
+    calls the method through `q = a.Queue()`, must unbox and print it by its tag. Before
+    the change the definer kept its pointer, so no `adopted` line exists; after it the
+    ledger reads `adopted Queue.dequeue solver=dyn measured=char *`, with no `weak` or
+    `conflict` line, and the program's output equals python's.
+    """
+
+    FILES = {
+        'main.py': ('import a\n'
+                    'q = a.Queue()\n'
+                    'q.push("a")\n'
+                    'q.push("b")\n'
+                    'print(q.dequeue())\n'
+                    'print(q.dequeue())\n'
+                    'print(q.dequeue())\n'),
+        'a.py': ('class Queue:\n'
+                 '    def __init__(self):\n'
+                 '        self.items = []\n'
+                 '    def push(self, x):\n'
+                 '        self.items.append(x)\n'
+                 '    def dequeue(self):\n'
+                 '        if not self.items:\n'
+                 '            return "<empty>"\n'
+                 '        return self.items.pop(0)\n'),
+    }
+
+    def test_erased_method_is_adopted_across_modules_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in self.FILES.items():
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write(text)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            self.assertEqual(got.returncode, 0)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted Queue.dequeue solver=dyn measured=char *', lines)
+        self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
 
 
 def main():

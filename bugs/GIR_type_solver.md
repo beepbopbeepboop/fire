@@ -801,3 +801,46 @@ until then each stage has its own acceptance, in order:
     unchanged from the free-function entry above, so the constructor typing moved no corpus row.
   - Not run here (heavy; owner/integrator): the whole-closure erased count (76 on `stage1/fire.ci`),
     `bootstrap-verify`, `compile_stdlib.py`, `build_stdlib_dylib.py`.
+- 2026-12-10 (S3 erased for METHODS: partial, landed. Dunders excluded.) Steps 1-4 of the round-4 plan, for
+  NAMED methods (`obj.m()`), in one change:
+  - Definer and pre-pass share one measurement and one predicate: `emit_funcs.method_measured_ret` (the
+    seeded `_infer_return_type` `_gen_struct_method` always ran) and `emit_funcs.method_erased_word` (solver
+    `dyn` + measured boxable, `_solver_erased_word`). `module_gen._gmp_collect_boxed_return_names` decides
+    every unannotated, non-overloaded method BEFORE any body or call site is emitted: it marks the body
+    (`_mark_erased_body`), adds the bare key and the qualified C symbol to `_ret_may_hold_mixed`, and publishes
+    `int64_t` into `func_return_types` (`_publish_erased_method_return`).
+  - Step 4, the importer side: the same pre-pass loops over `_imported_struct_home`. The definer's solver row
+    is read by its FILE (`_parsed_import(home)[0]`, the `path=` argument of `_solver_erased_word`), its body is
+    measured in the importer's instance, and the qualified symbol (`a_Queue_dequeue`, what `_lower_method_call`
+    names the call by) is recorded. The importer's call site then tags its result (emit_methods' existing check)
+    and `mojo_repr_boxed` prints it by its tag.
+  - `_gen_struct_method` passes `body=` to `_adopt_solver_refinement` (the erased arm), so the definer returns
+    the word and boxes each arm.
+  - DUNDERS ARE NOT ERASED (`emit_funcs.method_erasable`). A protocol dunder is reached by its operator, and the
+    operator lowering takes the callee's MEASURED type for the expression it produces:
+    `emit_methods._lower_struct_subscript_dunder` returns `(int64_t, _tN)`, and the consumer casts it to the
+    `char *` the inference gave `p[0]`, so `print(p[0])` prints an address (measured on `classes/25_getitem_method`
+    when the erasure was applied to `Pair.__getitem__`; the tag is on `_tN` and is lost at the cast). So
+    `Pair.__getitem__` keeps its pointer. Next step for it (NOT done): make the subscript expression's static type
+    the word when the callee is tagged (`_infer_expr_type` for a SubscriptExpr on a struct with `__getitem__`
+    must answer the erased word, not the measured pointer, and `emit_calls`' struct-subscript caller must keep the
+    tag). Same consumer audit applies to every other protocol dunder (`__len__`, `__iter__`, `__str__`, operators).
+  - Tests: `test_tsolve.py::MethodErasable` (named methods erasable, dunders not) and
+    `test_tsolve.py::ErasedMethodAdoption` (two modules: `a.Queue` with `push`/`dequeue`, `main.py` prints three
+    dequeues; the ledger reads `adopted Queue.dequeue solver=dyn measured=char *`, no `weak`/`conflict`, output
+    equal to python's). Before the change no `adopted` line exists, so the test fails there; after it passes.
+    Run under `memslot --gb 8`: `test_tsolve.py` 162/162 OK (about 3 minutes, the one build is the cost),
+    `test_import_cycle_sigs.py` PASS, `test_import_class_name_collision.py` PASS, `test_module_global_attr_read.py`
+    PASS.
+  - Measured: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: **CONFLICT 0**, MATCH 295 -> 296,
+    ERASED 2 -> 1 (the remaining row is `Pair.__getitem__`, the dunder above), TOTAL SOLVER 573. The corpus C
+    (`compile_to_gimple`, do_imports=True) for all 294 programs, before and after on the HEAD tree: byte-identical
+    for 292 programs; the 2 that change are `classes/11_queue_class.py` (`Queue.dequeue` now returns the word; its
+    fire.py build prints exactly what python prints, 12 lines) and `classes/25_getitem_method.py` (the dunder
+    signature change is reverted by the exclusion, so this file is now identical too).
+  - NOT run here (heavy, integrator's): `compile_stdlib.py` (FAILED `U` must not rise), `build_stdlib_dylib.py`
+    (`skip` must not rise), `bootstrap-verify` (stage trees byte-identical), and the whole-closure erased count
+    (`stage1/fire.ci`). The separate-compile path (`do_imports=False`, e.g. `fire dylib`) does not resolve an
+    imported class constructor at all (`a.Queue() -- raises: module not compiled`, dynamic dispatch), so the
+    importer-side erasure does not reach it and nothing there changes; its definer compiles to `char *` with no
+    solver, consistently. Not verified beyond that reading.

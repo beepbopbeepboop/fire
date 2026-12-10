@@ -18025,11 +18025,45 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         if not isinstance(_st, StructDef):
             continue
         _sname = _as_str(_st.name)
-        for _m in _st.methods:
+        _moids_e = funcs_shared._struct_method_overload_ids(_st)
+        for _mi, _m in enumerate(_st.methods):
             if getattr(_m, 'return_type', None) is None:
                 _one(getattr(_m, 'body', None),
                      _sname + '_' + _as_str(_m.name), _sname, _va_names(_m),
                      _unann_names(_m))
+                # S3 `erased` (bugs/GIR_type_solver.md): a method the solver answers
+                # `dyn` returns the tagged word. Decided HERE, before any call site or
+                # body is emitted, and named by its bare key so the call sites that
+                # read `_ret_may_hold_mixed` unbox it. An overload set keeps its
+                # measured answer (`_adopt_solver_refinement` is not asked for it).
+                if _mi < len(_moids_e) and not _moids_e[_mi] \
+                        and _ggf_dup.method_erased_word(self, _sname, _m):
+                    _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
+                    _names.add(_sname + '_' + _as_str(_m.name))
+                    _ggf_dup._publish_erased_method_return(self, _sname, _as_str(_m.name))
+    # S3 `erased` for an IMPORTED class's methods (bugs/GIR_type_solver.md, step 4). The
+    # definer decides its own methods in ITS pre-pass; a caller in another module reads
+    # the same answer here, from the solver (which is keyed by the definer's file) and the
+    # definer's own body measured in this instance. The call site names the method by its
+    # QUALIFIED C symbol (`emit_methods`' `mangled`), so that is the name recorded.
+    for _ist_name, _ihome in list((getattr(self, '_imported_struct_home', None) or {}).items()):
+        _hpath, _hsrc, _hstmts = self._parsed_import(_as_str(_ihome))
+        if not _hpath:
+            continue
+        _iname = _as_str(_ist_name)
+        for _hs in (_hstmts or []):
+            if not (isinstance(_hs, StructDef) and _as_str(_hs.name) == _iname):
+                continue
+            _hoids = funcs_shared._struct_method_overload_ids(_hs)
+            _hq = self._struct_method_qualifier(_iname)
+            for _mi, _m in enumerate(_hs.methods):
+                if (getattr(_m, 'return_type', None) is None and _mi < len(_hoids)
+                        and not _hoids[_mi]
+                        and _ggf_dup.method_erased_word(self, _iname, _m, path=_hpath)):
+                    _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
+                    _names.add(_ggf_dup._struct_method_csym_static(
+                        _hq, _iname, _as_str(_m.name), ''))
+                    _ggf_dup._publish_erased_method_return(self, _iname, _as_str(_m.name))
     # Nested `def`s/lambdas this compile lifts into their own functions: the
     # same decision, recorded under the name the closure VALUE is created
     # with (`_ret_boxed_names`). The closure-creation and call-through-value
