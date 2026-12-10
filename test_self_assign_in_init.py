@@ -18,7 +18,8 @@ answering `0` where real Mojo answers `7`:
 
 Each program is compiled to C (single TU), linked against the runtime and
 RUN: the assertion is on stdout, not on a grep of the C — a rebind produces
-plausible-looking C either way.
+plausible-looking C either way. A fourth pin checks the guard's OTHER side:
+a Python-family class's plain-`self` `__init__` keeps its ordinary rebind.
 
 Run (compilation is a full stdlib-inline elaboration; one shape at a time
 keeps each run inside the memory-slot time limit):
@@ -161,6 +162,35 @@ def test_local_of_receiver_type_self_assign_writes_through():
     assert out == '7\n', f'compiled stdout {out!r} != real Mojo 7'
 
 
+# A Python-family class's `__init__(self, ...)` has a PLAIN self (no `out`
+# convention): there `self = ...` is an ordinary local rebinding — real
+# Python rebinds the name and the caller's object is untouched — so the
+# receiver-store arm must NOT fire. (Measured 2026-12-09: a first version
+# of the arm gated only on `__init__` + a pointer-typed self and flipped
+# this shape to a pointee copy.) C-level pin only: the program below
+# recurses by construction (`self = Foo()` inside `Foo.__init__` — real
+# Python answers RecursionError to it), so there is no stdout to compare.
+PYCLASS_SRC = '''class Foo:
+    var a: Int
+    def __init__(self, v: Int):
+        self = Foo()
+        self.a = v
+
+def main():
+    var f = Foo(7)
+    print(f.a)
+'''
+
+
+def test_python_family_self_rebind_is_unchanged():
+    c = _compile_program(PYCLASS_SRC, 'selfassign_pyclass')
+    body = _ctor_body(c, r'Foo___init__\S* \(Foo \* self, int64_t v')
+    assert re.search(r'^\s+self = ', body, re.M), (
+        'the Python-family rebind was turned into a pointee copy:\n' + body)
+    assert not re.search(r'\*\w+ = \*\w+;', body), (
+        'the Python-family ctor gained a whole-value copy:\n' + body)
+
+
 if __name__ == '__main__':
     which = sys.argv[1] if len(sys.argv) > 1 else 'all'
     if which in ('construction', 'all'):
@@ -169,4 +199,6 @@ if __name__ == '__main__':
         test_copy_ctor_self_assign_writes_through()
     if which in ('local', 'all'):
         test_local_of_receiver_type_self_assign_writes_through()
+    if which in ('pyclass', 'all'):
+        test_python_family_self_rebind_is_unchanged()
     print('PASS: self = <value> in a constructor writes through out self')
