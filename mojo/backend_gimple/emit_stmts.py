@@ -7408,12 +7408,20 @@ def _gen_stmt_ExprStmt(gen, node):
 
         # Handle keyword arguments for regular function calls
         kwargs = getattr(node.value, 'kwargs', []) or []
-        kwarg_dict = {kname: gen.lower_expr(kexpr) for kname, kexpr in kwargs}
+        # The keyword NAMES go through the same same-module `str` view the
+        # value-receiving path uses (`_lower_named_call`'s `kwarg_dict` build,
+        # emit_calls `_ggc_as_str`). Without it a name keeps the erased word
+        # type the self-hosted compiled path gives a `(str, Expr)` tuple
+        # element, so `'b' in kwarg_dict` misses in the padding loop below,
+        # `b`'s default lands in its slot, and `my_func(x, b=20)` as a bare
+        # statement passes 10 instead of 20 (funcs/26_kwargs_sorted_items).
+        kwarg_dict = {ggc._ggc_as_str(kname): gen.lower_expr(kexpr)
+                      for kname, kexpr in kwargs}
         # The ORIGINAL nodes, for the same reason the value-receiving call
         # path keeps them: `None`/`False`/a container lower to words the C
         # type cannot distinguish, and `_pack_kwargs_dict` needs the
         # expression to pick the kind-aware setter.
-        _kwarg_exprs = {kname: kexpr for kname, kexpr in kwargs}
+        _kwarg_exprs = {ggc._ggc_as_str(kname): kexpr for kname, kexpr in kwargs}
 
         # `def f(fixed, *args, trailing_kwonly=default, ...)` called as
         # a bare, value-discarding statement (e.g. importlib/_bootstrap.
