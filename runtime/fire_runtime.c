@@ -2958,6 +2958,10 @@ static char _word_slot_store(int64_t w, int64_t *raw)
      * the set arm. Its raw word is the set pointer, which a reader of an 'o'
      * slot takes bare, as it does an 'i' slot. */
     if (mojo_is_registered_set(w)) { *raw = w; return MOJO_KIND_OBJ; }
+    /* A registered DICT is the same case: no slot kind of its own, so it takes
+     * the OBJECT kind and mojo_repr_boxed renders it from its entries. Left as
+     * 'i' (or 'l', its slot_kind_byte letter) it printed the dict's address. */
+    if (mojo_is_registered_dict(w)) { *raw = w; return MOJO_KIND_OBJ; }
     *raw = w; return 'i';
 }
 
@@ -3869,6 +3873,8 @@ char *mojo_repr_box(int64_t v)
     }
 }
 
+static char *_mojo_repr_dict_words(MojoDict *d);
+
 char *mojo_repr_boxed(int64_t v)
 {
     /* A registered LIST is a container, not an integer: a value of
@@ -3905,6 +3911,12 @@ char *mojo_repr_boxed(int64_t v)
         free(order);
         return mojo_str_cat_free(acc, "}");
     }
+    /* A registered DICT travels the same way (`_word_slot_store` gives it the
+     * OBJECT kind): rendered from its entries, not its address. The generated
+     * `_mojo_repr_dict` is the typed path; this is the word path a tuple or a
+     * generator's tuple reaches with no static type to call it through. */
+    if (mojo_is_registered_dict(v))
+        return _mojo_repr_dict_words((MojoDict *)(intptr_t)v);
     if (mojo_is_boxed(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
         switch (bx->kind) {
@@ -17957,6 +17969,63 @@ static char *(*_dict_val_repr_for_slot(MojoDict *d, int64_t i))(int64_t)
     int64_t kind = d->slots[i].kind;
     if (kind < 0 || kind > 4) return NULL;
     return _dict_val_repr_fn[kind];
+}
+
+/* The repr of one dict entry's KEY, by its key domain (see _DictSlot): the key
+ * OBJECT when the slot keeps one (a tuple, a bytes value), a bool or int key by
+ * its own tag, `None`, and a str key quoted. This is the rule `.keys()` and
+ * `.items()` apply to the same slot. */
+static char *_dict_key_repr(_DictSlot *sl)
+{
+    if (sl->keyobj) return mojo_repr_word((int64_t)(intptr_t)sl->keyobj);
+    if (sl->keykind == 2) {
+        if (sl->keybool) return strdup(sl->ikey ? "True" : "False");
+        if (sl->key_from_str) return mojo_repr_str(_slot_key(sl));
+        return mojo_repr_int(sl->ikey);
+    }
+    if (sl->keykind == 3) return strdup("None");
+    return mojo_repr_str(_slot_key(sl));
+}
+
+/* The repr of one dict entry's VALUE: the slot's own kind thunk first, then the
+ * dict's recorded struct repr for a kind-5/6 slot, and otherwise the word's own
+ * dispatch, which is what a container value (a list, a set, a nested dict)
+ * needs -- the thunks decline those. */
+static char *_dict_val_repr_slot(MojoDict *d, int64_t i)
+{
+    _DictSlot *sl = &d->slots[i];
+    int64_t v = sl->val;
+    if (sl->kind == 5) {
+        char *r = mojo_dict_repr_val(d, v);
+        if (r) return r;
+    } else if (sl->kind == 6) {
+        char *r = mojo_dict_repr_other_slot(d, i, v);
+        if (r) return r;
+    } else {
+        char *(*_rf)(int64_t) = _dict_val_repr_for_slot(d, i);
+        char *r = _rf ? _rf(v) : NULL;
+        if (r) return r;
+    }
+    return mojo_repr_word(v);
+}
+
+/* `{k: v, ...}` for a registered dict reached through a word, in insertion
+ * order (the order `.items()` walks). Each piece is spelled by the one helper
+ * that owns it, so this adds no spelling of its own. */
+static char *_mojo_repr_dict_words(MojoDict *d)
+{
+    if (!d || d->used == 0) return strdup("{}");
+    int64_t *order = mojo_dict_order_indices(d);
+    char *acc = strdup("{");
+    for (int64_t oi = 0; oi < d->used; oi++) {
+        int64_t i = order[oi];
+        if (oi > 0) acc = mojo_str_cat_free(acc, ", ");
+        acc = mojo_str_cat_free(acc, _dict_key_repr(&d->slots[i]));
+        acc = mojo_str_cat_free(acc, ": ");
+        acc = mojo_str_cat_free(acc, _dict_val_repr_slot(d, i));
+    }
+    free(order);
+    return mojo_str_cat_free(acc, "}");
 }
 
 /* A dict's ONE value kind, when its slots agree — the only case a single

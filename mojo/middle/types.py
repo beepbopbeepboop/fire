@@ -1036,16 +1036,15 @@ class TypeLattice:
             return 'p'
         if cls.is_bytes(_elem):
             return 's'
-        # A SET has no letter of its own, and 'l' is the nested-LIST arm: the
-        # repr walks a 'l' slot as a MojoList, so a set pointer under it printed
-        # garbage / its address (`({'q'}, 'f1')` in a tuple). 'o' is the
-        # runtime's "kind unknown, dispatch on the value" slot, and the value
-        # dispatch (mojo_repr_word -> mojo_repr_boxed) renders a registered set
-        # from its elements. A DICT still maps to 'l': it has no runtime
-        # renderer yet (bugs/CODEGEN_generator_container_yield_value_prints_address.md).
-        if cls.is_set(_elem):
+        # A SET and a DICT have no letter of their own, and 'l' is the
+        # nested-LIST arm: the repr walks a 'l' slot as a MojoList, so a set or
+        # dict pointer under it printed garbage / its address (`({'q'}, 'f1')`
+        # in a tuple). 'o' is the runtime's "kind unknown, dispatch on the
+        # value" slot, and the value dispatch (mojo_repr_word ->
+        # mojo_repr_boxed) renders a registered set or dict from its contents.
+        if cls.is_set(_elem) or cls.is_dict(_elem):
             return 'o'
-        if cls.is_list(_elem) or cls.is_dict(_elem):
+        if cls.is_list(_elem):
             return 'l'
         return 'i'
 

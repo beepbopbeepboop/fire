@@ -1116,9 +1116,8 @@ def run_generator_container_yield_tests():
     # `mojo_repr_boxed` already does for a set word. Oracle-compared against
     # CPython. A DICT local is the other half: its yield is typed by the
     # producer (`_yield_kind` -> 'dict'), so the consumer declares `MojoDict *`
-    # and `print(v)` renders the dict itself. A dict INSIDE a tuple yield still
-    # prints its address (bugs/CODEGEN_generator_container_yield_value_prints_
-    # address.md, item 2).
+    # and `print(v)` renders the dict itself. A dict INSIDE a tuple, yielded or
+    # literal, is pinned below (the set arms' counterparts).
     for _case, _yield_src in (
             ('set_str_element', "{'q'}"),
             ('set_int_element', "{1}"),
@@ -1180,6 +1179,54 @@ def run_generator_container_yield_tests():
         "    print(t)\n"
         "\n"
         "main()\n")
+
+    # A DICT inside a tuple: the same four places a set needs (the slot kind
+    # the repr reads, the word store, the literal append, and the runtime's
+    # word renderer). Before this, the dict's slot was classified 'l' and the
+    # repr walked the dict as a list, so `(x, 'f1')` printed the address.
+    for _case, _yield_src in (
+            ('dict_str_key', "{'a': 1}"),
+            ('dict_int_key', "{7: 'x', 8: 'y'}"),
+    ):
+        test_generator_matches_cpython(
+            'container_yield_tuple_' + _case,
+            "def gen():\n"
+            f"    x = {_yield_src}\n"
+            "    yield (x, 'f1')\n"
+            "\n"
+            "def main():\n"
+            "    for v in gen():\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n",
+            "def gen():\n"
+            f"    x = {_yield_src}\n"
+            "    yield (x, 'f1')\n"
+            "\n"
+            "def main():\n"
+            "    for v in gen():\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n")
+    for _case, _elem in (
+            ('dict_str_key', "{'a': 1}, 'f1'"),
+            ('dict_str_key_2', "{'q': 2}, 'f2'"),
+    ):
+        test_generator_matches_cpython(
+            'container_tuple_literal_' + _case,
+            "def _unused():\n"
+            "    yield 0\n"
+            "\n"
+            "def main():\n"
+            f"    t = ({_elem})\n"
+            "    print(t)\n"
+            "\n"
+            "main()\n",
+            "def main():\n"
+            f"    t = ({_elem})\n"
+            "    print(t)\n"
+            "\n"
+            "main()\n")
 
 
 def run_next_return_position_tests():
