@@ -1,9 +1,9 @@
-# Land: should finished branch bug-formal-macho-emitter-rpath-literal-a land?
+# Land: should finished branch bug-mid-formal-eval-eq-mojo-bridge-red-o-3 land?
 
-**Branch:** `work/bug-formal-macho-emitter-rpath-literal-a` (task `bug-formal-macho-emitter-rpath-literal-a`; its tip is also saved as `refs/archive/work/bug-formal-macho-emitter-rpath-literal-a`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 23 behind it; task started 2026-12-10 01:28:09
-**Original work:** Fix the bug in FORMAL_macho_emitter_rpath_literal_at_rpath (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
-**Original claims:** bug:FORMAL_macho_emitter_rpath_literal_at_rpath
+**Branch:** `work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3` (task `bug-mid-formal-eval-eq-mojo-bridge-red-o-3`; its tip is also saved as `refs/archive/work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-08; 8 commit(s) ahead of master, 2218 behind it; task started 2026-12-10 00:17:40
+**Original work:** An earlier attempt left 7 commit(s) on branch work/bug-mid-formal-eval-eq-mojo-bridge-red-o-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
+**Original claims:** bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 02:14:27: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 23 behind it; task started 2026-12-10 01:28:09)
-  Branch: work/bug-formal-macho-emitter-rpath-literal-a
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-10 02:37:50: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-08; 8 commit(s) ahead of master, 2218 behind it; task started 2026-12-10 00:17:40)
+  Branch: work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3
+  Conflicting files: bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md, formal/arm64_proof_gen.py, test_formal_eval_eq_mojo_bridge.py
