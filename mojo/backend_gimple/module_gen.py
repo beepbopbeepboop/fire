@@ -2464,11 +2464,9 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                     if pname == 'self':
                         ct = f"{sd.name} *"
                     elif _ann_absent(ptype) and hasattr(self, '_inferred_param_types'):
-                        # A blank entry is absent here too: the same `int64_t`
-                        # fallback as a missing one, so the prototype agrees
-                        # with the definition's `_signature_ctypes` answer.
-                        ct = _ipt_get(self, method_full_name, pname)
-                        if not ct:
+                        if method_full_name in self._inferred_param_types and pname in self._inferred_param_types[method_full_name]:
+                            ct = self._inferred_param_types[method_full_name][pname]
+                        else:
                             ct = 'int64_t'
                     else:
                         ct = self._resolve_type(ptype)
@@ -4376,11 +4374,19 @@ def _module_class_attr_global_stores(gen, cls):
 
 
 def _ipt_get(gen, fn_name, pname) -> str:
-    """`gen._inferred_param_types[fn_name][pname]`, or `''` when the entry is absent or blank.
+    """`gen._inferred_param_types[fn_name][pname]`, or `''` when either level is absent.
 
-    Delegates to `funcs_shared._inferred_param_entry`, the one absence rule the signature readers
-    share, so a blank entry is never returned as a C type (see that function's docstring)."""
-    return funcs_shared._inferred_param_entry(gen, _as_str(fn_name), _as_str(pname))
+    Presence tests, not `.get(fn, {}).get(pname)`: in the compiled compiler an untyped `.get()` miss is
+    the truthy shared None box, so `cur is None` was never true and a parameter's first observation
+    (`mk(v)` forwarding `v` to a constructor) was never recorded."""
+    _f: str = _as_str(fn_name)
+    _p: str = _as_str(pname)
+    if _f not in gen._inferred_param_types:
+        return ''
+    _tbl: dict = _as_dict(gen._inferred_param_types[_f])
+    if _p not in _tbl:
+        return ''
+    return _as_str(_tbl[_p])
 
 
 def _ctor_param_evidence(gen, struct_name, param, xf_own) -> str:
@@ -4591,35 +4597,6 @@ def _unique_module_globals(items: list) -> list:
             if _as_str(_prev[1]) != _as_str(_it[1]):
                 out[index[_nm]] = (_prev[0], 'int64_t', _prev[2])
     return out
-
-
-def _overflow_field_line() -> str:
-    """The one field declaration of a module's run-time `globals()` overflow
-    namespace (`emit_infra.MODULE_OVERFLOW_FIELD`): a module whose source
-    stores `globals()[k] = v` for a name it never binds creates that name in
-    this dict (CODEGEN_globals_subscript_store_new_module_global). Every
-    emitter of a `_<mod>_toplev` struct must declare it under the same
-    condition, or the first emission to win the toplevel guard leaves the
-    struct without the member the store and read reference."""
-    from mojo.backend_gimple import emit_infra as _gx_inf
-    return f"  MojoDict * {gimple_ctypes._c_field_name(_gx_inf.MODULE_OVERFLOW_FIELD)};"
-
-
-def _toplevel_struct_field_lines(items: list, has_overflow) -> list:
-    """The field declarations of a `_<mod>_toplev` struct: one per unique
-    module global (`_unique_module_globals`), plus the overflow namespace
-    field when the module owns one. The single rendering shared by the
-    module's own block and the sibling-module preamble, whose guarded
-    typedefs are interchangeable -- they must declare identical fields."""
-    lines = []
-    for _gt in _unique_module_globals(items):
-        # Index, don't unpack: reading the c_type/name out of the 3-tuple
-        # boxes the str slots on the self-hosted path (see the note in
-        # `_gmp_emit_imported_toplevel_decls`).
-        lines.append(f"  {_as_str(_gt[1])} {_c_field_name(_as_str(_gt[0]))};")
-    if has_overflow:
-        lines.append(_overflow_field_line())
-    return lines
 
 
 def _gmi_assigns_global_at_toplevel(stmt_list: list, gname: str) -> bool:
@@ -7342,9 +7319,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                     if _gfname in _CPP_KEYWORD_FIELDS:
                         _gfname = f"_kw_{_gfname}"
                     cpp_parts.append(f'  {_gct} {_gfname};')
-                _dyn_mods = getattr(self, '_module_dyn_globals', None)
-                if _dyn_mods is not None and ('root' if _mref_mod == 'root' else _mref_mod) in _dyn_mods:
-                    cpp_parts.append(_overflow_field_line())
                 cpp_parts.append(f'}} {_mt};')
                 cpp_parts.append(f'extern struct {_mt} {_mg};')
             for _fname in sorted(self._cpp_module_func_refs):
@@ -17020,16 +16994,14 @@ def _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare: dict, our_mo
             parts.append(f'#ifndef {_toplev_guard}')
             parts.append(f'#define {_toplev_guard}')
             parts.append(f'typedef struct {struct_name} {{')
-            _dyn_mods = getattr(self, '_module_dyn_globals', None)
-            _has_overflow = _dyn_mods is not None and mod_str in _dyn_mods
-            for _fl in _toplevel_struct_field_lines(_known_fields, _has_overflow):
+            for _kf in _unique_module_globals(_known_fields):
                 # Index, don't unpack: reading `_kf_ctype`/`_kf_name` out of the
                 # 3-tuple re-boxes the str slots to int64_t on the self-hosted
                 # path, so the field decl came out `<addr> ANY;` — a live heap
                 # pointer as the C type, different every run (only visible in the
                 # multi-module `--dump-full` closure, where OTHER modules' toplev
                 # structs are emitted). Broke stage2-vs-stage3 bootstrap identity.
-                parts.append(_fl)
+                parts.append(f'  {_as_str(_kf[1])} {_c_field_name(_as_str(_kf[0]))};')
             parts.append(f'}} {struct_name};')
             parts.append('#endif')
             parts.append(f'extern struct {struct_name} {global_var};')
@@ -18350,7 +18322,6 @@ def gen_module_impl(self, stmts: list):
     # masking them behind an unrelated module failure. Conservative by
     # construction (see device_select.validate_enqueue_arguments).
     _gmi_device_select.validate_enqueue_arguments(stmts)
-    _gmi_device_select.validate_nvidia_compile_info(stmts)
 
     # Increment 3 (doc/GPU_OFFLOAD_PLAN.html): synthesise a device function
     # for a recognised parallel loop nest, so ordinary Python offloads with
@@ -24931,15 +24902,6 @@ def gen_module_impl(self, stmts: list):
     from mojo.backend_gimple import emit_exprs as _gex_fwglob
     _gex_fwglob._fw_scan_module_globals(self, stmts, _phase17_mod)
 
-    # CODEGEN_globals_subscript_store_new_module_global: a module that stores
-    # `globals()[k] = v` owns a run-time overflow namespace for the names it
-    # creates (emit_infra.MODULE_OVERFLOW_FIELD). Recorded HERE, before the
-    # first body below, because a read of such a name can precede the store
-    # in source order; the globals struct declares the field further down.
-    from mojo.backend_gimple import emit_infra as _gex_ginf
-    if _gex_ginf.scan_module_has_globals_store(stmts):
-        self._module_dyn_globals.add(_phase17_mod)
-
     # BUG CODEGEN_fw_provenance_struct_fields: the fw-field demotion census —
     # BEFORE the first body emission, so the demotion set is complete when the
     # first field read is lowered. A store in a later-defined function must
@@ -25357,11 +25319,7 @@ def gen_module_impl(self, stmts: list):
                                    ExprStmt, IfStmt, WhileStmt, ForStmt,
                                    TryStmt, WithStmt, PassStmt,
                                    BreakStmt, ContinueStmt, ReturnStmt,
-                                   RaiseStmt, AssertStmt, VarDecl, DelStmt)):
-                # DelStmt: a module-level `del` is a statement the module body
-                # runs, like the others here. It was missing from this list, so
-                # every top-level `del` was dropped with only a debug note
-                # (`del globals()[k]` at module scope never ran).
+                                   RaiseStmt, AssertStmt, VarDecl)):
                 toplevel_stmts.append(stmt)
             elif isinstance(stmt, ComptimeVarStmt):
             # PART 6 (2026-10-23, family S): a module-level comptime
@@ -26885,16 +26843,12 @@ def gen_module_impl(self, stmts: list):
     _gmp_fill_missing_global_decls(self, _declared_global_inits, _declared_globals, _fi_table_names, _this_mod_inits, all_global_scan, current_mod_name)
 
     _mg_list = self._module_globals.get(current_mod_name) or []
-    # The overflow namespace's field (see the scan above) makes the struct
-    # needed even for a module with no other global.
-    _overflow_here = ((str(current_mod_name) if current_mod_name else "root")
-                      in self._module_dyn_globals)
     # `len(...) > 0`, NOT bare truthiness: the self-hosted compiler's
     # `if <empty MojoList>:` tests the pointer, not the length, so
     # `_module_globals[mod]` (pre-created as `[]`) was truthy and every
     # compiled program got an empty `typedef struct _<mod>_toplev {}` /
     # `_<mod>_globals = {}` block even with no module-level globals.
-    if len(_mg_list) > 0 or _overflow_here:
+    if len(_mg_list) > 0:
         globals_list = _unique_module_globals(_mg_list)
         current_mod_str = str(current_mod_name) if current_mod_name else "root"
         safe_name = _c_field_name(current_mod_str) if current_mod_str else "root"
@@ -26911,8 +26865,9 @@ def gen_module_impl(self, stmts: list):
         # (`50764586080 ANY;`) and the whole `_<mod>_toplev` struct failed
         # GCC with "expected specifier-qualifier-list before numeric
         # constant" on the shimless `--dump-full`.
-        for _fl in _toplevel_struct_field_lines(globals_list, _overflow_here):
-            globals_struct_lines.append(_fl)
+        for _gt in globals_list:
+            _gn = _as_str(_gt[0]); _ct = _as_str(_gt[1])
+            globals_struct_lines.append(f"  {_ct} {_c_field_name(_gn)};")
         globals_struct_lines.append(f"}} {typedef_name};")
         globals_struct_lines.append('#endif')
         globals_struct_lines.append("")
@@ -26969,9 +26924,6 @@ def gen_module_impl(self, stmts: list):
                 else:
                     init_val = '0'
             globals_struct_lines.append(f"  .{_c_field_name(gname)} = {init_val},")
-        if _overflow_here:
-            globals_struct_lines.append(
-                f"  .{gimple_ctypes._c_field_name(_gex_ginf.MODULE_OVERFLOW_FIELD)} = 0,")
         globals_struct_lines.append("};")
         globals_struct_lines.append("")
 

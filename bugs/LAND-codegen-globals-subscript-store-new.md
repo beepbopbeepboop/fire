@@ -1,9 +1,9 @@
-# Land: should finished branch bug-formal-macho-load-routines-64-cmd-si land?
+# Land: should finished branch bug-codegen-globals-subscript-store-new land?
 
-**Branch:** `work/bug-formal-macho-load-routines-64-cmd-si` (task `bug-formal-macho-load-routines-64-cmd-si`; its tip is also saved as `refs/archive/work/bug-formal-macho-load-routines-64-cmd-si`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 40 behind it; task started 2026-12-09 23:17:27
-**Original work:** Fix the bug in bugs/FORMAL_macho_load_routines_64_cmd_size.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
-**Original claims:** bug:FORMAL_macho_load_routines_64_cmd_size
+**Branch:** `work/bug-codegen-globals-subscript-store-new` (task `bug-codegen-globals-subscript-store-new`; its tip is also saved as `refs/archive/work/bug-codegen-globals-subscript-store-new`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 8 commit(s) ahead of master, 237 behind it; task started 2026-12-09 19:08:14
+**Original work:** An earlier attempt left 4 commit(s) on branch work/bug-codegen-globals-subscript-store-new-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/
+**Original claims:** bug:CODEGEN_globals_subscript_store_new_module_global
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 23:59:38: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 40 behind it; task started 2026-12-09 23:17:27)
-  Branch: work/bug-formal-macho-load-routines-64-cmd-si
-  Conflicting files: formal/macho_linker.py
+- 2026-12-09 20:01:35: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 8 commit(s) ahead of master, 237 behind it; task started 2026-12-09 19:08:14)
+  Branch: work/bug-codegen-globals-subscript-store-new
+  Conflicting files: see `git merge master`

@@ -686,12 +686,6 @@ def _gen_stmt_VarDecl(gen, node):
         gen._layout_hint = layout
     if node.value is not None:
         vtype, v = gen.lower_expr(node.value)
-        # An owned string accumulator (ownership_destruct.analyze_str_accumulators)
-        # starts from a heap copy of its literal, so the reassignments that free
-        # what they replace never free static text (ginf.str_accumulator_store).
-        if (isinstance(node.name, str) and _as_str(node.name) in gen._str_accumulators
-                and gimple_ctypes.TypeLattice.is_cstr(vtype)):
-            v = ginf.str_accumulator_value(gen, v)
         # A `var`-declared name bound to more than one scalar kind in this
         # function is the int64_t box, exactly as its plain-assignment twin
         # (`ginf.mixed_scalar_locals`): box the initializer by its kind.
@@ -1972,11 +1966,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         ('int64_t', gen._to_int64(_fv_t, _fv_v))])
         return
     vtype, v = gen.lower_expr(node.value)
-    if (isinstance(node.target, gimple_ctypes.IdentExpr)
-            and _as_str(node.target.name) in gen._str_accumulators):
-        # Reassigning an owned string accumulator: free the value it replaces
-        # (ginf.str_accumulator_store). The store below is unchanged.
-        v = ginf.str_accumulator_store(gen, node.target, vtype, v)
     if isinstance(node.target, gimple_ctypes.IdentExpr):
         # `_as_str`: the `.name` field is an untyped word on the self-hosted
         # path, and as a `var_types` key it must be the canonical `char *`
@@ -5704,14 +5693,6 @@ def _gen_stmt_DelStmt(gen, node):
                         type(target).__name__)
             build.comment(gen, f"/* TODO: del {type(target).__name__} not supported */")
             continue
-        # `del globals()[key]` at module scope: a deletion through the module's
-        # namespace, not through the snapshot dict `globals()` returns. Must run
-        # before the generic subscript path, which would delete from that
-        # temporary snapshot and leave the module binding in place (silently).
-        # See `emit_infra.lower_module_globals_delitem`.
-        if ginf.is_module_globals_call(gen, target.obj):
-            ginf.lower_module_globals_delitem(gen, target)
-            continue
         ot, ov = gen.lower_expr(target.obj)
         if isinstance(target.index, gimple_ctypes.SliceExpr):
             start_v, stop_v = gen._lower_slice_bounds(target.index)
@@ -7917,13 +7898,6 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     # `except Exception as e: note(e)`.
     bind_name = _as_str(gen._handler_bind_name(handler))
     _exc_obj_bound = False
-    # The caught exception object to free at this handler's fall-through
-    # exit (`mojo_exc_free`), or '' when this handler keeps it alive: a
-    # struct-bound exception (not a message block), a boxed name (the box
-    # outlives the handler), or a binding the ownership analysis did not
-    # prove non-escaping. Set at the binding below; emitted after the
-    # inline finally copy, on the fall-through path only.
-    _exc_free_ptr = ''
     if bind_name:
         # Exception handlers are typed as pointers to exception objects.
         exc_type_name = gen._handler_exc_name(handler)
@@ -8041,24 +8015,6 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if _box_dest is not None:
             _box_ct = gen._boxed_mut_locals[bind_name]
             build.assign(gen, f'{_box_dest}', f'({_box_ct}) {bound}')
-        # Free the message block at fall-through only when the analysis
-        # proved every mention of this name is a sanctioned read inside a
-        # handler binding it (analyze_exc_bindings) -- never for a struct
-        # instance or a boxed name, whose pointer outlives this handler.
-        if not _exc_obj_bound and _box_dest is None \
-                and bind_name in gen._exc_free_names:
-            _exc_free_ptr = bound
-    elif id(handler) in gen._exc_free_bare:
-        # A nameless handler (bare `except:` / typed with no `as`) the
-        # analysis cleared (analyze_bare_exc_handlers): capture the live
-        # exception object now, at handler entry, so the fall-through free
-        # releases THIS block even if a nested handler inside the body
-        # overwrites the globals with its own exception meanwhile.
-        _bare_temp = gen._new_temp('void *')
-        gen._rt_into(_bare_temp, 'mojo_exc_obj_get', [])
-        _bare_bound = gen._new_temp('char *')
-        build.assign(gen, f'{_bare_bound}', f'(char *) {_bare_temp}')
-        _exc_free_ptr = _bare_bound
     gen._last_was_terminal = False
     # An early `return` INSIDE a handler must run the `finally` before it
     # returns, exactly like one in the try body (`_gen_stmt_TryStmt`'s own
@@ -8097,16 +8053,8 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         for s in node.finally_body:
             gen.gen_stmt(s)
         ginf._close_block_scope(gen, _bscope)
-    # Only emit goto if the exception handler didn't end with a return.
-    # The fall-through also frees the caught exception object when the
-    # ownership analysis proved this handler's reference is the only one
-    # (`_exc_free_ptr`, set at the binding above): after the inline finally
-    # copy, so a finally body still sees the live exception, and only on
-    # this path -- a return/break/continue/raise exit from the handler
-    # jumps elsewhere and keeps today's leak, the safe direction.
+    # Only emit goto if the exception handler didn't end with a return
     if not gen._last_was_terminal:
-        if _exc_free_ptr:
-            gen._rt_void('mojo_exc_free', [_exc_free_ptr])
         gen._goto(bb_after)
     # The early-return landing pad (see `_hframe` above): the handler body
     # jumped here with the return value saved, and the finally copy just

@@ -2693,24 +2693,19 @@ def _load_dylib_names(binary: bytes) -> list:
 
 
 def _binds(binary: bytes) -> list:
-    """[(dylib ordinal, symbol name)] that dyld will bind, in table order.
+    """[(dylib ordinal, symbol name)] from the image's bind stream, in order.
 
-    The emitter writes chained fixups (LC_DYLD_CHAINED_FIXUPS, macOS 15+), and
-    the names dyld resolves are the chained IMPORTS table — the same table
-    `dyld_info -imports` reads, and the one the linker writes
-    (macho_linker._chained_fixups_info). The reader and the writer share one
-    format definition in macho_linker.chained_imports, so they cannot drift.
-
-    An image that still carries a classic LC_DYLD_INFO_ONLY bind stream is
-    read from its opcodes instead; the emitter no longer writes one.
+    The images carry no LC_SYMTAB (the linker never emits one), so neither
+    `nm -u` nor `dyld_info -imports` can list what they need — the names live
+    only in the classic dyld bind opcodes, which this project writes itself
+    (macho_linker._bind_info), so walking them here is exact rather than a
+    heuristic. Opcode constants come from the linker, so the two cannot drift.
 
     The ordinal is read rather than assumed, and kept, because it is what dyld
     itself will use: a two-level-namespace bind is resolved in ONE named
     library, so the question "is this name available?" is only meaningful
     relative to the library the image said provides it.
     """
-    if any(cmd == ML.DYLD_CHAINED_FIXUPS_CMD for cmd, _off in _load_commands(binary)):
-        return ML.chained_imports(binary)
     # LC_DYLD_INFO_ONLY gives the bind stream's file offset and size.
     bind_off = bind_size = None
     for cmd, off in _load_commands(binary):
@@ -2722,8 +2717,8 @@ def _binds(binary: bytes) -> list:
             break
     if not bind_size:
         return []
-    # Walk the opcodes. The classic layout, per bound symbol (what a
-    # LC_DYLD_INFO_ONLY emitter writes; this tree's emitter writes none):
+    # Walk the opcodes. This emitter's own layout (macho_linker._bind_info),
+    # per bound symbol:
     #     BIND_SET_DYLIB_ORDINAL_IMM|n, BIND_SET_SYMBOL_TRAILING_FLAGS_IMM,
     #     <flags byte>, <name>\0, BIND_SET_TYPE_IMM|…, BIND_SET_SEGMENT_AND_
     #     OFFSET_ULEB|seg, <ULEB offset>, BIND_DO_BIND
@@ -3072,7 +3067,7 @@ def _macho_symbol(bind_name: str) -> str:
     """The Mach-O EXPORT NAME dyld forms from a bind-stream name.
 
     Exactly one leading underscore, and it is dyld's: the bind stream carries
-    the C name (the import table carries it as given), while the export
+    the C name (`macho_linker._bind_info` writes it as given), while the export
     trie — and every other lookup table in the format — carries the Mach-O name,
     which is that C name with one `_` in front. `_os__syscalls_str_alloc_9f63a2`
     is the export; the bind says `os__syscalls_str_alloc_9f63a2`.
@@ -3151,8 +3146,8 @@ def _exports(path: str, name: str, static: bool = False):
 
     A DYLIB's name goes to dlsym EXACTLY as the image's bind stream spells it,
     and that is the whole contract. The stream already carries the C name —
-    the emitter writes it as given (it once took off the single leading
-    underscore that is dyld's rather than the name's), and dyld puts it back on when it forms the
+    `macho_linker._bind_info` takes off the single leading underscore that is
+    dyld's rather than the name's, and dyld puts it back on when it forms the
     symbol it looks up — so the name read back out of the image is already the
     spelling `dlsym` wants, and this must not normalise it a second time.
 

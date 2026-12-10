@@ -66,14 +66,14 @@ gimple. Under this programme they are the same code and the proof is about both.
 ### 2.1 The call machinery is real
 
 The formal codegen already lowers a call to an external symbol, emits a `BL` to a
-`__TEXT,__stubs` slot, patches the GOT, and writes an import table (LC_DYLD_CHAINED_FIXUPS):
+`__TEXT,__stubs` slot, patches the GOT, and writes a classic dyld bind stream:
 
 | what | where |
 |---|---|
 | `emit_extern_bl` — the placeholder `BL` | `formal/arm64.py:638` |
 | `resolve_extern` — stub patching against a target map | `formal/arm64.py:720` |
 | `LIBSYSTEM_PATH`, the one hardcoded load command | `formal/macho_linker.py:92` |
-| stubs + GOT + chained imports; ordinal 1 libSystem, `dylibs[k]` → `k+2` | `build_macho_executable_extern`, `formal/macho_linker.py` (imports at `_chained_fixups_info`) |
+| stubs + GOT + bind opcodes; ordinal 1 libSystem, `dylibs[k]` → `k+2` | `build_macho_executable_extern`, `formal/macho_linker.py:464` (bind stream at `_bind_info`, `:337`) |
 | `load_dylib_manifests` — a dylib's export spellings rewrite the caller's callee mangling | `formal/build.py:3507` |
 
 `test_formal_dylib.py` covers cross-dylib calls end to end (it builds a

@@ -779,11 +779,6 @@ typedef struct {
 typedef struct { int64_t type; char *msg; MojoList *args; } MojoExc;
 char *mojo_str_dup_registered(char *s);
 char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args);
-/* Release a `mojo_exc_text_new` block (text + header + args list struct, not
- * the list's elements) when codegen has proved the handler's reference is the
- * only one (ownership_destruct.analyze_exc_bindings). A no-op for any pointer
- * that is not such a block. See the definition in fire_runtime.c. */
-void mojo_exc_free(char *text);
 MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args);
 MojoList *mojo_exc_args(void *obj);
 
@@ -1969,8 +1964,6 @@ int64_t     mojo_dict_subscript_int(MojoDict *d, char *key);
 double      mojo_dict_subscript_double(MojoDict *d, char *key);
 char *mojo_dict_subscript_str(MojoDict *d, char *key);
 int64_t     mojo_dict_subscript_boxed(MojoDict *d, char *key);
-int64_t     mojo_globals_overflow_get_boxed(MojoDict *ov, char *name);
-void        mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov);
 int64_t     mojo_dict_get_int_or(MojoDict *d, char *key, int64_t dflt);
 int64_t     mojo_dict_get_or_tagged(MojoDict *d, char *key, int64_t dflt);   /* d.get(key, dflt) on a mixed dict: the entry tagged by kind, or dflt (boxed by its kind) */   /* d.get(key, dflt) on an int-valued dict: the value, or dflt when absent (one lookup) */
 int64_t     mojo_dict_subscript_tagged(MojoDict *d, char *key);   /* d[key] with every kind boxed, for an identity test against None */
@@ -2125,7 +2118,6 @@ void        mojo_raise_file_not_found(char *path);
  * used by runtime dict-keyed %-formatting (mojo_str_format_dict) on a
  * missing key, matching real Python's `"...%(k)s..." % {}` behavior. */
 void        mojo_raise_key_error(char *key);
-void        mojo_raise_name_error(char *name);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
  * mojo_raise_key_error above (typed via the class-name CRC32 tag).
@@ -2665,10 +2657,6 @@ char *mojo_str_cat(char *a, char *b);
  * N-1 buffers per printed container; see mojo_str_cat_free's own comment in
  * fire_runtime.c. `b` is untouched, so a shared static on the right is safe. */
 char *mojo_str_cat_free(char *a, char *b);
-/* A malloc'd copy of `s` the caller owns and may free (NULL reads as ""). See
- * mojo_str_own's comment in fire_runtime.c: the owned-string-accumulator
- * lowering's declaration uses it so the first value is never a static literal. */
-char *mojo_str_own(char *s);
 char *mojo_str_from_int(int64_t v);
 /* `printf` a pointer through a caller-owned format — the `<function f at
  * 0x...>` spelling `print(f)` needs, because a function value is a `void *`

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-formal-x86-endtoend-memory-ceiling-o-2 land?
+# Land: should finished branch bug-formal-dylib-job-red-five-macho-runt land?
 
-**Branch:** `work/bug-formal-x86-endtoend-memory-ceiling-o-2` (task `bug-formal-x86-endtoend-memory-ceiling-o-2`; its tip is also saved as `refs/archive/work/bug-formal-x86-endtoend-memory-ceiling-o-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 4 commit(s) ahead of master, 91 behind it; task started 2026-12-09 20:58:40
-**Original work:** Fix the bug in bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pi
-**Original claims:** bug:FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2
+**Branch:** `work/bug-formal-dylib-job-red-five-macho-runt` (task `bug-formal-dylib-job-red-five-macho-runt`; its tip is also saved as `refs/archive/work/bug-formal-dylib-job-red-five-macho-runt`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 4 commit(s) ahead of master, 84 behind it; task started 2026-12-09 19:52:36
+**Original work:** An earlier attempt left 2 commit(s) on branch work/bug-formal-dylib-job-red-five-macho-runt-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:FORMAL_dylib_job_red_five_macho_runtime_rows
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-09 23:51:30: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 4 commit(s) ahead of master, 91 behind it; task started 2026-12-09 20:58:40)
-  Branch: work/bug-formal-x86-endtoend-memory-ceiling-o-2
+- 2026-12-09 20:21:22: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 4 commit(s) ahead of master, 84 behind it; task started 2026-12-09 19:52:36)
+  Branch: work/bug-formal-dylib-job-red-five-macho-runt
   Conflicting files: bugs/OPEN_WORK.md
