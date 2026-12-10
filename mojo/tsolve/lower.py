@@ -10,7 +10,7 @@ from __future__ import annotations
 from mojo.tsolve import sty
 
 
-def ret_ctype(gen, t) -> str:
+def ret_ctype(gen, t: sty.STy) -> str:
     """The C return type of a solved source type `t`."""
     k = t.kind
     if k == 'bot' or k == 'none':

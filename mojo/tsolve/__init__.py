@@ -11,14 +11,15 @@ from __future__ import annotations
 from mojo.tsolve import lower as _lower
 from mojo.tsolve import solve as _solve
 from mojo.tsolve import summarize as _summarize
-from mojo.tsolve.summary import func_key
+from mojo.tsolve import sty as _sty
+from mojo.tsolve.summary import FnSummary, Program, Term, func_key
 
 
 class Solution:
     """The answers of one solve. Built by `solve_closure` and never mutated."""
 
-    def __init__(self, prog):
-        self.prog: object = prog
+    def __init__(self, prog: Program):
+        self.prog: Program = prog
 
     def knows(self, path: str, name: str) -> bool:
         """True when `name` in module `path` is a definition the closure has."""
@@ -49,12 +50,11 @@ class Solution:
             return 'undecidable'
         if fs.annotated_ret:
             return 'annotated'
-        if self.prog.vars[fs.ret].kind == 'bot':
+        if _ret_kind(self.prog, fs) == 'bot':
             return 'bot'
         if self.has_bot_return(fs):
             return 'bot-return'
-        t = self.ret_sty(path, name)
-        if t is not None and t.kind == 'none' and _lower.none_ret_ctype(fs.none_shape) is None:
+        if self._ret_kind_or_empty(path, name) == 'none' and _lower.none_ret_ctype(fs.none_shape) is None:
             return 'none-shape'
         return ''
 
@@ -62,9 +62,19 @@ class Solution:
         """True when some return site evaluates to `bot`: a value the solver knows nothing
         about leaves the function there, and joining without it would drop it (4.3)."""
         for t in fs.ret_terms:
-            if _solve.eval_term(self.prog, t).kind == 'bot':
+            if _term_kind(self.prog, t) == 'bot':
                 return True
         return False
+
+    def _ret_kind_or_empty(self, path: str, name: str) -> str:
+        """The kind of `ret_sty`'s answer, '' when it has none (a typed read: the compiled binary
+        cannot test an STy for None, nor read `.kind` of an untyped list element)."""
+        fs = self.prog.fns.get(func_key(path, name))
+        if fs is None or not fs.decidable or fs.annotated_ret:
+            return ''
+        if _ret_kind(self.prog, fs) == 'bot' or self.has_bot_return(fs):
+            return ''
+        return _ret_kind(self.prog, fs)
 
     def ret_sty(self, path: str, name: str):
         """The solved return type of `name` in module `path`, as an STy.
@@ -74,10 +84,9 @@ class Solution:
         fs = self.prog.fns.get(func_key(path, name))
         if fs is None or not fs.decidable or fs.annotated_ret:
             return None
-        t = self.prog.vars[fs.ret]
-        if t.kind == 'bot' or self.has_bot_return(fs):
+        if self._ret_kind_or_empty(path, name) == '':
             return None
-        return t
+        return _ret_var(self.prog, fs)
 
     def ret_ctype(self, gen, path: str, name: str):
         """The C return type for `name` in module `path`, or None (see `ret_sty`).
@@ -89,12 +98,25 @@ class Solution:
         decide it. `none` is the one solved type whose C spelling is the backend's
         call rather than the lattice's, so this is the one place the `FnSummary`
         is consulted for it."""
-        t = self.ret_sty(path, name)
-        if t is None:
+        _k = self._ret_kind_or_empty(path, name)
+        if _k == '':
             return None
-        if t.kind == 'none':
-            return _lower.none_ret_ctype(self.prog.fns[func_key(path, name)].none_shape)
-        return _lower.ret_ctype(gen, t)
+        fs = self.prog.fns[func_key(path, name)]
+        if _k == 'none':
+            return _lower.none_ret_ctype(fs.none_shape)
+        return _lower.ret_ctype(gen, _ret_var(self.prog, fs))
+
+
+def _ret_var(prog: Program, fs: FnSummary) -> _sty.STy:
+    return prog.vars[fs.ret]
+
+
+def _ret_kind(prog: Program, fs: FnSummary) -> str:
+    return _sty._kind_of(prog.vars[fs.ret])
+
+
+def _term_kind(prog: Program, t: Term) -> str:
+    return _sty._kind_of(_solve.eval_term(prog, t))
 
 
 def solve_closure(root_path: str, root_stmts: list, loader) -> Solution:
