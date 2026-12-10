@@ -51,13 +51,15 @@ suite still sizing a run with `RUN_TIMEOUT_S`.
 ## Using these
 
     from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
-    from exec_budget import run_program, BudgetExceeded
+    from exec_budget import run_program, run_captured, BudgetExceeded
 
 Prefer these over a literal. A literal is how this defect spread across 29
 files in the first place, and a reader has no way to tell a deliberate 5-second
 budget from a stale one.
 """
 import collections
+import os
+import subprocess
 import tempfile
 
 # A single `gcc -fgimple` over one module, or the link of the result. Measured
@@ -387,3 +389,24 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
 def _stderr_tail(stderr, limit: int = 300) -> str:
     text = (stderr or b'').decode('utf-8', 'replace').strip()
     return text[-limit:]
+
+
+def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
+                 wall_s: float = RUN_WALL_BACKSTOP_S, subject=None):
+    """`subprocess.run(..., capture_output=True, text=True)` under the CPU bound.
+
+    The shape a test file's run sites read is a `subprocess.CompletedProcess`
+    with decoded streams, so this is the one place that decodes them: a suite
+    that wants a run bounded by `run_program` gets the same return value it had
+    from `subprocess.run`, and only the bound changes. A `BudgetExceeded` (a
+    wedge, or a wall backstop) propagates to the caller rather than being
+    reported as an exit status.
+    """
+    if subject is None:
+        subject = os.path.basename(str(argv[0]))
+    res = run_program(argv, env=env, cwd=cwd, cpu_s=cpu_s, wall_s=wall_s,
+                      subject=subject)
+    return subprocess.CompletedProcess(
+        [str(a) for a in argv], res.rc,
+        res.stdout.decode('utf-8', 'replace'),
+        res.stderr.decode('utf-8', 'replace'))

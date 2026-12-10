@@ -61,10 +61,55 @@ Separately, the gate's own oversubscription (memslot bounds memory, not CPU;
 nobody's lane yet. Until that is bounded, every wall-clock budget in the tree
 is a load-reachability bet; the CPU-bound run is the local answer.
 
-## Status (2026-12-10)
+## Status (2026-12-10, second round)
 
-**Partial: two suites converted (`gimple-async-runner`, `formal-argparse`), the
-rest still open.**
+**Partial, still open. Three suites now CPU-bounded.**
+
+Landed this round:
+
+* `exec_budget.run_captured(argv, *, env, cwd, cpu_s, wall_s, subject)` is the
+  one place a run is captured under the CPU bound and returned as a
+  `subprocess.CompletedProcess` with decoded streams. It replaces the local
+  `run_bounded` that `test_formal_argparse.py` had, so there is one helper and
+  not two.
+* `test_formal_imports.py` (suite `formal-imports`): all 5 wall run sites
+  (`RUN_TIMEOUT_S` on `subprocess.run`, the CPython oracle, and the `git`
+  reference read) now go through `run_captured`. Pin
+  `test_every_run_is_cpu_bounded`, registered in `TESTS`. Measured: HEAD's file
+  has 5 wall run sites (AST, lines 242, 2855, 2911, 4525, 5510); the worktree
+  has 0, and the pin reports PASS.
+* `python3 test_formal_imports.py` under `memslot --gb 8`: PASS=82 FAIL=14.
+  Those 14 are build and classification assertions on the formal backend, and
+  `test_formal_time.py`'s stale closure row, not run timeouts. Not measured
+  against HEAD in this round, so they are recorded as pre-existing by
+  inspection, not by baseline run.
+* `test_formal_argparse.py` still 11/0 after the helper moved (peak under
+  `memslot --gb 8`).
+
+Remaining, AST count at HEAD + this round (`timeout=RUN_TIMEOUT_S`/`RUN_TIMEOUT`
+keyword, any call): **360 sites across 162 files.** Largest:
+
+    test_gimple.py                          59
+    test_gimple_generator_runner.py         12   (suite gimplegenerators; gate-claimed)
+    test_gimple_runner.py                   11   (suite gimplerunner; SUITE_gimplerunner claimed)
+    test_formal_run.py                      10
+    test_formal_os.py                        7
+    test_formal_admitted.py                  4
+    test_formal_bracketed_method_field_set.py 4
+    test_link_mode.py                        4
+
+Not wall-bounded at all (a separate gap, not counted above): unbounded
+`subprocess.run(["otool", ...])`, `codesign`, and `Popen` sites in
+`test_formal_imports.py` that have no `timeout=`. Those are short host tools,
+not compiled images, but a wedged one has no bound either.
+
+Next step: convert the next file in the list above, then the rest, each sized
+from its own worst healthy case. Then the tree-wide pin.
+
+
+### First round (earlier 2026-12-10)
+
+**Two suites converted (`gimple-async-runner`, `formal-argparse`), the rest still open.**
 
 Landed:
 
