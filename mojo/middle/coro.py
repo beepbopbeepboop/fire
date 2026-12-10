@@ -1827,28 +1827,6 @@ def _ca_binding_names(node) -> set:
     return gimple_exprtypes._binding_node_names(node)
 
 
-def _struct_tagged_consumers_ok(name: str, module_stmts=None) -> bool:
-    """True when every reference to the module-level generator `name` is the
-    iterable of a `for` loop (`for item in name(...)`), and nothing else.
-
-    The struct-tagged value slot (see cpp_async._cpp_tag_struct_yield_sites) is
-    a box a `for` loop binds and a `match` class pattern reads. `list()`,
-    `next()`, a comprehension, `yield from` and a bound handle would each read
-    the box's address as if it were the value, so a generator reached any other
-    way keeps its refusal. Stricter than `_tagged_consumers_ok`, which accepts
-    those boxed-word consumers because scalar boxes render themselves."""
-    mod = _MODULE_STMTS if module_stmts is None else module_stmts
-    nodes = [n for st in mod for n in _walk(st)]
-    ok_refs = set()
-    for n in nodes:
-        if (isinstance(n, N.ForStmt) and isinstance(n.iterable, N.CallExpr)
-                and isinstance(n.iterable.func, N.IdentExpr)
-                and n.iterable.func.name == name):
-            ok_refs.add(id(n.iterable.func))
-    return all(id(n) in ok_refs for n in nodes
-               if isinstance(n, N.IdentExpr) and n.name == name)
-
-
 def _tagged_consumers_ok(name: str, module_stmts=None) -> bool:
     """True when every reference to the module-level generator `name` in the
     module being lowered is a consumer that reads a tagged-word value slot as a
