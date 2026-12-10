@@ -1804,8 +1804,8 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
             'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='compile-and-execute runner over a hand-written corpus')
 # `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
-# 1800 (2026-12-09, bugs/gate-runner): its 102 s healthy pass, and the 726 s it
-# took on the loaded 8676ef1bd6 gate, are both far inside the default, while
+# 1800 (2026-12-09, the 8676ef1bd6 gate red): its 102 s healthy pass, and the
+# 726 s it took on that loaded gate, are both far inside the default, while
 # the per-child bound that flaked there is now CPU time rather than wall clock
 # (`exec_budget.run_program`: 10 s of CPU is a wedge, and a starved child cannot
 # reach it; a 1500 s wall backstop only stops a child that consumes no CPU at

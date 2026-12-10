@@ -67,9 +67,9 @@ def compile_mojo_to_executable(mojo_src: str) -> str:
 # only as fast as it is scheduled, while a spinning one burns it whatever the
 # load. `exec_budget.run_program` enforces that with `RLIMIT_CPU` and keeps the
 # wall clock only as a backstop for a child that consumes no CPU at all (see
-# there for the measurements and the three states). `bugs/gate-runner.md` is
-# the failure that forced the move, and the three self-tests at the bottom of
-# `run_tests` pin the behaviour.
+# there for the measurements and the three states). The gate red at
+# `8676ef1bd6` is the case that forced the move, and the three self-tests at
+# the bottom of `run_tests` pin the behaviour.
 
 
 def run_executable(exe_path: str) -> int:
@@ -337,10 +337,10 @@ def main() -> Int:
         must_not_contain="FAILURE",
     )
 
-    # 18-21. The bounds the corpus above runs UNDER (bug:gate-runner). These are
-    # about the harness, not the codegen: a loaded machine must not be able to
-    # turn a healthy image into a failure, a spinning image must still be
-    # caught, a child that consumes no CPU at all must not hold the job open,
+    # 18-21. The bounds the corpus above runs UNDER (the 8676ef1bd6 gate red).
+    # These are about the harness, not the codegen: a loaded machine must not be
+    # able to turn a healthy image into a failure, a spinning image must still
+    # be caught, a child that consumes no CPU at all must not hold the job open,
     # and the capture semantics the cases above rely on must stay separate.
     _harness_case("budget_starved_child_is_not_a_wedge",
                   _starved_child_is_not_a_wedge)

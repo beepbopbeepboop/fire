@@ -79,9 +79,9 @@ LINK_TIMEOUT_S = 600
 # the MACHINE, and this box's gate holds its whole 96 GB budget with 18
 # whole-closure compiles at once. `runner`'s children are therefore bounded by
 # CPU time, not this constant: see `RUN_CPU_BUDGET_S` and `run_program` below,
-# and `bugs/gate-runner.md`'s history for the failure that forced it. A suite
-# still on this wall budget should consider the same move; the CPU bound cannot
-# be reached by a starved child at any system load.
+# and the gate red at `8676ef1bd6` for the case that forced it. A suite still
+# on this wall budget should consider the same move; the CPU bound cannot be
+# reached by a starved child at any system load.
 RUN_TIMEOUT_S = 120
 
 # Building the stdlib, or any other whole-tree sweep that compiles hundreds of
