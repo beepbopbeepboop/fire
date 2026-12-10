@@ -184,6 +184,10 @@ def lower_expr(gen, node) -> tuple[str, str]:
         return gen._lower_FloatLiteral(node)
     elif isinstance(node, gimple_ctypes.BoolLiteral):
         return gen._lower_BoolLiteral(node)
+    elif isinstance(node, gimple_ctypes.NoneLiteral) or (
+            isinstance(node, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_none_type(node.name)):
+        return gen._lower_NoneLiteral(node)
     elif isinstance(node, gimple_ctypes.EllipsisLiteral):
         return gen._lower_EllipsisLiteral(node)
     elif isinstance(node, gimple_ctypes.DottedLiteral):
@@ -413,6 +417,19 @@ def _lower_FloatLiteral(gen, node) -> tuple[str, str]:
 
 def _lower_BoolLiteral(gen, node) -> tuple[str, str]:
     return 'int', ('1' if node.value else '0')
+
+
+def _lower_NoneLiteral(gen, node) -> tuple[str, str]:
+    """Lower a None literal to the shared None box (`mojo_box_none()`).
+    
+    The None word is a tagged word (int64_t) that renders as None when printed,
+    and correctly compares as None in identity checks. A bare integer 0 would
+    print as 0 and compare falsely in `is None` checks.
+    """
+    t = gen._call_expr('int64_t', 'mojo_box_none', [])
+    gen._word_mark_boxed(t)
+    gen._word_mark_tagged(t)
+    return 'int64_t', t
 
 
 def _lower_EllipsisLiteral(gen, node) -> tuple[str, str]:
@@ -1362,6 +1379,21 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # store-time element type. Keyed by the temp, which is unique per gen, so
     # a same-named local in another function is never touched.
     gen._global_read_src[t] = _as_str(name)
+    if (_as_str(name) in gen._box_global_names
+            and gimple_ctypes.TypeLattice.is_word(ctype)
+            and not gimple_ctypes.TypeLattice.ends_in_star(gtype)):
+        # A box-holding global (see `_gen_stmt_AssignStmt`'s toplevel store):
+        # the read is the box, so consumers render it by kind
+        # (`mojo_repr_boxed`) and test it as None (`mojo_word_is_none`),
+        # exactly as a box-holding local's read is. Guarded on the field
+        # being the word itself with a non-pointer semantic type: a
+        # lazy-singleton global seeded from its `x = None` initialiser but
+        # later retyped to a container pointer keeps its field in the
+        # `int64_t` box the container convention uses, and marking THAT
+        # read a box would hand container consumers a pointer bit pattern
+        # to read by kind.
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
     # Use the overridden actual type (set during global store, e.g.
     # a MojoDict* stored in an int64_t global field) if available,
     # falling back to the declared gtype.
