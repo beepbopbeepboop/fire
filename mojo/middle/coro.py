@@ -5875,9 +5875,15 @@ def _rewrite_asyncio_run_stmts(stmts: list, cvar: str | None, task_vars: set | N
                         newv.append(x)
                 setattr(s, k, newv)
             elif hasattr(v, '__dict__'):
-                nv, pre = _rewrite_asyncio_run(v, cvar, tv, lm, handle_vars=hv)
-                out.extend(pre)
-                setattr(s, k, nv)
+                # Index the pair and keep `v` when the rewrite answers nothing: in the compiled
+                # compiler `nv, pre = f(...)` produced the None box for `nv` on a node the rewrite
+                # leaves alone, so EVERY module-level `v = 7` lost its value (`TODO: unknown expr
+                # NoneType`).
+                _rw = _rewrite_asyncio_run(v, cvar, tv, lm, handle_vars=hv)
+                nv = _rw[0]
+                out.extend(_rw[1])
+                if nv:
+                    setattr(s, k, nv)
         out.append(s)
     return out
 
