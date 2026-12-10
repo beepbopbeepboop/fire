@@ -78,7 +78,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_macho_emitter_rpath_literal_at_rpath.md` | **unclaimed** | FORMAL linker: LC_RPATH is written as the literal string `@rpath`, which names no directory |
 | `bugs/FORMAL_macho_load_routines_64_cmd_size.md` | **unclaimed** | FORMAL mach-O: the executable's LC_ROUTINES_64 load command has the wrong command id and size |
 | `bugs/FORMAL_x86_64_extern_executable_overlapping_segments.md` | **unclaimed** | FORMAL x86-64 extern executable: __DATA and __LINKEDIT claim the same file bytes |
 
@@ -95,6 +94,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_arm64_disjunction_over_conditional_out_of_image_calls.md` | **unclaimed** | two out-of-image calls on SEPARATE paths still need a disjunction (refused by name) |
 | `bugs/FORMAL_arm64_instruction_coverage-part3.md` | **unclaimed** | FORMAL arm64: model the signed extend options of extended-register ADD/SUB/SUBS (64-bit) |
 | `bugs/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
+| `bugs/FORMAL_sweep_probe_tests_assume_libsystem_first_ordinal.md` | **unclaimed** | FORMAL sweep tests: four TestDyldProbe cases read the helper by a position the image does not use |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
 
 ---
