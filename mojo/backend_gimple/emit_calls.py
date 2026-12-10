@@ -6285,7 +6285,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if _ot in _FLOAT_BITCAST_CTYPES:
             _vt, _vv = gen.lower_expr(_fb_kwargs[0])
             return _emit_bits_to_float(gen, _ot, _vt, _vv)
-        if _ot == 'int64_t':
+        if gimple_ctypes.TypeLattice.is_word(_ot):
             _vt, _vv = gen.lower_expr(_fb_kwargs[0])
             return _ot, gen._cast(_ot, f'{_vv}')
     # `type_of(x)(v)`: the value `v` converted to the type of `x` (the stdlib's
