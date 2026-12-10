@@ -13,8 +13,7 @@ same object and `a.key == b.key` is the equality test.
 lattice ("conflicting or unknowable"); `bot` is the bottom ("no information
 yet") and the identity of `join`.
 """
-# No `from __future__ import annotations`: it turns every annotation into a string, and the compiled
-# compiler then does not see `STy` as a struct type in this module (`a: STy` became int64_t).
+from __future__ import annotations
 
 KINDS = ('bot', 'none', 'bool', 'int', 'float', 'str', 'list', 'tuple', 'dict',
          'set', 'struct', 'func', 'dyn')
@@ -45,30 +44,19 @@ class STy:
 _INTERN: dict = {}
 
 
-def _key_of(a: STy) -> str:
-    return a.key
-
-
-def _arg_key(args: list, i: int) -> str:
-    # `.key` through a PARAMETER typed STy is a direct field read. On an untyped list element, and
-    # on a local annotated `a: STy = args[i]` (which stays int64_t), the compiled compiler went
-    # through the dynamic getattr dispatch and raised AttributeError: key.
-    return _key_of(args[i])
-
-
 def _sty_spell(kind: str, name: str, args: list) -> str:
     if kind == 'struct':
         return 'struct:' + name
     if kind == 'list':
-        return 'list[' + _arg_key(args, 0) + ']'
+        return 'list[' + args[0].key + ']'
     if kind == 'set':
-        return 'set[' + _arg_key(args, 0) + ']'
+        return 'set[' + args[0].key + ']'
     if kind == 'dict':
-        return 'dict[' + _arg_key(args, 0) + ', ' + _arg_key(args, 1) + ']'
+        return 'dict[' + args[0].key + ', ' + args[1].key + ']'
     if kind == 'tuple':
         parts = []
-        for i in range(len(args)):
-            parts.append(_arg_key(args, i))
+        for a in args:
+            parts.append(a.key)
         return 'tuple[' + ', '.join(parts) + ']'
     return kind
 
@@ -105,14 +93,7 @@ def dict_of(key: STy, val: STy) -> STy:
 
 
 def tuple_of(slots: list) -> STy:
-    # Re-append each slot as a typed STy. A list display of struct constants (`[sty.STR, sty.STR,
-    # sty.STR]`) is built by the compiled compiler with integer-kind slots, and `list(slots)` kept
-    # that row, so `_sty_spell`'s `a.key` read an int-tagged word (AttributeError: key).
-    out: list = []
-    for i in range(len(slots)):
-        e: STy = slots[i]
-        out.append(e)
-    return _sty_intern('tuple', '', out)
+    return _sty_intern('tuple', '', list(slots))
 
 
 def struct_of(name: str) -> STy:

@@ -25,3 +25,98 @@ Test: `test_gimple_runner.py::test_gimple_range_bignum_lazy_getitem_matches_cpyt
     python3 -c "import test_gimple_runner as t; t.test_gimple_range_bignum_lazy_getitem_matches_cpython()"
 
 It must compile the program with `fire.py build`, run it, and require stdout to match CPython's output for the Acceptance shapes. Run it under `python3 tools/memslot.py --gb 8 --label range-lazy -- <cmd>`.
+
+## Status (2026-12-10): planning round — design and implementation guide
+
+Not fixed. Nothing in the code changed this round; the output is the measured
+state and a guide the next round can execute without re-investigating.
+
+### Measured state (compiled binary, `memslot --gb 8`, probe via `test_gimple_runner.compile_mojo_to_gimple_exe`)
+
+| shape | result |
+|---|---|
+| `r = range(2**100); print(r[0], r[1])` | exit 1, uncaught OverflowError from `mojo_range` (refusal, not lazy) |
+| `r = range(2**100, 2**100+5); print(r[0])` | exit 1, same refusal |
+| `for i in range(2**100): print(i); break` | prints `0`, exit 0 (correct by accident: the counted-loop path never reads the bound as a list) |
+| `for i in range(2**100, 2**100+3): print(i)` | WRONG: prints the start `1267650600228229401496703205376` then `4338864609`, `4338864610`, ... (the counter steps the box ADDRESS's low word). Silent wrong answer — part 2 scope, recorded in `CODEGEN_bignum_coercion_site_gaps-part2.md` |
+| baseline `test_gimple_range_bignum_bound_refuses_instead_of_materializing` | PASS (the refusal semantics are what ships today) |
+
+The bignum convention the lazy value must follow is already in the runtime:
+a bignum travels in an int64 WORD as the address of an `'I'` MojoBox
+(`_range_bound_word`, `runtime/fire_runtime.c` ~23485; `_bi_box` ~3804,
+`_bi_of_word` ~3825). `print` of such a word already prints the exact value
+(the `for_start` probe above). The `_bi_add`/`_bi_mul`/`_bi_sub` helpers
+(~3546-3590) do the exact arithmetic a lazy `r[i] = start + i*step` needs.
+
+### Why a sentinel inside MojoList is rejected
+
+A lazy range could be a `MojoList *` with a marker (e.g. `cap < 0`, `data`
+pointing at a bound record). Rejected: generated code reads `->len` and
+`->data` inline, not only through functions:
+`mojo/backend_gimple/emit_calls.py:2219, 2316, 2443` (`{cont}->len`) and
+`mojo/backend_gimple/emit_resolve.py:5718` (`{val}->len`). A sentinel there
+returns a garbage length silently. The marker would also have to be honoured
+by every `_elem_put` / repr walker that trusts `MojoList *`.
+
+### Decision: a distinct `MojoRange` value with its own static type
+
+Recommended (the one to execute):
+
+1. **Runtime** (`runtime/fire_runtime.c`, `runtime/fire_runtime.h`):
+   `typedef struct { int64_t start, stop, step; int64_t count; } MojoRange;`
+   where start/stop/step are int64 WORDS (bignum = `'I'` box word, as above)
+   and `count` is the exact element count, or -1 when it does not fit int64
+   (the `_range_count` contract, same 128-bit span). Functions:
+   - `void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step)` —
+     builds the record; step 0 raises ValueError (`_range_count` already does).
+     Only called when at least one bound is boxed; ordinary int64 ranges keep
+     `mojo_range`/`mojo_range3` (acceptance: unchanged).
+   - `int64_t mojo_range_len(MojoRange *r)` — raises OverflowError
+     `Python int too large to convert to C ssize_t` when `count < 0`
+     (CPython's message); never allocates.
+   - `int64_t mojo_range_get(MojoRange *r, int64_t i)` — normalises a negative
+     index against `count` (IndexError `range object index out of range` on
+     miss), then returns `start + i*step` as a WORD: a plain word when it fits
+     int64, else a freshly boxed `'I'` word computed with `_bi_*` helpers. A
+     `count < 0` range with an index that does fit can still be answered
+     exactly (the count is only needed for `len` and negative indices).
+2. **Lowering** — `mojo/backend_gimple/cpp_core.py:5937-5953` (`range` call)
+   and `mojo/backend_gimple/emit_calls.py:16149-16160`. DECISION NEEDED
+   (readings laid out): the static type of `range(...)` must be decided at
+   compile time, but a bound may only be a bignum at run time.
+   - Reading A (recommended): if every bound is statically `int64_t` (a
+     literal, a `len()`, an int-typed local), keep `mojo_range`/`mojo_range3`
+     and the `MojoList *` type exactly as today (acceptance: ordinary ranges
+     unchanged). If any bound is statically untyped/boxed (`object`, an
+     unannotated parameter, a `**` result), lower to `mojo_range_lazy` and type
+     the value `MojoRange *`. `_elem_put` is not called for the `MojoRange *`
+     arm.
+   - Reading B: always `MojoRange *`. Simpler, but changes every ordinary
+     range's representation and every consumer of it: a much larger round.
+   Measure first which bound shapes are statically boxed in the test corpus
+   (`2 ** 100` is a `**` result: check its static type in
+   `gimple_exprtypes.py`). The guide assumes A.
+3. **Consumers of a `MojoRange *`-typed value**: `len(r)` → `mojo_range_len`
+   (`cpp_core.py:5819` is the `len` site, add a range arm); `r[i]` → the
+   subscript sites `cpp_core.py:7479-7603` (they call `mojo_list_get_int`
+   on a `MojoList *` cast — add a range arm that calls `mojo_range_get`).
+   The `for` loop over a range-typed name is part 2 (`cpp_core.py:13439`
+   counted loop, `:15060`).
+4. **Ownership/typing**: a `MojoRange *` local must be recognised wherever the
+   codegen checks for `MojoList *` for a range-derived name, or it will fall
+   through to the generic path. Search `'range'`-typed locals in
+   `gimple_exprtypes.py` / `emit_infra.py` before assuming the type flows.
+
+Tests (add next to `test_gimple_range_bignum_bound_refuses_instead_of_materializing`
+in `test_gimple_runner.py`):
+- `test_gimple_range_bignum_lazy_getitem_matches_cpython` (the Done-when test):
+  `r = range(2**100); print(r[0], r[1])` → `0 1`;
+  `range(2**100, 2**100+5)[0]` → `1267650600228229401496703205376`.
+- `len(range(2**100))` raises OverflowError with CPython's message, no hang.
+- The refusal test's `list(range(2**100))` shape stays OverflowError (part 3).
+- Ordinary `range(5)`, `range(10,0,-3)` unchanged (existing tests).
+
+Next round's first step: implement `mojo_range_lazy`/`mojo_range_len`/
+`mojo_range_get` in the runtime with the one `r[0]` path, make the Done-when
+test pass, then the `len` arm, then the `MojoList *` → `MojoRange *` split in
+`emit_calls.py`. Commit each landed piece with its own dated Status line.
