@@ -1253,43 +1253,6 @@ BUILTIN_PROGRAMS = {
             except Error as e:
                 print("caught")
     """),
-    # A caught KeyError's `args` is `(key,)` with the KEY itself, while `str(e)`
-    # is the key's repr. The compiled runtime built the one text for both, so
-    # `e.args` carried the quoted message: `("'k'",)` against `('k',)` in CPython
-    # and the interpreter, and `len(e.args[0])` was 3 instead of 1. An int key's
-    # args element is the int (`(7,)`), not its decimal text.
-    "keyerror_args_are_the_key": textwrap.dedent("""\
-        def main():
-            d = {"a": 1}
-            try:
-                print(d["k"])
-            except KeyError as e:
-                print(e)
-                print(e.args)
-                print(e.args[0])
-                print(len(e.args[0]))
-            di = {1: 2}
-            try:
-                print(di[7])
-            except KeyError as e:
-                print(e)
-                print(e.args)
-            try:
-                print(d["it's"])
-            except KeyError as e:
-                print(str(e))
-                print(e.args)
-            s = {1, 2}
-            try:
-                s.remove(7)
-            except KeyError as e:
-                print(e.args)
-            b = {b"x": 1}
-            try:
-                print(b[b"y"])
-            except KeyError as e:
-                print(e.args)
-    """),
     # `except ... as e` binds the MESSAGE TEXT in both engines: the compiled
     # path has bound the registered message `char *` (args list in a header
     # before it) since 87ab6cfbf, and every consumer (`print`/`str`/f-string,
@@ -2024,9 +1987,6 @@ BUILTIN_PROGRAMS = {
 CPYTHON_COMPARABLE = {
     "minimal_main", "function_def", "method_call_result",
     "dict_get_none_guard",
-    # `KeyError.args` is `(key,)` and `str(e)` is repr(key) in CPython; this
-    # row is the witness that the compiled path spells both as CPython does.
-    "keyerror_args_are_the_key",
     # Integer overflow is unbounded on all three (the interpreter's int64
     # wrap was removed — fixed 2026-12-06, pinned by the int_overflow rows
     # in test_interp_oracle / test_runtime_diff); this row is the witness

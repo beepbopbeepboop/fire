@@ -2714,13 +2714,13 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     function: the early answer the type solver froze for this name when an
     importer needed it before this unit ran (`_early_return_decision`). A
     frozen answer wins over the measured one, and a disagreement is a ledger
-    `conflict` line (bugs/mid/GIR_type_solver.md, S1; the acceptance count is 0).
+    `conflict` line (bugs/GIR_type_solver.md, S1; the acceptance count is 0).
     Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
     if store is None or not ctype:
         return ctype
-    if id(stmt) not in gen._local_top_level_func_stmt_ids:
+    if id(stmt) not in getattr(gen, '_local_top_level_func_stmt_ids', ()):
         return ctype
     # Overload sets: see `_commit_home_def_pts`. The bare-name key can hold
     # only the canonical overload's answer; the others publish their own
@@ -2741,7 +2741,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/mid/GIR_type_solver.md): where the backend measured the boxed word and
+    # S3 (bugs/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
     ctype = _adopt_solver_refinement(gen, bare_name, qualifier, ctype)

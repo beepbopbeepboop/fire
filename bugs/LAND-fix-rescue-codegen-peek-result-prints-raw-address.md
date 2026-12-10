@@ -1,7 +1,7 @@
 # Land: should finished branch fix-rescue-codegen-peek-result-prints-raw-address land?
 
 **Branch:** `work/fix-rescue-codegen-peek-result-prints-raw-address` (task `fix-rescue-codegen-peek-result-prints-raw-address`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-peek-result-prints-raw-address`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 4296 behind it; task started 2026-12-10 18:24:44
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 4184 behind it; task started 2026-12-10 15:32:46
 **Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-peek-result-prints-raw-addre-241 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6628
 **Original claims:** bug:CODEGEN_peek_result_prints_raw_address
 
@@ -31,5 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 18:25:40: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 4296 behind it; task started 2026-12-10 18:24:44)
+- 2026-12-10 15:33:06: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 4184 behind it; task started 2026-12-10 15:32:46)
   Branch: work/fix-rescue-codegen-peek-result-prints-raw-address
