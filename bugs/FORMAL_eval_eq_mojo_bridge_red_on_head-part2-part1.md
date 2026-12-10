@@ -142,3 +142,28 @@ lemma's read address is `sp+8` only, or the general `mem_read` for any
 arm-written address. The walk's frame reads are `sp+8` and `sp+0` (x29/x30
 restore). Recommended: state it for the two frame offsets the ret block
 reads, since those are the only reads the carries need.
+
+### 2026-12-10 -- second planning round (no generator change landed)
+
+Step 1 of the plan was not started: the per-block carry needs each block's
+store address, and that is not yet extracted anywhere. Located the exact
+emitter sites so the next round starts here instead of re-searching.
+
+- **Inline simp templates (2 literal sites, expanded 11 times in output):**
+  `formal/arm64_proof_gen.py` `_ret_and_terminal` (`have hfr_{R_bi}`, the
+  `simp (disch := omega)` at ~L16259) and `_emit_cont_arm` (`have hfr`, the
+  `simp (disch := omega)` at ~L16434). Count of the literal in the source: 2.
+- **Where the new lemma goes:** `_gen_block_walk_lemmas` (~L8190) already
+  emits the per-block `{S}_adv` / `{S}_eq` pair; the planned `{S}_mem_frame`
+  belongs there, called from the per-block loop at ~L12690.
+- **Where the block's store addresses come from:** `exit_expr` is the block
+  run's exit state term over `st`, built by `_gen_run_cert` (`cert_exit`,
+  ~L7763). Its `mem` component is the chain of `mem_write`s the block made;
+  the carry's disequality `store_addr ≠ sp + 8` must be read off that term
+  (or from the block's `words`, which `_gen_run_cert` already decodes). That
+  extraction is the first thing to write in the next round.
+- **Next round, concretely:** (1) add a helper that returns the block's
+  literal store offsets from `words`; (2) emit `{S}_mem_frame` in
+  `_gen_block_walk_lemmas`; (3) replace the two `hfr` simps with a `rw`
+  chain of those lemmas in chain order; (4) add the pin from the plan above
+  and run it (generation only), then the secondary Lean check.
