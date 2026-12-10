@@ -591,13 +591,8 @@ def compile_module_to_c(src: str, path: str, module_name: str,
     def _run():
         try:
             sys.setrecursionlimit(120000)
-            # MOJO_DYLIB_RELAXED=1: a generator/async function this backend cannot compile is
-            # stubbed (a weak symbol that prints "unavailable in compiled mode") instead of
-            # refusing the whole module, as the whole-closure compile does. Opt-in: a library
-            # build should still refuse and fall back to source.
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
-                            no_mangle=no_mangle, stdlib_mode=True,
-                            relaxed_imports=os.environ.get('MOJO_DYLIB_RELAXED') == '1')
+                            no_mangle=no_mangle, stdlib_mode=True)
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
             # pipeline does (`gen._source_text = mojo_src`). `module_gen`'s
@@ -608,19 +603,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # float_literal_arg_erases_to_int64).
             gen._source_text = src
             _stmts = Parser(py_tokenize(src)).parse_module()
-            if path.endswith('.py'):
-                # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
-                # stack-switch lowering turns each eligible generator into plain C in THIS
-                # module's own `.c`. Without it the generator goes to the C++20 emitter, whose
-                # definitions live in a second translation unit this path cannot link.
-                import gimple_codegen as _gc
-                _gc.gimple_gen_coro._PY_SRC[0] = True
-                _stmts, _coro_meta = _gc.gimple_gen_coro.lower(_stmts)
-                gen._closure_call_stmts = [_stmts]
-                _gc.gimple_gen_coro.register_abi_externs(gen)
-                if _coro_meta or _gc.gimple_gen_coro._NATIVE_FUTURE_CLASSES:
-                    _gc.gimple_gen_coro.register(gen, _coro_meta)
-                    _gc.grsl.publish_a3_generators(gen, _coro_meta)
             box['c'] = gen.gen_module(_stmts)
             # H2: publish what THIS unit actually emitted, for an importer's
             # extern/signature and for the refs-only word class (below).

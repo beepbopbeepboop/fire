@@ -2559,19 +2559,14 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # …and the same through a copy/swap edge, to a fixpoint: a name copied
     # from a container-typed one carries a container, however many copies deep.
     _cb_changed = True
-    # Names are compared through `_as_str` on both sides: a key read out of `_alias_src` is an
-    # untyped word in the compiled compiler, the set holds `char *`, and a raw `in` test never
-    # matched, so `_cb_changed` stayed True and this loop never ended (the self-hosted
-    # `--dump-full` spun in `_gen_for_dict` and `_elaborate_generic_call`).
     while _cb_changed:
         _cb_changed = False
         for _cb_name in _alias_src:
-            _cb_nm = _as_str(_cb_name)
-            if _cb_nm in _container_bound:
+            if _cb_name in _container_bound:
                 continue
             for _cb_src in _alias_src[_cb_name]:
-                if _as_str(_cb_src) in _container_bound:
-                    _container_bound.add(_cb_nm)
+                if _cb_src in _container_bound:
+                    _container_bound.add(_cb_name)
                     _cb_changed = True
                     break
     # …but keep a container-bound name that is also DIRECTLY proven a scalar
@@ -2581,17 +2576,16 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # name's default is withdrawn.
     _alias_proven: set = set()
     for _ap_name in _direct_scalar:
-        _alias_proven.add(_as_str(_ap_name))
+        _alias_proven.add(_ap_name)
     _ap_changed = True
     while _ap_changed:
         _ap_changed = False
         for _ap_name in _alias_src:
-            _ap_nm = _as_str(_ap_name)
-            if _ap_nm in _alias_proven:
+            if _ap_name in _alias_proven:
                 continue
             for _ap_src in _alias_src[_ap_name]:
-                if _as_str(_ap_src) in _alias_proven:
-                    _alias_proven.add(_ap_nm)
+                if _ap_src in _alias_proven:
+                    _alias_proven.add(_ap_name)
                     _ap_changed = True
                     break
     for _cb_name in _container_bound:
