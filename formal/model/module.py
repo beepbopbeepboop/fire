@@ -6526,7 +6526,31 @@ def literal_base_member_refusal(base, member, fn_name) -> str:
     that names neither the number nor the field it is about."""
     who = f"{fn_name}: " if fn_name else ""
     chain = f"{spelled(base)}.{member}"
-    if isinstance(base, (F.StringLiteral, F.TstringLiteral)):
+    if isinstance(base, F.TstringLiteral):
+        # A Template's fields are NOT a bound method and NOT a string's:
+        # `strings`/`interpolations` are real fields of the value (PEP
+        # 750), reached here one hop at a time. This path BUILDS the
+        # Template (both emitters call the runtime constructors) but has
+        # no lowering for its fields yet — the same refusal
+        # `template_member_refusal` gives a Template reached through a
+        # name, so the literal and the bound name are refused in the same
+        # words rather than the literal dressed as a string method.
+        return (
+            f"{who}{chain} reads the field `{member}` of a Template "
+            f"value (a PEP 750 t-string literal) -- this path builds the "
+            f"Template but has no lowering for its fields yet: the "
+            f"runtime struct holds heap arrays (`strings`, "
+            f"`interpolations`) and a count, while every sequence read "
+            f"here is a frame blob with a compile-time reservation, so "
+            f"there is no blob to convert the array into without a "
+            f"run-time sizing this lowering does not have. Reading the "
+            f"struct's first word as the field would answer with an "
+            f"array address, so it is refused rather than read. What "
+            f"can be done with the Template today: bind it, pass it, "
+            f"test it (`if t:`, `t == t`), and let the interpolation "
+            f"expressions evaluate"
+        )
+    if isinstance(base, F.StringLiteral):
         return (
             f"{who}{chain} is a METHOD REFERENCE on {spelled(base)} -- "
             f"{member!r} bound to a string -- and a value-position method "

@@ -974,6 +974,111 @@ structure Template where
   interpolations : List Interpolation
   deriving Repr
 
+/-- `mojo_interpolation_new`: the runtime constructor
+(`runtime/fire_runtime.c::mojo_interpolation_new`) as a pure Lean
+function — the spec a proof model term for one `{expr}` part cites.
+
+An `Interpolation` here is the four fields the C struct holds: the
+evaluated value (a word, since `Interpolation.value : UInt64`; boxing a
+non-word value into it is a later acceptance question, not this one's),
+the source text of the expression, the conversion and the format spec.
+The C constructor `strdup`s the two strings and coerces a null
+conversion to `0`; the model has no null strings and `Conversion.none`
+is that `0`, so the function is the structure's own constructor under
+the runtime's name. The field lemmas are definitional (`rfl`): there is
+no computation between the call and the fields for a proof to get
+wrong, and stating them is what lets a later Template theorem rewrite
+by name instead of by unfolding. -/
+def mojo_interpolation_new (value : UInt64) (expression : String)
+    (conversion : Conversion) (format_spec : String) : Interpolation :=
+  ⟨value, expression, conversion, format_spec⟩
+
+theorem mojo_interpolation_new_value (value : UInt64) (expression : String)
+    (conversion : Conversion) (format_spec : String) :
+    (mojo_interpolation_new value expression conversion format_spec).value
+      = value := rfl
+
+theorem mojo_interpolation_new_expression (value : UInt64) (expression : String)
+    (conversion : Conversion) (format_spec : String) :
+    (mojo_interpolation_new value expression conversion format_spec).expression
+      = expression := rfl
+
+theorem mojo_interpolation_new_conversion (value : UInt64) (expression : String)
+    (conversion : Conversion) (format_spec : String) :
+    (mojo_interpolation_new value expression conversion format_spec).conversion
+      = conversion := rfl
+
+theorem mojo_interpolation_new_format_spec (value : UInt64) (expression : String)
+    (conversion : Conversion) (format_spec : String) :
+    (mojo_interpolation_new value expression conversion format_spec).format_spec
+      = format_spec := rfl
+
+/-- `mojo_template_new`: the runtime constructor
+(`runtime/fire_runtime.c::mojo_template_new`) as a pure Lean function.
+
+The C constructor takes the two arrays and a `count`, and copies
+`count + 1` strings — the invariant `strings.length =
+interpolations.length + 1` above. This form takes the lists themselves,
+so the invariant is a hypothesis at the use site rather than a field:
+`mojo_template_new_length_relation` is that hypothesis restated as the
+constructed Template's own length relation, which is the form a
+Template theorem consumes. -/
+def mojo_template_new (strings : List String)
+    (interpolations : List Interpolation) : Template :=
+  ⟨strings, interpolations⟩
+
+theorem mojo_template_new_strings (strings : List String)
+    (interpolations : List Interpolation) :
+    (mojo_template_new strings interpolations).strings = strings := rfl
+
+theorem mojo_template_new_interpolations (strings : List String)
+    (interpolations : List Interpolation) :
+    (mojo_template_new strings interpolations).interpolations
+      = interpolations := rfl
+
+theorem mojo_template_new_length_relation (strings : List String)
+    (interpolations : List Interpolation)
+    (h : strings.length = interpolations.length + 1) :
+    (mojo_template_new strings interpolations).strings.length
+      = (mojo_template_new strings interpolations).interpolations.length + 1 :=
+  h
+
+/-- Every Template is the one its own parts construct: the constructor
+loses nothing, so a model term built by `mojo_template_new` from a real
+Template's fields is that Template. -/
+theorem mojo_template_new_round_trip (t : Template) :
+    mojo_template_new t.strings t.interpolations = t := by
+  obtain ⟨strings, interpolations⟩ := t
+  rfl
+
+/-- The runtime's conversion CHARACTER (`'r'`/`'s'`/`'a'`, and `0` for
+none) read as a `Conversion`.
+
+The parser keeps a t-string part's conversion as its spelling (`""`,
+`"r"`, `"s"`, `"a"`), the C struct stores one byte, and this is the one
+place a character becomes the inductive — so the proof model's term and
+the machine struct's byte cannot drift apart in meaning. Any other
+character is `none`, matching the C constructor's coercion of an
+unrecognised byte to `0`. -/
+def conversionOfChar (c : Char) : Conversion :=
+  if c = 'r' then Conversion.repr
+  else if c = 's' then Conversion.str
+  else if c = 'a' then Conversion.ascii
+  else Conversion.none
+
+theorem conversionOfChar_r : conversionOfChar 'r' = Conversion.repr := by
+  decide
+
+theorem conversionOfChar_s : conversionOfChar 's' = Conversion.str := by
+  decide
+
+theorem conversionOfChar_a : conversionOfChar 'a' = Conversion.ascii := by
+  decide
+
+theorem conversionOfChar_other (c : Char) (h : c ≠ 'r' ∧ c ≠ 's' ∧ c ≠ 'a') :
+    conversionOfChar c = Conversion.none := by
+  simp [conversionOfChar, h.1, h.2.1, h.2.2]
+
 /-- AST types (source language) -/
 inductive MojoExpr where
   | int (v : UInt64)
