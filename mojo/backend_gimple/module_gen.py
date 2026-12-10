@@ -18630,12 +18630,25 @@ def gen_module_impl(self, stmts: list):
             # the LAST component made a dotted decorator `@a.b.deco`
             # unrecognizable, so it was left on the `def` and the binary called
             # the UNDECORATED function.
-            for _im_mod, _im_al in _import_targets(_s):
-                _im_mod = _as_str(_im_mod)
-                _im_al = _as_str(_im_al)
-                _im_name = _im_al if _im_al else (_im_mod.split('.')[0] if _im_mod else '')
-                if _im_name:
-                    _imported_names.add(_im_name)
+            #
+            # The bound names come from the shared `_import_local_names`
+            # (alias-or-module per target, read off the node directly) rather
+            # than by unpacking `_import_targets(_s)`: on the self-hosted path
+            # an unpacked tuple's None alias slot boxes to a stray pointer, so
+            # `alias if alias else ...` picks garbage and the bound name is
+            # lost (the failure `_import_local_names`'s docstring records).
+            # That helper answers the full dotted module for an unaliased
+            # `import a.b`, so take its first component here -- built
+            # character by character, not sliced or split: a sliced string's
+            # hash is corrupted on the self-hosted path (`_fi_name`'s lesson),
+            # and these names are only ever used as set members.
+            for _im_name in gimple_ctypes._import_local_names(_s):
+                _im_dot = _im_name.find('.')
+                _im_bound = ''
+                for _ci in range(_im_dot if _im_dot >= 0 else len(_im_name)):
+                    _im_bound += _im_name[_ci]
+                if _im_bound:
+                    _imported_names.add(_im_bound)
     self._gmi_imported_names = _imported_names
     # Two `from M import X` of one name from different modules is an error at
     # module scope too (modular's import_ambiguous). Raised before anything is
