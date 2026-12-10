@@ -598,6 +598,32 @@ until then each stage has its own acceptance, in order:
   `MojoBoundMethod *`: `funcs/01 make_greeter`, `funcs/02 make_counter`, `funcs/03 make_adder`,
   `funcs/04 make_accumulator`, `params/28 compose`. The closure-wide count (76 at the 2026-12-09 entry above)
   is not re-measured: `stage1/fire.ci` is absent in this worktree, so it needs the owner's bootstrap artifact.
+- 2026-12-09 (S3 erased: implementation guide, no code landed). Erased adoption cannot be a one-line ctype change
+  like `refined` (`emit_funcs._adopt_solver_refinement`). The ctype is only half of it: a function whose return is
+  the boxed word must box each arm by kind, and that machinery already exists for a DIFFERENT trigger, the
+  "mixed return" widening inference records per body. The pieces, all read on this branch:
+  - `mojo/middle/infra_infer.py:3655` `_infer_return_type_core` widens a body to `int64_t` and records it in
+    `gen._mixed_return_bodies` (keyed by `gimple_exprtypes._nid(body)`, the bare list address).
+  - `mojo/middle/funcs_shared.py:1719` `body_returns_mixed_word(gen, body)` is the shared entry point that records it.
+  - `mojo/backend_gimple/emit_stmts.py:4311` `_is_mixed_return` (reads the body set) and `:4330`
+    `_box_mixed_return_arm` (boxes each arm: `_Bool` `b`, `double` `d`, `char *` `p`, `MojoList *` `l`, ...);
+    `_gen_stmt_ReturnStmt` (`:4527`) applies it at `:4861`.
+  - `mojo/backend_gimple/module_gen.py:~22760` builds `self._ret_may_hold_mixed` (the NAME set call sites read),
+    from `_note_mixed_return` over `_fn_by_name` and the `_gmi_*` lifted tables, so a call emitted before its
+    definition still sees the widening.
+  - Readers of the body set: `emit_funcs.py:5265` and `:7008`, `emit_exprs.py:7841`, `module_gen.py:20436`.
+  So erased adoption is: for an unannotated function where the solver says the boxed word and the measured
+  type is a pointer or `_Bool` (`_return_disagreement == 'erased'`, to be given its own kind), (1) add the body
+  to `_mixed_return_bodies` BEFORE any return site is emitted, (2) add the name to `_ret_may_hold_mixed`, and
+  (3) let `_record_home_def_return_type` store `int64_t`. Step (1) is the ordering risk: the decision has to be
+  taken where the body is first seen by the inference passes, not in `_record_home_def_return_type`, which runs
+  after some call sites are already emitted. The decision belongs in `_infer_return_type_core` (it already widens
+  for mixed arms) and needs the solver answer there, which the solver can give by function key, not by body.
+  Tests that prove it: `test_tsolve.py` (a `MixedErased` case: the corpus `Queue.dequeue` shape compiles and its
+  caller prints what python prints), and the pydiff corpus `tools/tsolve_report.py --corpus` ERASED count falling
+  8 -> 0 with CONFLICT 0. The change alters the C signature of every erased function and so every caller: its
+  acceptance is `tools/c_oracle.py check` and the closure `bootstrap-verify` byte-identity run, neither of which a
+  light worker runs. So this lands as the owner's/integrator's gate, not as a quick-test commit.
   - Decision needed (the one the report already names): is the erased return the boxed word for every
     pointer-measured definition whose solver row is `dyn`, or only when every return site is a boxable value?
     Reading (a) matches the report's classifier text ("S3 returns the boxed word"); reading (b) keeps the
