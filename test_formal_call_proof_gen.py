@@ -5212,44 +5212,67 @@ class TestCallProofs(unittest.TestCase):
             "is not what declined, and none of the tree's loop "
             f"sentences is in it: {err}")
 
-    def test_two_calls_on_separate_paths_are_refused_as_conditional(self):
-        """TWO opaque calls on paths of their own: the refusal is REACHABILITY.
+    def test_two_calls_on_separate_paths_are_proved_as_a_disjunction(self):
+        """TWO opaque calls on paths of their own get the DISJUNCTION, not a refusal.
 
         Each call sits behind `n > 0` / `n <= 0`, so "the run reaches the first
-        one" is a fact about the test input and the theorem's premise would be
-        false for half of the inputs. The honest statement is a disjunction over
-        the paths (one terminal per call), which this framework does not have —
-        so the shape is still refused by name.
+        one" is a fact about the test input and a single-terminal theorem's
+        premise would be false for half of the inputs.  The honest statement is
+        a disjunction over the paths (one terminal per call), and that is what
+        is emitted now: two per-arm reachability theorems, each carrying the
+        direction of the source condition that selects it as a hypothesis, and
+        `main_reaches_some_call`, the case split that turns them into one claim
+        about every input.
 
-        What this pins is that the name is the CONDITION and not the COUNT. A
-        count-based refusal here would send a reader after the wrong gap, and it
-        is exactly what used to refuse the straight-line two-`print` program
-        that now proves (`PROGRAMS['two_prints']`): the count was checked
-        instead of the claim. The message has to say what would close it (the
-        disjunction) and it must not come out as the recursion error, which is
-        the misdescription this file exists to keep out of a program with no
-        recursion in it.
+        This test used to assert the by-name refusal and was the doc's
+        Done-when; it asserts the PROOF now, in the same place.  What it pins is
+        that the reason two calls are refused (when they are) is REACHABILITY
+        and not the COUNT: the straight-line two-`print` program proves without
+        a disjunction (`PROGRAMS['two_prints']`), because there the first call
+        IS reached for every input.
         """
         for name in TWO_OPAQUE_CALLS:
             err = self.errors[name]
-            self.assertIsNotNone(err,
-                                 f"{name}: expected a refusal, got a proof — "
-                                 f"and a proof here would be false, because "
-                                 f"the first call is not reached for every "
-                                 f"input")
-            self.assertNotIn("recursion argument bound", err,
-                             f"{name}: the old recursion-only error "
-                             f"misdescribes a program with no recursion in it")
-            self.assertIn("behind a CONDITIONAL", err,
-                          f"{name}: the refusal must name the reachability "
-                          f"gap, not the number of calls: {err}")
-            self.assertIn("disjunction", err,
-                          f"{name}: the refusal must say what would close it, "
-                          f"so a reader can size the work: {err}")
-            self.assertNotIn("calls this walk cannot follow", err,
-                             f"{name}: the count-based refusal is gone — two "
-                             f"calls in a straight line prove, so refusing for "
-                             f"the count would name the wrong gap: {err}")
+            self.assertIsNone(err,
+                              f"{name}: the two-arm `if`/`else` shape gets a "
+                              f"disjunction proof now, so a refusal here is a "
+                              f"regression: {err}")
+            p = self.proofs[name]
+            self.assertIsNotNone(p)
+            with open(p) as f:
+                text = f.read()
+            with self.subTest(program=name):
+                self.assertNotIn("behind a CONDITIONAL", text,
+                                 "the reachability refusal is what this shape "
+                                 "no longer gets")
+                self.assertNotIn("calls this walk cannot follow", text,
+                                 "the count-based refusal is gone -- two calls "
+                                 "in a straight line prove")
+                self.assertIn("theorem main_reaches_some_call", text,
+                              "the disjunction theorem is the statement the "
+                              "whole shape is about")
+                arms = [ln for ln in text.splitlines()
+                        if ln.startswith("theorem main_reaches_call_at_")]
+                self.assertEqual(len(arms), 2,
+                                 f"one conditional reachability theorem per "
+                                 f"call, got {arms}")
+                # The implication each per-arm theorem carries is what makes
+                # its single terminal honest: a theorem without an `hsel`
+                # premise would be claiming that call is reached for EVERY
+                # input, which is the false statement the old refusal named.
+                for arm in arms:
+                    seg = text.split(arm, 1)[1].split("\ntheorem ", 1)[0]
+                    self.assertIn("(hsel : ", seg,
+                                  f"{arm}: the arm must carry the source "
+                                  f"condition that selects it")
+                self.assertIn("∨", text.split("main_reaches_some_call", 1)[1],
+                              "the theorem's proposition is a DISJUNCTION, not "
+                              "one reachability claim")
+                self.assertIn("exact Or.inl", text)
+                self.assertIn("exact Or.inr", text)
+                self.assertIn("by_cases hsel", text,
+                              "the proof is the case split over the one source "
+                              "condition the two arms divide")
 
     def test_two_straight_line_calls_are_proved_and_the_boundary_names_both(self):
         """TWO out-of-image calls in a straight line get a PROOF, not a refusal.
@@ -5420,7 +5443,14 @@ class TestLean(unittest.TestCase):
                 "generated file, and none of it runs without it.")
         cls.tmp = tempfile.mkdtemp(prefix="a2-call-lean-")
         cls.results = {}
-        for name, (src, _why) in PROGRAMS.items():
+        # `TWO_OPAQUE_CALLS` is here for the two-path DISJUNCTION: its proof is
+        # the only generated file whose statement is two reachability claims
+        # with a `by_cases` over a source condition between them, so the arm
+        # theorems' `hsel` binders and the case-split application have no other
+        # Lean check.  Same cost class as the rest (the file is ~1.6x the
+        # one-call proof, both arms included).
+        for name, (src, _why) in (list(PROGRAMS.items())
+                                  + list(TWO_OPAQUE_CALLS.items())):
             p, err = _generate(cls.tmp, src, name)
             if err:
                 cls.results[name] = (False, err, 0)
@@ -11603,13 +11633,13 @@ class TestTheMustSelectionsAreTheEdgesEveryPathCrosses(unittest.TestCase):
 class TestTheTwoPathCallsSelectDisjointEdgesOnTheRealImage(unittest.TestCase):
     """The must-selections the two-path disjunction needs, on a REAL image.
 
-    `TWO_OPAQUE_CALLS` (`if n > 0: printf(..) else: printf(..)`) is refused by
-    `_reached_without_a_condition`, and the disjunction over its two terminals
-    is built from one fact per call: the source edge that EVERY path to that
-    call crosses. The synthetic encodings above prove the analysis; this pins
-    what it says for the shape the disjunction has to close, measured on the
-    compiled image the generator reads (`_proof_code_slice`, the same bytes
-    `compile_formal` hands `generate_proof`).
+    `TWO_OPAQUE_CALLS` (`if n > 0: printf(..) else: printf(..)`) WAS refused by
+    `_reached_without_a_condition` while no disjunction existed; the disjunction
+    over its two terminals is built from one fact per call: the source edge that
+    EVERY path to that call crosses. The synthetic encodings above prove the
+    analysis; this pins what it says for the shape the disjunction has to close,
+    measured on the compiled image the generator reads (`_proof_code_slice`, the
+    same bytes `compile_formal` hands `generate_proof`).
 
     The two calls must each have a NON-EMPTY selection, and the two selections
     must be DISJOINT and differ in direction on the one condition, so the
