@@ -1916,11 +1916,20 @@ _SIG_WORD_CTYPES = frozenset({'int64_t', '_Bool', 'int', 'char *',
                               'MojoList *', 'MojoDict *', 'MojoSet *'})
 
 
-def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
+def _cpp_sig_default_word(gen, dv, is_double: bool = False,
+                          param_ctype=None) -> str | None:
     """C++ text of a parameter DEFAULT as an int64_t word, for a generator's
     runtime signature (`mojo_gen_sig_register`); None when the default is not
     one this can spell, which leaves the generator unregistered (calling it by
     value with keywords then raises a catchable TypeError rather than guessing).
+
+    `param_ctype` is the callee's declared C type for that slot. It matters
+    for exactly one default: `None`. A word parameter must receive the SAME
+    boxed word the direct-call padding passes (`mojo_box_none()`), not the
+    literal 0, because `mojo_word_is_none(0)` is FALSE — a callee testing
+    `x is None` (c_common/tables.py's `_normalize_fix_read`) otherwise takes
+    the `else: raise NotImplementedError(x)` arm. A pointer parameter keeps
+    the real NULL, matching `_null_default_pair` / `_default_expr_to_pair`.
     """
     if is_double:
         # The word is the double's bit pattern (`mojo_double_from_bits`).
@@ -1939,7 +1948,21 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
     if isinstance(dv, gimple_ctypes.BoolLiteral):
         return '1' if dv.value else '0'
     if isinstance(dv, gimple_ctypes.IdentExpr):
-        if dv.name in ('None', 'False'):
+        if dv.name == 'None':
+            # The direct-call padding (`_default_expr_to_pair`, the
+            # `is_none_type` arm) answers `mojo_box_none()` for a non-pointer
+            # slot and a typed NULL for a pointer one. Register the same word
+            # so every path pads the same value: a call that reaches this
+            # table (a local alias `f = g; f()`, a cross-module binding whose
+            # snapshot lost the defaults) and a direct `g()` cannot disagree.
+            # `_as_str`: on the self-hosted path a ctype read out of a list of
+            # pairs re-boxes to int64_t, and the bare `isinstance(str)` test
+            # would then miss a real pointer spelling.
+            _pc = gimple_ctypes._as_str(param_ctype) if param_ctype is not None else ''
+            if gimple_ctypes.TypeLattice.ends_with_star(_pc):
+                return '0'
+            return 'mojo_box_none()'
+        if dv.name == 'False':
             return '0'
         if dv.name == 'True':
             return '1'
@@ -2055,10 +2078,11 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
             break
     _words = []
     _has = []
-    for _n in _names:
+    for _i, _n in enumerate(_names):
         _has_def = bool(fn.param_has_default.get(_n)) if getattr(fn, 'param_has_default', None) else (_n in _defs)
         if _has_def:
-            _w = _cpp_sig_default_word(gen, _defs.get(_n), _isd[len(_words)] == '1')
+            _w = _cpp_sig_default_word(gen, _defs.get(_n), _isd[_i] == '1',
+                                       gimple_ctypes._as_str(param_ctypes[_i][1]))
             if _w is None:
                 return []
         else:

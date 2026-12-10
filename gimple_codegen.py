@@ -6694,8 +6694,9 @@ class GimpleGen:
         return gex._closure_value(self, name, ci)
     def _build_outer_closure_env(self, ci):
         return ggc._build_outer_closure_env(self, ci)
-    def _cpp_sig_default_word(self, dv, is_double: bool = False):
-        return gca._cpp_sig_default_word(self, dv, is_double)
+    def _cpp_sig_default_word(self, dv, is_double: bool = False,
+                              param_ctype=None):
+        return gca._cpp_sig_default_word(self, dv, is_double, param_ctype)
     def _generator_star_slot(self, api: dict, node):
         return ggc._generator_star_slot(api, node)
     def _pack_generator_star_args(self, arg_pairs: list, star: int) -> list:
