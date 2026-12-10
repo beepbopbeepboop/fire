@@ -689,8 +689,27 @@ def emit_table_c(exports: list) -> str:
 # contributed a garbage export. A bare call statement (`mojo_foo(l, x());`)
 # cannot match either — it has ONE identifier before the `(`, a declaration has
 # two.
+#
+# A GNU attribute group is part of a DECLARATION and must be skipped before the
+# return type is read. `runtime/fire_runtime.h` declares the formal backend's
+# allocator as
+#
+#     __attribute__((used)) void *heap_malloc(int64_t size);
+#
+# and without this prefix the base type read as `__attribute__`, `((used))`
+# sat where a declarator name belongs, and the match failed — so the ONE
+# runtime entry point the formal codegen emits itself was the one name the ABI
+# table did not contain. `test_formal_runtime_link.py` then reported it as an
+# "exported with no header declaration" name and a reader could not tell a
+# scanner gap from a header gap. Attributes are only stripped at the start of
+# a line, which is where the headers write them; a trailing
+# `void *f(int) __attribute__((...));` is a different shape and does not exist
+# in these headers (the scanner would drop it, and a test that adds one should
+# fail rather than silently lose the prototype).
+_ATTRIBUTE_PREFIX = r'(?:__attribute__[ \t]*\(\((?:[^()]|\([^()]*\))*\)\)[ \t]*)*'
 _PROTO_RE = re.compile(
-    r'^[ \t]*(?P<base>[A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)'
+    r'^[ \t]*' + _ATTRIBUTE_PREFIX +
+    r'(?P<base>[A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)'
     r'(?:[ \t]*(?P<ptr>\*+)[ \t]*|[ \t]+)'
     r'(?P<name>[A-Za-z_]\w*)[ \t]*\((?P<params>[^;{}]*)\)[ \t]*;', re.MULTILINE)
 

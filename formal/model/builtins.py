@@ -2041,23 +2041,30 @@ GIMPLE_RUNTIME_PREFIX = "mojo_"
 # it.
 #
 # A POINTER is one word as an ADDRESS, and that is the whole of what makes a
-# `void *` a legitimate argument: this path can carry the handle as a word and
-# hand it straight back to the library that made it, never interpreting it. It
-# is not one word as a RETURN value, because there the CALLER is handed the
-# address and may read what is behind it — and the header does not say what is
-# behind it. `void *mojo_sqlite3_open` and `void *mojo_sqlite3_query` have the
-# SAME declaration type; one is a database handle the program passes on to
-# `mojo_sqlite3_close`, the other is a `MojoList *` of rows it iterates. Nothing
-# in the declaration distinguishes them, so the conservative reading is the only
-# one available and it is also the safe one: a caller of `mojo_sqlite3_query`
-# that treated the result as a word would read offset 0 of a box as a count.
-# `char *` is the one pointer that IS a value on this path, because a string is
+# `void *` a legitimate value on this path: the handle travels as a word and is
+# handed straight back to the library that made it, never interpreted here. That
+# is true of BOTH positions, and the rule admitted only the argument position
+# until 2026-11-30, on the argument that in RETURN position the caller is handed
+# the address and may read what is behind it — and the header does not say what
+# is behind it: `void *mojo_sqlite3_open` and `void *mojo_sqlite3_query` have the
+# SAME declaration type, one a database handle and the other a `MojoList *` of
+# rows. **The argument was sound and the conclusion was too strong**, because the
+# thing it was really about is not whether the word is legal but what the caller
+# may DO with it — and that is a question about the value model, which answers it
+# with a kind rather than with a refusal at the call site. A declared `void *`
+# return is `OPAQUE_HANDLE_KIND` (`formal/model/cfg.py`): NULL-test, truthiness,
+# store, hand back to C, and no string or container operation, so the
+# `mojo_sqlite3_query` row above cannot be READ as a list by a program that says
+# what it is holding (`external_call["sym", <void *>]`). What is still refused is
+# a call site whose SHAPE cannot carry the value at all — a box in an argument, a
+# `void **` anywhere, a `double` anywhere.
+# `char *` is the other pointer that IS a value on this path, because a string is
 # an interned `char *` with no header (the aggregate layout note again), so a
 # `char *` return is a word like any other and `mojo_c_getenv` is callable.
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1161 entry
+# a list that rots, and the shape answers the same question for all 1174 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2239,7 +2246,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1161 entry points for that reason looks
+    scalar — and a rule that refuses all 1174 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -2370,8 +2377,8 @@ def _ctype_is_word(base: str, depth: int, in_return: bool) -> bool:
 
     For RETURN types: `char *` (string) and `void *` (opaque handle) are both
     valid 64-bit words — the caller receives an address it can pass around,
-    compare for NULL, and pass to other C functions. The value model will
-    classify `char *` as POINTER_KIND and `void *` as OPAQUE_HANDLE_KIND.
+    compare for NULL, and pass to other C functions. The value model
+    classifies `char *` as POINTER_KIND and `void *` as OPAQUE_HANDLE_KIND.
     """
     if depth == 0:
         return base in _WORD_SCALARS
@@ -2459,18 +2466,12 @@ def gimple_runtime_callable(name: str, provided: bool = False) -> bool:
     library and the compiler's own shims rather than the runtime's ABI, and
     refusing those would be this rule refusing code it never claimed to cover.
     """
-    import sys
-    print(f"DEBUG gimple_runtime_callable: name={name}, provided={provided}", file=sys.stderr)
     if not isinstance(name, str) or not name.startswith(GIMPLE_RUNTIME_PREFIX):
-        print(f"DEBUG gimple_runtime_callable: not mojo_ prefix, returning True", file=sys.stderr)
         return True
     entry = runtime_abi_entry(name)
     if entry is None:
-        print(f"DEBUG gimple_runtime_callable: no entry, returning False", file=sys.stderr)
         return False        # no declaration anywhere: no shape, so not callable
-    result = entry['word'] and provided
-    print(f"DEBUG gimple_runtime_callable: entry={entry}, result={result}", file=sys.stderr)
-    return result
+    return entry['word'] and provided
 
 
 def gimple_runtime_void_result_refusal(name: str, signature: str = "") -> str:
