@@ -1,4 +1,4 @@
-SPLIT: LAND-codegen-bignum-coercion-site-gaps-part1, LAND-codegen-bignum-coercion-site-gaps-part2, LAND-codegen-bignum-coercion-site-gaps-part3, LAND-codegen-bignum-coercion-site-gaps-part4
+SPLIT: LAND-codegen-bignum-coercion-site-gaps-part1, LAND-codegen-bignum-coercion-site-gaps-part2, LAND-codegen-bignum-coercion-site-gaps-part3 (fixed upstream on master, commit c4e54abe5: the materialization-site refusal in `_range_bound_word`, pinned by test_gimple_range_bignum_bound_refuses_instead_of_materializing; doc deleted), LAND-codegen-bignum-coercion-site-gaps-part4
 # Land: should finished branch bug-codegen-bignum-coercion-site-gaps land?
 
 **Branch:** `work/bug-codegen-bignum-coercion-site-gaps` (task `bug-codegen-bignum-coercion-site-gaps`; its tip is also saved as `refs/archive/work/bug-codegen-bignum-coercion-site-gaps`, so dropping it loses nothing).
