@@ -20916,6 +20916,39 @@ main()
      "[-9223372036854775808, 0]\n")
 
 
+def test_gimple_range_bignum_for_loop_is_lazy():
+    """A `for` over a bignum-bound `range` yields one element at a time.
+
+    CPython's range is lazy, so `break` stops the loop without the bound ever
+    being materialized. The compiled range-for must walk start/stop/step
+    directly, not build a list from the bound. Shapes: an early `break` out
+    of a 2**100 range, a bignum-start range of three elements, an int64
+    range with a negative step (unchanged), and a bignum step (one element).
+    """
+    test_gimple_matches_cpython("gimple_range_bignum_for_loop_lazy", """\
+def walk(lo, hi, s):
+    for i in range(lo, hi, s):
+        if i == 3:
+            continue
+        print(i)
+
+def main():
+    for i in range(2 ** 100):
+        print(i)
+        break
+    for i in range(2 ** 100, 2 ** 100 + 3):
+        print(i)
+    for i in range(10, 0, -3):
+        print(i)
+    for i in range(0, 10, 2 ** 100):
+        print(i)
+    walk(0, 6, 1)
+    walk(2 ** 100, 2 ** 100 + 4, 2)
+    walk(2 ** 100 + 4, 2 ** 100, -2)
+main()
+""")
+
+
 def test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython():
     """A `struct`-shaped field store of a bignum keeps the exact value.
 
