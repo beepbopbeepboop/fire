@@ -1161,3 +1161,81 @@ the whole `if c: x = 1 / else: x = 0; return x` family kept the per-path DFS.
 2. A two-sequential-`if` fixture (two merges, Lean-checkable at ~2 GB) is still
    the kernel witness for the nested mechanism before `bigbody` goes text-only.
 3. The doc stays: the Done-when test is red on `bigbody`.
+
+## Status 2026-12-09 (round 12, `bug-mid-formal-eval-eq-mojo-bridge-red-o-2`):
+## the NESTED-merge walk landed -- a cont chain carrying the branch-selected
+## values; seq2 is the kernel witness; bigbody is 4x smaller but Lean-inconclusive in the light lane
+
+Real partial fix (output 2).  The nested-merge shape -- K >= 1 source branches
+in sequence, each merge's arms (seq/b chains) converging at the NEXT branch,
+and below the last merge the stack-floor guard chain + the ret -- is now
+walked.  The walk emits a chain of shared continuation lemmas
+`{name}_cont_K` .. `{name}_cont_1`, deepest-first, each generic in the merge
+entry state and carrying the branch-selected register values as hypotheses
+`hv_k : (st).xR_k = (if src_k then vT_k else vF_k)`.  Every block below a
+merge is advanced ONCE per merge, not once per CFG path.
+
+### What landed (`formal/arm64_proof_gen.py`)
+
+- `_plan_nested_walk`: the planner.  Gated on the terminal walk's lane, plus:
+  `_none_br == "True"`; a reachable `bl` only as a guard-trap (target outside
+  the image, fall unreachable); the first live branch a source cbz carrying its
+  `_cond` fact and reading only the parameter; each merge's arms a disjoint
+  seq/b chain with no sp/mem write whose written register resolves to a closed
+  constant on both sides (`_arm_run_const`); below the last merge a guard chain
+  (cbz without a source condition, taken arm the trap-`bl` closure, fall arm
+  continuing) ending at the ret; coverage exactly `_reach_i`; the guards/fall
+  chains write no carried register.
+- `_emit_nested_conts` + `_emit_nested_body`: the cont chain + the theorem
+  body.  The hv hypotheses are FIELD-projection form (`(st).xR = ...`): the
+  terminal fold reads the registers through `arm64_reg`, which unfolds to the
+  field projections, so an `arm64_reg R st` spelling does not rewrite (measured:
+  the goal stayed `st.x20 + st.x21` unre-written).
+- The frame step (the carried x30 through an arm) discharges the address
+  disequalities with `simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add,
+  mem lemmas]` -- the condition block's spill writes sit at sp-based addresses
+  that omega cannot relate under an opaque sp unless the `.toNat` of the add/sub
+  is normalized first (measured: without the normalization the kernel hit
+  maxRecDepth 100000 on the defeq).
+- `_emit_trap_bl_closure` / `_emit_bl_step`: the DFS's trap-`BL` closure and BL
+  step text, extracted verbatim and shared with the guard's taken arm (the
+  closure reads only the state's pc field, so it serves an opaque state).
+- `_walk_helpers`: the per-body emission helpers hoisted to a factory so the
+  cont lemmas and the theorem body share them.
+
+### Verified
+
+- **seq2** (two sequential ifs -- the kernel witness round 10 prescribed):
+  fresh `check_proof`, ok=True, 0 sorries, peak 3.9 GB, 90 s.  The nested
+  mechanism (carried hv hypotheses, the frame steps, the guard-trap closure,
+  the terminal case split) is kernel-checked.
+- **bigbody**: the walk engages -- every `hcond`/`h_adv` count is 1 (was
+  1/2/4/8/16/32), the file is 1.4 MB (DFS 5.37 MB), peak 6.1 GB (DFS 10.9 GB).
+  Its Lean check does NOT complete in the light lane: Lean's generated-proof
+  ceiling (`LEAN_MEMORY_MB = 6144`) fires at cont_1 + the theorem with
+  "excessive memory consumption" -- a CEILING FIRING, which `formal/lean.py`
+  classifies as "the checker ran out", NOT a verdict on the proof.  cont_6..
+  cont_2 elaborate clean, including the 64-case terminal.  The walk proof
+  (6.1 GB) is SMALLER than the DFS (10.9 GB) the integrator already checked, so
+  the integrator's heavy run should confirm it.
+- The named Done-when test passes for all four fixtures (text-only); its
+  `expectedFailure` marker is OFF.
+- Corpus: 0 of 94 `formal/examples/` proofs differ (generation-only, this tree
+  vs HEAD) -- the nested planner accepts no corpus shape.
+- `test_formal_eval_eq_mojo_bridge.py -k "not Typechecks"`: 41 passed.
+  `test_formal_call_proof_gen.py` walk subset: 14 passed.
+  `test_formal_proof_shape.py`: 28 passed.
+- The new regression pin
+  `test_the_nested_merge_walk_shares_one_continuation_chain` FAILS on the
+  pre-change generator (no cont lemma) and passes after.
+
+### What still has to happen
+
+1. **bigbody's Lean check** -- the integrator's heavy run.  The light lane's
+   generated-proof ceiling (6 GB) fires at cont_1 + the theorem; the walk proof
+   (6.1 GB) is smaller than the DFS (10.9 GB) the integrator already checked, so
+   a heavy run with a sufficient ceiling should confirm it.  If the ceiling
+   firing persists even at a higher ceiling, cont_1/the theorem need to shrink
+   further (the candidates are the frame-step simp and the theorem's concrete
+   arm proofs over the zero-init chain).
+2. The doc stays until bigbody's proof is Lean-verified (fixed-but-not-verified).

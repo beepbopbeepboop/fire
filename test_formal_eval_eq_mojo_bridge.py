@@ -500,9 +500,16 @@ class TestBridgeSimpset(unittest.TestCase):
             body.count("injection"), 0,
             "the universal body still re-derives a run identity by "
             "`injection`; the block's `_eq` lemma is that fact")
+        # The walk's advances: in the NESTED shape the advances are
+        # distributed across the continuation chain (emitted before the
+        # theorem) and the theorem body, so the citations are counted over
+        # both -- the per-block `_adv` declarations sit before the cont
+        # lemmas, so this slice holds citations only.
+        _c0 = text.find("theorem bigbody_cont_")
+        walk = text[_c0:] if _c0 != -1 else body
         self.assertGreaterEqual(
-            len(re.findall(r"bigbody_b\d+_adv\b", body)), n_runs,
-            "the body cites fewer advances than there are blocks")
+            len(re.findall(r"bigbody_b\d+_adv\b", walk)), n_runs,
+            "the walk cites fewer advances than there are blocks")
         # A RET block's advance cannot be unconditional: whether `x30` holds
         # the address that jumps out is a fact about the ENTRY state, which
         # only the path knows, so it is a premise and the visit passes its
@@ -819,7 +826,10 @@ class TestBridgeSimpset(unittest.TestCase):
         self.assertIn("have hx30_c : (condassign_b4_qS4 (s_3)).x30", text)
         self.assertIn("have hres_c : ((condassign_b4_qT4 (s_3))).x0", text)
         # The shapes the planner refuses keep the DFS: no lemma declared.
-        for name in ("ifonly", "elif3", "bigbody"):
+        # (`bigbody` is NOT here any more: the nested-merge walk covers it
+        # -- its own pin is
+        # `test_the_nested_merge_walk_shares_one_continuation_chain`.)
+        for name in ("ifonly", "elif3"):
             with self.subTest(program=name):
                 other = _read(self.proofs[name])
                 self.assertNotIn("_cont_1", other,
@@ -866,15 +876,103 @@ class TestBridgeSimpset(unittest.TestCase):
         # `b` edge that is by construction, not by a run fact.
         self.assertEqual(text.count("have hpc_c : "), 2)
 
-    # Known red, pinned.  The universal walk is still the per-leaf DFS in
-    # `_gen_universal_e2e_cfg`, so every block's `hcond_{bi}` and `h_adv_{bi}`
-    # is re-spelled once per CFG path through it: measured on `bigbody`, the
-    # six condition blocks 2/5/8/11/14/17 carry 1/2/4/8/16/32 copies of
-    # `hcond`.  The walk rewrite (doc: FORMAL_eval_eq_mojo_bridge_red_on_head-
-    # part2, "Next step" 1-4) removes the marker; `expectedFailure` makes the
-    # test RED-tracked rather than red on master, and an unexpected pass is a
-    # failure, so the marker cannot outlive the fix.
-    @unittest.expectedFailure
+    def test_the_nested_merge_walk_shares_one_continuation_chain(self):
+        """Two source `if`s in sequence: ONE chain of continuations, each
+        block advanced once per merge, not once per CFG path.
+
+        `seq2` is the nested-merge shape the terminal-at-merge increment
+        refused (its last merge converges at the stack-floor guard chain,
+        and the first merge's continuation contains the next branch): the
+        DFS emitted 2^2 leaves with the whole continuation below each merge
+        re-emitted per leaf.  The walk emits `{name}_cont_2` (the guard
+        chain + ret + the ONE terminal) and `{name}_cont_1` (the split at
+        the second branch), deepest-first, each generic in the merge entry
+        state and carrying the branch-selected register values as
+        `hv_k : arm64_reg R_k st = (if src_k then vT_k else vF_k)`
+        hypotheses.
+
+        Red on the pre-change planner: no `_cont_1`/`_cont_2`, and
+        `have h_adv_5 ` twice (the two leaves below the first branch).
+        The fixture is generated here rather than added to `PROGRAMS`, so
+        the per-program pins above keep their population.
+        """
+        src = ("def seq2(n):\n"
+               "    x = 0\n"
+               "    y = 0\n"
+               "    if (n & 1) == 1:\n"
+               "        x = 1\n"
+               "    else:\n"
+               "        x = 0\n"
+               "    if (n & 2) == 2:\n"
+               "        y = 1\n"
+               "    else:\n"
+               "        y = 0\n"
+               "    return x + y\n")
+        proof, err = _generate(self.tmp, src, "seq2")
+        self.assertIsNone(err, f"the fixture did not generate: {err}")
+        text = _read(proof)
+        thms = _lemmas(text, "seq2_cont")
+        self.assertIn("seq2_cont_2", thms,
+                      "the nested shape did not plan the shared walk")
+        self.assertIn("seq2_cont_1", thms,
+                      "the nested shape did not plan the shared walk")
+        # deepest-first: cont_2 (the guard chain + ret) precedes cont_1,
+        # so every citation resolves
+        self.assertLess(text.index("theorem seq2_cont_2"),
+                        text.index("theorem seq2_cont_1"),
+                        "the continuation chain is not emitted deepest-first")
+        # the carried branch-selected values: cont_2 carries BOTH
+        # registers' if-forms, cont_1 only the first's (the second is
+        # written below it)
+        stmt2 = thms["seq2_cont_2"].split(":= by", 1)[0]
+        self.assertIn("(hv_1 : (st).x20 = (if ((n &&& 1) = 1) then "
+                      "UInt64.ofNat 1 else UInt64.ofNat 0))", stmt2)
+        self.assertIn("(hv_2 : (st).x21 = (if ((n &&& 2) = 2) then "
+                      "UInt64.ofNat 1 else UInt64.ofNat 0))", stmt2)
+        stmt1 = thms["seq2_cont_1"].split(":= by", 1)[0]
+        self.assertIn("(hv_1 : (st).x20", stmt1)
+        self.assertNotIn("hv_2", stmt1,
+                         "cont_1 carries a value written below its split")
+        # the parameter fact is a hypothesis of the citing levels only
+        self.assertIn("(hx_19 : st.x19 = n)", stmt1)
+        self.assertNotIn("hx_19", stmt2,
+                         "cont_K carries a parameter fact nothing cites")
+        # every per-visit fact exactly once (the Done-when property)
+        for stem in ("hcond", "h_adv"):
+            counts = {}
+            for m in re.finditer(rf"have {stem}_(\d+) ", text):
+                bi = int(m.group(1))
+                counts[bi] = counts.get(bi, 0) + 1
+            self.assertTrue(counts, f"no `{stem}_*` facts")
+            for bi, n in sorted(counts.items()):
+                self.assertEqual(
+                    n, 1,
+                    f"`{stem}_{bi}` is emitted {n} times, once per CFG path "
+                    f"through block {bi}")
+        # both arms of the first branch cite cont_1; both arms of cont_1
+        # cite cont_2
+        self.assertEqual(text.count("exact seq2_cont_1 n "), 2)
+        self.assertEqual(text.count("exact seq2_cont_2 n "), 2)
+        # the terminal value flow is emitted ONCE (inside cont_2): the
+        # model's nested ifs decided case by case, not per leaf
+        self.assertEqual(
+            text.count("by_cases hc_s1 : ((n &&& 1) = 1) <;> by_cases "
+                       "hc_s2 : ((n &&& 2) = 2)"), 1)
+        # the guard's taken arm closes at the trap closure, inside cont_2
+        self.assertIn("theorem seq2_cont_2", text)
+        cont2_body = thms["seq2_cont_2"].split(":= by", 1)[1]
+        self.assertEqual(cont2_body.count("exact True.intro"), 1,
+                         "the guard's trap arm does not close once")
+
+    # The walk rewrite landed (doc: FORMAL_eval_eq_mojo_bridge_red_on_head-
+    # part2): the compositional walk emits each block's `hcond_{bi}` /
+    # `h_adv_{bi}` once per merge, not once per CFG path -- measured on
+    # `bigbody` (six conditions, previously 1/2/4/8/16/32 copies of
+    # `hcond`), every count is now 1.  The `expectedFailure` marker is off;
+    # the kernel witness for the nested mechanism is the two-sequential-if
+    # fixture in `TestTheNestedMergeWalkTypechecks`, and `bigbody`'s own
+    # Lean check is the integrator's heavy run (it breaches the light lane's
+    # 8 GB ceiling).
     def test_the_universal_proof_walks_blocks_once_not_per_leaf(self):
         """Each block's per-visit facts are emitted ONCE in the universal proof.
 
@@ -990,6 +1088,65 @@ class TestABranchArmThatIsAnUnconditionalBranchTypechecks(unittest.TestCase):
         self.assertIsNone(self.err, f"the fixture did not generate: {self.err}")
         ok, detail, _cached, n = self.result
         self.assertTrue(ok, f"Lean rejected the `b`-armed walk: {detail}")
+        self.assertEqual(n, 0, f"the proof admits {n} `sorry`")
+
+
+class TestTheNestedMergeWalkTypechecks(unittest.TestCase):
+    """The nested walk's kernel verdict, fresh: the chain of continuations
+    typechecks with no sorries.
+
+    Two source `if`s in sequence -- the shape whose first merge's
+    continuation contains the next branch, and whose last merge converges at
+    the stack-floor guard chain.  The walk emits `{name}_cont_2` (the guard
+    chain + ret + the ONE terminal) and `{name}_cont_1` (the split at the
+    second branch), each carrying the branch-selected register values as
+    if-form hypotheses; this is the kernel witness that the carried facts,
+    the frame steps and the terminal's case split actually close.
+
+    Its own class, not a `PROGRAMS` entry: the fixture is one more Lean run
+    that only this shape needs, and the per-program pins above iterate
+    `PROGRAMS` and should not pay for it.
+    """
+
+    SRC = ("def seq2(n):\n"
+           "    x = 0\n"
+           "    y = 0\n"
+           "    if (n & 1) == 1:\n"
+           "        x = 1\n"
+           "    else:\n"
+           "        x = 0\n"
+           "    if (n & 2) == 2:\n"
+           "        y = 1\n"
+           "    else:\n"
+           "        y = 0\n"
+           "    return x + y\n")
+
+    @classmethod
+    def setUpClass(cls):
+        lean = _lean()
+        if not lean or not os.path.isfile(
+                os.path.join(HERE, "lib", "ProofLib.olean")):
+            raise unittest.SkipTest(
+                "no Lean / no lib/ProofLib.olean: skipping the typecheck. "
+                "Run `make prooflib` (or `python3 tools/suite.py prooflib`) "
+                "first.")
+        from formal.lean import check_proof_cached
+        cls.tmp = tempfile.mkdtemp(prefix="bridge-nested-")
+        p, err = _generate(cls.tmp, cls.SRC, "seq2")
+        cls.err = err
+        cls.result = None
+        if p is not None:
+            cls.result = check_proof_cached(p, repo_root=HERE)
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "tmp"):
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_continuation_chain_typechecks_with_no_sorries(self):
+        self.assertIsNone(self.err, f"the fixture did not generate: {self.err}")
+        ok, detail, _cached, n = self.result
+        self.assertTrue(ok, f"Lean rejected the nested-merge walk: {detail}")
         self.assertEqual(n, 0, f"the proof admits {n} `sorry`")
 
 
