@@ -283,13 +283,30 @@ def test_optional_unit_word_call_links_and_runs():
     """19c: a word-shaped call into an OPTIONAL runtime unit (sqlite3) links the
     unit beside the core library and runs.  `mojo_sqlite3_close(0)` is a no-op and
     `mojo_sqlite3_errmsg(0)` is NULL, so the exit code is a deterministic host
-    value (no live handle is obtainable from a formal program)."""
+    value (no live handle is obtainable from a formal program).
+
+    Per architecture the checks are the link line (core + the sqlite3 unit),
+    the loader's naming of that unit (`otool -L` mentions it), and the run
+    itself (exit 7); a build that fails reports and skips its architecture
+    rather than failing the file.
+    """
     for arch in ('arm64', 'x86_64'):
-        r = build(SQLITE_CALL, 'sqlitecall', arch=arch)
+        try:
+            r = build(SQLITE_CALL, 'sqlitecall', arch=arch)
+        except Exception as e:
+            report(f'{arch}: sqlite optional build failed: {e}')
+            continue
         libs = [os.path.basename(p) for p in r["linked_dylibs"]]
         check(len(libs) == 2, f"{arch}: core + the sqlite3 unit are linked", str(libs))
         check(any('sqlite3' in b for b in libs),
               f"{arch}: the second library is the sqlite3 unit", str(libs))
+        try:
+            p = subprocess.run(['otool', '-L', r["path"]], capture_output=True,
+                               text=True, timeout=OTOOL_TIMEOUT_S)
+            check('sqlite' in p.stdout,
+                  f"{arch}: otool -L names the sqlite3 library", p.stdout[:120])
+        except OSError:
+            report('otool unavailable for sqlite check')
         rc, out = run(r)
         check(rc == 7, f"{arch}: mojo_sqlite3_errmsg(0) is NULL (exit 7)",
               f'exit {rc!r}, stdout {out!r}')
@@ -1326,52 +1343,6 @@ def test_optional_runtime_unit_dylib_builds():
               str(e)[:80])
 
 
-def test_optional_unit_word_call_links_and_runs():
-    src = (
-        "def main():\n"
-        "    mojo_sqlite3_close(0)\n"
-        "    if mojo_sqlite3_errmsg(0) == 0:\n"
-        "        return 7\n"
-        "    return 1\n"
-    )
-    for arch in ('arm64', 'x86_64'):
-        try:
-            r = build(src, 'sqliteopt', arch=arch)
-        except Exception as e:
-            report(f'{arch}: sqlite optional build failed: {e}')
-            continue
-        libs = [os.path.basename(p) for p in r["linked_dylibs"]]
-        check(len(r["linked_dylibs"]) == 2,
-              f'{arch}: sqlite optional unit links two libraries', str(libs))
-        check(any('sqlite' in l for l in libs),
-              f'{arch}: second library is sqlite3 optional unit', str(libs))
-        try:
-            p = subprocess.run(['otool', '-L', r["path"]], capture_output=True,
-                               text=True, timeout=OTOOL_TIMEOUT_S)
-            out = p.stdout
-            check('sqlite' in out, f'{arch}: otool -L names sqlite library', out[:120])
-        except OSError:
-            report('otool unavailable for sqlite check')
-        rc, rout = run(r)
-        check(rc == 7,
-              f'{arch}: sqlite optional word calls run (exit 7)', f'exit {rc!r}, out {rout!r}')
-    # The handle half of the SAME unit: `mojo_sqlite3_open` returns a `void *`,
-    # which is a word, so this program builds and links both libraries rather
-    # than keeping the box refusal it used to. It is checked for execution (and
-    # on both architectures) in `test_optional_unit_handle_call_links_and_runs`;
-    # what is pinned here is only that the OPEN (the return-position shape) and
-    # the word call do not disagree about the link line — the same two
-    # libraries, both present.
-    r = build(
-        "def main():\n"
-        "    mojo_sqlite3_close(0)\n"
-        "    var db = mojo_sqlite3_open(\":memory:\")\n"
-        "    return 0\n", 'sqlitehandle', arch='arm64')
-    libs = [os.path.basename(p) for p in r["linked_dylibs"]]
-    check(len(libs) == 2 and any('sqlite3' in b for b in libs),
-          'sqlite + a handle call links the same core + sqlite3 pair', str(libs))
-
-
 def test_a_void_return_is_a_legal_call_and_an_illegal_value():
     """The `void` half of the word rule, which the word rule cannot see.
 
@@ -1475,7 +1446,38 @@ def test_a_void_return_is_a_legal_call_and_an_illegal_value():
           '…and the CALL is still answerable, because it is')
 
 
+def test_each_test_is_defined_and_called_once():
+    """Structural pin on this file, not a build: a `def test_*` name written
+    twice silently shadows the first body (Python binds the name at import), so
+    that body never runs and its checks never count. A duplicated call in
+    `main()` runs the same body twice and reports its failures twice.
+
+    Measured before the fix: `test_optional_unit_word_call_links_and_runs` was
+    defined at two places and called twice from `main()`, so the first
+    definition (the 19c docstring body) was dead code.
+    """
+    import ast
+    with open(__file__, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=__file__)
+    defs = [n.name for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name.startswith('test_')]
+    dup_defs = sorted({n for n in defs if defs.count(n) > 1})
+    check(not dup_defs,
+          'every test_* name is defined once (a second def shadows the first)',
+          ', '.join(dup_defs))
+    main_fn = next(n for n in tree.body
+                   if isinstance(n, ast.FunctionDef) and n.name == 'main')
+    calls = [n.func.id for n in ast.walk(main_fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id.startswith('test_')]
+    twice = sorted({c for c in calls if calls.count(c) > 1})
+    check(not twice,
+          'every test_* is called from main() once',
+          ', '.join(twice))
+
+
 def main():
+    test_each_test_is_defined_and_called_once()
     test_word_shaped_call_links_and_runs()
     test_optional_unit_word_call_links_and_runs()
     test_optional_unit_handle_call_links_and_runs()
@@ -1489,7 +1491,6 @@ def main():
     test_a_program_naming_nothing_links_nothing()
     test_word_shaped_but_not_exported_links_nothing()
     test_optional_runtime_unit_dylib_builds()
-    test_optional_unit_word_call_links_and_runs()
     test_elf_runtime_library_offered_in_the_host_container()
     test_link_line_is_the_dylibs_exports()
     test_manifest_round_trips()
