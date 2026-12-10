@@ -85,7 +85,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
+| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
 
 ### `unclassified` — 1 document, 0 claimed
 
