@@ -738,7 +738,8 @@ until then each stage has its own acceptance, in order:
   - Cross module (`a.py` defines `Queue`, `main.py` does `import a; a.Queue()`): the BUILD succeeds, but the binary
     aborts with exit 134 before printing anything, `___BUG_IN_CLIENT_OF_LIBMALLOC_POINTER_BEING_FREED_WAS_NOT_ALLOCATED`
     in `mojo_set_add_str` called from `_toplevel`. It reproduces with a str-only list (no `add(2)`), so it is not the
-    mixed-type return. Ledger `adopted=0`. Filed as `bugs/CODEGEN_imported_class_import_bad_free_at_toplevel.md`.
+    mixed-type return. Ledger `adopted=0`. Filed as a CODEGEN bug (fixed 2026-12-10;
+    the abort and its root cause are in the round-4 entry below).
   Consequence for this doc: the method erasure (steps 1-3) cannot be landed safely on its own. Step 1 without
   step 4 changes the callee's C return to the word, and an importer reads `Queue_dequeue` back as an untagged
   `int64_t`, which prints the raw integer. The importer side (step 4) is therefore the first thing to build, and
@@ -751,9 +752,52 @@ until then each stage has its own acceptance, in order:
   first item, "fix the import abort", was re-probed. The abort is NOT a set literal hoisted from `a.py`. It is
   triggered by the method NAME `add`: with `add` renamed to `push` the same two-module program builds and prints
   python's output (`.tmp/probe2`). The cause is that `q = a.Queue()` is typed as a scalar word (the module-marker
-  `int64_t`), so `q.add(...)` takes the int-word receiver arm and coerces `q` to `MojoSet *`. The full write-up,
-  with the next step, is in `bugs/CODEGEN_imported_class_import_bad_free_at_toplevel.md` (Status).
+  `int64_t`), so `q.add(...)` takes the int-word receiver arm and coerces `q` to `MojoSet *`. The full write-up
+  is the round-2 entry above; the root cause and its fix are in the round-4 entry below.
   Consequence for this doc, unchanged: steps 1-3 (erasure) still need step 4 (importer side) in the same round,
   and the cross-module test must not use a method named `add`/`get`/`pop`/`count`/`copy` (those reach the int-word
   dispatch list) until the constructor typing in the CODEGEN doc is fixed. The `ErasedMethodCrossModule` probe
   should use `push`/`take`. The rest of the step-4 plan stands.
+- 2026-12-10 (S3 methods, round 4: **the import abort is fixed — the method-erasure blocker is gone**).
+  Root cause: a module global bound to an imported class CONSTRUCTOR was declared `int64_t`.
+  `mojo/middle/resolve_shared.py::_module_attr_call_return_type` is `_quick_type`'s answer for the
+  callee shape `mod.member(...)`, and it resolved module FUNCTIONS only (`_home_def_return_type_of`).
+  A class member fell through to `_quick_type`'s `int64_t` default, so `_gmh_phase17_value_type` (and
+  every other estimator consumer — a function return, a list element, an inferred local) typed
+  `q = a.Queue()` as the boxed word, and the `_root_toplev` field for `q` was emitted
+  `int64_t q;` even though the constructor itself lowered correctly (`_alloc_Queue()` +
+  `a_Queue___init__`). `q.add("a")` then read a WORD receiver; `emit_methods._lower_method_call`'s
+  int-word container arm (`method in ('add', 'discard')`) coerced it to `MojoSet *` by the method
+  NAME and emitted `mojo_set_add_str` on a `Queue *`, freeing a pointer that was never a set
+  (exit 134, `___BUG_IN_CLIENT_OF_LIBMALLOC_POINTER_BEING_FREED_WAS_NOT_ALLOCATED`).
+  - Fix: one arm in `_module_attr_call_return_type`. When the alias's member is a CLASS of the module
+    it names — `funcs_shared.module_member_is_struct`, the same test `_lower_method_call`'s
+    qualified-constructor arm uses — the answer is that class's registered C name with ` *`, spelled
+    by the lowering's own `funcs_shared._ctor_cname_via_module` (so a class that collided with a
+    same-named one in another module still matches what the constructor constructs). The global is
+    now `Queue * q;`, the calls are `a_Queue_add(_t3, ...)`, and the program prints `a`, `b`,
+    `<empty>` like CPython. The arm is deliberately in the shared estimator, not in the global scan:
+    the same `mod.Class(...)` callee reached from a function return, a list literal or a local gets
+    the same answer.
+  - Tests: `test_import_class_name_collision.py` (the registered `import-class-name-collision` job)
+    grew a second case, `module_attr_global`, which is exactly the `.tmp/xm` Queue program from round 2.
+    Before the fix it FAILS (`output '' , python gives 'a\nb\n<empty>\n'`, exit 134); after it PASSES,
+    and the pre-existing `collision` case still passes. `test_module_global_attr_read.py` also PASS
+    (it exercises the module-global read path this estimator feeds). Both run under
+    `tools/memslot.py --gb 8`.
+  - Consequence for this doc: recommended order item (a) is DONE. Item (b), step 4 (the importer marks
+    an imported `Cls.m` whose definer body is in `_mixed_return_bodies`, via the
+    `register_module_member_value` pattern, keyed by the C symbol), and item (c), steps 1-3 plus the
+    `ErasedMethodCrossModule` test, are now unblocked and are the next round's work.
+  - The round-3 caveat NARROWS rather than disappears: a receiver whose type is GENUINELY dyn (a join
+    of two different class pointers, so no constructor types it) still reaches the int-word container
+    arm by method name and aborts. Measured and filed as
+    `bugs/CODEGEN_dyn_word_method_dispatch_guesses_container.md` (`x = pick(True)` over
+    `Box`/`Bag`, then `x.add("z")` → exit 134 where python prints `Box.add`). Until that is fixed the
+    erased-method probes should still avoid `add`/`get`/`pop`/`count`/`copy` on a dyn receiver — but
+    NOT on an imported class constructor, which is now a typed struct pointer.
+  - Corpus: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (under
+    `memslot --gb 8`): **CONFLICT 0** (the gate), MATCH 295, ERASED 2, TOTAL SOLVER 573 —
+    unchanged from the free-function entry above, so the constructor typing moved no corpus row.
+  - Not run here (heavy; owner/integrator): the whole-closure erased count (76 on `stage1/fire.ci`),
+    `bootstrap-verify`, `compile_stdlib.py`, `build_stdlib_dylib.py`.
