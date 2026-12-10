@@ -104,3 +104,31 @@ apply the exclusion in `_callee_calls` (bounded-stop blocks as
 `_unfollowable_calls` defines them), generate the `main -> helper` theorem
 with `prove=True`, and check Lean accepts it. Until then the file stays
 unregistered.
+
+## Status (2026-12-09, worker bug-formal-same-image-plan-regress-file-2: FIXED, row 1)
+
+Landed (row 1, the leaf decision): a `BL` whose fall-through is a bounded stop
+(the `SYS_exit` tail) is no longer counted by the callee scan. The rule is
+`_bl_is_bounded_stop_call` in `formal/arm64_proof_gen.py`, read by both
+`_unfollowable_calls` and `_callee_calls`, so the two cannot disagree. The
+decision was taken from the doc's own next step: the trap-arm `BL` is not a
+call out of the image, because the run ends there.
+
+Verification:
+- `python3 -m pytest -q test_regress_9570_same_image_plan.py` (memslot 8 GB):
+  3 passed. Against a pre-fix HEAD archive, `test_one_leaf_call_is_followable`
+  fails with the "calls OUT of the image" refusal.
+- `main -> helper(n*2)` with `prove=True`: Lean accepts the generated proof
+  (`proof_checked: True`, `proof_sorries: 0`, peak 3.7 GB).
+- `python3 -m pytest -q test_formal_call_proof_gen.py` (memslot 8 GB): 311
+  passed, 693 subtests passed.
+
+Not done here: the stdlib/corpus verification this change owes (a proof-gen
+behaviour change for a callee with a trap-arm `BL`). The integrator runs it.
+The file also stays unregistered in `tools/suite.py`, per the worker rules;
+registering it is the remaining item (3 above).
+
+## Done when
+
+`python3 -m pytest -q test_regress_9570_same_image_plan.py` passes, in particular
+`TestSameImagePlanRegression::test_one_leaf_call_is_followable`.
