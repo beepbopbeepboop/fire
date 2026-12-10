@@ -30,6 +30,15 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 
 from formal import lean as L
 
+#: Author date of the last commit that landed the parent doc's part-2/part-3
+#: cost reductions in `formal/x86_64_endtoend_test.py` (`c8dc72f59`, the LAND
+#: of part 2; part 3 is `0208a889b`, earlier the same day).  A fresh peak for
+#: `list_literal_index` must be measured AFTER this, or it describes the proof
+#: text that existed before the reductions and says nothing about the one that
+#: has to fit.  Author date rather than committer date, so a rebase or a
+#: cherry-pick keeps the date the work was done.
+COST_REDUCTION_LANDED = "2026-12-09T03:09:56+00:00"
+
 
 class TestPerProofMemoryCeiling(unittest.TestCase):
     """The per-proof `-M` ceiling mechanism."""
@@ -222,6 +231,33 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
             "reduction (c8dc72f59, 2026-12-09T03:09:56+00:00); re-measure "
             "with `python3 tools/measure_proof_peaks.py wide_expr`"
             % ran_at_raw)
+
+    def test_list_literal_index_record_is_fresh(self):
+        """The `list_literal_index` peak must post-date the cost reductions.
+
+        A stale record still passes `test_table_matches_the_measured_peaks`,
+        because that test only checks the table against whatever numbers the
+        record holds; it cannot tell whether the measurement describes the
+        post-reduction proof text. The 2026-11-24 record (peak 6963 MB) predates
+        the part-2/part-3 cost reductions, so it must be replaced by
+        `python3 tools/measure_proof_peaks.py list_literal_index` before the
+        stem can be judged for `PROOF_MEMORY_MB`.
+        """
+        record = self._record()
+        self.assertIn("list_literal_index", record,
+                      "formal/proof_memory_peaks.json has no "
+                      "list_literal_index record")
+        ran_at = datetime.datetime.fromisoformat(
+            record["list_literal_index"]["ran_at"].replace("Z", "+00:00"))
+        if ran_at.tzinfo is None:
+            ran_at = ran_at.replace(tzinfo=datetime.timezone.utc)
+        landed = datetime.datetime.fromisoformat(COST_REDUCTION_LANDED)
+        self.assertGreater(
+            ran_at, landed,
+            "list_literal_index: the recorded peak was measured %s, which is "
+            "not after the part-2/part-3 cost reductions landed (%s); re-run "
+            "`python3 tools/measure_proof_peaks.py list_literal_index`"
+            % (ran_at.isoformat(), landed.isoformat()))
 
     def test_resolver_reads_the_table(self):
         record = self._record()

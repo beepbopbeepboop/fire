@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-x86-endtoend-memory-ceil-4 land?
+# Land: should finished branch bug-formal-pep750-tstring-proof-model-pa land?
 
-**Branch:** `work/bug-land-formal-x86-endtoend-memory-ceil-4` (task `bug-land-formal-x86-endtoend-memory-ceil-4`; its tip is also saved as `refs/archive/work/bug-land-formal-x86-endtoend-memory-ceil-4`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 2 commit(s) ahead of master, 10 behind it; task started 2026-12-10 02:35:46
-**Original work:** Fix the bug in bugs/LAND-formal-x86-endtoend-memory-ceil-3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
-**Original claims:** bug:LAND-formal-x86-endtoend-memory-ceil-3
+**Branch:** `work/bug-formal-pep750-tstring-proof-model-pa` (task `bug-formal-pep750-tstring-proof-model-pa`; its tip is also saved as `refs/archive/work/bug-formal-pep750-tstring-proof-model-pa`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 88 behind it; task started 2026-12-10 01:28:18
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-formal-pep750-tstring-proof-model-pa-3, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:FORMAL_PEP750_tstring_proof_model-part3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 02:51:44: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 2 commit(s) ahead of master, 10 behind it; task started 2026-12-10 02:35:46)
-  Branch: work/bug-land-formal-x86-endtoend-memory-ceil-4
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-10 02:14:27: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 88 behind it; task started 2026-12-10 01:28:18)
+  Branch: work/bug-formal-pep750-tstring-proof-model-pa
+  Conflicting files: formal/build.py, formal/model/strings.py, test_formal_run.py
