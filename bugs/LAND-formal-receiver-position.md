@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-formal-receiver-position` (task `bug-formal-receiver-position`; its tip is also saved as `refs/archive/work/bug-formal-receiver-position`, so dropping it loses nothing).
 **Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 1 commit(s) ahead of master, 2 behind it; task started 2026-12-08 16:11:20
-**Original work:** Fix the bug in bugs/FORMAL_receiver_position.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK 
+**Original work:** Fix the FORMAL receiver-position bug (a list subscript lowered to the count/first field instead of the element, so `bs[0].get()` segfaults) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK 
 **Original claims:** bug:FORMAL_receiver_position
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
