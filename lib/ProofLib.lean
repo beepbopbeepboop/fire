@@ -2240,9 +2240,11 @@ word, which is why reading `Rn` as SP there modelled `-x` as `sp - x`.
 **Coverage note (UXTX extended-register class).**  The SP encoding for `Rn`
 in the add/subtract extended-register class is modelled for the UXTX option
 (`option=011`, `imm3 <= 4`) by `arm64_step` branches 86-88
-(`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`), so words such as
-`add x0, sp, x16`, `sub x0, sp, x16`, and `cmp sp, x16` are decoded and
-stepped with `Rn` read as SP.  Other extend options (e.g. UXTW/SXTW/SXTX) in
+(`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`), and for the
+unsigned options UXTB/UXTH/UXTW (`option=000/001/010`, `imm3 <= 4`) by branches
+89-91 (mask `0xffe08000`), so words such as `add x0, sp, x16`, `sub x0, sp, x16`,
+`cmp sp, x16`, and `add x0, sp, w16, uxtw` are decoded and stepped with `Rn`
+read as SP.  The signed options (SXTB/SXTH/SXTW/SXTX) and the 32-bit forms in
 that class remain outside the model and are refused rather than mis-read;
 `bugs/hard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
 
@@ -2253,6 +2255,14 @@ produce, and all of which had to be written out again by every form after them.
 -/
 def arm64_reg_or_sp (i : Nat) (s : Arm64State) : UInt64 :=
   if i = 31 then s.sp else arm64_reg i s
+
+/-- The extended-register operand for the UNSIGNED options of the add/subtract
+extended-register class: option 000 (UXTB), 001 (UXTH), 010 (UXTW) zero-extend
+`Rm`'s low 8, 16 or 32 bits to 64.  Only those three are modelled (rows 89-91);
+the shift by imm3 is applied by the caller. -/
+def arm64_ext_unsigned (i opt : Nat) (s : Arm64State) : UInt64 :=
+  let v := arm64_reg i s
+  if opt = 0 then v &&& 0xff else if opt = 1 then v &&& 0xffff else v &&& 0xffffffff
 
 /-- The 31 case, which is the definition: `arm64_reg_or_sp 31 s` IS `s.sp`. -/
 @[simp] theorem arm64_reg_or_sp_31 (s : Arm64State) :
@@ -3515,6 +3525,40 @@ def arm64_step (s : Arm64State) (code : Nat → UInt8) : Option Arm64State :=
     let imm3 := ((insn >>> 10) &&& 0x7).toNat
     let a := arm64_reg_or_sp rn s
     let b := arm64_reg rm s <<< UInt64.ofNat imm3
+    some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
+  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, UXTB|UXTH|UXTW #imm3 (rows 89-91, 64-bit):
+  -- mask 0xffe08000 fixes option bit 15 to 0, so options 000/001/010 are
+  -- claimed here, and option 011 (UXTX) is claimed by the three branches above,
+  -- which come first. `Rm`'s low 8/16/32 bits are zero-extended, then shifted by
+  -- imm3; imm3 > 4 is an unallocated encoding and is refused (`none`), the same
+  -- refusal `_step_branch_index` makes on the Python side.
+  else if (insn &&& 0xffe08000) = 0x8b200000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := arm64_reg_or_sp rn s + (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0xcb200000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := arm64_reg_or_sp rn s - (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0xeb200000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let a := arm64_reg_or_sp rn s
+    let b := arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3
     some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
   else
     none
