@@ -70,8 +70,55 @@ measurement is committed.
   passes `--minutes 150` to memslot, without which memcap's default
   20-minute wall would have killed this run at 1200 s and recorded the
   peak as reached at the kill.
-- Next step: a further cost reduction worth >= 17.9% of peak on
-  `wide_expr` (a new part under
-  `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md`, since parts
-  2/3 are spent), then re-measure. Do not re-measure the current text
-  expecting a different peak.
+- 2026-12-10 (planning round, no peak re-measure): the generated-text
+  composition of `wide_expr` was read straight from
+  `formal.x86_64_endtoend_test.emit_terminates` (text only, no Lean):
+  488716 chars, 7476 lines. By line kind: `x86_exec_go_exit_step` lines
+  182350 chars (892 lines, 37% of text); `try` 87802 (1736 lines);
+  `all_goals` 49458 (1891); `exact` 46030 (179); `rc` 30610 (1231 lines,
+  the byte-list `def`); `have hstep` 15270 (178); `obtain` 11761 (178);
+  `rw` 11075 (344); `have hmem` 7950 (155); `have hs` 5029 (178). The
+  only `have hval` is 5, `by_decide` 914, `native_decide` 1874.
+  The proof is 11 `rw [x86_exec_go_exit_step …]` chains (one per path), each
+  step of the form `x86_exec_go_exit_step (by decide) (by simp [hsK,
+  UInt64.ofNat, hcA, …, hdec4, x86_eff_addr, x86_flags_add, …, x86_set_reg])
+  hK`. The `simp` set is the SAME ~25-name list repeated at every step of
+  a path (10 distinct `hc*` branch facts, `hdec4`, 4-8 `x86_*` defs), only
+  the `hsK` state equation changes. Each `simp` call elaborates its own
+  rewrite proof term, and the whole chain is one term, so the 178-step
+  chain holds 178 simp proofs live at once. The `try`/`all_goals sorry`
+  pairs (1736 `all_goals sorry`, the counted holes the corpus records) are
+  the side-goal fallbacks of each `hstep`'s `by` blocks; they are not
+  changed by anything below and must stay counted.
+  Plan for the cost reduction (not yet executed; the peak is the only
+  signal, so each option needs one heavy `measure_proof_peaks.py wide_expr`
+  run by the integrator to be accepted):
+  1. Decision A: hoist the shared simp set. Emit one `have` per path,
+     `hsimp<p> : <the shared names as a simp-lemma list>` (or a
+     `simp only [...]` `macro`/`attribute` closure), and make each step
+     `by simp [hsK, hsimp<p>]`. Text effect: `x86_exec_go_exit_step` lines
+     drop from ~285 chars to ~70 each (about 165 KB of the 488 KB text).
+     Peak effect: unmeasured. Hypothesis: small, because the repeated text
+     is not the repeated proof work.
+  2. Decision B: split the 178-step `rw` chain into per-block `have`s
+     (e.g. one `have` per 16 steps, each closing its block's `rw`), so the
+     simp proof terms of one block are released before the next. This is
+     the change most likely to move the PEAK rather than the text, and the
+     one the 18% target actually needs if A alone is short.
+  3. Implementation files: `formal/x86_64_endtoend_test.py` (`emit_terminates`
+     at the `rw [x86_exec_go_exit_step` emitter, around `emit_terminates`'s
+     `emit_value_facts`/chain code, ~line 3985-4260); the pin in
+     `test_formal_x86_endtoend_hval_cost_baseline.py`'s `PINNED["wide_expr"]`
+     must be updated in the same commit (chars, and a new count for the
+     shared-hoist lines). Do not change `all_goals sorry` counts.
+  4. Tests that prove it: (a) `test_formal_x86_endtoend_hval_cost_baseline.py`
+     with updated pins (text-only, fast); (b) the measured peak via
+     `python3 tools/measure_proof_peaks.py wide_expr` run by the integrator
+     under memslot, which must give <= 6554 MB (`proof_ceiling_mb` not None)
+     to enter `PROOF_MEMORY_MB`; if it does, `test_formal_lean_proof_memory_ceiling.py`
+     and the `formal-x86-endtoend` count in `tools/suite.py` move together.
+  Recommendation: land option 1 and option 2 as separate commits, each with
+  its own text pin update, and run the heavy measurement once after both
+  (the peak is the only accepted signal, so measuring each alone costs two
+  ~40-minute runs). Do not re-measure the current text expecting a
+  different peak.
