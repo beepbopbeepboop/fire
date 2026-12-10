@@ -1201,10 +1201,27 @@ def _note_func_value(gen, word: str, name: str, ctype: str = None) -> None:
 
 
 def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
-    """`name` bound in the current scope's comptime values: a bool as a bool literal, a string as its literal, an int as a constant, and None as a null word.
+    """`name` bound in the current scope's comptime values: a bool as a bool literal, a string as its literal, an int as a constant, a float as a double literal, and None as a null word.
 
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
     _ct = gen._comptime_vals.get(name)
+    if isinstance(_ct, float):
+        # A comptime FLOAT binding (`comptime c_last = coeffs[n - 1]` in
+        # std.math.polynomial's `_horner_evaluate`, folded by
+        # `_gen_stmt_ComptimeVarStmt`): without this arm the read fell to
+        # the `/* ct param or undeclared */` placeholder 0 in `_lower_IdentExpr`
+        # even though the value WAS recorded — every Horner evaluation then
+        # ran with zero coefficients (`exp(1.0)` -> 2.0 through the polynomial
+        # route). bool is checked first below only because bool subclasses
+        # int, not float, so order vs. float does not matter.
+        _ftxt = repr(_ct)
+        if _ftxt == 'inf':
+            _ftxt = 'INFINITY'
+        elif _ftxt == '-inf':
+            _ftxt = '-INFINITY'
+        elif _ftxt == 'nan':
+            _ftxt = 'NAN'
+        return 'double', gen._new_val('double', _ftxt)
     if isinstance(_ct, bool):
         # `1`/`0`, not C's `true`/`false`: `_new_val` turns an integer literal
         # into the `(_Bool)` cast GIMPLE needs, while `true` is only an
@@ -11244,6 +11261,21 @@ def _lower_external_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     cname = ''
     if isinstance(_e0, gimple_ctypes.StringLiteral):
         cname = _as_str(_e0.value)
+    if not cname and _e0 is not None:
+        # A comptime-bound name (`comptime libm_name = 'expm1' + ...` then
+        # `_external_call_const[libm_name, ...](x)` — std.math's
+        # `_call_libm`): the name IS a compile-time string, recorded in
+        # `_comptime_vals` by the ComptimeVarStmt handler, so fold it the
+        # same way every other comptime read folds. Without this the call
+        # took the literal-only fallback below and answered 0, so
+        # `_call_libm['expm1']` returned 0.0 for every input (and `tanh`
+        # with it).
+        try:
+            _folded_name = gen._eval_const(_e0)
+        except Exception:
+            _folded_name = None
+        if isinstance(_folded_name, str):
+            cname = _folded_name
     if not cname:
         t = gen._new_temp('int')
         build.assign(gen, f'{t}', f'0', f'  /* external_call with non-literal name */')

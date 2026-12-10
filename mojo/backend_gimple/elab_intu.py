@@ -3308,6 +3308,16 @@ def _collect_inner(work, rec, queue):
         # (`empty`'s body is `return _Empty[T]()`) — that call names the struct
         # as a callee, never in an annotation.
         _register_named(gen, rec['src_path'], [base])
+        # And for a generic FUNCTION defined beside the materialized one
+        # (`exp`'s body calls `_exp_taylor(r)` / `_ldexp_impl(...)`, sibling
+        # generics in std.math that no importer of `exp` ever named): without
+        # an `_imported_generics` entry the call cannot elaborate at emit time
+        # and reaches the C as the unsuffixed weak "unavailable" stub — exit 0,
+        # wrong answer (`exp(1.0)` printed 1.0). Registration only; enqueuing
+        # still needs `_concrete_args`, so a bare sibling call whose arguments
+        # are typed variables (not literals) stays on the emit-time `.o` route,
+        # which infers its type arguments from the lowered argument types.
+        _register_named_fn(gen, rec['src_path'], [base])
         kind = _callee_kind(gen, base)
         if kind is None:
             return
@@ -3360,6 +3370,33 @@ def _register_named(gen, src_path, names):
     for n in todo:
         if gimple_ctypes.source_declares(text, ['struct'], n, '[:'):
             gen._imported_generic_structs.setdefault(n, src_path)
+
+
+def _register_named_fn(gen, src_path, names):
+    """Register each of `names` that `src_path` declares as a generic
+    `fn NAME[...]`/`def NAME[...]` template, in `_imported_generics` — the
+    function twin of `_register_named` above. A materialized body may call a
+    sibling generic of its own home module that the importing TU never
+    named (`exp` calling `_exp_taylor`/`_ldexp_impl`); `_collect_inner`'s
+    walk sees the call, and without this registration `_callee_kind` answers
+    None and the call stubs at emit time. Registration is deliberately not
+    enqueuing: the emit-time `.o` route infers a bare sibling call's type
+    arguments from its lowered argument types, which the pre-pass's
+    literal-only `_concrete_args` cannot."""
+    if not src_path:
+        return
+    todo = [n for n in names
+            if n and n not in gen._imported_generics
+            and n not in gen.struct_field_types]
+    if not todo:
+        return
+    try:
+        text = open(src_path).read()
+    except OSError:
+        return
+    for n in todo:
+        if gimple_ctypes.source_declares(text, ['fn', 'def'], n, '['):
+            gen._imported_generics.setdefault(n, src_path)
 
 
 def _rewrite_inner_bodies(work, base, concrete):
@@ -4050,6 +4087,147 @@ def _rewrite_product2_elem_copy(base, targs, concrete):
     return _ELEM_COPY_RE.sub(_sub, concrete)
 
 
+def _relative_module_text(src_path, mod: str):
+    """The source text a RELATIVE `from .mod import ...` in the home module
+    at `src_path` names, resolved against that file's own directory (one
+    leading dot = same package, each extra dot one directory up). None when
+    the file is absent. The text twin of emit_resolve's
+    `_relative_generic_fn_source` (same resolution, no declaration test)."""
+    if not src_path or not mod.startswith('.'):
+        return None
+    _dots = len(mod) - len(mod.lstrip('.'))
+    _rest = mod.lstrip('.')
+    _base = os.path.dirname(os.path.abspath(str(src_path)))
+    for _ in range(_dots - 1):
+        _base = os.path.dirname(_base)
+    _parts = [p for p in _rest.split('.') if p]
+    _cand = (os.path.join(_base, *_parts) + '.mojo' if _parts
+             else os.path.join(_base, '__init__.mojo'))
+    try:
+        return open(_cand).read()
+    except OSError:
+        return None
+
+
+def _seed_home_comptime_values(gen, module_src, src_path, concrete):
+    """Seed `gen._comptime_vals` with the foldable top-level `comptime`
+    constants `concrete` reads that THIS TU never imported.
+
+    The in-TU twin of elaborate's `_module_comptime_lines` (which splices
+    the declaration TEXT into an isolated unit): a materialized body runs in
+    the CALLER's TU, which processed only the caller's imports, so a
+    home-module constant the body reads — defined in the home module
+    (`comptime LIMIT = 32`) or imported by it (`from .constants import
+    log2e`, read by std.math's `exp`) — reached emission unbound and every
+    read took the `/* ct param or undeclared */` placeholder 0 (measured:
+    `log2e` in the caller-TU `exp`, so `floor(xc.fma(0, 0.5))` pinned the
+    range reduction to k=0). Fold the same declarations the isolated route
+    splices — home top-level first, then each imported module's, closing
+    transitively over the names those declarations themselves read — and
+    record the values the ordinary module route records. A name the caller
+    already bound (comptime value, local, import, struct, function) is
+    never overwritten. A declaration whose value does not fold seeds
+    nothing, exactly as the splice leaves it out."""
+    import elaborate
+    _needed = set(re.findall(r'(?<![\w.])([A-Za-z_]\w*)', concrete))
+    _sources = [(module_src, None)]
+    _seen_src = {id(module_src)}
+    _fi = _scan_from_imports_flat(module_src or '')
+    _j = 0
+    while _j < len(_fi):
+        _fmod = _fi[_j]
+        _fnames = _fi[_j + 1]
+        _j += 2
+        _mapping = {}
+        for _part in str(_fnames).split(','):
+            _part = _part.strip()
+            if not _part:
+                continue
+            if ' as ' in _part:
+                _orig, _local = (s.strip() for s in _part.split(' as ', 1))
+            else:
+                _orig = _local = _part
+            _mapping[_local] = _orig
+        if not _mapping:
+            continue
+        if isinstance(_fmod, str) and _fmod.startswith('.'):
+            _text = _relative_module_text(src_path, _fmod)
+        else:
+            try:
+                _text = gen._parsed_import(_fmod)[1]
+            except Exception:
+                _text = None
+        if _text and id(_text) not in _seen_src:
+            _seen_src.add(id(_text))
+            _sources.append((_text, _mapping))
+    _decls_by_src = []
+    for _text, _mapping in _sources:
+        _decls = []
+        for _txt in elaborate._toplevel_statements(_text):
+            _m = elaborate._TOPLEVEL_COMPTIME_RE.match(_txt)
+            if _m:
+                _decls.append((_m.group(1), _txt))
+        _decls_by_src.append((_decls, _mapping))
+    _cands = {}
+    for _round in range(3):
+        _added = False
+        for _decls, _mapping in _decls_by_src:
+            for _dname, _txt in _decls:
+                if _mapping is None:
+                    _local = _dname
+                else:
+                    _local = None
+                    for _k, _v in _mapping.items():
+                        if _v == _dname:
+                            _local = _k
+                            break
+                    if _local is None:
+                        continue
+                if _local in _needed and _local not in _cands:
+                    _cands[_local] = (_txt, _dname)
+                    _added = True
+        if not _added:
+            break
+        for _txt, _dname in _cands.values():
+            _needed.update(re.findall(r'(?<![\w.])([A-Za-z_]\w*)', _txt))
+    if not _cands:
+        return
+    _values = dict(getattr(gen, '_comptime_vals', None) or {})
+    _seeded = {}
+    for _round in range(3):
+        _progress = False
+        for _local, (_txt, _dname) in _cands.items():
+            if _local in _seeded:
+                continue
+            try:
+                _stmts = Parser(py_tokenize(_txt + '\n')).parse_module()
+            except Exception:
+                continue
+            if (len(_stmts) != 1
+                    or not isinstance(_stmts[0], gimple_ctypes.ComptimeVarStmt)):
+                continue
+            if getattr(_stmts[0], 'comptime_params', None):
+                continue
+            _v = elaborate.eval_const(_stmts[0].value, dict(_values))
+            if _v is None:
+                continue
+            _seeded[_local] = _v
+            _values[_local] = _v
+            _values[_dname] = _v
+            _progress = True
+        if not _progress:
+            break
+    for _local, _v in _seeded.items():
+        if (_local in gen._comptime_vals
+                or _local in gen.var_types
+                or _local in gen.imported_symbols
+                or _local in gen.struct_field_types
+                or _local in getattr(gen, '_imported_generic_structs', {})
+                or _local in getattr(gen, '_local_top_level_func_names', ())):
+            continue
+        gen._comptime_vals[_local] = _v
+
+
 def _materialize(work, key):
     """One instantiation. Returns a record dict, or None with the reason
     recorded. Every failure is a REFUSAL: nothing is emitted and the `.o` route
@@ -4184,6 +4362,45 @@ def _materialize(work, key):
         concrete = _rewrite_inner_bodies(work, base, concrete)
         if concrete is None:
             return None
+    # This TU now DEFINES the instantiation, so it must resolve the home
+    # module's member-base imports the way the isolated unit does (where
+    # `_instance_import_text` prepends the import line): a
+    # `CurrentPlugin.exp_fn` read in the body otherwise has no
+    # `imported_symbols` entry on THIS generator and falls to a run-time
+    # dispatch getattr that aborts with `AttributeError: exp_fn`
+    # (CODEGEN_plugin_hook_comptime_if_not_folded; measured on the caller
+    # TU's in-TU `exp` definition while the isolated object — whose unit
+    # carries the home import — read the hook through the
+    # imported-class-attr path). Register exactly the names the concrete
+    # body reads as member bases, from the same narrowing the isolated
+    # route uses (`elaborate._instance_import_pairs`), and only where the
+    # caller has not already bound the name itself.
+    try:
+        _bases = elaborate._member_base_names(concrete)
+        if _bases:
+            _gen = work.gen
+            for _mod, _parts in elaborate._instance_import_pairs(module_src, concrete):
+                for _part in _parts:
+                    _alias = _part.rsplit(' as ', 1)[-1].strip()
+                    if (_alias in _bases
+                            and _alias not in _gen.imported_symbols
+                            and _alias not in _gen.var_types
+                            and _alias not in getattr(_gen, '_global_var_types', {})
+                            and _alias not in getattr(_gen, 'struct_field_types', {})
+                            and _alias not in getattr(_gen, '_imported_generic_structs', {})
+                            and _alias not in getattr(_gen, 'BUILTIN_VALUE_MAP', {})
+                            and _alias not in getattr(_gen, '_local_top_level_func_names', ())):
+                        _gen.imported_symbols[_alias] = {'module': _mod}
+    except Exception:
+        pass
+    # Seed the foldable home-module comptime constants `concrete` reads
+    # (`log2e` in std.math's `exp`, imported relative by the home module):
+    # this TU never processed those imports, so emission saw the names as
+    # undeclared and every read took the placeholder 0.
+    try:
+        _seed_home_comptime_values(work.gen, module_src, src_path, concrete)
+    except Exception:
+        pass
     try:
         parsed = Parser(py_tokenize(concrete)).parse_module()
     except Exception as e:
