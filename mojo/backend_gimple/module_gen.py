@@ -6335,10 +6335,11 @@ def _gmi_check_imported_scalar_rebinds(self, stmts: list) -> None:
     """Refuse each IMPORTED decorator rebind whose decorator returns a scalar.
 
     `_gmi_decorator_pass` recorded every decorator it rebound that names no
-    def in this module. Its def lives in the imported module, which the inline
-    closure has parsed by now (`_imported_module_stmts`). A decorator whose
-    module was not parsed in this unit (link mode) is left unrefused, as it
-    was before; that gap is the one the bug doc names."""
+    def in this module. Its def lives in the imported module, which is in
+    `_imported_module_stmts` either because the inline closure parsed its
+    source or because it is a precompiled `.mojoc` whose stored sources were
+    re-parsed (`_record_mojoc_def_stmts`). A decorator whose module has no
+    statements in that map is left unrefused."""
     for _ir_dec, _ir_fn in (self._gmi_imported_rebinds or []):
         _ir_ref = _gmi_imported_decorator_ref(_ir_dec, stmts)
         if _ir_ref is None:

@@ -1907,6 +1907,41 @@ def test_imports_compile(name: str, main_src: str, sibling_src: str):
     _PASS += 1
 
 
+def test_mojoc_imports_raise(name: str, main_src: str, pkg_src: str,
+                             expected_substr: str):
+    """`test_imports_raise` for a decorator whose package reaches the compile
+    only as a precompiled `.mojoc` signature artifact (`fire.py precompile`).
+    The package's sources are written to a scratch dir, the artifact is written
+    next to `main.py` as `mod.mojoc`, and the sources are then DELETED, so the
+    refusal can only read the def from the artifact."""
+    global _PASS, _FAIL
+    import shutil
+    from mojo.middle import mojoc_artifact
+    with tempfile.TemporaryDirectory() as td:
+        pkg_dir = os.path.join(td, 'src', 'mod')
+        os.makedirs(pkg_dir)
+        with open(os.path.join(pkg_dir, '__init__.mojo'), 'w') as fh:
+            fh.write(pkg_src)
+        mojoc_artifact.write_artifact(pkg_dir, os.path.join(td, 'mod.mojoc'))
+        shutil.rmtree(os.path.join(td, 'src'))
+        entry = os.path.join(td, 'main.py')
+        with open(entry, 'w') as fh:
+            fh.write(main_src)
+        try:
+            compile_to_gimple(main_src, do_imports=True, filename=entry)
+        except Exception as e:
+            if expected_substr in str(e):
+                print(f"PASS  {name}")
+                _PASS += 1
+            else:
+                print(f"FAIL  {name}: wrong error: {e}")
+                _FAIL += 1
+            return
+    print(f"FAIL  {name}: expected an exception containing {expected_substr!r}, "
+          f"compile_to_gimple succeeded instead")
+    _FAIL += 1
+
+
 # ---------------------------------------------------------------------------
 # Test cases
 # ---------------------------------------------------------------------------
@@ -17246,6 +17281,10 @@ print(outer(7))
     # An imported decorator that hands its argument back is the identity on
     # the def and must still compile, pinning that the refusal is narrow.
     _run_isolated(lambda: test_imports_compile("imported_pass_through_decorator_still_compiles", "from mod import ident\n\n@ident\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", 'def ident(f):\n    return f\n'), 'imported_pass_through_decorator_still_compiles')
+    # The same refusal when the decorator's package reaches the compile only as
+    # a precompiled `.mojoc` artifact: its sources are deleted before the
+    # compile, so the def must come from the artifact's stored sources.
+    _run_isolated(lambda: test_mojoc_imports_raise("mojoc_imported_scalar_decorator_is_refused", "import mod\n\n@mod.scalar\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", "def scalar(f):\n    return 99\n", "returns int64_t (not callable)"), 'mojoc_imported_scalar_decorator_is_refused')
     # A decorated def inside a MODULE-level block is refused when the decorator
     # returns a DIFFERENT callable: the block's rebinding would change what a
     # call site sees, and the compiled path could silently leave it undecorated.
