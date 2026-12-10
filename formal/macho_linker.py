@@ -714,17 +714,13 @@ def _chained_fixups_info(external_syms: list[str], dylib_of: dict = None,
         symbols_data += sym.encode('utf-8') + b'\0'
     symbols_size = len(symbols_data)
     
-    # Build imports array, DYLD_CHAINED_IMPORT (imports_format = 1) layout:
-    #   bits 0-7   lib_ordinal   (1-based index into LC_LOAD_DYLIB order)
-    #   bit  8     weak_import   (0 here: every name must resolve)
-    #   bits 9-31  name_offset   (byte offset into the symbols string table)
-    # The name offset starts at bit 9, not 8: bit 8 is the weak flag. Packing it
-    # at bit 8 set weak on every import and made each name decode as the wrong
-    # string (the first, at offset 1, read back as offset 0 — the empty name).
+    # Build imports array: each entry is (addend << 8) | ordinal
+    # where addend is the byte offset into the symbols string table
+    # (This matches Apple's chained fixups format: low 8 bits = ordinal, high 24 bits = addend)
     imports_array = []
     for i, (ordinal, sym) in enumerate(imports):
-        name_offset = sym_to_offset[i]
-        imports_array.append((name_offset << 9) | ordinal)
+        addend = sym_to_offset[i]
+        imports_array.append((addend << 8) | ordinal)
     
     imports_size = n_imports * 4
     
@@ -808,46 +804,8 @@ def _chained_fixups_info(external_syms: list[str], dylib_of: dict = None,
         entry |= (0) << 40          # format = 0 (arm64e)
         entry |= (0) << 44          # reserved
         struct.pack_into('<Q', out, fixup_chains_start + i * 8, entry)
-
+    
     return bytes(out)
-
-
-def chained_imports(image: bytes) -> list:
-    """(lib ordinal, name) for each import in the image's chained fixups.
-
-    The read-side of `_chained_fixups_info`, kept beside it so the two cannot
-    disagree about the DYLD_CHAINED_IMPORT layout. Returns them in table order
-    (the order `_chained_fixups_info` wrote them, which is the order the bind
-    stream names them). An image with no LC_DYLD_CHAINED_FIXUPS has no chained
-    imports and yields []. A table in any other imports_format is refused
-    rather than decoded wrongly.
-    """
-    ncmds = struct.unpack_from("<I", image, 16)[0]
-    off = 32
-    for _ in range(ncmds):
-        cmd, cmdsize = struct.unpack_from("<II", image, off)
-        if cmd == DYLD_CHAINED_FIXUPS_CMD:
-            dataoff = struct.unpack_from("<I", image, off + 8)[0]
-            break
-        off += cmdsize
-    else:
-        return []
-    (_version, _starts, imports_off, symbols_off, count,
-     imports_format, _sfmt) = struct.unpack_from("<7I", image, dataoff)
-    if imports_format != DYLD_CHAINED_PTR_FORMAT:
-        raise ValueError(
-            f"chained fixups use imports_format {imports_format}; only "
-            f"{DYLD_CHAINED_PTR_FORMAT} (DYLD_CHAINED_IMPORT) is read here")
-    base = dataoff
-    out = []
-    for i in range(count):
-        (raw,) = struct.unpack_from("<I", image, base + imports_off + 4 * i)
-        ordinal = raw & 0xFF
-        name_off = raw >> 9              # bit 8 is the weak flag, not part of it
-        end = image.index(b"\0", base + symbols_off + name_off)
-        out.append((ordinal,
-                    image[base + symbols_off + name_off:end].decode("utf-8")))
-    return out
 
 
 def _assert_no_unclaimed_bytes(image: bytes, segments: list) -> None:

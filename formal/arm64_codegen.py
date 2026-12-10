@@ -4729,7 +4729,20 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
+            # Template string (PEP 750): evaluate as a Template object.
+            # For now, emit the plain string representation (like f-string)
+            # by concatenating all literal parts.
+            parts = expr.parts
+            plain = ''
+            for kind, text, spec, conv in parts:
+                if kind == 'lit':
+                    plain += text
+                else:
+                    plain += '{' + text + '}'
+            # Create a synthetic StringLiteral with the plain representation
+            synthetic = F.StringLiteral(value=plain, line=expr.line, col=expr.col)
+            label = self._intern_string(synthetic)
+            self.asm.emit_adrp_add(0, label)
             return
 
         if isinstance(expr, F.UnaryOp):
@@ -4902,15 +4915,7 @@ dylib_exports: list = None, globals_base: int = None,
                 # compute. Refused by name here, because the arm below would
                 # read the slot key `DType.<member>` and report a missing FIELD.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
-            if self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
-                # A Template FIELD (`t.strings`, `t.interpolations[i].value`
-                # reaches here one hop at a time): the value is built, its
-                # fields have no blob to convert into yet — refused by name
-                # rather than read out of the struct as a frame slot, which
-                # would answer with an array pointer. x86-64's twin asks
-                # the same kind question at the same place.
-                raise CodegenError(M.template_member_refusal(expr))
-
+            
             # Handle enum variant access: EnumType.VariantName
             # Check if the base is an IdentExpr (type name) and that type is an enum
             if isinstance(expr.obj, F.IdentExpr):
@@ -6774,12 +6779,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         `KeyError` on a missing key, so stopping is the right answer there —
         and a flag the store caller sets and every other caller has to
         remember to clear is a flag that survives an exception path."""
-        if self._expr_str_kind(e.obj) == M.TEMPLATE_KIND:
-            # Here rather than in `_emit_subscript`, because this is the
-            # address every subscript form (read, store, augmented) goes
-            # through; x86-64's twin asks the same kind question in its
-            # own `_emit_subscript_addr`.
-            raise CodegenError(M.template_subscript_refusal(e))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
@@ -9857,73 +9856,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_mov_imm(f"X{self._BLOB_OFFSET_REG}", byte_off)
         self.asm.emit(encode_ldr_xt_xn_xm(
             val, base, self._BLOB_OFFSET_REG))
-
-    def _emit_tstring(self, expr) -> None:
-        """A t-string literal → a real Template, built by the runtime.
-
-        The arm this replaces interned a synthetic plain literal
-        (`n=` + `{k}` re-spelled) and handed back a `char *`, so
-        `t = t"n={k}"` built, ran and held the placeholder text where
-        CPython's value is a Template. This one evaluates each field and
-        calls the constructors the runtime already ships
-        (`mojo_interpolation_new` per field, then `mojo_template_new`
-        over the two arrays — both linked into formal images), so the
-        word in X0 is a `MojoTStrTemplate *` whose parts are the
-        program's, field values included. The x86-64 twin emits the
-        same calls over the same parts (`model.tstring_template_parts`
-        normalises them once, so neither backend can build a Template
-        with a different split).
-
-        The two pointer arrays live in the frame's blob area, reserved
-        BEFORE any field is evaluated (the `_emit_list` discipline): a
-        field's own emission may call out, and the extern calls below
-        certainly do, but neither writes into this function's blob
-        region, so an array filled now is still the array the
-        constructor reads. The strings' TEXTS are interned `__TEXT`
-        bytes, which the constructor `strdup`s; the array of their
-        addresses is frame storage the constructor copies out of before
-        returning, so nothing here needs to outlive the call.
-
-        `M.tstring_build_refusal` is asked first, and it is the same
-        refusal the pipeline asks (`refuse_interpolated_literals`), so a
-        caller that reaches an emitter without the pipeline — a
-        synthetic node, a unit test — is refused in the same words
-        rather than building the nested-spec Template it would
-        misdescribe.
-        """
-        refusal = M.tstring_build_refusal(expr)
-        if refusal is not None:
-            raise CodegenError(refusal)
-        strings, interpolations = M.tstring_template_parts(expr)
-        count = len(interpolations)
-        strs_off = self._reserve_blob(8 * (len(strings) + count),
-                                      "the arrays of a t-string literal")
-        interps_off = strs_off + 8 * len(strings)
-        # The strings array: interned addresses, no calls between the
-        # fills, so the order here cannot be observed.
-        for i, text in enumerate(strings):
-            self.asm.emit_adrp_add(10, self._intern_string(text))
-            self._emit_list_base(strs_off)
-            self.asm.emit(encode_str_xt_xn_imm(10, 9, 8 * i))
-        # One Interpolation per field: evaluate the field into X0 (the
-        # constructor's first argument, the value word), then its text,
-        # conversion byte and spec into X1/X2/X3, and store the returned
-        # pointer where `mojo_template_new` will read it. The base is
-        # recomputed after the call, because the call clobbers X9.
-        for i, (expr_text, spec, conv) in enumerate(interpolations):
-            self._emit_expr(M.tstring_expr_node(expr_text, expr))
-            self.asm.emit_adrp_add(1, self._intern_string(expr_text))
-            self._emit_mov_imm("X2", ord(conv) if conv else 0)
-            self.asm.emit_adrp_add(3, self._intern_string(spec))
-            self._emit_extern_call("mojo_interpolation_new")
-            self._emit_list_base(interps_off)
-            self.asm.emit(encode_str_xt_xn_imm(0, 9, 8 * i))
-        self._emit_list_base(strs_off)
-        self.asm.emit(encode_mov_zr_xn(0, 9))
-        self._emit_list_base(interps_off)
-        self.asm.emit(encode_mov_zr_xn(1, 9))
-        self._emit_mov_imm("X2", count)
-        self._emit_extern_call("mojo_template_new")
 
     def _emit_list(self, expr: F.ListExpr) -> None:
         """Allocate a list blob: [count:i64][elem0]...[elemN-1].

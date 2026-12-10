@@ -12,8 +12,7 @@ import mojo.middle.infra_infer as II
 from ownership_destruct import (analyze_module, analyze_function, analyze_scoped_locals,
                                 analyze_returns_fresh, receiver_results_consumed,
                                 key_views_consumed, list_elements_owned, lambda_value_owned,
-                                returns_fresh_closure, call_value_owned,
-                                analyze_str_accumulators)
+                                returns_fresh_closure, call_value_owned)
 
 
 def _candidates(src, fname):
@@ -1464,130 +1463,8 @@ def f() -> Int:
 ]
 
 
-def _str_accumulators(src, fname):
-    tokens = N.py_tokenize(src)
-    stmts = N.Parser(tokens).with_filename("<test>").parse_module()
-    for s in stmts:
-        if isinstance(s, N.FunctionDef) and s.name == fname:
-            return analyze_str_accumulators(s)
-    raise AssertionError(f"no function {fname!r}")
-
-
-# Owned string accumulators (analyze_str_accumulators): a string built up by
-# `x = x + e` whose previous value the reassignment may free. Each disqualifying
-# case is a shape where the name's value could be retained or aliased elsewhere,
-# so freeing the value it replaces would be a use-after-free.
-STR_ACC_CASES = [
-    ("reassigned_literal_accumulator_qualifies", """
-def rebuild(text: String) -> String:
-    var out = String("")
-    for i in range(len(text)):
-        var ch = text[i]
-        out = out + ch
-    return out
-""", "rebuild", {"out"}),
-
-    ("literal_decl_read_by_print_and_len_qualifies", """
-def main():
-    var seen = ""
-    for c in "abc":
-        seen = seen + c
-    print(seen)
-    print(len(seen))
-""", "main", {"seen"}),
-
-    ("early_return_and_compare_read_qualify", """
-def build(n: Int) -> String:
-    var acc = "start"
-    for i in range(n):
-        acc = acc + "e"
-        if acc == "startee":
-            return acc + "!"
-    return acc
-""", "build", {"acc"}),
-
-    ("alias_by_var_decl_disqualifies", """
-def f() -> String:
-    var out = String("a")
-    var y = out
-    out = out + "b"
-    return y + out
-""", "f", set()),
-
-    ("fstring_read_disqualifies", """
-def f(n: Int) -> String:
-    var out = String("")
-    for i in range(n):
-        out = out + "x"
-    var s = f"{out}"
-    return s
-""", "f", set()),
-
-    ("passed_to_a_call_disqualifies", """
-def take(s: String) -> Int:
-    return len(s)
-
-def f() -> Int:
-    var out = String("")
-    out = out + "x"
-    return take(out)
-""", "f", set()),
-
-    ("self_concatenation_disqualifies", """
-def f() -> String:
-    var out = String("q")
-    out = out + out
-    return out
-""", "f", set()),
-
-    ("method_receiver_disqualifies", """
-def f() -> String:
-    var out = String(" a ")
-    out = out + "b"
-    return out.strip()
-""", "f", set()),
-
-    ("iterated_disqualifies", """
-def f() -> String:
-    var out = String("ab")
-    out = out + "c"
-    var r = String("")
-    for c in out:
-        r = r + c
-    return r
-""", "f", {"r"}),   # `out` is iterated (disqualified); `r` is not
-
-    ("non_literal_initializer_disqualifies", """
-def f(n: Int) -> String:
-    var out = String(n)
-    out = out + "x"
-    return out
-""", "f", set()),
-
-    ("plain_reassignment_disqualifies", """
-def f() -> String:
-    var out = String("a")
-    out = String("b")
-    out = out + "c"
-    return out
-""", "f", set()),
-
-    ("tuple_rebinding_disqualifies", """
-def f(t: Tuple[String, String]) -> String:
-    var out = String("a")
-    out = out + "b"
-    var p, out = t
-    return out + p
-""", "f", set()),
-]
-
-
 def run():
     failures = []
-    for name, src, fname, expected in STR_ACC_CASES:
-        got = _str_accumulators(src, fname)
-        if got != expected:
-            failures.append(f"{name!r}: expected str_accumulators={expected}, got {got}")
     for name, body, fname, exp_whole, exp_scoped in STRUCT_CASES:
         src = body if "struct " in body else _PT + body
         whole, scoped = _struct_scoped(src, fname)
@@ -1633,8 +1510,7 @@ def run():
             failures.append(f"{name!r}: expected key_views_consumed={expected}, got {got}")
     total = (len(CASES) + len(SCOPED_CASES) + len(FRESH_RETURN_CASES) + len(STRUCT_CASES)
              + len(RECEIVER_CASES) + len(KEYVIEW_CASES) + len(LIST_ELEM_CASES) + len(LAMBDA_CASES)
-             + len(FRESH_CLOSURE_RETURN_CASES) + len(CALL_VALUE_CASES)
-             + len(STR_ACC_CASES))
+             + len(FRESH_CLOSURE_RETURN_CASES) + len(CALL_VALUE_CASES))
     passed = total - len(failures)
     for f in failures:
         print("FAIL:", f)

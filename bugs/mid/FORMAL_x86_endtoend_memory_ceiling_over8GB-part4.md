@@ -1,5 +1,3 @@
-SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2
-
 # FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB
 
 Part 4 of bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md (see its SPLIT line).

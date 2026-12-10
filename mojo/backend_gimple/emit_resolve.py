@@ -1223,10 +1223,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # its value and every module would emit its own copy.
                 temp_gen._mg_introspection_emitted = (
                     gen._mg_introspection_emitted)
-                # Nesting depth, shared by reference: a temp_gen's gen_module
-                # is NOT the translation unit's outermost call (see
-                # GimpleGen.gen_module), so it must not finish the unit.
-                temp_gen._mg_tu_depth = gen._mg_tu_depth
                 # By reference, not by value: these are per-TRANSLATION-UNIT
                 # sets, and assigning a set copies it, which silently restores
                 # the per-module scope that produced duplicate definitions.
@@ -1329,7 +1325,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._sub_toplevels = gen._sub_toplevels  # share the ordered list of sub-toplevels
                 temp_gen._module_globals = gen._module_globals  # share module globals tracking
                 temp_gen._module_global_inits = gen._module_global_inits  # share global inits
-                temp_gen._module_dyn_globals = gen._module_dyn_globals  # share the overflow-namespace modules (emit_infra)
                 # share: "is this bare name a recognized imported MODULE"
                 # (gimple_codegen.py __init__) -- an ALREADY real instance
                 # attribute (not a bare local) that was never added to this
@@ -1767,7 +1762,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 gen._owned_free_pushed = set()
                 gen._owned_stack_allocated = set()
                 gen._scoped_free_candidates = set()
-                gen._str_accumulators = set()
                 gen._scope_armed = set()
                 gen._scope_live = []
                 gen._scope_live_depth = []
@@ -1910,36 +1904,6 @@ def _classify_unresolved_export(gen, sym: str, name: str, inline_module: str,
         return True
     if gimple_ctypes.source_declares(text, ['fn', 'def'], name, '('):
         gen._link_inline_modules.add(inline_module)
-        return True
-    # A module-level GLOBAL (`NAME = ...` / `NAME: T = ...` at column 0,
-    # or a `var NAME ...` decl): inline the whole module, the same answer
-    # a struct/fn member gets, so its globals struct and its
-    # `<mod>__mojo_global_get_<name>` accessors land in this TU. Without
-    # this branch a bare `import M` + `M.X` read was half-served: the
-    # sibling export scan registered the accessor EXTERN and the read
-    # called it, but no dylib behind a sibling outside MOJO_PATH defined
-    # it and this classifier never inlined for a VarDecl -- `ld: Undefined
-    # symbols: "_a__mojo_global_get_X"` on `fire.py build`, masked until
-    # the driver stopped falling back to the inline pipeline on a link
-    # failure (and a struct-typed global, which the scan withholds,
-    # fell to a dynamic getattr on the NULL module marker instead of
-    # the static field read the compiled-in module provides).
-    # Deliberately NOT inlining when `imports.resolve_source` finds the
-    # module on MOJO_PATH: that route already builds and links its
-    # dylib, whose accessors define the same symbols -- inlining too
-    # would emit a second definition of every one of them.
-    if (gimple_ctypes.source_declares_global(text, name)
-            or len(gimple_ctypes.source_decl_ends(
-                text, ['var'], name, ':=', True)) > 0):
-        _has_mojo_path_route = False
-        try:
-            import imports as _imp_g
-            _has_mojo_path_route = _imp_g.resolve_source(inline_module) is not None
-        except Exception as e:
-            gimple_ctypes._debug_note(
-                'resolve_source failed in global classification', e)
-        if not _has_mojo_path_route:
-            gen._link_inline_modules.add(inline_module)
         return True
     return False
 

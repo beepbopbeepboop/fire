@@ -907,25 +907,6 @@ def generate_x86_64_proof(prog, code, info) -> str:
     parts.append("/-- Mojo semantics: direct Lean model of the source code. -/\n"
                  + model_note + go_defs + "\n")
 
-    # The t-string Template terms, when this function has any: the SHARED
-    # model generator emitted them (`<fn>_template_*`, built by
-    # `mojo_template_new`/`mojo_interpolation_new` — see
-    # `arm64_proof_gen._tstring_template_plan`), so the model term IS the
-    # Template the machine builds.  What this backend does NOT have yet is
-    # the machine-side tie: the constructor contracts' post-extern theorem
-    # (`_gen_template_post_extern_chains`) is stated over `Arm64State`, and
-    # an X86State contract is the named remainder.  Say so in the file,
-    # because a `Template` def nothing cites reads as decoration.
-    if f"def {func_name}_template_" in go_defs:
-        parts.append(
-            "/- NOTE: this program's t-string binding(s) are stated as\n"
-            "   `Template`-valued model terms above (`<fn>_template_*`), the\n"
-            "   same terms the shared model generator emits on arm64.  The\n"
-            "   machine-side tie — the constructor contracts' post-extern\n"
-            "   theorem over `TemplateAt` — is arm64-only until an X86State\n"
-            "   contract exists.  The run tests below are suppressed for this\n"
-            "   image anyway: it calls out to the runtime constructors. -/\n")
-
     # How `mojo` applies the model depends on the model's own signature, so
     # READ it out of the generated definition rather than guessing from which
     # pattern matched.  The guess was wrong for a `for` loop over `range`:

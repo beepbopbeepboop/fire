@@ -2486,10 +2486,6 @@ class GimpleGen:
         # the four weak `_mojo_gpu_*` entry points, and every `.ci` it wrote lost
         # its tail.
         self._mg_introspection_emitted: set = set()
-        # Nesting depth of gen_module() across the translation unit (see
-        # gen_module): shared by reference with every temp_gen, so the one
-        # outermost call finishes the unit.
-        self._mg_tu_depth: list = []
         # Same, for the device-side pack/unpack pairs. Initialised HERE, not
         # lazily, because `emit_resolve` reads it off the parent gen to share
         # it with each temp_gen -- a lazily-created attribute does not exist on
@@ -3132,12 +3128,6 @@ class GimpleGen:
         self._has_toplevel_code: bool = False  # set per-module; whether root has top-level statements
         self._module_globals: dict[str, list[tuple[str, str, str]]] = {}  # module_name -> [(name, c_type, mojo_type), ...] (shared)
         self._module_global_inits: dict[str, dict[str, str]] = {}  # module_name -> {name -> init_code} (shared)
-        # Module keys whose source contains a `globals()[k] = v` store: such a
-        # module owns a run-time overflow namespace for names it never binds
-        # (`emit_infra.MODULE_OVERFLOW_FIELD`). Shared across every nested
-        # temp_gen like `_module_globals`, so a read in a function body and the
-        # store in the module body agree on whether the namespace exists.
-        self._module_dyn_globals: set = set()
         # Which "unresolved import" stub symbols (e.g. GimpleGen's own
         # methods, referenced-but-not-yet-compiled from a nested fragment)
         # have already had their `#ifndef GUARD ... #endif`-guarded stub
@@ -3386,7 +3376,6 @@ class GimpleGen:
         self._literal_storage: str = ''        # see emit_infra.emit_container_new
         self._literal_storage_ctype: str = ''
         self._scoped_free_candidates: set = set()
-        self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
@@ -5271,21 +5260,7 @@ class GimpleGen:
     def gen_module(self, stmts: list) -> str:
         # Ensure _actual_types knows stmts is MojoList* so for-loop dispatch
         # works when this method is compiled by the self-hosted backend.
-        #
-        # Nested calls (an imported module compiled through a temp_gen that
-        # shares `_mg_tu_depth`) return text that is spliced into their
-        # parent's translation unit; only the OUTERMOST call finishes the unit.
-        # The depth is a shared list, not an int, for the same reason as the
-        # other per-unit state: an int would not reach the temp_gens.
-        _outermost = len(self._mg_tu_depth) == 0
-        self._mg_tu_depth.append(True)
-        try:
-            _code = gmg.gen_module_impl(self, stmts)
-        finally:
-            self._mg_tu_depth.pop()
-        if _outermost:
-            _code = gmg.finish_translation_unit(self, _code, self._mg_introspection_emitted)
-        return _code
+        return gmg.gen_module_impl(self, stmts)
 
     # ---- function-extraction delegates (bodies live in gimple_gen_methods.py) ----
     def _lower_bound_method_value(self, struct_name: str, method: str, self_type: str, self_val: str) -> tuple[str, str]:
@@ -5306,9 +5281,8 @@ class GimpleGen:
                            kwargs: list = None) -> tuple:
         return gmp._lower_dict_method(self, ov, method, args, kwargs)
     def _lower_list_method(self, ov: str, method: str, args: list,
-                           kwargs: list = None, recv_global=None) -> tuple:
-        return gmp._lower_list_method(self, ov, method, args, kwargs,
-                                      recv_global=recv_global)
+                           kwargs: list = None) -> tuple:
+        return gmp._lower_list_method(self, ov, method, args, kwargs)
     def _lower_set_method(self, ov: str, method: str, args: list) -> tuple:
         return gmp._lower_set_method(self, ov, method, args)
     def _lower_pointer_method(self, ov: str, ot: str, method: str, args: list) -> tuple:

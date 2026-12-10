@@ -5620,62 +5620,6 @@ def _cpx_call_member(gen, e) -> Ex:
     return _cpp_call_ex(f"{obj}.{e.func.member}", [args_text])
 
 
-def _cpp_immutable_constant_default(node) -> bool:
-    """True when a parameter default is an immutable constant whose value is
-    the same wherever it is evaluated: a number, bool, None or string literal,
-    optionally signed. A mutable default (`[]`, `{}`) or a default that reads a
-    name is not, because it is evaluated afresh on each execution of the
-    enclosing `def` and so cannot be reproduced at another call site."""
-    if isinstance(node, UnaryOp) and node.op in ('-', '+'):
-        node = node.operand
-    return isinstance(node, (IntLiteral, FloatLiteral, BoolLiteral, NoneLiteral,
-                             StringLiteral))
-
-
-def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
-    """Argument list for a call to nested helper `fname`, which
-    `_cpp_compile_nested_sync_helpers` compiled into a `static` C function with
-    EVERY parameter in its signature and no default arguments.
-
-    `args` is the lowered positional argument list. An omitted trailing slot is
-    padded with the parameter's declared default, lowered here in the caller's
-    body; that is exact only for an immutable constant (see
-    `_cpp_immutable_constant_default`). A slot with no default, or with a
-    non-constant default, refuses honestly rather than emitting a short call
-    that g++ rejects. Keyword arguments are refused: the C signature is
-    positional, and the call had no way to map them, so the old lowering
-    silently dropped them. Padding is done here rather than in the lift pass
-    because only the caller's scope is available to lower the default."""
-    if getattr(e, 'kwargs', None):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            f"a call to the nested helper {fname!r} with a keyword argument "
-            "is not supported in a compiled generator/coroutine body (the "
-            "helper's C signature is positional, so the keyword cannot be "
-            "mapped to a parameter)")
-    slots = (getattr(gen, '_cpp_nested_helper_defaults', None) or {}).get(fname)
-    if slots is None:
-        return list(args)
-    if len(args) > len(slots):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            f"a call to the nested helper {fname!r} passes {len(args)} "
-            f"positional arguments but it takes {len(slots)}")
-    out = list(args)
-    for pn, dflt in slots[len(args):]:
-        if dflt is None:
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"a call to the nested helper {fname!r} omits parameter "
-                f"{pn!r}, which has no default")
-        if not _cpp_immutable_constant_default(dflt):
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"a call to the nested helper {fname!r} omits parameter "
-                f"{pn!r}, whose default is not an immutable constant; a "
-                "nested def's default is evaluated afresh each time the "
-                "enclosing def runs, which a call in a compiled "
-                "generator/coroutine body cannot reproduce")
-        out.append(_cpp_call_arg_expr(gen, dflt))
-    return out
-
-
 def _cpx_call_ident(gen, e) -> Ex:
     """The IdentExpr-callee arm of _cpx_call_expr (extracted, unchanged body).
 
@@ -6954,7 +6898,7 @@ def _cpx_call_ident(gen, e) -> Ex:
     # calling any module-level function here.
     _nhs = getattr(gen, '_cpp_nested_helper_syms', None)
     if _nhs and fname in _nhs:
-        return _cpp_call_ex(_nhs[fname], _cpp_nested_helper_call_args(gen, fname, e, args))
+        return _cpp_call_ex(_nhs[fname], args)
     # `ast_rewriter.py`'s idiom-rewrite rules (os.environ.get/[]/
     # `in`, platform.system()/machine(), subprocess.run(...) and
     # its .returncode/.stdout/.stderr, sys.stdin.read()) all lower

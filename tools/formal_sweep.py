@@ -2693,24 +2693,19 @@ def _load_dylib_names(binary: bytes) -> list:
 
 
 def _binds(binary: bytes) -> list:
-    """[(dylib ordinal, symbol name)] that dyld will bind, in table order.
+    """[(dylib ordinal, symbol name)] from the image's bind stream, in order.
 
-    The emitter writes chained fixups (LC_DYLD_CHAINED_FIXUPS, macOS 15+), and
-    the names dyld resolves are the chained IMPORTS table — the same table
-    `dyld_info -imports` reads, and the one the linker writes
-    (macho_linker._chained_fixups_info). The reader and the writer share one
-    format definition in macho_linker.chained_imports, so they cannot drift.
-
-    An image that still carries a classic LC_DYLD_INFO_ONLY bind stream is
-    read from its opcodes instead; the emitter no longer writes one.
+    The images carry no LC_SYMTAB (the linker never emits one), so neither
+    `nm -u` nor `dyld_info -imports` can list what they need — the names live
+    only in the classic dyld bind opcodes, which this project writes itself
+    (macho_linker._bind_info), so walking them here is exact rather than a
+    heuristic. Opcode constants come from the linker, so the two cannot drift.
 
     The ordinal is read rather than assumed, and kept, because it is what dyld
     itself will use: a two-level-namespace bind is resolved in ONE named
     library, so the question "is this name available?" is only meaningful
     relative to the library the image said provides it.
     """
-    if any(cmd == ML.DYLD_CHAINED_FIXUPS_CMD for cmd, _off in _load_commands(binary)):
-        return ML.chained_imports(binary)
     # LC_DYLD_INFO_ONLY gives the bind stream's file offset and size.
     bind_off = bind_size = None
     for cmd, off in _load_commands(binary):
