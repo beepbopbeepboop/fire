@@ -46,12 +46,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_PEP750_tstring_proof_model-part6.md` | **unclaimed** | FORMAL PEP 750 x86_64: mirror the arm64 Template field reads — `t.strings[i]`, `t.interpolations[i].value`, `.expression` |
 | `bugs/FORMAL_PEP750_tstring_proof_model-part7.md` | **unclaimed** | FORMAL PEP 750: lower the Template `.format_spec` read on both architectures |
 
-### `formal/arm64_proof_gen` — 9 documents, 1 claimed
+### `formal/arm64_proof_gen` — 8 documents, 1 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_conditional_call_after_a_merge_is_falsely_refused.md` | `formal-conditional-call-after-a-merge [me]` | a call after an `if`/`else` MERGE is refused as "behind a CONDITIONAL" |
-| `bugs/FORMAL_PEP750_tstring_proof_model-part5.md` | **unclaimed** | FORMAL PEP 750 x86_64: the WITH-FIELD machine-side Template tie — per-call steps between the interpolation constructors over X86State |
 | `bugs/FORMAL_bl_outside_range_in_image_callee.md` | **unclaimed** | a `bl` to an in-image helper outside the export's range is refused as "OUTSIDE this export's own range" |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part3.md` | **unclaimed** | two walk planners ship side by side; retire the disabled `_gen_wp_walk` (part 3 of 3) |

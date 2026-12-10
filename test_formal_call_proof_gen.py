@@ -617,9 +617,10 @@ class TestGeneratorSource(unittest.TestCase):
           2. The model emits the `Template` term for the Done-when source
              and the word flow no longer carries the dead binding.
           3. x86_64 generates a full proof for the exact Done-when source
-             whose model term is the Template.  Its machine-side tie is not
-             stated for this WITH-FIELD shape (the file says so); the
-             field-less shape's tie is `TestX86TemplateTie`.
+             whose model term is the Template, WITH its machine-side tie
+             stated for the WITH-FIELD shape (the per-interpolation chain
+             over `X86State`); the field-less shape's tie is also
+             `TestX86TemplateTie`.
           4. arm64 generates a full proof for a FIELD-LESS t-string and
              Lean accepts it with no sorry — one constructor call, which
              is the shape the universal theorem's single halt address can
@@ -695,8 +696,13 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("def main_template_0", text)
             self.assertIn("mojo_template_new", text)
             self.assertIn("mojo_interpolation_new", text)
-            # The file says what this backend does NOT yet tie down.
-            self.assertIn("machine-side tie", text)
+            # The WITH-FIELD machine-side tie IS stated (part 5): the chain
+            # theorem over `X86State`, and the "not stated" NOTE is gone.
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("InterpolationNewReturnsX86", text)
+            self.assertIn("x86_exec_go_exit", text)
+            self.assertIn("TemplateNewReturnsX86", text)
+            self.assertNotIn("is NOT stated for this image", text)
 
         # ── 4. arm64: the field-less t-string's full proof, Lean-checked ──
         src_nofield = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
@@ -4870,9 +4876,12 @@ class TestX86TemplateTie(unittest.TestCase):
     """The x86-64 machine-side tie for a t-string's constructor call (PEP 750
     part 2): the System V `TemplateNewReturnsX86` contract in lib/X86.lean and the
     `<fn>_post_extern_template_<k>` theorem that concludes `TemplateAt` over `rax`.
-    Field-less shape only; the with-field shape keeps its NOTE (test_a_… layer 3)."""
+    The field-less shape is part 2; the WITH-FIELD chain — the
+    `InterpolationNewReturnsX86` hypotheses tied by `x86_exec_go_exit` steps —
+    is part 5."""
 
     SOURCE = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
+    SOURCE_WITH_FIELD = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
 
     def test_x86_field_less_template_is_tied_and_lean_checked(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
@@ -4900,6 +4909,46 @@ class TestX86TemplateTie(unittest.TestCase):
             # Exactly the two trust-boundary sorries every x86-64 file carries
             # (`main_compile_correct`, `main_compiles_correctly`).  They are the
             # backend's documented boundary, not this tie; see the bug doc.
+            self.assertEqual(
+                n, 2,
+                "expected only the two x86-64 trust-boundary sorries, got "
+                f"{n}: {detail[-400:]}")
+
+    def test_x86_with_field_template_is_tied_and_lean_checked(self):
+        """Part 5: the WITH-FIELD chain over `X86State` — per-interpolation
+        `InterpolationNewReturnsX86` hypotheses tied by `x86_exec_go_exit`
+        steps through `<fn>_code`, concluding `TemplateAt` over `rax` by
+        `exact h_T.res`, with no per-site NOTE and no sorry of its own."""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, self.SOURCE_WITH_FIELD,
+                               "tstring_withfield_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("InterpolationNewReturnsX86", text)
+            self.assertIn("x86_exec_go_exit", text)
+            self.assertIn("TemplateNewReturnsX86", text)
+            self.assertIn("import Extern", text)
+            # The tie exists, so the "not stated" NOTE must not be emitted,
+            # and the steps must cite a `<fn>_code` already defined above
+            # the theorem (Lean has no forward references).
+            self.assertNotIn("is NOT stated for this image", text)
+            self.assertLess(text.index("def main_code "),
+                            text.index("theorem main_post_extern_template_0"))
+            # The tie theorem itself carries no sorry of its own.
+            start = text.index("theorem main_post_extern_template_0")
+            end = text.index("exact h_T.res", start)
+            self.assertNotIn("sorry", text[start:end])
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the text checks above ran, but "
+                    "the generated file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-800:])
+            # Exactly the two trust-boundary sorries every x86-64 file carries
+            # (`main_compile_correct`, `main_compiles_correctly`), as in the
+            # field-less sibling above.
             self.assertEqual(
                 n, 2,
                 "expected only the two x86-64 trust-boundary sorries, got "
