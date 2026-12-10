@@ -766,7 +766,11 @@ def _rewrite_assign_stmt(node, trie):
     handled here as its own statement-level rewrite instead of being folded
     into the generic per-node walk below."""
     bindings = match_pattern(_OS_ENVIRON_ASSIGN_TARGET, node.target, {})
-    if bindings is not None:
+    # Truthiness, not `is not None`: a failed match answers the erased None, which the compiled
+    # compiler's `is not None` accepts, so EVERY assignment took the `os.environ[...] = ...` branch
+    # and was replaced by a setenv call (a module-level `v = 7` lost its assignment). A match
+    # always binds `key`, so a real match is a non-empty dict.
+    if bindings:
         # NOTE (still open, see selfhost-dump-full-module-drop.md): this
         # exact statement (`os.environ['PATH'] = ...`, fire.py's own
         # line 27) is the ONLY real call site in this whole transitive
