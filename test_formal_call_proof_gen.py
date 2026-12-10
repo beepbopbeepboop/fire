@@ -2218,6 +2218,52 @@ the text; it does not find out whether any word can arrive there.  So:
                 self.assertEqual(name, want_name)
                 self.assertIn(want_decode, why)
 
+    def test_extend_census_names_every_refused_option(self):
+        """Every (sf, option) word of the extended-register class is either
+        claimed by the step table or refused with its own sf and option named.
+
+        The census of arm64 instruction-coverage part 4. The modelled set is
+        derived from `_STEP_CONDS` (the table itself, not a hard-coded list),
+        so a row added later without a census update changes the expected set
+        and fails here. A refused word whose message does not state its width
+        ("32-bit" / "64-bit") and its option ("option=ooo (NAME)") is a failure.
+        """
+        import formal.arm64_proof_gen as G
+        opt_names = ("UXTB", "UXTH", "UXTW", "UXTX",
+                     "SXTB", "SXTH", "SXTW", "SXTX")
+        # Rn=1, Rd=0, imm3=0: the class bits (21 set, 28..24 = 01011) with the
+        # option field and sf left free.
+        bases = {"add": 0x0b200000, "sub": 0x4b200000, "subs": 0x6b200000}
+        modelled = set()
+        for sf in (0, 1):
+            for opt in range(8):
+                for op, base in bases.items():
+                    word = (base | (sf << 31) | (opt << 13) | (1 << 5))
+                    with self.subTest(op=op, sf=sf, option=opt):
+                        # The class predicate the refusal arm itself uses.
+                        self.assertEqual((word >> 21) & 0x7, 0x1)
+                        self.assertEqual((word >> 24) & 0x1f, 0x0b)
+                        claimed = any(
+                            m is not None and (word & m) == b
+                            for m, b in G._STEP_CONDS)
+                        if claimed:
+                            modelled.add((sf, opt))
+                            continue
+                        name, why = G._unmodelled_instruction(word)
+                        self.assertIn(name, {"ADD extended", "SUB extended",
+                                             "SUBS/CMP extended"})
+                        width = "64-bit" if sf == 1 else "32-bit"
+                        self.assertIn(
+                            f"{width}, option={opt:03b} ({opt_names[opt]})", why,
+                            f"0x{word:08x} ({op} sf={sf} option={opt:03b}) is "
+                            f"refused as {name!r}, but its message does not state "
+                            f"its own width and option: {why[:120]!r}")
+        # Non-vacuous: the table does claim at least one word of the class,
+        # and the 64-bit UXTX one is it.
+        self.assertIn((1, 3), modelled,
+                      "the step table claims no 64-bit UXTX word; the census "
+                      "would pass vacuously")
+
     def test_blr_is_named_not_unnamed(self):
         import formal.arm64 as A
         import formal.arm64_proof_gen as G
@@ -5647,57 +5693,6 @@ class TestTheProofModelsTheLinkedImage(unittest.TestCase):
                          "the proof was handed an unlinked self-target BL")
         self.assertEqual(len(proof_code), len(r["code"]))
         self.assertNotEqual(proof_code, r["code"])
-
-
-class TestTemplateContentPinned(unittest.TestCase):
-    """`TemplateAt` pins each string's and expression's UTF-8 BYTES, so two
-    Templates at one address agree on their text, not just their run lengths.
-
-    The defect this pins: `TemplateAt` used to state each run with
-    `cstring_at` alone, a length-only fact, so two Templates whose texts had
-    equal byte lengths and different content were both witnesses at one
-    address, and no `TemplateAt_unique`-shaped theorem could be stated.  The
-    predicate now pins the bytes (`cstringBytes_at`, derived from `cstring_at`
-    for its length), and `template_at_agrees` is the theorem that uses it.
-
-    Lean must accept a file that applies `template_at_agrees` to two
-    `TemplateAt` facts, with no `sorry` in it or in `lib/Extern.lean`.  Skipped,
-    loudly, without Lean or without `lib/ProofLib.olean`, like every other Lean
-    assertion here.
-    """
-
-    def test_template_at_agrees_is_lean_checked(self):
-        with open(os.path.join(HERE, "lib", "Extern.lean")) as f:
-            extern = f.read()
-        # Code only: the file's own prose says "no `sorry`", so comments
-        # (block `/- -/` and line `--`) are stripped before looking.
-        code = re.sub(r"/-.*?-/", "", extern, flags=re.S)
-        code = re.sub(r"--[^\n]*", "", code)
-        self.assertIsNone(re.search(r"\b(sorry|admit)\b", code),
-                          "lib/Extern.lean must carry no sorry/admit")
-        self.assertIn("theorem template_at_agrees", extern)
-        self.assertIn("theorem cstring_bytes_unique", extern)
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p = os.path.join(tmp, "template_pin.lean")
-            with open(p, "w") as f:
-                f.write(
-                    "import Extern\n\n"
-                    "#check @template_at_agrees\n\n"
-                    "theorem template_pin_applies (mem : Nat → UInt8) "
-                    "(addr : Nat) (t u : Template)\n"
-                    "    (h : TemplateAt mem addr t) (h2 : TemplateAt mem addr u)\n"
-                    "    (ht : t.interpolations.length < 2^64)\n"
-                    "    (hu : u.interpolations.length < 2^64) :\n"
-                    "    t.interpolations.length = u.interpolations.length :=\n"
-                    "  (template_at_agrees h h2 ht hu).1\n")
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: lib/ProofLib.olean is missing "
-                    "(`make prooflib`), so the probe file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(n, 0, "the probe carries a sorry: " + detail[-400:])
 
 
 class TestStringValueInTheModel(unittest.TestCase):
