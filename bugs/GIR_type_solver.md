@@ -729,3 +729,21 @@ until then each stage has its own acceptance, in order:
   for any importer of an erased method. The `Pair.__getitem__` row is a dunder method reached from subscript syntax
   (`p[0]`); whether that lowering goes through `emit_methods`' named-method path is NOT yet read, so check it as a
   separate item in step 3.
+- 2026-12-10 (S3 erased for METHODS, round 2: measurement, no adoption landed). The step-4 probe the
+  2026-12-10 entry asked for was run, and it blocks step 4 on a separate bug. Both probes are `Queue.dequeue`
+  (`if not self.items: return "<empty>"` / `return self.items.pop(0)`), built with `fire.py build` under
+  `tools/memslot.py --gb 8` (peak 0.9 GB each, ~7 minutes wall):
+  - Same module (`.tmp` probe `sm`: `Queue` defined in `main.py`): the binary prints `a`, `2`, `<empty>`,
+    identical to `python3 main.py`. Ledger summary `adopted=0`: today the method keeps its pointer, as expected.
+  - Cross module (`a.py` defines `Queue`, `main.py` does `import a; a.Queue()`): the BUILD succeeds, but the binary
+    aborts with exit 134 before printing anything, `___BUG_IN_CLIENT_OF_LIBMALLOC_POINTER_BEING_FREED_WAS_NOT_ALLOCATED`
+    in `mojo_set_add_str` called from `_toplevel`. It reproduces with a str-only list (no `add(2)`), so it is not the
+    mixed-type return. Ledger `adopted=0`. Filed as `bugs/CODEGEN_imported_class_import_bad_free_at_toplevel.md`.
+  Consequence for this doc: the method erasure (steps 1-3) cannot be landed safely on its own. Step 1 without
+  step 4 changes the callee's C return to the word, and an importer reads `Queue_dequeue` back as an untagged
+  `int64_t`, which prints the raw integer. The importer side (step 4) is therefore the first thing to build, and
+  its end-to-end check is blocked by the bad free above until that bug is fixed (or the probe is written to avoid
+  the imported class's module-level code). Recommended order for the next round: (a) fix the import abort in its own
+  doc; (b) then build step 4 (importer marks an imported `Cls.m` whose definer body is in the definer's
+  `_mixed_return_bodies` set, via the `register_module_member_value` pattern, keyed by the C symbol); (c) then steps
+  1-3 in the same commit as the `ErasedMethodCrossModule` test. Quick test for (b) and (c) is the two-module probe above.
