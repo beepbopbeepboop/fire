@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-10 15:08:44: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 14 commit(s) ahead of master, 793 behind it; task started 2026-12-10 14:43:18)
   Branch: work/bug-gpu-offload-validation-nvidia-ptx-em
-  Conflicting files: bugs/GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md, mojo/backend_gimple/emit_nvidia.py, mojo/backend_gimple/module_gen.py, mojo/middle/nvidia_ops.py, test_gpu_offload_validation_nvidia_part4.py
+  Conflicting files: bugs/mid/GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md, mojo/backend_gimple/emit_nvidia.py, mojo/backend_gimple/module_gen.py, mojo/middle/nvidia_ops.py, test_gpu_offload_validation_nvidia_part4.py
