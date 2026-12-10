@@ -43,8 +43,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_PEP750_tstring_proof_model-part3.md` | `bug-formal-pep750-tstring-proof-model-pa-3` | FORMAL PEP 750 arm64: `t.strings[i]` reads a Template's literal chunk (build and evaluate, no refusal) |
-| `bugs/FORMAL_PEP750_tstring_proof_model-part4.md` | **unclaimed** | FORMAL PEP 750 arm64: `t.interpolations[i].value` and `.expression` read the constructed interpolation (no refusal) |
 | `bugs/FORMAL_receiver_position.md` | **unclaimed** | `formal-receiver-position`: the subscript receiver lift is right; the element load it uses is not |
 
 ### `formal/arm64_proof_gen` — 7 documents, 1 claimed
