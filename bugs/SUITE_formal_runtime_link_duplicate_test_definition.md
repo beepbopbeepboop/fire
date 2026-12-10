@@ -50,16 +50,18 @@ replacement.
 ## Next step
 
 Decide which body is intended (compare with the 19c/optional-unit history in
-`bugs/FORMAL_runtime_link_suite_red_on_head.md` and the sqlite optional-unit
-work), delete the other, and make `main()` call it once. Removing the
-duplicated call takes the file from 230 to **220** checks and removes one
-duplicate pair of failures from the job's red count (20 → 18 on today's
-measurement, since those two checks currently fail); whoever lands this must
-update the 230/20 figures in
-`bugs/FORMAL_runtime_link_suite_red_on_head.md` in the same commit, as that
-doc's census re-measurement owns this file's totals. Pre-existing: the
-duplicate is present at the pa-2 branch's merge base `dfe89266e`, on master
-`d00112f39`, and on master `04a551cf7`, so it was not introduced by the ELF
-work; it is filed rather than fixed here because which body is intended is a
-decision for that census owner, and the fix changes the check count that
-doc's figures describe.
+the runtime-link census re-measurement — the doc that carried it was deleted
+by the fix that landed 2026-12-10 — and the sqlite optional-unit work), delete
+the other, and make `main()` call it once. Removing the duplicated call takes
+the file from 230 to **220** checks and removes one duplicate pair of failures
+from the job's red count (20 → 18 on the filing day's measurement); the two
+checks themselves no longer fail — the 2026-12-10 landing moved this file's
+refusal pins with the word rule and it runs 243/0 — so what is left of this
+bug is the shadowed body and the dead call, not a red count. Whoever lands
+this must re-measure the file's totals in the same commit: the published
+census figures live in FORMAL.md §6 and §2.2 (`test_runtime_header_scan.py
+--fix` re-derives them) and this file's own `report()` line carries the
+measured triple. Pre-existing: the duplicate is present at the pa-2 branch's
+merge base `dfe89266e`, on master `d00112f39`, and on master `04a551cf7`, so
+it was not introduced by the ELF work; it is filed rather than fixed here
+because which body is intended is a decision for the census owner.

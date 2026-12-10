@@ -46,10 +46,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_PEP750_tstring_proof_model-part6.md` | **unclaimed** | FORMAL PEP 750 x86_64: mirror the arm64 Template field reads — `t.strings[i]`, `t.interpolations[i].value`, `.expression` |
 | `bugs/FORMAL_PEP750_tstring_proof_model-part7.md` | **unclaimed** | FORMAL PEP 750: lower the Template `.format_spec` read on both architectures |
 
-### `formal/arm64_proof_gen` — 8 documents, 1 claimed
+### `formal/arm64_proof_gen` — 9 documents, 2 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
+| `bugs/FORMAL_bl_outside_range_in_image_callee.md` | `bl-outside-range in-image callee [me]` | a `bl` to an in-image helper outside the export's range is refused as "OUTSIDE this export's own range" |
 | `bugs/FORMAL_conditional_call_after_a_merge_is_falsely_refused.md` | `formal-conditional-call-after-a-merge [me]` | a call after an `if`/`else` MERGE is refused as "behind a CONDITIONAL" |
 | `bugs/FORMAL_PEP750_tstring_proof_model-part5.md` | **unclaimed** | FORMAL PEP 750 x86_64: the WITH-FIELD machine-side Template tie — per-call steps between the interpolation constructors over X86State |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
@@ -59,12 +60,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head.md` | **unclaimed** | `test_formal_eval_eq_mojo_bridge.py` is red on head (5 failures) |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` | **unclaimed** | FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg` |
 
-### `formal/build` — 3 documents, 0 claimed
+### `formal/build` — 2 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
-| `bugs/FORMAL_runtime_link_suite_red_on_head.md` | **unclaimed** | `test_formal_runtime_link.py` is red on head for census/word-rule drift (18 checks) |
 | `bugs/hard/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
 
 ### `formal/lean` — 5 documents, 0 claimed
@@ -83,11 +83,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_x86_64_extern_executable_overlapping_segments.md` | **unclaimed** | FORMAL x86-64 extern executable: __DATA and __LINKEDIT claim the same file bytes |
 
-### `formal/model` — 1 document, 1 claimed
+### `formal/model` — 1 document, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_x86_cross_module_default_args_refused.md` | `bug-formal-x86-cross-module-default-args` | FORMAL x86_64: cross-module calls with defaulted arguments are refused |
+| `bugs/FORMAL_x86_cross_module_default_args_refused.md` | **unclaimed** | FORMAL x86_64: cross-module calls with defaulted arguments are refused |
 
 ### `formal/x86_64_endtoend_test` — 1 document, 0 claimed
 
