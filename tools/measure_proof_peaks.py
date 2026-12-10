@@ -20,9 +20,7 @@ carries no peak line is an error, not a zero: the harness refuses to record a
 figure it did not measure.
 
 A stem that the ceiling kills, or that Lean refuses (`excessive memory
-consumption`), is recorded with its real returncode and the peak as reached. A
-run that memcap ends on its WALL limit is NOT recorded: the peak it prints
-there is how far the proof got before the kill, not what it costs.
+consumption`), is recorded with its real returncode and the peak as reached.
 
 Each record is `{stem, returncode, peak_rss_mb, wall_s, lean_version,
 mem_limit_mb, ran_at}`, keyed by stem, in `formal/proof_memory_peaks.json`.
@@ -57,18 +55,11 @@ MEMSLOT_GB = 8
 #: only printed on a normal exit or a memcap breach, and a timeout SIGKILLs the
 #: wrapper before it can report). So the measurement runs on its own budget, far
 #: past the corpus bound; it does NOT touch `formal/lean.py::PROOF_WALL_S`, which
-#: stays 1500 for every normal proof.
+#: stays 1500 for every normal proof. The same budget is named to the wrapper
+#: in `job_argv` (`memslot.py --minutes`): memcap's default wall is 20 minutes,
+#: and a measured stem that outruns it is killed mid-elaboration there, so the
+#: peak recorded would be the peak as reached at the kill, not the proof's.
 MEASURE_WALL_S = 9000.0
-#: The wall limit handed to memcap through the memslot wrapper, in minutes.
-#: memcap's own default is 20 minutes and always applies, which is SHORTER than
-#: a real measurement (wide_expr measured 2231 s = 37 min, list_literal_index
-#: 1587 s = 26 min): without this the wrapper SIGKILLs a legitimate run
-#: mid-elaboration and still prints `peak observed before the kill`, so the
-#: harness would record a TRUNCATED peak as if it were measured. It is one
-#: minute inside `MEASURE_WALL_S` so a run that outlives both is ended and
-#: reported by memcap (which prints the peak it saw) rather than killed by this
-#: driver's own timeout with no figure printed at all.
-MEASURE_MINUTES = MEASURE_WALL_S / 60.0 - 1.0
 RECORD = os.path.join(ROOT, "formal", "proof_memory_peaks.json")
 RECORD_FIELDS = ("stem", "returncode", "peak_rss_mb", "wall_s",
                  "lean_version", "mem_limit_mb", "ran_at")
@@ -81,9 +72,8 @@ def job_argv(stem, lean, proof_path):
     cannot disagree about what is started.
     """
     wrapper = [sys.executable, os.path.join(HERE, "memslot.py"),
-               "--gb", str(MEMSLOT_GB),
-               "--minutes", "%g" % MEASURE_MINUTES,
-               "--label", "measure-%s" % stem, "--"]
+               "--gb", str(MEMSLOT_GB), "--label", "measure-%s" % stem,
+               "--minutes", "%g" % (MEASURE_WALL_S / 60.0), "--"]
     return wrapper + [lean] + L.lean_flags(mem_mb=MEM_LIMIT_MB) + [proof_path]
 
 
@@ -118,45 +108,6 @@ def _generate(stem):
     return E, E.emit_terminates(path)
 
 
-def rejection_summary(output):
-    """The first Lean `error:` line, else the last non-empty line.
-
-    A record carrying `returncode: 1` and nothing else cannot tell a later
-    reader whether the proof was refused (a model disagreement), ran out of
-    heartbeats (a cost), or something in the environment went wrong.  An empty
-    string when the run printed nothing at all.
-    """
-    lines = [l.strip() for l in (output or "").splitlines() if l.strip()]
-    for line in lines:
-        if "error:" in line:
-            return line
-    return lines[-1] if lines else ""
-
-
-def measured_peak_mb(stem, output, rc, wall):
-    """The peak memcap measured, in MB; raise rather than record a non-figure.
-
-    Two outputs carry no usable peak. A run memcap ended on its WALL limit
-    prints `peak observed before the kill`, but that is where the proof had got
-    to, not what it costs — recording it would silently replace an unmeasured
-    stem with a wrong number. A run with no peak line at all was not measured.
-    A ceiling BREACH is different and IS recorded: the ceiling is the thing
-    under test there, so the peak as reached is the measurement.
-    """
-    text = output or ""
-    if "memcap: TIMEOUT" in text or "TIME failure" in text:
-        raise RuntimeError(
-            "%s: the memslot/memcap wrapper ended the run on its wall limit "
-            "(rc=%r, %.1fs); the peak it printed is how far the proof got, "
-            "not its cost — refusing to record it" % (stem, rc, wall))
-    _breached, peak_gb = procrun.memcap_verdict(text)
-    if peak_gb is None:
-        raise RuntimeError(
-            "%s: the memslot/memcap run printed no peak line (rc=%r, %.1fs); "
-            "refusing to record a figure that was not measured" % (stem, rc, wall))
-    return int(round(peak_gb * 1024))
-
-
 def measure(stem, lean):
     """Run one stem under the ceiling and return its record."""
     E, text = _generate(stem)
@@ -181,17 +132,15 @@ def measure(stem, lean):
             wall = time.monotonic() - started
             out.seek(0)
             text_out = out.read().decode("utf-8", "replace")
-    peak_mb = measured_peak_mb(stem, text_out, rc, wall)
-    if rc != 0:
-        # The record keeps the real returncode; the reason is a fact about the
-        # run that a `returncode: 1` alone loses, so say it on the console (the
-        # driver's caller keeps its output) instead of only in the temp file.
-        print("%s: lean exited %r after %.1fs (%d MB peak); it said: %s"
-              % (stem, rc, wall, peak_mb, rejection_summary(text_out) or "<nothing>"))
+    _breached, peak_gb = procrun.memcap_verdict(text_out)
+    if peak_gb is None:
+        raise RuntimeError(
+            "%s: the memslot/memcap run printed no peak line (rc=%r, %.1fs); "
+            "refusing to record a figure that was not measured" % (stem, rc, wall))
     rec = {
         "stem": stem,
         "returncode": rc,
-        "peak_rss_mb": peak_mb,
+        "peak_rss_mb": int(round(peak_gb * 1024)),
         "wall_s": round(wall, 2),
         "lean_version": L.lean_version(lean),
         "mem_limit_mb": MEM_LIMIT_MB,

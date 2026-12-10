@@ -377,18 +377,12 @@ LEAN_MEMORY_MB = 6144          # one generated proof
 LIBRARY_MEMORY_MB = 12288      # one lib/*.olean build
 LEAN_HEARTBEATS = 200000
 #: Per-proof ceiling overrides: example stem -> `-M` in MB.
-#: Starts empty in part 1; part 3 fills the memory-ceiling stems.
+#: Starts empty in part 1; part 3 fills the three memory-ceiling stems.
 #: `proof_memory_mb()` consults it; everything else keeps `LEAN_MEMORY_MB`.
-#: `wide_recv` fits under 8192 MB (peak 6349 MB → ceil_to_512 = 8192 MB).
-#: `list_literal_index` was re-measured 2026-12-10 after the part-2/part-3 cost
-#: reductions: peak 4915 MB, so `proof_ceiling_mb` floors it at the corpus
-#: default 6144 MB. The entry is recorded rather than omitted because the
-#: record-to-table test (`test_table_matches_the_measured_peaks`) requires every
-#: measured stem whose ceiling is not None to appear, and the measurement is the
-#: fact the table is checked against. `wide_expr` is still over the ceiling.
+#: Only `wide_recv` fits under 8192 MB (peak 6349 MB → ceil_to_512 = 8192 MB).
+#: The other two stems exceed the ceiling and are filed as a separate bug.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
-    "list_literal_index": 6144,
 }
 #: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
 #: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored

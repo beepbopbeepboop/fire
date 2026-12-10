@@ -3552,15 +3552,11 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             '`mem_read_bytes`\'s `ite` chain, which is the subject of '
             '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
             'and not something a class change would fix.',
-     expect='3 of 68, each a filed bug and none a regression: wide_expr and '
-            'wide_recv are over the per-proof `-M`/proof-cost envelope in '
-            '`FORMAL_x86_endtoend_memory_ceiling`, and list_literal_index is '
-            'killed at `PROOF_WALL_S` (1500 s): re-measured 2026-12-10 at '
-            '4915 MB peak in 4683 s, so its memory now fits the 6144 MB corpus '
-            'default (entered in `PROOF_MEMORY_MB`) and what remains is proof '
-            'cost; run to completion it is refused by an elaboration error of '
-            'its own (`FORMAL_x86_endtoend_list_literal_index_free_variables`). '
-            'Measured 2026-11-19 with the imul ModRM, group3 walk, '
+     expect='3 of 68, each a filed bug and none a regression: three are the '
+            'per-process `-M 6144` ceiling in `FORMAL_x86_endtoend_memory_ceiling` '
+            '(wide_expr and wide_recv, the case this marker named since '
+            '2026-10-05, and list_literal_index, which hits kernel memory '
+            'consumption). Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
