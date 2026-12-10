@@ -82,3 +82,25 @@ Two decisions, then the file follows:
    fixture changes to a recursion the check cannot pre-empt.
 3. Whatever lands: register the file in `tools/suite.py` (it is today in no
    bucket, which is how it stayed red), or delete it with the reason.
+
+## Status (2026-12-09, worker bug-formal-same-image-plan-regress-file: PARTIAL)
+
+Landed (row 2, the recursion decision): `_same_image_call_plan` now checks
+for recursion BEFORE the duplicate-target check, and the inner scan and that
+check read one split, `_callee_calls` (`formal/arm64_proof_gen.py`). A
+self-recursive callee is refused with the RECURSION sentence instead of
+"two call sites of one callee". No program that was accepted before is
+accepted now or refused differently except that message. Measured:
+`python3 -m pytest -q test_regress_9570_same_image_plan.py` under
+`tools/memslot.py --gb 8` -> 2 passed, 1 failed (`test_recursion_refused` and
+`test_shared_callee_refused` pass; `test_recursion_refused` was red before).
+
+Still open (row 1, the leaf decision): `test_one_leaf_call_is_followable`
+remains red. `helper(n*2)`'s trap-arm `BL` is counted by the inner scan as an
+out-of-image call. Excluding bounded-stop `BL`s there changes which programs
+get a universal theorem, so it needs Lean and corpus verification (suite jobs
+`formal-*` and `stdlib-dylib`), which a light round does not run. Next step:
+apply the exclusion in `_callee_calls` (bounded-stop blocks as
+`_unfollowable_calls` defines them), generate the `main -> helper` theorem
+with `prove=True`, and check Lean accepts it. Until then the file stays
+unregistered.
