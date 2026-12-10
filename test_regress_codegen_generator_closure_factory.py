@@ -372,3 +372,152 @@ def test_generator_match_struct_class_pattern_is_type_test():
     finally:
         os.unlink(f.name)
     assert r.returncode == 0, r.stderr
+
+
+# A generator whose yields are instances of TWO different structs, consumed by a
+# `for` loop whose body dispatches with `match`. The promise is the tagged word:
+# each yield is boxed by its struct and each `case C():` narrows the box.
+MIXED_STRUCT_SRC = (
+    'class Table:\n'
+    '    title: str\n'
+    '    mode: int\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Section:\n'
+    '    title: str\n'
+    '    mode: int\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_items(base: int):\n'
+    '        for i in range(2):\n'
+    '            if i % 2 == 0:\n'
+    '                yield Table("table", i + 1)\n'
+    '            else:\n'
+    '                yield Section("section", i + 1)\n'
+    '\n'
+    '    def consume():\n'
+    '        for item in iter_items(0):\n'
+    '            match item:\n'
+    '                case Table():\n'
+    '                    t = item.title\n'
+    '                    print(f"table {t} {item.mode}")\n'
+    '                case Section():\n'
+    '                    t = item.title\n'
+    '                    print(f"section {t} {item.mode}")\n'
+    '            yield 0\n'
+    '\n'
+    '    for _ in consume():\n'
+    '        pass\n'
+    '\n'
+    'outer()\n')
+
+# Modes are nonzero on purpose: an int field of 0 is printed as `None` by the
+# f-string lowering, a separate bug (bugs/CODEGEN_fstring_int_zero_prints_none.md).
+MIXED_STRUCT_OUTPUT = 'table table 1\nsection section 2\n'
+
+
+def test_generator_mixed_struct_yield_is_tagged_word():
+    # Before the struct join this refused (`every yield must carry a value`);
+    # now the generator compiles to the tagged-word coroutine: each yield site
+    # boxes its struct, and the consumer's class patterns read the box's tag.
+    cpp = _compile_cpp(MIXED_STRUCT_SRC)
+    assert 'mojo_box_from_ptr((int64_t)(intptr_t)(' in cpp, cpp
+    assert 'mojo_read_type_tag(mojo_box_ptr_word(item)) == (int64_t)80563118' in cpp, cpp
+    assert 'mojo_read_type_tag(mojo_box_ptr_word(item)) == (int64_t)1487410885' in cpp, cpp
+    assert '(((Table *)mojo_box_ptr_word(item)))->title' in cpp, cpp
+
+
+def test_generator_mixed_struct_cpp_is_valid():
+    from build_config import find_gxx
+    cpp = _compile_cpp(MIXED_STRUCT_SRC)
+    with tempfile.NamedTemporaryFile('w', suffix='.cpp', delete=False) as f:
+        f.write(cpp)
+    try:
+        r = subprocess.run([find_gxx(), '-std=c++20', '-fsyntax-only',
+                            f'-I{_RUNTIME_INC}', f.name],
+                           capture_output=True, text=True)
+    finally:
+        os.unlink(f.name)
+    assert r.returncode == 0, r.stderr
+
+
+def test_generator_mixed_struct_program_prints_cpython_output():
+    # The whole program, linked from the companion .cpp (the generators) and the
+    # GIMPLE module (the non-generator code), run and compared with CPython.
+    from build_config import find_gcc, find_gxx
+    ci, cpp = gimple_codegen.compile_to_gimple_with_cpp(MIXED_STRUCT_SRC, do_imports=False)
+    main_block = (
+        'int main (int argc, const char **argv) {\n'
+        '  mojo_set_argv(argc, argv);\n'
+        '#if USE_PYTHON\n'
+        '  Py_Initialize ();\n'
+        '#endif\n'
+        '  _toplevel ();\n'
+        '#if USE_PYTHON\n'
+        '  Py_Finalize ();\n'
+        '#endif\n'
+        '  return 0;\n'
+        '}\n')
+    assert main_block in ci, 'generated main block changed'
+    ci = ci.replace(main_block, '')
+    companion = cpp + (
+        '\nextern "C" void _toplevel(void);\n'
+        'int main(int argc, const char **argv) {\n'
+        '    mojo_set_argv(argc, argv);\n'
+        '    _toplevel();\n'
+        '    return 0;\n'
+        '}\n')
+    with tempfile.TemporaryDirectory() as d:
+        cpp_path = os.path.join(d, 'mixed_companion.cpp')
+        ci_path = os.path.join(d, 'mixed_ci.c')
+        rt_obj = os.path.join(d, 'fire_runtime.o')
+        exe_path = os.path.join(d, 'mixed_main')
+        with open(cpp_path, 'w') as f:
+            f.write(companion)
+        with open(ci_path, 'w') as f:
+            f.write(ci)
+        r = subprocess.run([find_gcc(), '-O0', '-w', f'-I{_RUNTIME_INC}', '-c',
+                            os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-o', rt_obj],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([find_gcc(), '-fgimple', '-fPIC', f'-I{_RUNTIME_INC}',
+                            '-O0', '-w', '-c', ci_path, '-o', os.path.join(d, 'mixed_ci.o')],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([find_gxx(), '-std=c++20', '-O0', '-w', f'-I{_RUNTIME_INC}',
+                            '-c', cpp_path, '-o', os.path.join(d, 'companion.o')],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([find_gxx(), '-std=c++20', '-O0', '-w',
+                            os.path.join(d, 'companion.o'), os.path.join(d, 'mixed_ci.o'),
+                            rt_obj, '-o', exe_path],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        out = subprocess.run([exe_path], capture_output=True, text=True)
+    assert out.stdout == MIXED_STRUCT_OUTPUT, out.stdout + out.stderr
+
+
+# Consumers the struct-tagged word cannot serve must REFUSE (interpret the module),
+# never compile: a bare read of the loop value, and a `list()` of the generator,
+# would otherwise read the struct's box address as a value.
+MIXED_STRUCT_BARE_READ_SRC = MIXED_STRUCT_SRC.replace(
+    '        for item in iter_items(0):\n'
+    '            match item:\n',
+    '        for item in iter_items(0):\n'
+    '            print(item)\n'
+    '            match item:\n')
+MIXED_STRUCT_LIST_SRC = MIXED_STRUCT_SRC.replace(
+    '    for _ in consume():\n',
+    '    xs = list(iter_items(0))\n'
+    '    for _ in consume():\n')
+
+
+def test_generator_mixed_struct_bare_read_is_refused():
+    assert _refusal(MIXED_STRUCT_BARE_READ_SRC) is not None
+
+
+def test_generator_mixed_struct_list_consumer_is_refused():
+    assert _refusal(MIXED_STRUCT_LIST_SRC) is not None

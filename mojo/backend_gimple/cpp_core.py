@@ -3630,6 +3630,14 @@ def _cpx_ident_expr(gen, e) -> Ex:
     One arm of `_cpp_expr`, which tests the condition and calls this."""
     if gimple_ctypes.TypeLattice.is_none_type(e.name):
         return ex_text('0')  # None → null pointer / zero (matches _lower_IdentExpr)
+    if e.name in gen._cpp_struct_tagged_names:
+        # The word holds a box of one of several structs. Its C value is not a
+        # pointer; a `match` class pattern narrows it, and only the narrowed
+        # attribute reads (`_cpx_member_expr`) may use it.
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            f"`{e.name}` holds an instance of one of several structs "
+            f"({', '.join(sorted(gen._cpp_struct_tagged_names[e.name]))}); it "
+            "is read only through `match` class patterns and their attributes")
     if e.name == 'True':
         return ex_text('true')
     if e.name == 'False':
@@ -3837,6 +3845,13 @@ def _cpx_member_expr(gen, e) -> Ex:
     # else (self.other_method(), a nested chain like self.x.y, an
     # attribute read on a non-self object) falls through to the
     # raise below, unchanged.
+    if (isinstance(e.obj, gimple_ctypes.IdentExpr)
+            and e.obj.name in gen._cpp_struct_narrow):
+        # A field of a struct-tagged word inside its `case C():` body: unbox the
+        # word to the narrowed struct pointer (the body was checked to read the
+        # name only through attributes, cpp_async._cpp_match_struct_tagged).
+        _nc = gen._cpp_struct_narrow[e.obj.name]
+        return ex_text(f"((({_nc} *)mojo_box_ptr_word({e.obj.name})))->{e.member}")
     struct_name = getattr(gen, '_cpp_gen_self_struct', None)
     if struct_name and isinstance(e.obj, gimple_ctypes.IdentExpr) and e.obj.name == 'self':
         # `self.<method>` read WITHOUT an immediate call -- a
@@ -9104,6 +9119,21 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         _yexpr_cpp = gen._cpp_expr(_yexpr)
         _ytag = {'char *': 'str', 'double': 'dbl', '_Bool': 'bool',
                  'int64_t': 'int', 'MojoBytes *': 'bytes'}.get(_ysite, 'other')   # no raw `*` in a comment
+        # A user-struct instance is tagged by its NAME (`obj:Table`): the struct
+        # join in `_generator_yield_ctype` may box it beside another struct, and
+        # the boxing needs to know which struct each site is (cpp_async.py).
+        # The marker reads the struct from the typer's `Name *` when it has one,
+        # else from a direct constructor call `Name(...)` (this typer call does not
+        # carry the module's struct set, so a constructor is the reliable spelling).
+        _ystruct = None
+        if _ysite.endswith(' *') and _ysite[:-2] in gen.struct_field_types:
+            _ystruct = _ysite[:-2]
+        elif (isinstance(_yexpr, gimple_ctypes.CallExpr)
+                and isinstance(_yexpr.func, gimple_ctypes.IdentExpr)
+                and _yexpr.func.name in gen.struct_field_types):
+            _ystruct = _yexpr.func.name
+        if _ytag == 'other' and _ystruct is not None:
+            _ytag = 'obj:' + _ystruct
         # DirEntry name/path and fsencode words are int64_t runtime words but
         # represent str/bytes pointers; tag and cast them as string/bytes
         # words so heterogeneous/tagged generator yields box and print correctly.
@@ -12060,7 +12090,13 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
             declared[target] = vct
             lines.append(_cpp_ir_line(body_indent, 'decl', f"{gimple_exprtypes._c_to_cpp_scalar_type(vct)} {target}"))
         lines.append(_cpp_assign_line(target, f"{base}_value({guard}.g)", body_indent))
-        if api.get('tagged'):
+        if api.get('struct_tags'):
+            # Each value the loop binds is a STRUCT box (see cpp_async.
+            # _cpp_tag_struct_yield_sites). It is read only through a `match`
+            # class pattern, which narrows it (cpp_async._cpp_match_struct_tagged),
+            # never as a scalar box, so it is not marked a scalar tagged word.
+            gen._cpp_struct_tagged_names[target] = frozenset(api['struct_tags'])
+        elif api.get('tagged'):
             # Each value the loop binds is a box of the yield's own kind.
             _cpp_mark_tagged_word(gen, target)
     for inner in body:

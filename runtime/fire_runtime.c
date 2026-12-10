@@ -2979,6 +2979,27 @@ int64_t mojo_box_from_bytes(void *b)
     return (int64_t)(uintptr_t)bx;
 }
 
+/* A struct instance in a TAGGED word: kind 'o', bits = the instance pointer. The
+ * consumer's class-pattern test and attribute reads go through
+ * mojo_box_ptr_word; the box itself is never dereferenced as a struct. */
+int64_t mojo_box_from_ptr(int64_t p)
+{
+    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
+    if (!bx) return p;
+    bx->magic = MOJO_BOX_MAGIC;
+    bx->bits = p;
+    bx->kind = 'o';
+    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
+    return (int64_t)(uintptr_t)bx;
+}
+
+int64_t mojo_box_ptr_word(int64_t w)
+{
+    if (!mojo_is_boxed(w)) return w;
+    MojoBox *bx = (MojoBox *)(intptr_t)w;
+    return bx->kind == 'o' ? bx->bits : w;
+}
+
 /* None in a TAGGED word (a generator that yields None beside values, read by a
  * for loop): the one kind-'n' box, allocated once and shared, so a generator
  * yielding None in a loop does not grow the box registry per yield.

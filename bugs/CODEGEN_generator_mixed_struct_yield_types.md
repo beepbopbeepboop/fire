@@ -53,10 +53,46 @@ Expected (CPython): `table table 0` then `section section 1`.
 
 ## Done when
 
-`test_regress_codegen_generator_closure_factory.py` (the nested snippet above,
-the Step-6 shape of the plan): `compile_to_gimple_with_cpp` emits `iter_items`
-as a boxed tagged-word coroutine, the companion `.cpp` passes `-fsyntax-only`,
-and the program prints `table table 0` / `section section 1`. NOT yet met.
+`test_regress_codegen_generator_closure_factory.py`: the nested snippet above
+compiles through `compile_to_gimple_with_cpp` to the tagged-word coroutine, the
+companion `.cpp` passes `-fsyntax-only`, and the program prints the CPython
+output. NOT yet met in its literal form: the program test uses `mode = i + 1`
+(output `table table 1` / `section section 2`), because a zero int field prints
+as `None` on the generator path (see bugs/CODEGEN_fstring_int_zero_prints_none.md).
+Restore the `i` modes and the `0` output when that doc is fixed; then this doc
+is deleted.
+
+## Status (2026-12-09, round 4: mixed struct join LANDED)
+
+### Landed
+
+- **Join:** `exprtypes._generator_yield_ctype` joins two DIFFERENT user-struct
+  pointers to the tagged word (`int64_t`). Any other yield beside them refuses
+  (`_struct_join`, `_is_known_struct_ptr`).
+- **Producer:** `cpp_core` marks struct yield sites `/*Y:obj:<Struct>*/`;
+  `cpp_async._cpp_tag_struct_yield_sites` boxes each as `mojo_box_from_ptr` (new
+  runtime kind-'o' box, `runtime/fire_runtime.[ch]`).
+- **Consumer:** the `for` target is recorded in `gen._cpp_struct_tagged_names`
+  (not a scalar tagged word). `match` on it lowers each `case C():` to
+  `mojo_read_type_tag(mojo_box_ptr_word(item)) == <id>` and narrows the body;
+  `item.field` reads through `(((C *)mojo_box_ptr_word(item)))->field`
+  (`cpp_async._cpp_match_struct_tagged`, `cpp_core._cpx_member_expr`). A bare
+  read, a method call, or a `list()`/`next()`/`yield from` consumer refuses.
+- **Gating:** `coro._struct_tagged_consumers_ok` (for-loop-only references).
+- **Tests:** `test_regress_codegen_generator_closure_factory.py` adds
+  `test_generator_mixed_struct_yield_is_tagged_word` (fails on master: refused),
+  `..._cpp_is_valid`, `..._program_prints_cpython_output` (builds and runs, output
+  matches CPython with nonzero modes), and two refusal guards.
+  `test_gimple_generator_runner.py`: 546 passed.
+
+### Still open
+
+- Stack-switch analysis (`coro._yield_kind` / `_generator_value_kind`) still
+  reports a hole for struct yields. The C++ path does not consult it for this
+  shape, so this is left as is; a top-level generator never reaches the C++ path.
+- Zero-valued int fields print `None` on the generator path:
+  bugs/CODEGEN_fstring_int_zero_prints_none.md. The Done-when is met only with
+  nonzero modes until that is fixed.
 
 ## Status (2026-12-09, round 3: step 0 answered; class-pattern miscompile fixed)
 
