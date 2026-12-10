@@ -1,5 +1,6 @@
 import ProofLib
 import IEEE754
+import Extern
 
 set_option autoImplicit false
 
@@ -3830,3 +3831,58 @@ theorem x86_call_ret_round_trip (s : X86State) (code : Nat → UInt8)
       ∧ (x86_ret_post (x86_at_target s m off target)).rip = m + 5 :=
   ⟨x86_call_ret_balances_stack s code m target off hcall htarget hret,
    x86_call_ret_restores_rip s m off target hm⟩
+
+/-! ## The constructor contracts on x86-64
+
+`Extern.lean` states the `mojo_interpolation_new` / `mojo_template_new` memory
+facts ONCE, over a `CallView`.  The x86-64 instance is the System V one: the
+argument words are `rdi, rsi, rdx, rcx` (interpolation) and `rdi, rsi, rdx`
+(template), and the result is `rax`.  The return address is not a register:
+the callee is entered with it at the top of the stack, and `ret` pops it, which
+is `x86_ret_post` — the model's own `ret` — so the return fact is stated through
+the model rather than re-derived beside it. -/
+
+def x86CallView : CallView X86State where
+  mem s := s.mem
+  arg s i := match i with
+    | 0 => s.rdi | 1 => s.rsi | 2 => s.rdx | 3 => s.rcx | _ => 0
+  ret s := s.rax
+
+/-- What returning from an ALLOCATING constructor means for the caller's state on
+    x86-64.  `s` is the state the callee is entered in (the return address is at
+    `rsp`), `s'` the state after its `ret`: the program counter is the popped
+    return address and `rsp` is the one `ret` leaves; the System V callee-saved
+    registers are preserved, and memory is NOT (the constructor mallocs). -/
+structure CtorReturnX86 (s s' : X86State) : Prop where
+  pc_ret : s'.rip = (x86_ret_post s).rip
+  sp_popped : s'.rsp = (x86_ret_post s).rsp
+  rbx_same : s'.rbx = s.rbx
+  rbp_same : s'.rbp = s.rbp
+  r12_same : s'.r12 = s.r12
+  r13_same : s'.r13 = s.r13
+  r14_same : s'.r14 = s.r14
+  r15_same : s'.r15 = s.r15
+
+/-- The `mojo_interpolation_new` contract on x86-64: `InterpolationNewBody` over
+    the System V view, plus the return. -/
+structure InterpolationNewReturnsX86 (s s' : X86State) (value : UInt64)
+    (expr_addr spec_addr : Nat) (i : Interpolation) : Prop
+    extends InterpolationNewBody x86CallView s s' value expr_addr spec_addr i where
+  ret : CtorReturnX86 s s'
+
+/-- The `mojo_template_new` contract on x86-64: `TemplateNewBody` over the System V
+    view, plus the return. -/
+structure TemplateNewReturnsX86 (s s' : X86State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation) : Prop
+    extends TemplateNewBody x86CallView s s' strs_addr interps_addr strs interps where
+  ret : CtorReturnX86 s s'
+
+/-- The contract's consequence on x86-64: a return from `mojo_template_new`
+    leaves a `TemplateAt` struct at the returned `rax`, for the model's own
+    constructor applied to the two lists. -/
+theorem template_new_returns_x86 (s s' : X86State)
+    (strs_addr interps_addr : Nat)
+    (strs : List String) (interps : List Interpolation)
+    (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps) :
+    TemplateAt s'.mem s'.rax.toNat (mojo_template_new strs interps) := h.res

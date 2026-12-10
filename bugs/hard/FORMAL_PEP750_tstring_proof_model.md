@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part2 (parts 3 and 4 landed on arm64 2026-12-10; see the last Status entry)
+SPLIT: FORMAL_PEP750_tstring_proof_model-part2 has landed (x86_64 constructor tie, its doc deleted); parts 3 and 4 landed on arm64 2026-12-10; see the last Status entries
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -516,3 +516,21 @@ Still open here: the x86_64 mirror of these reads (x86_64 still refuses every
 Template field read by name, with the same text, so the refusal rows agree);
 `print(t)`; `.conversion` and `.format_spec` stay refused on both architectures.
 The proof generator's member refusal is unchanged.
+
+### 2026-12-10: part2 landed (x86_64 machine-side Template tie)
+
+- `formal/x86_64_proof_gen.py` emits `<fn>_post_extern_template_<k>` per
+  `mojo_template_new` site for the field-less shape, the x86 counterpart of the
+  arm64 chain: given `mojo_template_new` returned per its System V contract
+  (`TemplateNewReturnsX86`, `lib/X86.lean`), the returned `rax` is a
+  `TemplateAt` witness for `<fn>_template_<k>`. The constructor contracts are
+  factored once over a `CallView` in `lib/Extern.lean` (`arm64CallView`
+  instantiates them), so arm64 names are unchanged.
+- The "machine-side tie is arm64-only" NOTE is gone for the field-less shape.
+  A with-field site gets a NOTE: its between-call steps are not stated over
+  `X86State` yet.
+- Done-when test: `TestX86TemplateTie` in `test_formal_call_proof_gen.py`.
+
+Still open here: the with-field x86_64 tie (between-call steps over `X86State`);
+the x86_64 mirror of the part 3 / part 4 member reads (x86_64 still refuses
+them by name); `print(t)`; `.conversion` and `.format_spec` on both arches.
