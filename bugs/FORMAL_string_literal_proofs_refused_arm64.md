@@ -2,7 +2,17 @@
 
 ## Status (2026-12-09)
 
-**The model/generation half is fixed on this branch; the Lean half is not verified.**
+**The model/generation half is fixed; the Lean half is not verified.**
+
+Provenance, corrected 2026-12-09: this branch (`work/bug-formal-string-literal-proofs-refused-2`)
+adds NO code change. Its base f1551ea98 is an ancestor of master and already contains the
+generation fix, so the fix is inherited, not landed here. No pre-fix commit was bisected, so
+there is no failing-before test in this branch; the tests below are the ones that pass now.
+
+Re-measured 2026-12-09 at this branch's HEAD, under `tools/memslot.py --gb 8`:
+
+- `python3 -m pytest -q test_formal_call_proof_gen.py -k TestStringValueInTheModel`
+  → 9 passed, 1 skipped (the Lean typecheck, skip reason: no `lib/ProofLib.olean`), 35 subtests passed.
 
 Measured on `work/bug-formal-string-literal-proofs-refused` at f1551ea98:
 
@@ -28,11 +38,19 @@ to build it under `tools/memslot.py --gb 8` were killed for memory (RESOURCE, no
 - running the typecheck test — it also breached 8 GB at 9 procs.
 
 **Exact next step:** on a machine budget that can hold the prooflib build (integrator, not a
-light worker), run `python3 -m pytest -q test_formal_call_proof_gen.py -k test_the_generated_proofs_typecheck_on_both_machines`
+light worker): the suite's `prooflib` job (`tools/suite.py`, memclass `module`, MEASURED_PEAK_GB
+9.0 GB, which the 8 GB memslot cap cannot hold), then
+`python3 -m pytest -q test_formal_call_proof_gen.py -k test_the_generated_proofs_typecheck_on_both_machines`
 with the library built fresh (`rm -f lib/ProofLib.olean*` first). If both architectures
 typecheck, delete this doc with a pinning commit and run `python3 tools/dangling_doc_refs.py --ratchet`.
 If the typecheck fails, the generation fix is incomplete at the Lean level — record the
 failing obligation here and fix the model.
+
+## Done when
+
+`test_the_generated_proofs_typecheck_on_both_machines` (in `test_formal_call_proof_gen.py`,
+class `TestStringValueInTheModel`) runs and PASSES, not skipped, with `lib/ProofLib.olean`
+built fresh. Then delete this doc.
 
 ## What I ran
 
