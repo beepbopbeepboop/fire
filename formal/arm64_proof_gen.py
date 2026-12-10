@@ -1015,6 +1015,45 @@ def _count_self_calls(fn) -> int:
     return sum(1 for c in _calls_in(fn) if _call_name(c) == fn.name)
 
 
+def _fn_has_loop(fn) -> bool:
+    """Whether the function's own body contains a loop statement.
+
+    Read by the two-path disjunction: a loop contract adds its own hypothesis
+    to the universal theorem (`hltn` for the bounded case), and the disjunction
+    applies the per-terminal theorems by name, so a binder the disjunction does
+    not know about would be an arity error in the application.  Refusing the
+    shape is the cheap side of that; the walk's loop machinery is for programs
+    that need it, not for this statement.
+    """
+    def walk(node):
+        if isinstance(node, _NESTED_SCOPES):
+            return False
+        if isinstance(node, (WhileStmt, ForStmt)):
+            return True
+        fields = getattr(type(node), "__dataclass_fields__", None)
+        if fields is None:
+            if isinstance(node, (list, tuple)):
+                return any(walk(item) for item in node)
+            return False
+        return any(walk(getattr(node, name)) for name in fields)
+
+    return walk(fn.body)
+
+
+def _default_fuel_text(blocks: list, tree: bool) -> str:
+    """The universal theorem's default fuel budget text.
+
+    ONE formula, read by the universal emitter and by the two-path disjunction
+    (which has to state the same `fuel` in its per-terminal applications).  The
+    budget is linear in the argument at `{instructions} * n`, so a walk that
+    visits each instruction at most once has one budget per level of the
+    argument.
+    """
+    path = 512 if tree else max(1, sum(len(b["instrs"]) for b in blocks))
+    return (f"(200000 + 1000 * 2 ^ n.toNat)" if tree
+            else f"(200000 + {path} * n.toNat)")
+
+
 def _norm_uint(s: str) -> str:
     import re
     return re.sub(r"\(UInt64\.ofNat (\d+)\)", r"\1", s)
@@ -10810,6 +10849,215 @@ def _reached_without_a_condition(code: bytes, base: int, func_entry: int,
     return False
 
 
+def _must_source_selections(code: bytes, base: int, func_entry: int,
+                            func_end: int, cond_branches=None) -> dict:
+    """For each block reachable from `func_entry`, the SOURCE-condition edges
+    `(branch_pc, taken)` that EVERY path from the entry crosses to reach it.
+
+    This is the dual of `_reached_without_a_condition`, and the two answer
+    different questions. That walk is a MAY question: is there a path to the
+    halt that crosses no source conditional? This one is a MUST question: which
+    source condition, and which direction of it, does every path to this block
+    go through? The two-path disjunction the arm64 generator refuses (`if n > 0:
+    printf(...) else: printf(...)`) needs the second: each call's terminal is
+    reached only when ITS selecting edge is taken, and the theorem's premise for
+    each terminal is that edge.
+
+    Forward dataflow over the same `_cfg_blocks` the walk uses. A block's value
+    is the INTERSECTION, over the paths discovered to it, of the edges those
+    paths cross; an edge out of a source `cbz` adds `(pc, False)` to the fall
+    successor and `(pc, True)` to the taken one; every other edge adds nothing.
+    The transfer `X -> X | E` distributes over intersection, so the worklist
+    converges to the meet over all paths, and a value only ever shrinks after
+    its first assignment, so it terminates.
+
+    Edges are followed exactly as `_reached_without_a_condition` follows them:
+    `b` and `cbz` successors, and `seq` by address. A `bl` block has no
+    successor, which is the same boundary that walk draws.
+
+    The result is keyed by BLOCK START. A `pc` inside a block has the block's
+    value, because a block's only branch is its last instruction, so no edge is
+    crossed before it.
+    """
+    words = {base + i: int.from_bytes(code[i:i + 4], "little")
+             for i in range(0, len(code) - len(code) % 4, 4)}
+    if func_entry not in words:
+        return {}
+    blocks = _cfg_blocks(words, func_entry, func_end)
+    by_start = {b["start"]: b for b in blocks}
+    order = [b["start"] for b in blocks]
+    cond = set(cond_branches or ())
+
+    def successors(start):
+        block = by_start[start]
+        if block["kind"] == "b":
+            return [(t, frozenset()) for t in block["targets"] if t is not None]
+        if block["kind"] == "cbz":
+            fall, taken = block["targets"]
+            pc = block["instrs"][-1]
+            if pc not in cond:
+                return [(t, frozenset()) for t in block["targets"]
+                        if t is not None]
+            out = []
+            if fall is not None:
+                out.append((fall, frozenset({(pc, False)})))
+            if taken is not None:
+                out.append((taken, frozenset({(pc, True)})))
+            return out
+        if block["kind"] == "seq":
+            i = order.index(start)
+            if i + 1 < len(order):
+                return [(order[i + 1], frozenset())]
+        return []
+
+    must = {func_entry: frozenset()}
+    work = [func_entry]
+    while work:
+        start = work.pop()
+        for nxt, edge in successors(start):
+            if nxt not in by_start:
+                continue
+            incoming = must[start] | edge
+            if nxt not in must:
+                must[nxt] = incoming
+                work.append(nxt)
+            elif (must[nxt] & incoming) != must[nxt]:
+                must[nxt] = must[nxt] & incoming
+                work.append(nxt)
+    return must
+
+
+def _source_selections_for_pc(code: bytes, base: int, func_entry: int,
+                              func_end: int, pc: int, cond_branches=None):
+    """The `(branch_pc, taken)` edges every path from the entry to `pc` crosses,
+    or None when no path reaches `pc` at all. See `_must_source_selections`."""
+    must = _must_source_selections(code, base, func_entry, func_end,
+                                   cond_branches)
+    for block in _cfg_blocks(
+            {base + i: int.from_bytes(code[i:i + 4], "little")
+             for i in range(0, len(code) - len(code) % 4, 4)},
+            func_entry, func_end):
+        if pc in block["instrs"]:
+            return must.get(block["start"])
+    return None
+
+
+def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
+                             info: dict, calls: list, func_name: str):
+    """The two terminals of the two-path call disjunction, or None.
+
+    `if n > 0: printf(..) else: printf(..)` calls out of the image twice, and
+    each call is reached only on one arm of ONE source condition.  The single
+    halt address the universal theorem states cannot cover both: for half the
+    inputs the first call's premise is false.  The honest statement is the
+    disjunction of the two reachability claims, and this is the shape it is
+    available for:
+
+      * exactly TWO out-of-image calls,
+      * each reached only through paths that all cross ONE source-condition
+        edge (`_source_selections_for_pc`, the MUST analysis),
+      * both edges are the SAME branch, taken in OPPOSITE directions.
+
+    Anything else keeps the by-name refusal: a call whose selection is empty
+    (no path reaches it) or has more than one edge (several conditions gate it)
+    is not a two-armed `if`, and a third call would need a three-way statement.
+
+    The order of the returned terminals is the order of `calls` (address order),
+    which is also the order of the emitted disjunction; each terminal carries the
+    direction of its selecting edge so the generator can state the premise that
+    selects it (`False` = fall = the source condition holds, `True` = taken =
+    its negation).
+    """
+    if len(calls) != 2:
+        return None
+    cond = set(info.get("cond_branches") or ())
+    if not cond:
+        return None
+    sels = []
+    for c in calls:
+        s = _source_selections_for_pc(code, base, func_entry, c["func_end"],
+                                      c["pc"], cond)
+        if not s or len(s) != 1:
+            return None
+        edge, = s
+        sels.append((edge, c))
+    (pa, ta), ca = sels[0]
+    (pb, tb), cb = sels[1]
+    if pa != pb or ta == tb:
+        return None
+    return {
+        "pc": pa,
+        "thm": f"{func_name}_reaches_some_call",
+        "terminals": [
+            {"exit": ca["pc"], "taken": ta,
+             "thm": f"{func_name}_reaches_call_at_{ca['pc']:#x}"},
+            {"exit": cb["pc"], "taken": tb,
+             "thm": f"{func_name}_reaches_call_at_{cb['pc']:#x}"},
+        ],
+    }
+
+
+def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
+                               stride: int, fuel: str, base: int,
+                               func_entry: int, arity: int,
+                               code_name: str) -> str:
+    """The theorem stating `reaches A ∨ reaches B`, proved from the two
+    per-terminal theorems the caller emitted.
+
+    Each terminal's conditional theorem states the reachability of ITS call
+    under the source condition that selects it (the `hsel` binder); this
+    theorem splits on that one condition and applies the matching one.  The
+    statement's initial states are the terminals' own single-terminal ones (the
+    same `Arm64State.init` with `x30` at that terminal), so each disjunct is
+    literally the theorem the single-call case already emitted -- nothing is
+    restated in a second shape.
+    """
+    def init_at(exit_pc):
+        return (f"{{ Arm64State.init n {base} with "
+                f"{_entry_arg_with(arity, _entry_arg_names(arity))}"
+                f"pc := {func_entry}, x30 := UInt64.ofNat {exit_pc} }}")
+
+    def branch(term):
+        return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
+                f"{code_name} {term['exit']} ({fuel}) with\n"
+                f"     | some s => True\n"
+                f"     | none => False)")
+
+    # The fall terminal (the source condition holds) and the taken one (its
+    # negation), and where each sits in the emitted disjunction.
+    fall_i = next(i for i, t in enumerate(terminals) if not t["taken"])
+    taken_i = next(i for i, t in enumerate(terminals) if t["taken"])
+    fall, taken = terminals[fall_i], terminals[taken_i]
+    both = "\n    ∨\n".join(branch(t) for t in terminals)
+    out = []
+    A = out.append
+    A("/-- THE TWO-PATH CALL DISJUNCTION.  This function calls out of the image")
+    A("at two addresses on two different arms of one source condition, so \"the")
+    A("run reaches the call\" is false for half the inputs at either address and")
+    A("one halt address cannot state it.  The statement is therefore the")
+    A("disjunction of the two reachability claims, one per arm:")
+    A("")
+    A(f"  * {fall['exit']:#x} when `{src}` holds (the fall-through arm),")
+    A(f"  * {taken['exit']:#x} when `¬({src})` holds (the taken arm).")
+    A("")
+    A("Each disjunct is the single-terminal theorem ABOVE, emitted under the")
+    A("premise that selects it; this theorem is the case split that turns the two")
+    A("conditional claims into one about every input.  What is NOT claimed:")
+    A("that the program returns, or what it returns.  The call itself is")
+    A("machine-checked separately, as the `BL` step it is. -/")
+    A(f"theorem {func_name}_reaches_some_call (n : UInt64)")
+    A(f"    (hn : {stride} * (n.toNat + 1) + {stride} ≤ 18446744073709551600)")
+    A("    :")
+    A(both + " := by")
+    A(f"  by_cases hsel : ({src})")
+    A("  ·")
+    A(f"    exact Or.{'inl' if fall_i == 0 else 'inr'} "
+      f"({fall['thm']} n hn hsel)")
+    A("  ·")
+    A(f"    exact Or.{'inl' if taken_i == 0 else 'inr'} "
+      f"({taken['thm']} n hn hsel)")
+    return "\n".join(out)
+
 
 def _unmodelled_instruction(word: int):
     """`(name, why)` for an instruction word `arm64_step` has no branch for.
@@ -11685,7 +11933,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                            exit_at: int = None, thm: str = None,
                            prop: str = None, no_change: bool = False,
                            halt_only: bool = False, fuel: int = None,
-                           fuel_lean: str = None, entry_arity: int = 1):
+                           fuel_lean: str = None, entry_arity: int = 1,
+                           forced_branch: dict = None, two_path: dict = None):
     """CompCert-style universal e2e driven by the control-flow graph.
 
     The generator is thin: it emits, per basic block, wrapper defs + a
@@ -11722,6 +11971,27 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     For any other CFG shape, or a `fuel` below the instruction count, the
     constant budget would be FALSE for large inputs, so None is returned
     rather than a theorem that cannot check.
+
+    `forced_branch` = `{"pc": <branch pc>, "taken": bool}` walks ONE arm of one
+    source conditional: the arm the hypothesis `hsel` in the theorem header
+    selects.  The other arm's goal is closed by contradiction with that
+    hypothesis, and the walk never traverses it.  This is how a reachability
+    claim about a call on one arm of an `if` is stated honestly: the claim is
+    false for the other half of the inputs, so the theorem CARRIES that half as
+    a premise instead of asserting it.  Accepted only for the shape the
+    two-path disjunction uses (no frame, no fuel override, arity 1, no svc
+    assumption, and exactly one source-conditional block); anything else
+    returns None.
+
+    `two_path` = `{"pc": <branch pc>, "terminals": [{"exit", "taken", "thm"},
+    ...]}` (with `thm` the disjunction theorem name) emits the per-terminal
+    conditional theorems (each a `forced_branch` walk) and then the disjunction
+    theorem over them, all in one text.  The per-terminal theorems get their own
+    certificate namespace (`{name}_pathK_...`) because their certificates are
+    specialised to their own halt address; the shared image's decode and step
+    lemmas are emitted once, by the caller.  Whatever this returns for a
+    terminal that cannot be closed is None, so the caller keeps its by-name
+    refusal.
 
     Returns None for constructs not yet decomposed (caller falls back)."""
     words = {base + i: int.from_bytes(code[i:i + 4], "little")
@@ -12067,6 +12337,70 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     _frame_regs = sorted({_var_regs[_v] for _src in _cbz_src_map.values()
                           for _v in _var_regs
                           if re.search(rf"\b{re.escape(_v)}\b", _src)})
+
+    # --- one arm of one source conditional, and the two-path disjunction ----
+    #
+    # `forced_branch` is the statement-shaped half of a reachability claim: the
+    # call is reached only when this branch goes this way, so the theorem
+    # carries that direction as a hypothesis (`hsel`) and the walk closes the
+    # other arm by contradiction instead of walking it.  Without it the arm a
+    # condition excludes is a path on which the halt address is never reached,
+    # and the theorem's `none => False` would be false for those inputs.
+    #
+    # `two_path` is the disjunction over the two such terminals; it emits one
+    # forced walk per terminal and then the case split that applies them.
+    #
+    # Both consume ONE shape and one shape only: a single source-conditional
+    # block, no other hypothesis the ordinary theorem can carry (a fuel
+    # override, a frame contract, an svc assumption, a wider entry, a loop, a
+    # recursion contract, a narrow typed parameter).  Each of those adds a
+    # binder or a helper the disjunction would have to restate, and the shape
+    # does not need any of them -- so a shape that carries one is refused, not
+    # guessed at.
+    _forced_start = None
+    _forced_src = None
+    if forced_branch is not None or two_path is not None:
+        if (frame is not None or fuel is not None or fuel_lean is not None
+                or entry_arity != 1 or _svc_hyp is not None or recursive
+                or (fn is not None
+                    and (_count_self_calls(fn) or _fn_has_loop(fn)
+                         or _narrow_param_hyps(fn, None)))
+                or _sc_by_merge
+                or len(_cbz_src_map) != 1):
+            return None
+        _tp_pc = (forced_branch if forced_branch is not None else two_path)["pc"]
+        _tp_starts = [b["start"] for b in blocks if b["instrs"][-1] == _tp_pc]
+        if len(_tp_starts) != 1:
+            return None
+        _forced_start = _tp_starts[0]
+        _forced_src = _cbz_src_map.get(_forced_start)
+        if _forced_src is None:
+            return None
+
+    if two_path is not None:
+        # The disjunction needs the terminal theorems' exact binders, which the
+        # shape check above pinned to `n`, `hn` and the terminal's own `hsel`;
+        # `stride` and `FUEL0` are computed below (they depend only on the
+        # code), so emit the terminals here and the statement after them.
+        _tp_texts = []
+        for _k, _term in enumerate(two_path["terminals"]):
+            _tp_one = _gen_universal_e2e_cfg(
+                f"{name}_path{_k}", code, base, func_entry,
+                recursive=recursive, go_lemmas=go_lemmas, fn=fn,
+                tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
+                code_name=code_name, sr_name=sr_name,
+                exit_at=_term["exit"], thm=_term["thm"], prop="True",
+                no_change=True, halt_only=True, entry_arity=entry_arity,
+                forced_branch={"pc": two_path["pc"],
+                               "taken": _term["taken"]})
+            if _tp_one is None:
+                return None
+            _tp_texts.append(_tp_one)
+        _tp_texts.append(_two_path_disjunction_text(
+            name, _forced_src, two_path["terminals"], stride,
+            _default_fuel_text(blocks, _tree), base, func_entry, entry_arity,
+            code_name))
+        return "\n\n".join(_tp_texts)
 
     # --- per-block straight-line runs certificates ---
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
@@ -12416,11 +12750,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # below the `PATH = 128` the contract actually asked for, so every dec1
     # example's fuel obligation was unprovable).  Tying the multiplier to `PATH`
     # keeps the two in step by construction.
-    _PATH0 = max(1, sum(len(b["instrs"]) for b in blocks))
-    if _tree:
-        _PATH0 = 512
-    _FUEL_BASE = ("200000 + 1000 * 2 ^ n.toNat" if _tree
-                  else f"200000 + {_PATH0} * n.toNat")
+    _FUEL_BASE = _default_fuel_text(blocks, _tree)[1:-1]
     FUEL0 = f"({_FUEL_BASE})"
     if fuel is not None:
         FUEL0 = f"({fuel})"
@@ -13914,6 +14244,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             _is_sc_self = _sc_self is not None
             _is_sc_merge = (_sc_ctx is not None and _src is not None
                             and _sc_ctx["m"] == block["start"])
+            # The one arm a `forced_branch` theorem takes.  The unselected arm
+            # still gets its own goal from `by_cases` (the walk is a tactic
+            # script, not a selection), and it is closed here by contradiction
+            # with the theorem's `hsel` -- the hypothesis that says which arm
+            # the inputs this theorem is about take.
+            _forced_edge = ctx.get("forced_edge")
+            _forced_here = (_forced_edge is not None and not is_contract
+                            and _src is not None
+                            and _forced_edge["pc"] == block["instrs"][-1])
             if _src is not None and not _is_sc_self and not _is_sc_merge:
                 A(f"{BIND}have hsrc_{bi} : ¬({_src}) := hcond_{bi}.mp hc_{bi}")
             elif _is_sc_merge:
@@ -13923,7 +14262,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{BIND}have hscL_{bi} : "
                   + (f"¬({_src})" if _hcond_neg else f"({_src})")
                   + f" := hcond_{bi}.mp hc_{bi}")
-            if _taken_dead:
+            if _forced_here and not _forced_edge["taken"]:
+                # This theorem is about the FALL arm (`hsel : src`), so the
+                # taken goal -- whose premise is `¬src` -- is empty.
+                A(f"{BIND}exact absurd hsel hsrc_{bi}")
+            elif _taken_dead:
                 _hsid_rev = list(reversed(ctx.get("flow_hsid") or []))
                 _bdefs = list(ctx.get("flow_defs") or [])
                 _unfold = _hsid_rev + _bdefs + ['arm64_reg', 'arm64_set_reg',
@@ -14061,7 +14404,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{_fb}  by_cases h : ({_src})")
                 A(f"{_fb}  · exact h")
                 A(f"{_fb}  · exact absurd (hc_{bi} (hcond_{bi}.mpr h)) (by simp)")
-            if cbz_force != "taken":
+            if _forced_here and _forced_edge["taken"]:
+                # This theorem is about the TAKEN arm (`hsel : ¬src`), so the
+                # fall goal -- whose premise is `src` -- is empty.
+                A(f"{IND}  exact absurd hsrc_{bi} hsel")
+            elif cbz_force != "taken":
                 if is_contract:
                     A(f"{IND}let s_f : Arm64State := {_over(s_cur, fall)}")
                     A(f"{IND}have hsf : {_over(s_cur, fall)} = s_f := rfl")
@@ -14873,6 +15220,17 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     if _svc_hyp is not None:
         _fr = dict(_fr, hyps=(list(_fr.get("hyps") or [])
                               + [(_svc_hyp[0], _svc_hyp[1], None)]))
+    # The arm a source conditional selects, when the caller asked for ONE arm
+    # (`forced_branch`): the reachability claim is true only under that
+    # direction, so it is a BINDER of the theorem rather than an assertion in
+    # its statement, and the walk closes the other arm by contradiction.  It
+    # comes last, after every other hypothesis the shape can carry, and the
+    # shape check above excluded all of them except this one.
+    if _forced_src is not None:
+        _sel_prop = (f"¬({_forced_src})" if forced_branch["taken"]
+                     else f"({_forced_src})")
+        _fr = dict(_fr, hyps=(list(_fr.get("hyps") or [])
+                              + [("hsel", _sel_prop, None)]))
     # The `frame` dict is this emitter's EXPLICIT-STATEMENT channel: it is how a
     # caller says "the terminal proposition is not `s.x0 = mojo n`".  The three
     # keyword arguments above are the same channel spelled directly, for the
@@ -14996,6 +15354,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(f"     | none => {_none_br})")
     A(f"  rw [arm64_exec_go_exit]")
     _init_ctx = {"loop_contract": _loop_contract} if _loop_contract else {}
+    if _forced_src is not None:
+        # The ONE arm this walk takes, with the hypothesis that selects it.
+        # Carried in `ctx` so it survives the branch-edge copies (`dict(ctx)`)
+        # and is found again when the walk reaches that block, wherever it is.
+        _init_ctx["forced_edge"] = {"pc": forced_branch["pc"],
+                                    "taken": forced_branch["taken"]}
     # The narrow-parameter `simp` arguments, from the SAME pair that produced
     # the binders above — one reader for "what is this parameter's range" and
     # one for "what closes the truncation", so a proof cannot gain a discharge
@@ -16500,7 +16864,21 @@ def _gen_extern_test(name: str, code: bytes, base: int, test_input: int,
                     f"proved below is that the run REACHES the call, for every "
                     f"input, and what the `BL` instruction itself does. -/\n")
                 arg = None
-        arg_term = f"run_x0 {prev} {name}_code {bl} 200000"
+        # The call's ARGUMENT, as the machine's `x0` AT the call -- and only
+        # where the run gets there.  It used to be `run_x0 {prev} ...`, which is
+        # the same x0 when the run reaches the call and a value from further
+        # down the path when it does not: on
+        # `if n > 0: printf(..) else: printf(..)` the concrete input takes the
+        # first arm, so the second call is never reached, the run continues
+        # past it, and `run_x0 ... = <arg>` was a false claim about a register
+        # the machine never sets to that.  The `match` states the claim in the
+        # `some` arm, where the call really is reached, and says nothing in the
+        # `none` arm -- the same shape `_post_extern_given_callee_returns`
+        # below uses for the same reason, and the same `native_decide`.
+        arg_term = (f"(match arm64_exec_go_exit {prev} {name}_code {bl} "
+                    f"200000 with\n"
+                    f"   | some s => s.x0\n"
+                    f"   | none => {arg})")
         if arg is not None and not returns:
             # The exit code is the argument passed to the non-returning extern.
             blocks.append(
@@ -18064,6 +18442,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         # of this specific conflict, letting the external call handler deal with it.
         # This allows programs with printf to be proved.
         _trap_stop = False
+    _two_path = None
     if _opaque is not None and not _reached_without_a_condition(
             code, base_addr, func_entry_addr, _opaque["func_end"], _opaque["pc"],
             cond_branches=set(info.get("cond_branches") or ())):
@@ -18076,40 +18455,57 @@ def generate_arm64_proof(prog, code, info) -> str:
         # this file owes the reader here, and `NotImplementedError` is the type
         # every other limit in it raises.
         #
-        # Measured on this tree before this check, both spellings, and the
-        # second is the same failure with no arithmetic in the program at all:
-        #
-        #     def main(n):
-        #         if n > 100:
-        #             printf("hi")
-        #         return 0
-        #   -> exit 1, eleven Lean errors ending in
-        #      "Tactic `native_decide` evaluated that the proposition
-        #         main_pre_0.pc = 4294968392 is false"
-        #
-        # which is `bugs/FORMAL_integer_overflow_at_run_time_is_still_
-        # trapped.md`'s measured obstacle, named there as PRE-EXISTING and as the
-        # thing standing in front of its own step 2.  What is still missing is
-        # the other half of that doc's step 2 — a trap BLOCK the walk treats as
-        # terminal — which is what would let a conditional path carry a call
-        # rather than refuse it.
-        raise NotImplementedError(
-            f"universal theorem: the call at {_opaque['pc']:#x} -> "
-            f"{_opaque['target']:#x} is the halt address, and it is behind a "
-            f"CONDITIONAL, so whether the run reaches it is a fact about the "
-            f"test input rather than about the CFG. The theorem's premise is "
-            f"that it does, and `native_decide` checks it against the concrete "
-            f"entry state: when the run does not get there the premise is false "
-            f"and the proof fails on the generator's own belief about where the "
-            f"machine is. Refused here rather than left to fail that way -- "
-            f"which is what it did, with eleven Lean errors, on "
-            f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
-            f"is emitted and correct; what is missing is the machine half for a "
-            f"call on a path a condition selects -- the honest statement is a "
-            f"disjunction over the paths (one terminal per call, closed where "
-            f"the condition selects it), which this framework does not have.  "
-            f"A second call AFTER an unconditionally-reached first one needs no "
-            f"such disjunction and is proved (the theorem halts at the first).")
+        # THE EXCEPTION IS THE TWO-PATH SHAPE, and it is a statement fix rather
+        # than a walk fix: `if n > 0: printf(..) else: printf(..)` calls out of
+        # the image twice on the two arms of ONE condition.  Neither call is
+        # reached for every input, but the DISJUNCTION "reaches A or reaches B"
+        # is true for every input, and each disjunct is the single-terminal
+        # theorem under the premise that selects it.  `_two_path_call_terminals`
+        # decides whether the shape is exactly that, and `_gen_universal_e2e_cfg`
+        # emits the per-arm theorems and the disjunction.  Anything else -- a
+        # call reached by no path, several conditions gating one call, a third
+        # call -- keeps the refusal below, because a disjunction this generator
+        # cannot close honestly is worse than the sentence that says so.
+        _two_path = _two_path_call_terminals(
+            code, base_addr, func_entry_addr, info, _opaque_calls, func_name)
+        if _two_path is None:
+            # Measured on this tree before this check, both spellings, and the
+            # second is the same failure with no arithmetic in the program at
+            # all:
+            #
+            #     def main(n):
+            #         if n > 100:
+            #             printf("hi")
+            #         return 0
+            #   -> exit 1, eleven Lean errors ending in
+            #      "Tactic `native_decide` evaluated that the proposition
+            #         main_pre_0.pc = 4294968392 is false"
+            #
+            # which is `bugs/FORMAL_integer_overflow_at_run_time_is_still_
+            # trapped.md`'s measured obstacle, named there as PRE-EXISTING and
+            # as the thing standing in front of its own step 2.  What is still
+            # missing is the other half of that doc's step 2 — a trap BLOCK the
+            # walk treats as terminal — which is what would let a conditional
+            # path carry a call rather than refuse it.
+            raise NotImplementedError(
+                f"universal theorem: the call at {_opaque['pc']:#x} -> "
+                f"{_opaque['target']:#x} is the halt address, and it is behind a "
+                f"CONDITIONAL, so whether the run reaches it is a fact about the "
+                f"test input rather than about the CFG. The theorem's premise is "
+                f"that it does, and `native_decide` checks it against the concrete "
+                f"entry state: when the run does not get there the premise is false "
+                f"and the proof fails on the generator's own belief about where the "
+                f"machine is. Refused here rather than left to fail that way -- "
+                f"which is what it did, with eleven Lean errors, on "
+                f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
+                f"is emitted and correct; the disjunction over the paths (one "
+                f"terminal per call, closed where the condition selects it) is "
+                f"emitted for the two-arm `if`/`else` shape "
+                f"(`_two_path_call_terminals`); what is still refused is every "
+                f"other shape -- a call no path reaches, one condition gating "
+                f"several calls in one arm, or a third call.  A second call AFTER "
+                f"an unconditionally-reached first one needs no such disjunction "
+                f"and is proved (the theorem halts at the first).")
 
     # The `ast` VALUE is built here rather than beside `eval_eq_mojo_section`
     # above, and the reason is the check just made: `_stmts_ast` reaches
@@ -18173,7 +18569,52 @@ def generate_arm64_proof(prog, code, info) -> str:
     # contributes no `sorry`, so a census reads it as clean.  So it is
     # suppressed, and said to be suppressed, in favour of the reachability
     # theorem above, which is proved over every input rather than one.
-    if _opaque is not None:
+    if _opaque is not None and _two_path is not None:
+        # The two-path shape's own statement of the same boundary: the theorem
+        # is a DISJUNCTION, so the note must say that, not "stops at the first
+        # call" (which is not what the emitted statement claims).
+        _tp_a, _tp_b = _two_path["terminals"]
+        concrete_test = (
+            f"/- NO CONCRETE RUN TEST, AND NO VALUE THEOREM, for {func_name}: "
+            f"the function\n"
+            f"   calls out of the image twice, at {_tp_a['exit']:#x} and "
+            f"{_tp_b['exit']:#x}, on the two arms\n"
+            f"   of ONE source condition, so neither call is reached for every "
+            f"input and\n"
+            f"   `arm64_exec_go` cannot run past either.  A run test would "
+            f"compare the\n"
+            f"   machine against `0 = mojo {tinput}` and pass for the wrong "
+            f"reason --\n"
+            f"   both sides zero because nothing ran.\n\n"
+            f"   READ THIS BEFORE READING ANY THEOREM BELOW.  A caller asked "
+            f"for\n"
+            f"   `{func_name}_compiles_correctly_universal`, whose proposition "
+            f"is about\n"
+            f"   what the function RETURNS, and that theorem is NOT emitted.  "
+            f"In its\n"
+            f"   place this file emits `{_two_path['thm']}`,\n"
+            f"   whose proposition is the DISJUNCTION of the two reachability "
+            f"claims --\n"
+            f"   the run reaches {_tp_a['exit']:#x} on one arm of the condition, "
+            f"or\n"
+            f"   {_tp_b['exit']:#x} on the other.  Each disjunct is about "
+            f"REACHING an\n"
+            f"   address, not about a value: no `x0` appears in any proposition "
+            f"here, and\n"
+            f"   nothing below says what {func_name} returns, for any input.  "
+            f"A caller that\n"
+            f"   wanted the return value has been given something else; this "
+            f"note is the\n"
+            f"   only place that says so.  The two calls are still machine-"
+            f"checked as the\n"
+            f"   `BL` instructions they are (`extern_<sym>_step[...]`), and a "
+            f"claim about\n"
+            f"   what happens AFTER a call is stated conditionally on the callee "
+            f"returning.\n\n"
+            f"   What IS proved below is the whole of what the model supports: "
+            f"for every\n"
+            f"   input the run reaches ONE of the two calls. -/")
+    elif _opaque is not None:
         concrete_test = (
             f"/- NO CONCRETE RUN TEST, AND NO VALUE THEOREM, for {func_name}: "
             f"the function\n"
@@ -18215,8 +18656,10 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"(`extern_<sym>_step[...]`), not\n"
             f"   as another halt address.  A call the FIRST one cannot promise "
             f"for every\n"
-            f"   input -- one a source condition selects -- is still refused by "
-            f"name.\n\n"
+            f"   input -- one a source condition selects -- is refused by name, "
+            f"except for the\n"
+            f"   two-arm `if`/`else` shape, which gets its own disjunction "
+            f"theorem.\n\n"
             f"   What IS proved below is the whole of what the model supports: "
             f"the run\n"
             f"   from the function entry reaches the call, for every input. -/")
@@ -18277,7 +18720,35 @@ def generate_arm64_proof(prog, code, info) -> str:
     # uniform structured placeholder leaves (filled bottom-up from the library).
     _ukw = {}
     _opaque_note = ""
-    if _opaque is not None:
+    if _two_path is not None:
+        # The disjunction's own boundary note.  It must not say "the theorem
+        # stops at the FIRST call": the emitted statement is the disjunction,
+        # and a note describing a different theorem is the class of
+        # misdescription this section exists to prevent.
+        _tp_a, _tp_b = _two_path["terminals"]
+        _opaque_note = (
+            f"/- CALL BOUNDARY.  This function calls out of the image twice, on "
+            f"the two arms\n"
+            f"  of ONE source condition: the `BL`s at {_tp_a['exit']:#x} and "
+            f"{_tp_b['exit']:#x} branch to\n"
+            f"  code the model was not given, so `arm64_step` answers `none` "
+            f"past either and no\n"
+            f"  execution can pass a call.\n\n"
+            f"  Neither call is reached for EVERY input, so no single "
+            f"reachability claim is\n"
+            f"  true and none is emitted.  The statement below is the "
+            f"disjunction -- one terminal\n"
+            f"  per arm -- and each disjunct is the single-terminal theorem "
+            f"under the premise\n"
+            f"  that selects it: `{_two_path['thm']}`.  What is NOT claimed, "
+            f"and would be\n"
+            f"  false to claim: WHICH call a particular input reaches (only "
+            f"that it reaches one),\n"
+            f"  that the program terminates, and what it returns.  Each call is "
+            f"still\n"
+            f"  machine-checked separately as the `BL` instruction it is "
+            f"(`extern_<sym>_step[...]`). -/\n")
+    elif _opaque is not None:
         _ukw = {
             "exit_at": _opaque["pc"],
             "thm": f"{func_name}_reaches_call_at_{_opaque['pc']:#x}",
@@ -18343,6 +18814,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                                             cond_branches=set(
                                                 info.get("cond_branches") or ()),
                                             entry_arity=arity,
+                                            two_path=_two_path,
                                             **_ukw)
     if universal_text is not None:
         universal_section = _opaque_note + universal_text
@@ -18372,8 +18844,8 @@ def generate_arm64_proof(prog, code, info) -> str:
             missing_reason=(
                 "this function calls out of the image, so `arm64_step` "
                 "returns `none` at the call and no execution in this file "
-                "completes — the universal theorem above states reachability "
-                "of the call instead of a result value."
+                "completes — the universal theorem above states a reachability "
+                "claim about the call rather than a result value."
                 if _opaque is not None else
                 "this function can end in the compiler's bounded-stop "
                 "trap, so a run halts there instead of returning — the "
