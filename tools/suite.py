@@ -2259,6 +2259,17 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # the GATE ratchet doc deleted by 58eee558d was still named by path in a LAND
 # doc's Status entry, now naming the bug and its deleting commit instead).
 #
+# Turned back on again after the 9f6376bc37 gate went red on it (the gate
+# ledger's bisect window, a919d90d6d..66987893e7, is that same already-fixed
+# segment; the gains at 9f6376bc37 were two) -- the x86-endtoend-memory-ceil-4
+# LAND doc's generated "Original work" line named the ceil-3 LAND doc by path,
+# and 899e06a32 (DROP ceil-3: obsolete, master already adjudicated its work in
+# 077fc9afd) deleted that doc after the line was written, stranding it; and
+# the GATE finding doc filed at 4c6ef2f3c to report that very gain quoted the
+# deleted ceil-3 path verbatim in its own text, a second gain from birth. The
+# ceil-4 line now names the bug and its deleting commits instead of the path,
+# and the finding doc leaves with the fix, as a fixed bug's doc does.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2268,8 +2279,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered

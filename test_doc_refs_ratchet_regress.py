@@ -432,6 +432,55 @@ def test_gate_doc_refs_af228_gains_are_retargeted():
         'mod task) -- a re-file needs its own decision commit'
 
 
+def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
+    """The gate filing at 9f6376bc37 (the `gate-doc-refs` ledger doc; last
+    good a919d90d6d, first bad 66987893e7 -- that window is the segment
+    already fixed before the af228 re-enable, so the gains at 9f6376bc37
+    were two fresh ones, each a citation of the ceil-3 LAND doc deleted by
+    899e06a32 (DROP: obsolete, master already adjudicated its work in
+    077fc9afd) --
+      * the ceil-4 LAND doc's generated "Original work" line named the
+        ceil-3 doc by its `bugs/` path when it was written -- it resolved
+        then, and the later DROP of ceil-3 stranded it; and
+      * the GATE finding doc filed afterwards to report that exact gain
+        quoted the deleted ceil-3 path verbatim in its own text, so the
+        report itself was a second gain from its first commit.
+    The ceil-4 line now names the bug and its deleting commits instead of
+    the path; the ceil-4 doc itself stays, its LAND decision still open.
+    The finding doc was the report of this exact red, so it leaves with
+    the fix, the way a fixed bug's doc does -- a new occurrence takes a
+    new doc name, it does not resurrect this one. This pin asserts the
+    citing text itself so raising a baseline ceiling cannot mask a
+    reintroduced citation; the deleted stem is assembled below so this
+    file does not itself become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 9f6376bc37 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    deleted = 'LAND-formal-x86-endtoend-memory-ceil-3'
+    ceil4 = os.path.join(HERE, 'bugs',
+                         'LAND-formal-x86-endtoend-memory-ceil-4' + '.md')
+    assert os.path.exists(ceil4), \
+        'the ceil-4 LAND doc is gone; its decision is still open, so the ' \
+        'citation should have been retargeted, not the doc deleted'
+    with open(ceil4, encoding='utf-8') as f:
+        ceil4_text = f.read()
+    assert deleted + '.md' not in ceil4_text, \
+        'the ceil-4 LAND doc cites the deleted ceil-3 doc again'
+    assert 'bugs/' + deleted not in ceil4_text, \
+        'the ceil-4 LAND doc cites the deleted ceil-3 doc by path again'
+    assert '899e06a32' in ceil4_text and '077fc9afd' in ceil4_text, \
+        'the ceil-4 LAND doc no longer names the ceil-3 deleting and ' \
+        'adjudicating commits'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'GATE_doc_refs_ratchet_red' + '.md')), \
+        'the GATE finding doc is back in the queue after its fix; it ' \
+        'reported this exact red and cited the deleted doc itself, so ' \
+        'it leaves with the fix'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -447,4 +496,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_2026_12_09_gain_is_retargeted()
     test_gate_doc_refs_c57b6813_gains_are_retargeted()
     test_gate_doc_refs_af228_gains_are_retargeted()
+    test_gate_doc_refs_9f6376bc_gains_are_retargeted()
     print('regression: PASS')
