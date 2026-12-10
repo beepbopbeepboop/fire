@@ -1028,11 +1028,18 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     return text;
 }
 
+/* `e.args` of a handler-bound exception. An object built by `mojo_exc_text_new`
+ * answers the args list the raise stored. A runtime-raised object has no header
+ * (it is a plain registered string), and for those CPython's args is `(msg,)`,
+ * or `()` when there is no message, so build that instead of answering NULL. */
 MojoList *mojo_exc_args(void *obj) {
-    if (!obj) return NULL;
-    _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)obj - sizeof(_MojoExcTextHdr));
-    if (h->magic != MOJO_EXC_TEXT_MAGIC) return NULL;
-    return h->args;
+    if (obj) {
+        _MojoExcTextHdr *h = (_MojoExcTextHdr *)((char *)obj - sizeof(_MojoExcTextHdr));
+        if (h->magic == MOJO_EXC_TEXT_MAGIC) return h->args;
+    }
+    MojoList *l = mojo_list_new();
+    if (obj && *(char *)obj) mojo_list_append_str(l, (char *)obj);
+    return l;
 }
 
 /* Exception type tag: a small int id (assigned per exception class name at
