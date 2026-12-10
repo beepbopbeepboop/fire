@@ -715,7 +715,7 @@ def _gen_stmt_FromImportStmt(gen, node):
                 and not (isinstance(gen.imported_symbols.get(symbol_name), dict)
                          and 'signature' in gen.imported_symbols[symbol_name])):
             _rx_fn, _rx_home = _resolve_reexported_closure_func(gen, node.module, name)
-            if _rx_fn is not None and _rx_fn.return_type is not None:
+            if _rx_fn is not None and _rx_fn.return_type:
                 _rx_ret = gen._resolve_type(_rx_fn.return_type)
                 _rx_pts = []
                 for _rxi, (_rxpn, _rxpt) in enumerate(_rx_fn.params):
@@ -5014,7 +5014,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         gen._dict_val_types.setdefault(_as_str(v), _as_str(_loc_dict_val[v]))
 
     # Determine return type: annotation takes priority; infer if absent.
-    if node.return_type is not None:
+    if node.return_type:
         # The SAME body-sensitive decision the struct-method definition
         # pass makes below (`_gen_struct_method`); one routine for both
         # (annotated_return_ctype, the GIR type solver precision fix, 4.4).
@@ -6713,7 +6713,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # Emit the definition against it so it matches the forward decl
         # every temp_gen derived from the same table.
         ret_type = gen.func_return_types[_locked_key]
-    elif node.return_type is not None:
+    elif node.return_type:
         # A method returning a bracketed generic instantiation of its OWN
         # enclosing struct (e.g. UnsafePointer.as_any_origin() -> UnsafePointer[
         # Self.type, AnyOrigin[mut=Self.mut], address_space=Self.address_space])

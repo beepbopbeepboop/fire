@@ -4290,7 +4290,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
         match_param = node.params[0][0]
         _var_put(gen, match_param, 'char *')
 
-    if node.return_type is not None:
+    if node.return_type:
         ret_type = gen._resolve_type(node.return_type)
         # The SAME body-sensitive decision `gen_func` makes for a top-level
         # definition (see there): a `-> Tuple[...]` return whose body builds

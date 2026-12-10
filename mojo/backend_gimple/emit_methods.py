@@ -3359,7 +3359,7 @@ def _declared_method_return(gen, struct_name: str, method: str):
         return None
     for m in _as_structdef_node(sdef).methods:
         fm = _as_funcdef_node(m)
-        if _as_str(fm.name) == method and fm.return_type is not None:
+        if _as_str(fm.name) == method and fm.return_type:
             return gen._resolve_type(fm.return_type)
     return None
 

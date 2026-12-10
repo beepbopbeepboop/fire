@@ -8976,7 +8976,7 @@ def _gmp_register_method_sigs(self, all_structs_for_methods: list) -> None:
                 self._method_param_names[_as_str(mangled)] = _mpn_names
                 self._full_param_names[_as_str(mangled)] = [
                     _as_str(_mpn2) for _mpn2, _mpt2 in (m.params or [])]
-                if m.return_type is not None:
+                if m.return_type:
                     funcs_shared.record_annotated_tuple_slots(self, mangled, m.return_type)
                     # The SAME rule the definition pass applies
                     # (`funcs_shared.self_pointer_return_ctype`): without it this
@@ -15306,7 +15306,7 @@ def _gmp_infer_return_types_late(self, all_functions: list) -> None:
 
     One pass of `gen_module_impl`, which calls this once."""
     for _p3b_raw in all_functions:
-        if isinstance(_p3b_raw, FunctionDef) and _p3b_raw.return_type is None:
+        if isinstance(_p3b_raw, FunctionDef) and not _p3b_raw.return_type:
             # `_as_funcdef_node` — see the identical fix + comment at the
             # earlier `for s in all_functions:` return-type-inference
             # passes above: `all_functions` is a heterogeneous statement
@@ -15946,7 +15946,7 @@ def _gmp_infer_return_types(self, stmts: list, all_functions: list) -> None:
     for s in all_functions:
         if _gmh_is_foreign_main(stmts, s):
             continue
-        if isinstance(s, FunctionDef) and s.return_type is None:
+        if isinstance(s, FunctionDef) and not s.return_type:
             # `current_func_name` save/set/restore, mirroring the identical,
             # already-correct pattern a few hundred lines below (the
             # `_p3b_s` pass) — without it, `_infer_return_type`'s
@@ -16034,7 +16034,7 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
     for s in all_functions:
         if _gmh_is_foreign_main(stmts, s):
             continue
-        if isinstance(s, FunctionDef) and s.return_type is not None:
+        if isinstance(s, FunctionDef) and s.return_type:
             funcs_shared.record_annotated_tuple_slots(self, s.name, s.return_type)
             # One routine for the annotated return (funcs_shared.annotated_return_ctype): the
             # body-sensitive rule lives there, once. A struct-tuple body also registers its typedef.
@@ -17572,7 +17572,7 @@ def _gmp_infer_struct_method_return_types(self, all_structs_for_methods: list) -
             _rm = _as_funcdef_node(_rm)
             _rkey = f"{_as_str(_rs.name)}_{_as_str(_rm.name)}"
             _rref = self._inferred_param_types.get(_rkey)
-            if (not _rref or _rm.return_type is not None
+            if (not _rref or _rm.return_type
                     or not gimple_ctypes.TypeLattice.is_word_or_none(self.func_return_types.get(_rkey))):
                 continue
             _saved_vt = dict(self.var_types)
@@ -17801,7 +17801,7 @@ def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
 
     One pass of `gen_module_impl`, which calls this once."""
     for s in all_functions:
-        if isinstance(s, FunctionDef) and s.return_type is None:
+        if isinstance(s, FunctionDef) and not s.return_type:
             # `_as_funcdef_node` — see the identical fix + comment at the
             # other `for s in all_functions:` return-type-inference pass
             # above: `all_functions` is a heterogeneous statement list, so
@@ -20181,7 +20181,7 @@ def gen_module_impl(self, stmts: list):
                             if _sidn != 'self':
                                 _sid_dict[_sidn] = _init_defaults[_sidn]
                         self._struct_init_defaults[s.name] = _sid_dict
-                    if m.return_type is None:
+                    if not m.return_type:
                         _mangled_key = f"{s.name}_{m.name}"
                         # Index, don't unpack: `for i, (pname, ptype) in
                         # enumerate(m.params):` boxes each tuple element to a
@@ -20432,7 +20432,7 @@ def gen_module_impl(self, stmts: list):
                 param_ctypes = _all_ctypes[1:] if _has_self_first else _all_ctypes
                 if _star_idx >= 0:
                     param_ctypes = [c for c in param_ctypes if c != '...']
-                if m.return_type is not None:
+                if m.return_type:
                     _ret_base = m.return_type.split('[', 1)[0].strip() if isinstance(m.return_type, str) else ''
                     if (_ret_base == s.name
                             and s.name in ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')):

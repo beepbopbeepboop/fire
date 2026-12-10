@@ -1,4 +1,4 @@
-SPLIT: gate-ab-native-part3, gate-ab-native-part4 (part 1 — the struct-field `_ann_absent` reflection gate in `reflect._struct_layout_sig` — and part 2 — the base-constraint `_ann_absent` half, `elaborate._base_type_name` — have landed and their docs are deleted)
+SPLIT: gate-ab-native-part3 (part 1 — the struct-field `_ann_absent` reflection gate in `reflect._struct_layout_sig` — part 2 — the base-constraint `_ann_absent` half, `elaborate._base_type_name` — and part 4 — the return-annotation `_ann_absent` class, test_erased_return_annotation_gates.py — have landed and their docs are deleted)
 
 # Gate: `ab-native` is red because the native compiler's output differs from the reference's
 

@@ -768,7 +768,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             ctx._all_closures[outer_name][_as_str(inner.name)] = ci
             _sibling_names.append(_as_str(inner.name))
             _sib_calls[_as_str(inner.name)] = sorted(_called_list)
-            if inner.return_type is not None:
+            if inner.return_type:
                 ctx.func_return_types[lifted] = ctx._resolve_type(inner.return_type)
             else:
                 for pname, ptype in inner_params:
