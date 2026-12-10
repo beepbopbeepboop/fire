@@ -11048,12 +11048,17 @@ def emit_set_probe_struct(gen, fname: str, set_val: str, ctype, val,
     ops = set_struct_elem_operands(gen, ctype, val)
     if ops is None:
         return False
-    eq_operand, hashv, _repr_operand, type_name = ops
+    eq_operand, hashv, repr_operand, type_name = ops
+    args = [('MojoSet *', set_val), ('void *', val),
+            ('int64_t', hashv), ('char *', type_name),
+            ('void *', eq_operand)]
+    # `remove` is the one probe whose miss RAISES, and CPython's KeyError names
+    # the value asked for, so it also takes the element-repr shim (the runtime
+    # applies it to the probe value). contains/discard never raise on a miss.
+    if fname == 'remove':
+        args.append(('void *', repr_operand))
     gen._emit_call('int' if fname == 'contains' else 'void', result_var,
-                   f'mojo_set_{fname}_struct',
-                   [('MojoSet *', set_val), ('void *', val),
-                    ('int64_t', hashv), ('char *', type_name),
-                    ('void *', eq_operand)])
+                   f'mojo_set_{fname}_struct', args)
     return True
 
 

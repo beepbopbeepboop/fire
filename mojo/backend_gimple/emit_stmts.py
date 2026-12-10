@@ -5687,6 +5687,26 @@ def _gen_stmt_StructDef(gen, node: gimple_ctypes.StructDef) -> None:
             value=field.value, line=node.line))
 
 
+def _emit_dict_item_del(gen, dict_val: str, index_node) -> None:
+    """`del d[k]` on a dict whose C value is `dict_val` (a `MojoDict *`).
+
+    CPython's item deletion: a miss RAISES, unlike `d.pop(k, 0)` (whose miss
+    answers the default and made the statement a silent no-op). A bytes key
+    lives in its own key domain in the runtime (see `_DictSlot.keykind`), so it
+    goes to `mojo_dict_del_item_bytes`; every other key is spelled as text and
+    goes to `mojo_dict_del_item`. The two call sites in `_gen_stmt_DelStmt`
+    (a statically-typed dict and the dynamic-container dispatch) share this so
+    the key-domain decision cannot drift between them."""
+    key_type, key_val = gen.lower_expr(index_node)
+    if gimple_ctypes.TypeLattice.is_bytes(key_type):
+        gen._emit_call('void', '', 'mojo_dict_del_item_bytes',
+                       [('MojoDict *', dict_val), ('MojoBytes *', key_val)])
+        return
+    key_type, key_val = gen._char_to_cstr(key_type, key_val, True, True)
+    gen._emit_call('void', '', 'mojo_dict_del_item',
+                   [('MojoDict *', dict_val), (key_type, key_val)])
+
+
 def _gen_stmt_DelStmt(gen, node):
     """`del a[b]`, `del a[b:c]`, `del a[b], c[d]` — one DelStmt per
     statement, node.targets holding each comma-separated target (see
@@ -5780,14 +5800,7 @@ def _gen_stmt_DelStmt(gen, node):
             gen._rt_void('mojo_bytearray_delitem', [ov, idx64])
             continue
         if gimple_ctypes.TypeLattice.is_dict(ot):
-            key_type, key_val = gen.lower_expr(target.index)
-            key_type, key_val = gen._char_to_cstr(key_type, key_val, True, True)
-            # `del d[k]` is CPython's item deletion, whose miss RAISES — not
-            # `d.pop(k, 0)`, whose miss returned the default 0 and made the
-            # statement a silent no-op on a missing key. The runtime function
-            # raises the same catchable KeyError a bare `d[k]` does.
-            gen._emit_call('void', '', 'mojo_dict_del_item',
-                             [('MojoDict *', ov), (key_type, key_val)])
+            _emit_dict_item_del(gen, ov, target.index)
         elif gimple_ctypes.TypeLattice.is_list(ot):
             idx_type, idx_val = gen.lower_expr(target.index)
             idx64 = gen._to_int64(idx_type, idx_val)
@@ -5815,10 +5828,7 @@ def _gen_stmt_DelStmt(gen, node):
             gen._cond_goto(isl, bb_list, bb_after)
             gen._emit_label(bb_dict)
             dp = gen._coerce_to_type('int64_t', 'MojoDict *', it64)
-            dkey_type, dkey_val = gen.lower_expr(target.index)
-            dkey_type, dkey_val = gen._char_to_cstr(dkey_type, dkey_val, True, True)
-            gen._emit_call('void', '', 'mojo_dict_del_item',
-                             [('MojoDict *', dp), (dkey_type, dkey_val)])
+            _emit_dict_item_del(gen, dp, target.index)
             gen._goto(bb_after)
             gen._emit_label(bb_list)
             lp = gen._coerce_to_type('int64_t', 'MojoList *', it64)
