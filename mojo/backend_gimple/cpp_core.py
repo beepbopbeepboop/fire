@@ -3826,6 +3826,32 @@ def _field_ex(a: Ex, name: str, arrow: bool) -> Ex:
     return e
 
 
+def _cpp_self_receiver_ex(gen, struct_name):
+    """The receiver expression for a field read, property invoke, method
+    thunk or plain-method call on `self` of `struct_name`.
+
+    A generator METHOD's `self` is a real `<Struct> *` parameter, so a
+    bare `self` is right; an async METHOD's `self` keeps the word ctype
+    every call site passes (`int64_t`), so a callee expecting
+    `<Struct> *` needs the word cast back first —
+    `(<Struct> *)(intptr_t)(self)` — or g++ rejects it ("invalid
+    conversion from 'int64_t' to '<Struct> *'", and for a field read
+    "member reference base type 'int64_t' is not a structure"). The
+    discriminator is the declared type the unit itself gave `self`,
+    exactly as the self-field read already decided it."""
+    _self_declared = (gen._cpp_declared or {}).get('self') \
+        if isinstance(getattr(gen, '_cpp_declared', None), dict) else None
+    if _self_declared is not None and gimple_ctypes.TypeLattice.is_word(_self_declared) \
+            and not gimple_ctypes.TypeLattice.ends_in_star(_self_declared):
+        _psn = getattr(gen, '_cpp_param_struct_names', None)
+        if _psn is not None:
+            _psn.add(struct_name)
+        return _paren_ex(_cpp_cast_ex(
+            f"{struct_name} *",
+            _cpp_cast_ex('intptr_t', _paren_ex(ex_var('self')))))
+    return ex_var('self')
+
+
 def _cpx_member_expr(gen, e) -> Ex:
     """`MemberExpr` in `_cpp_expr`: attribute and field access on the compiled C++ types.
 
@@ -3889,9 +3915,9 @@ def _cpx_member_expr(gen, e) -> Ex:
             # (a genuine method-as-value like pickletools.py's
             # `getpos = data.tell` must stay callable).
             if e.member in gen._struct_property_names.get(struct_name, ()):
-                return _cpp_call_ex(_sym, ['self'])
+                return _cpp_call_ex(_sym, [_cpp_self_receiver_ex(gen, struct_name)])
             return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE,
-                                          _paren_ex(_cpp_int64_thunk(_sym, ['self']))))
+                                          _paren_ex(_cpp_int64_thunk(_sym, [_cpp_self_receiver_ex(gen, struct_name)]))))
         _self_fields = gen.struct_field_types.get(struct_name, {})
         # Receiver expression for the field reads below. A generator
         # METHOD's `self` is a real `{struct} *` parameter, so a bare
@@ -3904,17 +3930,7 @@ def _cpx_member_expr(gen, e) -> Ex:
         # instead is what happened before async methods carried a
         # self-struct at all: the runtime dispatcher cannot see a
         # compiled struct's fields and raised AttributeError.)
-        _self_recv = ex_var('self')
-        _self_declared = (gen._cpp_declared or {}).get('self') \
-            if isinstance(getattr(gen, '_cpp_declared', None), dict) else None
-        if _self_declared is not None and gimple_ctypes.TypeLattice.is_word(_self_declared) \
-                and not gimple_ctypes.TypeLattice.ends_in_star(_self_declared):
-            _psn = getattr(gen, '_cpp_param_struct_names', None)
-            if _psn is not None:
-                _psn.add(struct_name)
-            _self_recv = _paren_ex(_cpp_cast_ex(
-                f"{struct_name} *",
-                _cpp_cast_ex('intptr_t', _paren_ex(ex_var('self')))))
+        _self_recv = _cpp_self_receiver_ex(gen, struct_name)
         if e.member in _self_fields:
             ft = _self_fields[e.member]
             if gimple_ctypes.TypeLattice.is_py_scalar(ft):
@@ -5141,7 +5157,7 @@ def _cpx_call_member(gen, e) -> Ex:
             args = _cpp_pad_struct_method_call_args(gen, _sym, _bare_m, args)
         if f"{_cpp_self_struct}_{e.func.member}" in gen._static_methods:
             return _cpp_call_ex(_sym, list(args))   # a staticmethod takes no receiver
-        return _cpp_call_ex(_sym, ['self'] + list(args))
+        return _cpp_call_ex(_sym, [_cpp_self_receiver_ex(gen, _cpp_self_struct)] + list(args))
     # `cls.method(...)` inside a @classmethod generator — the
     # SAME name-only resolution mechanism the ordinary
     # (non-coroutine) GIMPLE path's own CallExpr/MemberExpr
