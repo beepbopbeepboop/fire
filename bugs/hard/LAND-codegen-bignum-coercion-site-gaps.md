@@ -3,7 +3,7 @@ SPLIT: LAND-codegen-bignum-coercion-site-gaps-part1, LAND-codegen-bignum-coercio
 
 **Branch:** `work/bug-codegen-bignum-coercion-site-gaps` (task `bug-codegen-bignum-coercion-site-gaps`; its tip is also saved as `refs/archive/work/bug-codegen-bignum-coercion-site-gaps`, so dropping it loses nothing).
 **Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 36 behind it; task started 2026-12-08 13:13:50
-**Original work:** Fix the bug in bugs/hard/CODEGEN_bignum_coercion_site_gaps.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report
+**Original work:** Fix the bignum coercion-site gaps at their ROOT CAUSE (the `chr` bound check, exact `int(float)` past int64, and `range(2**100)`), now FIXED: `chr` raises CPython's ValueError, `int(float)` boxes the exact integer, and a bignum range is lazy while `list(range(2**100))` refuses with CPython's OverflowError. Read the task's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report
 **Original claims:** bug:CODEGEN_bignum_coercion_site_gaps
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
