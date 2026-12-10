@@ -617,9 +617,9 @@ class TestGeneratorSource(unittest.TestCase):
           2. The model emits the `Template` term for the Done-when source
              and the word flow no longer carries the dead binding.
           3. x86_64 generates a full proof for the exact Done-when source
-             whose model term is the Template (the machine-side tie is
-             arm64-only until an X86State contract exists, and the file
-             says so).
+             whose model term is the Template.  Its machine-side tie is not
+             stated for this WITH-FIELD shape (the file says so); the
+             field-less shape's tie is `TestX86TemplateTie`.
           4. arm64 generates a full proof for a FIELD-LESS t-string and
              Lean accepts it with no sorry — one constructor call, which
              is the shape the universal theorem's single halt address can
@@ -4648,6 +4648,46 @@ class TestGuardedValueIdentity(unittest.TestCase):
             ok, detail, nsorry = res
             self.assertTrue(ok, detail[-600:])
             self.assertEqual(nsorry, 0, "the probe uses a sorry: " + detail[-400:])
+
+
+class TestX86TemplateTie(unittest.TestCase):
+    """The x86-64 machine-side tie for a t-string's constructor call (PEP 750
+    part 2): the System V `TemplateNewReturnsX86` contract in lib/X86.lean and the
+    `<fn>_post_extern_template_<k>` theorem that concludes `TemplateAt` over `rax`.
+    Field-less shape only; the with-field shape keeps its NOTE (test_a_… layer 3)."""
+
+    SOURCE = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
+
+    def test_x86_field_less_template_is_tied_and_lean_checked(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, self.SOURCE, "tstring_nofield_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("TemplateNewReturnsX86", text)
+            self.assertIn("import Extern", text)
+            # The tie exists, so the "not stated" NOTE must not be emitted.
+            self.assertNotIn("is NOT stated for this image", text)
+            self.assertNotIn("arm64-only", text)
+            # The tie theorem itself carries no sorry of its own.
+            start = text.index("theorem main_post_extern_template_0")
+            end = text.index("exact h_T.res", start)
+            self.assertNotIn("sorry", text[start:end])
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the text checks above ran, but "
+                    "the generated file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-800:])
+            # Exactly the two trust-boundary sorries every x86-64 file carries
+            # (`main_compile_correct`, `main_compiles_correctly`).  They are the
+            # backend's documented boundary, not this tie; see the bug doc.
+            self.assertEqual(
+                n, 2,
+                "expected only the two x86-64 trust-boundary sorries, got "
+                f"{n}: {detail[-400:]}")
 
 
 class TestCallProofs(unittest.TestCase):
