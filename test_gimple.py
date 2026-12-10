@@ -185,6 +185,28 @@ def _force_cpp_coro():
         yield
 
 
+def _gxx_syntax_ok(cpp_code: str) -> bool:
+    """True iff `cpp_code` is accepted by `g++ -std=c++20 -fsyntax-only`
+    against the runtime headers. A text pin on the emitted call cannot see a
+    type mismatch the C++ compiler rejects, so companion-path tests compile
+    their output as well."""
+    import tempfile, subprocess
+    from build_config import find_gxx
+    cp = tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False)
+    cp.write(cpp_code); cp.close()
+    try:
+        r = subprocess.run([find_gxx(), '-std=c++20', '-fsyntax-only',
+                            f'-I{_RUNTIME_INC}', cp.name],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            for line in r.stderr.splitlines():
+                if 'error' in line:
+                    print(f"      {line}")
+        return r.returncode == 0
+    finally:
+        os.unlink(cp.name)
+
+
 def selfhost_emitted_return_type(module: str, struct: str, method: str) -> str:
     """The C return type of `<struct>.<method>`'s DEFINITION, as the codegen
     actually emits it when compiling `module` — or '' if there is none.
@@ -6647,10 +6669,68 @@ def main():
                   "direct `Value___getitem__(v, ...)` call, not a string-index read")
             _FAIL += 1
             return
+        # The call TEXT is not the whole pin: the `-> Int` dispatch used to
+        # land in a `yield_value(char *)` slot, invalid C++ that the text
+        # check above cannot see. Compile the generated .cpp, as the sibling
+        # int-dispatch case does.
+        if not _gxx_syntax_ok(cpp_code):
+            print("FAIL  generator_struct_getitem_dispatch_via_cpp_path: the "
+                  "generated .cpp does not compile (a `-> Int` __getitem__ "
+                  "result must be typed as int64_t, not char *)")
+            _FAIL += 1
+            return
         print("PASS  generator_struct_getitem_dispatch_via_cpp_path")
         _PASS += 1
     _run_isolated(lambda: test_generator_struct_getitem_dispatch_via_cpp_path(),
                   'test_generator_struct_getitem_dispatch_via_cpp_path')
+
+    # The libpython.py shape: `ep['me_key']` on a gdb.Value-like struct that
+    # arrives as a generator PARAMETER (stack-switch refuses struct params, so
+    # this is the companion path's job). The subscript's `-> Int` slot must be
+    # typed int64_t, and the generated .cpp must compile.
+    def test_generator_struct_param_getitem_dispatch_via_cpp_path():
+        global _PASS, _FAIL
+        import gimple_codegen
+        src = """\
+struct Value:
+    var _k: Int
+    def __init__(out self, k: Int):
+        self._k = k
+    def __getitem__(self, name: String) -> Int:
+        return self._k
+
+def gen(v: Value):
+    yield v["me_key"]
+
+def main():
+    v = Value(7)
+    for x in gen(v):
+        print(x)
+"""
+        try:
+            with _force_cpp_coro():
+                _c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                    src, do_imports=False, filename="gen_struct_param_getitem.py")
+        except Exception as e:
+            print(f"FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
+                  f"raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if "Value___getitem__(v, " not in cpp_code or "yield_value(char *" in cpp_code:
+            print("FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
+                  "expected a direct `Value___getitem__(v, ...)` call and an "
+                  "int64_t yield slot, not a char* one")
+            _FAIL += 1
+            return
+        if not _gxx_syntax_ok(cpp_code):
+            print("FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
+                  "the generated .cpp does not compile")
+            _FAIL += 1
+            return
+        print("PASS  generator_struct_param_getitem_dispatch_via_cpp_path")
+        _PASS += 1
+    _run_isolated(lambda: test_generator_struct_param_getitem_dispatch_via_cpp_path(),
+                  'test_generator_struct_param_getitem_dispatch_via_cpp_path')
 
     # `int(x)` on a local whose type is a USER STRUCT that defines `__int__` is
     # the dunder protocol: the coroutine emitter must call the struct's own
