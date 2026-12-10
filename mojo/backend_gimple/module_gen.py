@@ -12500,7 +12500,16 @@ def _gmh_reconcile_param_container_kinds(self):
     # usage-derived evidence at all (e.g. pure-forwarders, or bodies that
     # only call print() so inference never resolves a container kind).
     _pct = getattr(self, '_param_container_types', None) or {}
-    for _fn, _pmap in _pct.items():
+    # Indexed, not `for _fn, _pmap in _pct.items()`: a two-name tuple target
+    # over `.items()` is the form this file's own notes warn is not lowered
+    # correctly when it is self-compiled (see `_gmh_resolve_param_containers`).
+    # A method-only parameter (`items.append(0)`, `items.clear()`) has no
+    # usage-derived entry, so the slot below is the MISS case, and a
+    # self-hosted `.get()` miss is the shared None box, not None: the
+    # `is_int_word_or_none` test then answers False and the call-site
+    # contract was silently dropped, leaving `int64_t` for the parameter.
+    for _fn in _pct:
+        _pmap = _pct[_fn]
         if _fn not in self._inferred_param_types:
             self._inferred_param_types[_fn] = {}
         # A slot the parameter's own body proved to be a tagged word
@@ -12513,7 +12522,8 @@ def _gmh_reconcile_param_container_kinds(self):
         # value, so it holds for a slot the refiners below retyped.
         _pbns = (getattr(self, '_param_box_names', None) or {}).get(_fn)
         _mkns = (getattr(self, '_mixed_kind_params', None) or {}).get(_fn)
-        for _pname, _ctype in _pmap.items():
+        for _pname in _pmap:
+            _ctype = _pmap[_pname]
             if not (gimple_ctypes.TypeLattice.is_set(_ctype) or gimple_ctypes.TypeLattice.is_dict(_ctype) or gimple_ctypes.TypeLattice.is_list(_ctype)):
                 continue
             if _pbns and _pname in _pbns:
@@ -12523,9 +12533,14 @@ def _gmh_reconcile_param_container_kinds(self):
             # back to a container the other callers cannot use.
             if _mkns and _pname in _mkns:
                 continue
-            _cur = self._inferred_param_types[_fn].get(_pname)
-            if (gimple_ctypes.TypeLattice.is_int_word_or_none(_cur) or gimple_ctypes.TypeLattice.is_no_type(_cur)):
-                self._inferred_param_types[_fn][_pname] = _ctype
+            # Membership, then indexing -- never `.get(...)` + a `None` test
+            # (see the note above). An absent slot is the unresolved default.
+            _ipt_fn = self._inferred_param_types[_fn]
+            _cur_known: bool = _pname in _ipt_fn
+            if (not _cur_known
+                    or gimple_ctypes.TypeLattice.is_int_word(_ipt_fn[_pname])
+                    or gimple_ctypes.TypeLattice.is_no_type(_ipt_fn[_pname])):
+                _ipt_fn[_pname] = _ctype
 
 
 def _gmh_aug_widen_params_of(self, func, key: str) -> None:
@@ -13076,10 +13091,20 @@ def _gmh_resolve_param_containers(self):
     non-container observer is disagreeing whatever its container
     observers say (`_param_noncontainer_obs`).
     """
-    for _callee, _pm in self._param_container_obs.items():
+    # Indexed rather than `.items()` with a two-name target: the tuple-unpack
+    # `for` form boxes the names when this file is self-compiled (see the note
+    # in `_gmh_reconcile_param_container_kinds`), and a boxed callee key here
+    # is what dropped a method-only parameter's container answer.
+    for _callee in self._param_container_obs:
+        _pm = self._param_container_obs[_callee]
         _dst = self._param_container_types.setdefault(_callee, {})
-        _ncm = self._param_noncontainer_obs.get(_callee) or set()
-        for _pname, _types in _pm.items():
+        # Membership, not `.get(...) or set()`: a miss on the self-hosted path is
+        # the shared box, which is truthy, so `or` never supplied the empty set.
+        _ncm: set = set()
+        if _callee in self._param_noncontainer_obs:
+            _ncm = self._param_noncontainer_obs[_callee]
+        for _pname in _pm:
+            _types = _pm[_pname]
             if len(_types) == 1 and _as_str(_pname) not in _ncm:
                 _sole = sorted(_types)
                 _dst[_pname] = _as_str(_sole[0])
