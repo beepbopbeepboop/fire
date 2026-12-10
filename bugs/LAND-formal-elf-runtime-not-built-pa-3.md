@@ -33,4 +33,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-10 04:59:22: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 71 behind it; task started 2026-12-10 03:53:37)
   Branch: work/bug-land-formal-elf-runtime-not-built-pa-3
-  Conflicting files: bugs/FORMAL_runtime_link_suite_red_on_head.md, bugs/LAND-formal-x86-endtoend-memory-ceil-6.md, bugs/OPEN_WORK.md
+  Conflicting files: the runtime-link red-suite doc deleted by the
+  `FORMAL_runtime_link_suite_red_on_head` fix (2026-12-10),
+  bugs/LAND-formal-x86-endtoend-memory-ceil-6.md, bugs/OPEN_WORK.md
