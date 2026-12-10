@@ -7638,6 +7638,24 @@ def _coawait_ex(a) -> Ex:
     return e
 
 
+def _cpp_async_star_word_list_expr(gen, word_texts) -> str:
+    """The `MojoList *` packing already-rendered int64_t WORD texts.
+
+    The word-level sibling of `_cpp_async_star_list_expr`: that helper
+    packs AST argument expressions, but the `async with` protocol call
+    (`_cpw_async_with`) supplies compiler-generated exc WORDS (`0` on
+    the normal path), for which there is no AST node to pack (a
+    fabricated `NoneLiteral` is refused by `_cpp_expr`, which has no
+    arm for it). Same lambda shape and `mojo_list_append_int` boxing as
+    `_cpp_boxed_list_literal_expr`, driven by the word texts directly."""
+    tmp = gen._cpp_fresh_name("_mg_box")
+    parts = "".join(
+        f" mojo_list_append_int({tmp}, (int64_t)({w}));" for w in word_texts)
+    return ("[&]() -> MojoList * { "
+            f"MojoList *{tmp} = mojo_list_new ();{parts} "
+            f"return {tmp}; }}()")
+
+
 def _cpp_async_star_list_expr(gen, elems) -> str:
     """The `MojoList *` a compiled async callee's `*args` slot receives, built
     from the trailing positional arguments `elems`.
@@ -11512,8 +11530,70 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     aexit_base = aexit_api['base']
     aenter_vct = aenter_api.get('value_ctype', 'int64_t') or 'int64_t'
 
+    def _protocol_impl_args(api, exc_words):
+        """The `<base>_impl(...)` argument list for a protocol call.
+
+        The protocol supplies `exc_words` (the typ/value/tb words on the
+        normal path, all `0`; nothing for `__aenter__`) after the
+        receiver. The callee's registered signature decides their
+        binding, exactly as `_cpp_async_call_args` binds a direct call:
+        fixed slots consume words in order, a `*args` slot
+        (`star_slot`, counted including the receiver) receives the
+        remaining words packed through `_cpp_async_star_word_list_expr`
+        (the word-text form of `_cpp_async_star_list_expr`; the protocol
+        holds C texts, not AST nodes), a
+        `**kw` slot receives an empty dict. A callee needing more fixed
+        arguments than the protocol supplies, or keyword-only slots the
+        protocol cannot bind, is refused honestly instead of emitted
+        with the wrong arity (g++ "too many/few arguments"). Returns
+        None when the registry entry carries no usable signature
+        (nested-entry shapes), leaving the caller on its legacy
+        spelling."""
+        _recv = f"(int64_t)(intptr_t)({mgr_tmp})"
+        _params = api.get('params') or []
+        _captures = api.get('captures') or []
+        if not _params or _captures:
+            return None
+        _star = api.get('star_slot')
+        _kwslot = api.get('kwargs_slot')
+        if _star is None and _kwslot is None:
+            for _i, _pn in enumerate(api.get('param_names') or []):
+                if isinstance(_pn, str) and _pn.startswith('**'):
+                    _kwslot = _i
+                elif isinstance(_pn, str) and _pn.startswith('*'):
+                    _star = _i
+        _n_own = len(_params) - len(_captures)
+        _fixed_end = _star if _star is not None else (
+            _kwslot if _kwslot is not None else _n_own)
+        if _fixed_end < 1:
+            return None
+        if _fixed_end - 1 > len(exc_words):
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                f"`async with` protocol: the compiled "
+                f"`{api.get('base', '?')}` callee needs "
+                f"{_fixed_end - 1} fixed argument(s) after the receiver "
+                f"but the protocol supplies {len(exc_words)}")
+        _args = [_recv] + list(exc_words[:_fixed_end - 1])
+        _last = _fixed_end - 1
+        if _star is not None:
+            _tail = exc_words[_fixed_end - 1:]
+            _args.append(_cpp_async_star_word_list_expr(gen, _tail))
+            _last = _star
+        if _kwslot is not None:
+            _args.append(_cpp_async_kwargs_dict_expr(gen, [], []))
+            _last = _kwslot
+        if _n_own - 1 > _last:
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                f"`async with` protocol: the compiled "
+                f"`{api.get('base', '?')}` callee declares keyword-only "
+                "parameters the protocol call cannot bind")
+        return ', '.join(_args)
+
     # await __aenter__(mgr)
-    aenter_call = f"co_await {aenter_base}_Awaiter{{{aenter_base}_impl((int64_t)(intptr_t)({mgr_tmp})).h}}"
+    _aenter_args = _protocol_impl_args(aenter_api, [])
+    if _aenter_args is None:
+        _aenter_args = f"(int64_t)(intptr_t)({mgr_tmp})"
+    aenter_call = f"co_await {aenter_base}_Awaiter{{{aenter_base}_impl({_aenter_args}).h}}"
     if alias_name:
         if alias_name not in declared:
             declared[alias_name] = aenter_vct
@@ -11527,7 +11607,10 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     # propagated to __aexit__ args in this narrow lowering.)
     for st in s.body:
         lines.extend(gen._cpp_stmt(st, declared, indent))
-    aexit_call = f"co_await {aexit_base}_Awaiter{{{aexit_base}_impl((int64_t)(intptr_t)({mgr_tmp}), 0, 0, 0).h}}"
+    _aexit_args = _protocol_impl_args(aexit_api, ['0', '0', '0'])
+    if _aexit_args is None:
+        _aexit_args = f"(int64_t)(intptr_t)({mgr_tmp}), 0, 0, 0"
+    aexit_call = f"co_await {aexit_base}_Awaiter{{{aexit_base}_impl({_aexit_args}).h}}"
     lines.append(_cpp_ir_line(indent, 'expr', f"(void)({aexit_call})"))
     return lines
 
