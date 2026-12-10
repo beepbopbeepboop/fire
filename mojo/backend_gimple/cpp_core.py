@@ -14748,8 +14748,9 @@ def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
 
 
 def _cpp_try_await_finally(gen, node, declared: dict, indent: str, fin_seq: int) -> list[Instr]:
-    """A `try` statement whose `finally:` contains `await` (part5 of
-    bugs/CODEGEN_contextlib_aexit_dynamic_await_on_async_generator).
+    """A `try` statement whose `finally:` contains `await` (part 5 of the
+    contextlib `__aexit__` dynamic-await work; pinned by
+    test_codegen_async_await_in_finally.py).
 
     The RAII guard `_cpp_try_stmt` uses for an await-free finally cannot
     host an awaiting one (a destructor is not a coroutine), so the finally

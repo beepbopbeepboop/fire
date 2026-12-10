@@ -1,7 +1,8 @@
 """Regression: async generator VALUES and `await anext(g)` on the compiled path.
 
-Part 2 of the split of bugs/hard/CODEGEN_contextlib_aexit_dynamic_await_on_
-async_generator.md. A compiled async generator called as a value (`g = agen()`,
+Part 2 of the contextlib `__aexit__` dynamic-await work (async generator
+objects as first-class values, and `await anext(x)`). A compiled async
+generator called as a value (`g = agen()`,
 `self.gen = agen()`) yields a word that an async function advances with
 `await anext(g)`; the consumer needs no static knowledge of the generator.
 
