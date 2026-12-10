@@ -3042,12 +3042,17 @@ def _elem_of(gen, name: str) -> str:
     spelling that the C-type consumers need, and a `Type` value stored in the
     table is answered by its `.name`.
     """
+    # `_elem_name` takes a `Type` or a spelling and always answers a spelling.
+    # The old `isinstance(v, gir_types.Type)` test is a module-attribute
+    # isinstance, which is False in the self-hosted binary, so a stored `Type`
+    # fell through and came back AS the Type object: consumers that compare the
+    # result to a spelling (`_declared_as_other`) then saw a retype of every
+    # loop over a container whose element type was recorded
+    # (classes/14: a second `for it in items` minted `_shadow1_it`).
     v = gimple_ctypes._elem_stored(gen, name)
-    if isinstance(v, gir_types.Type):
-        return _elem_name(v)
     if v is None:
         return 'int64_t'
-    return _as_str(v)
+    return _elem_name(v)
 
 
 _DICT_VAL_INT_MARKER = 'int'
@@ -12603,8 +12608,12 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         if _pn is None or _pn not in _names:
             out.append((_at, _av))
             continue
-        _node = _by_slot.get(_i)
-        if _node is None:
+        # Membership, not `.get(_i)` + `is None`: a miss is the erased word in the compiled compiler,
+        # which `is None` never matches, so an OMITTED argument was treated as an explicit one and
+        # its `= None` default was never boxed (classes/07: one `mojo_box_none()` fewer per call).
+        _omitted = _i not in _by_slot
+        _node = _by_slot[_i] if not _omitted else None
+        if _omitted:
             # The argument was OMITTED and padded with the parameter's
             # declared default. The pad pair is the bare word (0 for `= None`
             # and `= False`), which is the integer, not the value the
@@ -12612,8 +12621,10 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # `= None` pads the None box and a `= False` the bool box. This is
             # the only arm that can know the default (the caller only has the
             # padded pair, not the AST node).
-            _pdef = (_dflt_map or {}).get(_pn)
-            if _pdef is not None:
+            _dm = _dflt_map or {}
+            _has_pdef = _pn in _dm
+            _pdef = _dm[_pn] if _has_pdef else None
+            if _has_pdef:
                 _bv, _bt = box_word_value(gen, _pdef, _at, _av)
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))

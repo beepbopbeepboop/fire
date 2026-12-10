@@ -213,6 +213,22 @@ def _elem_name(elem) -> str:
     return _as_str(elem)
 
 
+def _declared_as_other(gen, name: str, ctype) -> bool:
+    """True iff `name` is already declared in `gen.var_types` as a C type other
+    than `ctype` -- a rebind that needs a fresh C variable (`force=`).
+
+    An absent name is not a retype. Written as a membership test rather than
+    `_elem_name(gen.var_types.get(name)) not in (None, ctype)`: in the
+    self-hosted binary an absent key's `.get()` is the erased word 0, which is
+    not `None`, so the first loop over a name read as a retype and minted a
+    `_shadowN_<name>` duplicate of the variable it had just declared (funcs/19,
+    params/33). `ctype` may be a spelling or a `Type`; `_elem_name` answers the
+    spelling for either, so the comparison is always between two spellings."""
+    if name not in gen.var_types:
+        return False
+    return _elem_name(gen.var_types[name]) != _elem_name(ctype)
+
+
 def _elem_put(gen, name: str, value) -> None:
     """The ONE writer of `gen._elem_types` (GIR stage 4, step 2, L3 step 4).
 
