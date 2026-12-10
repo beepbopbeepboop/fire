@@ -847,33 +847,6 @@ def _quick_type_raw(gen, node) -> str:
         # name only one module defines behaves exactly as before — and a
         # lambda call, which publishes no module-level return type at all,
         # is answered by the arm above.
-        #
-        # A PARAMETER (or other local) of the scanned function shadows a
-        # same-named module-level function for a bare call through it, but
-        # nothing above asked: `def _pointer_projection_type(gen, value,
-        # resolve, seen)` calling its own `resolve` parameter was answered
-        # `ModuleEntry *` from imports.resolve's bare slot in a
-        # whole-closure compile, and that foreign pointer type won the join
-        # for the `str | None` local `ann` in both `_infer_local_var_types`
-        # and `_prebound_local_ctypes` — the whole `emit_resolve` module
-        # was then refused ("bound to a container ... 'ModuleEntry *' ...
-        # also to a tagged generator word"). The emitter lowers a call
-        # through a local as an fnptr box (`_lower_fnptr_call`), so the
-        # box is the estimator's honest answer for it too.
-        #
-        # Keyed on `var_types` because every scan seeds it with the
-        # scanned function's own parameters — with one deliberate
-        # exception: `_infer_return_elem_type` seeds `var_types` FROM
-        # `func_return_types` itself, so an entry that merely echoes the
-        # bare slot must not suppress the answer it was seeded to give.
-        # Comparing against the bare slot (not
-        # `_func_return_type_for_call`'s published-home answer) is what
-        # keeps that window unchanged.
-        if fname in gen.var_types:
-            _bare_slot = gimple_ctypes._elem_name(
-                gen.func_return_types.get(fname) or '')
-            if _bare_slot != gimple_ctypes._elem_name(gen.var_types[fname]):
-                return 'int64_t'
         return gen._func_return_type_for_call(fname, 'int64_t')
     if isinstance(node, gimple_ctypes.CallExpr) and isinstance(node.func, gimple_ctypes.MemberExpr):
         # A receiver this codegen KNOWS is a registered user struct resolves

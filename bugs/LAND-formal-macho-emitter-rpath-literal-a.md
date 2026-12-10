@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-x86-64-extern-executable land?
+# Land: should finished branch bug-formal-macho-emitter-rpath-literal-a land?
 
-**Branch:** `work/bug-land-formal-x86-64-extern-executable` (task `bug-land-formal-x86-64-extern-executable`; its tip is also saved as `refs/archive/work/bug-land-formal-x86-64-extern-executable`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 22 behind it; task started 2026-12-10 02:26:32
-**Original work:** Fix the bug in bugs/LAND-formal-x86-64-extern-executable-over.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
-**Original claims:** bug:LAND-formal-x86-64-extern-executable-over
+**Branch:** `work/bug-formal-macho-emitter-rpath-literal-a` (task `bug-formal-macho-emitter-rpath-literal-a`; its tip is also saved as `refs/archive/work/bug-formal-macho-emitter-rpath-literal-a`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 23 behind it; task started 2026-12-10 01:28:09
+**Original work:** Fix the bug in FORMAL_macho_emitter_rpath_literal_at_rpath (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original claims:** bug:FORMAL_macho_emitter_rpath_literal_at_rpath
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 02:51:43: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 22 behind it; task started 2026-12-10 02:26:32)
-  Branch: work/bug-land-formal-x86-64-extern-executable
+- 2026-12-10 02:14:27: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 23 behind it; task started 2026-12-10 01:28:09)
+  Branch: work/bug-formal-macho-emitter-rpath-literal-a
   Conflicting files: bugs/OPEN_WORK.md

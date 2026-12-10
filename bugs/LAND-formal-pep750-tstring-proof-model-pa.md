@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-macho-load-routines-64-c land?
+# Land: should finished branch bug-formal-pep750-tstring-proof-model-pa land?
 
-**Branch:** `work/bug-land-formal-macho-load-routines-64-c` (task `bug-land-formal-macho-load-routines-64-c`; its tip is also saved as `refs/archive/work/bug-land-formal-macho-load-routines-64-c`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 34 behind it; task started 2026-12-10 02:09:40
-**Original work:** An earlier attempt left 4 commit(s) on branch work/bug-land-formal-macho-load-routines-64-c-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:LAND-formal-macho-load-routines-64-cmd-si-2
+**Branch:** `work/bug-formal-pep750-tstring-proof-model-pa` (task `bug-formal-pep750-tstring-proof-model-pa`; its tip is also saved as `refs/archive/work/bug-formal-pep750-tstring-proof-model-pa`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 88 behind it; task started 2026-12-10 01:28:18
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-formal-pep750-tstring-proof-model-pa-3, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:FORMAL_PEP750_tstring_proof_model-part3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 02:28:45: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 34 behind it; task started 2026-12-10 02:09:40)
-  Branch: work/bug-land-formal-macho-load-routines-64-c
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-10 02:14:27: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 88 behind it; task started 2026-12-10 01:28:18)
+  Branch: work/bug-formal-pep750-tstring-proof-model-pa
+  Conflicting files: formal/build.py, formal/model/strings.py, test_formal_run.py
