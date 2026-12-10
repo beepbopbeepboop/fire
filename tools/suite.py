@@ -2252,6 +2252,14 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # citation now names the bug, its fix commit (8ccdf68d0) and its
 # regression tests, and the case is recorded landed.
 #
+# Turned back on again after the af228f61dd gate went red on it (the ledger's
+# bisect window, a919d90d6d..66987893e7, is the segment aa38ff597 already
+# fixed; after that re-enable the job went red again on two gains -- the
+# disjunction doc deleted by 41ec1df3b left its row in the derived
+# OPEN_WORK index, regenerated here with `formal_doc_index.py --write`, and
+# the GATE ratchet doc deleted by 58eee558d was still named by path in a LAND
+# doc's Status entry, now naming the bug and its deleting commit instead).
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2261,8 +2269,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
