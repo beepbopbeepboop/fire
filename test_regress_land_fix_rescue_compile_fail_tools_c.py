@@ -6,10 +6,10 @@
 The doc asked whether the finished branch (tip a56990035, also saved as
 refs/archive/work/fix-rescue-compile-fail-tools-c-analyzer-c-common-scriptut-2;
 1 commit ahead of master at assessment) should land. That commit is
-doc-only: it (re)files
-`bugs/COMPILE_FAIL_Tools_c-analyzer_c_common_scriptutil-part4.md` with a
-2026-12-09 measurement claiming the full `scriptutil.py` module build
-does not finish (11m08s, SIGXCPU, ~92k-line log, 200 blank-reason
+doc-only: it (re)files the closed scriptutil-build part4 bug (the doc
+master deleted in d960ce50f) with a 2026-12-09 measurement claiming the
+full `scriptutil.py` module build does not finish (11m08s, SIGXCPU,
+~92k-line log, 200 blank-reason
 `module load failed while registering imports:` lines). Assessed on
 current master, the branch carries nothing master lacks, so the decision
 was DROP: land nothing, delete the LAND doc.
