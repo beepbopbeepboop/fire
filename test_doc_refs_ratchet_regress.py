@@ -297,6 +297,38 @@ def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
         'leaves with the fix that retargets its citations'
 
 
+def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
+    """The 2026-12-09 gate filing (first bad 9786d724a0, last good d58dd034bf):
+    the ratchet was red for one gain, a merge artefact. The arm64
+    instruction-coverage doc was moved into its class directory (`bugs/mid/`)
+    by 9fa2c55a4, which rewrote the citations that existed at the time; a
+    branch cut before that move landed afterwards keeping both sides of the
+    conflict, so its `bugs/OPEN_WORK.md` row arrived citing the doc at the
+    root, where it no longer lives. The citation is retargeted to the class
+    directory and the job's `disabled=` marker and this filing both leave with
+    the fix. This pin asserts the citing text itself, not only a green ratchet,
+    so raising a baseline ceiling cannot mask a reintroduced citation; the
+    stem is assembled below so this file does not itself become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 2026-12-09 gain was retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    stem = 'FORMAL_arm64_instruction_coverage'
+    moved = os.path.join(HERE, 'bugs', 'mid', stem + '.md')
+    assert os.path.exists(moved), \
+        f'{stem} is not in its class directory; the open-work row must ' \
+        f'follow it, not name a path that has stopped existing'
+    with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
+        open_work = f.read()
+    assert 'bugs/' + stem + '.md' not in open_work, \
+        'the open-work index cites the arm64 coverage doc at the root again, ' \
+        'where it no longer lives'
+    assert 'bugs/mid/' + stem + '.md' in open_work, \
+        'the open-work index lost its arm64 coverage row'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -309,4 +341,5 @@ if __name__ == '__main__':
     test_gate_34f0a6cb_gain_is_retargeted()
     test_doc_refs_job_is_enabled()
     test_gate_doc_refs_svc_and_gpu_citations_are_retargeted()
+    test_gate_doc_refs_2026_12_09_gain_is_retargeted()
     print('regression: PASS')
