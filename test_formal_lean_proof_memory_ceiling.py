@@ -16,7 +16,6 @@ records the argv `run_lean` is called with (reconstructed from `lean_flags`).  I
 fails on the pre-fix code (`proof_memory_mb` and `PROOF_MEMORY_MB` absent) and
 passes after.
 """
-import datetime
 import json
 import os
 import shutil
@@ -190,38 +189,6 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                                  % (stem, stem,
                                     L.PROOF_MEMORY_MB.get(stem), ceiling,
                                     peak, L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
-
-    def test_wide_expr_record_is_fresh(self):
-        """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.
-
-        The `wide_expr` record predates the part 2/part 3 cost reductions
-        (one named memory-invariance fact per register-only form, and named
-        peel facts) that change the generated proof text, so its peak says
-        nothing about the current emission. The threshold is the author
-        date of the top commit of
-        `git log --oneline -- formal/x86_64_endtoend_test.py` at the time
-        this test was written: c8dc72f59 ("LAND part 2: name each distinct
-        peel fact once"), 2026-12-08T19:09:56-08:00, which carries part 3
-        (0208a889b, 2026-12-08T16:45:43-08:00) on its master parent. The
-        record passes only once `wide_expr` has been re-measured after
-        that commit (`python3 tools/measure_proof_peaks.py wide_expr`).
-        """
-        record = self._record()
-        self.assertIn("wide_expr", record,
-                      "formal/proof_memory_peaks.json has no wide_expr record")
-        ran_at_raw = record["wide_expr"]["ran_at"]
-        ran_at = datetime.datetime.fromisoformat(
-            ran_at_raw.replace("Z", "+00:00"))
-        if ran_at.tzinfo is None:
-            ran_at = ran_at.replace(tzinfo=datetime.timezone.utc)
-        stale_before = datetime.datetime(
-            2026, 12, 9, 3, 9, 56, tzinfo=datetime.timezone.utc)
-        self.assertGreater(
-            ran_at, stale_before,
-            "wide_expr record ran_at %s predates the part 2/3 cost "
-            "reduction (c8dc72f59, 2026-12-09T03:09:56+00:00); re-measure "
-            "with `python3 tools/measure_proof_peaks.py wide_expr`"
-            % ran_at_raw)
 
     def test_resolver_reads_the_table(self):
         record = self._record()

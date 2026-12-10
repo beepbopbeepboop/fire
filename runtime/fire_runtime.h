@@ -1032,13 +1032,6 @@ int64_t     mojo_box_int_value(int64_t v);
 int64_t     mojo_box_from_str(char *s);      /* a str in a tagged word: a kind-'p' box, renders the string */
 int64_t     mojo_box_from_list(MojoList *l); /* a list/tuple in a tagged word: a kind-'l' box, renders the list repr */
 int64_t     mojo_box_from_bytes(void *b);    /* a bytes value in a tagged word: kind 's', renders the bytes repr (void*: MojoBytes is declared later in this header) */
-/* A STRUCT INSTANCE in a tagged word (the mixed-struct-yield join, see
- * cpp_async._cpp_tag_struct_yield_sites): a kind-'o' box whose bits are the
- * instance pointer. The instance carries its own type tag, so isinstance
- * reads it through mojo_box_ptr_word, never through the box. */
-int64_t     mojo_box_from_ptr(int64_t p);
-/* The instance pointer a kind-'o' box holds; any other word is returned unchanged. */
-int64_t     mojo_box_ptr_word(int64_t w);
 int64_t     mojo_box_none(void);             /* None in a tagged word: renders None (one shared box) */
 void        mojo_list_append_word(MojoList *l, int64_t w);   /* append a tagged word under the kind it carries */
 void        mojo_list_append_str_kinded(MojoList *l, const char *v);   /* a string slot under the 'p' kind */
@@ -2132,11 +2125,6 @@ void        mojo_raise_file_not_found(char *path);
  * used by runtime dict-keyed %-formatting (mojo_str_format_dict) on a
  * missing key, matching real Python's `"...%(k)s..." % {}` behavior. */
 void        mojo_raise_key_error(char *key);
-/* The same KeyError for a missing STR key, with the message repr-quoted as
- * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`). Use this, not
- * mojo_raise_key_error, whenever the key is a str; the bare form is for a
- * key whose spelling the caller already made (an int, None). */
-void        mojo_raise_key_error_str(char *key);
 void        mojo_raise_name_error(char *name);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
@@ -2576,9 +2564,6 @@ int mojo_is_struct_instance(int64_t v);
 int64_t mojo_read_type_tag(int64_t addr);
 int64_t mojo_read_type_tag_safe(int64_t addr);
 char *mojo_str(void *obj);  /* Flexible signature for both int and char* */
-/* The compiled generator/coroutine body's untyped-word renderer: int 0 is
- * "0" (mojo_str answers NULL with "None"), a pointer word is its string. */
-char *mojo_str_word(void *obj);
 char *mojo_repr_int(int64_t obj);
 char *mojo_repr_str(char *s);
 char *mojo_repr_str_or_none(char *s);

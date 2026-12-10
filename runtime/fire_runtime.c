@@ -3058,27 +3058,6 @@ int64_t mojo_box_from_bytes(void *b)
     return (int64_t)(uintptr_t)bx;
 }
 
-/* A struct instance in a TAGGED word: kind 'o', bits = the instance pointer. The
- * consumer's class-pattern test and attribute reads go through
- * mojo_box_ptr_word; the box itself is never dereferenced as a struct. */
-int64_t mojo_box_from_ptr(int64_t p)
-{
-    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
-    if (!bx) return p;
-    bx->magic = MOJO_BOX_MAGIC;
-    bx->bits = p;
-    bx->kind = 'o';
-    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
-    return (int64_t)(uintptr_t)bx;
-}
-
-int64_t mojo_box_ptr_word(int64_t w)
-{
-    if (!mojo_is_boxed(w)) return w;
-    MojoBox *bx = (MojoBox *)(intptr_t)w;
-    return bx->kind == 'o' ? bx->bits : w;
-}
-
 /* None in a TAGGED word (a generator that yields None beside values, read by a
  * for loop): the one kind-'n' box, allocated once and shared, so a generator
  * yielding None in a loop does not grow the box registry per yield.
@@ -11057,22 +11036,10 @@ int64_t mojo_dict_slot_boxed(MojoDict *d, char *key)
  * there; the value conversion is the same one the getter above performs.
  * `_dict_lookup` is shared, so a subscript and a `.get` never disagree about
  * which slot a key names. */
-/* The KeyError for a missing key given as TEXT. The text's provenance says
- * which domain it is: a block `_key_is_int_text` recognises is an INTEGER key's
- * spelling (the int-to-key conversion made it), so it stays bare, as CPython's
- * `KeyError: 5` does; any other text is a str key and is repr-quoted, as
- * CPython's `KeyError: 'x'` is. A NULL key is the str-typed None. */
-static void _raise_key_error_text(char *key)
-{
-    if (!key) { mojo_raise_key_error((char *)"None"); return; }
-    if (_key_is_int_text(key)) { mojo_raise_key_error(key); return; }
-    mojo_raise_key_error_str(key);
-}
-
 static _DictSlot *_dict_subscr_slot(MojoDict *d, char *key)
 {
     _DictSlot *sl = _dict_lookup(d, key);
-    if (!sl) _raise_key_error_text(key);
+    if (!sl) mojo_raise_key_error(key);
     return sl;
 }
 
@@ -11591,7 +11558,7 @@ char *mojo_str_format_dict(char *fmt, MojoDict *vals,
         _DictSlot *sl = vals ? _dict_lookup(vals, key) : NULL;
         if (!sl) {
             free(out.buf);
-            mojo_raise_key_error_str(key);
+            mojo_raise_key_error(key);
             return NULL;  /* unreached */
         }
         int64_t v = sl->val, kind = sl->kind;
@@ -12411,7 +12378,7 @@ void mojo_set_remove_int(MojoSet *s, int64_t v)
 
 void mojo_set_remove_str(MojoSet *s, char *v)
 {
-    if (!mojo_set_contains_str(s, v)) _raise_key_error_text(v);
+    if (!mojo_set_contains_str(s, v)) mojo_raise_key_error(v ? v : (char *)"None");
     mojo_set_discard_str(s, v);
 }
 
@@ -13881,7 +13848,7 @@ char *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs)
             free(out);
             if (nlen > 0 && !(q[0] >= '0' && q[0] <= '9')) {
                 char *nm = strndup(q, nlen);
-                mojo_raise_key_error_str(nm);
+                mojo_raise_key_error(nm);
                 free(nm);
             } else {
                 mojo_raise_index_error("Replacement index out of range for positional args tuple");
@@ -14722,28 +14689,6 @@ char *mojo_str(void *obj) {
     /* Treat as small integer and convert */
     snprintf(buffer, sizeof(buffer), "%" PRIdPTR, val);
     return buffer;
-}
-
-char *mojo_str_word(void *obj) {
-    /* The word renderer a compiled generator/coroutine body's f-string and
-     * `%`-format lowering uses for a value whose C type is the untyped
-     * int64_t word. Such a word is EITHER a small int or a pointer-sized
-     * string/box, and mojo_str() already reads both of those.
-     *
-     * The one value it reads WRONG is the int 0: `obj == NULL` answers
-     * "None", because mojo_str's top arm reserves NULL for the None
-     * rendering. In this body model an int64_t word's 0 is not None —
-     * `print()` of the same word compiles to `printf("%lld", ...)` and says
-     * 0, and a None LITERAL is answered "None" by the compiler before this
-     * renderer is reached. So 0 is the integer zero here.
-     *
-     * Without this split, every zero int interpolated into a generator's
-     * f-string printed "None"; a blanket "int64_t means int" change instead
-     * broke the pointer words (a captured `name: String` is passed as its
-     * pointer's bits), so the choice has to be made at RUN time from the
-     * value, as mojo_str does. */
-    if (obj == NULL) return mojo_str_from_int(0);
-    return mojo_str(obj);
 }
 
 char *mojo_repr_int(int64_t obj) {
@@ -17130,32 +17075,14 @@ void mojo_raise_attribute_error(char *attr) {
  * Raised by mojo_str_format_dict on a missing key, matching real Python's
  * dict-keyed %-formatting. */
 
-/* The one KeyError raise: `heap_msg` is the exception's message, owned by the
- * exception from here on. Both spellings below end here, so the tag and the
- * three set-calls cannot drift between them. */
-static void _raise_key_error_owned(char *heap_msg) {
+void mojo_raise_key_error(char *key) {
+    char msg[256];
+    snprintf(msg, sizeof msg, "%s", key ? key : "?");
+    char *heap_msg = strdup(msg);
     mojo_exc_type_set(_MOJO_EXC_TAG_KEYERROR);
     mojo_exc_msg_set(heap_msg);
     mojo_exc_obj_set(heap_msg);
     mojo_raise();
-}
-
-/* The message is `key` AS GIVEN: the caller has already spelled it (an int's
- * decimal, a None, a struct's type name). A str key must go through
- * mojo_raise_key_error_str instead, which is CPython's repr. */
-void mojo_raise_key_error(char *key) {
-    char msg[256];
-    snprintf(msg, sizeof msg, "%s", key ? key : "?");
-    _raise_key_error_owned(strdup(msg));
-}
-
-/* `KeyError` for a missing STR key. CPython's `str(KeyError(k))` is `repr(k)`,
- * so the message is the key quoted and escaped by mojo_repr_str (the same
- * repr() the rest of the runtime uses), with no 256-byte truncation. A NULL
- * key is the str-typed None, whose repr is `None`. */
-void mojo_raise_key_error_str(char *key) {
-    if (!key) { mojo_raise_key_error((char *)"None"); return; }
-    _raise_key_error_owned(mojo_repr_str(key));
 }
 
 /* `NameError: name '<name>' is not defined` -- the same typed mechanism as
@@ -19350,11 +19277,11 @@ int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
  * makes: a frozendict refuses deletion whatever the key, and its TypeError must
  * not be shadowed by a KeyError from a key that happens to be absent. */
 static void _dict_del_k(MojoDict *d, char *key, int64_t keykind) {
-    if (!d) { _raise_key_error_text(key); return; }
+    if (!d) { mojo_raise_key_error(key); return; }
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
     _DictSlot *sl = _dict_lookup_k(d, key, keykind);
-    if (!sl) { _raise_key_error_text(key); return; }
+    if (!sl) { mojo_raise_key_error(key); return; }
     _dict_remove_slot(d, sl);
 }
 

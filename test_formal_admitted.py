@@ -1414,7 +1414,12 @@ AXIOM_CLOSURE = {
     "Refine": (32, 0, 32, 0, 0, 0),
     "Scaffold": (0, 0, 0, 0, 0, 0),
     "Specs": (67, 0, 67, 0, 0, 0),
-    "X86": (175, 2, 172, 0, 1, 0),
+    # 2026-12-10: re-measured by `#print axioms` after the PEP 750 part-2 merge
+    # added `template_new_returns_x86` (the x86-64 Template contract's
+    # consequence, lib/X86.lean): asked and clean +1 — its proof is the
+    # contract's own `res` projection, which reaches only propext/Quot.sound
+    # and no decide site — reaches unchanged.
+    "X86": (176, 2, 173, 0, 1, 0),
     "work": (20, 0, 18, 0, 2, 0),
     # Re-pinned 2026-11-08 to the live `#print axioms` census on this tree
     # (formal-sweep-truth / bug:SUITE_formal_sweep_truth).
