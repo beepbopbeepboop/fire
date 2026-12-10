@@ -744,7 +744,10 @@ def test_link_line_is_the_dylibs_exports():
         #    own registries (`mojo_file_register`, `mojo_file_unregister`,
         #    `mojo_coro_outer_sp`, `mojo_is_registered_interp`): defined in
         #    `fire_runtime.c` for generated code to read, not declared in a
-        #    header, so the function scanner cannot see them.
+        #    header, so the function scanner cannot see them. `mojo_range_truthy`
+        #    is the same class for a second reason: its ONLY declaration is the
+        #    .c's own forward declaration beside the range family (the lazy-range
+        #    work, landed on master 2026-12-10), so no header scan can see it.
         #  * the compiler's C shims that live in the runtime translation unit
         #    (`scan_expr`, `note_list_literal`, `compile_to_gimple`, the
         #    CPython-facing `MojoParser` / `Python` / `PythonObject` /
@@ -769,6 +772,7 @@ def test_link_line_is_the_dylibs_exports():
             'heap_malloc_index', 'heap_malloc_last_result',
             'heap_malloc_results', 'mojo_coro_outer_sp', 'mojo_file_register',
             'mojo_file_unregister', 'mojo_is_registered_interp',
+            'mojo_range_truthy',
             # the compiled path's C shims in the runtime translation unit
             'MojoParser', 'Python', 'PythonObject', 'compile_to_gimple',
             'int64_t_as_unsafe_any_origin', 'note_list_literal', 'scan_expr',

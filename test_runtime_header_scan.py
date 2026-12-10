@@ -812,7 +812,18 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1047),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1054),   # --fix writes the live figure
+    # 1047 -> 1054 (2026-12-10, the lazy-range family, landed on master while
+    # the runtime-link census repair was being landed): SEVEN declarations —
+    # `mojo_range_lazy`, `mojo_range_len`, `mojo_range_get`,
+    # `mojo_is_lazy_range`, `mojo_range_repr`, `mojo_range_contains_words`,
+    # `mojo_range_contains_double_words` — of which SIX are word-shaped (the
+    # seventh takes a `double` parameter; word 569 -> 575, total 1167 ->
+    # 1174). All six are in the core runtime unit, so the dylib exports them
+    # all and the §6 triple moved 569/490/423 -> 575/496/426: three of the six
+    # (`mojo_range_lazy`, `mojo_is_lazy_range`, `mojo_range_contains_words`,
+    # no `void *` parameter) are reachable, the other three take a `void *`
+    # handle (the handle set 67 -> 70). The unexported gap is unchanged at 79.
     # 1041 -> 1047 (2026-12-10, the runtime-link census repair): SIX names over
     # the 1041 figure. FIVE landed on master after that rung without one — the
     # same unledgered-declaration drift this check exists to catch, and what
