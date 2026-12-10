@@ -2483,6 +2483,58 @@ class MojoRaisedException(Exception):
     pass
 
 
+class _BoundExceptionText(str):
+    """The value an `except <builtin> as e:` handler binds in the
+    interpreter: the exception's MESSAGE TEXT, exactly what the compiled
+    path binds (the registered message `char *` with the args list in a
+    header before it — see `mojo_exc_text_new` in runtime/fire_runtime.c
+    and `_emit_except_handler` in mojo/backend_gimple/emit_stmts.py).
+    Subclassing `str` is what makes the two engines agree on every
+    operation a handler body performs on the binding — `len(e)`,
+    `e + "|"`, `e.upper()`, `e[0]`, `e` as a dict key or a `List[String]`
+    element — all of which raised TypeError when this engine bound the
+    raised exception object instead. Equality is textual (the compiled
+    `char *` compares as a string), including against a freshly built
+    exception instance: `e == Error("zero")` answers True here and
+    compiled, where CPython's identity equality answers False. Carries
+    the original exception (`_except_as_bound_text` sets `.args`, the
+    exception's own instance attributes, `.value`/`.code` where the type
+    has them, and `_mojo_exc_orig` for re-raise) so the instance-shaped
+    API a handler legitimately uses keeps working."""
+
+    def __eq__(self, other):
+        if isinstance(other, BaseException):
+            return str.__eq__(self, str(other))
+        return str.__eq__(self, other)
+
+    def __hash__(self):
+        return str.__hash__(self)
+
+
+def _except_as_bound_text(exc):
+    """Build the `_BoundExceptionText` an interpreter handler binds for a
+    real Python exception `exc` (a `MojoRaisedException`-wrapped value
+    binds the raised value itself in `_execute_try_stmt_inner`; this is
+    the other arm). The text is `str(exc)` — the same message the
+    compiled path registers at the raise site — and the exception's own
+    attribute surface rides along in the instance dict: `.args` always,
+    whatever `exc.__dict__` holds (`filename`, `lineno`, `errno`, ...), and
+    the slot attributes CPython exposes as properties rather than
+    instance fields (`StopIteration.value`, `SystemExit.code`), which
+    the compiled path answers from its own slots on an except-as name
+    (`mojo_exc_value_get`, the SystemExit text)."""
+    bound = _BoundExceptionText(str(exc))
+    bound.__dict__['args'] = exc.args
+    bound.__dict__['_mojo_exc_orig'] = exc
+    for _attr, _val in exc.__dict__.items():
+        bound.__dict__[_attr] = _val
+    if isinstance(exc, StopIteration):
+        bound.__dict__['value'] = exc.value
+    if isinstance(exc, SystemExit):
+        bound.__dict__['code'] = exc.code
+    return bound
+
+
 class _LazyImportState:
     """Process-wide state for PEP 810 lazy imports (Python 3.15).
 
@@ -10058,6 +10110,13 @@ class Interpreter:
         if node.value is None:
             raise
         value = self.eval_expr(node.value)
+        # Re-raising a handler-bound name (`except E as e: ... raise e`)
+        # raises the ORIGINAL exception instance the binding was made
+        # from, not its message-text wrapper, so an outer handler still
+        # matches on the real type — the compiled path's `raise e` keeps
+        # the type tag `mojo_exc_type_get` still holds for the same reason.
+        if isinstance(value, _BoundExceptionText):
+            raise value._mojo_exc_orig
         # A real exception CLASS (`raise StopIteration`) is raised the way
         # Python raises it — instantiated and propagated — not stashed as a
         # Mojo value, which left `raise StopIteration` unable to end a
@@ -10138,7 +10197,12 @@ class Interpreter:
         except Exception as e:
             if node.handlers:
                 handled = False
-                bound_value = self._raised_mojo_value if isinstance(e, MojoRaisedException) else e
+                # A MojoRaisedException-wrapped value binds the raised
+                # value itself (a bare string, a user exception instance —
+                # the compiled path binds the same). A real exception
+                # binds its MESSAGE TEXT via _except_as_bound_text, the
+                # compiled path's binding — see _BoundExceptionText.
+                bound_value = self._raised_mojo_value if isinstance(e, MojoRaisedException) else _except_as_bound_text(e)
                 for handler in node.handlers:
                     exc_type = handler.exc_type
                     handler_body = handler.body
