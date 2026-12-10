@@ -52,7 +52,8 @@ class _Mod:
         self.imports: dict = {}      # module ref -> abspath, or '' when external
         self.wildcards: list = []    # abspaths of `from m import *`
         self.submods: dict = {}      # `from pkg import sub`: local name -> abspath of pkg.sub
-        self.ann_names = None        # cache: the annotation names visible in this module (4.2b)
+        self.ann_ready = False       # ann_names is built (an erased None never tests `is None` self-hosted)
+        self.ann_names = {}          # cache: the annotation names visible in this module (4.2b)
 
 
 def _is_text_literal(e) -> bool:
@@ -747,7 +748,7 @@ class _Summarizer:
         and `alias.Class` for each class a module binding `alias` (an `import m as alias` of a
         closure module) makes reachable (4.2b). Built from the imported module's statements,
         so it does not depend on the order the modules are declared in."""
-        if mod.ann_names is not None:
+        if mod.ann_ready:
             return mod.ann_names
         names = {}
         for name in self.class_names:
@@ -764,6 +765,7 @@ class _Summarizer:
                 if isinstance(tst, N.StructDef) and tst.name in self.class_names:
                     names[alias + '.' + tst.name] = tst.name
         mod.ann_names = names
+        mod.ann_ready = True
         return names
 
     def resolve_name(self, path: str, name: str, depth: int = 0):
