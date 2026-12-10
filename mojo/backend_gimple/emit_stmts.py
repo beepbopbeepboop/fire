@@ -8465,7 +8465,7 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     gen._emit_label(bb_ok)
 
 
-def _gen_stmt_TryStmt(gen, node):
+def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
     # See _reset_func's own comment on `_func_used_setjmp` -- this
     # function's body is about to emit a real `setjmp`, so whichever
     # enclosing `__GIMPLE`-tagged emitter (_gen_struct_method /

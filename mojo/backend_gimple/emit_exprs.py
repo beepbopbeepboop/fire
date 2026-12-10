@@ -12443,10 +12443,10 @@ def _lower_dict_literal(gen, node: gimple_ctypes.DictExpr) -> tuple[str, str]:
         # raised this on every input including an empty file and wrote a
         # 0-byte `.ci` at exit 0 — `test_selfhost.py`'s
         # `run_produced_binary` red with no gcc error anywhere.
-        _spread = gimple_exprtypes._dict_literal_spread_operand(key_expr)
-        if _spread is None:
+        if not gimple_exprtypes._is_dict_spread_pair(key_expr):
             _emit_dict_pair_store(gen, t, key_expr, val_expr)
             continue
+        _spread = gimple_exprtypes._dict_literal_spread_operand(key_expr)
         # `mojo_dict_update` re-inserts each live pair under its own
         # keykind/kind, which is what keeps a spread's contents addressable by
         # the same reads a literal store would have made them (the same

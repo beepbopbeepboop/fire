@@ -16972,6 +16972,16 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         # an untyped word and the unpack below was dynamic.
         self._field_elem_types.setdefault('FunctionDef', {})['params'] = 'MojoList *'
         self._field_nested_elem_types.setdefault('FunctionDef', {})['params'] = 'char *'
+        # LambdaExpr.params mirrors FunctionDef.params: each element is a
+        # (pname, default) 2-tuple, a MojoList at the C level. Without the OUTER
+        # element type, `for _pn, _pd in node.params` in _lower_LambdaExpr
+        # (emit_calls.py: the synthetic-param loop, the bound-name walk and the
+        # capture loop) unpacks an untyped word, so the names are garbage on the
+        # self-hosted path: the lambda's own `p` is seen as a free variable and
+        # gets an env struct (`main_lambda_1_env { MojoList * p; }`) and its C
+        # parameter list is mangled (`(main_lambda_1_env * _env, Z( p)`). This is
+        # the inferred mechanism; the table gap itself is certain.
+        self._field_elem_types.setdefault('LambdaExpr', {})['params'] = 'MojoList *'
         self._field_nested_elem_types.setdefault('LambdaExpr', {})['params'] = 'char *'
 
         self.struct_nullable_container_fields['SubscriptExpr'] = {'attrs', 'kw_names'}
