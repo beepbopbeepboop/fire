@@ -4497,6 +4497,21 @@ def _cpx_binary_op(gen, e) -> Ex:
                 [_cpp_instr('decl', f"int64_t _l = (int64_t)(intptr_t)({gen._cpp_expr(e.left)})"),
                  _cpp_instr('return', _cpp_brace_ex('_W', [f"mojo_truthy_word(_l) ? _l : "
                                               f"(int64_t)(intptr_t)(char *)({gen._cpp_expr(e.right)})"], True))])
+    if e.op in ('and', 'or'):
+        # The left operand of `and`/`or` read as an UNTYPED word (a parameter, or
+        # a member read off one) has a kind only the runtime knows: a boxed None
+        # is a NON-ZERO pointer, so the bare `a && b` / `a || b` took `None` for
+        # true. `def it(root, suffix=None)`: `if suffix and not isinstance(suffix,
+        # str):` then ran `mojo_iter_word(None)` and raised "object is not
+        # iterable" (a generator called through a callable parameter with suffix=None).
+        # `_cpp_untyped_word_truth` is the same answer the `not` / `if` / ternary
+        # paths already give such an operand (`mojo_truthy_word`).
+        _and_or_l = gen._cpp_expr(e.left)
+        _and_or_lt = _cpp_untyped_word_truth(gen, e.left, _and_or_l)
+        if _and_or_lt != _and_or_l:
+            return _paren_ex(ex_bin(ex_text(_and_or_lt),
+                                    '&&' if e.op == 'and' else '||',
+                                    ex_text(f"({gen._cpp_expr(e.right)})")))
     if e.op == '%':
         _pf = _cpp_percent_format(gen, e)
         if _pf is not None:
