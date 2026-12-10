@@ -3705,8 +3705,7 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
 test('formal-frame-len', [PY, 'test_formal_frame_len.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_frame_len.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='len() on a frame address is the struct\'s own __len__',
-     disabled='bugs/gate-formal-frame-len.md')
+     desc='len() on a frame address is the struct\'s own __len__')
 # `time`, where a table of expected values would be a table of numbers that
 # were right when it was written: every case is a RELATION against this
 # process's own clock, and the one exact case (ns -> double) is checked against
