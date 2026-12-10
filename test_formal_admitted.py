@@ -216,7 +216,9 @@ ADMITTED_COUNTS = {
                                   # is measuring — the same claim tempfile's
                                   # zero makes, and for the same reason.
     "time": 0,
-    "typing": 0,
+    "types": 33,                  # 29 type objects, get_original_bases,
+                                  # new_class, prepare_class, resolve_bases;
+                                  # every one has a truth row in `TRUTH`
 }
 
 
@@ -1020,6 +1022,138 @@ def _truth_lock(c, tmpdir=None):
                    f"and the admission needs re-measuring")
     bad += _missing(c, "THIS process", "this process")
     return bad
+
+
+# ── the `types` hostmod: 33 contracts, one probe each ────────────────────────
+#
+# Each type-object contract names the type of ONE object CPython makes.  The
+# probe builds that object and asks `type(...) is types.<Name>`, which is the
+# claim "type object for X" measured rather than read.  Each of the four
+# function contracts is checked by the behaviour its text names.
+
+def _types_witnesses() -> dict:
+    """`name -> () -> object`: an object of the type the contract names."""
+    import ctypes
+    import sys
+    import types
+
+    def cell():
+        x = 1
+        return (lambda: x).__closure__[0]
+
+    def capsule():
+        api = ctypes.pythonapi
+        api.PyCapsule_New.restype = ctypes.py_object
+        api.PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                      ctypes.c_void_p]
+        return api.PyCapsule_New(ctypes.c_void_p(1), None, None)
+
+    async def _co():
+        return 0
+
+    class _Slotted:
+        __slots__ = ("a",)
+
+    def traceback():
+        try:
+            1 / 0
+        except ZeroDivisionError as e:
+            return e.__traceback__
+
+    def lazy():
+        ns: dict = {}
+        exec("lazy import json\n", ns)
+        return ns["json"]
+
+    return {
+        "BuiltinFunctionType": lambda: len,
+        "BuiltinMethodType": lambda: [].append,
+        "CapsuleType": capsule,
+        "CellType": cell,
+        "ClassMethodDescriptorType": lambda: dict.__dict__["fromkeys"],
+        "CodeType": lambda: (lambda: 0).__code__,
+        "CoroutineType": lambda: _co(),
+        "DynamicClassAttribute": lambda: types.DynamicClassAttribute(
+            lambda s: 1),
+        "EllipsisType": lambda: ...,
+        "FrameLocalsProxyType": lambda: sys._getframe().f_locals,
+        "FrameType": lambda: sys._getframe(),
+        "FunctionType": lambda: (lambda: 0),
+        "GeneratorType": lambda: (i for i in ()),
+        "GenericAlias": lambda: list[int],
+        "GetSetDescriptorType": lambda: types.FunctionType.__dict__["__code__"],
+        "LambdaType": lambda: (lambda: 0),
+        "LazyImportType": lazy,
+        "MappingProxyType": lambda: int.__dict__,
+        "MemberDescriptorType": lambda: _Slotted.__dict__["a"],
+        "MethodDescriptorType": lambda: str.join,
+        "MethodType": lambda: types.MethodType(lambda s: 0, 1),
+        "MethodWrapperType": lambda: (1).__add__,
+        "ModuleType": lambda: sys,
+        "NoneType": lambda: None,
+        "NotImplementedType": lambda: NotImplemented,
+        "SimpleNamespace": lambda: types.SimpleNamespace(),
+        "TracebackType": traceback,
+        "UnionType": lambda: int | str,
+        "WrapperDescriptorType": lambda: object.__init__,
+    }
+
+
+def _types_function_problems(name: str, c) -> list:
+    """Problems with a `types` function contract, measured against CPython."""
+    import types
+    bad = []
+    if name == "get_original_bases":
+        class _G(list[int]):
+            pass
+        got = types.get_original_bases(_G)
+        if got != (list[int],):
+            bad.append(f"{c.qualified}: get_original_bases returned {got!r}, "
+                       f"not the `__orig_bases__` of the class")
+    elif name == "new_class":
+        k = types.new_class("K", (int,), {}, lambda ns: ns.update(a=1))
+        if not (isinstance(k, type) and k.__name__ == "K"
+                and issubclass(k, int) and k.a == 1):
+            bad.append(f"{c.qualified}: new_class did not build the class "
+                       f"from its bases and namespace hook ({k!r})")
+    elif name == "prepare_class":
+        meta, ns, kwds = types.prepare_class("K", (int,), {})
+        if not (meta is type and isinstance(ns, dict) and kwds == {}):
+            bad.append(f"{c.qualified}: prepare_class returned "
+                       f"{(meta, ns, kwds)!r}, not (type, dict, {{}})")
+    elif name == "resolve_bases":
+        got = types.resolve_bases((list[int], int))
+        if got != (list, int):
+            bad.append(f"{c.qualified}: resolve_bases returned {got!r}, "
+                       f"not (list, int)")
+    else:
+        bad.append(f"{c.qualified}: no function probe is written for {name!r}")
+    return bad
+
+
+def _types_object_problems(name: str, witness, c) -> list:
+    """Problems with a type-object contract: the witness has exactly that type."""
+    import types
+    T = getattr(types, name, None)
+    if not isinstance(T, type):
+        return [f"{c.qualified}: types.{name} is not a type on this CPython "
+                f"({T!r})"]
+    w = witness()
+    if type(w) is not T:
+        return [f"{c.qualified}: an object CPython makes for this contract is "
+                f"{type(w).__name__}, not types.{name}"]
+    if isinstance(w, (types.CoroutineType, types.GeneratorType)):
+        w.close()
+    return []
+
+
+for _name, _witness in _types_witnesses().items():
+    _truth(f"types.{_name}")(
+        lambda c, _n=_name, _w=_witness: _types_object_problems(_n, _w, c))
+for _name in ("get_original_bases", "new_class", "prepare_class",
+              "resolve_bases"):
+    _truth(f"types.{_name}")(
+        lambda c, _n=_name: _types_function_problems(_n, c))
 
 
 # The contracts whose probe needs a scratch file, so they are called with the

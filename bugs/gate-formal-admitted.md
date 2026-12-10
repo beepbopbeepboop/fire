@@ -14,6 +14,70 @@ the finder — registration is the integrator/controller's call.)
 Reproduce: `python3 tools/suite.py formal-admitted` (69s, exit 1;
 `python3 test_formal_admitted.py` directly shows the same 8 FAILs).
 
+## Done when
+
+`python3 test_formal_admitted.py` exits 0 (all 8 groups/tests above PASS, no
+`expect=`/`disabled=` marker), and `python3 tools/suite.py formal-admitted`
+is green. Then delete this doc in that commit and run
+`python3 tools/dangling_doc_refs.py --ratchet`.
+
+## Status
+
+**2026-12-09 (work/bug-gate-formal-admitted): partial, 2 of 8 failures landed.**
+
+Landed:
+
+- **Failure 5 (truth: status 125 not RESERVED) — fixed.** Six hostmods
+  (`fractions`, `heap`, `runtime_helpers`, `sqlite3`, `strings`, `types`) still
+  had the pre-audit one-line `ADMITTED_EXIT_STATUS` docstring. They now carry
+  the corrected wording the audit wrote into `subprocess.mojo` (RESERVED,
+  INSIDE 0..255). Root cause: the 2026-10-04 correction was applied to
+  `subprocess`, `sys`, `threading`, `ctypes`, `asyncio` only.
+- **Failure 2 (no truth row) — partial, the `types` slice.** 33 truth rows
+  for `types.*` added (`_types_witnesses` / `_types_function_problems` in
+  `test_formal_admitted.py`): each type-object contract builds an object of
+  that type and checks `type(w) is types.<Name>` on CPython; the four function
+  contracts are checked by their behaviour. 52 rows total now pass the
+  `truth` group. Still missing: **54 rows**, `asyncio` (3), `heap` (12),
+  `runtime_helpers` (8), `sqlite3` (21), `strings` (10), `fractions` (0 — no
+  work). Test `test_every_contract_has_a_truth_row` still fails on these.
+- **Failure 6 (counts) — partial.** `ADMITTED_COUNTS["types"] = 33` added.
+  Still missing rows: `asyncio` 3, `heap` 12, `runtime_helpers` 8, `sqlite3`
+  21, `strings` 10 (and `fractions` 0).
+- **Dedupe in `formal/hostmods/types.mojo`.** `BuiltinFunctionType` was
+  defined twice (a re-export stub with a dangling comment at the end of the
+  file); the second copy is removed. Declared admitted contracts: 107 → 106.
+  Also removed a duplicated `"typing": 0` key in `ADMITTED_COUNTS`.
+
+Still open (not touched this round):
+
+- **Failure 4 (FORMAL.md §7 says 19; census is 106).** Row 8 of FORMAL.md's
+  table and §7a still name the 2026-10-04 figure and the four-module list.
+  Republish from the census once the counts table is complete, so the numbers
+  are not written twice.
+- **Failure 1 (`subprocess.` value reads not answered).** Needs the
+  `_SUBPROCESS_VALUE_ABSENT` decision for `CalledProcessError`,
+  `CompletedProcess`, `run` or the module-state fix. Not investigated.
+- **Failure 3 (Lean library `Char` literals).** Not investigated. The
+  prime-vs-literal resolution in `formal/admitted.py::lean_code_regions` is
+  still unverified against the file.
+- **Failures 7-8 (`subprocess` and `subprocess-surface` "image did not
+  build").** Not investigated. The DEBUG output shows `_emit_mov_imm` /
+  `getrlimit` lines from the compiled image build, so this is likely a codegen
+  failure in the subprocess image, not a truth-row problem. Investigate
+  separately, with `_run` in `test_formal_admitted.py` as the reproducer.
+
+Next step for the remaining truth rows: the same factory pattern as
+`types`. For `heap`/`runtime_helpers`/`strings` the `_ptr`/`_sb_*` functions are
+byte-level host facts and need a probe against CPython's `ctypes` or
+`sys.getsizeof`-style witnesses, not a type check; read each contract's text
+before writing the probe, since the text is what the probe must confirm.
+
+Pre-existing, unrelated to this round, observed in the same tree:
+`test_formal_hostmods_census.py`'s `status docs cite hoststatus` fails on
+`heap.mojo` and `strings.mojo` (their "Returns 0 on success" wording predates
+this round). Filed as its own doc.
+
 ## The 8 failures (measured 2026-12-09 on HEAD e43cf3e46)
 
 1. `the modelled surface covers what the tree spells` — tree reads
