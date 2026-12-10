@@ -21767,13 +21767,13 @@ def gen_module_impl(self, stmts: list):
           genuinely decidable contributes, so the vote is never won by the
           site that happened to be walked first.
         """
-        if isinstance(a, gimple_ctypes.SetExpr):
+        if isinstance(a, SetExpr):
             return 'MojoSet *'
-        if isinstance(a, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+        if isinstance(a, (ListExpr, TupleExpr)):
             return 'MojoList *'
-        if isinstance(a, gimple_ctypes.DictExpr):
+        if isinstance(a, DictExpr):
             return 'MojoDict *'
-        if isinstance(a, gimple_ctypes.IdentExpr):
+        if isinstance(a, IdentExpr):
             _n = _gmi_as_str(a.name)
             # `it = iter(<list>)` handed to a function is a runtime iterator WORD
             # in the caller (see itcursor), not the list: no container evidence.

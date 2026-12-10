@@ -5587,6 +5587,19 @@ def _lower_out_param_call(gen, node):
     return gen.lower_expr(gimple_ctypes.IdentExpr(_first_tmp))
 
 
+def _literal_body_has_nul(body: str) -> bool:
+    """True when the RAW body of a string literal has an escape that decodes to NUL.
+
+    Matched on the source text (`\\x00`, `\\0`, `\\000`, `\\u0000`, `\\U00000000`,
+    `\\N{NULL}`), never on the decoded value: a NUL-bearing str cannot be held as
+    a C string, so the decoded text is no evidence of anything. A doubled
+    backslash is removed first, so `\\\\x00` (a backslash and `x00`) is not a NUL."""
+    _bare = re.sub(r'\\\\', '', body)
+    if re.search(r'\\(?:x0{2}|u0{4}|U0{8}|N\{NULL\}|0{1,3}(?:[^0-7]|$))', _bare):
+        return True
+    return False
+
+
 def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """The repr()/str() call arm: lower the argument and answer the runtime repr/str of it.
 
@@ -5604,18 +5617,22 @@ def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # the runtime's quoting, which is already exact.
     _rlit = node.args[0]
     if (isinstance(_rlit, gimple_ctypes.StringLiteral)
-            and not getattr(_rlit, 'is_bytes', False)):
+            and not getattr(_rlit, 'is_bytes', False)
+            and _literal_body_has_nul(_as_str(getattr(_rlit, 'value', '')))):
+        # Decided on the RAW body, not the decoded text: a NUL-bearing decoded
+        # str is a truncated C string in the self-hosted binary, so testing it
+        # for a NUL character matched every literal (`'\x00' in s` is True for
+        # any s there) and every `repr("...")` was folded into a constant.
         _rtxt = decode_c_escapes(_as_str(getattr(_rlit, 'value', '')))
-        if '\x00' in _rtxt:
-            # `_c_escape` must NOT see the repr's own backslashes: it
-            # turns a raw NUL into a C octal escape, and the string then
-            # ends at that NUL again (`repr("\x00")` printed `'`). The
-            # repr text keeps the two characters `\` `x`, so the
-            # backslash is doubled for the C source first.
-            _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
-            return 'char *', gen._new_val(
-                'char *', gen._intern_string(
-                    gimple_ctypes._c_escape(_rtext)))
+        # `_c_escape` must NOT see the repr's own backslashes: it
+        # turns a raw NUL into a C octal escape, and the string then
+        # ends at that NUL again (`repr("\x00")` printed `'`). The
+        # repr text keeps the two characters `\` `x`, so the
+        # backslash is doubled for the C source first.
+        _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
+        return 'char *', gen._new_val(
+            'char *', gen._intern_string(
+                gimple_ctypes._c_escape(_rtext)))
     rat, rav = gen.lower_expr(node.args[0])
     # The operand NODE as well as its lowered type: a bool's C type here
     # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
@@ -9254,7 +9271,7 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     Returns the keys value, or the literal text 'NULL' when there is no
     `key=` to apply — which is how both callers spell "no keys".
     """
-    if key_expr is None:
+    if not key_expr:
         return 'NULL'
     # Bind each element to a real local and lower a synthesized
     # `key(<element>)` CALL through the ordinary call path, rather than
@@ -9598,10 +9615,15 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # differently depending on which backend handled it.
     kwargs = getattr(node, 'kwargs', []) or []
     key_expr = None
+    # A bool flag, not `key_expr is not None`: in the self-hosted binary an
+    # object-typed None is the erased word 0, so `is not None` on it lies
+    # and `sorted(x, reverse=True)` built a key loop calling a null key.
+    has_key = False
     reverse = False
     for _k, _v in kwargs:
         if _k == 'key':
             key_expr = _v
+            has_key = True
         elif _k == 'reverse':
             # `reverse=<anything truthy>`; only a literal False/0 is
             # statically decidable, and anything else is treated as True
@@ -9618,7 +9640,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # the self-hosted compiler's own string-pool registration
     # (`module_gen`, sorted by pool NAME) came out in dict-key order and every
     # stage2 `.ci` differed from stage1's in that constructor.
-    if keyed and (key_expr is not None or reverse):
+    if keyed and (has_key or reverse):
         return _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse)
     # sorted(dict.items()) — a list of (key, value) tuples sorted by key.
     # Without this, mojo_sorted's int64-payload sort orders the tuple
@@ -18337,7 +18359,7 @@ def _lower_slice_bounds(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
     — shared by _lower_slice (read a sub-range) and the DelStmt lowering
     for `del container[a:b]` (remove a sub-range in place), since both
     need the identical bound normalization."""
-    if node.start is not None:
+    if node.start:
         _st, sv = gen.lower_expr(node.start)
         # Use the REAL type lower_expr just gave `sv`, not _quick_type's
         # static estimate — _quick_type(IntLiteral) always guesses
@@ -18358,7 +18380,7 @@ def _lower_slice_bounds(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         start_v = gen._to_int64(_st, sv)
     else:
         start_v = '0'
-    if node.stop is not None:
+    if node.stop:
         _et, ev = gen.lower_expr(node.stop)
         stop_v = gen._to_int64(_et, ev)
     else:
@@ -18389,7 +18411,7 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
         return
     bounds = []
     for part in (node.start, node.stop, node.step):
-        if part is None:
+        if not part:
             bounds.append(None)
         elif isinstance(part, gimple_ctypes.IntLiteral):
             bounds.append(part.value)
@@ -18453,7 +18475,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         return 'MojoStr *', t
 
     if gimple_ctypes.TypeLattice.is_bytes(ot):
-        if node.step is not None:
+        if node.step:
             _kt, kv = gen.lower_expr(node.step)
             step_v = gen._to_int64(_kt, kv)
         else:
@@ -18471,14 +18493,14 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         _emit_slice_step_zero_check(gen, step_v)
         # Omitted start: pass the OMITTED sentinel (not 0) so mojo_bytes_slice
         # can pick the right endpoint for a negative step (`b[::-1]`).
-        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if node.start is None else start_v
+        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if not node.start else start_v
         t = gen._rt_call('MojoBytes *', 'mojo_bytes_slice', [f"{ov}", f"{bstart_v}", f"{stop_v}", step_v])
         return 'MojoBytes *', t
 
     if gimple_ctypes.TypeLattice.is_memoryview(ot):
         # mv[a:b] -> a sub-view into the SAME buffer (no copy). Step not
         # supported for a non-contiguous view; sentinel start like bytes.
-        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if node.start is None else start_v
+        bstart_v = 'MOJO_SLICE_STOP_OMITTED' if not node.start else start_v
         t = gen._rt_call('MojoMemoryView *', 'mojo_memoryview_slice', [f"{ov}", f"{bstart_v}", f"{stop_v}", '1'])
         return 'MojoMemoryView *', t
 
@@ -18497,19 +18519,19 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         # has_* flags tell the runtime which bounds were omitted —
         # _lower_slice_bounds's defaults (0 start / STOP_OMITTED stop) are
         # ignored when the flag is 0.
-        if node.step is not None:
+        if node.step:
             _kt, kv = gen.lower_expr(node.step)
             step_v = gen._to_int64(_kt, kv)
             _stepv = _emit_slice_step_zero_check(gen, step_v)
-            _hs = '0' if node.start is None else '1'
-            _he = '0' if node.stop is None else '1'
+            _hs = '0' if not node.start else '1'
+            _he = '0' if not node.stop else '1'
             # Materialize the bounds: a cast expression (what `_to_int64`
             # returns for a narrower word) is not a valid raw-GIMPLE call
             # argument.
             _ovv = gen._new_val('MojoList *', ov)
             _sv = gen._new_val('int64_t', start_v)
             _ev = (gen._new_val('int64_t', stop_v)
-                   if node.stop is not None else '0')
+                   if node.stop else '0')
             t = gen._rt_call('MojoList *', 'mojo_list_slice_step', [_ovv, f"{_hs}", _sv, f"{_he}", f"{_ev}", f"{_stepv}"])
         else:
             t = gen._rt_call('MojoList *', 'mojo_list_slice', [f"{ov}", f"{start_v}", f"{stop_v}"])
@@ -18539,7 +18561,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         new_data = gen._cast('char *', new_data_i)
         build.assign(gen, f'{t}->_data', f'{new_data}')
         old_len = gen._new_val('int64_t', f"{ov}->_len")
-        if node.stop is not None:
+        if node.stop:
             # GIMPLE strict mode: a bare literal stop bound (e.g. `[:0]`)
             # comes back from _to_int64 uncast (its _ensure_local fast path
             # treats a bare digit as "already fine"), so re-cast defensively
@@ -18556,14 +18578,14 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_cstr(ot):
         # A spelled step (`s[::2]`, `s[::-1]`) keeps its step: the step-less
         # helper below answered the whole string for both.
-        if node.step is not None:
+        if node.step:
             _kt, kv = gen.lower_expr(node.step)
             _stepv = _emit_slice_step_zero_check(gen, gen._to_int64(_kt, kv))
-            _hs = '0' if node.start is None else '1'
-            _he = '0' if node.stop is None else '1'
+            _hs = '0' if not node.start else '1'
+            _he = '0' if not node.stop else '1'
             _sv = gen._new_val('int64_t', start_v)
             _ev = (gen._new_val('int64_t', stop_v)
-                   if node.stop is not None else '0')
+                   if node.stop else '0')
             t = gen._rt_call('char *', 'mojo_cstr_slice_step',
                              [f"{ov}", f"{_hs}", _sv, f"{_he}", f"{_ev}", f"{_stepv}"])
             return 'char *', t

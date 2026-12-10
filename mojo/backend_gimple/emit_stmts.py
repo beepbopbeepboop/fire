@@ -3732,7 +3732,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _rhs_b = gen._rt_call('MojoBytes *', 'mojo_bytes_from_list', [f"{v}"])
             else:
                 _rhs_b = gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(vtype, v))
-            if stgt.step is None:
+            if not stgt.step:
                 start_v, stop_v = gen._lower_slice_bounds(stgt)
                 gen._rt_void('mojo_bytearray_splice', [f"{obj_v}", f"{start_v}", f"{stop_v}", f"{_rhs_b}"])
                 return
@@ -3744,7 +3744,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # Python too (splices in the dict's keys) — DESIGN.html R1/R5,
         # shares _materialize_as_list with the tuple/list-unpack targets.
         rhs = gen._materialize_as_list(vtype, v)
-        if stgt.step is None:
+        if not stgt.step:
             # `x[:] = y` / `x[a:b] = y` — a real element-shifting splice
             # (delete [start:stop), insert y's elements at start, grow or
             # shrink). Shares `_lower_slice_bounds` (and thus the exact
@@ -3770,13 +3770,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # matters for the sign of `k` (Python's slice.indices rules).
             step_t, step_v = gen.lower_expr(stgt.step)
             step64 = gen._to_int64(step_t, step_v)
-            if stgt.start is not None:
+            if stgt.start:
                 st_t, st_v = gen.lower_expr(stgt.start)
                 start64 = gen._to_int64(st_t, st_v)
                 has_start = '1'
             else:
                 start64, has_start = '0', '0'
-            if stgt.stop is not None:
+            if stgt.stop:
                 sp_t, sp_v = gen.lower_expr(stgt.stop)
                 stop64 = gen._to_int64(sp_t, sp_v)
                 has_stop = '1'
