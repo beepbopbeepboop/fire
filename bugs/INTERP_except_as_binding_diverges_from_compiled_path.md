@@ -90,3 +90,26 @@ an answer is a design call:
 3. Pin with the chosen engine's test next to
    `test_caught_exception_prints_its_message` in `test_gimple_runner.py`
    (compiled) / the oracle (both).
+## Status (2026-12-10): decision input from ground truth
+
+Re-run on master: the repro still diverges (compiled prints `zero`, `4`;
+interpreter prints `zero` then `TypeError: object of type 'MojoError' has no
+len()`). No code changed.
+
+New evidence for the decision, from the real Mojo compiler (`tools/mojo`):
+the `except ... as e` form does not parse in real Mojo (`expected ':' after
+'except'`). With the `except e:` form, real Mojo binds `e` as `Error`, and
+`len(e)` is rejected: `Error` does not conform to `Sized` or `SizedRaising`.
+So real Mojo matches the interpreter's instance binding, and the compiled
+path's message-text binding (`len(e) + 100` in
+`gimple_handler_return_with_finally_repeated_calls`) is a deviation from
+Mojo, not just from CPython. Option 2 (compiled path binds the `Error`
+object, with `str(e)` as the message API) is the Mojo-faithful reading. It
+still needs an owner call because it breaks the tests and any stdlib code
+that does `len(e)` or string ops on the binding.
+
+Next step once decided: option 2 changes the compiled binding site
+(`mojo/backend_gimple/emit_stmts.py`, `was_except_as_char` ~8076). Then add the
+oracle cases from Next step 2 and pin with
+`test_caught_exception_prints_its_message` (rewritten to the Error-object
+behaviour).
