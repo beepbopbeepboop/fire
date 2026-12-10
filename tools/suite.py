@@ -1800,7 +1800,11 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
      # `exec_budget.py` is imported by the test file, so it belongs in the key:
      # without it, raising a budget replays a recorded PASS and the change never
      # runs. The runner's cache is content-addressed over exactly `extra`.
-     extra=['test_runner.py', 'exec_budget.py', 'myinterpreter.py', 'fire.py',
+     # `tools/procrun.py` joined the key with `run_program`'s tree kill (the
+     # 2026-12-09 CPU-bound run); a change to the kill or the `ps` walk there
+     # changes what this job exercises, so it is an input too.
+     extra=['test_runner.py', 'exec_budget.py', 'tools/procrun.py',
+            'myinterpreter.py', 'fire.py',
             'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
      desc='compile-and-execute runner over a hand-written corpus')
 # `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
