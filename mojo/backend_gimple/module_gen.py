@@ -2464,9 +2464,11 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                     if pname == 'self':
                         ct = f"{sd.name} *"
                     elif _ann_absent(ptype) and hasattr(self, '_inferred_param_types'):
-                        if method_full_name in self._inferred_param_types and pname in self._inferred_param_types[method_full_name]:
-                            ct = self._inferred_param_types[method_full_name][pname]
-                        else:
+                        # A blank entry is absent here too: the same `int64_t`
+                        # fallback as a missing one, so the prototype agrees
+                        # with the definition's `_signature_ctypes` answer.
+                        ct = _ipt_get(self, method_full_name, pname)
+                        if not ct:
                             ct = 'int64_t'
                     else:
                         ct = self._resolve_type(ptype)
@@ -4374,19 +4376,11 @@ def _module_class_attr_global_stores(gen, cls):
 
 
 def _ipt_get(gen, fn_name, pname) -> str:
-    """`gen._inferred_param_types[fn_name][pname]`, or `''` when either level is absent.
+    """`gen._inferred_param_types[fn_name][pname]`, or `''` when the entry is absent or blank.
 
-    Presence tests, not `.get(fn, {}).get(pname)`: in the compiled compiler an untyped `.get()` miss is
-    the truthy shared None box, so `cur is None` was never true and a parameter's first observation
-    (`mk(v)` forwarding `v` to a constructor) was never recorded."""
-    _f: str = _as_str(fn_name)
-    _p: str = _as_str(pname)
-    if _f not in gen._inferred_param_types:
-        return ''
-    _tbl: dict = _as_dict(gen._inferred_param_types[_f])
-    if _p not in _tbl:
-        return ''
-    return _as_str(_tbl[_p])
+    Delegates to `funcs_shared._inferred_param_entry`, the one absence rule the signature readers
+    share, so a blank entry is never returned as a C type (see that function's docstring)."""
+    return funcs_shared._inferred_param_entry(gen, _as_str(fn_name), _as_str(pname))
 
 
 def _ctor_param_evidence(gen, struct_name, param, xf_own) -> str:
