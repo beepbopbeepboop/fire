@@ -42,3 +42,19 @@ interpreter's. Run with:
     python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py
 
 It must exit 0 on a Linux host.
+
+## Status
+
+- 2026-12-10 (worker bug-formal-elf-runtime-not-built-part4): BLOCKED, nothing landed.
+  - Prerequisites are not on master. `formal/build.py::runtime_library` still has
+    the `fmt != "macho"` gate (~line 22224) and `_runtime_library_for` still prints
+    the `DEBUG _runtime_library_for:` lines (~22348-22406). The part2 and part3
+    branches (`work/bug-formal-elf-runtime-not-built-part2`, `...-part3`) hold that
+    work (`74b34f946`, `da6657530`, and the part2 commits) and were filed as
+    "cannot land (conflicts with master)" in `bugs/LAND-formal-elf-runtime-not-built-part{2,3}.md`.
+  - The Done-when test must exit 0 on a Linux host, and it runs an x86_64 ELF image.
+    The worker host is darwin/arm64 with no Linux runner, no docker, no qemu, no
+    `ld.lld` and no x86_64 ELF cross toolchain, so the run step cannot be verified here.
+  - Next step: land (or adapt) parts 2 and 3 first, then on a Linux host add
+    `test_formal_elf_runtime_bind.py` as specified above and run it. Nothing in
+    this doc's Done-when test should be written against darwin, where it can only skip.

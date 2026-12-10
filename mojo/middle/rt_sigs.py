@@ -860,7 +860,6 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_raise_file_not_found': ['void', 'char *'],
     'mojo_raise_index_error': ['void', 'char *'],
     'mojo_raise_key_error': ['void', 'char *'],
-    'mojo_raise_key_error_str': ['void', 'char *'],
     'mojo_raise_lookup_error': ['void', 'char *'],
     'mojo_raise_name_error': ['void', 'char *'],
     'mojo_raise_not_implemented': ['void', 'char *'],

@@ -63,19 +63,7 @@ def _callee_leaf(func):
 
 
 def _walk(root):
-    """Every AST node under `root` (lists, tuples and dicts included), as a
-    list.
-
-    Deliberately NOT a generator, for the reason `mojo/middle/coro.py`'s
-    identically-named `_walk` gives in its own docstring: a `yield` function
-    compiles to a real stack-switching coroutine in this codegen, and a
-    `mojo_raise()` longjmp from elsewhere in this compiler's pipeline while
-    the walk is mid-iteration crosses that coroutine's fiber stack --
-    undefined behavior (and, measured here, the bare-name generator entry
-    also captured `cross_module`'s `_coro._walk(s, True)` calls, whose
-    `_walk` is coro's plain list-returning function). The sole caller fully
-    consumes the result, so building the list up front loses nothing."""
-    out = []
+    """Every AST node under `root` (lists, tuples and dicts included)."""
     stack = [root]
     while stack:
         x = stack.pop()
@@ -88,11 +76,10 @@ def _walk(root):
         d = getattr(x, '__dict__', None)
         if d is None or isinstance(x, type):
             continue
-        out.append(x)
+        yield x
         for v in d.values():
             if isinstance(v, (list, tuple, dict)) or hasattr(v, '__dict__'):
                 stack.append(v)
-    return out
 
 
 def _descriptor_imports(stmts):
@@ -188,14 +175,11 @@ def nvidia_compile_info_refusals(stmts):
         if _callee_leaf(node.obj) != 'compile_info':
             continue
         pairs = _bracket_pairs(node)
-        # A vendor STRING, '' when the call names no NVIDIA descriptor: the compiled compiler
-        # cannot hold "a pair or None" in one local (a container joined with a null word).
-        vendor = ''
+        target = None
         for nm, val in pairs:
             if nm == 'target':
-                _tgt = _target_of(val, imported)
-                vendor = _tgt[0] if _tgt is not None else ''
-        if vendor != 'nvidia':
+                target = _target_of(val, imported)
+        if target is None or target[0] != 'nvidia':
             continue
         name = _kernel_name(pairs)
         if name is not None and name in kernels:
