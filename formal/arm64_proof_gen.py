@@ -10805,8 +10805,12 @@ def _unmodelled_instruction(word: int):
             _sf = (word >> 31) & 0x1
             _opts = ("UXTB", "UXTH", "UXTW", "UXTX",
                      "SXTB", "SXTH", "SXTW", "SXTX")
-            _dec = ("32-bit, " if _sf == 0 else "")
-            _dec = _dec + f"option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
+            # The width is stated for BOTH sf values: the paragraph above says
+            # "64-bit only" in prose, which is the class's modelled width, not
+            # this word's, so a 64-bit refusal that omitted it would be named
+            # by no field of its own.
+            _width = "32-bit" if _sf == 0 else "64-bit"
+            _dec = f"{_width}, option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
             return (which,
                     "A64's EXTENDED-register `ADD`/`SUB` — bits 28..24 = 01011 with "
                     "bit 21 set — which is where the architecture keeps the SP "

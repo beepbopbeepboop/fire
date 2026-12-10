@@ -2260,6 +2260,52 @@ the text; it does not find out whether any word can arrive there.  So:
                 self.assertEqual(name, want_name)
                 self.assertIn(want_decode, why)
 
+    def test_extend_census_names_every_refused_option(self):
+        """Every (sf, option) word of the extended-register class is either
+        claimed by the step table or refused with its own sf and option named.
+
+        The census of arm64 instruction-coverage part 4. The modelled set is
+        derived from `_STEP_CONDS` (the table itself, not a hard-coded list),
+        so a row added later without a census update changes the expected set
+        and fails here. A refused word whose message does not state its width
+        ("32-bit" / "64-bit") and its option ("option=ooo (NAME)") is a failure.
+        """
+        import formal.arm64_proof_gen as G
+        opt_names = ("UXTB", "UXTH", "UXTW", "UXTX",
+                     "SXTB", "SXTH", "SXTW", "SXTX")
+        # Rn=1, Rd=0, imm3=0: the class bits (21 set, 28..24 = 01011) with the
+        # option field and sf left free.
+        bases = {"add": 0x0b200000, "sub": 0x4b200000, "subs": 0x6b200000}
+        modelled = set()
+        for sf in (0, 1):
+            for opt in range(8):
+                for op, base in bases.items():
+                    word = (base | (sf << 31) | (opt << 13) | (1 << 5))
+                    with self.subTest(op=op, sf=sf, option=opt):
+                        # The class predicate the refusal arm itself uses.
+                        self.assertEqual((word >> 21) & 0x7, 0x1)
+                        self.assertEqual((word >> 24) & 0x1f, 0x0b)
+                        claimed = any(
+                            m is not None and (word & m) == b
+                            for m, b in G._STEP_CONDS)
+                        if claimed:
+                            modelled.add((sf, opt))
+                            continue
+                        name, why = G._unmodelled_instruction(word)
+                        self.assertIn(name, {"ADD extended", "SUB extended",
+                                             "SUBS/CMP extended"})
+                        width = "64-bit" if sf == 1 else "32-bit"
+                        self.assertIn(
+                            f"{width}, option={opt:03b} ({opt_names[opt]})", why,
+                            f"0x{word:08x} ({op} sf={sf} option={opt:03b}) is "
+                            f"refused as {name!r}, but its message does not state "
+                            f"its own width and option: {why[:120]!r}")
+        # Non-vacuous: the table does claim at least one word of the class,
+        # and the 64-bit UXTX one is it.
+        self.assertIn((1, 3), modelled,
+                      "the step table claims no 64-bit UXTX word; the census "
+                      "would pass vacuously")
+
     def test_blr_is_named_not_unnamed(self):
         import formal.arm64 as A
         import formal.arm64_proof_gen as G
