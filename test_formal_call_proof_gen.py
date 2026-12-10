@@ -95,6 +95,11 @@ PROGRAMS = {
         "TWO out-of-image calls in a straight line: the theorem halts at the "
         "first and the second is past the model's boundary, so one halt "
         "address is enough (the count is not the gap)"),
+    "uncalled_helper_call": (
+        "def main(n) -> Int:\n    return n + 1\n\n"
+        "def helper(n) -> Int:\n    print(1)\n    return n\n",
+        "a call in a helper the entry never calls must not become the halt "
+        "address: the opaque-call scan is the entry FUNCTION's extent"),
     "no_params": ("def seven():\n    return 7\n",
                   "a function with no parameters must not be given one"),
 }
@@ -5210,6 +5215,28 @@ class TestCallProofs(unittest.TestCase):
         # Each call is still a machine-checked BL step, not an assumption.
         self.assertRegex(text, r"theorem extern_printf_step_0\b")
         self.assertRegex(text, r"theorem extern_printf_step_1\b")
+
+    def test_a_call_in_an_uncalled_helper_is_not_the_boundary(self):
+        """The opaque-call scan stops at the entry function's own extent.
+
+        `_unfollowable_calls` with no end runs to the image's LAST `RET`, so a
+        call in a helper the entry never calls used to become the halt address:
+        the theorem claimed the run reaches a block the entry cannot reach, and
+        `_reached_without_a_condition` refused the whole program (measured as
+        "behind a CONDITIONAL" for a helper's unconditional `print`).  The
+        entry's extent is the next FUNCTION label above its own, so a call
+        outside it is not the program's boundary at all and the function keeps
+        the theorem about what it returns.
+        """
+        p = self.proofs["uncalled_helper_call"]
+        self.assertIsNotNone(p, self.errors["uncalled_helper_call"])
+        text = open(p).read()
+        self.assertNotIn("reaches_call_at_", text,
+                         "a helper's call became the entry's halt address")
+        self.assertNotIn("CALL BOUNDARY", text)
+        self.assertIn("theorem main_compiles_correctly_universal", text,
+                      "the entry calls nothing out of the image, so the "
+                      "theorem must be about what it returns")
 
     def test_the_extern_call_states_what_the_model_supports(self):
         p = self.proofs["print"]

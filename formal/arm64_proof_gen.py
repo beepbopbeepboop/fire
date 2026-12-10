@@ -10393,8 +10393,9 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
     The list exists because an image can carry several.  The walk discharges an
     out-of-image call by HALTING at it (`exit_at`), and it halts only on the
     path whose last instruction sits immediately before that one address — so
-    the caller takes the FIRST opaque entry here as the halt (the list is in
-    address order) and names the rest in the boundary note it emits.  A call
+    the caller takes the FIRST opaque entry inside the entry function as the
+    halt (the list is in address order, and the caller filters it to the entry's
+    extent) and names the rest in the boundary note it emits.  A call
     after the first is unreachable in the model by construction, and the
     theorem's claim is the first call's reachability, so no second exit address
     is needed; what a second call does still need is a proper statement, which
@@ -17801,7 +17802,31 @@ def generate_arm64_proof(prog, code, info) -> str:
     # function up to the call", not "and returns the model".  `_opaque_call_
     # boundary` finds the first such call; when there is one, the halt address
     # is that call and the terminal proposition is the reachability of it.
-    _calls = _unfollowable_calls(code, base_addr, func_entry_addr, None)
+    #
+    # **The halt candidates are the ENTRY FUNCTION's extent, not every `RET`
+    # after it.**  `_unfollowable_calls` classifies against the IMAGE's extent
+    # on purpose (`_bl_is_same_image_call` calls a `BL` to a later function of
+    # this image "intralocal", and that distinction is what lets the same-image
+    # walk follow it), so the scan still runs to the image's last `RET` and the
+    # filter below keeps only the calls INSIDE the entry.  Filtering the scan
+    # instead — passing the entry's end as `func_end` — reclassified every
+    # same-image callee laid out after the entry as an out-of-image call
+    # (measured: `same_image_leaf` and `two_leaf_callees` refused).
+    #
+    # The filter is what keeps a call in a helper the entry never calls from
+    # becoming the halt address: the theorem would claim reachability of code
+    # the entry cannot reach, which `_reached_without_a_condition` refuses (or,
+    # for a block the walk would accept, states a false premise).  The entry's
+    # extent is the next FUNCTION label above its own — the same boundary
+    # `_gen_template_post_extern_chains` uses; `main_sf1_ok`-shaped labels are
+    # inside the entry, which is why the list is function labels, not every
+    # label.  An out-of-image call in a same-image callee is not lost by the
+    # filter: `_same_image_call_plan` refuses such a callee by name before this
+    # point ("it calls OUT of the image at …"), so no proof reaches here with
+    # one.
+    _calls = [c for c in _unfollowable_calls(code, base_addr, func_entry_addr,
+                                             None)
+              if c["pc"] < _tpl_func_end]
     # A call OUT OF THE IMAGE is what changes what the theorem can say; a call
     # into another function of the SAME image is not, because the model has
     # every byte of the callee and steps it.  The two were one list, and the
@@ -18122,8 +18147,9 @@ def generate_arm64_proof(prog, code, info) -> str:
                                if c["pc"] != _opaque["pc"])
             _opaque_note += (
                 f"\n"
-                f"/- THE OTHER OUT-OF-IMAGE CALLS.  This image calls out of it "
-                f"{n_opaque} times (`BL`s at {_all_at}); the theorem\n"
+                f"/- THE OTHER OUT-OF-IMAGE CALLS.  The entry's own code calls "
+                f"out of the image {n_opaque} times (`BL`s at {_all_at}); the "
+                f"theorem\n"
                 f"  below is about {_opaque['pc']:#x}, the FIRST of them, and "
                 f"that is the whole of\n"
                 f"  what one halt address claims.  The later call(s) -- "
