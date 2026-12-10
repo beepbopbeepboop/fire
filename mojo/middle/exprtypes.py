@@ -1373,24 +1373,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 # function — an undecodable C declaration, refused only as
                 # a g++ syntax error).
                 return 'int64_t'
-            _ct = known[e.func.name]
-            if _is_known_struct_ptr_ctype(_ct, known_structs):
-                # An INSTANCE call (`d(foo)` on a `Dec *` local): the
-                # value is `__call__`'s return, exactly as the
-                # MemberExpr-method branch below types `d.__call__(foo)`
-                # and the SubscriptExpr branch types `obj[k]` by
-                # `__getitem__` — never the receiver's own type, which
-                # typed `decorated = d(foo)` as `Dec *` and refused the
-                # later await of the returned closure. Unresolvable
-                # here (no method-return registry, or no `__call__`
-                # return recorded): None, the conservative answer this
-                # function documents, not a guess.
-                if method_return_types is not None:
-                    _rt = method_return_types.get(f'{_base_ctype(_ct)}___call__')
-                    if TypeLattice.is_py_scalar(_rt) or _is_known_struct_ptr_ctype(_rt, known_structs):
-                        return _rt
-                return None
-            return _ct
+            return known[e.func.name]
         if fn_return_types is not None:
             _frt = fn_return_types.get(e.func.name)
             if isinstance(_frt, str) and (TypeLattice.is_boxable(_frt) or (TypeLattice.ends_in_star(_frt) and known_structs is not None and (_base_ctype(_frt) in known_structs))):

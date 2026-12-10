@@ -1922,19 +1922,6 @@ def _cpp_expr_static_ctype(gen, e):
             _rt = gen.func_return_types.get(gen._struct_method_csym(_rs, e.func.member, ''))
             if (gimple_ctypes.TypeLattice.is_word_value(_rt) or gimple_ctypes.TypeLattice.is_bool(_rt)):
                 return _rt
-    if (isinstance(e, gimple_ctypes.CallExpr) and isinstance(e.func, gimple_ctypes.IdentExpr)):
-        # An INSTANCE call (`d(args)` on a struct-pointer local — the
-        # `d(foo)` spelling of `d.__call__(foo)`): its static type is
-        # `__call__`'s registered return type, exactly as the
-        # MemberExpr arm above answers for the method spelling. A bare
-        # struct NAME (`Dec(...)`) is a constructor, not an instance:
-        # `_cpp_struct_ptr_local` answers only for a declared local.
-        _rs = (getattr(gen, '_cpp_gen_self_struct', None) if e.func.name == 'self' else None) \
-            or gen._cpp_struct_ptr_local(e.func.name)
-        if _rs and '__call__' in gen._struct_method_names.get(_rs, ()):
-            _rt = gen.func_return_types.get(gen._struct_method_csym(_rs, '__call__', ''))
-            if (gimple_ctypes.TypeLattice.is_word_value(_rt) or gimple_ctypes.TypeLattice.is_bool(_rt)):
-                return _rt
     if isinstance(e, gimple_ctypes.CallExpr) and isinstance(e.func, gimple_ctypes.MemberExpr):
         if e.func.member in ('strip', 'lstrip', 'rstrip', 'lower', 'upper',
                              'replace', 'partition', 'rpartition'):
@@ -2285,39 +2272,25 @@ def _cpp_method_call_returns_closure(gen, call) -> bool:
     `<Struct> *` type of a local otherwise. Resolution goes through
     `_closure_returning_methods` (built whole-module at gen init, static
     and class methods included); an unresolvable receiver is simply not
-    a closure return, the conservative default.
-
-    The instance-call spelling `obj(...)` is the same call as
-    `obj.__call__(...)` (contextlib's decorator application `d(func)`),
-    so an IdentExpr callee resolves exactly as the MemberExpr spelling
-    with member `__call__` — through the local's declared struct type
-    (or `self`'s unit struct), never through a bare struct NAME, which
-    is a constructor call, not an instance call."""
+    a closure return, the conservative default."""
     _func = getattr(call, 'func', None)
-    if isinstance(_func, gimple_ctypes.MemberExpr):
-        _member = _func.member
-        _obj = _func.obj
-        _instance_spelling = False
-    elif isinstance(_func, gimple_ctypes.IdentExpr):
-        _member = '__call__'
-        _obj = _func
-        _instance_spelling = True
-    else:
+    if not isinstance(_func, gimple_ctypes.MemberExpr):
         return False
+    _obj = _func.obj
     if not isinstance(_obj, gimple_ctypes.IdentExpr):
         return False
     _struct = None
-    if not _instance_spelling and _obj.name in getattr(gen, 'struct_field_types', ()):
+    if _obj.name in getattr(gen, 'struct_field_types', ()):
         _struct = _obj.name
     elif _obj.name == 'self' and getattr(gen, '_cpp_gen_self_struct', None):
         _struct = gen._cpp_gen_self_struct
     else:
         _ct = (getattr(gen, '_cpp_declared', None) or {}).get(_obj.name)
-        if _ct and gimple_ctypes.TypeLattice.ends_in_star(_ct) and gimple_ctypes._base_ctype(_ct) in getattr(gen, 'struct_field_types', ()):
-            _struct = gimple_ctypes._base_ctype(_ct)
+        if _ct and gimple_ctypes.TypeLattice.ends_in_star(_ct) and _ct[:-2] in getattr(gen, 'struct_field_types', ()):
+            _struct = _ct[:-2]
     if _struct is None:
         return False
-    return (_struct, _member) in (getattr(gen, '_closure_returning_methods', None) or {})
+    return (_struct, _func.member) in (getattr(gen, '_closure_returning_methods', None) or {})
 
 
 def _cpp_assign_cast_type(gen, val):
@@ -6883,38 +6856,6 @@ def _cpx_call_ident(gen, e) -> Ex:
                 or _cpp_is_callable_ctype(_dcall)):
             cpp_fname = gen._cpp_kw_param_renames.get(fname, fname)
             return _cpp_call_ex(cpp_fname, args)
-    # A call through a struct-ptr LOCAL's `__call__` method — `d(foo)`
-    # after `d = Dec()`, the instance-call spelling of
-    # `d.__call__(foo)` (contextlib's `AsyncContextDecorator` shape:
-    # applying a decorator inside an async body). The emission is the
-    # struct-pointer-local method-call arm's (`_cpx_call_member`'s
-    # `<local>.<method>(...)` case) verbatim, with '__call__' as the
-    # member: same `_struct_method_csym` symbol, same refs/padding, so
-    # the two spellings cannot drift. A `__call__` that is a compiled
-    # GENERATOR method is excluded — it needs coroutine construction,
-    # not an ordinary C call — and keeps the honest refusal below.
-    _call_struct = gen._cpp_struct_ptr_local(fname)
-    if (_call_struct
-            and '__call__' in gen._struct_method_names.get(_call_struct, ())
-            and '__call__' not in gen._struct_generator_method_names.get(
-                _call_struct, ())):
-        _call_args = [gen._cpp_expr(a) for a in e.args]
-        _call_sym = gen._struct_method_csym(_call_struct, '__call__', '')
-        gen._cpp_struct_method_refs.add((_call_struct, '__call__'))
-        _cpp_note_dynamic_word_args(gen, _call_struct, '__call__', e.args)
-        _bare_call = f"{_call_struct}_{gimple_ctypes._safe_name('__call__')}"
-        _packed_call = _cpp_variadic_method_call_args(
-            gen, e, _call_sym, _bare_call, f"{_call_struct}___call__",
-            _call_args)
-        if _packed_call is not None:
-            _call_args = _packed_call
-        else:
-            _call_args = _cpp_pad_struct_method_call_args(
-                gen, _call_sym, _bare_call, _call_args)
-        if f"{_call_struct}___call__" in gen._static_methods:
-            return _cpp_call_ex(_call_sym, list(_call_args))
-        _recv = gen._cpp_kw_param_renames.get(fname, fname)
-        return _cpp_call_ex(_call_sym, [_recv] + list(_call_args))
     # A call through a DECLARED `*args`/`**kwargs`-family
     # callable-value local (`e(4, 5)` after
     # `e = lambda *a: a[0] + a[1]`): the local's declared
@@ -10369,8 +10310,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             ctype = gimple_exprtypes._infer_simple_expr_ctype(
                 s.value, declared, getattr(gen, '_cpp_gen_self_fields', None),
                 gen._async_api,
-                known_structs=frozenset(gen.struct_field_types.keys()),
-                method_return_types=gen.func_return_types,
                 fn_return_types=_cpp_trusted_fn_return_types(gen),
                 module_global_types=getattr(
                     gen, '_cpp_module_global_ctypes', None),

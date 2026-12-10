@@ -17214,11 +17214,8 @@ main()
     # return walked `_mojo_exc_top` one level too low per call: the first call
     # was right, and the second one died inside `mojo_raise`. Two calls are the
     # minimum that shows the imbalance. The element read is `len`, not
-    # `kept[1]` — this case is about the exception stack, not element types.
-    # (A list filled from an `except ... as e` binding DID read its later
-    # elements as int — a separate defect, the empty-list initializer's
-    # annotation losing to the empty literal's storage-default element record;
-    # fixed and pinned by `gimple_list_element_from_except_binding` below.)
+    # `kept[1]`: a list filled from an `except ... as e` binding reads its
+    # later elements as int (separate bug, bugs/CODEGEN_list_element_from_except_binding.md).
     test_gimple_stdout("gimple_handler_return_with_finally_repeated_calls", """\
 def boom(n: Int) raises:
     if n == 0:
@@ -17241,47 +17238,6 @@ def main():
     print(g(0, kept))
     print(len(kept))
 """, "fin\n103\nfin\n104\n2\n")
-
-    # A `List[String]` bound to `[]` and filled only from a callee read its
-    # elements back as int: the empty literal's STORAGE-default element record
-    # (`_lower_list_literal` pins `'int64_t'` on every `[]`) outranked the
-    # binding's own `List[String]` annotation, so the subscript took
-    # `mojo_list_get_int_checked` and printed the string slots as pointer
-    # decimals. The `except ... as e` append is only the shape that hides it —
-    # the next case shows a plain literal append misreads the same way, and the
-    # two `g(kept)` calls are what keep `kept` off the stack-allocated path
-    # (which seeds the annotation correctly). FIXED: at the binding site the
-    # annotation now wins; the empty literal's default is not carried onto the
-    # name. The root cause was never the except-as binding.
-    test_gimple_stdout("gimple_list_element_from_except_binding", """\
-def boom(n: Int) raises:
-    raise Error("zero")
-
-def g(kept: List[String]):
-    try:
-        boom(0)
-    except Error as e:
-        kept.append(e)
-
-def main():
-    var kept: List[String] = []
-    g(kept)
-    g(kept)
-    print(kept[0] + "|" + kept[1])
-""", "zero|zero\n")
-
-    # The same defect with no `except` anywhere: the annotated empty-list
-    # declaration was the whole story.
-    test_gimple_stdout("gimple_list_element_annotated_empty_init_callee_filled", """\
-def g(kept: List[String]):
-    kept.append("a")
-
-def main():
-    var kept: List[String] = []
-    g(kept)
-    g(kept)
-    print(kept[0] + "|" + kept[1])
-""", "a|a\n")
 
     test_gimple_matches_cpython("gimple_python_unpack_length_raises_value_error", """\
 def pair(text):

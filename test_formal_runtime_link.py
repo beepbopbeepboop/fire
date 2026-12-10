@@ -27,14 +27,23 @@ change:
    share its assumptions. `result["linked_dylibs"]` is the build's own account
    of itself and would happily report a library it did not emit.
 
-3. **The refusal surface did not move.** The box surface (321 entry points,
-   `MojoList *` in an argument or a `void *` in a return) is still refused and
-   still names the TYPE. And the two families this change ADDED to it: the
-   floating-point entry points, and the ones whose pointer parameter the callee
-   dereferences. Both were admitted by the previous rule and both are silent
-   wrong answers -- `mojo_div_double` was measured returning 2 for an answer of
-   1 -- so linking the library without closing them would have converted a
-   refusal into a lie.
+3. **The refusal surface did not move.** The box surface (~600 entry points,
+   `MojoList *`/`MojoDict *` and the other by-value aggregates) is still
+   refused and still names the TYPE. And the two families this change ADDED to
+   it: the floating-point entry points, and the ones whose pointer parameter
+   the callee dereferences. Both were admitted by the previous rule and both are
+   silent wrong answers -- `mojo_div_double` was measured returning 2 for an
+   answer of 1 -- so linking the library without closing them would have
+   converted a refusal into a lie.
+   The one RETURN-position shape that LEFT that refusal is a `void *`, and it
+   is not back in the box set: it is an OPAQUE HANDLE (`OPAQUE_HANDLE_KIND`), a
+   word a program may hold, NULL-test, and hand back to the library, which is
+   pinned by building and RUNNING a handle program below. Reading BEHIND one is
+   refused by the value model's kind, not by this file: a plain runtime call
+   (`mojo_sqlite3_open(...)`) is an unclassified word — the same default every
+   C call in the model gets — while a declared `void *` return
+   (`external_call["sym", Pointer[NoneType]]`) carries the handle kind, which is
+   pinned in `test_formal_external_call.py`.
 
 4. **The link line is the DYLIB'S OWN export table**, read from its export
    trie, and not a second copy of what the headers declare. The two differ in
@@ -80,6 +89,46 @@ from exec_budget import RUN_TIMEOUT_S
 # `otool -L` is a host-tool probe, not a child of this file's build or run; it
 # is not a stale budget, and it is named so the census does not read it as one.
 OTOOL_TIMEOUT_S = 60
+
+
+def resolve_load_name(load_name, otool_l_text):
+    """Map a Mach-O load-command name to a path on disk.
+
+    `otool -L` reports a dependency as its loader spelling, `@rpath/<base>`,
+    which names no file: dyld resolves it against the image's own LC_RPATH
+    entries, in order. So the on-disk question is answered by walking the
+    `otool -l` LC_RPATH paths and returning the first `<rpath>/<base>` that
+    exists; a name that is not `@rpath/` relative is returned unchanged, and
+    so is an `@rpath/` name no runpath resolves (the caller's exists() check
+    then fails on the honest spelling, not on a guess).
+    """
+    if not load_name.startswith('@rpath/'):
+        return load_name
+    base = load_name[len('@rpath/'):]
+    lines = otool_l_text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.strip() != 'cmd LC_RPATH':
+            continue
+        for follow in lines[i + 1:i + 4]:
+            s = follow.strip()
+            if s.startswith('path '):
+                rpath = s[len('path '):].rsplit(' (offset', 1)[0]
+                cand = os.path.join(rpath, base)
+                if os.path.exists(cand):
+                    return cand
+                break
+    return load_name
+
+
+def otool_l(binary):
+    """`otool -l` for *binary*, or None when otool is unavailable."""
+    try:
+        p = subprocess.run(['otool', '-l', binary], capture_output=True,
+                           text=True, timeout=OTOOL_TIMEOUT_S)
+    except OSError:
+        return None
+    return p.stdout
+
 
 RESULTS = []
 
@@ -186,6 +235,21 @@ STR_CALL = (
     "    return mojo_strlen(\"hello\")\n"
 )
 
+# The `void *`-returning half: a handle this path may HOLD and hand back, never
+# read. `mojo_sqlite3_open(":memory:")` is deterministic (an in-memory database
+# cannot fail to open on a host with the unit linked), so `db == 0` is the
+# "the call did not reach the library" signal and not a tolerated outcome.
+HANDLE_CALL = (
+    "def main():\n"
+    "    var db = mojo_sqlite3_open(\":memory:\")\n"
+    "    if db == 0:\n"
+    "        return 1\n"
+    "    printf(\"opened\")\n"
+    "    mojo_sqlite3_close(db)\n"
+    "    printf(\"closed\")\n"
+    "    return 0\n"
+)
+
 
 # ── 1. the call works, and the answer is right ──────────────────────────────
 
@@ -231,17 +295,35 @@ def test_optional_unit_word_call_links_and_runs():
               f'exit {rc!r}, stdout {out!r}')
 
 
-def test_optional_unit_box_call_is_still_refused():
-    """19c: the safe word-shaped sqlite3 call does not make a box-shaped one
-    buildable: `mojo_sqlite3_open` in the same program keeps the box refusal."""
-    msg = build_expecting_refusal(
-        "def main():\n"
-        "    mojo_sqlite3_close(0)\n"
-        "    var db = mojo_sqlite3_open(\":memory:\")\n"
-        "    return 0\n", 'sqlitebox')
-    check(msg != '', 'a program with a sqlite3 box-shaped call is refused')
-    check('mojo_sqlite3_open' in msg, 'and the refusal names the entry point',
-          msg[:200])
+def test_optional_unit_handle_call_links_and_runs():
+    """19c, the `void *`-RETURN half: a sqlite3 HANDLE is a word, and the
+    program that holds one builds, links and RUNS.
+
+    This replaced a refusal pin, and the replacement is the recorded decision,
+    not a lost check: `_ctype_is_word` admitted `void *` in return position on
+    2026-11-30 (`formal/model/cfg.py`'s `OPAQUE_HANDLE_KIND`), and this file did
+    not move with it — the stale pin is what `bugs/FORMAL_runtime_link_suite_
+    red_on_head.md` was filed for (doc deleted with this fix). A handle is one
+    64-bit word whose pointee this path never interprets: the program can
+    NULL-test it, branch on it, and hand it back to the library that made it.
+    Reading behind it is the value model's refusal (`OPAQUE_HANDLE_KIND`), and
+    the ABI side of the rule is `test_void_pointer_return_is_a_word`'s.
+
+    The assertions are execution, not presence: both libraries on the link
+    line, exit 0, and the branch that only a non-NULL handle takes printed.
+    `mojo_sqlite3_open(":memory:")` cannot fail on a host with the unit linked,
+    so a NULL here means the call did not reach the library.
+    """
+    for arch in ('arm64', 'x86_64'):
+        r = build(HANDLE_CALL, 'handlecall', arch=arch)
+        libs = [os.path.basename(p) for p in r["linked_dylibs"]]
+        check(len(libs) == 2, f"{arch}: core + the sqlite3 unit are linked", str(libs))
+        check(any('sqlite3' in b for b in libs),
+              f"{arch}: the second library is the sqlite3 unit", str(libs))
+        rc, out = run(r)
+        check(rc == 0 and 'opened' in out and 'closed' in out,
+              f"{arch}: a sqlite3 handle NULL-tests, branches, and is handed "
+              f"back to close", f'exit {rc!r}, stdout {out!r}')
 
 
 def test_image_carries_the_load_command():
@@ -262,8 +344,42 @@ def test_image_carries_the_load_command():
     check(any(ln == '/usr/lib/libSystem.B.dylib' for ln in lines),
           "and still carries libSystem", str(lines))
     if named:
-        check(os.path.exists(named[0]),
-              "the library dyld is told to load is actually on disk", named[0])
+        # `named[0]` is the loader spelling (`@rpath/...`); dyld resolves it
+        # against the image's LC_RPATH entries, so that is what must exist.
+        resolved = resolve_load_name(named[0], otool_l(r["path"]) or '')
+        check(os.path.exists(resolved),
+              "the library dyld is told to load is actually on disk",
+              f"{named[0]} -> {resolved}")
+
+
+def test_resolve_load_name_walks_lc_rpath():
+    # The loader spelling `@rpath/<base>` is resolved against the image's
+    # LC_RPATH entries in order, not against the literal name on disk.
+    d1 = tempfile.mkdtemp(prefix='rpath_miss_', dir=WORK)
+    d2 = tempfile.mkdtemp(prefix='rpath_hit_', dir=WORK)
+    base = 'libmojostdlib.arm64.deadbeef.dylib'
+    with open(os.path.join(d2, base), 'w') as f:
+        f.write('')
+    otool_l_text = (
+        "Load command 9\n"
+        "          cmd LC_RPATH\n"
+        "      cmdsize 48\n"
+        f"         path {d1} (offset 12)\n"
+        "Load command 10\n"
+        "          cmd LC_RPATH\n"
+        "      cmdsize 48\n"
+        f"         path {d2} (offset 12)\n")
+    got = resolve_load_name('@rpath/' + base, otool_l_text)
+    check(got == os.path.join(d2, base),
+          'an @rpath name resolves to the first LC_RPATH dir that holds it',
+          f'{got}')
+    check(resolve_load_name('/usr/lib/libSystem.B.dylib', otool_l_text)
+          == '/usr/lib/libSystem.B.dylib',
+          'a non-@rpath name is returned unchanged')
+    unresolved = resolve_load_name('@rpath/absent.dylib', otool_l_text)
+    check(unresolved == '@rpath/absent.dylib' and not os.path.exists(unresolved),
+          'an @rpath name no runpath holds is returned as the loader spelling, '
+          'which does not exist on disk', unresolved)
 
 
 # ── 2. the refusal surface, which must not have moved ──────────────────────
@@ -279,13 +395,42 @@ def test_box_surface_still_refused():
     check(msg != '', 'a MojoList * argument is still refused')
     check('MojoList *' in msg, 'and the refusal names the type', msg[:200])
     check('mojo_list_len' in msg, 'and names the entry point', msg[:120])
-    # The return-position box: a `void *` the caller would have to read.
-    msg = build_expecting_refusal(
-        "def main():\n"
-        "    var db = mojo_sqlite3_open(\":memory:\")\n"
-        "    return 0\n", 'boxret')
-    check(msg != '', 'a void * return is still refused')
-    check('mojo_sqlite3_open' in msg, 'and names the entry point', msg[:120])
+
+
+def test_void_pointer_return_is_a_word():
+    """The `void *`-RETURN half of the word rule, at the ABI.
+
+    A returned `void *` is one 64-bit slot, which is §2.2's reading of the
+    sqlite3 header too ("the four entry points that RETURN one … are
+    word-shaped"). `_ctype_is_word` used to admit only `char *` in return
+    position, on the argument that the header does not say what is behind the
+    pointer — and the argument is still true, which is why the admission is
+    paired with a KIND rather than with permission to read: a declared `void *`
+    return is `OPAQUE_HANDLE_KIND` (`formal/model/cfg.py`): NULL-test,
+    truthiness, store, and hand back to C, and nothing else. That kind is pinned
+    with its own reader in `test_formal_external_call.py`.
+
+    `mojo_open` is in the list because its return is the `MojoFileHandle`
+    ALIAS, so the row is also the alias resolution's evidence: read without the
+    typedef it is an unknown spelling and the entry point would be refused for
+    a type that is really a pointer.
+
+    What the word can DO is execution, not a flag — see
+    `test_optional_unit_handle_call_links_and_runs`, which opens a database
+    handle, branches on it and closes it on both architectures.
+    """
+    for name in ('mojo_sqlite3_open', 'mojo_sqlite3_prepare',
+                 'mojo_sqlite3_query', 'mojo_sqlite3_query_dict', 'mojo_open'):
+        entry = M.runtime_abi_entry(name)
+        check(entry is not None and entry['word'] and not entry['boxes'],
+              f'{name} is word-shaped: a `void *` RETURN is one 64-bit slot',
+              str(entry))
+    check(M.gimple_runtime_callable('mojo_sqlite3_open', provided=True),
+          '…so it is callable when its library is on the link line')
+    check(M._parse_ctype('MojoFileHandle', is_param=False) == ('void', 1),
+          'and the `MojoFileHandle` ALIAS resolves to the `void *` it is, which '
+          'is what makes mojo_open word-shaped at all',
+          str(M._runtime_typedefs().get('MojoFileHandle')))
 
 
 def test_float_surface_refused():
@@ -581,22 +726,60 @@ def test_link_line_is_the_dylibs_exports():
         # reason the map is read out of the artifact.
         extra = sorted(cnames - abi)
         check(len(extra) >= 4,
-              f'{arch}: the dylib exports names no header declares',
+              f'{arch}: the dylib exports names outside `runtime_abi()`',
               str(sorted(extra)))
-        # These are names the dylib exports but no header in runtime/ declares.
-        # Some are C symbols used internally or by specific subsystems; the
-        # formal runtime link line must offer them (it's the dylib's table), but
-        # they aren't declared in the ABI headers the model scans.
-        # `mojo_csv_reader_w` is a global data symbol (the csv reader's word
-        # handle), declared as a VARIABLE in fire_runtime.h, so the function
-        # scanner `runtime_abi()` never sees it and the dylib's table does.
-        expected_extra = ['MojoParser', 'Python', 'PythonObject',
-                          'compile_to_gimple', 'int64_t_as_unsafe_any_origin',
-                          'mojo_csv_reader_w', 'note_list_literal', 'scan_expr']
-        check(sorted(extra) == sorted(expected_extra),
-              f'{arch}: the set of names exported with no header declarations '
-              'is as expected (header gap closed for others)',
-              str(extra))
+        # Every name the dylib exports that `runtime_abi()` does not contain,
+        # BY CLASS. None of them is a header the scanner failed to read: the one
+        # that was (`heap_malloc`, behind a leading `__attribute__`) is scanned
+        # now — `test_runtime_header_scan.py` pins it — so what is left is a
+        # real, deliberate difference between the ABI and the export table:
+        #
+        #  * the ALLOCATION CENSUS's weak fallbacks (`mojo_gc_*`).
+        #    `fire_alloc_census.h` is entirely behind `MOJO_ALLOC_CENSUS`, so
+        #    `runtime_abi()` excludes the whole header
+        #    (`_OPT_IN_RUNTIME_HEADERS`) while its weak `#else` arms are still
+        #    compiled into every runtime object and therefore exported.
+        #  * the heap allocator's GLOBALS (`heap_malloc_index`,
+        #    `heap_malloc_last_result`, `heap_malloc_results`) and the runtime's
+        #    own registries (`mojo_file_register`, `mojo_file_unregister`,
+        #    `mojo_coro_outer_sp`, `mojo_is_registered_interp`): defined in
+        #    `fire_runtime.c` for generated code to read, not declared in a
+        #    header, so the function scanner cannot see them.
+        #  * the compiler's C shims that live in the runtime translation unit
+        #    (`scan_expr`, `note_list_literal`, `compile_to_gimple`, the
+        #    CPython-facing `MojoParser` / `Python` / `PythonObject` /
+        #    `int64_t_as_unsafe_any_origin`) — internal to the compiled path.
+        #  * `mojo_csv_reader_w`, a global DATA symbol (the csv reader's word
+        #    handle) declared as a VARIABLE in fire_runtime.h, which a function
+        #    scanner never sees.
+        #
+        # They are all on the link line (`amap`), which is the point of reading
+        # the map out of the artifact rather than out of the header: the formal
+        # link line is the dylib's table, so a program can reach them even
+        # though the ABI model has no signature to type-check them with.
+        expected_extra = sorted([
+            # the census's weak fallbacks
+            'mojo_gc_add_root', 'mojo_gc_calloc', 'mojo_gc_collect_now',
+            'mojo_gc_disable_forever', 'mojo_gc_free', 'mojo_gc_malloc',
+            'mojo_gc_mark_ptr', 'mojo_gc_poison_gen', 'mojo_gc_poison_hit',
+            'mojo_gc_ptr_dead', 'mojo_gc_realloc', 'mojo_gc_register_weak',
+            'mojo_gc_remove_root', 'mojo_gc_strdup', 'mojo_gc_strndup',
+            'mojo_gc_tracked_blocks',
+            # allocator globals and the runtime's own registries
+            'heap_malloc_index', 'heap_malloc_last_result',
+            'heap_malloc_results', 'mojo_coro_outer_sp', 'mojo_file_register',
+            'mojo_file_unregister', 'mojo_is_registered_interp',
+            # the compiled path's C shims in the runtime translation unit
+            'MojoParser', 'Python', 'PythonObject', 'compile_to_gimple',
+            'int64_t_as_unsafe_any_origin', 'note_list_literal', 'scan_expr',
+            # a data symbol, declared as a variable
+            'mojo_csv_reader_w',
+        ])
+        check(sorted(extra) == expected_extra,
+              f'{arch}: the set of names the dylib exports outside '
+              f'`runtime_abi()` is as expected, by class (a HEADER GAP here '
+              f'would be a scanner bug, not an expectation — the last one, '
+              f'`heap_malloc`, is scanned now)', str(extra))
         check(all(n in amap for n in extra),
               f'{arch}: and the link line offers them anyway — it is the '
               f"dylib's table, not the header's", str(sorted(extra)[:5]))
@@ -838,8 +1021,9 @@ def test_module_dylib_carries_the_load_command():
     p = subprocess.run(['otool', '-L', out], capture_output=True, text=True)
     named = [ln.strip().split(' ')[0] for ln in p.stdout.splitlines()[1:]
              if 'libmojostdlib' in ln]
-    check(len(named) == 1 and os.path.exists(named[0]),
-          'and it is on disk', str(named))
+    resolved = [resolve_load_name(n, otool_l(out) or '') for n in named]
+    check(len(named) == 1 and os.path.exists(resolved[0]),
+          'and it is on disk', str(resolved))
     # A library that names nothing in the runtime does not carry it.
     path2 = os.path.join(WORK, 'modplain.mojo')
     with open(path2, 'w') as f:
@@ -885,11 +1069,12 @@ def test_word_rule_moved_only_where_measured():
               f"{name} is refused as {why}",
               M.gimple_runtime_refusal(name)[-300:])
     # …and the rule did not move for anything else. `void *` as an ARGUMENT is
-    # still admitted, on the reachability argument formal/model.py states: the
-    # only producers of a handle are `void *`-returning entry points, and those
-    # are refused, so a well-typed program here cannot produce a bad one. That
-    # is a judgement recorded in the source, and this asserts it is still in
-    # force rather than silently dropped.
+    # still admitted, and the reachability argument formal/model.py states for
+    # it is now a fact rather than a hope: the producers of a handle are the
+    # `void *`-RETURNING entry points, which this change ADMITS as words
+    # (`OPAQUE_HANDLE_KIND` — see `test_void_pointer_return_is_a_word` and the
+    # build-and-run below), so a well-typed program here can hold one and hand
+    # it back, which is exactly what the argument position was admitted for.
     for name in ('mojo_max_int', 'mojo_min_int', 'mojo_sum_int'):
         entry = M.runtime_abi_entry(name)
         if entry is not None:
@@ -983,9 +1168,11 @@ def test_the_tagged_box_accessors_are_declared_and_callable():
     # declares `mojo_open` and `mojo_close` under the same
     # `#ifndef __MOJO_STDLIB_MODE__` guard `mojo_write` uses for exactly this
     # stdlib-conflict reason, so the trap is gone and the doc's two rows are
-    # what happened.  `mojo_close` is callable; `mojo_open` is declared and
-    # still refused, and now for the RIGHT reason — a `void *` RETURN is the
-    # ceiling-3 shape, where a `void *` argument is admitted.
+    # what happened.  `mojo_close` was callable immediately; `mojo_open` was
+    # declared and refused while a `void *` RETURN was the ceiling-3 shape, and
+    # became callable when that rule moved (2026-11-30,
+    # `OPAQUE_HANDLE_KIND`) — a file handle IS the `void *` that rule is about,
+    # so it is the second witness beside the sqlite3 handle.
     #
     # The declaration is only half of it, and the half that is easy to lose:
     # `MojoFileHandle` is a `typedef void*`, so before the alias was resolved
@@ -1009,16 +1196,29 @@ def test_the_tagged_box_accessors_are_declared_and_callable():
           'so mojo_close is callable: a word-shaped, library-provided entry '
           'point — which is the whole of ceiling 2\'s mojo_* half')
     open_entry = M.runtime_abi_entry('mojo_open')
-    check(open_entry is not None and not open_entry['word'] and open_entry['boxes'],
-          'mojo_open is declared too, and is still NOT callable — a `void *` '
-          'RETURN is the ceiling-3 shape, so it moved there rather than '
-          'becoming callable', str(open_entry))
-    msg = build_expecting_refusal('def main():\n    return mojo_open("f", "r")\n',
-                                  'mojoopen')
-    check('return value' in msg and 'address' in msg,
-          'and the refusal now names the return value as the thing that cannot '
-          'cross the boundary, instead of claiming no header declares the name',
-          msg[:300])
+    check(open_entry is not None and open_entry['word'] and not open_entry['boxes'],
+          'mojo_open is declared too, and is callable since the `void *`-RETURN '
+          'rule moved: its handle is a word like mojo_close\'s argument, and '
+          'the VALUE model is where reading behind it is refused '
+          '(`OPAQUE_HANDLE_KIND`)', str(open_entry))
+    check(M.gimple_runtime_callable('mojo_open', provided=True),
+          '…and it is on the link line, so a formal program can open a file')
+    # The measured behaviour of the call, on the one input a test can supply
+    # without a fixture: a missing file. `fire_runtime.c`'s `mojo_open` raises
+    # FileNotFoundError (the `#else` arm of `#if USE_PYTHON`), and an uncaught
+    # raise exits 1 — so the call is REACHED (not refused, not a link failure)
+    # and its failure is the runtime's, not this file's. A real open-and-close
+    # is the sqlite handle test's job, where `":memory:"` cannot fail.
+    r = build('def main():\n    var fh = mojo_open("no-such-file-x", "r")\n'
+              '    return 0\n', 'mojoopen')
+    rc, out = run(r)
+    check(rc == 1,
+          'mojo_open on a missing file runs and exits 1: the call reached the '
+          'runtime, whose uncaught FileNotFoundError is the failure',
+          f'exit {rc!r}, stdout {out!r}')
+    check(r['linked_dylibs'],
+          '…and it really carried the runtime library on the link line',
+          str(r['linked_dylibs']))
     # The two that were only refused because their `typedef` was unreadable, and
     # the four async ones beside them — all six move together, and the alias is
     # the whole reason, so they are asserted by name and not by count.
@@ -1039,13 +1239,16 @@ def test_the_tagged_box_accessors_are_declared_and_callable():
           'aggregate aliases are deliberately absent from the table, so every '
           'box names the real type behind it', str(aliased))
     # And the cheap half of the claim, checked against the real table rather
-    # than against a spelling: a `void *` return is refused and a `void *`
-    # parameter is not, on a name that IS on the link line today.
+    # than against a spelling: a `char *` is a word in BOTH positions (a
+    # parameter and a return), on a name that IS on the link line today — so the
+    # admission of a `char *` is a fact about the rule and not about one name.
     read_all = M.runtime_abi_entry('mojo_file_read_all')
     check(read_all is not None and read_all['word'],
-          'mojo_file_read_all (char *) is word-shaped and callable, so the '
-          'admission of a char* parameter is a fact about the rule and not '
-          'about this one name', str(read_all))
+          'mojo_file_read_all (char *) is word-shaped and callable',
+          str(read_all))
+    check(M._parse_ctype('char *', is_param=False) == ('char', 1)
+          and M._ctype_is_word('char', 1, in_return=True),
+          '…and a `char *` RETURN is a word, like a `char *` parameter')
     src = ('def main():\n'
            '    printf("tag=%d word=%d int=%d", mojo_tagged_tag_dyn(0, 0),\n'
            '           mojo_tagged_word_dyn(0, 0), mojo_tagged_int(0, 0))\n'
@@ -1148,14 +1351,21 @@ def test_optional_unit_word_call_links_and_runs():
         rc, rout = run(r)
         check(rc == 7,
               f'{arch}: sqlite optional word calls run (exit 7)', f'exit {rc!r}, out {rout!r}')
-    # negative: calling sqlite3_close and also a box-shaped one is refused with box message
-    msg = build_expecting_refusal(
+    # The handle half of the SAME unit: `mojo_sqlite3_open` returns a `void *`,
+    # which is a word, so this program builds and links both libraries rather
+    # than keeping the box refusal it used to. It is checked for execution (and
+    # on both architectures) in `test_optional_unit_handle_call_links_and_runs`;
+    # what is pinned here is only that the OPEN (the return-position shape) and
+    # the word call do not disagree about the link line — the same two
+    # libraries, both present.
+    r = build(
         "def main():\n"
         "    mojo_sqlite3_close(0)\n"
         "    var db = mojo_sqlite3_open(\":memory:\")\n"
-        "    return 0\n", 'sqlitebox')
-    check(msg != '', 'sqlite + box call is refused')
-    check('mojo_sqlite3_open' in msg, 'box message names the box-shaped entry point', msg[:150])
+        "    return 0\n", 'sqlitehandle', arch='arm64')
+    libs = [os.path.basename(p) for p in r["linked_dylibs"]]
+    check(len(libs) == 2 and any('sqlite3' in b for b in libs),
+          'sqlite + a handle call links the same core + sqlite3 pair', str(libs))
 
 
 def test_a_void_return_is_a_legal_call_and_an_illegal_value():
@@ -1264,9 +1474,11 @@ def test_a_void_return_is_a_legal_call_and_an_illegal_value():
 def main():
     test_word_shaped_call_links_and_runs()
     test_optional_unit_word_call_links_and_runs()
-    test_optional_unit_box_call_is_still_refused()
+    test_optional_unit_handle_call_links_and_runs()
     test_image_carries_the_load_command()
+    test_resolve_load_name_walks_lc_rpath()
     test_box_surface_still_refused()
+    test_void_pointer_return_is_a_word()
     test_float_surface_refused()
     test_dereferenced_pointer_refused()
     test_both_architectures_agree()

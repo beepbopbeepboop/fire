@@ -2988,12 +2988,20 @@ def external_call_return_kind(text):
     """
     if not text:
         return None
-    
-    # Handle "void *" return type directly (not a valid identifier for annotation_base_name)
-    text_stripped = text.strip()
-    if text_stripped in ("void *", "void*", "None", "NoneType"):
+
+    # A `void *` return is a POINTER return: one word, an address. Mojo spells
+    # it `Pointer[NoneType]` (which `POINTER_TYPE_CTORS` answers below), and a
+    # C header spells it `void *`; the bare spelling is accepted here because
+    # the header is where this type vocabulary is read from. **It is NOT the
+    # same spelling as `NoneType` on its own**, which is how an
+    # `external_call` says the callee returns NOTHING
+    # (`external_call["abort", NoneType]()`) and is answered
+    # `EXTERN_RETURN_VOID` below — reading that as a word was the regression
+    # that made every void-returning `external_call` claim a return register
+    # value (`test_formal_external_call.py`'s `spec_void`, measured 2026-12-10).
+    if text.strip() in ("void *", "void*"):
         return EXTERN_RETURN_WORD
-    
+
     base = annotation_base_name(text)
     if base is None:
         return None
@@ -3673,28 +3681,29 @@ def external_call_result_value_kind(call):
     text = type_expr_text(items[1])
     if text is None:
         return None
-    
-    # Handle "void *" return type directly (not a valid identifier for annotation_base_name)
-    text_stripped = text.strip()
-    if text_stripped in ("void *", "void*", "None", "NoneType"):
-        return OPAQUE_HANDLE_KIND
-    
+
     base = annotation_base_name(text)
     if base is None:
         return None
     if base in STRING_TYPE_CTORS:
         return STR_KIND
     if base in POINTER_TYPE_CTORS:
-        if annotation_type_arg_base(text, 0) in BYTE_POINTER_ELEMENTS:
-            return POINTER_KIND
-        # Check for void* (opaque handle) - base is "Pointer" and arg is "void" or "NoneType"
         arg_base = annotation_type_arg_base(text, 0)
-        if arg_base in ("void", "NoneType", "None"):
+        if arg_base in BYTE_POINTER_ELEMENTS:
+            return POINTER_KIND
+        # `Pointer[NoneType]` is a `void *`: an OPAQUE HANDLE, not a string.
+        # The two are one word alike and their operations are not alike (see
+        # `cfg.py`'s OPAQUE_HANDLE_KIND), so the pointee is what tells them
+        # apart — a byte pointee is text, a `NoneType` pointee is a C struct
+        # this path cannot see inside.
+        if arg_base == "NoneType":
             return OPAQUE_HANDLE_KIND
         return None
-    # Handle direct "void" return type (not wrapped in Pointer[...])
-    if base in ("void", "NoneType", "None"):
-        return OPAQUE_HANDLE_KIND
+    # A BARE `NoneType` is the VOID return spelling (`external_call["abort",
+    # NoneType]()`): no value comes back, so there is no kind to give it. It is
+    # deliberately not OPAQUE_HANDLE_KIND — a call that returns nothing cannot
+    # hand the caller a handle, and the void-result refusal is the rule for
+    # reading one anyway.
     return None
 
 
