@@ -38,12 +38,10 @@ lambda body, so the append stores the string and the print walks it as strings.
 
 ## Next step
 
-1. The literal-argument grounding landed (Status below) only stamps a lambda handed directly
-   to a top-level def at a call site the module walk reaches, and only in the module-global
-   shape's test. Establish why the captured-local shape (`seen` a local of `g`, the `f(...)`
-   call inside `g`) still lowers `x` as `int64_t` despite the stamp: whether the stamp is
-   applied, whether `_lower_LambdaExpr`'s fallback reads it for a capturing closure, or
-   whether captured-append seeding overrides it.
+1. DONE 2026-12-09 (see Status): the captured-local shape. Cause was not the lambda body but the
+   enclosing function's element kind for `seen`: `_seed_captured_append_kinds` typed the appended
+   `x` with `_quick_type`, which reads an unannotated lambda parameter as `int64_t`, so `g` printed
+   `seen` with `mojo_repr_list_ints`.
 2. Non-literal arguments: `cb(name)` where `name` is a variable bound to a string is still not
    grounded. The existing `_gmi_arg_literal_ctype` already resolves an identifier to its single
    literal binder; the callee-side scan should use it (it needs the enclosing `scope_index` and
@@ -75,3 +73,24 @@ still prints a raw address either way — that is the remaining work in Next ste
   prints a raw address in the global shape).
 - A callable forwarded through a second function (`g(cb)` calling `f(cb)`) is not followed.
 - Only `char *` is grounded; a container or double argument at the callable's call site is not.
+
+### 2026-12-09 — captured-local shape fixed (Next step 1)
+
+Root cause for the local-list shape: the lambda body was already typed `char *` (the callback stamp
+worked), but the ENCLOSING function `g` chose its print repr for `seen` before the lifted body was
+emitted. `emit_calls._seed_captured_append_kinds` typed the append value with `_quick_type`, which
+calls an unannotated lambda parameter `int64_t`, so the captured list got no `char *` kind and `g`
+printed it with `mojo_repr_list_ints`. The seed now reads an unannotated lambda parameter's type from
+the same `_call_site_param_types` stamp that `_lower_LambdaExpr` falls back to.
+
+Quick test: `test_rowless_list_repr.py` case `local-list-lambda-callback-str` FAILED before the fix
+(`[4365416128]` vs CPython `['x']`) and passes after. The existing case `global-list-lambda-callback-str`
+still passes. `test_python_source_mut_capture.py` and `test_closure_capture_comptime_func_params.py`
+pass (quick regression for the touched capture path).
+
+### What remains (after this landing)
+
+- Non-literal arguments (Next step 2): `cb(name)` with `name` a string variable is still not grounded.
+- Forwarded callables (Next step 3): `g(cb)` calling `f(cb)` is not followed.
+- Non-`char *` argument types (Next step 3).
+- Next step 4: only the two shapes above are in `test_rowless_list_repr.py` `CASES`; the rest are not.

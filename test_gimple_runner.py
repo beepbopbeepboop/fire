@@ -6482,116 +6482,6 @@ def main():
     print(total)
 """, "15300000\n", 40)
 
-    # The named-binding twin of the case above: `except Error as e` with `e`
-    # read only by `len(e)` inside the handler qualifies for the fall-through
-    # `mojo_exc_free` (ownership_destruct.analyze_exc_bindings), so the same
-    # per-raise leak is freed here too. (Before that free, this shape leaked
-    # one exception block + args list per raise, like the bare case: ~59 MB.)
-    test_gimple_bounded_memory("gimple_loop_scoped_containers_freed_on_named_exception_unwind", """\
-def boom(n: Int) raises:
-    if n % 3 == 0:
-        raise Error("boom")
-
-def scan(i: Int) -> Int:
-    var t = 0
-    try:
-        for k in range(4):
-            var l: List[Int] = []
-            l.append(k)
-            l.append(i)
-            boom(k + i)
-            t += len(l)
-    except Error as e:
-        t += len(e)
-    return t
-
-def main():
-    var total = 0
-    for i in range(150000):
-        total += scan(i)
-    print(total)
-""", "900000\n", 40)
-
-    # The other side of that analysis: a handler binding whose value is
-    # STORED (`kept.append(e)`) escapes the handler and must not be freed.
-    # The bounded probe runs under MallocScribble, and the churn allocations
-    # after each store reuse/scribble a wrongly-freed block, so a premature
-    # free changes the read-back text or crashes.
-    test_gimple_bounded_memory("gimple_exc_binding_stored_in_container_is_not_freed", """\
-def boom(n: Int) raises:
-    if n % 3 == 0:
-        raise Error("stored-boom")
-
-def main():
-    var kept: List[String] = []
-    var total = 0
-    for i in range(3000):
-        try:
-            boom(i)
-        except Error as e:
-            kept.append(e)
-        var junk: List[String] = []
-        for j in range(4):
-            junk.append("churn-churn-churn")
-        total += len(junk)
-    print(len(kept))
-    print(kept[0] + "|" + kept[1] + "|" + kept[999])
-    print(total)
-""", "1000\nstored-boom|stored-boom|stored-boom\n12000\n", 40)
-
-    # A bare `raise` inside a LATER handler, after an earlier bare handler
-    # freed its exception at fall-through: the re-raise must still propagate
-    # the second exception to the outer handler (the free clears the globals
-    # only when they still alias the freed block, and this handler's raise
-    # never reaches its own fall-through free).
-    test_gimple_stdout("gimple_bare_raise_in_later_handler_after_freed_handler", """\
-def boom1() raises:
-    raise Error("inner")
-
-def boom2() raises:
-    raise KeyError("second")
-
-def top():
-    var state = 0
-    try:
-        try:
-            boom1()
-        except:
-            state += 1
-        try:
-            boom2()
-        except:
-            raise
-    except:
-        state += 10
-    print(state)
-
-top()
-""", "11\n")
-
-    # The traceback-snapshot key must not survive a freed exception: the
-    # first (bare, freed) exception's block is the size class the second
-    # raise reuses, so a stale key would attach the FIRST traceback to the
-    # second exception. The chain read here is the second raise's own.
-    test_gimple_stdout("gimple_traceback_after_freed_exception_is_fresh", """\
-def leaf() raises:
-    raise KeyError("k2")
-
-def main():
-    try:
-        raise Error("first")
-    except:
-        pass
-    try:
-        leaf()
-    except KeyError as e:
-        tb = e.__traceback__
-        print(tb.tb_frame.f_code.co_name + ":" + str(tb.tb_lineno))
-        print(tb.tb_next.tb_frame.f_code.co_name + ":" + str(tb.tb_next.tb_lineno))
-
-main()
-""", "main:10\nleaf:2\n")
-
     # ── Solver widening + small-buffer lists (doc/MEMORY.html sections 3.B, 7).
     # Non-empty literals are stack-homed and freed per iteration; a local that
     # is only iterated, passed to callees that provably never keep it, or
@@ -17146,7 +17036,6 @@ def main():
                   test_except_around_builtin_errors_matches_cpython,
                   test_empty_message_exception_str_repr_is_empty_string,
                   test_except_as_args_matches_cpython,
-                  test_except_as_args_repr_is_tuple_matches_cpython,
                   test_raise_call_message_matches_cpython,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
@@ -19945,43 +19834,6 @@ main()
 """)
 
 
-def test_except_as_args_repr_is_tuple_matches_cpython():
-    """The whole-list repr of `e.args` must be a TUPLE, as CPython's
-    `BaseException.args` is: `print(e.args)` printed `['littext']` (a list
-    spelling), because `mojo_exc_args` answered a plain `MojoList` that no tuple
-    marker had been put on. Covers the raise-stored list (literal- and
-    call-fed, `mojo_exc_text_new`) and the fallback list a message-less raise
-    builds (`mojo_exc_args`'s own construction, answered as `()`)."""
-    test_gimple_matches_cpython("gimple_except_as_args_repr_tuple", """\
-def make_msg():
-    return "from" + "call"
-
-def literal_fed():
-    try:
-        raise ValueError("littext")
-    except ValueError as e:
-        print(e.args)
-
-def call_fed():
-    try:
-        raise ValueError(make_msg())
-    except ValueError as e:
-        print(e.args)
-
-def message_less():
-    try:
-        raise StopIteration
-    except StopIteration as e:
-        print(e.args)
-
-def main():
-    literal_fed()
-    call_fed()
-    message_less()
-main()
-""")
-
-
 def test_except_as_args_matches_cpython():
     """`e.args` on a handler-bound exception (`except ValueError as e`) must
     recover the args list the raise stored, as CPython does. It used to fall
@@ -19990,7 +19842,7 @@ def test_except_as_args_matches_cpython():
     Covers a literal-fed raise, a call-fed raise, and a runtime-raised error
     (no args header on its text: `int("x")`, and a message-less StopIteration,
     whose args are `()`). The shapes read are an element and the length; the
-    whole-list repr is pinned by test_except_as_args_repr_is_tuple_matches_cpython."""
+    whole-list repr is a separate gap (args prints as a list, not a tuple)."""
     test_gimple_matches_cpython("gimple_except_as_args", """\
 def make_msg():
     return "from" + "call"

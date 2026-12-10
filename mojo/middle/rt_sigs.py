@@ -444,7 +444,6 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_environ_dict': ['MojoDict *'],
     'mojo_eval': ['int', 'int', 'MojoDict *', 'MojoDict *'],
     'mojo_exc_args': ['MojoList *', 'void *'],
-    'mojo_exc_free': ['void', 'char *'],
     'mojo_exc_msg_get': ['char *'],
     'mojo_exc_msg_set': ['void', 'char *'],
     'mojo_exc_new': ['MojoExc *', 'int64_t', 'char *', 'MojoList *'],

@@ -1,5 +1,3 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part1, FORMAL_PEP750_tstring_proof_model-part2, FORMAL_PEP750_tstring_proof_model-part3, FORMAL_PEP750_tstring_proof_model-part4
-
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
 Filed 2026-12-04 after initial PEP 750/765 implementation.
@@ -379,12 +377,6 @@ measured where the measurement changed the shape:
   bounds the C `int64_t` field assumes). Full field equality needs the
   predicate to pin each string's UTF-8 bytes — a content-pinning extension,
   named here as the remainder, not smuggled in as a false uniqueness.
-  **Landed since (part 1):** `TemplateAt` and `InterpolationAt` pin the bytes
-  (`cstringBytes_at`, which takes `cstring_at` for its length), and
-  `cstring_bytes_unique`, `interpolation_at_agrees` (now over bytes) and
-  `template_at_agrees` are proved. `template_at_agrees` states the conclusion
-  over the pinned range (`i ≤ count` strings, `i < count` interpolations), not
-  as `t.strings = t'.strings`, because the predicate pins nothing past the count.
 - **Model side (step 4)**: a DEAD top-level t-string binding (`t = t"..."`
   whose `t` is never read) binds nothing in the word flow and is stated as
   a `Template`-valued model term — `def <fn>_template_<i> ... : Template :=
@@ -448,14 +440,15 @@ Measured (all under `tools/memslot.py`, arm64 Mach-O):
   declared width.
 
 **Not done — and why the doc stays**: the Done-when's arm64 half for the
-exact with-field source was blocked by a PRE-EXISTING framework limit that
-is not this bug's: two out-of-image calls in one entry were refused ("ONE
-halt address cannot discharge them"), measured on master with two `print`s.
-That refusal is lifted by commit 4bc6a8084 (one halt address at the first
-out-of-image call; the later calls are stated as their own `BL` steps), so
-the with-field FULL arm64 file now generates with its chain theorem and no
-sorry in its text (its Lean typecheck is not yet run here). Remaining: the
-X86State constructor contracts (the x86 machine tie), typed/nested-binding breadth, and the
+exact with-field source is blocked by a PRE-EXISTING framework limit that
+is not this bug's and is filed separately:
+`bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md`
+— two out-of-image calls in one entry ("ONE halt address cannot discharge
+them"), measured on master with two `print`s. The chain theorem the t-string
+work adds is emitted and Lean-checked for that shape; the full FILE cannot
+generate until that doc's disjunction work lands. Remaining after it: the
+X86State constructor contracts (the x86 machine tie), content pinning for
+full `Template` equality (above), typed/nested-binding breadth, and the
 round-3 list's ELF runtime container.
 
 ## Done when
@@ -472,23 +465,3 @@ field-less shape generates a full Lean-checked proof and the with-field
 shape's chain theorem is Lean-checked, but the with-field FULL arm64 file is
 blocked by the separately-filed two-out-of-image-calls limit, so the
 refusal-guard-is-honest clause still governs that one shape's full file.
-
-### 2026-12-09 (sixth round): replanned into easy parts
-
-This doc is at `hard`, which the pool cannot serve, so the remaining work is
-split (see the SPLIT line at the top):
-
-- `-part1`: pin each Template string's UTF-8 content in `TemplateAt` (Lean), so
-  full field equality is provable.
-- `-part2`: x86_64 machine-side constructor tie (X86State contract and the
-  post-extern chain).
-- `-part3`: arm64 `t.strings[i]` read (build and evaluate, no refusal).
-- `-part4`: arm64 `t.interpolations[i].value` and `.expression` reads (depends on
-  part 3's loader).
-
-Deliberately NOT parted, and still open here: `print(t)` repr walk; arm64 and
-x86_64 reads of `.conversion` and `.format_spec` (refused by name, honest);
-the x86_64 mirror of part 3 and part 4's member reads. ELF runtime build is filed
-on its own at `bugs/hard/FORMAL_elf_runtime_not_built.md`, not as a part, because
-it is a container program. The arm64 with-field full file was blocked by the straight-line two-call refusal,
-which commit 4bc6a8084 lifted (see the Not done paragraph above).

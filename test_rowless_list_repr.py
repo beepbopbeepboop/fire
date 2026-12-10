@@ -155,6 +155,18 @@ CASES = {
         "g()\n"
         "print(seen)\n"
     ),
+    # The same lambda shape with `seen` a LOCAL of the function that makes the
+    # higher-order call (CODEGEN_lambda_param_type_from_callback_call_site,
+    # Next step 1): the callback evidence must reach the lambda here too.
+    'local-list-lambda-callback-str': (
+        "def f(cb):\n"
+        "    cb('x')\n"
+        "def g():\n"
+        "    seen = []\n"
+        "    f(lambda x: seen.append(x))\n"
+        "    print(seen)\n"
+        "g()\n"
+    ),
 }
 
 

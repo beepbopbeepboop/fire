@@ -49,6 +49,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
+| `bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md` | `bug-formal-arm64-universal-theorem-canno` | the universal theorem cannot discharge TWO out-of-image calls — one halt address |
 | `bugs/FORMAL_string_literal_proofs_refused_arm64.md` | **unclaimed** | string-literal programs get no proof on arm64 (pre-existing, found 2026-12-08) |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
@@ -68,6 +69,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
+| `bugs/FORMAL_macho_dead_classic_bind_stream.md` | **unclaimed** | FORMAL linker: classic bind opcodes are still written, but no load command points at them |
 | `bugs/FORMAL_macho_load_routines_64_cmd_size.md` | **unclaimed** | FORMAL mach-O: the executable's LC_ROUTINES_64 load command has the wrong command id and size |
 
 ### `unclassified` — 2 documents, 0 claimed
