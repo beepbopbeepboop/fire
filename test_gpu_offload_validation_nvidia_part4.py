@@ -17,8 +17,9 @@ Two halves, as the doc's acceptance asks:
   drift.
 * Build (`fire.py build --gpu-target nvidia` through `tools/memslot.py --gb 8`):
   a conversion kernel exits non-zero with the Modular message and no Python
-  traceback. Note the build lowers `@gpu` kernels through the MSL emitter (the
-  PTX emitter is not wired into `module_gen`); the refusal text is the same.
+  traceback. The build lowers `@gpu` kernels through the emitter its
+  `--gpu-target` selects (PTX for `nvidia`, see `module_gen`'s device loop);
+  the refusal text is the same for both emitters.
 
 Quick test: this file only (the emitter half is instant; the build half is one
 `fire.py build` that stops at the device lowering, ~2 s).
@@ -117,7 +118,10 @@ class TestNvptxEmitterFloat8(unittest.TestCase):
     def test_float32_control_still_emits_ptx(self) -> None:
         ptx = emit_nvidia.emit_kernel(_parse(FLOAT32_KERNEL)[0])
         self.assertIn(".entry kern", ptx)
-        self.assertIn("st.f32", ptx)
+        # A real store: address-space-qualified, through a computed
+        # address. (The bare `st.f32 [out]` spelling this asserted before
+        # was the invalid-PTX shape CODEGEN_nvidia_sidecar... documents.)
+        self.assertIn("st.global.f32", ptx)
 
 
 class TestMslEmitterFloat8Parity(unittest.TestCase):

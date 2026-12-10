@@ -108,6 +108,7 @@ import mojo.backend_gimple.elab_intu as _elab_intu
 import mojo.backend_gimple.emit_calls as _gmi_emit_calls
 import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
+import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
 from mojo.middle.calls_shared import _callable_value_symbol
 import mojo.middle.itcursor as itc
@@ -24955,17 +24956,26 @@ def gen_module_impl(self, stmts: list):
                     continue
                 if stmt.name in self._unsupported_generator_names:
                     continue
-            # A DEVICE function becomes MSL, accumulated into
+            # A DEVICE function becomes device text for the selected target --
+            # MSL for `metal`, PTX for `nvidia` -- accumulated into
             # `_device_parts` and embedded as a C string at the end of the
             # module -- the same trick `test_llm/kernels.metal.inc` uses, and
             # the reason this needs no offline metallib step at all. It is
             # NOT emitted as C, because a C definition of a kernel would be
-            # dead code that still has to typecheck.
+            # dead code that still has to typecheck. The target picks the
+            # emitter here, not later: the sidecar wraps whatever this loop
+            # produced, so an NVIDIA build must not hand it MSL.
                 if _device_kinds.get(_as_str(stmt.name)) == _gmi_device_select.DEVICE:
-                    _msl = None
+                    _device_text = None
+                    _device_emit = _gmi_emit_metal
+                    _device_lang = 'MSL'
+                    if getattr(self, '_gpu_target', 'metal') == 'nvidia':
+                        _device_emit = _gmi_emit_nvidia
+                        _device_lang = 'PTX'
                     try:
-                        _msl = _gmi_emit_metal.emit_kernel(stmt, kernel=True)
-                    except _gmi_emit_metal.MetalUnsupported as _me:
+                        _device_text = _device_emit.emit_kernel(stmt, kernel=True)
+                    except (_gmi_emit_metal.MetalUnsupported,
+                            _gmi_emit_nvidia.NvidiaUnsupported) as _me:
                         if _as_str(stmt.name) in _device_explicit:
             # EXPLICIT `@gpu` that will not lower is a build
             # error, not a silently-stubbed C function: the user
@@ -24974,7 +24984,7 @@ def gen_module_impl(self, stmts: list):
             # running it on the CPU is a lie with exit 0.
                             raise RuntimeError(
                                 f'GPU kernel {_as_str(stmt.name)!r} did not lower '
-                                f'to MSL: {_me}') from _me
+                                f'to {_device_lang}: {_me}') from _me
             # INFERRED (a stdlib kernel reached through
             # `compile_function[...]`) that will not lower is
             # different in kind: nobody asked for the device path for
@@ -24991,8 +25001,8 @@ def gen_module_impl(self, stmts: list):
                         _device_fallbacks.append(
                             f'{_as_str(stmt.name)}: {_me}')
                         _device_kinds[_as_str(stmt.name)] = _gmi_device_select.HOST
-                    if _msl is not None:
-                        _device_parts.append(_msl)
+                    if _device_text is not None:
+                        _device_parts.append(_device_text)
                         continue
                 _nested_pushed = []
                 _prefix = f"{stmt.name}::"
