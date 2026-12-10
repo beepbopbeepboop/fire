@@ -108,6 +108,53 @@ CASES = {
         "seen.append('a')\n"
         "print(seen)\n"
     ),
+    'module-level-direct-append-type-names': (
+        "seen = []\n"
+        "seen.append(type(1).__name__)\n"
+        "seen.append(type('a').__name__)\n"
+        "print(seen)\n"
+    ),
+    # The same refinement made inside a function that declares the list
+    # `global`: the append's elem must be recorded on the global name, and
+    # must survive the per-function reset (`_global_elem_types`), or the
+    # module-level read after the call takes the empty `seen = []` store's
+    # int64_t default and prints the string pointer as an integer.
+    'global-in-function-append-str': (
+        "seen = []\n"
+        "def g():\n"
+        "    global seen\n"
+        "    seen.append('x')\n"
+        "g()\n"
+        "print(seen)\n"
+    ),
+    # The name-keyed refinement must never fire for a same-named LOCAL: the
+    # local `seen` in `g` is a different list from the module global, so its
+    # str append must not record `char *` on the global (the module-level
+    # append of `1` and its print would then walk the int as a string).
+    'global-append-refinement-skips-same-named-local': (
+        "seen = []\n"
+        "def g():\n"
+        "    seen = []\n"
+        "    seen.append('x')\n"
+        "    print(seen)\n"
+        "g()\n"
+        "seen.append(1)\n"
+        "print(seen)\n"
+    ),
+    # The lambda shape: the lambda's parameter `x` is a str only through the
+    # call `cb('x')` inside `f`, so its append must be typed char * from that
+    # evidence (CODEGEN_lambda_param_type_from_callback_call_site). Without it
+    # the append takes the int branch and print walks the string as an int.
+    'global-list-lambda-callback-str': (
+        "def f(cb):\n"
+        "    cb('x')\n"
+        "seen = []\n"
+        "def g():\n"
+        "    global seen\n"
+        "    f(lambda x: seen.append(x))\n"
+        "g()\n"
+        "print(seen)\n"
+    ),
 }
 
 

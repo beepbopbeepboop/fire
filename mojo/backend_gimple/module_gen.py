@@ -606,6 +606,104 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                 gen._closure_call_site_types.setdefault(lifted, {})[pname] = _as_str(cts[0])
 
 
+def _gmi_callable_param_literal_args(fdef, cname: str, arity: int):
+    """What a top-level def's body passes to its own callable parameter `cname`.
+
+    Returns `{position: ctype}` for each position that EVERY call `cname(...)`
+    in `fdef`'s body supplies as an unambiguous `char *` literal, or `{}` when
+    `cname` is rebound in the body (the callee is then unknowable) or when no
+    call supplies a position at all. A call that passes a non-literal, or too
+    few arguments, makes that position ambiguous and it is left out."""
+    for nd in _walk_ast(fdef.body):
+        if isinstance(nd, gimple_ctypes.AssignStmt) \
+                and isinstance(nd.target, gimple_ctypes.IdentExpr) \
+                and _as_str(nd.target.name) == cname:
+            return {}
+    calls: list = []
+    for call in _gmi_iter_calls(fdef.body):
+        if isinstance(call.func, gimple_ctypes.IdentExpr) \
+                and _as_str(call.func.name) == cname:
+            calls.append(call)
+    if not calls:
+        return {}
+    out: dict = {}
+    for pos in range(arity):
+        ctype = None
+        ok = True
+        for call in calls:
+            args = call.args or []
+            if pos >= len(args):
+                ok = False
+                break
+            ct = _gmi_literal_ctype(args[pos])
+            if ct is None or not gimple_ctypes.TypeLattice.is_cstr(_as_str(ct)):
+                ok = False
+                break
+            if ctype is None:
+                ctype = _as_str(ct)
+            elif ctype != _as_str(ct):
+                ok = False
+                break
+        if ok and ctype is not None:
+            out[pos] = ctype
+    return out
+
+
+def _gmi_lambda_callback_call_site_evidence(gen, stmts: list) -> None:
+    """Ground an UNANNOTATED lambda parameter in what the callee passes to the
+    callable it was handed to.
+
+        def f(cb):
+            cb('x')
+        f(lambda x: seen.append(x))
+
+    The lambda's `x` has no evidence of its own: its only type information is
+    the call `cb('x')` inside `f`. Nothing carried that back, so `x` was
+    lowered as `int64_t` and the append took the integer branch, which then
+    printed the string as a decimal address. Here the lambda argument is
+    stamped with the callee's literal call evidence in `_call_site_param_types`,
+    the same node stamp `_lower_LambdaExpr` already reads for `map`/`sorted`
+    (see `_bind_callable_element_param`). That stamp is a FALLBACK in
+    `_gen_lifted_closure`: a parameter the lambda's own body types still wins.
+
+    Narrow, like the other call-site passes: a free-function callee with
+    matching arity, a lambda argument in that position, a callable parameter
+    that is not rebound, and unanimous `char *` literal evidence at every call
+    to it. Anything else leaves the lambda exactly as it was."""
+    defs: dict = {}
+    for st in stmts:
+        if isinstance(st, gimple_ctypes.FunctionDef):
+            defs[_as_str(st.name)] = st
+    for call in _gmi_iter_calls(stmts):
+        if not isinstance(call.func, gimple_ctypes.IdentExpr):
+            continue
+        # Membership-gated, not `.get`: on the self-hosted path a missing key
+        # reads back as 0, which would be taken for a def.
+        _fname = _as_str(call.func.name)
+        if _fname not in defs:
+            continue
+        fdef = defs[_fname]
+        args = call.args or []
+        if len(args) != len(fdef.params):
+            continue
+        for i, arg in enumerate(args):
+            if not isinstance(arg, gimple_ctypes.LambdaExpr):
+                continue
+            cname = _as_str(fdef.params[i][0])
+            if cname.startswith('*'):
+                continue
+            lam_params = arg.params
+            evid = _gmi_callable_param_literal_args(fdef, cname, len(lam_params))
+            if not evid:
+                continue
+            stamp = getattr(arg, '_call_site_param_types', None) or {}
+            for j in range(len(lam_params)):
+                if j not in evid or not _ann_absent(lam_params[j][1]):
+                    continue
+                stamp.setdefault(_as_str(lam_params[j][0]), evid[j])
+            arg._call_site_param_types = stamp
+
+
 # The container KIND a `_container_param_kinds` entry carries for each ctype.
 # One table because `_gmi_apply_call_site_param_evidence` and
 # `_gmi_apply_forwarded_param_evidence` are the two writers and a second copy
@@ -20694,6 +20792,9 @@ def gen_module_impl(self, stmts: list):
     # `_gmi_apply_call_site_param_evidence`.
     _gmi_apply_call_site_param_evidence(self, stmts)
     _gmi_closure_call_site_param_evidence(self, stmts)
+    # A lambda HANDED to a free function is grounded the same way, in what that
+    # function's body passes to the callable parameter it lands in.
+    _gmi_lambda_callback_call_site_evidence(self, stmts)
     # ...and then in what a FORWARDED parameter's callee concluded, which
     # `_infer_param_types` cannot see (the body of a pure forwarder says
     # nothing) and the literal call sites cannot see either (the argument IS

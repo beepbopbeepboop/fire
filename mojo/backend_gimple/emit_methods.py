@@ -37,6 +37,7 @@ from fire_compiler import _as_list
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _elem_name
 from mojo.middle.types import _elem_put
+from mojo.middle.module_shared import bare_global_read_plan
 import mojo.ir.build as build
 from mojo.middle.exprtypes import _walk_ast
 import mojo.middle.solvers as gimple_solvers
@@ -6776,7 +6777,8 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_dict(ot):
         return gen._lower_dict_method(ov, method, node.args, node.kwargs)
     if gimple_ctypes.TypeLattice.is_list(ot):
-        return gen._lower_list_method(ov, method, node.args, node.kwargs)
+        return gen._lower_list_method(ov, method, node.args, node.kwargs,
+                                      recv_global=_module_global_list_receiver(gen, node.func.obj))
     if gimple_ctypes.TypeLattice.is_set(ot):
         return gen._lower_set_method(ov, method, node.args)
     if gimple_ctypes.TypeLattice.is_bytes(ot):
@@ -7093,7 +7095,8 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.ends_in_star(ot):
         _sn = gimple_exprtypes._struct_name_of(ot)
     if _sn == 'MojoList':
-        return gen._lower_list_method(ov, method, node.args, node.kwargs)
+        return gen._lower_list_method(ov, method, node.args, node.kwargs,
+                                      recv_global=_module_global_list_receiver(gen, node.func.obj))
     if _sn == 'MojoDict':
         return gen._lower_dict_method(ov, method, node.args, node.kwargs)
     if _sn == 'MojoSet':
@@ -8124,7 +8127,29 @@ def _index_or_raise(gen, at, detail: str):
                           [('int64_t', at), ('char *', detail)])
 
 
-def _refine_list_elem(gen, ov: str, elem) -> None:
+def _module_global_list_receiver(gen, obj) -> str | None:
+    """The module-global NAME a list method's receiver node reads, or None.
+
+    Asks the same question a bare read does (`bare_global_read_plan`), so a
+    `global seen` inside a function, where `var_types` also holds `seen`, is
+    still the global. Such a read does not go through `_lie_global_window`,
+    so its temp is absent from `_global_read_src`; the caller hands the name
+    to `_lower_list_method` so `_refine_list_elem` can record the refinement
+    where the next read looks. Membership-gated, not `.get`: on the
+    self-hosted path a missing key reads back as 0."""
+    if not isinstance(obj, gimple_ctypes.IdentExpr):
+        return None
+    name = obj.name
+    if not bare_global_read_plan(gen, name)[0]:
+        return None
+    if name not in gen._global_var_types:
+        return None
+    if not gimple_ctypes.TypeLattice.is_list(gen._global_var_types[name]):
+        return None
+    return name
+
+
+def _refine_list_elem(gen, ov: str, elem, recv_global=None) -> None:
     """Record `elem` as the element type of list receiver `ov` after an append.
 
     The ONE writer of an append's element refinement, so the append arms
@@ -8133,18 +8158,33 @@ def _refine_list_elem(gen, ov: str, elem) -> None:
     next read of the global (e.g. `print(seen)` after `seen.append('a')`)
     takes the store-time element type (`int64_t`) and prints the string
     pointers as integers. The name is reached through the temp's recorded
-    source, never by a bare name lookup, so a same-named local is untouched.
+    source (`_global_read_src`), or through `recv_global` — the receiver
+    AST node read as a module global (`_module_global_list_receiver`) —
+    never by a bare name lookup, so a same-named local is untouched.
+
+    The name write also reaches `gen._global_elem_types`, the table
+    `_reset_func` reseeds `_elem_types` from at every function start and
+    which is itself never reset: a refinement made inside a function
+    (`global seen`; `seen.append('x')`) must survive that reset or a later
+    module-level `print(seen)` takes the store-time snapshot and walks the
+    strings as ints.
     """
     _elem_put(gen, ov, elem)
+    _gname = recv_global
     # Membership-gated, not `.get`: on the self-hosted path a missing key reads
     # back as 0, which would be taken for a name.
-    if ov in gen._global_read_src:
-        _elem_put(gen, gen._global_read_src[ov], elem)
+    if _gname is None and ov in gen._global_read_src:
+        _gname = gen._global_read_src[ov]
+    if _gname is not None:
+        _elem_put(gen, _gname, elem)
+        gen._global_elem_types[_gname] = elem
 
 
 def _lower_list_method(gen, ov: str, method: str, args: list,
-                       kwargs: list = None) -> tuple:
-    """Lower MojoList * method calls."""
+                       kwargs: list = None, recv_global=None) -> tuple:
+    """Lower MojoList * method calls. `recv_global` is the module-global name
+    the receiver reads, when it is one (see `_module_global_list_receiver`);
+    every append arm's refinement goes through `_refine_list_elem` with it."""
     # list.insert(i, v) (BUG-2026-023 residual, box.3d/game's
     # FileSystem.current_dir_path): previously UNHANDLED — the unknown-method
     # fallback silently dropped the whole call, so `path_parts.insert(0,
@@ -8239,7 +8279,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                 ('char', "'p'"), ('char', "'" + _prior + "'")])
             else:
                 gen._emit_call('void', '', 'mojo_list_append_str', [('MojoList *', ov), ('char *', av)])
-            _refine_list_elem(gen, ov, 'char *')
+            _refine_list_elem(gen, ov, 'char *', recv_global)
             # Propagate _field_elem_types for char * append (was missing
             # — the str path had no propagation, only the int path did).
             if ov in gen._struct_field_owners:
@@ -8292,7 +8332,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                     gimple_ctypes.TypeLattice.is_unsolved(_cur_elem)
                     or gimple_ctypes.TypeLattice.is_int_word_or_bool(_cur_elem))
             if _widen_to_double:
-                _refine_list_elem(gen, ov, 'double')
+                _refine_list_elem(gen, ov, 'double', recv_global)
                 if ov in gen._struct_field_owners:
                     for _sn, _fn in gen._struct_field_owners[ov]:
                         if _sn not in gen._field_elem_types:
@@ -8341,7 +8381,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                 # starts with: a typed integer element table sends `repr` of
                 # the list to `mojo_repr_list_ints`; `void *` falls to the
                 # generic `_mojo_repr_list`.
-                _refine_list_elem(gen, ov, 'void *')
+                _refine_list_elem(gen, ov, 'void *', recv_global)
                 # The list's own element repr wins over every slot kind at the
                 # runtime's list walker (`mojo_repr_list_kinds`): without it a
                 # plain slot prints through `mojo_repr_int`, which cannot
@@ -8447,7 +8487,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                              in getattr(gen, '_narrowed_exprs', {}))
             if (not _arg_narrowed) and (gimple_ctypes.TypeLattice.ends_in_star(at) or (gimple_ctypes.TypeLattice.is_word(at) and av in gen._actual_types and gimple_ctypes.TypeLattice.ends_in_star(gen._actual_types[av]))):
                 actual_elem = gen._actual_types.get(_gmm_as_str(av), at)
-                _refine_list_elem(gen, ov, actual_elem)
+                _refine_list_elem(gen, ov, actual_elem, recv_global)
                 if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
                     gen._nested_elem_types[ov] = gen._elem_types[av]
                 # Propagate to _field_elem_types when ov originated from a
