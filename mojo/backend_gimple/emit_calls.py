@@ -3978,6 +3978,26 @@ def _lower_llvm_intrinsic(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         fn = {'llvm.ctpop': 'mojo_ctpop', 'llvm.ctlz': 'mojo_ctlz',
               'llvm.cttz': 'mojo_cttz', 'llvm.bswap': 'mojo_bswap'}[name]
         return 'int64_t', gen._call_expr('int64_t', fn, ops[:1] + [('int64_t', str(width))])
+    if name == 'llvm.copysign' and len(pairs) == 2:
+        # std.math's `copysign` writes the float case as this intrinsic
+        # (`llvm_intrinsic["llvm.copysign", SIMD[dtype, width]](m, s)`, and
+        # a width-1 SIMD erases to `double`/`float`): the libm
+        # `copysign`/`copysignf`, both already in `_LIBM_FN_RETVALS` so the
+        # preamble declares them. Without this arm the call took the trap
+        # below and `tanh` (which ends in `copysign((-e)/(e+2), xc)`)
+        # exited 1 at run time.
+        _cs_t, _cs_v = pairs[0]
+        if (gimple_ctypes.TypeLattice.is_double(_cs_t)
+                or gimple_ctypes.TypeLattice.is_c_float(_cs_t)):
+            _cs_v2 = gen._coerce_to_type(pairs[1][0], _cs_t, pairs[1][1]) \
+                if pairs[1][0] != _cs_t else gen._ensure_local(pairs[1][0], pairs[1][1])
+            _cs_sym = ('copysignf' if gimple_ctypes.TypeLattice.is_c_float(_cs_t)
+                       else 'copysign')
+            _cs_raw = gen._new_temp(_cs_t)
+            gen._emit_call(_cs_t, _cs_raw, _cs_sym,
+                           [(_cs_t, gen._ensure_local(_cs_t, _cs_v)), (_cs_t, _cs_v2)])
+            return _cs_t, _cs_raw
+        return _trap_unsupported_intrinsic(gen, name)
     if name == 'llvm.expect' and pairs:
         return pairs[0]
     if name == 'llvm.assume':
@@ -6227,6 +6247,30 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
             and node.func.obj.name == 'llvm_intrinsic'):
         return _lower_llvm_intrinsic(gen, node)
+    # `type_of(x)(from_bits=v)`: the value whose BIT PATTERN is `v`, read as
+    # the type of `x` (`std.math._ldexp_impl`'s `x * type_of(x)(from_bits=...)`).
+    # The positional arm below casts, which is a CONVERSION, not a bit read, so
+    # the kwarg form needs its own: without it the callee fell to the
+    # callable-value path, which called a runtime `type_of` that does not
+    # exist (`Undefined symbols: "_type_of"` at link, measured on the isolated
+    # `_ldexp_impl` instance). A float target reinterprets through the one
+    # bits-to-float lowering `SIMD[...](from_bits=)` already uses; an integer
+    # word target is the word itself.
+    _fb_kwargs = [_v for _k, _v in (getattr(node, 'kwargs', None) or [])
+                  if _as_str(_k) == 'from_bits']
+    if (isinstance(node.func, gimple_ctypes.CallExpr)
+            and isinstance(node.func.func, gimple_ctypes.IdentExpr)
+            and node.func.func.name == 'type_of'
+            and len(node.func.args) == 1 and not node.args
+            and len(_fb_kwargs) == 1
+            and not gen._locally_binds_name('type_of')):
+        _ot, _ov = gen.lower_expr(node.func.args[0])
+        if _ot in _FLOAT_BITCAST_CTYPES:
+            _vt, _vv = gen.lower_expr(_fb_kwargs[0])
+            return _emit_bits_to_float(gen, _ot, _vt, _vv)
+        if _ot == 'int64_t':
+            _vt, _vv = gen.lower_expr(_fb_kwargs[0])
+            return _ot, gen._cast(_ot, f'{_vv}')
     # `type_of(x)(v)`: the value `v` converted to the type of `x` (the stdlib's
     # idiom for the element type of a SIMD operand). Lowered directly; a runtime
     # `type_of` symbol does not exist.
