@@ -14633,6 +14633,28 @@ char *mojo_str(void *obj) {
     return buffer;
 }
 
+char *mojo_str_word(void *obj) {
+    /* The word renderer a compiled generator/coroutine body's f-string and
+     * `%`-format lowering uses for a value whose C type is the untyped
+     * int64_t word. Such a word is EITHER a small int or a pointer-sized
+     * string/box, and mojo_str() already reads both of those.
+     *
+     * The one value it reads WRONG is the int 0: `obj == NULL` answers
+     * "None", because mojo_str's top arm reserves NULL for the None
+     * rendering. In this body model an int64_t word's 0 is not None —
+     * `print()` of the same word compiles to `printf("%lld", ...)` and says
+     * 0, and a None LITERAL is answered "None" by the compiler before this
+     * renderer is reached. So 0 is the integer zero here.
+     *
+     * Without this split, every zero int interpolated into a generator's
+     * f-string printed "None"; a blanket "int64_t means int" change instead
+     * broke the pointer words (a captured `name: String` is passed as its
+     * pointer's bits), so the choice has to be made at RUN time from the
+     * value, as mojo_str does. */
+    if (obj == NULL) return mojo_str_from_int(0);
+    return mojo_str(obj);
+}
+
 char *mojo_repr_int(int64_t obj) {
     /* Was `mojo_repr(int obj)` -- a plain 32-bit `int` parameter silently
      * truncated any 64-bit value (Int is the 64-bit machine word per ABI.md),

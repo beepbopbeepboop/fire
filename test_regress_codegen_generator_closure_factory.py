@@ -91,6 +91,64 @@ def _refusal(src):
     return None
 
 
+def _run_program(src):
+    """Compile SRC, build and run the whole program, return the CompletedProcess.
+
+    The generators live in the companion `.cpp`; everything else is the GIMPLE
+    unit. The GIMPLE unit's generated `main` is excised and the companion adds
+    its own `main` calling `_toplevel`, so both halves link into one binary."""
+    from build_config import find_gcc, find_gxx
+    ci, cpp = gimple_codegen.compile_to_gimple_with_cpp(src, do_imports=False)
+    main_block = (
+        'int main (int argc, const char **argv) {\n'
+        '  mojo_set_argv(argc, argv);\n'
+        '#if USE_PYTHON\n'
+        '  Py_Initialize ();\n'
+        '#endif\n'
+        '  _toplevel ();\n'
+        '#if USE_PYTHON\n'
+        '  Py_Finalize ();\n'
+        '#endif\n'
+        '  return 0;\n'
+        '}\n')
+    assert main_block in ci, 'generated main block changed'
+    ci = ci.replace(main_block, '')
+    companion = cpp + (
+        '\nextern "C" void _toplevel(void);\n'
+        'int main(int argc, const char **argv) {\n'
+        '    mojo_set_argv(argc, argv);\n'
+        '    _toplevel();\n'
+        '    return 0;\n'
+        '}\n')
+    with tempfile.TemporaryDirectory() as d:
+        cpp_path = os.path.join(d, 'companion.cpp')
+        ci_path = os.path.join(d, 'ci.c')
+        rt_obj = os.path.join(d, 'fire_runtime.o')
+        exe_path = os.path.join(d, 'program')
+        with open(cpp_path, 'w') as f:
+            f.write(companion)
+        with open(ci_path, 'w') as f:
+            f.write(ci)
+        r = subprocess.run([find_gcc(), '-O0', '-w', f'-I{_RUNTIME_INC}', '-c',
+                            os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-o', rt_obj],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([find_gcc(), '-fgimple', '-fPIC', f'-I{_RUNTIME_INC}',
+                            '-O0', '-w', '-c', ci_path, '-o', os.path.join(d, 'ci.o')],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([find_gxx(), '-std=c++20', '-O0', '-w', f'-I{_RUNTIME_INC}',
+                            '-c', cpp_path, '-o', os.path.join(d, 'companion.o')],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([find_gxx(), '-std=c++20', '-O0', '-w',
+                            os.path.join(d, 'companion.o'), os.path.join(d, 'ci.o'),
+                            rt_obj, '-o', exe_path],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return subprocess.run([exe_path], capture_output=True, text=True)
+
+
 def test_generator_closure_factory_compiles_to_static_helper():
     cpp = _compile_cpp(FACTORY_SRC)
     import re
@@ -328,7 +386,7 @@ def test_nested_generator_struct_is_reflected_in_c_unit():
 # must answer whether the subject IS a Section (isinstance), not whether it is
 # non-null. Before this, the C++ lowering emitted `if ((item != 0))`, so every
 # Table matched `case Section():` and printed "section" (CPython prints "other").
-# Bug: bugs/CODEGEN_generator_mixed_struct_yield_types.md (the match consumer).
+# Bug: a class pattern in a generator's `match` lowered as a truthiness test.
 CLASS_PATTERN_SRC = (
     'class Table:\n'
     '    def __init__(self, title: str):\n'
@@ -394,9 +452,9 @@ MIXED_STRUCT_SRC = (
     '    def iter_items(base: int):\n'
     '        for i in range(2):\n'
     '            if i % 2 == 0:\n'
-    '                yield Table("table", i + 1)\n'
+    '                yield Table("table", i)\n'
     '            else:\n'
-    '                yield Section("section", i + 1)\n'
+    '                yield Section("section", i)\n'
     '\n'
     '    def consume():\n'
     '        for item in iter_items(0):\n'
@@ -414,9 +472,9 @@ MIXED_STRUCT_SRC = (
     '\n'
     'outer()\n')
 
-# Modes are nonzero on purpose: an int field of 0 is printed as `None` by the
-# f-string lowering, a separate bug (bugs/CODEGEN_fstring_int_zero_prints_none.md).
-MIXED_STRUCT_OUTPUT = 'table table 1\nsection section 2\n'
+# The literal `0`/`1` modes are the CPython answer: a zero int field used to
+# print as `None` by the generator f-string lowering (now `mojo_str_word`).
+MIXED_STRUCT_OUTPUT = 'table table 0\nsection section 1\n'
 
 
 def test_generator_mixed_struct_yield_is_tagged_word():
@@ -447,56 +505,7 @@ def test_generator_mixed_struct_cpp_is_valid():
 def test_generator_mixed_struct_program_prints_cpython_output():
     # The whole program, linked from the companion .cpp (the generators) and the
     # GIMPLE module (the non-generator code), run and compared with CPython.
-    from build_config import find_gcc, find_gxx
-    ci, cpp = gimple_codegen.compile_to_gimple_with_cpp(MIXED_STRUCT_SRC, do_imports=False)
-    main_block = (
-        'int main (int argc, const char **argv) {\n'
-        '  mojo_set_argv(argc, argv);\n'
-        '#if USE_PYTHON\n'
-        '  Py_Initialize ();\n'
-        '#endif\n'
-        '  _toplevel ();\n'
-        '#if USE_PYTHON\n'
-        '  Py_Finalize ();\n'
-        '#endif\n'
-        '  return 0;\n'
-        '}\n')
-    assert main_block in ci, 'generated main block changed'
-    ci = ci.replace(main_block, '')
-    companion = cpp + (
-        '\nextern "C" void _toplevel(void);\n'
-        'int main(int argc, const char **argv) {\n'
-        '    mojo_set_argv(argc, argv);\n'
-        '    _toplevel();\n'
-        '    return 0;\n'
-        '}\n')
-    with tempfile.TemporaryDirectory() as d:
-        cpp_path = os.path.join(d, 'mixed_companion.cpp')
-        ci_path = os.path.join(d, 'mixed_ci.c')
-        rt_obj = os.path.join(d, 'fire_runtime.o')
-        exe_path = os.path.join(d, 'mixed_main')
-        with open(cpp_path, 'w') as f:
-            f.write(companion)
-        with open(ci_path, 'w') as f:
-            f.write(ci)
-        r = subprocess.run([find_gcc(), '-O0', '-w', f'-I{_RUNTIME_INC}', '-c',
-                            os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-o', rt_obj],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
-        r = subprocess.run([find_gcc(), '-fgimple', '-fPIC', f'-I{_RUNTIME_INC}',
-                            '-O0', '-w', '-c', ci_path, '-o', os.path.join(d, 'mixed_ci.o')],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
-        r = subprocess.run([find_gxx(), '-std=c++20', '-O0', '-w', f'-I{_RUNTIME_INC}',
-                            '-c', cpp_path, '-o', os.path.join(d, 'companion.o')],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
-        r = subprocess.run([find_gxx(), '-std=c++20', '-O0', '-w',
-                            os.path.join(d, 'companion.o'), os.path.join(d, 'mixed_ci.o'),
-                            rt_obj, '-o', exe_path],
-                           capture_output=True, text=True)
-        assert r.returncode == 0, r.stderr
-        out = subprocess.run([exe_path], capture_output=True, text=True)
+    out = _run_program(MIXED_STRUCT_SRC)
     assert out.stdout == MIXED_STRUCT_OUTPUT, out.stdout + out.stderr
 
 
@@ -521,3 +530,42 @@ def test_generator_mixed_struct_bare_read_is_refused():
 
 def test_generator_mixed_struct_list_consumer_is_refused():
     assert _refusal(MIXED_STRUCT_LIST_SRC) is not None
+
+
+# A zero INT interpolated into a generator's f-string used to print "None":
+# the C++ emitter sent every remaining operand through `mojo_str((void *)(v))`,
+# whose small-int arm reads 0 as a NULL pointer. A plain range int, an f-string
+# literal and a struct field of 0 all print as `0` now, and a None literal
+# still prints `None`.
+GENERATOR_INT_ZERO_FSTRING_SRC = (
+    'class Row:\n'
+    '    label: str\n'
+    '    count: int\n'
+    '    def __init__(self, label: str, count: int):\n'
+    '        self.label = label; self.count = count\n'
+    '\n'
+    'def outer():\n'
+    '    def gen():\n'
+    '        row = Row("rows", 0)\n'
+    '        for i in range(1):\n'
+    '            print(f"{row.label} i={i} n={row.count} none={None}")\n'
+    '            print("%d" % i)\n'
+    '            yield 0\n'
+    '    for _ in gen():\n'
+    '        pass\n'
+    '\n'
+    'outer()\n')
+
+GENERATOR_INT_ZERO_FSTRING_OUTPUT = 'rows i=0 n=0 none=None\n0\n'
+
+
+def test_generator_fstring_int_zero_prints_zero():
+    cpp = _compile_cpp(GENERATOR_INT_ZERO_FSTRING_SRC)
+    # An untyped word (a range int, a struct field) is rendered by the word
+    # renderer that answers 0 as "0", not the `mojo_str(void *)` spelling that
+    # renders it as "None".
+    assert 'mojo_str_word((void *)(i))' in cpp, cpp
+    assert 'mojo_str_word((void *)(row->count))' in cpp, cpp
+    assert 'mojo_str((void *)(row->count))' not in cpp, cpp
+    out = _run_program(GENERATOR_INT_ZERO_FSTRING_SRC)
+    assert out.stdout == GENERATOR_INT_ZERO_FSTRING_OUTPUT, out.stdout + out.stderr

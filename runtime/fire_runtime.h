@@ -2563,6 +2563,9 @@ int mojo_is_struct_instance(int64_t v);
 int64_t mojo_read_type_tag(int64_t addr);
 int64_t mojo_read_type_tag_safe(int64_t addr);
 char *mojo_str(void *obj);  /* Flexible signature for both int and char* */
+/* The compiled generator/coroutine body's untyped-word renderer: int 0 is
+ * "0" (mojo_str answers NULL with "None"), a pointer word is its string. */
+char *mojo_str_word(void *obj);
 char *mojo_repr_int(int64_t obj);
 char *mojo_repr_str(char *s);
 char *mojo_repr_str_or_none(char *s);

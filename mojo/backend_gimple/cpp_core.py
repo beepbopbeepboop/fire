@@ -1188,6 +1188,90 @@ def _cpp_fstring_list_piece(gen, expr_node, v) -> Ex:
     return _cpp_call_ex('mojo_repr_list_kinds', [_cpp_as('MojoList *', v), ex_text('NULL')])
 
 
+def _cpp_coroutine_operand_ctype(gen, operand):
+    """Best-effort static C type of an f-string / `%`-format operand inside a
+    compiled generator/coroutine body, or None when nothing resolves it.
+    Scalars and `self.<field>` come from `_infer_simple_expr_ctype`; anything
+    else — including a field read off another struct-typed local — is left to
+    `_cpp_stringify_operand`'s word arm, which reads both an int and a
+    pointer-sized string at run time."""
+    try:
+        return gimple_exprtypes._infer_simple_expr_ctype(
+            operand, gen._cpp_declared,
+            getattr(gen, '_cpp_gen_self_fields', None), gen._async_api,
+            fn_return_types=_cpp_trusted_fn_return_types(gen))
+    except Exception:
+        return None
+
+
+def _cpp_stringify_operand(gen, operand, value, conv, ctype, what: str) -> Ex:
+    """Stringify ONE f-string / `%`-format operand inside a compiled
+    generator/coroutine body, per Python `str()` (or `repr()` when `conv` is
+    `r`/`a`). Shared by `_cpp_string_literal_expr` and
+    `_cpp_percent_format`: both used to spell the same cstr/double/bool
+    dispatch and both sent every remaining value through
+    `mojo_str((void *)(v))`, whose small-int arm renders an `int` 0 as
+    "None" (runtime/fire_runtime.c). An untyped word in this body model is
+    either an int or a pointer-sized string/box, so it is stringified by
+    `mojo_str_word`, the word renderer that answers 0 as "0" while keeping
+    `mojo_str`'s pointer reading.
+
+    `value` is the already-lowered C++ expression; `what` names the operand
+    in the refusal messages for a container this expression-only emitter
+    cannot render."""
+    ct = ctype or 'int64_t'
+    # `str(None)` / `f'{None}'` / `'%s' % None` is "None", not the decimal of
+    # the integer word the literal lowers to (the same rule the ordinary
+    # GIMPLE path's `_stringify_value` states at its top).
+    if (isinstance(operand, gimple_ctypes.NoneLiteral)
+            or (isinstance(operand, gimple_ctypes.IdentExpr)
+                and gimple_ctypes.TypeLattice.is_none_type(operand.name))):
+        return ex_text('"None"')
+    val = _as_ex(value)
+    if conv in ('r', 'a'):
+        if gimple_ctypes.TypeLattice.is_cstr(ct):
+            piece = _cpp_call_ex('mojo_repr_str_or_none', [_cpp_cast_ex('char *', _paren_ex(val))])
+        elif gimple_ctypes.TypeLattice.is_double(ct):
+            piece = _cpp_call_ex('mojo_repr_float', [_paren_ex(val)])
+        elif gimple_ctypes.TypeLattice.is_bool(ct):
+            piece = _paren_ex(_cpp_cond_ex(_paren_ex(val), ex_text('"True"'), ex_text('"False"')))
+        elif gimple_ctypes.TypeLattice.is_list(ct):
+            piece = _cpp_fstring_list_piece(gen, operand, val)
+        elif gimple_ctypes.TypeLattice.is_dict(ct) or gimple_ctypes.TypeLattice.is_set(ct):
+            kind = 'dict' if gimple_ctypes.TypeLattice.is_dict(ct) else 'set'
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                f"{what} of a container-typed {kind} has no scalar C++ string "
+                "form in this compiled generator/coroutine body (this emitter "
+                "has no container-repr walker; refuse rather than print the "
+                f"{kind}'s raw header bytes)")
+        else:
+            # repr(int) is its decimal; a word may also hold a string, which
+            # this renderer returns as its text (same as str()).
+            piece = _cpp_call_ex('mojo_str_word', [_cpp_cast_ex('void *', _paren_ex(val))])
+        if conv == 'a':
+            # `!a` = CPython ascii(): the repr rendering above, with every
+            # non-ASCII code point escaped (same runtime helper and reasoning
+            # as the ordinary GIMPLE path's `_lower_StringLiteral`).
+            piece = _cpp_call_ex('mojo_ascii_escape', [_cpp_cast_ex('char *', _paren_ex(piece))])
+        return piece
+    if gimple_ctypes.TypeLattice.is_cstr(ct):
+        return val
+    if gimple_ctypes.TypeLattice.is_double(ct):
+        return _cpp_call_ex('mojo_repr_float', [_paren_ex(val)])
+    if gimple_ctypes.TypeLattice.is_bool(ct):
+        return _paren_ex(_cpp_cond_ex(_paren_ex(val), ex_text('"True"'), ex_text('"False"')))
+    if gimple_ctypes.TypeLattice.is_list(ct):
+        return _cpp_fstring_list_piece(gen, operand, val)
+    if gimple_ctypes.TypeLattice.is_dict(ct) or gimple_ctypes.TypeLattice.is_set(ct):
+        kind = 'dict' if gimple_ctypes.TypeLattice.is_dict(ct) else 'set'
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            f"{what} of a container-typed {kind} has no scalar C++ string "
+            "form in this compiled generator/coroutine body (this emitter "
+            "has no container-repr walker; refuse rather than print the "
+            f"{kind}'s raw header bytes)")
+    return _cpp_call_ex('mojo_str_word', [_cpp_cast_ex('void *', _paren_ex(val))])
+
+
 def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
     """`_cpp_expr`'s counterpart of the ordinary GIMPLE path's
     `_lower_StringLiteral` (gimple_gen_exprs.py) — decodes an f-string
@@ -1241,8 +1325,6 @@ def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
         _pesc = gimple_ctypes._c_escape(plain)
         _cpp_note_str_literal(gen, _pesc)
         return ex_text(f'"{_pesc}"')
-    self_fields = getattr(gen, '_cpp_gen_self_fields', None)
-    fn_ret = _cpp_trusted_fn_return_types(gen)
     acc = None
     for kind, part_text, spec, conv in parts:
         if kind == 'lit':
@@ -1293,74 +1375,10 @@ def _cpp_string_literal_expr(gen, val: str, is_interp: str) -> Ex:
                     "no container-repr walker; the value would lower to a "
                     "C++ braced-init-list, not a string)")
             v = gen._cpp_expr_ex(expr_node)
-            try:
-                ectype = gimple_exprtypes._infer_simple_expr_ctype(
-                    expr_node, gen._cpp_declared, self_fields, gen._async_api,
-                    fn_return_types=fn_ret) or 'int64_t'
-            except Exception:
-                ectype = 'int64_t'
-            if conv == 'r' or conv == 'a':
-                if gimple_ctypes.TypeLattice.is_cstr(ectype):
-                    piece = _cpp_call_ex('mojo_repr_str_or_none', [_cpp_cast_ex('char *', _paren_ex(v))])
-                elif gimple_ctypes.TypeLattice.is_double(ectype):
-                    piece = _cpp_call_ex('mojo_repr_float', [_paren_ex(v)])
-                elif gimple_ctypes.TypeLattice.is_bool(ectype):
-                    # repr/ascii of a bool is its NAME, not its 0/1 value --
-                    # the same answer the non-conversion arm below already
-                    # gives `!s`/bare. Without this row the generic
-                    # `mojo_str` branch rendered `True` as `1`, so the cpp
-                    # path disagreed with CPython on `f"{flag!r}"` (and, via
-                    # the escape pass, `!a`).
-                    piece = _paren_ex(_cpp_cond_ex(_paren_ex(v), ex_text('"True"'), ex_text('"False"')))
-                elif gimple_ctypes.TypeLattice.is_list(ectype):
-                    piece = _cpp_fstring_list_piece(gen, expr_node, v)
-                elif gimple_ctypes.TypeLattice.is_dict(ectype):
-                    raise gimple_exprtypes._UnsupportedGeneratorShape(
-                        f"f-string interpolation '{{{part_text}}}' of a "
-                        "container-typed dict has no scalar C++ string form in "
-                        "this compiled generator/coroutine body "
-                        "(this emitter has no container-repr walker; refuse "
-                        "rather than print the dict's raw header bytes)")
-                elif gimple_ctypes.TypeLattice.is_set(ectype):
-                    raise gimple_exprtypes._UnsupportedGeneratorShape(
-                        f"f-string interpolation '{{{part_text}}}' of a "
-                        "container-typed set has no scalar C++ string form in "
-                        "this compiled generator/coroutine body "
-                        "(this emitter has no container-repr walker; refuse "
-                        "rather than print the set's raw header bytes)")
-                else:
-                    piece = _cpp_call_ex('mojo_str', [_cpp_cast_ex('void *', _paren_ex(v))])
-                if conv == 'a':
-                    # `!a` = CPython ascii(): the repr rendering above, with
-                    # every non-ASCII code point escaped. Same runtime helper
-                    # and same reasoning as the ordinary GIMPLE path's
-                    # `_lower_StringLiteral`; without this arm `!a` fell to
-                    # the str() arm below and rendered the plain value.
-                    piece = _cpp_call_ex('mojo_ascii_escape', [_cpp_cast_ex('char *', _paren_ex(piece))])
-            elif gimple_ctypes.TypeLattice.is_cstr(ectype):
-                piece = v
-            elif gimple_ctypes.TypeLattice.is_double(ectype):
-                piece = _cpp_call_ex('mojo_repr_float', [_paren_ex(v)])
-            elif gimple_ctypes.TypeLattice.is_bool(ectype):
-                piece = _paren_ex(_cpp_cond_ex(_paren_ex(v), ex_text('"True"'), ex_text('"False"')))
-            elif gimple_ctypes.TypeLattice.is_list(ectype):
-                piece = _cpp_fstring_list_piece(gen, expr_node, v)
-            elif gimple_ctypes.TypeLattice.is_dict(ectype):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"f-string interpolation '{{{part_text}}}' of a "
-                    "container-typed dict has no scalar C++ string form in "
-                    "this compiled generator/coroutine body "
-                    "(this emitter has no container-repr walker; refuse "
-                    "rather than print the dict's raw header bytes)")
-            elif gimple_ctypes.TypeLattice.is_set(ectype):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"f-string interpolation '{{{part_text}}}' of a "
-                    "container-typed set has no scalar C++ string form in "
-                    "this compiled generator/coroutine body "
-                    "(this emitter has no container-repr walker; refuse "
-                    "rather than print the set's raw header bytes)")
-            else:
-                piece = _cpp_call_ex('mojo_str', [_cpp_cast_ex('void *', _paren_ex(v))])
+            ctype = _cpp_coroutine_operand_ctype(gen, expr_node)
+            piece = _cpp_stringify_operand(
+                gen, expr_node, v, conv, ctype,
+                f"f-string interpolation '{{{part_text}}}'")
             if spec:
                 piece = _cpp_apply_fstring_spec(piece, spec)
         acc = piece if acc is None else _cpp_call_ex('mojo_str_cat', [
@@ -1385,16 +1403,16 @@ def _cpp_percent_format(gen, node) -> str | None:
     list. So this rebuilds the same left-to-right literal/spec split,
     but composes the result as a nested `mojo_str_cat(...)` expression
     tree instead of a sequence of statements, and dispatches each
-    operand's stringification off `_infer_simple_expr_ctype` (this
-    body model's own best-effort static ctype) rather than the ordinary
-    path's exact GIMPLE-inferred (et, ev).
+    operand's stringification through `_cpp_stringify_operand` (the same
+    helper the f-string emitter uses) off `_cpp_coroutine_operand_ctype`
+    (this body model's own best-effort static ctype) rather than the
+    ordinary path's exact GIMPLE-inferred (et, ev).
 
     Deliberately narrow: only bare `%s`/`%r`/`%d`/`%i` specs (no
     width/precision/flags — dynamic padding is rare for the
-    error-message shape this targets, and `mojo_str`'s int/pointer
-    heuristic — the same one `str(x)` already uses inside this emitter,
-    see the `fname == 'str'` branch above — has no notion of field
-    width to apply anyway). Returns None (the same "give up, let the
+    error-message shape this targets, and the emitter's scalar
+    stringifier has no notion of field width to apply anyway). Returns
+    None (the same "give up, let the
     caller fall through" sentinel `_lower_percent` uses) for: a
     non-literal or f-string LHS, a mismatched spec/operand count, an
     unsupported conversion character, or no specs at all (a literal
@@ -1440,33 +1458,6 @@ def _cpp_percent_format(gen, node) -> str | None:
     if any(p[0] == 'spec' and p[1] not in ('%s', '%r', '%d', '%i') for p in parts):
         return None
 
-    self_fields = getattr(gen, '_cpp_gen_self_fields', None)
-    fn_ret = _cpp_trusted_fn_return_types(gen)
-
-    def _operand_ctype(operand):
-        try:
-            return gimple_exprtypes._infer_simple_expr_ctype(
-                operand, gen._cpp_declared, self_fields, gen._async_api,
-                fn_return_types=fn_ret) or 'int64_t'
-        except Exception:
-            return 'int64_t'
-
-    def _stringify(operand, conv):
-        v = gen._cpp_expr(operand)
-        ct = _operand_ctype(operand)
-        if conv == 'r':
-            if gimple_ctypes.TypeLattice.is_cstr(ct):
-                return f"mojo_repr_str_or_none((char *)({v}))"
-            if gimple_ctypes.TypeLattice.is_double(ct):
-                return f"mojo_repr_float(({v}))"
-            return f"mojo_str((void *)({v}))"
-        # 's' / 'd' / 'i'
-        if gimple_ctypes.TypeLattice.is_cstr(ct):
-            return v
-        if gimple_ctypes.TypeLattice.is_double(ct):
-            return f"mojo_repr_float(({v}))"
-        return f"mojo_str((void *)({v}))"
-
     acc = None
     arg_i = 0
     for p in parts:
@@ -1481,7 +1472,10 @@ def _cpp_percent_format(gen, node) -> str | None:
             _, _full_spec, conv = p
             operand = rhs_exprs[arg_i]
             arg_i += 1
-            piece = _stringify(operand, conv)
+            piece = _cpp_stringify_operand(
+                gen, operand, gen._cpp_expr(operand), conv,
+                _cpp_coroutine_operand_ctype(gen, operand),
+                f"`{_full_spec}` formatting").show()
         acc = piece if acc is None else (
             f"mojo_str_cat((char *)({acc}), (char *)({piece}))")
     return acc if acc is not None else '""'
