@@ -26,3 +26,5 @@ deleted in the same commit, as for any bug.
 | `LAND-codegen-bignum-coercion-site-gaps.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | see doc | workers |
 | `gate-ab-native.md` | see doc | workers |
+| `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
+| `FORMAL_arm64_instruction_coverage.md` | see doc | workers |

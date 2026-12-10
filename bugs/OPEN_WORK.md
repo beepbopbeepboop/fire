@@ -49,8 +49,8 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_PEP750_tstring_proof_model.md` | `bug-mid-formal-pep750-tstring-proof-mode-2` | PEP 750 t-strings — proof model lacks Template/Interpolation types |
-| `bugs/mid/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
+| `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | `bug-mid-formal-pep750-tstring-proof-mode-2` | PEP 750 t-strings — proof model lacks Template/Interpolation types |
+| `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head.md` | **unclaimed** | `test_formal_eval_eq_mojo_bridge.py` is red on head (5 failures) |
 | `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` | **unclaimed** | FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg` |
 
