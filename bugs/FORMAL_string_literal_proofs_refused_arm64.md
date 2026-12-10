@@ -80,10 +80,10 @@ Which expression the model refuses. The refusal message is generic, so the
 trigger has not been identified. The x86_64 `return_literal` failure is a
 separate symptom of the same class and was not investigated.
 
-## Exact next step
+## Exact next step (corrected 2026-12-09)
 
-Run `formal.build.compile_formal(<path>, arch='arm64', prove=True, check=False)`
-on `printf_literal` directly and bisect the `_expr_go` / `_call_go` refusal
-(the `NotImplementedError` text it raises) to the sub-expression that has no
-model. Fix the model if it is a real gap, or the program if the refusal is
-correct and the test is stale.
+The bisect step this section used to name is obsolete: the refusal does not reproduce
+on master (see Status). The remaining work is the Done-when Lean typecheck only, and it
+is an integrator job, not a light-worker one: the `prooflib` suite job (MEASURED_PEAK_GB
+9.0 GB, `tools/suite.py`) must build `lib/ProofLib.olean` fresh, then run
+`test_the_generated_proofs_typecheck_on_both_machines`. An 8 GB memslot cannot hold that build.
