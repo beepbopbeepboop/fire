@@ -10609,6 +10609,40 @@ def _lower_self_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # "" when outside a method body) before any body lowering.
     sname = _as_str(gen._current_struct_name)
     if sname:
+        # `Self(...)` is an ordinary construction of the RECEIVER's type, and
+        # the value it produces has that struct's pointer type — exactly what
+        # the explicit `{sname}(...)` spelling produces. `node.kwargs` is a
+        # direct field read, not the 3-arg getattr, for the reason the struct-
+        # constructor arm below spells out: on the self-hosted path the 3-arg
+        # getattr goes through `_mojo_dispatch_getattr`, which cannot see a
+        # plain dataclass list field and silently answers the None default —
+        # that would drop every keyword (`Self(uninitialized=True)`,
+        # `Self(capacity=0)`, ...) and pick the wrong `__init__` overload.
+        if sname in getattr(gen, '_local_struct_names', ()):
+            # A struct DEFINED in this unit. No separately-compiled object can
+            # ever define `<sname>___new` for it, and nothing in this compiler
+            # emits such a definition at all (the decl this function used to
+            # fall back to, at module_gen's `_self_ctor_stubs` emission, is
+            # the only mention in the tree). So the old fall-through was a
+            # dangling link reference for every same-module struct — measured
+            # 2026-12-09: `var t = Self()` inside `P.__init__` gave
+            # `Undefined symbols: _P___new`, while the explicit `var t = P()`
+            # spelling of the same program linked and ran (pin:
+            # test_self_call_in_method.py).
+            #
+            # Delegate to the SAME arm an explicit `{sname}(...)` call site
+            # takes, so the two spellings cannot drift: it resolves the
+            # `__init__` overload from the real argument types and still has
+            # the fieldwise / single-signature fallbacks when none fits (a
+            # pre-check here that gave up on an unresolved overload would
+            # resurrect the dead stub call). The result keeps the struct
+            # pointer type: boxing it to `int64_t` typed `var t = Self()` as
+            # an integer local, which lost both the field store (`t.a = ...`
+            # became a dynamic setattr) and the `self = t` receiver store
+            # (`_gen_stmt_AssignStmt` recognises a local typed as the struct
+            # pointer — the quoted reason it did not fire).
+            return gen._lower_struct_constructor(
+                sname, list(node.args), node.kwargs)
         # A struct whose `{sname}___new` THIS unit will not emit: an in-TU
         # materialized struct (`_intu_structs`), and also an ELABORATED
         # INSTANCE whose object carries no `__new__` at all — std's `Span` is
@@ -10628,19 +10662,18 @@ def _lower_self_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             # body `self = Self(Self.T())` left `CopyCounter_...___new`
             # undefined at ladder link). Construct inline exactly the way a
             # call site would — allocation + the `__init__` overload the real
-            # argument types select — and box the pointer the way the
-            # historical `___new` call's result boxed it (the consumer casts
-            # the word back to the struct pointer).
+            # argument types select — and hand back the struct pointer the
+            # constructor allocated (`var my_dict = Self()` on a materialized
+            # generic must stay a struct-typed local for its own stores and
+            # the `self = ...` receiver store to see it).
             _cands = gen._struct_method_signatures.get(
                 _sms_key(sname, '__init__'))
             _chosen = (gen._resolve_overload(_cands, node.args,
-                                             getattr(node, 'kwargs', None) or [])
+                                             node.kwargs)
                        if _cands else None)
             if _chosen is not None:
-                _ct, _cv = gen._lower_struct_constructor(
-                    sname, list(node.args),
-                    getattr(node, 'kwargs', None) or [])
-                return 'int64_t', gen._cast('int64_t', f"{_cv}")
+                return gen._lower_struct_constructor(
+                    sname, list(node.args), node.kwargs)
             # No overload the real argument types select: the old path's
             # stub call stands (honest — the call site would fail the same
             # resolution), never a partial inline.
