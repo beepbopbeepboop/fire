@@ -761,6 +761,71 @@ class TestBridgeSimpset(unittest.TestCase):
                                 f"hcond_{bi} still carries the per-path "
                                 f"closer's closing simp")
 
+    def test_the_shared_continuation_lemma_carries_the_block_below_the_merge(
+            self):
+        """The merge's continuation below it is declared ONCE and cited twice.
+
+        Step 4's first increment (doc: FORMAL_eval_eq_mojo_bridge_red_on_head-
+        part2, "Status 2026-12-09 (round 10)"): for the one-merge
+        terminal-at-merge shape, everything below the branch -- the return
+        block's advance, the hit and the terminal value flow -- is emitted as
+        ONE top-level lemma `{name}_cont_1`, generic in the merge entry state
+        `st` and taking the arm-proved facts (`hpc`, `hx30`, `hres`) as
+        hypotheses.  Each arm of the split proves those three over its own
+        state and `exact`s the lemma, so the block below the merge is
+        ADVANCED once (`have h_adv_4` count 1, was 2) however many CFG paths
+        reach it.
+
+        Pins, all red on the pre-increment generator (no `_cont_1`
+        declaration, `h_adv_4` twice, no citations): the lemma exists with
+        the generic shape; the advance below the merge occurs exactly once;
+        both arms cite the lemma; the terminal is carried inside the lemma
+        (`exact hres`), not re-emitted per arm.  The other fixtures keep the
+        DFS byte-for-byte -- the planner refuses their shapes -- so they
+        declare no `_cont_1`.
+        """
+        text = _read(self.proofs["condassign"])
+        thms = _lemmas(text, "condassign_cont")
+        self.assertIn("condassign_cont_1", thms,
+                      "no shared continuation lemma was declared")
+        stmt = thms["condassign_cont_1"]
+        header = stmt.split(":= by", 1)[0]
+        self.assertIn("(st : Arm64State)", header,
+                      "the continuation is not generic in the entry state")
+        self.assertIn("(f : Nat)", header,
+                      "the continuation is not generic in the fuel")
+        for hyp in ("(hpc : st.pc = ", "(hx30 : (condassign_b4_qS4 st).x30",
+                    "(hres : ((condassign_b4_qT4 st)).x0 = mojo n"):
+            self.assertIn(hyp, header,
+                          f"the continuation lacks the hypothesis {hyp!r}")
+        self.assertIn("| some s => s.x0 = mojo n", header,
+                      "the continuation's conclusion is not the terminal "
+                      "proposition")
+        body = stmt.split(":= by", 1)[1]
+        self.assertIn("have h_adv_4 ", body,
+                      "the return block's advance is not inside the lemma")
+        self.assertIn("arm64_go_exit_hit", body,
+                      "the hit is not inside the lemma")
+        self.assertIn("exact hres", body,
+                      "the lemma does not close from the hres hypothesis")
+        self.assertEqual(text.count("have h_adv_4 "), 1,
+                         "the block below the merge is advanced more than "
+                         "once in the file")
+        self.assertEqual(
+            text.count("exact condassign_cont_1 n "), 2,
+            "the merge's two arms do not both cite the shared continuation")
+        # The arms still prove the three hypotheses over their OWN states:
+        # the per-arm cost moved, it did not disappear.
+        self.assertIn("have hx30_c : (condassign_b4_qS4 (s_3)).x30", text)
+        self.assertIn("have hres_c : ((condassign_b4_qT4 (s_3))).x0", text)
+        # The shapes the planner refuses keep the DFS: no lemma declared.
+        for name in ("ifonly", "elif3", "bigbody"):
+            with self.subTest(program=name):
+                other = _read(self.proofs[name])
+                self.assertNotIn("_cont_1", other,
+                                 f"{name}: the walk engaged on a shape the "
+                                 f"planner refuses")
+
     # Known red, pinned.  The universal walk is still the per-leaf DFS in
     # `_gen_universal_e2e_cfg`, so every block's `hcond_{bi}` and `h_adv_{bi}`
     # is re-spelled once per CFG path through it: measured on `bigbody`, the
