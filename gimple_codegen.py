@@ -2486,6 +2486,10 @@ class GimpleGen:
         # the four weak `_mojo_gpu_*` entry points, and every `.ci` it wrote lost
         # its tail.
         self._mg_introspection_emitted: set = set()
+        # Nesting depth of gen_module() across the translation unit (see
+        # gen_module): shared by reference with every temp_gen, so the one
+        # outermost call finishes the unit.
+        self._mg_tu_depth: list = []
         # Same, for the device-side pack/unpack pairs. Initialised HERE, not
         # lazily, because `emit_resolve` reads it off the parent gen to share
         # it with each temp_gen -- a lazily-created attribute does not exist on
@@ -5260,7 +5264,21 @@ class GimpleGen:
     def gen_module(self, stmts: list) -> str:
         # Ensure _actual_types knows stmts is MojoList* so for-loop dispatch
         # works when this method is compiled by the self-hosted backend.
-        return gmg.gen_module_impl(self, stmts)
+        #
+        # Nested calls (an imported module compiled through a temp_gen that
+        # shares `_mg_tu_depth`) return text that is spliced into their
+        # parent's translation unit; only the OUTERMOST call finishes the unit.
+        # The depth is a shared list, not an int, for the same reason as the
+        # other per-unit state: an int would not reach the temp_gens.
+        _outermost = len(self._mg_tu_depth) == 0
+        self._mg_tu_depth.append(True)
+        try:
+            _code = gmg.gen_module_impl(self, stmts)
+        finally:
+            self._mg_tu_depth.pop()
+        if _outermost:
+            _code = gmg.finish_translation_unit(self, _code, self._mg_introspection_emitted)
+        return _code
 
     # ---- function-extraction delegates (bodies live in gimple_gen_methods.py) ----
     def _lower_bound_method_value(self, struct_name: str, method: str, self_type: str, self_val: str) -> tuple[str, str]:

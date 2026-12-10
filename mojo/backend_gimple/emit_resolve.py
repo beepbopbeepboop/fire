@@ -1223,6 +1223,10 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # its value and every module would emit its own copy.
                 temp_gen._mg_introspection_emitted = (
                     gen._mg_introspection_emitted)
+                # Nesting depth, shared by reference: a temp_gen's gen_module
+                # is NOT the translation unit's outermost call (see
+                # GimpleGen.gen_module), so it must not finish the unit.
+                temp_gen._mg_tu_depth = gen._mg_tu_depth
                 # By reference, not by value: these are per-TRANSLATION-UNIT
                 # sets, and assigning a set copies it, which silently restores
                 # the per-module scope that produced duplicate definitions.
