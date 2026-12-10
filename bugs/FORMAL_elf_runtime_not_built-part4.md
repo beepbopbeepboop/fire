@@ -58,3 +58,14 @@ It must exit 0 on a Linux host.
   - Next step: land (or adapt) parts 2 and 3 first, then on a Linux host add
     `test_formal_elf_runtime_bind.py` as specified above and run it. Nothing in
     this doc's Done-when test should be written against darwin, where it can only skip.
+- 2026-12-10 (worker bug-formal-elf-runtime-not-built-part4-2): still BLOCKED, re-measured.
+  - `git merge-tree --write-tree master work/bug-formal-elf-runtime-not-built-part2`
+    conflicts: `bugs/FORMAL_elf_runtime_not_built-part2.md` (modify/delete) and
+    `bugs/OPEN_WORK.md` (content). For part3: `bugs/FORMAL_elf_runtime_not_built-part3.md`
+    (modify/delete). The code hunks (`formal/build.py`, runtime manifest) do not conflict
+    textually; the conflicts are doc-level and belong to the LAND lanes
+    (`bugs/LAND-formal-elf-runtime-not-built-part{2,3}.md`). Landing those is not in this
+    worker's claim, so nothing was changed for them here.
+  - Host is still darwin/arm64 with no `ld.lld`, docker or `qemu-x86_64`, so the Done-when
+    test cannot be run here. Next step is unchanged: land part2/part3 (their owners), then
+    add `test_formal_elf_runtime_bind.py` on a Linux host.
