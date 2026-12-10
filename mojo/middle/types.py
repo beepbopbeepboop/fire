@@ -29,23 +29,6 @@ import mlir
 import regex_compile
 from generated_dispatch import _SIGNED as _GD_SIGNED, _UNSIGNED as _GD_UNSIGNED, _FLOAT as _GD_FLOAT, _BIN_OPS as _GD_BIN_OPS, _CMP_OPS as _GD_CMP_OPS, _STMT_DISPATCH, _EXPR_DISPATCH
 import mojo.ir.types as gir_types
-# A NAME import: `isinstance(x, _GirType)` (a module-attribute class) is False in the compiled
-# compiler, so a `Type` fell through to `_as_str` and was read as text (`.` for `->`).
-from mojo.ir.types import Type as _GirType
-
-
-def _tname(t: _GirType) -> str:
-    # A typed PARAMETER: a field read the compiled compiler resolves directly (an untyped receiver
-    # goes through the dynamic getattr table, which has no `Type`).
-    return _as_str(t.name)
-
-
-def _tptr(t: _GirType) -> bool:
-    return t.is_pointer()
-
-
-def _tstar(t: _GirType) -> bool:
-    return t.ends_in_star()
 
 
 def _as_type(t):
@@ -56,7 +39,7 @@ def _as_type(t):
     of the backend still passes strings. Text goes through `spelled()`, so
     no predicate's answer changes for a string input.
     """
-    if isinstance(t, _GirType):
+    if isinstance(t, gir_types.Type):
         return t
     return gir_types.spelled(t)
 
@@ -76,7 +59,7 @@ def _elem_stored(gen, name: str):
     if name not in gen._elem_types:
         return None
     v = gen._elem_types[name]
-    if isinstance(v, _GirType):
+    if isinstance(v, gir_types.Type):
         return v
     if v is None:
         return None
@@ -101,7 +84,7 @@ def _elem_type_of(gen, name: str):
     the backend.
     """
     v = _elem_stored(gen, name)
-    if isinstance(v, _GirType):
+    if isinstance(v, gir_types.Type):
         return v
     if not v or v == 'unknown':
         return gir_types.type_named('int64_t')
@@ -129,7 +112,7 @@ def _var_put(gen, name: str, value) -> None:
     if value is None:
         gen.var_types.pop(name, None)
         return
-    if isinstance(value, _GirType):
+    if isinstance(value, gir_types.Type):
         gen.var_types[name] = value
         return
     if isinstance(value, str):
@@ -152,7 +135,7 @@ def _var_of(gen, name: str, default=None):
     False for an undeclared name) are preserved exactly: `None` stays `None`.
     """
     v = gen.var_types.get(name, default)
-    if v is None or isinstance(v, _GirType):
+    if v is None or isinstance(v, gir_types.Type):
         return v
     if isinstance(v, str):
         if not v:
@@ -219,11 +202,12 @@ def _elem_name(elem) -> str:
     spelling-defaulted scope merge, or a `Type`-unaware AST literal. `.name`
     is the exact inverse of `type_named` for the spellings the tables hold,
     so every text edge takes this rather than guessing."""
-    if isinstance(elem, _GirType):
+    if isinstance(elem, gir_types.Type):
         # Typed view: `elem.name` on the untyped parameter is a dynamic getattr, which hands back the
         # field's BOX in the compiled compiler -- the box pointer read as this `str` was garbage
         # ("Z\x03(") and `_actual_types[t] = elem` then lost a list element's struct type.
-        return _tname(elem)
+        _et: gir_types.Type = elem
+        return _as_str(_et.name)
     return _as_str(elem)
 
 
@@ -249,7 +233,7 @@ def _elem_put(gen, name: str, value) -> None:
     if value is None:
         gen._elem_types.pop(name, None)
         return
-    if isinstance(value, _GirType):
+    if isinstance(value, gir_types.Type):
         gen._elem_types[name] = value
         return
     if isinstance(value, str):
@@ -402,8 +386,8 @@ class TypeLattice:
     def is_pointer(cls, t) -> bool:
         if not t:
             return False
-        if isinstance(t, _GirType):
-            return _tptr(t)
+        if isinstance(t, gir_types.Type):
+            return t.is_pointer()
         # Keep the structural test on raw text: `spelled()` normalises
         # `char*` to `char *` and answers OPAQUE, which would change this
         # predicate's answer for a spelling it used to accept.
@@ -444,8 +428,8 @@ class TypeLattice:
         function-pointer spellings that merely contain a `*`."""
         if not t:
             return False
-        if isinstance(t, _GirType):
-            return _tstar(t)
+        if isinstance(t, gir_types.Type):
+            return t.ends_in_star()
         # One definition, shared with `Type.ends_in_star`: a trailing `*` is a
         # pointer however it is spaced. The old `endswith(' *')` rejected the
         # canonical pointer-to-pointer spelling `char **` (and `char*`), which
