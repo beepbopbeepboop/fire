@@ -17325,6 +17325,20 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])
         gen._word_mark_dyn(_wt)
+        # The result's None is BOXED here, never the bare 0: a list slot's
+        # None comes back as its 'n' box (`mojo_list_get_boxed`) and a dict
+        # slot's as the shared None box (`mojo_dict_subscript_boxed`, kind
+        # 4). Marking maybe-none routes `x is None`/`x == None` through
+        # `mojo_word_is_none`, which asks the box's kind; without it the
+        # identity test compared the word with 0 and answered backwards
+        # both ways -- a stored None (a non-zero box) read False and a
+        # stored int 0 read True -- for `people[0]["tags"] is None` on a
+        # list of dicts read as a dyn word (containers/39_list_of_dicts,
+        # regressed when a dict element of a list literal started storing
+        # under the 'o' container kind and its reads went through this
+        # arm). The same mark every other container-slot read arm sets
+        # (the boxed read below, the untyped-elem read, `_note_dict_slot_read`).
+        gen._word_mark_maybe_none(_wt)
         return 'int64_t', _wt
     # A TAGGED word (`_tagged_word_vals`: the result of a float+pointer
     # mixed return, or a kind-mixed yield) may hold a list/tuple, a str,
