@@ -2133,7 +2133,7 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
      desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
-     extra=['test_tsolve.py'] + sorted(
+     extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
@@ -2165,6 +2165,7 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
+             'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
       desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/GIR_type_solver.md, S2)')

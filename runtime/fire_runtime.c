@@ -3154,6 +3154,19 @@ static char _word_slot_store(int64_t w, int64_t *raw)
     /* a list (or tuple) pointer is a nested container: its own kind, so the element is read and
      * printed as that container (`[1, 2]` inside `([1, 2], 0)`), not as its address, an int */
     if (mojo_is_registered_list(w)) { *raw = w; return MOJO_KIND_LIST; }
+    /* A registered SET is a container too, and a set has no slot kind of its
+     * own. It takes the OBJECT kind: "kind unknown, dispatch on the VALUE",
+     * which mojo_repr_slot_kind hands to mojo_repr_word -> mojo_repr_boxed, the
+     * arm that renders the set from its elements. Left as 'i' it printed the
+     * set's address in a tuple (`(4379077200, 'f1')` for `(s, 'f1')`), the same
+     * defect a generator's yielded set had before mojo_cstr_or_int_str learned
+     * the set arm. Its raw word is the set pointer, which a reader of an 'o'
+     * slot takes bare, as it does an 'i' slot. */
+    if (mojo_is_registered_set(w)) { *raw = w; return MOJO_KIND_OBJ; }
+    /* A registered DICT is the same case: no slot kind of its own, so it takes
+     * the OBJECT kind and mojo_repr_boxed renders it from its entries. Left as
+     * 'i' (or 'l', its slot_kind_byte letter) it printed the dict's address. */
+    if (mojo_is_registered_dict(w)) { *raw = w; return MOJO_KIND_OBJ; }
     *raw = w; return 'i';
 }
 
@@ -4084,6 +4097,8 @@ char *mojo_repr_box(int64_t v)
     }
 }
 
+static char *_mojo_repr_dict_words(MojoDict *d);
+
 char *mojo_repr_boxed(int64_t v)
 {
     /* A registered LIST is a container, not an integer: a value of
@@ -4123,6 +4138,12 @@ char *mojo_repr_boxed(int64_t v)
         free(order);
         return mojo_str_cat_free(acc, "}");
     }
+    /* A registered DICT travels the same way (`_word_slot_store` gives it the
+     * OBJECT kind): rendered from its entries, not its address. The generated
+     * `_mojo_repr_dict` is the typed path; this is the word path a tuple or a
+     * generator's tuple reaches with no static type to call it through. */
+    if (mojo_is_registered_dict(v))
+        return _mojo_repr_dict_words((MojoDict *)(intptr_t)v);
     if (mojo_is_boxed(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
         switch (bx->kind) {
@@ -18566,6 +18587,63 @@ static char *(*_dict_val_repr_for_slot(MojoDict *d, int64_t i))(int64_t)
     return _dict_val_repr_fn[kind];
 }
 
+/* The repr of one dict entry's KEY, by its key domain (see _DictSlot): the key
+ * OBJECT when the slot keeps one (a tuple, a bytes value), a bool or int key by
+ * its own tag, `None`, and a str key quoted. This is the rule `.keys()` and
+ * `.items()` apply to the same slot. */
+static char *_dict_key_repr(_DictSlot *sl)
+{
+    if (sl->keyobj) return mojo_repr_word((int64_t)(intptr_t)sl->keyobj);
+    if (sl->keykind == 2) {
+        if (sl->keybool) return strdup(sl->ikey ? "True" : "False");
+        if (sl->key_from_str) return mojo_repr_str(_slot_key(sl));
+        return mojo_repr_int(sl->ikey);
+    }
+    if (sl->keykind == 3) return strdup("None");
+    return mojo_repr_str(_slot_key(sl));
+}
+
+/* The repr of one dict entry's VALUE: the slot's own kind thunk first, then the
+ * dict's recorded struct repr for a kind-5/6 slot, and otherwise the word's own
+ * dispatch, which is what a container value (a list, a set, a nested dict)
+ * needs -- the thunks decline those. */
+static char *_dict_val_repr_slot(MojoDict *d, int64_t i)
+{
+    _DictSlot *sl = &d->slots[i];
+    int64_t v = sl->val;
+    if (sl->kind == 5) {
+        char *r = mojo_dict_repr_val(d, v);
+        if (r) return r;
+    } else if (sl->kind == 6) {
+        char *r = mojo_dict_repr_other_slot(d, i, v);
+        if (r) return r;
+    } else {
+        char *(*_rf)(int64_t) = _dict_val_repr_for_slot(d, i);
+        char *r = _rf ? _rf(v) : NULL;
+        if (r) return r;
+    }
+    return mojo_repr_word(v);
+}
+
+/* `{k: v, ...}` for a registered dict reached through a word, in insertion
+ * order (the order `.items()` walks). Each piece is spelled by the one helper
+ * that owns it, so this adds no spelling of its own. */
+static char *_mojo_repr_dict_words(MojoDict *d)
+{
+    if (!d || d->used == 0) return strdup("{}");
+    int64_t *order = mojo_dict_order_indices(d);
+    char *acc = strdup("{");
+    for (int64_t oi = 0; oi < d->used; oi++) {
+        int64_t i = order[oi];
+        if (oi > 0) acc = mojo_str_cat_free(acc, ", ");
+        acc = mojo_str_cat_free(acc, _dict_key_repr(&d->slots[i]));
+        acc = mojo_str_cat_free(acc, ": ");
+        acc = mojo_str_cat_free(acc, _dict_val_repr_slot(d, i));
+    }
+    free(order);
+    return mojo_str_cat_free(acc, "}");
+}
+
 /* A dict's ONE value kind, when its slots agree — the only case a single
  * list-level repr function can describe, since `mojo_list_set_elem_repr`
  * records one function for every element. -1 when they do not agree, and -1
@@ -22046,6 +22124,12 @@ char *mojo_cstr_or_int_str(int64_t v) {
         return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_list(v)) return _container_key_str(v);
+    /* A registered SET word is a container, not an integer: a generator's
+     * yielded set reaches the consumer as its pointer in one int64_t word, and
+     * spelling it as an integer printed the set's address. Rendered from its
+     * elements by mojo_repr_boxed (the arm a set word takes there); the result
+     * is a fresh heap string, which mojo_cstr_or_int_release frees. */
+    if (mojo_is_registered_set(v)) return mojo_repr_boxed(v);
     return _int_str_transient(v);
 }
 
@@ -22203,7 +22287,7 @@ void mojo_cstr_or_int_release(int64_t orig, char *s) {
      * larger than _INT_STR_BLOCK out as an Int key's scratch. Freed outright,
      * like the other two non-integer spellings. */
     if (mojo_is_registered_list(orig) || mojo_is_registered_bytes(orig)
-            || mojo_is_re_match(orig)) { free(s); return; }
+            || mojo_is_registered_set(orig) || mojo_is_re_match(orig)) { free(s); return; }
     /* Anything else is an ordinary heap string of some other producer's (a
      * content key's repr, a box's repr, a borrowed literal that was copied).
      * Never pooled: `_release_key_text` is the only place that links a block

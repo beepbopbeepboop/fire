@@ -29,6 +29,21 @@ returning nothing and the caller read a zero word: the compiled program printed
 declines (no answer), so the measured `int64_t` stands. Checks the output matches
 python, and that no ledger line conflicts and none freezes `void` for `a.op_div`.
 
+Case 4 (`sorter`): a definer whose `none` answer is CORRECT at the source level
+(`return items.sort()`) but whose C spelling the backend decides itself — for an
+explicit-value `return` it measures the boxed word, not `void` (measured in
+`test_tsolve.py`'s `NoneReturnShapes`). The back-edge froze `void` and the
+definition's own measurement said `int64_t`, which the ledger reported as a
+`conflict` and the binary ran as a zero word. A solved `none` whose return sites
+do not decide between `void` and the word is now not claimed at all
+(`Solution.ret_ctype`), so the measurement stands and no `void` is frozen. Checks
+the ledger has no `conflict`/`weak`/`shadow` line and no `early a.sorter`; the
+program's OUTPUT is not compared because `str(...)` of a word-returning `None`
+still prints `0` where python prints `None`, which is
+`bugs/CODEGEN_none_literal_unboxed_positions.md` (a different bug, with the solver
+making no decision — the same program without the cycle prints the same wrong
+output).
+
 Run directly: python3 test_import_cycle_sigs.py
 """
 import os
@@ -70,14 +85,25 @@ VOID_FILES = {
              'def use():\n    xs = [7, 2]\n    return a.op_div(*xs)\n'),
 }
 
+SORTER_FILES = {
+    'main.py': 'import a\nprint(a.run())\n',
+    'a.py': ('import b\n'
+             'def sorter(items):\n    return items.sort()\n'
+             'def run():\n    return str(b.use([1, 2]))\n'),
+    'b.py': ('import a\n'
+             'def use(items):\n    return a.sorter(items)\n'),
+}
+
 PY = sys.executable
 
 
 def _run_case(name: str, files: dict, early: list, no_bad_lines: bool,
-              no_lines: tuple = ()):
+              no_lines: tuple = (), check_output: bool = True):
     """Build one cycle case and check it. Returns a list of failure strings.
     `no_lines` lists ledger-line prefixes that must not appear (a decision the
-    case proves unsafe for this program, e.g. a frozen `void`)."""
+    case proves unsafe for this program, e.g. a frozen `void`). `check_output`
+    is False for a case whose remaining output difference belongs to another bug
+    doc (the ledger assertions are the regression)."""
     failures = []
     with tempfile.TemporaryDirectory() as d:
         for fname in files:
@@ -92,7 +118,7 @@ def _run_case(name: str, files: dict, early: list, no_bad_lines: bool,
             failures.append(name + ': build failed: ' + build.stderr[-800:])
         else:
             got = subprocess.run(os.path.join(d, 'prog'), capture_output=True, text=True)
-            if got.stdout != expected.stdout:
+            if check_output and got.stdout != expected.stdout:
                 failures.append(name + ': output %r, python gives %r'
                                 % (got.stdout, expected.stdout))
             if got.returncode != 0:
@@ -133,12 +159,15 @@ def main() -> int:
     failures += _run_case('spread', SPREAD_FILES, (), False)
     failures += _run_case('voidfreeze', VOID_FILES, (), False,
                           no_lines=('conflict', 'weak', 'early a.op_div void'))
+    failures += _run_case('sorter', SORTER_FILES, (), False,
+                          no_lines=('conflict', 'weak', 'shadow', 'early a.sorter '),
+                          check_output=False)
     for f in failures:
         print('FAIL', f)
     if not failures:
         print('PASS import-cycle back-edge: output matches python, early decisions made, '
               'no conflicts, a spread contributes no positional type, an unknown join '
-              'freezes no void')
+              'freezes no void, and a decided `none` freezes no void')
     return 1 if failures else 0
 
 
