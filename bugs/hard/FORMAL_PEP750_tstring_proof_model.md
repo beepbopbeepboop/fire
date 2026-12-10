@@ -1,3 +1,5 @@
+SPLIT: FORMAL_PEP750_tstring_proof_model-part1, FORMAL_PEP750_tstring_proof_model-part2, FORMAL_PEP750_tstring_proof_model-part3, FORMAL_PEP750_tstring_proof_model-part4
+
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
 Filed 2026-12-04 after initial PEP 750/765 implementation.
@@ -465,3 +467,23 @@ field-less shape generates a full Lean-checked proof and the with-field
 shape's chain theorem is Lean-checked, but the with-field FULL arm64 file is
 blocked by the separately-filed two-out-of-image-calls limit, so the
 refusal-guard-is-honest clause still governs that one shape's full file.
+
+### 2026-12-09 (sixth round): replanned into easy parts
+
+This doc is at `hard`, which the pool cannot serve, so the remaining work is
+split (see the SPLIT line at the top):
+
+- `-part1`: pin each Template string's UTF-8 content in `TemplateAt` (Lean), so
+  full field equality is provable.
+- `-part2`: x86_64 machine-side constructor tie (X86State contract and the
+  post-extern chain).
+- `-part3`: arm64 `t.strings[i]` read (build and evaluate, no refusal).
+- `-part4`: arm64 `t.interpolations[i].value` and `.expression` reads (depends on
+  part 3's loader).
+
+Deliberately NOT parted, and still open here: `print(t)` repr walk; arm64 and
+x86_64 reads of `.conversion` and `.format_spec` (refused by name, honest);
+the x86_64 mirror of part 3 and part 4's member reads. ELF runtime build is filed
+on its own at `bugs/hard/FORMAL_elf_runtime_not_built.md`, not as a part, because
+it is a container program. The arm64 with-field full file stays blocked by
+`bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md`.
