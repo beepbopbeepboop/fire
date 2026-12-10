@@ -1,7 +1,7 @@
 # FORMAL ELF: runtime export manifest reads only Mach-O exports
 
 Part 2 of bugs/hard/FORMAL_elf_runtime_not_built.md (see its SPLIT line).
-Depends on the ELF arch check in `arches_of` (test_elf_arches.py), which reads e_machine from the header.
+Depends on FORMAL_elf_runtime_not_built-part1 (the arch check).
 
 ## Goal
 

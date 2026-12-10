@@ -1,7 +1,7 @@
 # FORMAL ELF: runtime_library returns the ELF runtime on an ELF link line
 
 Part 3 of bugs/hard/FORMAL_elf_runtime_not_built.md (see its SPLIT line).
-Depends on the ELF arch check in `arches_of` (test_elf_arches.py) and on part2.
+Depends on FORMAL_elf_runtime_not_built-part1 and -part2.
 
 ## Goal
 

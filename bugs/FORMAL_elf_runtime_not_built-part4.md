@@ -1,7 +1,7 @@
 # FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image
 
 Part 4 of bugs/hard/FORMAL_elf_runtime_not_built.md (see its SPLIT line).
-Depends on the ELF arch check in `arches_of` (test_elf_arches.py), part2 and part3.
+Depends on FORMAL_elf_runtime_not_built-part1, -part2 and -part3.
 
 ## Goal
 

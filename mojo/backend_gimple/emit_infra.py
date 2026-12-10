@@ -2742,6 +2742,12 @@ class EmitFrame:
         self.gctx_bases: list = []
         self.gctx_vs: list = []
         self.teardown_done: bool = False
+        # True while this frame's protected region is still on the exception
+        # stack when its body runs, so an exit must `mojo_exc_pop` it. False
+        # for an except-handler body: the landing at `bb_exc` already popped
+        # the try's region before the handler runs, and a second pop per
+        # return walks `_mojo_exc_top` one level too low on every call.
+        self.region_open: bool = True
 
 
 def new_emit_frame(kind: str) -> EmitFrame:
@@ -2797,8 +2803,10 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
         # much as falling off the end of it does: it must pop the
         # exception stack (_mojo_exc_top) like the normal-exit path, or a
         # whole compiler run creeps `_mojo_exc_top` past the end of
-        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`.
-        _emit_raw(gen, "  mojo_exc_pop ();")
+        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`. A frame whose region was
+        # already left (`region_open` False) must not pop it again.
+        if fr.region_open:
+            _emit_raw(gen, "  mojo_exc_pop ();")
         if fr.bb_finally != '':
             _emit_cf(gen, 'goto', f"  goto {fr.bb_finally};", fr.bb_finally, level - 1)
         else:
@@ -5259,9 +5267,8 @@ def is_non_int_c_type(ctype) -> bool:
 
 def tagged_mixed_name(gen, name) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
-    (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    `next(g)` over a tagged generator, or a call to a mixed-return function
-    whose result is the tagged word) AND also to plain values elsewhere, so
+    (a copy of a tagged for-loop target, a copy of a tagged `next()` name, or
+    `next(g)` over a tagged generator) AND also to plain values elsewhere, so
     `tagged_next_bind_name` answers False for it.
 
     Such a name is a box-holding local whose every store must be a box: a
@@ -5269,23 +5276,12 @@ def tagged_mixed_name(gen, name) -> bool:
     boxed with `mojo_box_int` at the bind site, so `print(x)` and `x == None`
     see the kind of the value last stored. Without this, a store of a bare
     word unwrapped the tagged box's payload, and a None yield copied into `x`
-    printed `0` (`x = 0; for v in g(): x = v`).
-
-    The mixed-return call shape is `compile_info_target`'s
-    `target = None` ... `target = _target_of(...)` (a tuple or None): the
-    pre-pass declares `target` the container its second binding returns
-    (`MojoList *`), so the tagged call store met the refusal in emit_stmts
-    ("also to a tagged generator word here") and the module fell back to a
-    stub -- and every consumer of the module then bound against the stub.
-    `tagged_next_bind_name` already counts such a call as a tagged binding
-    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin."""
+    printed `0` (`x = 0; for v in g(): x = v`)."""
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
-    # generator (no `mixed_slots` API) and no mixed-return callee
-    # (`_ret_may_hold_mixed`) has no tagged word to mix in.
-    if not getattr(gen, '_ret_may_hold_mixed', None) \
-            and not any((api or {}).get('mixed_slots')
-                        for api in (getattr(gen, '_generator_api', None) or {}).values()):
+    # generator (no `mixed_slots` API) has no tagged word to mix in.
+    if not any((api or {}).get('mixed_slots')
+               for api in (getattr(gen, '_generator_api', None) or {}).values()):
         return False
     params = cur_func_param_set(gen)
     if name in params:
@@ -5305,18 +5301,6 @@ def tagged_mixed_name(gen, name) -> bool:
               and v.func.name == 'next' and v.args
               and isinstance(v.args[0], gimple_ctypes.IdentExpr)
               and _tagged_generator_iterable(gen, v.args[0])):
-            tagged = True
-        elif (isinstance(v, gimple_ctypes.CallExpr)
-              and isinstance(v.func, gimple_ctypes.IdentExpr)
-              and _as_str(v.func.name) in getattr(gen, '_ret_may_hold_mixed', ())):
-            # A call to a mixed-return function: its result IS the tagged
-            # word (emit_calls marks it `_word_mark_tagged`, and emit_stmts'
-            # `_call_tagged` keeps the box for exactly this shape). Counting
-            # it here is what lets a name beside a plain binding (`target =
-            # None` then `target = _target_of(...)`) become box-holding --
-            # declared `int64_t`, every store boxed by kind -- instead of
-            # keeping the container type its inferred declaration chose and
-            # meeting the tagged-word refusal at this store.
             tagged = True
     return tagged and not tagged_next_bind_name(gen, name)
 
