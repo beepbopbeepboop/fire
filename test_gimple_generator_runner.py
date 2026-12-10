@@ -610,6 +610,50 @@ def main():
 main()
 """)
 
+    # The A3 (stack-switch) twin of the same defect. `a=None` / `b=None` reach
+    # the body as `var a = __mojo_gen_arg(__c, i)`, a plain int64_t local, so
+    # the and/or left operand is a word whose truth only the runtime knows.
+    # Its truth test was already `mojo_truthy_word`, but the and/or RESULT
+    # temp (which is the selected operand, a None box = non-zero word) was
+    # tested with a raw `!= 0` by the `if`. `g()` took the `a and b` true arm
+    # and the `b or a` true arm: CPython says `not-both` / `neither`.
+    test_generator_matches_cpython(
+        "a3_generator_none_default_and_or_truth",
+        """\
+def g(a=None, b=None):
+    if a and b:
+        yield "both"
+    else:
+        yield "not-both"
+    if b or a:
+        yield "either"
+    else:
+        yield "neither"
+def main():
+    for v in g():
+        print(v)
+    for v in g(1, 2):
+        print(v)
+main()
+""",
+        """\
+def g(a=None, b=None):
+    if a and b:
+        yield "both"
+    else:
+        yield "not-both"
+    if b or a:
+        yield "either"
+    else:
+        yield "neither"
+def main():
+    for v in g():
+        print(v)
+    for v in g(1, 2):
+        print(v)
+main()
+""")
+
 
 def test_generator_stdout(name: str, mojo_src: str, expected_stdout: str):
     global _PASS, _FAIL
