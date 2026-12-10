@@ -1623,10 +1623,17 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
                     return None
         if isinstance(_ov, (list, tuple, str)):
             if _method == 'copy' and len(node.args) == 0:
+                # `list(...)` / `tuple(...)` spelled out, not `type(_ov)(_ov)`:
+                # in the compiled compiler `type(x)(...)` is a call through a
+                # NULL function pointer (SIGSEGV in mojo_fnptr_call_1, not a
+                # catchable exception), so `original.copy()` on a module-
+                # propagated list crashed the self-hosted binary (containers/34).
                 try:
                     if isinstance(_ov, str):
                         return _ov
-                    return type(_ov)(_ov)
+                    if isinstance(_ov, tuple):
+                        return tuple(_ov)
+                    return list(_ov)
                 except Exception:
                     return None
 
