@@ -14341,10 +14341,29 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
 
 
 def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
-    """`int(x)` with one argument: parses the digits of a value the type tracking knows is a boxed string, converts through the value's ctype otherwise, and drops stale tracked types.
+    """`int(x)` with one argument: dispatches a user struct's own `__int__`, parses the digits of a value the type tracking knows is a boxed string, converts through the value's ctype otherwise, and drops stale tracked types.
 
     One arm of `_lower_named_call`, which tests the condition and calls this."""
     at, av = arg_pairs[0]
+    # `int(obj)` where obj is a user struct that DEFINES `__int__` is the
+    # dunder protocol: a call to that struct's own `__int__` C method (the
+    # gdb.Value shape of Tools/gdb/libpython.py, `has_values = int(values)`;
+    # the coroutine emitters already dispatch it -- cpp_core.py's `int` arm).
+    # Checked FIRST because a pointer matches none of the arms below (a
+    # struct pointer is neither an int word nor a double), so without this
+    # the call fell through to the generic BUILTIN_VALUE_MAP['int'] =
+    # 'mojo_make_int' path, whose char* argument coercion parsed the
+    # struct's bytes as digits -- measured on master: a build of
+    # `print(int(v))` over a `__int__`-bearing struct raises
+    # `ValueError: invalid literal for int() with base 10: '<struct bytes>'`
+    # where CPython answers the method's value. Mirrors the `len(obj)` ->
+    # `__len__` dispatch in `_lower_builtin_len`.
+    if gimple_ctypes.TypeLattice.ends_in_star(at) and at[:-2] in gen.struct_field_types:
+        _isn = at[:-2]
+        if gen._struct_defines_method(_isn, '__int__'):
+            import mojo.backend_gimple.emit_funcs as _gef
+            _isym = _gef._struct_method_csym(gen, _isn, '__int__', '')
+            return 'int64_t', gen._call_expr('int64_t', _isym, [(at, av)])
     # A var statically declared int64_t but _actual_types-tracked as
     # 'char *' holds a BOXED STRING (e.g. a tuple-unpack slot typed by
     # the loop machinery's int64_t convention while the runtime value
