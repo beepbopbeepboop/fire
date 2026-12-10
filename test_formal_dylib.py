@@ -1686,13 +1686,22 @@ def test_executable_links_a_dylib(tmpdir, shared):
     rc = run_fire(argv).returncode
     check(rc == 0, f"executable build failed: {rc}")
 
-    # Both libraries must be real dependencies, not just recorded names.
+    # Both libraries must be real dependencies, not just recorded names. The
+    # LC_LOAD_DYLIB entry is the library's INSTALL NAME (`otool -D` on the
+    # library), which the formal emitter sets to `@rpath/<basename>` and the
+    # executable resolves through its LC_RPATH — the absolute path the build
+    # was given is not what dyld records, so matching on it could never pass.
     otool = subprocess.run(["/usr/bin/otool", "-L", exe],
                           capture_output=True, text=True)
+    deps = [line.split(" (")[0].strip()
+            for line in otool.stdout.splitlines()[1:]]
     for d in dylibs:
-        check(os.path.abspath(d) in otool.stdout,
-              f"{os.path.basename(d)} is not an LC_LOAD_DYLIB dependency:\n"
-              f"{otool.stdout}")
+        inst = subprocess.run(["/usr/bin/otool", "-D", d],
+                              capture_output=True, text=True
+                              ).stdout.splitlines()[1].strip()
+        check(inst in deps,
+              f"{os.path.basename(d)} (install name {inst!r}) is not an "
+              f"LC_LOAD_DYLIB dependency of the executable:\n{otool.stdout}")
 
     # And it must actually run: 6 + 27 + 16 + 39 = 88.
     rc = subprocess.run([exe]).returncode

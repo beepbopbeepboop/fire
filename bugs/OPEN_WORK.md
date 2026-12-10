@@ -61,11 +61,14 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling.md` | **unclaimed** | three generated proofs exceed the per-process `-M 6144` memory ceiling |
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
 
-### `formal/macho_linker` — 1 document, 0 claimed
+### `formal/macho_linker` — 4 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_dylib_job_red_five_macho_runtime_rows.md` | **unclaimed** | the `formal-dylib` job is red on master with 5 failures in the mach-O / runtime lane |
+| `bugs/FORMAL_dylib_bind_readers_assume_classic_dyld_info.md` | **unclaimed** | `formal-dylib` rows: no LC_DYLD_INFO_ONLY, bind reader sees no binds (chained-fixups migration) |
+| `bugs/FORMAL_macho_load_routines_64_cmd_size.md` | **unclaimed** | executable's LC_ROUTINES_64 is cmd 0x11 / size 32; dyld_info refuses the image |
+| `bugs/FORMAL_dylib_stack_floor_traps_as_sigsegv.md` | **unclaimed** | `formal-dylib` row: stack-floor export takes SIGSEGV, not exit 2 |
+| `bugs/FORMAL_dylib_got_data_const_segment_missing.md` | **unclaimed** | `formal-dylib` row: a library with externs has no __DATA_CONST GOT segment |
 
 ### `unclassified` — 3 documents, 0 claimed
 
