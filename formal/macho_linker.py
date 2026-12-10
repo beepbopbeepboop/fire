@@ -34,8 +34,8 @@ DYLD_CHAINED_FIXUPS_CMD = 0x80000034
 DYLD_EXPORTS_TRIE_CMD = 0x80000033
 SYMTAB_CMD = 0x02
 DYSYMTAB_CMD = 0x0B
-SOURCE_VERSION_CMD = 0x2A
-FUNCTION_STARTS_CMD = 0x2B
+SOURCE_VERSION_CMD = 0x2A      # LC_SOURCE_VERSION (0x1A is LC_ROUTINES_64)
+FUNCTION_STARTS_CMD = 0x26     # LC_FUNCTION_STARTS (0x2B is LC_DYLIB_CODE_SIGN_DRS)
 DATA_IN_CODE_CMD = 0x29
 # LC_RPATH is a REQUIRED dyld command (LC_REQ_DYLD, 0x80000000 | 0x1C). Without
 # the bit a loader that does not know the number skips it, so an rpath written
@@ -43,10 +43,16 @@ DATA_IN_CODE_CMD = 0x29
 RPATH_CMD = 0x8000001C
 CODE_SIGNATURE_CMD = 0x1D
 ROUTINES_64_CMD = 0x1a
+ROUTINES_64_CMDSIZE = 72
 
 # Chained fixups constants
 DYLD_CHAINED_FIXUPS_FORMAT = 0
-DYLD_CHAINED_PTR_FORMAT = 1
+DYLD_CHAINED_IMPORT_FORMAT = 1     # imports_format: DYLD_CHAINED_IMPORT
+DYLD_CHAINED_PTR_64 = 2            # pointer_format: a 64-bit bind/rebase chain
+DYLD_CHAINED_PTR_START_NONE = 0xFFFF
+# An image that exports nothing: the root node of the export trie has a
+# terminal size of 0 and no children. Padded to 8 bytes.
+EMPTY_EXPORTS_TRIE = bytes(8)
 
 MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_ARM64 = 0x0100000C
@@ -640,137 +646,143 @@ def extern_entry_offset(dylibs=(), has_globals: bool = False) -> int:
     return executable_entry_offset(base + rpath_size + extra)
 
 
-def _chained_fixups_info(external_syms: list[str], dylib_of: dict = None,
-                          got_segment: int = GOT_SEGMENT_INDEX,
-                          segment_vms: dict = None) -> bytes:
-    """Generate chained fixups (LC_DYLD_CHAINED_FIXUPS) for modern dyld.
+def _import_table(external_syms: list, dylib_of: dict) -> tuple:
+    """The chained imports, in first-use order, and each GOT slot's import index.
 
-    Uses the arm64e format (format=0) with 64-bit fixup entries.
-    This matches what ld64 produces on macOS 15+.
+    An import is (lib ordinal, symbol). A symbol with no entry in `dylib_of`
+    binds from libSystem, ordinal 1.
     """
-    if dylib_of is None:
-        dylib_of = {}
-    
-    # Build imports list: each unique (dylib_ordinal, symbol) pair
-    imports = []  # list of (ordinal, symbol_name)
-    sym_to_import = {}  # (ordinal, symbol) -> import_index
-    
+    imports = []
+    index_of = {}
+    slot_import = []
     for sym in external_syms:
-        ordinal = dylib_of.get(sym, 1)  # default to libSystem (ordinal 1)
-        key = (ordinal, sym)
-        if key not in sym_to_import:
-            sym_to_import[key] = len(imports)
+        key = (dylib_of.get(sym, 1), sym)
+        if key not in index_of:
+            index_of[key] = len(imports)
             imports.append(key)
-    
-    n_imports = len(imports)
-    if n_imports == 0:
-        return bytes()
-    
-    # Build symbols string table: concatenated null-terminated symbol names
-    # The first symbol is empty (offset 0), then each import's symbol
-    symbols_data = b'\0'  # offset 0 = empty string
-    sym_to_offset = {0: 0}  # import_index -> symbol offset in string table
-    for i, (ordinal, sym) in enumerate(imports):
-        sym_to_offset[i] = len(symbols_data)
-        symbols_data += sym.encode('utf-8') + b'\0'
-    symbols_size = len(symbols_data)
-    
-    # Build imports array, DYLD_CHAINED_IMPORT (imports_format = 1) layout:
-    #   bits 0-7   lib_ordinal   (1-based index into LC_LOAD_DYLIB order)
-    #   bit  8     weak_import   (0 here: every name must resolve)
-    #   bits 9-31  name_offset   (byte offset into the symbols string table)
-    # The name offset starts at bit 9, not 8: bit 8 is the weak flag. Packing it
-    # at bit 8 set weak on every import and made each name decode as the wrong
-    # string (the first, at offset 1, read back as offset 0 — the empty name).
-    imports_array = []
-    for i, (ordinal, sym) in enumerate(imports):
-        name_offset = sym_to_offset[i]
-        imports_array.append((name_offset << 9) | ordinal)
-    
-    imports_size = n_imports * 4
-    
-    # Build fixup chains for DATA_CONST segment (segment 2 in Mach-O)
-    # We need one fixup per GOT entry (one per external_syms)
-    # The fixups are chained together in a single chain for DATA_CONST
-    
-    # Fixup entry format (arm64e, format=0): 64-bit
-    # bits 0-11:   next (offset to next fixup in chain, multiple of 8, 0 = end)
-    # bits 12-23:  target (page-relative offset of the pointer to fix up)
-    # bits 24-31:  ordinal (import index into imports array)
-    # bits 32-39:  addend (addend for symbol, usually 0)
-    # bits 40-43:  format (0 = arm64e)
-    # bits 44-63:  reserved (0)
-    
-    fixup_chains = []  # list of (target_offset, import_index, next_offset)
-    for i, sym in enumerate(external_syms):
-        ordinal = dylib_of.get(sym, 1)
-        import_index = sym_to_import[(ordinal, sym)]
-        got_offset = i * 8  # page-relative offset in DATA_CONST (each GOT entry is 8 bytes)
-        next_offset = 8 if i < len(external_syms) - 1 else 0
-        fixup_chains.append((got_offset, import_index, next_offset))
-    
-    fixups_size = len(fixup_chains) * 8
-    
-    # Layout:
-    # Header: 28 bytes
-    # Starts: 16 bytes (4 segments * 4 bytes)
-    # Imports: imports_size bytes
-    # Symbols: symbols_size bytes
-    # Fixup chains: fixups_size bytes (8-byte aligned)
-    
-    header_size = 28
-    starts_size = 16
-    # Fixup chains area starts after symbols, 8-byte aligned
-    fixup_chains_start = header_size + starts_size + imports_size + symbols_size
-    fixup_chains_start = (fixup_chains_start + 7) & ~7
-    
-    total_size = fixup_chains_start + fixups_size
-    total_size = (total_size + 7) & ~7
-    
-    out = bytearray(total_size)
-    
-    # Header
-    struct.pack_into('<IIIIIII', out, 0,
-                     0,                    # fixup_format = 0 (arm64e)
-                     header_size,          # starts_offset
-                     header_size + starts_size,  # imports_offset
-                     header_size + starts_size + imports_size,  # symbols_offset
-                     n_imports,            # imports_count
-                     1,                    # imports_format = 1 (DYLD_CHAINED_PTR_FORMAT)
-                     0)                    # symbols_format
-    
-    # Starts array: 4 entries for segments 1,2,3,4 (TEXT, DATA_CONST, DATA, LINKEDIT)
-    # Each entry is byte offset from start of fixup chains area to first fixup in that segment's chain
-    # Segment 1 (TEXT): no fixups
-    # Segment 2 (DATA_CONST): fixups start at offset 0 in fixup chains area
-    # Segment 3 (DATA): no fixups
-    # Segment 4 (LINKEDIT): no fixups
-    struct.pack_into('<IIII', out, header_size, 0, 0, 0, 0)
-    
-    # Imports array
-    for i, imp_val in enumerate(imports_array):
-        struct.pack_into('<I', out, header_size + starts_size + i * 4, imp_val)
-    
-    # Symbols string table
-    out[header_size + starts_size + imports_size : header_size + starts_size + imports_size + symbols_size] = symbols_data
-    
-    # Fixup chains (64-bit entries) - arm64e format (format=0)
-    # bits 0-11:   next
-    # bits 12-23:  target
-    # bits 24-31:  addend
-    # bits 32-39:  ordinal
-    # bits 40-43:  format
-    # bits 44-63:  reserved
-    for i, (target_offset, import_index, next_offset) in enumerate(fixup_chains):
-        entry = (next_offset & 0xFFF)
-        entry |= (target_offset & 0xFFF) << 12
-        entry |= (0) << 24          # addend = 0
-        entry |= (import_index & 0xFF) << 32  # ordinal at bits 32-39
-        entry |= (0) << 40          # format = 0 (arm64e)
-        entry |= (0) << 44          # reserved
-        struct.pack_into('<Q', out, fixup_chains_start + i * 8, entry)
+        slot_import.append(index_of[key])
+    return imports, slot_import
 
+
+def _got_chain_words(external_syms: list, dylib_of: dict, page_size: int) -> bytes:
+    """The GOT slots' contents: one DYLD_CHAINED_PTR_64 bind per slot.
+
+    A chained fixup is the entry itself, stored in the pointer it fixes, so
+    these bytes belong in the __got section, not in the fixups table. Bit 63
+    marks a bind; bits 0-23 are the import index; bits 24-31 the addend (0);
+    bits 51-62 `next`, the distance to the following fixup of the same page in
+    4-byte units (the slots are 8 bytes apart, so 2), or 0 at the page's last
+    fixup. dyld starts each page at the page_start that `_chained_fixups_info`
+    names and never follows a chain across a page boundary.
+    """
+    _imports, slot_import = _import_table(external_syms, dylib_of)
+    n = len(external_syms)
+    per_page = page_size // 8
+    out = bytearray(8 * n)
+    for i, imp in enumerate(slot_import):
+        same_page_next = (i + 1) < n and (i + 1) % per_page != 0
+        next_units = 2 if same_page_next else 0
+        struct.pack_into("<Q", out, 8 * i,
+                         (1 << 63) | (next_units << 51) | imp)
     return bytes(out)
+
+
+def _chained_fixups_info(external_syms: list, dylib_of: dict, *,
+                         seg_count: int, got_seg_index: int,
+                         got_seg_offset: int, got_size: int,
+                         page_size: int) -> bytes:
+    """The LC_DYLD_CHAINED_FIXUPS table: header, starts, imports, symbols.
+
+    dyld_chained_starts_in_image has one seg_info_offset per load-command
+    segment, __PAGEZERO included (`seg_count`); only the GOT's entry
+    (`got_seg_index`) is non-zero. That entry is a dyld_chained_starts_in_segment
+    giving the GOT's page layout: `got_seg_offset` is the GOT's address relative
+    to the mach header (the __TEXT vmaddr), and `got_size` its file size, which
+    sets the page count. Each page's page_start is the offset of its first
+    fixup, or DYLD_CHAINED_PTR_START_NONE when the page holds none.
+
+    The fixups themselves are the GOT slots (`_got_chain_words`), not part of
+    this table. Returns b"" when there are no imports.
+    """
+    imports, _slot_import = _import_table(external_syms, dylib_of)
+    if not imports:
+        return bytes()
+    if not 0 <= got_seg_index < seg_count:
+        raise ValueError(f"GOT segment {got_seg_index} is not one of {seg_count}")
+
+    # Symbol strings: a leading NUL (offset 0 is the empty name), then each name.
+    symbols_data = bytearray(b"\0")
+    name_offsets = []
+    for _ordinal, sym in imports:
+        name_offsets.append(len(symbols_data))
+        symbols_data += sym.encode("utf-8") + b"\0"
+
+    page_count = max(1, _align_up(got_size, page_size) // page_size)
+    header_size = 28
+    starts_off = header_size
+    # starts_in_image: seg_count, then seg_count offsets (8-aligned), then the
+    # GOT's starts_in_segment: 22 bytes of fields and one uint16 per page.
+    seg_info_size = _align_up(4 + 4 * seg_count, 8)
+    starts_seg_size = 22 + 2 * page_count
+    imports_off = _align_up(starts_off + seg_info_size + starts_seg_size, 8)
+    symbols_off = imports_off + 4 * len(imports)
+    total = _align_up(symbols_off + len(symbols_data), 8)
+
+    out = bytearray(total)
+    struct.pack_into("<IIIIIII", out, 0,
+                     0,                      # fixups_version
+                     starts_off,
+                     imports_off,
+                     symbols_off,
+                     len(imports),
+                     DYLD_CHAINED_IMPORT_FORMAT,
+                     0)                      # symbols_format: uncompressed
+
+    seg_offsets = [0] * seg_count
+    seg_offsets[got_seg_index] = seg_info_size
+    struct.pack_into("<I", out, starts_off, seg_count)
+    struct.pack_into(f"<{seg_count}I", out, starts_off + 4, *seg_offsets)
+
+    s = starts_off + seg_info_size
+    struct.pack_into("<IHHQIH", out, s,
+                     starts_seg_size,        # size
+                     page_size,
+                     DYLD_CHAINED_PTR_64,
+                     got_seg_offset,         # segment_offset
+                     0,                      # max_valid_pointer (32-bit only)
+                     page_count)
+    slots_per_page = page_size // 8
+    for p in range(page_count):
+        first = p * slots_per_page
+        start = 0 if first < len(external_syms) else DYLD_CHAINED_PTR_START_NONE
+        struct.pack_into("<H", out, s + 22 + 2 * p, start)
+
+    # DYLD_CHAINED_IMPORT: lib_ordinal bits 0-7, weak_import bit 8 (0 here:
+    # every name must resolve), name_offset bits 9-31.
+    for i, (ordinal, _sym) in enumerate(imports):
+        struct.pack_into("<I", out, imports_off + 4 * i,
+                         (name_offsets[i] << 9) | ordinal)
+    out[symbols_off:symbols_off + len(symbols_data)] = symbols_data
+    return bytes(out)
+
+
+def _fixups_for_image(external_syms: list, dylib_of: dict, *, seg_count: int,
+                      got_seg_index: int, got_seg_offset: int, got_size: int,
+                      arch: str) -> tuple:
+    """(fixups table, GOT slot words) for one image: both halves of one stream.
+
+    The page size is dyld's for the architecture: 16 KB on arm64, 4 KB on
+    x86_64. Callers store the table in __LINKEDIT and the words at the GOT's
+    file offset.
+    """
+    page_size = 0x4000 if arch == "arm64" else 0x1000
+    table = _chained_fixups_info(external_syms, dylib_of,
+                                 seg_count=seg_count,
+                                 got_seg_index=got_seg_index,
+                                 got_seg_offset=got_seg_offset,
+                                 got_size=got_size, page_size=page_size)
+    words = _got_chain_words(external_syms, dylib_of, page_size) if table else b""
+    return table, words
 
 
 def chained_imports(image: bytes) -> list:
@@ -794,10 +806,10 @@ def chained_imports(image: bytes) -> list:
         return []
     (_version, _starts, imports_off, symbols_off, count,
      imports_format, _sfmt) = struct.unpack_from("<7I", image, dataoff)
-    if imports_format != DYLD_CHAINED_PTR_FORMAT:
+    if imports_format != DYLD_CHAINED_IMPORT_FORMAT:
         raise ValueError(
             f"chained fixups use imports_format {imports_format}; only "
-            f"{DYLD_CHAINED_PTR_FORMAT} (DYLD_CHAINED_IMPORT) is read here")
+            f"{DYLD_CHAINED_IMPORT_FORMAT} (DYLD_CHAINED_IMPORT) is read here")
     base = dataoff
     out = []
     for i in range(count):
@@ -814,6 +826,72 @@ def chained_imports(image: bytes) -> list:
                     image[base + symbols_off + name_off:end].decode("utf-8")))
     return out
 
+
+def chained_slot_binds(image: bytes) -> list:
+    """(slot vmaddr, lib ordinal, name) for each GOT slot dyld binds in `image`.
+
+    The read-side of `_got_chain_words` and `_chained_fixups_info`, kept beside
+    them. It walks the starts table the way dyld does: each segment's pages from
+    their page_start, following `next` until 0, and it reads each bind out of
+    the slot itself. A pointer format other than DYLD_CHAINED_PTR_64 is refused
+    rather than decoded wrongly.
+    """
+    ncmds = struct.unpack_from("<I", image, 16)[0]
+    segs = []        # (vmaddr, fileoff) of each LC_SEGMENT_64, in load order
+    fixups = None
+    off = 32
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", image, off)
+        if cmd == SEGMENT_64_CMD:
+            vmaddr, _vmsize, fileoff = struct.unpack_from("<QQQ", image, off + 24)
+            segs.append((vmaddr, fileoff))
+        elif cmd == DYLD_CHAINED_FIXUPS_CMD:
+            fixups = struct.unpack_from("<I", image, off + 8)[0]
+        off += cmdsize
+    if fixups is None:
+        return []
+    (_version, starts_off, _imp, _sym, _count, _imf, _sfmt) = struct.unpack_from(
+        "<7I", image, fixups)
+    img = fixups + starts_off
+    (seg_count,) = struct.unpack_from("<I", image, img)
+    if seg_count != len(segs):
+        raise ValueError(
+            f"starts table has {seg_count} segments; the image has {len(segs)}")
+    infos = struct.unpack_from(f"<{seg_count}I", image, img + 4)
+    imports = chained_imports(image)
+    text_vm = min(v for v, f in segs if f == 0 and v > 0)
+    out = []
+    for k, info in enumerate(infos):
+        if not info:
+            continue
+        s = img + info
+        (_size, page_size, fmt, seg_offset, _maxp, page_count) = struct.unpack_from(
+            "<IHHQIH", image, s)
+        if fmt != DYLD_CHAINED_PTR_64:
+            raise ValueError(
+                f"segment {k} uses pointer_format {fmt}; only "
+                f"{DYLD_CHAINED_PTR_64} (DYLD_CHAINED_PTR_64) is read here")
+        seg_vm, seg_file = segs[k]
+        if seg_offset != seg_vm - text_vm:
+            raise ValueError(
+                f"segment {k} segment_offset {seg_offset:#x} is not its vmaddr "
+                f"relative to __TEXT ({seg_vm - text_vm:#x})")
+        for p in range(page_count):
+            (start,) = struct.unpack_from("<H", image, s + 22 + 2 * p)
+            if start == DYLD_CHAINED_PTR_START_NONE:
+                continue
+            pos = p * page_size + start
+            while True:
+                (word,) = struct.unpack_from("<Q", image, seg_file + pos)
+                if word >> 63:
+                    ordinal = word & 0xFFFFFF
+                    lib, name = imports[ordinal]
+                    out.append((seg_vm + pos, lib, name))
+                nxt = (word >> 51) & 0xFFF
+                if nxt == 0:
+                    break
+                pos += nxt * 4
+    return out
 
 def load_commands(binary: bytes) -> list:
     """(cmd, offset) for every load command in a Mach-O image, in order.
@@ -921,21 +999,41 @@ def expand_install_name(name: str, rpaths: list) -> str:
 
 
 def _assert_no_unclaimed_bytes(image: bytes, segments: list) -> None:
-    """Every byte of the file must be claimed by some segment.
+    """Every byte of the file is claimed by exactly one segment.
 
-    A slice assignment whose value is longer than its slice makes bytearray
-    *insert* the extra bytes and shift the tail, which leaves the finished image
-    longer than the last segment's declared filesize. Nothing else notices: the
-    image still parses, still assembles, and `codesign` refuses it with the
-    famously unhelpful "main executable failed strict validation" (that one
-    unclaimed byte was the whole reason the extern path could not be built).
+    Two failure shapes, both silent until a loader or `codesign` complains:
+
+      * a slice assignment whose value is longer than its slice makes bytearray
+        *insert* the extra bytes and shift the tail, which leaves the finished
+        image longer than the last segment's declared filesize. `codesign`
+        refuses it with the unhelpful "main executable failed strict
+        validation".
+      * two segments claiming the SAME file bytes, or a hole no segment claims.
+        Rosetta refuses an overlap at load with "overlapping Mach-O segments"
+        (exit 134) before it looks at a symbol, while arm64's dyld tolerates
+        it. An end-only check cannot see either shape, so the tiling is checked
+        rather than just the last byte.
+
+    `segments` is `[(fileoff, filesize), ...]`. A zero-length segment (the
+    page-zero mapping) claims nothing and does not participate.
     """
-    end = 0
-    for fileoff, filesize in segments:
-        end = max(end, fileoff + filesize)
-    if end != len(image):
+    claimed = sorted((fileoff, fileoff + filesize)
+                     for fileoff, filesize in segments if filesize)
+    cursor = 0
+    for start, end in claimed:
+        if start > cursor:
+            raise ValueError(
+                f"file bytes [{cursor}, {start}) are claimed by no segment: "
+                f"a gap between segments is a region no loader can map")
+        if start < cursor:
+            raise ValueError(
+                f"two segments claim the same file bytes: the one ending at "
+                f"{cursor} and the one starting at {start} "
+                f"([{start}, {end})) overlap")
+        cursor = end
+    if cursor != len(image):
         raise ValueError(
-            f"image is {len(image)} bytes but its segments claim only {end}: "
+            f"image is {len(image)} bytes but its segments claim only {cursor}: "
             f"a byte was inserted past the end of the last segment")
 
 
@@ -1202,7 +1300,13 @@ def build_macho_executable_extern(
     g_size = _align_up(len(gblob), PAGE_SIZE) if has_globals else 0
     g_vm = GLOBALS_VM if has_globals else 0
     _check_globals_do_not_overlap_text(text_size, has_globals)
-    linkedit_file = g_file + g_size if has_globals else data_file + data_size
+    # Without globals the always-emitted dummy __DATA page (see below) takes
+    # the file range right after __DATA_CONST, and __LINKEDIT goes after it.
+    # Placing __LINKEDIT on the dummy's offset made dyld refuse the image:
+    # "file range of segment '__DATA' overlaps segment '__LINKEDIT'".
+    dummy_file = data_file + data_size
+    dummy_size = PAGE_SIZE
+    linkedit_file = g_file + g_size if has_globals else dummy_file + dummy_size
     # Reserve space for code signature at end of __LINKEDIT (ad-hoc signatures are ~400 bytes)
     SIGNATURE_SPACE = 400
     # chained_fixups_len + exports_trie_len + signature_space (estimated)
@@ -1233,16 +1337,13 @@ def build_macho_executable_extern(
     ncmds = 18 + len(rpath_list) + len(dylibs)
     # File must be large enough for __LINKEDIT segment (aligned to PAGE_SIZE)
     # Pre-compute chained fixups and exports trie sizes to allocate enough space
-    chained_fixups = _chained_fixups_info(external_syms, dylib_of)
+    # The extern executable's segments: __PAGEZERO, __TEXT, __DATA_CONST (the
+    # GOT, ordinal 2), __DATA, __LINKEDIT.
+    chained_fixups, got_words = _fixups_for_image(
+        external_syms, dylib_of, seg_count=5, got_seg_index=GOT_SEGMENT_INDEX,
+        got_seg_offset=data_file, got_size=data_size, arch=arch)
     chained_fixups_len = len(chained_fixups)
-    n_formal_dylibs = len(dylibs)
-    imports_count = 1 + n_formal_dylibs
-    imports_size = imports_count * 4
-    starts_size = 20
-    imports_offset = 28 + starts_size
-    symbols_offset = imports_offset + imports_size
-    exports_trie_len = 28 + starts_size + imports_size + 2
-    exports_trie_len = (exports_trie_len + 7) & ~7
+    exports_trie_len = len(EMPTY_EXPORTS_TRIE)
     # Ensure __LINKEDIT filesize includes chained fixups + exports trie + signature (ad-hoc sig is ~400-500 bytes)
     # The gimple binary has 5776 bytes with signature at offset 5360, so we need ~6KB
     linkedit_len = chained_fixups_len + exports_trie_len + 2048
@@ -1316,42 +1417,20 @@ def build_macho_executable_extern(
     if has_globals:
         o = _write_data_segment(file, o, g_vm, g_file, g_size, gblob)
     else:
-        # Minimal __DATA segment with a dummy __data section
-        # Place it after DATA_CONST in the file
-        data_vm = GLOBALS_VM
-        data_file = data_file + data_size  # after DATA_CONST
-        data_size = PAGE_SIZE
-        # __LINKEDIT starts after this page, not on top of it: the old value
-        # was computed before the dummy __DATA was placed, so the two segments
-        # claimed the same file bytes and dyld refused the image.
-        linkedit_file = data_file + data_size
-        if len(file) < linkedit_file + linkedit_filesize:
-            file.extend(b"\0" * (linkedit_file + linkedit_filesize - len(file)))
-        o = _write_data_segment(file, o, data_vm, data_file, data_size, b"\0" * PAGE_SIZE)
+        # Minimal __DATA segment with a dummy __data section, placed after
+        # DATA_CONST in the file (and before __LINKEDIT, see linkedit_file).
+        o = _write_data_segment(file, o, GLOBALS_VM, dummy_file, dummy_size,
+                                b"\0" * PAGE_SIZE)
 
     # __LINKEDIT
-    # Estimate linkedit size: chained fixups + exports trie + signature space
-    # We'll compute actual sizes after generating the data
-    chained_fixups = _chained_fixups_info(external_syms, dylib_of)
-    chained_fixups_len = len(chained_fixups)
-    
-    # Build exports trie to get its size
-    n_formal_dylibs = len(dylibs)
-    imports_count = 1 + n_formal_dylibs
-    imports_size = imports_count * 4
-    starts_size = 20
-    imports_offset = 28 + starts_size
-    symbols_offset = imports_offset + imports_size
-    exports_trie_len = 28 + starts_size + imports_size + 2
-    exports_trie_len = (exports_trie_len + 7) & ~7
-    
-    # Ensure __LINKEDIT filesize includes chained fixups + exports trie + signature (ad-hoc sig is ~400-500 bytes)
-    # The gimple binary has 5776 bytes with signature at offset 5360, so we need ~6KB
-    linkedit_len = chained_fixups_len + exports_trie_len + 2048
     patch(o + 0, "<I", SEGMENT_64_CMD)
     patch(o + 4, "<I", 72)
     file[o + 8 : o + 24] = b"__LINKEDIT".ljust(16, b"\0")
-    patch(o + 24, "<Q", _linkedit_vm(linkedit_file, g_vm, g_size))
+    # __LINKEDIT must map above the __DATA segment that is always emitted: the
+    # module-global one, or the dummy page (GLOBALS_VM) when there are no
+    # globals. Passing only g_vm here left the dummy case mapped below it.
+    patch(o + 24, "<Q", _linkedit_vm(linkedit_file, GLOBALS_VM,
+                                     g_size if has_globals else dummy_size))
     patch(o + 32, "<Q", _align_up(linkedit_len, PAGE_SIZE))
     patch(o + 40, "<Q", linkedit_file)
     patch(o + 48, "<Q", _align_up(linkedit_len, PAGE_SIZE))
@@ -1372,46 +1451,18 @@ def build_macho_executable_extern(
     patch(o + 12, "<I", chained_fixups_len)
     o += 16
     file[chained_fixups_off : chained_fixups_off + chained_fixups_len] = chained_fixups
+    file[data_file : data_file + len(got_words)] = got_words
 
-    # LC_DYLD_EXPORTS_TRIE - required on macOS 15+ for chained fixups
-    # Minimal header with no exports (dyld will use chained fixups for binding)
+    # LC_DYLD_EXPORTS_TRIE: this image exports nothing, so the trie is the empty
+    # root. (The block this replaces wrote a copy of the chained-fixups header
+    # here, which is not a trie.)
     exports_trie_off = chained_fixups_off + chained_fixups_len
-    # imports_count = 1 (libSystem) + number of formal dylibs
-    n_formal_dylibs = len(dylibs)
-    imports_count = 1 + n_formal_dylibs
-    imports_size = imports_count * 4
-    starts_size = 20  # 4 segments * 4 bytes
-    imports_offset = 28 + 16
-    symbols_offset = imports_offset + imports_size
-    exports_trie_len = 28 + 16 + imports_size + 2  # header + starts + imports + null terminators
-    exports_trie_len = (exports_trie_len + 7) & ~7  # align to 8
     patch(o + 0, "<I", DYLD_EXPORTS_TRIE_CMD)
     patch(o + 4, "<I", 16)
     patch(o + 8, "<I", exports_trie_off)
     patch(o + 12, "<I", exports_trie_len)
     o += 16
-    # Write minimal exports trie header
-    exports_header = bytearray(exports_trie_len)
-    struct.pack_into('<IIIIIII', exports_header, 0,
-                     0,                    # fixup_format = 0 (legacy)
-                     28,                   # starts_offset (after header)
-                     28 + 16,              # imports_offset (after starts: 4 segments * 4 bytes)
-                     symbols_offset,       # symbols_offset
-                     imports_count,        # imports_count (libSystem + formal dylibs)
-                     1,                    # imports_format = 1 (DYLD_CHAINED_PTR_FORMAT)
-                     0)                    # symbols_format
-    # Write starts (4 segments * 4 bytes = 16 bytes)
-    struct.pack_into('<IIII', exports_header, 28, 0, 0, 0, 0)
-    # Write imports (imports_count * 4 bytes)
-    # libSystem: ordinal=1, addend=0
-    # formal dylibs: ordinal=2, 3, ... addend=0
-    # Format: (addend << 8) | ordinal
-    for i in range(imports_count):
-        ordinal = i + 1
-        struct.pack_into('<I', exports_header, imports_offset + i * 4, (0 << 8) | ordinal)
-    # Write symbols (minimal: empty strings)
-    struct.pack_into('<BB', exports_header, symbols_offset, 0, 0)
-    file[exports_trie_off : exports_trie_off + exports_trie_len] = exports_header
+    file[exports_trie_off : exports_trie_off + exports_trie_len] = EMPTY_EXPORTS_TRIE
 
     # LC_LOAD_DYLINKER
     file[o : o + DYLINKER_CMDSIZE] = _dylinker_cmd()
@@ -1535,7 +1586,7 @@ def build_macho_executable_extern(
     # routines_command_64: cmd, cmdsize, init_address, init_module,
     # reserved1..6 — 72 bytes, not the 32-byte LC_ROUTINES (32-bit) shape.
     patch(o + 0, "<I", ROUTINES_64_CMD)
-    patch(o + 4, "<I", 72)
+    patch(o + 4, "<I", ROUTINES_64_CMDSIZE)
     patch(o + 8, "<Q", 0)   # init_address
     patch(o + 16, "<Q", 0)  # init_module
     patch(o + 24, "<Q", 0)  # reserved1
@@ -1544,7 +1595,7 @@ def build_macho_executable_extern(
     patch(o + 48, "<Q", 0)  # reserved4
     patch(o + 56, "<Q", 0)  # reserved5
     patch(o + 64, "<Q", 0)  # reserved6
-    o += 72
+    o += ROUTINES_64_CMDSIZE
 
     # LC_FUNCTION_STARTS (empty for now)
     patch(o + 0, "<I", FUNCTION_STARTS_CMD)
@@ -1583,7 +1634,8 @@ def build_macho_executable_extern(
         file[g_file : g_file + len(gblob)] = gblob
     _stamp_content_uuid(file, uuid_at)
     _assert_no_unclaimed_bytes(file, [(0, text_size), (data_file, data_size)]
-                               + ([(g_file, g_size)] if has_globals else [])
+                               + ([(g_file, g_size)] if has_globals
+                                  else [(dummy_file, dummy_size)])
                                + [(linkedit_file, _align_up(400, PAGE_SIZE))])
     return bytes(file)
 
@@ -2032,13 +2084,18 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     # `_assert_no_unclaimed_bytes` exists to catch — as it did, here, in the four
     # x86-64 dylib cases that build a library with no externs.
     if n:
-        chained_fixups = _chained_fixups_info(external_syms, dylib_of,
-                                              segment_vms={"__DATA_CONST": got_base_vm})
+        # A dylib's segments: __TEXT, __DATA_CONST (the GOT, ordinal 1), then
+        # __DATA when it has globals, then __LINKEDIT.
+        chained_fixups, got_words = _fixups_for_image(
+            external_syms, dylib_of, seg_count=3 + (1 if has_globals else 0),
+            got_seg_index=1, got_seg_offset=data_file, got_size=data_size,
+            arch=arch)
         chained_fixups_len = len(chained_fixups)
         chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
         linkedit_len = chained_fixups_file + chained_fixups_len - linkedit_file
     else:
         chained_fixups = b""
+        got_words = b""
         chained_fixups_len = 0
         chained_fixups_file = 0
         linkedit_len = len(trie)
@@ -2149,8 +2206,6 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     # Required for macOS 15+ compatibility.
     # Only emit LC_DYLD_CHAINED_FIXUPS when there are external symbols to fix up.
     if n:
-        chained_fixups = _chained_fixups_info(external_syms, dylib_of,
-                                              segment_vms={"__DATA_CONST": got_base_vm})
         chained_fixups_len = len(chained_fixups)
         chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
         patch(o, "<I", DYLD_CHAINED_FIXUPS_CMD)
@@ -2187,6 +2242,7 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     file[linkedit_file : linkedit_file + len(trie)] = trie
     if n:
         file[chained_fixups_file : chained_fixups_file + chained_fixups_len] = chained_fixups
+        file[data_file : data_file + len(got_words)] = got_words
     _stamp_content_uuid(file, uuid_at)
     _assert_no_unclaimed_bytes(
         file,

@@ -146,15 +146,9 @@ def run(result, timeout=RUN_TIMEOUT_S):
     return p.returncode, p.stdout
 
 
-def prepass(source, name='prepass'):
-    """What `_runtime_word_calls` finds in `source` -- the question "would this
-    program make this build link the runtime library?", asked directly.
-
-    Asked directly because for a program that is REFUSED there is no result
-    dict to read a link line out of, and the pre-pass's answer is the thing
-    under test: it must be empty for a program that links nothing, including
-    one whose call never gets as far as being made.
-    """
+def _prepared_functions(source, name='prepass'):
+    """The prepared function list for `source`, parsed and lowered the way
+    `prepass` needs it (see there for why the slot table is discarded)."""
     path = os.path.join(WORK, name + '.mojo')
     with open(path, 'w') as f:
         f.write(source)
@@ -167,7 +161,19 @@ def prepass(source, name='prepass'):
     # pre-pass wants none of them and says so by name.
     functions, _structs, _symbols, _slots = B._prepare_functions(
         stmts, synthetic=True)
-    return B._runtime_word_calls(functions)
+    return functions
+
+
+def prepass(source, name='prepass'):
+    """What `_runtime_word_calls` finds in `source` -- the question "would this
+    program make this build link the runtime library?", asked directly.
+
+    Asked directly because for a program that is REFUSED there is no result
+    dict to read a link line out of, and the pre-pass's answer is the thing
+    under test: it must be empty for a program that links nothing, including
+    one whose call never gets as far as being made.
+    """
+    return B._runtime_word_calls(_prepared_functions(source, name))
 
 
 # The program the whole change is about. `mojo_strlen` takes and returns one
@@ -401,36 +407,51 @@ def test_word_shaped_but_not_exported_links_nothing():
           msg[:400])
 
 
-def test_elf_is_refused_for_the_container_and_not_for_the_link_line():
-    """The reason is the CONTAINER, and the reason this test changed is that
-    the reason it used to give was false.
+def test_elf_runtime_library_offered_in_the_host_container():
+    """`runtime_library` offers the runtime in the HOST's container, and the
+    container audit — not the link line — is what stops a cross-container one.
 
-    It said: "`build_elf` carries one `lib_name` and no dependency list, so an
-    ELF image genuinely cannot name a second library". `build_elf` has taken a
-    `deps` list and written one `DT_NEEDED` per entry since the ELF emitter
-    landed — that is how an ELF image imports a module library today — so the
-    comment, `formal/build.py::runtime_library`'s own docstring and the sweep
-    work map all pointed a reader at a limitation of the link line that is not
-    there. What is actually missing is an ELF BUILD of `runtime/`:
-    `build_stdlib_dylib.runtime_dylib` builds a Mach-O dylib, and there is no
-    ELF counterpart beside it, so the manifest `runtime_library` would hand back
-    names a file an ELF loader cannot open. That is the same thing
-    `_audit_link_line_containers` refuses to write, and this test pins all three
-    halves separately, because "the ELF answer did not change" is the one thing
-    it cannot say on its own:
+    The reason this test changed, twice. It first said "`build_elf` carries
+    one `lib_name` and no dependency list, so an ELF image genuinely cannot
+    name a second library" — false the moment the ELF emitter took a `deps`
+    list. It then pinned `runtime_library('arm64', 'elf') is None` on the
+    ground that `build_stdlib_dylib.runtime_dylib` builds a Mach-O dylib and
+    there was no ELF build of `runtime/` beside it. That second reason is
+    host-shaped, not container-shaped: `runtime_dylib` already links with
+    `gcc -shared` off Darwin, so on a Linux host the ELF runtime IS built,
+    and `runtime_library(arch, 'elf')` returns it through the same manifest
+    route as Mach-O. What a macOS host still cannot do is produce a Linux
+    ELF runtime (no ELF linker, no Linux sysroot), so there the ELF ask
+    still answers None and the Mach-O library is still refused on an ELF
+    line by `_audit_link_line_containers`. This test pins all of that
+    separately, because "the ELF answer" is now two answers, one per host:
 
-      * the link line is NOT the limitation, measured off a built ELF image's
-        own `.dynamic` — a second `DT_NEEDED` really is written;
-      * the container audit really does refuse a Mach-O library for an ELF
-        image, which is the mechanism that makes handing back the manifest
-        wrong rather than merely unbuilt;
-      * and the refusal the user sees names the container, not a dependency
-        list the emitter has had for years.
+      * the ELF link line carries a dependency list, measured off a built
+        ELF image's own `.dynamic` — a second `DT_NEEDED` really is written;
+      * the container audit refuses the host runtime library on the OTHER
+        container's line and accepts it on its own, read out of the real
+        artifact, not a fixture with a hand-written magic number;
+      * `runtime_library(arch, 'elf')` returns a manifest whose path really
+        is ELF and whose map carries `mojo_strlen` on a Linux host, and is
+        None on a Mach-O host (where `runtime_library(arch, 'macho')` is
+        unchanged), with neither spelling offered cross-host;
+      * `_runtime_library_for` returns that library for a program calling a
+        word-shaped `mojo_*` helper on a Linux host, offers nothing cross-
+        host, and prints no `DEBUG` line on either path;
+      * and on a Mach-O host the end-to-end ELF refusal still names what is
+        missing and the CONTAINER, never a link line that has carried a
+        dependency list since the ELF emitter landed. (On a Linux host the
+        end-to-end ELF build-and-run is part 4's test, not this one's.)
     """
-    from formal import elf
+    import contextlib
+    import io
 
-    check(B.runtime_library('arm64', 'elf') is None,
-          'runtime_library declines to name a library on an ELF link line')
+    from formal import elf
+    from build_stdlib_dylib import normalize_arch
+
+    host_fmt = B.default_format('arm64')
+    other_fmt = 'elf' if host_fmt == 'macho' else 'macho'
+    host_arch = normalize_arch()
 
     # (1) the ELF link line carries a DEPENDENCY LIST. Built here rather than
     # through `compile_formal` because on a Mach-O host a module library is
@@ -453,34 +474,96 @@ def test_elf_is_refused_for_the_container_and_not_for_the_link_line():
           'so the link line is not what stops a second library',
           str(names))
 
-    # (2) …and the container audit is what stops THIS library, because it is a
-    # Mach-O dylib. Read out of the real artifact, not a fixture with a
-    # hand-written magic number.
-    dylib = B.runtime_library('arm64', 'macho')['path']
+    # (2) …and the container audit refuses the host's runtime library on the
+    # OTHER container's line — the mechanism that makes handing back a
+    # wrong-container manifest wrong rather than merely unbuilt — while
+    # accepting it on its own container's line.
+    host_lib = B.runtime_library(host_arch, host_fmt)
+    check(host_lib is not None and 'mojo_strlen' in (host_lib.get('map') or {}),
+          f'the {host_fmt} runtime library is offered on a {host_fmt} host',
+          str(host_lib)[:200])
+    dylib = host_lib['path']
     try:
-        B._audit_link_line_containers([{'path': dylib}], 'elf', 'image',
-                                      'arm64')
+        B._audit_link_line_containers([{'path': dylib}], other_fmt, 'image',
+                                      host_arch)
     except B.FormalBuildError as e:
         msg = str(e)
-        check('elf' in msg and 'macho' in msg,
-              'a Mach-O library on an ELF image is refused by container, naming '
-              'both', msg[:300])
+        check(other_fmt in msg and host_fmt in msg,
+              f'a {host_fmt} library on a {other_fmt} image is refused by '
+              'container, naming both', msg[:300])
     else:
-        check(False, 'a Mach-O library on an ELF image was accepted',
+        check(False, f'a {host_fmt} library on a {other_fmt} image was accepted',
               os.path.basename(dylib))
+    try:
+        B._audit_link_line_containers([{'path': dylib}], host_fmt, 'image',
+                                      host_arch)
+    except B.FormalBuildError as e:
+        check(False, f'the {host_fmt} library was refused on its own container',
+              str(e)[:300])
+    else:
+        check(True, f'the {host_fmt} library passes its own container audit')
 
-    # (3) the refusal itself.
-    msg = build_expecting_refusal(STR_CALL, 'elf', fmt='elf')
-    check(msg != '', 'a mojo_* call on an ELF image is still refused')
-    check('nothing on this image\'s link line' in msg,
-          'and the refusal still says what is missing', msg[:400])
-    check('an image in the other container cannot be given it at all' in msg,
-          'and it names the CONTAINER as the reason, rather than a link line '
-          'that has carried a dependency list since the ELF emitter landed',
-          msg[:600])
-    check('cannot carry a library' not in msg,
-          'and it no longer offers "an image that cannot carry a library" as a '
-          'reason, which is false of both containers here', msg[:600])
+    # (3) the ELF runtime library itself: returned on a Linux host, refused
+    # (None — the host cannot build it) on a Mach-O host, and the Mach-O
+    # offer on a Mach-O host is unchanged. No cross-host offer either way.
+    elf_lib = B.runtime_library(host_arch, 'elf')
+    if host_fmt == 'elf':
+        check(elf_lib is not None,
+              'runtime_library returns the ELF runtime on an ELF (Linux) host')
+        if elf_lib is not None:
+            with open(elf_lib['path'], 'rb') as f:
+                magic = f.read(4)
+            check(magic == b'\x7fELF',
+                  'and its path is a real ELF file, read from the artifact',
+                  f'{elf_lib["path"]} magic {magic!r}')
+            check('mojo_strlen' in (elf_lib.get('map') or {}),
+                  'and its map contains mojo_strlen',
+                  str(sorted(elf_lib.get('map') or {})[:10]))
+    else:
+        check(elf_lib is None,
+              'runtime_library declines the ELF runtime on a Mach-O host, '
+              'which cannot build it')
+    check(B.runtime_library(host_arch, other_fmt) is None,
+          f'and no library is offered cross-host ({other_fmt} on a '
+          f'{host_fmt} host)')
+
+    # (4) `_runtime_library_for`: the ELF runtime is returned for a program
+    # calling a word-shaped mojo_* helper on a Linux host, nothing is
+    # offered cross-host, and neither path prints DEBUG.
+    functions = _prepared_functions(STR_CALL, 'elfruntime')
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        libs, covered = B._runtime_library_for(functions, host_arch, 'elf')
+    check('DEBUG _runtime_library_for' not in err.getvalue(),
+          'no DEBUG line from _runtime_library_for on the ELF path',
+          err.getvalue()[:200])
+    if host_fmt == 'elf':
+        check(len(libs) == 1 and 'mojo_strlen' in (libs[0].get('map') or {}),
+              '_runtime_library_for returns the ELF runtime library for a '
+              'mojo_* caller', str(libs)[:200])
+        check('mojo_strlen' in covered,
+              '…and reports mojo_strlen covered', str(covered))
+    else:
+        check(libs == [] and covered == [],
+              '_runtime_library_for offers no ELF runtime on a Mach-O host',
+              str(libs)[:200])
+
+    # (5) on a Mach-O host the end-to-end ELF refusal itself: it still names
+    # what is missing and the CONTAINER. On a Linux host there is no refusal
+    # to pin here — part 4 proves the build, bind and run.
+    if host_fmt == 'macho':
+        msg = build_expecting_refusal(STR_CALL, 'elf', fmt='elf')
+        check(msg != '', 'a mojo_* call on an ELF image is still refused')
+        check('nothing on this image\'s link line' in msg,
+              'and the refusal still says what is missing', msg[:400])
+        check('an image in the other container cannot be given it at all' in msg,
+              'and it names the CONTAINER as the reason, rather than a link '
+              'line that has carried a dependency list since the ELF emitter '
+              'landed', msg[:600])
+        check('cannot carry a library' not in msg,
+              'and it no longer offers "an image that cannot carry a '
+              'library" as a reason, which is false of both containers '
+              'here', msg[:600])
 
 
 # ── 4. the link line is the dylib's OWN table ───────────────────────────────
@@ -1191,7 +1274,7 @@ def main():
     test_word_shaped_but_not_exported_links_nothing()
     test_optional_runtime_unit_dylib_builds()
     test_optional_unit_word_call_links_and_runs()
-    test_elf_is_refused_for_the_container_and_not_for_the_link_line()
+    test_elf_runtime_library_offered_in_the_host_container()
     test_link_line_is_the_dylibs_exports()
     test_manifest_round_trips()
     test_a_cold_runtime_build_leaves_no_staging_directory()

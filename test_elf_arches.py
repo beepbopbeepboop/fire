@@ -2,7 +2,7 @@
 """test_elf_arches.py — `build_stdlib_dylib.arches_of` reads an ELF object's
 architecture from its header, not from `lipo`/`file(1)` text.
 
-The bug this pins (bugs/FORMAL_elf_runtime_not_built-part1.md): `arches_of`
+The bug this pins (FORMAL ELF runtime not built, part 1, landed): `arches_of`
 answered an ELF file by asking `lipo -archs` and then parsing `file -b`'s prose.
 Neither is a contract for an ELF file. `lipo` refuses a non-Mach-O outright, and
 `file(1)` is an optional package that a minimal Linux host does not have. With

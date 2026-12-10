@@ -170,9 +170,8 @@ class TestRoutines64(unittest.TestCase):
     def test_system_linked_extern_passes_dyld_info(self):
         """A real ld64-linked extern executable (the path fire.py uses) must
         be readable by dyld_info -fixups. This is the end-to-end acceptance
-        for the image format; the manual emitter's commands are pinned above
-        because its chained-fixups starts table is a separate pre-existing
-        defect (see the notes in formal/macho_linker.py)."""
+        for the image format; the manual emitter's own image is pinned, starts
+        table included, by the dyld-shaped tests in test_formal_dylib.py."""
         src = os.path.join(tempfile.mkdtemp(), "t.c")
         out = os.path.join(tempfile.mkdtemp(), "t")
         with open(src, "w") as f:

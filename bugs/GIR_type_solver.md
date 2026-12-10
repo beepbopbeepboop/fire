@@ -566,12 +566,17 @@ until then each stage has its own acceptance, in order:
     is the honest "the solver has no answer" accounting. The `op_div` REFINED-`void` row is
     gone; the remaining REFINED-`void` row (`params/39:sort_and_return`,
     `return items.sort()`) is the next bug, filed below.
-  - Filed, not fixed here: `bugs/CODEGEN_none_literal_unboxed_positions.md` — the backend
-    lowers a None literal in a direct `return` / tuple-literal slot / list-literal element
-    to `0LL` / a raw address instead of `mojo_box_none()`, printing `0` / an address where
-    python prints `None`; no cycle involved (the reference path), so it dominates that
-    probe's output. The other half of the `void` problem — a RESOLVED `none` answer (a
-    function with an explicit `return` whose value is None) still lowering to `void` and
+  - Fixed: the backend lowering a None literal in a direct `return` / tuple-literal
+    slot / list-literal element to `0LL` / a raw address instead of `mojo_box_none()`,
+    printing `0` / an address where python prints `None` (no cycle involved, the
+    reference path, so it dominated that probe's output) — fixed by
+    `_lower_NoneLiteral` (`mojo/backend_gimple/emit_exprs.py`) for the literal
+    itself, and by seeding box-holding globals in the Phase 1.7 pre-pass
+    (`_gmp_seed_box_global_names`, `mojo/backend_gimple/module_gen.py`) so a
+    toplevel box global reads as a box from function bodies lowered before it;
+    pinned by `test_gimple_none_literal_unboxed_positions.py`. The other half of the
+    `void` problem — a RESOLVED `none` answer (a function with an explicit `return`
+    whose value is None) still lowering to `void` and
     freezing at a back-edge, a `conflict` ledger row against the measured `int64_t` (the S1
     acceptance "no conflicts" is violable), with the report mislabelling the row REFINED
     ("S3 adopts the solver's") although the backend never adopts `void`

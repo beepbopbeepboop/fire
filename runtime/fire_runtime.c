@@ -11062,12 +11062,27 @@ int64_t mojo_dict_slot_boxed(MojoDict *d, char *key)
  * spelling (the int-to-key conversion made it), so it stays bare, as CPython's
  * `KeyError: 5` does; any other text is a str key and is repr-quoted, as
  * CPython's `KeyError: 'x'` is. A NULL key is the str-typed None. */
-static void _raise_key_error_text(char *key)
+static void _raise_key_error_owned(char *heap_msg);
+static void _release_key_text(char *s);
+
+/* The owned KeyError message for a missing key given as TEXT: the text itself
+ * for an integer key's spelling, CPython's repr for any other (a str key). */
+static char *_key_error_text_msg(char *key)
 {
-    if (!key) { mojo_raise_key_error((char *)"None"); return; }
-    if (_key_is_int_text(key)) { mojo_raise_key_error(key); return; }
-    mojo_raise_key_error_str(key);
+    if (!key) return strdup("None");
+    if (_key_is_int_text(key)) return strdup(key);
+    return mojo_repr_str(key);
 }
+
+static void _raise_key_error_text(char *key)
+{ _raise_key_error_owned(_key_error_text_msg(key)); }
+
+/* The KeyError for a missing BYTES key: CPython's `KeyError: b'y'` is
+ * `repr(key)`, and mojo_bytes_repr is that repr (NULL is None). Bytes keys
+ * live in their own key domain, so they never reach `_raise_key_error_text`,
+ * whose str/int provenance test has no answer for them. */
+static void _raise_key_error_bytes(MojoBytes *key)
+{ _raise_key_error_owned(mojo_bytes_repr(key)); }
 
 static _DictSlot *_dict_subscr_slot(MojoDict *d, char *key)
 {
@@ -11364,11 +11379,7 @@ int64_t mojo_dict_slot_boxed_bytes(MojoDict *d, MojoBytes *key)
 static _DictSlot *_dict_subscr_slot_bytes(MojoDict *d, MojoBytes *key)
 {
     _DictSlot *sl = _dict_lookup_bytes(d, key);
-    if (!sl) {
-        char *k = mojo_bytes_cstr_key(key);
-        mojo_raise_key_error(k);
-        free(k);
-    }
+    if (!sl) _raise_key_error_bytes(key);
     return sl;
 }
 
@@ -12105,12 +12116,17 @@ char *mojo_set_struct_slot_repr(MojoSet *s, int64_t idx)
 }
 
 /* `set.remove` semantics for a struct element: discard plus CPython's
- * KeyError when absent. The message is the struct's own repr when the codegen
- * supplied one (so it names the value), else its type. */
+ * KeyError when absent. CPython's KeyError carries the VALUE asked for, so the
+ * message is that value's repr: the codegen's element-repr shim applied to the
+ * probe value `ptr`. Without a shim the message falls back to the type name. */
 void mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
-                            char *type, void *eq)
+                            char *type, void *eq, void *repr)
 {
     if (!mojo_set_contains_struct(s, ptr, hash, type, eq)) {
+        if (repr) {
+            char *r = ((char *(*)(int64_t))repr)((int64_t)(intptr_t)ptr);
+            if (r) { _raise_key_error_owned(r); return; }
+        }
         char buf[256];
         snprintf(buf, sizeof buf, "%s", type ? type : "struct");
         mojo_raise_key_error(buf);
@@ -12424,7 +12440,14 @@ void mojo_set_remove_none(MojoSet *s)
 void mojo_set_remove_word(MojoSet *s, int64_t w)
 {
     if (!mojo_set_contains_word(s, w)) {
-        mojo_raise_key_error(mojo_cstr_or_int_str(w));
+        /* The word is an int element or a str element, and only its text says
+         * which: a str is quoted by CPython's repr, an int is bare. The message
+         * is copied out first, then the transient text is released under
+         * mojo_cstr_or_int_str's contract, because mojo_raise does not return. */
+        char *k = mojo_cstr_or_int_str(w);
+        char *msg = _key_error_text_msg(k);
+        mojo_cstr_or_int_release(w, k);
+        _raise_key_error_owned(msg);
     }
     mojo_set_discard_word(s, w);
 }
@@ -19362,6 +19385,21 @@ void mojo_dict_del_item(MojoDict *d, char *key) {
     _dict_del_k(d, key, 0 /* str key */);
 }
 
+/* `del d[b'k']`: the bytes-key twin of mojo_dict_del_item. A bytes key is its
+ * own key domain (see _DictSlot.keykind), so the deletion probes that domain;
+ * routing it through the str-key text (as the codegen used to) either missed
+ * a present key or, on a miss, spelled the message from the wrong domain.
+ * Order matches _dict_del_k: an absent dict and a frozen one are checked
+ * before the key, so a frozendict's TypeError is not shadowed by a KeyError. */
+void mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key) {
+    if (!d) { _raise_key_error_bytes(key); return; }
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    _DictSlot *sl = _dict_lookup_bytes(d, key);
+    if (!sl) { _raise_key_error_bytes(key); return; }
+    _dict_remove_slot(d, sl);
+}
+
 MojoDict *mojo_dict_copy(MojoDict *d) {
     MojoDict *out = mojo_dict_new();
     if (d) mojo_dict_update(out, d);
@@ -23588,6 +23626,43 @@ static void _range_append_big_step(MojoList *l, int64_t start, int64_t stop,
         mojo_list_append_int(l, (int64_t)i);
         i += (sign > 0 ? (__int128)mag : -(__int128)mag);
     }
+}
+
+/* ── counted `for` over range(): the bignum mode ────────────────────────────
+ *
+ * A range-for (emit_loops._gen_for_range) is a counted loop over int64 words.
+ * A bound that is an unbounded int is an 'I' box, so its WORD is a heap
+ * address: the plain int64 compare and add then run on pointers, and the loop
+ * visits garbage (`for i in range(2**100): break` was fine only because the
+ * first iteration happens before any compare; `range(2**100, 2**100+3)` ran
+ * ~4e9 iterations). CPython's range iterates lazily and exactly, so the loop
+ * decides ONCE at entry whether any bound is an unbounded int
+ * (`mojo_range_is_big`); when it is, the counter is a word that may be a
+ * box and every compare and step goes through the exact word arithmetic
+ * (`mojo_cmp_word` / `mojo_add_words`). A plain loop never calls these, so a
+ * range whose bounds all fit the word keeps the int64 loop unchanged. */
+int mojo_range_is_big(int64_t start, int64_t stop, int64_t step)
+{
+    return _bi_word_is_big(start) || _bi_word_is_big(stop) || _bi_word_is_big(step);
+}
+
+/* 1 while the counter `cur` is still inside [.., stop) for a positive step
+ * (or (stop, ..] for a negative one). CPython's answer for a zero step is
+ * ValueError, raised here rather than looping forever. */
+int mojo_range_big_more(int64_t cur, int64_t stop, int64_t step)
+{
+    int s = mojo_cmp_word(step, 0);
+    if (s == 0) {
+        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
+        return 0;  /* unreached */
+    }
+    return s > 0 ? mojo_cmp_word(cur, stop) < 0 : mojo_cmp_word(cur, stop) > 0;
+}
+
+/* The next counter value: exact, and a box once the sum leaves the word. */
+int64_t mojo_range_big_next(int64_t cur, int64_t step)
+{
+    return mojo_add_words(cur, step);
 }
 
 void *mojo_range3(int64_t start, int64_t stop, int64_t step) {

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-x86-endtoend-memory-ceil-3 land?
+# Land: should finished branch bug-land-formal-pep750-tstring-proof-mod-4 land?
 
-**Branch:** `work/bug-land-formal-x86-endtoend-memory-ceil-3` (task `bug-land-formal-x86-endtoend-memory-ceil-3`; its tip is also saved as `refs/archive/work/bug-land-formal-x86-endtoend-memory-ceil-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 14 behind it; task started 2026-12-10 02:09:39
-**Original work:** Fix the bug in bugs/LAND-formal-x86-endtoend-memory-ceil-2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
-**Original claims:** bug:LAND-formal-x86-endtoend-memory-ceil-2
+**Branch:** `work/bug-land-formal-pep750-tstring-proof-mod-4` (task `bug-land-formal-pep750-tstring-proof-mod-4`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod-4`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 18 behind it; task started 2026-12-10 04:07:56
+**Original work:** Fix the PEP 750 part-2 landing bug (the x86_64 machine-side Template tie, landed 2026-12-10) at its ROOT CAUSE. Read its Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
+**Original claims:** bug:LAND-formal-pep750-tstring-proof-mod-3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 02:28:45: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 14 behind it; task started 2026-12-10 02:09:39)
-  Branch: work/bug-land-formal-x86-endtoend-memory-ceil-3
+- 2026-12-10 04:40:16: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 18 behind it; task started 2026-12-10 04:07:56)
+  Branch: work/bug-land-formal-pep750-tstring-proof-mod-4
   Conflicting files: bugs/OPEN_WORK.md

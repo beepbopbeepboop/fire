@@ -17175,9 +17175,17 @@ main()
     # (`_gen_lifted_closure` now fills `_inferred_var_types[ci.lifted_name]`),
     # so `info` is declared `int64_t` from the join over ALL its assignments
     # and `info = table[key]` stores the full boxed pointer with no cast. The
-    # `(int64_t)info` must-have below is the `len()`-subject copy (still a
-    # cast, correctly), and `int info;` is the truncated declaration whose
-    # absence is the bug.
+    # `int info;` below is the truncated declaration whose absence is the bug.
+    #
+    # The `(int64_t)info` len()-subject cast this case used to pin is gone
+    # since the None-literal boxing fix (`_lower_NoneLiteral` in
+    # `mojo/backend_gimple/emit_exprs.py`, pinned by
+    # `test_gimple_none_literal_unboxed_positions.py`): `info = None` is now
+    # the boxed word, typed `int64_t`, so the subject copy into the len
+    # dispatch needs no cast (A/B on the parent base: `info = 0LL` +
+    # `_t8 = (int64_t)info` there, `info = _t2` (the None box) + a cast-free
+    # copy here; both route through the registries, and the program prints
+    # `3` either way). `mojo_len_word` below pins that dispatch instead.
     #
     # Asserted as the emitted TEXT and not only as "it compiles": a `len()`
     # that stopped routing through the registries at all would also compile,
@@ -17201,7 +17209,7 @@ def main():
     t = {"a": [1, 2, 3]}
     print(outer("a", t))
 main()
-""", ["mojo_is_registered_bytes", "mojo_is_registered_dict", "(int64_t)info",
+""", ["mojo_is_registered_bytes", "mojo_is_registered_dict", "mojo_len_word",
       "int64_t info;"],
        ["int info;", "int64_t _t = info;"]), 'len_of_a_local_declared_from_None_is_cast_into_its_int64_t_copy')
 

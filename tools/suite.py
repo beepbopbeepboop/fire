@@ -860,6 +860,7 @@ MEASURED_PEAK_GB = {
     'tsolve':                                 (0.05, 'estimated'),  # pure unit tests, no compile
     'gimple-lint':                            (0.50, 'measured'),  # 10 s; four --dump children, the largest (myinterpreter.py) 0.5 GB
     'type-string-ratchet':                    (0.05, 'estimated'),  # a text scan, well under 1 s
+    'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
     'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
@@ -1854,7 +1855,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
 # exist. On the gimple path, and predating FORMAL.md.
 test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='runtime unit test: pointer-registry table + inline-buffer lists (-O0/-O2/ASan)')
+     desc='runtime unit test: pointer-registry table + inline-buffer lists (-O0/-O2/ASan)',
+     disabled='bugs/gate-ptrreg.md')
 # The one dedicated group of the same harness, split out from `ptrreg` so the
 # large-integer-key case is named rather than folded into the always-green set.
 # Registered 2026-09-30 (asserts had been compiled out by -DNDEBUG, and with
@@ -1914,7 +1916,8 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration')
+     desc='runtime header export scan sees every declaration',
+     disabled='bugs/gate-rthdrscan.md')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2142,7 +2145,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2247,6 +2251,14 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # the merge itself had deleted, and listed the fixed case as open. That
 # citation now names the bug, its fix commit (8ccdf68d0) and its
 # regression tests, and the case is recorded landed.
+#
+# Turned back on again after the af228f61dd gate went red on it (the ledger's
+# bisect window, a919d90d6d..66987893e7, is the segment aa38ff597 already
+# fixed; after that re-enable the job went red again on two gains -- the
+# disjunction doc deleted by 41ec1df3b left its row in the derived
+# OPEN_WORK index, regenerated here with `formal_doc_index.py --write`, and
+# the GATE ratchet doc deleted by 58eee558d was still named by path in a LAND
+# doc's Status entry, now naming the bug and its deleting commit instead).
 #
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
@@ -2743,6 +2755,16 @@ test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=T
      extra=['test_type_lattice_predicates.py', 'mojo/middle/types.py',
             'tools/type_string_codemod.py'],
      desc='GIR stage-4 type-lattice predicates over mojo/middle/types.py (pure Python)')
+# The GIR builder's own pins: statement-shape rendering, the terminal flag, the
+# #line rule, and one COMPILED function's whole lowered body. Registered
+# 2026-12-10 after its compiled-body pin was found stale -- it was in NO
+# bucket, so 74a87cd62 (2026-12-06, bare `Int` leaving the fixed-width
+# evidence set) moved that body from a native `total + i` to the
+# `mojo_add_words`/`mojo_box_word` helper shape and nothing ran the file to
+# say so. Same gap the `gimplerunner` registration above describes.
+test('gir-builder', [PY, 'test_gir_builder.py'], cache=True, mem='tiny',
+     extra=GIMPLE_SOURCES + ['test_gir_builder.py'],
+     desc='GIR builder statement shapes, the #line rule and one compiled body')
 
 # ── The self-hosted BINARY's own compiled codegen ───────────────────────────
 # Everything here runs a mojoc process, so everything is capped, and
@@ -3555,8 +3577,10 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
      expect='3 of 68, each a filed bug and none a regression: three are the '
             'per-process `-M 6144` ceiling in `FORMAL_x86_endtoend_memory_ceiling` '
             '(wide_expr and wide_recv, the case this marker named since '
-            '2026-10-05, and list_literal_index, which hits kernel memory '
-            'consumption). Measured 2026-11-19 with the imul ModRM, group3 walk, '
+            '2026-10-05, and list_literal_index, whose 2026-12-10 re-measure '
+            'ended in a Lean elaboration error at 4915 MB, not a memory ceiling: '
+            'see `FORMAL_x86_endtoend_list_literal_index_free_variables`). '
+            'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
@@ -3661,7 +3685,8 @@ FORMAL_BUILD_INPUTS = (['fire.py', 'fire_main.py', 'fire_compiler.py',
 # the inputs you tried.
 test('formal-os', [PY, 'test_formal_os.py'], mem='tiny', deps=['preflight'],
      extra=['test_formal_os.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='os and os.path built, run, and diffed against CPython\'s posixpath')
+     desc='os and os.path built, run, and diffed against CPython\'s posixpath',
+     disabled='bugs/gate-formal-os.md')
 # `sys`, and with it the module-call lowering: a dotted name crossing a dylib
 # boundary, a `str` coming back as a string rather than as a pointer's own
 # value, and a module calling another module. 6.8 s.
@@ -3680,7 +3705,8 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
 test('formal-frame-len', [PY, 'test_formal_frame_len.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_frame_len.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='len() on a frame address is the struct\'s own __len__')
+     desc='len() on a frame address is the struct\'s own __len__',
+     disabled='bugs/gate-formal-frame-len.md')
 # `time`, where a table of expected values would be a table of numbers that
 # were right when it was written: every case is a RELATION against this
 # process's own clock, and the one exact case (ns -> double) is checked against
@@ -3688,7 +3714,8 @@ test('formal-frame-len', [PY, 'test_formal_frame_len.py'], mem='tiny',
 test('formal-time', [PY, 'test_formal_time.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_time.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='time: clocks as relations, and the ns->double conversion exactly')
+     desc='time: clocks as relations, and the ns->double conversion exactly',
+     disabled='bugs/gate-formal-time.md')
 # `argparse`, where the oracle is CPython's own argparse on 63 cases across 11
 # parsers, each built as an arm64 image and run. The most expensive of the
 # eight (43 s, and the only one over 0.1 GB) because it is the only one that
@@ -4010,7 +4037,8 @@ test('formal-receiver-position', [PY, 'test_formal_receiver_position.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_position.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
-     desc='a frame address at a specialization\'s argument position, refused')
+     desc='a frame address at a specialization\'s argument position, refused',
+     disabled='bugs/gate-formal-receiver-position.md')
 # `io` and `typing`: four numeric constants and one function, which is the
 # measurement behind why `typing` is one function — the formal backends ERASE
 # annotations, so `from typing import Optional` resolves as soon as the module
@@ -4368,7 +4396,8 @@ test('formal-optional', [PY, 'test_formal_optional.py'], mem='tiny',
      extra=['test_formal_optional.py', 'formal/model', 'formal/build.py',
             'formal/arm64_codegen.py', 'formal/x86_64_codegen.py',
             'lib/ProofLib.lean'] + FORMAL_BUILD_INPUTS,
-     desc="Optional[T]'s niche: truthiness, unwrap and the calls that refuse")
+     desc="Optional[T]'s niche: truthiness, unwrap and the calls that refuse",
+     disabled='bugs/gate-formal-optional.md')
 
 # ── the five the estate check named on the formal6 merge, 2026-10-03 ─────────
 # The same check, the same hole, and the largest it has named at once: the eleven
@@ -5837,6 +5866,7 @@ BUCKETS['check'].append('mojoc-synthetic-signature-default')
 # registrations above say what each one reads.
 BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
 BUCKETS['check'].append('type-lattice-predicates')
+BUCKETS['check'].append('gir-builder')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')

@@ -786,6 +786,77 @@ def _program_externs(info: dict) -> list:
     return out
 
 
+def _gen_template_post_extern_chains_x86(name, extern_calls, fn, tc, scope,
+                                         func_entry, func_end):
+    """The x86-64 post-extern Template theorems: `<name>_post_extern_template_<k>`.
+
+    The site mapping, its gates and the intern table are `arm64_proof_gen`'s
+    `_template_chain_sites` — the architecture-neutral half, called here rather than
+    re-implemented.  Only the RENDERING is x86-64's, and only for the FIELD-LESS
+    shape: a site with interpolation calls needs the between-call steps stated over
+    `X86State`, which this backend does not state yet, so it gets a NOTE instead of a
+    chain that would be a fiction.
+    """
+    from formal import arm64_proof_gen as AP
+    pre, notes, sites = AP._template_chain_sites(
+        name, extern_calls, fn, tc, scope, func_entry, func_end)
+    if pre:
+        return pre
+    params = [p[0] for p in (fn.params or [])]
+    out = []
+    for s in sites:
+        if s["interps"]:
+            notes.append(
+                f"/- NO x86-64 Template chain for `{name}_template_{s['k']}` "
+                f"(`{s['info']['target']}`): it has {len(s['interps'])} "
+                f"interpolation(s), and this backend does not yet state the "
+                f"steps between their calls over `X86State` (the field-less shape "
+                f"is the one with a chain). -/")
+            continue
+        out.append(_template_chain_text_x86(name, s["k"], params, s["info"]))
+    text = "\n\n".join(out)
+    if notes:
+        text = "\n\n".join(notes) + ("\n\n" + text if text else "")
+    return text
+
+
+def _template_chain_text_x86(name, k, params, info):
+    """One x86-64 `<name>_post_extern_template_<k>` theorem for a field-less t-string.
+
+    The hypothesis is `TemplateNewReturnsX86` over the state the callee is entered in
+    (`s_entry`: the return address at its `rsp`) and the state its `ret` leaves
+    (`s_ret`); the conclusion is the contract's own `res`, read as `TemplateAt` over
+    the returned `rax`.  `s_entry` is a BINDER, not derived from the caller's
+    pre-call state: x86-64 emits no `<name>_pre_<i>` definitions to pin it to, so the
+    theorem says exactly what the contract says and nothing about the call that
+    reached it.
+    """
+    from formal import arm64_proof_gen as AP
+    binders = " ".join(f"({p} : UInt64)" for p in params)
+    app = " ".join(params)
+    strs_lit = "[" + ", ".join(AP._lean_string_lit(s) for s in info["strings"]) + "]"
+    head = f"theorem {name}_post_extern_template_{k}"
+    if binders:
+        head += f" {binders}"
+    return (
+        f"/-- Step: the x86-64 machine's Template for `{name}`'s t-string binding "
+        f"`{info['target']}`, tied to the model term `{name}_template_{k}`.\n"
+        f"    The constructor lives outside the image, so this is conditional on its\n"
+        f"    System V contract (`TemplateNewReturnsX86`, lib/X86.lean): GIVEN\n"
+        f"    `mojo_template_new` returned per its contract, THEN the returned\n"
+        f"    `rax` is a `TemplateAt` witness for the model's arguments.  `s_entry`\n"
+        f"    is the state the callee is entered in, a binder: x86-64 emits no\n"
+        f"    pre-call definition to pin it to. -/\n"
+        f"{head} (strs_addr interps_addr : Nat)\n"
+        f"    (s_entry s_ret : X86State)\n"
+        f"    (h_T : TemplateNewReturnsX86\n"
+        f"      s_entry s_ret strs_addr interps_addr\n"
+        f"      {strs_lit} []) :\n"
+        f"    TemplateAt s_ret.mem s_ret.rax.toNat "
+        f"({name}_template_{k}{' ' + app if app else ''}) := by\n"
+        f"  exact h_T.res")
+
+
 def generate_x86_64_proof(prog, code, info) -> str:
     """Generate a Lean 4 proof file for an x86-64-compiled program.
 
@@ -850,7 +921,23 @@ def generate_x86_64_proof(prog, code, info) -> str:
     # `NotImplementedError`, which is the refusal signal both generators use.
     refines = SPECS.spec_refinement(fn, where=func_name)
 
-    parts = [_PREAMBLE.format(imports=SPECS.header_imports(bool(refines))),
+    # The Template chains (`<fn>_post_extern_template_<k>`), decided here rather
+    # than at their emission point below, because a chain is what makes the
+    # preamble import `Extern` (the constructor contracts' home).  Same gating
+    # call as the arm64 backend; the file is byte-identical for every program with
+    # no `mojo_template_new` site, since the chains are then "".
+    _tpl_entry, _tpl_end = AP._template_entry_bounds(
+        info, prog, func_name, base_addr, code)
+    _program_ext = AP._program_extern_calls(info)
+    _template_chains = (
+        _gen_template_post_extern_chains_x86(
+            func_name, _program_ext, fn, tc, _vscope, _tpl_entry, _tpl_end)
+        if _program_ext else "")
+    _tie_emitted = f"theorem {func_name}_post_extern_template_" in _template_chains
+    _extern_imp = "import Extern\n" if _tie_emitted else ""
+
+    parts = [_PREAMBLE.format(
+                 imports=SPECS.header_imports(bool(refines)) + _extern_imp),
              _TRUST_HEADER]
 
     # The ADMITTED HOST CONTRACTS this program rests on.  Rendered by
@@ -916,15 +1003,16 @@ def generate_x86_64_proof(prog, code, info) -> str:
     # (`_gen_template_post_extern_chains`) is stated over `Arm64State`, and
     # an X86State contract is the named remainder.  Say so in the file,
     # because a `Template` def nothing cites reads as decoration.
-    if f"def {func_name}_template_" in go_defs:
+    if f"def {func_name}_template_" in go_defs and not _tie_emitted:
         parts.append(
             "/- NOTE: this program's t-string binding(s) are stated as\n"
             "   `Template`-valued model terms above (`<fn>_template_*`), the\n"
             "   same terms the shared model generator emits on arm64.  The\n"
             "   machine-side tie — the constructor contracts' post-extern\n"
-            "   theorem over `TemplateAt` — is arm64-only until an X86State\n"
-            "   contract exists.  The run tests below are suppressed for this\n"
-            "   image anyway: it calls out to the runtime constructors. -/\n")
+            "   theorem over `TemplateAt` — is NOT stated for this image: x86-64\n"
+            "   states it for the field-less shape only (see the NOTEs at the\n"
+            "   chain below, if any).  The run tests below are suppressed for\n"
+            "   this image anyway: it calls out to the runtime constructors. -/\n")
 
     # How `mojo` applies the model depends on the model's own signature, so
     # READ it out of the generated definition rather than guessing from which
@@ -959,6 +1047,8 @@ def generate_x86_64_proof(prog, code, info) -> str:
     parts.append(mojo_note
                  + f"def mojo {AP._entry_binders(arity)} : UInt64 :=\n"
                  + f"  {mojo_term}\n")
+    if _template_chains:
+        parts.append("\n" + _template_chains + "\n")
 
     # ── AST bridge ───────────────────────────────────────────────────
     #

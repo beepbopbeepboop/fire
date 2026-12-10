@@ -2762,6 +2762,13 @@ class GimpleGen:
         # (`_lie_global_window`). A list method refining the temp's element
         # type also refines the name (emit_methods._refine_list_elem).
         self._global_read_src: dict[str, str] = {}
+        # Module-global names whose stored value is a BOX (a tagged/boxed
+        # word such as a None or a list-element box) -- the global itself is
+        # the storage (no local shadows it), so every bare read of the name
+        # must carry the box mark (`_lie_global_window`), or `print(x)` and
+        # `x is None` read the raw word. Filled by the toplevel store in
+        # `_gen_stmt_AssignStmt`.
+        self._box_global_names: set[str] = set()
         # Unpack-result C value -> per-slot element kind ('int'/'double'/
         # 'bytes'), for a `struct.unpack(...)` tuple. A MojoList carries a
         # single element ctype, but a struct format has one kind PER SLOT
@@ -6210,6 +6217,8 @@ class GimpleGen:
         return gex._lower_FloatLiteral(self, node)
     def _lower_BoolLiteral(self, node) -> tuple[str, str]:
         return gex._lower_BoolLiteral(self, node)
+    def _lower_NoneLiteral(self, node) -> tuple[str, str]:
+        return gex._lower_NoneLiteral(self, node)
     def _lower_EllipsisLiteral(self, node) -> tuple[str, str]:
         return gex._lower_EllipsisLiteral(self, node)
 

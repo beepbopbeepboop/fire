@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-10 02:51:44: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 11 behind it; task started 2026-12-10 02:35:53)
   Branch: work/bug-gate-doc-refs
   Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-10 03:34:01: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 21 behind it; task started 2026-12-10 03:08:21)
+  Branch: work/bug-land-gate-doc-refs
+  Conflicting files: bugs/OPEN_WORK.md

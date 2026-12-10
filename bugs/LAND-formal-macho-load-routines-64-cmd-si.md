@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-formal-macho-load-routines-64-cmd-si` (task `bug-formal-macho-load-routines-64-cmd-si`; its tip is also saved as `refs/archive/work/bug-formal-macho-load-routines-64-cmd-si`, so dropping it loses nothing).
 **Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 40 behind it; task started 2026-12-09 23:17:27
-**Original work:** Fix the bug in bugs/FORMAL_macho_load_routines_64_cmd_size.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
+**Original work:** Fix the mach-O LC_ROUTINES_64 load-command id/size bug (fixed in 498a18992; its doc was removed in 06234eb7d) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
 **Original claims:** bug:FORMAL_macho_load_routines_64_cmd_size
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

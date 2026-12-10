@@ -17208,6 +17208,37 @@ def main():
 main()
 """, filename='flow_finally.py')
 
+    # A `return` inside an `except` handler whose `try` has a `finally` must
+    # leave the exception stack exactly once. The handler's region was already
+    # left at the landing (`bb_exc` pops it), so a second `mojo_exc_pop` on the
+    # return walked `_mojo_exc_top` one level too low per call: the first call
+    # was right, and the second one died inside `mojo_raise`. Two calls are the
+    # minimum that shows the imbalance. The element read is `len`, not
+    # `kept[1]`: a list filled from an `except ... as e` binding reads its
+    # later elements as int (separate bug, bugs/CODEGEN_list_element_from_except_binding.md).
+    test_gimple_stdout("gimple_handler_return_with_finally_repeated_calls", """\
+def boom(n: Int) raises:
+    if n == 0:
+        raise Error("zero")
+    raise Error("one")
+
+def g(n: Int, kept: List[String]) -> Int:
+    try:
+        boom(n)
+    except Error as e:
+        kept.append(e)
+        return len(e) + 100
+    finally:
+        print("fin")
+    return 7
+
+def main():
+    var kept: List[String] = []
+    print(g(1, kept))
+    print(g(0, kept))
+    print(len(kept))
+""", "fin\n103\nfin\n104\n2\n")
+
     test_gimple_matches_cpython("gimple_python_unpack_length_raises_value_error", """\
 def pair(text):
     try:
@@ -20916,6 +20947,60 @@ main()
      "[-9223372036854775808, 0]\n")
 
 
+def test_gimple_range_bignum_for_loop_is_lazy():
+    """A `for` over a bignum-bound `range` yields one element at a time.
+
+    CPython's range is lazy, so `break` stops the loop without the bound ever
+    being materialized. The compiled range-for must walk start/stop/step
+    directly, not build a list from the bound. Shapes: an early `break` out
+    of a 2**100 range, a bignum-start range of three elements, an int64
+    range with a negative step (unchanged), and a bignum step (one element).
+    """
+    test_gimple_matches_cpython("gimple_range_bignum_for_loop_lazy", """\
+def walk(lo, hi, s):
+    for i in range(lo, hi, s):
+        if i == 3:
+            continue
+        print(i)
+
+def main():
+    for i in range(2 ** 100):
+        print(i)
+        break
+    for i in range(2 ** 100, 2 ** 100 + 3):
+        print(i)
+    for i in range(10, 0, -3):
+        print(i)
+    for i in range(0, 10, 2 ** 100):
+        print(i)
+    walk(0, 6, 1)
+    walk(2 ** 100, 2 ** 100 + 4, 2)
+    walk(2 ** 100 + 4, 2 ** 100, -2)
+main()
+""")
+
+
+def test_gimple_list_of_bignum_range_raises_cpython_message():
+    """`list(range(2 ** 100))` raises OverflowError with CPython's exact text,
+    catchable by `except OverflowError` in the compiled binary.
+
+    This is the materialization shape the bignum range refusal exists for: the
+    lazy-range work (CODEGEN_bignum_coercion_site_gaps-part1/2) must keep this
+    answer, because CPython raises exactly here when a range is materialized.
+    The refusal test above only exercises `len(range(...))`; this pins the
+    message text itself, which no other test does.
+    """
+    test_gimple_stdout("gimple_list_bignum_range_message", """\
+def main():
+    try:
+        x = list(range(2 ** 100))
+        print("no raise", len(x))
+    except OverflowError as e:
+        print(e)
+main()
+""", "Python int too large to convert to C ssize_t\n")
+
+
 def test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython():
     """A `struct`-shaped field store of a bignum keeps the exact value.
 
@@ -21357,6 +21442,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_gimple_range_bignum_bound_refuses_instead_of_materializing()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_gimple_list_of_bignum_range_raises_cpython_message()
     except Exception as e:
         print(f"ERR: {e}")
     try:

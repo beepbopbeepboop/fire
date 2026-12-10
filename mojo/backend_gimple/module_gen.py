@@ -15380,6 +15380,158 @@ def _gmp_reconcile_reassigned_globals(self, _mgk: set, _none_init_globals: set, 
         _mgk.add(_rgname)
 
 
+def _gmp_may_be_none_box_rhs(_node, _rhs_by_name: dict, _seeded: set, _depth: int) -> bool:
+    """True when `_node` provably evaluates to a boxed word carrying None:
+    a None literal, a ternary with a None-boxed arm, a copy of a name that
+    itself may be one, or a constant-index read of a None element out of a
+    list/tuple literal (`[None][0]`, `(1, None)[1]`). Conservative on
+    purpose: the set this feeds (`_box_global_names`) makes every bare read
+    of the name a box read, so a maybe must never be guessed. `_depth`
+    bounds the name-chasing recursion."""
+    if _node is None or _depth < 0:
+        return False
+    if isinstance(_node, NoneLiteral):
+        return True
+    if isinstance(_node, IdentExpr):
+        _n = _as_str(_node.name)
+        if _n == 'None' or _n in _seeded:
+            return True
+        _rhs = _rhs_by_name.get(_n)
+        if _rhs is not None:
+            return _gmp_may_be_none_box_rhs(_rhs, _rhs_by_name, _seeded, _depth - 1)
+        return False
+    if isinstance(_node, TernaryExpr):
+        return (_gmp_may_be_none_box_rhs(_node.then_val, _rhs_by_name, _seeded, _depth - 1)
+                or _gmp_may_be_none_box_rhs(_node.else_val, _rhs_by_name, _seeded, _depth - 1))
+    if isinstance(_node, SubscriptExpr):
+        return _gmp_may_be_none_box_subscript(_node.obj, _node.index,
+                                              _rhs_by_name, _seeded, _depth - 1)
+    return False
+
+
+def _gmp_may_be_none_box_subscript(_cont, _index, _rhs_by_name: dict, _seeded: set, _depth: int) -> bool:
+    """The container half of `_gmp_may_be_none_box_rhs`: `_cont[_index]`
+    reads a None-boxed element of a list/tuple literal (chasing a container
+    name through its own recorded assignment, `L = [None]; gx = L[0]`)."""
+    if _cont is None or _depth < 0:
+        return False
+    if isinstance(_cont, (ListExpr, TupleExpr)):
+        _elems = _cont.elements or []
+        if not _elems:
+            return False
+        _lit_idx = None
+        if isinstance(_index, IntLiteral):
+            _lit_idx = _index.value
+        elif (isinstance(_index, UnaryOp) and _index.op == '-'
+                and isinstance(_index.operand, IntLiteral)):
+            # `-1` parses as `UnaryOp('-', IntLiteral(1))`, not a literal.
+            _lit_idx = -_index.operand.value
+        if _lit_idx is not None:
+            _i = _lit_idx
+            if _i < 0:
+                _i += len(_elems)
+            if 0 <= _i < len(_elems):
+                return _gmp_may_be_none_box_rhs(_elems[_i], _rhs_by_name, _seeded, _depth - 1)
+            return False
+        # A computed index reads a None box only when EVERY element is one.
+        for _e in _elems:
+            if not _gmp_may_be_none_box_rhs(_e, _rhs_by_name, _seeded, _depth - 1):
+                return False
+        return True
+    if isinstance(_cont, IdentExpr):
+        _rhs = _rhs_by_name.get(_as_str(_cont.name))
+        if _rhs is not None:
+            return _gmp_may_be_none_box_subscript(_rhs, _index, _rhs_by_name, _seeded, _depth - 1)
+    return False
+
+
+def _gmp_seed_box_global_names(self, _stmts) -> None:
+    """Decide the box-holding module globals BEFORE any body is lowered.
+
+    `gen._box_global_names` is what makes a bare read of a global a box read
+    (`_lie_global_window` in emit_exprs: `print` renders the box, `is None`
+    tests it). It used to be filled only by the toplevel STORE, but functions
+    are lowered before `_toplevel` is emitted, so a function reading a
+    toplevel `gx = [None][0]` saw an unmarked word: `print(gx)` spelled the
+    box `None` by luck and `gx is None` answered False
+    (CODEGEN_none_literal_unboxed_positions remainder 1). The toplevel store
+    now only has to AGREE with this set (emit_stmts keeps the box into a
+    global destination named here).
+
+    Candidates are the assignments that bind a MODULE name: module-level
+    ones, and `global`-declared ones inside a function (a lazy singleton's
+    `global x; x = None` is a store into the same field a function-body read
+    must mark). A name is seeded only when its settled semantic global type
+    is the word itself: a `x = None` placeholder a function later retypes to
+    a pointer (`global x; x = {...}`) is reconciled to that pointer type by
+    `_gmp_reconcile_reassigned_globals`, and marking its reads as boxes would
+    hand every container consumer a pointer bit pattern to read by kind.
+    Multi-kind globals are likewise left to their own boxed-container read
+    arm. One pass of `gen_module_impl`, which calls this once."""
+    _cands: list = []
+    _rhs_by_name: dict = {}
+
+    def _record(_gset, _name, _rhs):
+        _n = _as_str(_name)
+        if not _n or ',' in _n:
+            return
+        if _gset is not None and _n not in _gset:
+            return
+        _cands.append((_n, _rhs))
+        _rhs_by_name[_n] = _rhs
+
+    def _walk(_body, _gset):
+        for _s in (_body or []):
+            if isinstance(_s, FunctionDef):
+                _walk(_s.body, global_declared_names(_s.body))
+                continue
+            if isinstance(_s, AssignStmt):
+                _rows = _gmi_tuple_target_globals(_s)
+                if _rows:
+                    for _row in _rows:
+                        _record(_gset, _row[0], _row[1] if _row[1] is not None else _s.value)
+                elif isinstance(_s.target, IdentExpr):
+                    _record(_gset, _s.target.name, _s.value)
+            elif isinstance(_s, MultiAssignStmt):
+                for _tgt in (_s.targets or []):
+                    if isinstance(_tgt, IdentExpr):
+                        _record(_gset, _tgt.name, _s.value)
+            elif isinstance(_s, VarDecl):
+                if isinstance(getattr(_s, 'name', None), str):
+                    _record(_gset, _s.name, getattr(_s, 'value', None))
+            for _attr in ('then_body', 'else_body', 'body', 'finalbody'):
+                _sub = getattr(_s, _attr, None)
+                if isinstance(_sub, list):
+                    _walk(_sub, _gset)
+            for _elif in (getattr(_s, 'elifs', None) or ()):
+                _walk(_elif[1], _gset)
+            for _h in (getattr(_s, 'handlers', None) or ()):
+                _walk(getattr(_h, 'body', None), _gset)
+            for _m in (getattr(_s, 'methods', None) or ()):
+                _walk([_m], _gset)
+
+    _walk(_stmts, None)
+    _seeded: set = set()
+    _changed = True
+    while _changed:
+        _changed = False
+        for _cand in _cands:
+            _n = _cand[0]
+            if _n in _seeded:
+                continue
+            if not _gmp_may_be_none_box_rhs(_cand[1], _rhs_by_name, _seeded, 6):
+                continue
+            _gt = _as_str(self._global_var_types.get(_n, '') or '')
+            if not gimple_ctypes.TypeLattice.is_word(_gt):
+                continue
+            if _n in getattr(self, '_multi_kind_globals', ()):
+                continue
+            _seeded.add(_n)
+            _changed = True
+    for _n in _seeded:
+        self._box_global_names.add(_n)
+
+
 def _gmp_infer_return_types_late(self, all_functions: list) -> None:
     """Infer undeclared return types again, now that parameters and closures are typed.
 
@@ -25009,6 +25161,17 @@ def gen_module_impl(self, stmts: list):
     # own-overlay, which is the table the field/read/store then resolve
     # through, so this conclusion survives it.)
     _phase17_apply_augmented_global_types(self, stmts)
+
+    # CODEGEN_none_literal_unboxed_positions remainder 1: which module
+    # globals hold a BOX (a None box from `[None][0]`, `(1, None)[1]`, a
+    # ternary None arm, a copy of one) decided HERE, before the first body
+    # below is lowered. Function bodies emit before `_toplevel`, so a set
+    # filled by the toplevel store reached every function read too late and
+    # `gx is None` inside a function answered False for a toplevel
+    # `gx = [None][0]`. `_phase17_own_stmts` (this module's resolved
+    # conditionals) only: an imported sibling's None global is its own
+    # module's seeding business.
+    _gmp_seed_box_global_names(self, _phase17_own_stmts)
 
     # CODEGEN_fw_provenance_module_globals: qualify this module's
     # annotated fixed-width globals (every write in the module

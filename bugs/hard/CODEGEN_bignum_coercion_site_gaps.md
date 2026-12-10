@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_bignum_coercion_site_gaps-part1, CODEGEN_bignum_coercion_site_gaps-part2, CODEGEN_bignum_coercion_site_gaps-part3
+SPLIT: CODEGEN_bignum_coercion_site_gaps-part1, CODEGEN_bignum_coercion_site_gaps-part3 (part 2, the bignum range-for walking the counter over box addresses, is fixed: emit_loops._gen_for_range's bignum mode, mojo_range_is_big in runtime/fire_runtime.c, 2026-12-10)
 
 # CODEGEN: the bignum coercion sites — `chr` never checks its bound and `range(2**100)` does not answer at all (the item-4 sweep of the arbitrary-precision plan)
 

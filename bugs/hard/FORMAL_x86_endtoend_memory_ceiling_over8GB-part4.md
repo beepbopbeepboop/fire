@@ -44,6 +44,28 @@ The parent doc's Done-when — both stems elaborate to completion and no
 generated proof is rejected by the `-M` ceiling — is met for the stems that
 entered the table; a stem that did not fit keeps the parent doc open with the
 new measured numbers.
+## Status — part 1 (wide_expr), re-measured 2026-12-10
+
+Re-measured with the full 9000 s budget under the 8 GB memslot (the earlier
+1200 s stop was a tool background cap, not the proof; the run completed in
+5642 s): peak 7987 MB, returncode 1 (the proof exceeds the Lean `-M 8192`
+heap and does not complete). 7987 > 6554, so wide_expr does NOT fit and is
+absent from PROOF_MEMORY_MB. Gap: 7987 - 6554 = 1433 MB over the per-proof
+ceiling. The parent stays open. Part 2 (list_literal_index), re-measured 2026-12-10 with the full 9000 s
+budget under the 8 GB memslot (completed in 4718 s): peak 5018 MB,
+returncode 1 (not PROVED under -M 8192). 5018 <= 6554, so list_literal_index
+FITS and PROOF_MEMORY_MB["list_literal_index"] = 6656 is set (this corrects
+the parent doc's stale estimate of 6963 MB / 8704 MB ceiling). The rc=1 is
+not a -M 8192 RSS rejection (5018 < 8192); if it is an elaboration gap it is
+separate from this memory bug. The expect count is NOT increased: the doc
+updates it only when a stem elaborates to PROVED, and this stem exits 1 under
+-M 8192 (the new -M 6656 ceiling is lower, so a corpus run would need
+confirming before any expect change).
+
+Part 4 is complete: both stems measured (wide_expr 7987 gap; list_literal_index
+5018 fits). The parent stays open: wide_expr did not fit and both stems exit 1
+(not PROVED under -M 8192), so the parent's Done-when (elaborate to
+completion) is not met.
 
 ## Done when
 

@@ -9182,8 +9182,11 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # else from a direct constructor call `Name(...)` (this typer call does not
         # carry the module's struct set, so a constructor is the reliable spelling).
         _ystruct = None
-        if _ysite.endswith(' *') and _ysite[:-2] in gen.struct_field_types:
-            _ystruct = _ysite[:-2]
+        if gimple_exprtypes._is_known_struct_ptr_ctype(_ysite, gen.struct_field_types):
+            # The struct's name is the pointer spelling's base-name view
+            # (`_base_ctype`, mojo/middle/types.py) — the same notion the
+            # check asked about, not a second `[:-2]` slice of it.
+            _ystruct = gimple_ctypes._base_ctype(_ysite)
         elif (isinstance(_yexpr, gimple_ctypes.CallExpr)
                 and isinstance(_yexpr.func, gimple_ctypes.IdentExpr)
                 and _yexpr.func.name in gen.struct_field_types):

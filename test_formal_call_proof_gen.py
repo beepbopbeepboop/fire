@@ -617,9 +617,9 @@ class TestGeneratorSource(unittest.TestCase):
           2. The model emits the `Template` term for the Done-when source
              and the word flow no longer carries the dead binding.
           3. x86_64 generates a full proof for the exact Done-when source
-             whose model term is the Template (the machine-side tie is
-             arm64-only until an X86State contract exists, and the file
-             says so).
+             whose model term is the Template.  Its machine-side tie is not
+             stated for this WITH-FIELD shape (the file says so); the
+             field-less shape's tie is `TestX86TemplateTie`.
           4. arm64 generates a full proof for a FIELD-LESS t-string and
              Lean accepts it with no sorry — one constructor call, which
              is the shape the universal theorem's single halt address can
@@ -4866,6 +4866,46 @@ class TestGuardedValueIdentity(unittest.TestCase):
             self.assertEqual(nsorry, 0, "the probe uses a sorry: " + detail[-400:])
 
 
+class TestX86TemplateTie(unittest.TestCase):
+    """The x86-64 machine-side tie for a t-string's constructor call (PEP 750
+    part 2): the System V `TemplateNewReturnsX86` contract in lib/X86.lean and the
+    `<fn>_post_extern_template_<k>` theorem that concludes `TemplateAt` over `rax`.
+    Field-less shape only; the with-field shape keeps its NOTE (test_a_… layer 3)."""
+
+    SOURCE = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
+
+    def test_x86_field_less_template_is_tied_and_lean_checked(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, self.SOURCE, "tstring_nofield_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("TemplateNewReturnsX86", text)
+            self.assertIn("import Extern", text)
+            # The tie exists, so the "not stated" NOTE must not be emitted.
+            self.assertNotIn("is NOT stated for this image", text)
+            self.assertNotIn("arm64-only", text)
+            # The tie theorem itself carries no sorry of its own.
+            start = text.index("theorem main_post_extern_template_0")
+            end = text.index("exact h_T.res", start)
+            self.assertNotIn("sorry", text[start:end])
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the text checks above ran, but "
+                    "the generated file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-800:])
+            # Exactly the two trust-boundary sorries every x86-64 file carries
+            # (`main_compile_correct`, `main_compiles_correctly`).  They are the
+            # backend's documented boundary, not this tie; see the bug doc.
+            self.assertEqual(
+                n, 2,
+                "expected only the two x86-64 trust-boundary sorries, got "
+                f"{n}: {detail[-400:]}")
+
+
 class TestCallProofs(unittest.TestCase):
     """Compile the programs and read what came out."""
 
@@ -5340,44 +5380,67 @@ class TestCallProofs(unittest.TestCase):
             "is not what declined, and none of the tree's loop "
             f"sentences is in it: {err}")
 
-    def test_two_calls_on_separate_paths_are_refused_as_conditional(self):
-        """TWO opaque calls on paths of their own: the refusal is REACHABILITY.
+    def test_two_calls_on_separate_paths_are_proved_as_a_disjunction(self):
+        """TWO opaque calls on paths of their own get the DISJUNCTION, not a refusal.
 
         Each call sits behind `n > 0` / `n <= 0`, so "the run reaches the first
-        one" is a fact about the test input and the theorem's premise would be
-        false for half of the inputs. The honest statement is a disjunction over
-        the paths (one terminal per call), which this framework does not have —
-        so the shape is still refused by name.
+        one" is a fact about the test input and a single-terminal theorem's
+        premise would be false for half of the inputs.  The honest statement is
+        a disjunction over the paths (one terminal per call), and that is what
+        is emitted now: two per-arm reachability theorems, each carrying the
+        direction of the source condition that selects it as a hypothesis, and
+        `main_reaches_some_call`, the case split that turns them into one claim
+        about every input.
 
-        What this pins is that the name is the CONDITION and not the COUNT. A
-        count-based refusal here would send a reader after the wrong gap, and it
-        is exactly what used to refuse the straight-line two-`print` program
-        that now proves (`PROGRAMS['two_prints']`): the count was checked
-        instead of the claim. The message has to say what would close it (the
-        disjunction) and it must not come out as the recursion error, which is
-        the misdescription this file exists to keep out of a program with no
-        recursion in it.
+        This test used to assert the by-name refusal and was the doc's
+        Done-when; it asserts the PROOF now, in the same place.  What it pins is
+        that the reason two calls are refused (when they are) is REACHABILITY
+        and not the COUNT: the straight-line two-`print` program proves without
+        a disjunction (`PROGRAMS['two_prints']`), because there the first call
+        IS reached for every input.
         """
         for name in TWO_OPAQUE_CALLS:
             err = self.errors[name]
-            self.assertIsNotNone(err,
-                                 f"{name}: expected a refusal, got a proof — "
-                                 f"and a proof here would be false, because "
-                                 f"the first call is not reached for every "
-                                 f"input")
-            self.assertNotIn("recursion argument bound", err,
-                             f"{name}: the old recursion-only error "
-                             f"misdescribes a program with no recursion in it")
-            self.assertIn("behind a CONDITIONAL", err,
-                          f"{name}: the refusal must name the reachability "
-                          f"gap, not the number of calls: {err}")
-            self.assertIn("disjunction", err,
-                          f"{name}: the refusal must say what would close it, "
-                          f"so a reader can size the work: {err}")
-            self.assertNotIn("calls this walk cannot follow", err,
-                             f"{name}: the count-based refusal is gone — two "
-                             f"calls in a straight line prove, so refusing for "
-                             f"the count would name the wrong gap: {err}")
+            self.assertIsNone(err,
+                              f"{name}: the two-arm `if`/`else` shape gets a "
+                              f"disjunction proof now, so a refusal here is a "
+                              f"regression: {err}")
+            p = self.proofs[name]
+            self.assertIsNotNone(p)
+            with open(p) as f:
+                text = f.read()
+            with self.subTest(program=name):
+                self.assertNotIn("behind a CONDITIONAL", text,
+                                 "the reachability refusal is what this shape "
+                                 "no longer gets")
+                self.assertNotIn("calls this walk cannot follow", text,
+                                 "the count-based refusal is gone -- two calls "
+                                 "in a straight line prove")
+                self.assertIn("theorem main_reaches_some_call", text,
+                              "the disjunction theorem is the statement the "
+                              "whole shape is about")
+                arms = [ln for ln in text.splitlines()
+                        if ln.startswith("theorem main_reaches_call_at_")]
+                self.assertEqual(len(arms), 2,
+                                 f"one conditional reachability theorem per "
+                                 f"call, got {arms}")
+                # The implication each per-arm theorem carries is what makes
+                # its single terminal honest: a theorem without an `hsel`
+                # premise would be claiming that call is reached for EVERY
+                # input, which is the false statement the old refusal named.
+                for arm in arms:
+                    seg = text.split(arm, 1)[1].split("\ntheorem ", 1)[0]
+                    self.assertIn("(hsel : ", seg,
+                                  f"{arm}: the arm must carry the source "
+                                  f"condition that selects it")
+                self.assertIn("∨", text.split("main_reaches_some_call", 1)[1],
+                              "the theorem's proposition is a DISJUNCTION, not "
+                              "one reachability claim")
+                self.assertIn("exact Or.inl", text)
+                self.assertIn("exact Or.inr", text)
+                self.assertIn("by_cases hsel", text,
+                              "the proof is the case split over the one source "
+                              "condition the two arms divide")
 
     def test_two_straight_line_calls_are_proved_and_the_boundary_names_both(self):
         """TWO out-of-image calls in a straight line get a PROOF, not a refusal.
@@ -5548,7 +5611,14 @@ class TestLean(unittest.TestCase):
                 "generated file, and none of it runs without it.")
         cls.tmp = tempfile.mkdtemp(prefix="a2-call-lean-")
         cls.results = {}
-        for name, (src, _why) in PROGRAMS.items():
+        # `TWO_OPAQUE_CALLS` is here for the two-path DISJUNCTION: its proof is
+        # the only generated file whose statement is two reachability claims
+        # with a `by_cases` over a source condition between them, so the arm
+        # theorems' `hsel` binders and the case-split application have no other
+        # Lean check.  Same cost class as the rest (the file is ~1.6x the
+        # one-call proof, both arms included).
+        for name, (src, _why) in (list(PROGRAMS.items())
+                                  + list(TWO_OPAQUE_CALLS.items())):
             p, err = _generate(cls.tmp, src, name)
             if err:
                 cls.results[name] = (False, err, 0)
@@ -11650,6 +11720,145 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
             "the halt at 0x100c is on the fall-through of the source "
             "conditional at 0x1008, so the premise is about the data and the "
             "walk must refuse it")
+
+
+class TestTheMustSelectionsAreTheEdgesEveryPathCrosses(unittest.TestCase):
+    """`_source_selections_for_pc`: the source-condition edges that EVERY path
+    from the entry crosses to reach a pc. This is the MUST dual of
+    `TestTheReachedWalkIsPerPath`'s MAY walk, and it is the per-terminal input
+    the two-path disjunction needs: a call reached only when its selecting
+    edge is taken has that edge in its selections.
+
+    Built from real encodings, as the MAY tests are:
+
+        0x1000  CBZ x0, ->0x1008   (a SOURCE conditional, cond_branches)
+        0x1004  B   ->0x100c       (the fall-through arm, joins at 0x100c)
+        0x1008  NOP                (the taken arm, falls through to 0x100c)
+        0x100c  RET                (the join)
+
+    The fall-through arm is reached only via `(0x1000, False)` and the taken arm
+    only via `(0x1000, True)`: each arm's selection is exact. The join is reached
+    by BOTH arms, so every path to it crosses the condition but in no one
+    direction, and its must-set is empty — the intersection is what makes the
+    join forget the direction, which is the point of a MUST analysis.
+    """
+
+    @staticmethod
+    def _code():
+        from formal.arm64 import encode_cbz_xn, encode_b, encode_ret
+        nop = (0xd503201f).to_bytes(4, "little")
+        return (encode_cbz_xn(0x8, 0)        # 0x1000 -> 0x1008
+                + encode_b(0x2)              # 0x1004 -> 0x100c (word offset)
+                + nop                        # 0x1008 (falls into 0x100c)
+                + encode_ret())              # 0x100c
+
+    def test_each_arm_carries_its_own_direction(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        cond = {base}
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0x4, cond_branches=cond),
+            frozenset({(base, False)}),
+            "the fall-through arm of the source conditional is selected by "
+            "its NOT-taken direction")
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0x8, cond_branches=cond),
+            frozenset({(base, True)}),
+            "the taken arm is selected by the taken direction, not both")
+
+    def test_a_join_after_both_arms_forgets_the_direction(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0xc, cond_branches={base}),
+            frozenset(),
+            "the join is reached through BOTH arms, so no edge is on every "
+            "path to it; the must-set must be the intersection, not the union")
+
+    def test_a_non_source_branch_adds_nothing(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0xc, cond_branches=set()),
+            frozenset(),
+            "with no recorded source conditional the same shape selects "
+            "nothing: a branch that is the emitter's own structure is not a "
+            "fact about the data")
+
+    def test_an_unreached_pc_is_none(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        self.assertIsNone(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0x20, cond_branches={base}),
+            "a pc outside the function's blocks is reached by no path")
+
+
+class TestTheTwoPathCallsSelectDisjointEdgesOnTheRealImage(unittest.TestCase):
+    """The must-selections the two-path disjunction needs, on a REAL image.
+
+    `TWO_OPAQUE_CALLS` (`if n > 0: printf(..) else: printf(..)`) WAS refused by
+    `_reached_without_a_condition` while no disjunction existed; the disjunction
+    over its two terminals is built from one fact per call: the source edge that
+    EVERY path to that call crosses. The synthetic encodings above prove the
+    analysis; this pins what it says for the shape the disjunction has to close,
+    measured on the compiled image the generator reads (`_proof_code_slice`, the
+    same bytes `compile_formal` hands `generate_proof`).
+
+    The two calls must each have a NON-EMPTY selection, and the two selections
+    must be DISJOINT and differ in direction on the one condition, so the
+    disjunction's two premises are the two arms of that condition and not one
+    premise twice. Built with `prove=False`, which runs no Lean.
+    """
+
+    SRC = TWO_OPAQUE_CALLS["two_opaque_calls"][0]
+
+    def test_each_call_is_selected_by_its_own_arm_of_the_condition(self):
+        import formal.build as fb
+        import formal.arm64_proof_gen as G
+        tmp = tempfile.mkdtemp(prefix="a2-two-path-selections-")
+        try:
+            srcp = os.path.join(tmp, "two.mojo")
+            with open(srcp, "w") as fh:
+                fh.write(self.SRC)
+            r = fb.compile_formal(srcp, arch="arm64",
+                                  output=os.path.join(tmp, "two.aout"),
+                                  prove=False, check=False)
+            info = r["info"]
+            code = fb._proof_code_slice(r["code"], info, r["binary"],
+                                        fb.default_format("arm64"))
+            base = info["base_addr"]
+            fe = info["labels"]["main"]
+            calls = [c for c in G._unfollowable_calls(code, base, fe, None)
+                     if c["kind"] == "opaque"]
+            cond = set(info.get("cond_branches") or ())
+            sels = {c["pc"]: G._source_selections_for_pc(
+                        code, base, fe, c["func_end"], c["pc"], cond)
+                    for c in calls}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(len(calls), 2,
+                         f"the fixture must have two out-of-image calls: {calls}")
+        for pc, s in sels.items():
+            self.assertTrue(s, f"the call at {pc:#x} is reached by no path, or "
+                               f"by a path crossing no condition: {s}")
+        a, b = sels.values()
+        self.assertEqual(len(a), 1, f"one selecting edge per call: {a}")
+        self.assertEqual(len(b), 1, f"one selecting edge per call: {b}")
+        self.assertEqual(a & b, set(),
+                         "the two calls' selections must be disjoint, or one "
+                         "premise would be the other's")
+        (pa, ta), = a
+        (pb, tb), = b
+        self.assertEqual(pa, pb, "both calls are selected by the SAME condition")
+        self.assertNotEqual(ta, tb, "the two calls take OPPOSITE arms of it")
+        self.assertIn(pa, cond,
+                      "the selecting edge must be a SOURCE condition, not a "
+                      "branch the walk merely follows")
 
 
 class TestAComparisonWithTheImmediateOnTheLeft(unittest.TestCase):

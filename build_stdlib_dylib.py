@@ -638,6 +638,17 @@ def compile_module_to_c(src: str, path: str, module_name: str,
                     pass
             box['degraded'] = list(gen._generic_struct_elaboration_failures)
             box['csyms'] = {k: sorted(v) for k, v in (getattr(gen, '_func_csym_record', None) or {}).items()}
+            # In order, duplicates removed: `_emit_generic_instantiation` appends
+            # one entry per call site and a module typically calls the same
+            # instantiation several times. An explicit loop rather than
+            # `dict.fromkeys`, because this file is in `mojoc`'s own compile
+            # closure and the self-host backend only lowers what the rest of the
+            # file already establishes it lowers.
+            _inst = []
+            for _o in (getattr(gen, '_link_objects', None) or []):
+                if _o not in _inst:
+                    _inst.append(_o)
+            box['inst'] = _inst
             box['cpp'] = getattr(gen, 'generated_cpp', '')
             # A generator / `async def` the C++20 emitter accepted leaves its
             # DEFINITIONS in a second artifact, `gen.generated_cpp`, and this
@@ -720,6 +731,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
     _LAST_DEGRADED[:] = box.get('degraded') or []
     _LAST_CSYMS.clear()
     _LAST_CSYMS.update(box.get('csyms') or {})
+    _LAST_INSTANCE_OBJECTS[:] = box.get('inst') or []
     return box['c']
 
 
@@ -740,6 +752,26 @@ _LAST_DEGRADED: list = []
 _LAST_CSYMS: dict = {}
 # The symbol record of the object `_compile_one_object` last built in this process.
 _OBJECT_CSYMS: dict = {}
+
+# The monomorphization OBJECTS the LAST module compile put on its link line —
+# `GimpleGen._link_objects`, in order, duplicates removed. When a call to an
+# imported generic can be ELABORATED, codegen emits an `extern` declaration in
+# this module's C and hands the concrete body to `monomorphize.instantiate`,
+# which compiles it in its own CAS object and records that object HERE for the
+# final link (`_emit_generic_instantiation`, whose docstring is "object on the
+# link line, extern in the preamble"). The dylib path used to ignore this list,
+# so its `.c` carried the extern and nothing in the dylib defined it: every
+# client linking `polynomial_evaluate` (a `@inline(.always)` generic called from
+# `std/math`) reported `undefined reference to
+# polynomial_evaluate_12_coefficients_7_coeffs0_...`. `_compile_module_job`
+# carries the list through the CAS sidecar and `build()` puts each object on
+# the dylib link line.
+_LAST_INSTANCE_OBJECTS: list = []
+# The same record for the object `_compile_one_object` last built in this
+# process — the pairing `_OBJECT_CSYMS` has with `_LAST_CSYMS`, and the reason
+# both exist: the codegen half runs in a large-stack thread
+# (`compile_module_to_c`), so its per-call state is read back out after join.
+_OBJECT_INSTANCE_OBJECTS: list = []
 
 
 def _apply_codegen_csyms(exports: list, csyms: dict, defined: set) -> list:
@@ -762,8 +794,12 @@ def _apply_codegen_csyms(exports: list, csyms: dict, defined: set) -> list:
     return exports
 
 
-def _read_csyms(side_key: str):
-    """The symbol record CAS-published beside an object, or None when there is none."""
+def _read_sidecar(side_key: str):
+    """The JSON record CAS-published beside an object, or None when there is none.
+
+    Two records use this: the codegen symbol map (a `{name: [symbol]}` dict) and
+    the link-line instance-object list (a list of CAS paths). The shape is the
+    caller's to know; this function only knows where it lives."""
     import json
     p = cas.lookup(side_key, '.json')
     if p is None:
@@ -1045,6 +1081,68 @@ def _defined_symbols(gcc: str, obj: str, *, include_weak: bool = False) -> set:
     return syms
 
 
+def _defined_symbols_by_object(objs: list, include_weak: bool = False) -> dict:
+    """`{obj: set}` of the external symbols each object DEFINES, in ONE nm run.
+
+    `_defined_symbols`'s definition (and its weak/undefined rules) grouped per
+    object instead of unioned, because the caller has to know WHICH object a
+    clashing symbol must be localized in. One invocation rather than one per
+    object: a module contributes one monomorphization object per distinct
+    generic instance it calls (34 for `std/math/math.mojo` alone), and every
+    one of them joins the link; the export-table check asks what the whole set
+    defines, and the dedup asks what each object defines. A failing `nm` RAISES
+    for the same reason `_nm_all` does — an empty map would silently let every
+    clashing object through and turn the failure into a duplicate-symbol link
+    error."""
+    import platform
+    if not objs:
+        return {}
+    is_darwin = platform.system() == 'Darwin'
+    out = {}
+    # Chunked: one invocation per batch rather than one per object, but never a
+    # single command line the kernel refuses — a full stdlib link puts thousands
+    # of objects here, and ARG_MAX is a fact, not a guess.
+    _BATCH = 200
+    _i = 0
+    while _i < len(objs):
+        _chunk = list(objs[_i:_i + _BATCH])
+        _i += _BATCH
+        argv = ['nm', '-g', '-A']
+        if is_darwin:
+            argv.append('-m')
+        r = subprocess.run(argv + _chunk, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError("nm %s failed (exit %d): %s"
+                               % (' '.join(argv), r.returncode,
+                                  (r.stderr or '').strip()))
+        for line in r.stdout.splitlines():
+            line = line.rstrip()
+            if not line:
+                continue
+            # `-A` prefixes every line with "<object path>: ". Split at the
+            # first ": " rather than matching the path list: one scan, and a
+            # path cannot contain ": " in any location this compiler runs in.
+            cut = line.find(': ')
+            if cut < 0:
+                continue
+            cur = line[:cut]
+            rest = line[cut + 2:]
+            if cur not in out:
+                out[cur] = set()
+            parts = rest.split()
+            if is_darwin:
+                # "<addr> (<section>) external <name>", "(undefined) external
+                # <name>" for a reference, "weak external" for a merged
+                # duplicate.
+                if 'external' in parts and len(parts) >= 3:
+                    if parts[0] != '(undefined)' and ('weak' not in parts or include_weak):
+                        out[cur].add(parts[-1])
+                continue
+            if len(parts) >= 3 and parts[1] in ('T', 'D', 'S', 'B', 'C', 'I', 'R'):
+                out[cur].add(parts[2])
+    return out
+
+
 def _localize_symbols(obj: str, syms: set, workdir: str, name: str) -> str:
     """Make `syms` file-local in a COPY of `obj` so it can join the link without a
     duplicate-definition clash, while the object's other globals stay exported.
@@ -1097,7 +1195,7 @@ def _module_name_for(path: str) -> str:
 
 
 def _nm_all(objs: list, args: tuple) -> set:
-    """Every symbol ONE `nm` run over ALL of `objs` names — the union, because
+    """Every symbol `nm` names over ALL of `objs` — the union, because
     the caller only ever asks "is this symbol referenced anywhere in the
     link / defined anywhere in it", never which object carried it.
 
@@ -1113,20 +1211,31 @@ def _nm_all(objs: list, args: tuple) -> set:
 
     A failing `nm` RAISES: an empty set would read as "nothing is referenced"
     or "nothing is defined", which are silent-green and false-red readings of
-    exactly the state this pre-pass exists to measure."""
-    argv = ['nm']
-    argv = argv + list(args) + list(objs)
-    r = subprocess.run(argv, capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError("nm %s failed (exit %d): %s"
-                           % (' '.join(args), r.returncode,
-                              (r.stderr or '').strip()))
+    exactly the state this pre-pass exists to measure.
+
+    Chunked (200 objects per run) for the same reason
+    `_defined_symbols_by_object` is: the caller passes every module object AND
+    every module's monomorphization objects, and a single command line for a
+    full stdlib link can approach the kernel's ARG_MAX. The union of the batches
+    is the union of the whole set."""
     syms = set()
-    for line in r.stdout.splitlines():
-        line = line.rstrip()
-        if not line or line.endswith(':'):
-            continue
-        syms.add(line.split()[-1])
+    _BATCH = 200
+    _i = 0
+    while _i < len(objs):
+        _chunk = list(objs[_i:_i + _BATCH])
+        _i += _BATCH
+        argv = ['nm']
+        argv = argv + list(args) + _chunk
+        r = subprocess.run(argv, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError("nm %s failed (exit %d): %s"
+                               % (' '.join(args), r.returncode,
+                                  (r.stderr or '').strip()))
+        for line in r.stdout.splitlines():
+            line = line.rstrip()
+            if not line or line.endswith(':'):
+                continue
+            syms.add(line.split()[-1])
     return syms
 
 
@@ -1407,9 +1516,15 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
     defined = set()
     undefined = set()
     _objs = []
-    for _path, _name, ofile, _exports, error, _hit in results:
-        if error is None and ofile:
-            _objs.append(ofile)
+    for _row in results:
+        if _row[4] is None and _row[2]:
+            _objs.append(_row[2])
+        # The module's own monomorphization objects are part of this link and
+        # define (and reference) symbols too, so they are scanned with it. A
+        # symbol they already define must not be requested a second time — that
+        # would put two definitions of it on the link line.
+        for _o in (_row[6] or []):
+            _objs.append(_o)
     if _objs:
         try:
             for s in _nm_all(_objs, ('-g', '-U')):
@@ -1476,6 +1591,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
+    _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
     refusals = last_degradations()
     if refusals:
         raise RuntimeError(
@@ -1520,7 +1636,13 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     CAS key, and their names go to `no_mangle` so each is emitted under the
     caller's own symbol rather than qualified and re-suffixed here. Their
     exports are deliberately not advertised: the reflection table describes
-    the module's declarations, and these exist only to satisfy references."""
+    the module's declarations, and these exist only to satisfy references.
+
+    Returns `(path, name, ofile, exports, error, hit, inst_objs)`. `inst_objs`
+    is the list of CAS objects holding the monomorphized generic instances this
+    module's own C references (see `_LAST_INSTANCE_OBJECTS`); `build()` must put
+    every one of them on the dylib's link line or those references stay
+    undefined. It is `[]` when the job failed and when the module needs none."""
     if cross_snapshot:
         # H2: this worker process starts with an empty registry; the parent's
         # whole-closure pre-pass handed it the call-site evidence so THIS
@@ -1559,23 +1681,38 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
                                                        objflags, no_mangle))
-            # The codegen symbol record is published beside the object. A hit whose
-            # entry predates the record is rebuilt once, so the record exists.
+            # Two records are published beside the object: the codegen symbol
+            # map (so the export table can use the names codegen actually
+            # emitted) and the list of monomorphization objects this module's C
+            # needs on the LINK LINE (`_LAST_INSTANCE_OBJECTS`). A hit whose
+            # entry lacks either record — or names an instance object the CAS no
+            # longer holds — is rebuilt once, so both exist and both hold.
             side_key = key + '.csyms'
-            csyms = _read_csyms(side_key) if hit else None
-            if csyms is None:
+            inst_key = key + '.instobjs'
+            csyms = _read_sidecar(side_key) if hit else None
+            inst_objs = _read_sidecar(inst_key) if hit else None
+            _gone = False
+            if inst_objs is not None:
+                for _o in inst_objs:
+                    if not os.path.exists(_o):
+                        _gone = True
+                        break
+            if csyms is None or inst_objs is None or _gone:
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
                         src, path, name, workdir, gcc, objflags, no_mangle))
                 csyms = dict(_OBJECT_CSYMS)
+                inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
                 cas.publish(side_key, '.json', json.dumps(csyms, sort_keys=True).encode())
+                cas.publish(inst_key, '.json', json.dumps(inst_objs).encode())
         else:
             ofile = os.path.join(workdir, name + '.o')
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
                                             objflags, no_mangle))
             csyms = dict(_OBJECT_CSYMS)
+            inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         exports = _apply_codegen_csyms(exports, csyms, _defined_symbols(gcc, ofile, include_weak=True))
         # A degraded compile must never reach the dylib. The cached path only
         # serves objects published by a clean build (_compile_one_object refuses
@@ -1587,10 +1724,10 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             return (path, name, None, exports,
                     f"elaboration: {len(refusals)} generic struct elaboration(s) failed, "
                     f"so the C is not the program its source describes: {refusals[0]}",
-                    hit)
+                    hit, [])
     except Exception as e:
-        return path, name, None, exports, str(e), hit
-    return path, name, ofile, exports, None, hit
+        return path, name, None, exports, str(e), hit, []
+    return path, name, ofile, exports, None, hit, inst_objs
 
 
 class _OutputLock:
@@ -1923,7 +2060,28 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         seen_syms = set()
         skipped = 0
         excluded = 0
-        for path, name, ofile, exports, error, _hit in results:
+        # Every monomorphization object the modules' own C references, and (in
+        # one nm run) the symbols each defines. A generic call the elaborator
+        # could bind emits an `extern` declaration plus a CAS object holding the
+        # body; the object has to be on THIS link line or the dylib carries the
+        # declaration and no definition — the `@inline(.always)`
+        # `polynomial_evaluate` undefined-reference failure in `std/math`.
+        # These objects are compiled by `monomorphize` for the HOST toolchain,
+        # so a cross-architecture dylib must not link them; that path keeps its
+        # previous (undefined-reference) behaviour and says so once below. The
+        # instances a caller could NOT elaborate are the other route and are
+        # handled by `_generic_instance_requests` above.
+        _inst_objs = []
+        for _row in results:
+            for _o in (_row[6] or []):
+                if _o not in _inst_objs:
+                    _inst_objs.append(_o)
+        _inst_ok = (arch == normalize_arch(None))
+        _inst_defs = _defined_symbols_by_object(_inst_objs) if (_inst_ok and _inst_objs) else {}
+        _inst_seen = set()
+        _inst_dropped = 0
+        _inst_cross = 0 if _inst_ok else len(_inst_objs)
+        for path, name, ofile, exports, error, _hit, inst_objs in results:
             if error is not None:
                 print(f"  skip {os.path.relpath(path)}: {error}", file=sys.stderr)
                 skipped += 1
@@ -1951,10 +2109,41 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             seen_syms |= defs
             objs.append(ofile)
             all_exports.extend(exports)
+            # The instance objects this module's C calls into. Same clash rule
+            # the module object just went through: the first definition wins and
+            # a later copy is demoted to file-local. An instance whose ONLY
+            # symbol clashes and cannot be localized is left off the link (its
+            # reference stays undefined, the documented source-fallback state)
+            # rather than failing the whole dylib.
+            if _inst_ok:
+                for _io in inst_objs:
+                    if _io in _inst_seen:
+                        continue
+                    _inst_seen.add(_io)
+                    _idefs = _inst_defs.get(_io, set())
+                    _iclash = _idefs & seen_syms
+                    if _iclash:
+                        _iedit = _localize_symbols(
+                            _io, _iclash, workdir,
+                            'inst_' + os.path.basename(_io))
+                        if not _iedit:
+                            _inst_dropped += 1
+                            continue
+                        _io = _iedit
+                        _idefs = _idefs - _iclash
+                    seen_syms |= _idefs
+                    objs.append(_io)
         if skipped:
             print(f"  ({skipped} modules skipped)", file=sys.stderr)
         if excluded:
             print(f"  ({excluded} modules excluded for symbol collisions)", file=sys.stderr)
+        if _inst_dropped:
+            print(f"  ({_inst_dropped} generic-instance objects left off the link: "
+                  f"a symbol they define could not be localized)", file=sys.stderr)
+        if _inst_cross:
+            print(f"  ({_inst_cross} generic-instance objects not linked: they are "
+                  f"built for the host toolchain and this dylib targets {arch})",
+                  file=sys.stderr)
 
         # Runtime handling:
         # - For production (link_runtime=False): compile each unit of the runtime
@@ -2029,8 +2218,11 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # object set defines, and drop anything orphaned instead of shipping a
         # dylib that can't even be loaded.
         all_defs = set()
-        for o in objs:
-            all_defs |= _defined_symbols(gcc, o, include_weak=True)
+        # One nm run for the whole object set (see _defined_symbols_by_object):
+        # `objs` now includes every module's monomorphization objects, and a
+        # subprocess per object put tens of seconds of nm on the warm path.
+        for _defs in _defined_symbols_by_object(objs, include_weak=True).values():
+            all_defs |= _defs
         # One shared classifier for the three-way kept/misresolved/undefined
         # split (see classify_export_entries): an entry whose body exists under
         # a differently-hashed overload suffix is misresolved — and the report

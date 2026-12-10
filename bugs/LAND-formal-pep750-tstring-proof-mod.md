@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-formal-eval-eq-mojo-bridge-red-o-3 land?
+# Land: should finished branch bug-land-formal-pep750-tstring-proof-mod land?
 
-**Branch:** `work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3` (task `bug-mid-formal-eval-eq-mojo-bridge-red-o-3`; its tip is also saved as `refs/archive/work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-08; 8 commit(s) ahead of master, 2218 behind it; task started 2026-12-10 00:17:40
-**Original work:** An earlier attempt left 7 commit(s) on branch work/bug-mid-formal-eval-eq-mojo-bridge-red-o-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part2
+**Branch:** `work/bug-land-formal-pep750-tstring-proof-mod` (task `bug-land-formal-pep750-tstring-proof-mod`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 99 behind it; task started 2026-12-10 06:10:15
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-land-formal-pep750-tstring-proof-mod-8, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:LAND-formal-pep750-tstring-proof-mod-4
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 02:37:50: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-08; 8 commit(s) ahead of master, 2218 behind it; task started 2026-12-10 00:17:40)
-  Branch: work/bug-mid-formal-eval-eq-mojo-bridge-red-o-3
-  Conflicting files: bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md, formal/arm64_proof_gen.py, test_formal_eval_eq_mojo_bridge.py
+- 2026-12-10 06:43:13: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 99 behind it; task started 2026-12-10 06:10:15)
+  Branch: work/bug-land-formal-pep750-tstring-proof-mod
+  Conflicting files: see `git merge master`
