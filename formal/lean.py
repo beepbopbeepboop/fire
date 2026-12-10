@@ -151,9 +151,11 @@ import time
 # step functions (`arm64_step`, `x86_step`), so build order puts it after `X86`
 # and there is nothing in it that could import `Specs`.
 LIBRARY_STEP_SHARDS = tuple(f"ProofLibSteps{i}" for i in range(1, 9))
+# `Extern` (the constructor contracts over a `CallView`) imports only `ProofLib`,
+# but `X86` imports it for the x86-64 instances, so it is built before `X86`.
 LIBRARY_MODULES = ("IEEE754", "ProofLib") + LIBRARY_STEP_SHARDS + (
-    "ProofLibSteps", "X86", "work", "Refine", "Contracts",
-    "Peephole", "Extern", "Specs", "Scaffold")
+    "ProofLibSteps", "Extern", "X86", "work", "Refine", "Contracts",
+    "Peephole", "Specs", "Scaffold")
 VERDICT_EXT = ".leanverdict"
 # Where a library module's own hole census is stored, beside the .olean it was
 # measured from and under the same key — so a cas HIT on the .olean is a hit on

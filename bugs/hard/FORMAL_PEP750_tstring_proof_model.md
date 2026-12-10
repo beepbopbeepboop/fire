@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part2 (parts 3 and 4 landed on arm64 2026-12-10; see the last Status entry)
+SPLIT: none open (parts 1, 3 and 4 landed on arm64; part2, the x86_64 constructor tie for the field-less shape, lands with the x86 tie commit and its doc is deleted). The with-field x86 tie is still in Remaining below; see the last Status entry.
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -455,8 +455,10 @@ That refusal is lifted by commit 4bc6a8084 (one halt address at the first
 out-of-image call; the later calls are stated as their own `BL` steps), so
 the with-field FULL arm64 file now generates with its chain theorem and no
 sorry in its text (its Lean typecheck is not yet run here). Remaining: the
-X86State constructor contracts (the x86 machine tie), typed/nested-binding breadth, and the
-round-3 list's ELF runtime container.
+x86_64 machine tie for the WITH-FIELD shape (the per-call steps between
+`mojo_interpolation_new` calls over `X86State`; the X86State constructor
+contracts and the field-less x86 chain landed in `-part2`), typed/nested-binding
+breadth, and the round-3 list's ELF runtime container.
 
 ## Done when
 
