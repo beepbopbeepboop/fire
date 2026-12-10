@@ -6451,7 +6451,7 @@ def _gmi_specialize_literal_kind_clones(stmts: list) -> list:
         if isinstance(_s, FunctionDef) and _as_str(_s.name) in _plans:
             _cn = _as_str(_s.name)
             for _kd in sorted(_clone_names[_cn]):
-                _clone = copy.deepcopy(_s)
+                _clone = gimple_gen_coro._deep_copy_stmt(_s)
                 _clone.name = _clone_names[_cn][_kd]
                 _walk_ast_invalidate(_clone)
                 _out.append(_clone)

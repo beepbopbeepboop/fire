@@ -1852,6 +1852,19 @@ CONST_INT_MAX_BITS = 4096
 CONST_SEQ_MAX_LEN = 1 << 20
 
 
+def _bit_length(n: int) -> int:
+    """`int.bit_length()` for any int. A method call on an int is not available to the compiled
+    compiler (`AttributeError: bit_length` on every `3 ** 40`-shaped constant), so count the bits."""
+    m: int = n
+    if m < 0:
+        m = -m
+    count: int = 0
+    while m > 0:
+        m = m >> 1
+        count += 1
+    return count
+
+
 def const_int_op(op: str, left: int, right: int):
     """`left op right` for `*`, `**` and `<<` — the operators whose result can
     grow without bound — or None when the result would exceed
@@ -1864,7 +1877,7 @@ def const_int_op(op: str, left: int, right: int):
     bound, and every operand it is given is too, so nesting cannot compound
     past it."""
     if op == '*':
-        if left.bit_length() + right.bit_length() > CONST_INT_MAX_BITS:
+        if _bit_length(left) + _bit_length(right) > CONST_INT_MAX_BITS:
             return None
         return left * right
     if op == '**':
@@ -1875,7 +1888,7 @@ def const_int_op(op: str, left: int, right: int):
             return left ** right
         # |left| <= 2**c with c = (|left| - 1).bit_length(), so
         # |left ** right| <= 2**(c * right) and has at most c * right + 1 bits.
-        if (abs(left) - 1).bit_length() * right + 1 > CONST_INT_MAX_BITS:
+        if _bit_length(abs(left) - 1) * right + 1 > CONST_INT_MAX_BITS:
             return None
         return left ** right
     if op == '<<':
@@ -1883,7 +1896,7 @@ def const_int_op(op: str, left: int, right: int):
             return None
         if left == 0:
             return 0
-        if left.bit_length() + right > CONST_INT_MAX_BITS:
+        if _bit_length(left) + right > CONST_INT_MAX_BITS:
             return None
         return left << right
     return None
