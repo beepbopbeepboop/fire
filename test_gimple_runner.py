@@ -16915,6 +16915,7 @@ def main():
                   test_optional_int_param_none_check_keeps_its_none_arm,
                   test_dict_get_unknown_domain_into_a_list_local,
                   test_none_dict_slot_read_is_none,
+                  test_none_word_subscript_read_is_none,
                   test_global_dict_word_key_read_escapes_by_kind,
                   test_dict_word_key_identity_truth_and_double_eq_reads,
                   test_global_dict_read_keeps_its_value_kind,
@@ -18149,6 +18150,36 @@ def main():
     print(d["f"] is None)
     print(d["a"] == 0)
     print(d["e"])
+main()
+""")
+
+
+def test_none_word_subscript_read_is_none():
+    """`people[0]["tags"] is None` where the list element is read as a dyn
+    WORD (`mojo_list_get_boxed` on an 'o' container slot) and the dict
+    subscript therefore goes through `mojo_word_subscript`: its stored
+    `None` answers as the shared None box (non-zero), so the identity test
+    must ask the box's kind (`mojo_word_is_none`, via the maybe-none mark
+    the dyn subscript arm now sets). Without the mark both directions
+    were backwards -- the stored None read False and a stored int 0 read
+    True (`x == 0`). Corpus `containers/39_list_of_dicts` (regressed when
+    a dict element of a list literal began storing under the 'o' kind).
+    The append-built list pins the same read without the literal, and the
+    trailing lines pin the word's other consumers (concat, arithmetic,
+    ordering) staying themselves."""
+    test_gimple_matches_cpython("gimple_none_word_subscript_read_is_none", """\
+def main():
+    people = [{"name": "ann", "age": 0, "tags": None}]
+    print(people[0]["tags"] is None)
+    print(people[0]["tags"] is not None)
+    print(people[0]["tags"] == None)
+    print(people[0]["age"] is None)
+    people.append({"name": "bo", "age": 31, "tags": []})
+    print(people[1]["tags"] is None)
+    print(people[1]["age"] is None)
+    print(people[1]["name"] + "!")
+    print(people[1]["age"] + 1)
+    print(people[1]["age"] > 30)
 main()
 """)
 
