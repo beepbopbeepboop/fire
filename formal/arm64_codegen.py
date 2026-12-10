@@ -2375,18 +2375,13 @@ dylib_exports: list = None, globals_base: int = None,
         initializer (`_emit_library_floor_init`), both outside every function
         body, and that placement is the whole reason this is its own method. The read
         is a `getrlimit` CALL, and a call inside a guarded prologue is a `BL` on
-        a path `formal/arm64_proof_gen.py` WALKS.  The walker cannot follow a
-        call out of the image, so the universal theorem HALTS at the first such
-        call it meets on the entry's range: with the read in the prologue the
-        theorem would state "the run reaches `getrlimit`" instead of anything
-        about the program's own calls, for every guarded program in the corpus.
-        Moving it here puts it BELOW `func_offset`, where no run test starts and
-        no path tree walks; `_program_extern_calls` subtracts it by address for
-        the same reason x86-64's `_program_externs` does.  (The same placement
-        was originally forced by a count-based refusal -- two `getrlimit` sites
-        plus the program's own call, "ONE halt address cannot discharge them" --
-        which no longer exists, but the halt-at-the-first rule makes the
-        boundary argument on its own.)
+        a path `formal/arm64_proof_gen.py` WALKS: the walker cannot follow a call
+        out of the image, so with the read in the prologue it refused proof
+        generation for every guarded program in the corpus (measured: two
+        `getrlimit` call sites in one image, and "ONE halt address cannot
+        discharge them"). Moving it here puts it BELOW `func_offset`, where no
+        run test starts and no path tree walks; `_program_extern_calls` subtracts
+        it by address for the same reason x86-64's `_program_externs` does.
 
         The arithmetic is `model.stack_floor_budget_for_limit`:
         `budget = min(BUDGET, max(limit - MARGIN - frame, MIN))`, clamped with
@@ -9314,21 +9309,16 @@ ctor_field_value=self._ctor_field_value_for(name),
         one thing about it that is a decision rather than an accident:
 
         a `BL` here is an *unfollowable call* as far as
-        `arm64_proof_gen.py::_unfollowable_calls` is concerned, and the
-        universal theorem HALTS at the first one on the entry's range. A trap
-        block that reached libc — once for `write`, once for the `fflush` inside
-        `_emit_exit` — would put a call at an address BELOW the program's own
-        calls, so the theorem's halt address would be a stop on a guarded path
-        rather than the program's call. For the guarded traps that is a
-        refusal (`_reached_without_a_condition`: the stop is behind a source
-        condition); for a stop the run takes unconditionally it would be a
-        theorem about the trap and not about the program. Measured when the
-        count-based refusal still existed: with a libc `write`,
-        `def main(n): return n + 1` refused with "universal theorem: 2 calls
-        this walk cannot follow (…), and ONE halt address cannot discharge
-        them"; the count refusal is gone, the halt-at-the-wrong-address
-        argument is not. A trap is never the program's answer, so it must not
-        be the theorem's halt: zero calls is the right number.
+        `arm64_proof_gen.py::_unfollowable_calls` is concerned, and that
+        function's own docstring states the limit it imposes: a proved function
+        may contain **at most one** of them, because the universal theorem's
+        halt address is a single address. A trap block that reached libc twice
+        — once for `write`, once for the `fflush` inside `_emit_exit` — would
+        spend the whole budget on a path that is not the program's answer, so
+        any proved program that also called `printf` would stop being provable.
+        Measured: with a libc `write`, `def main(n): return n + 1` refused with
+        "universal theorem: 2 calls this walk cannot follow (…), and ONE halt
+        address cannot discharge them".
 
         Darwin's `write` is `x16 = 4` (SYS_write) with `x0`/`x1`/`x2` the fd,
         the buffer and the length — the same register the C library call would

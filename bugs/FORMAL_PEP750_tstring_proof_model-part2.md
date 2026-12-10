@@ -66,8 +66,9 @@ Run it with:
 ## Notes
 
 - The with-field shape's FULL x86 file is not part of this Done-when. The arm64
-  full file for that shape was blocked by the straight-line two-call refusal,
-  lifted by commit 4bc6a8084, and the x86 one inherited that limit. Only the field-less shape is required here.
+  full file for that shape is blocked by
+  `bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md`,
+  and the x86 one inherits that limit. Only the field-less shape is required here.
 - The x86 file's two existing trust-boundary sorries (fifth-round measurement,
   with-field x86_64) are a different question. Do not change them to make this
   test pass; the Done-when is the field-less shape only.

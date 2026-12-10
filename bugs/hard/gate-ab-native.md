@@ -1,4 +1,4 @@
-SPLIT: gate-ab-native-part3, gate-ab-native-part4 (part 1 — the struct-field `_ann_absent` reflection gate in `reflect._struct_layout_sig` — and part 2 — the base-constraint `_ann_absent` half, `elaborate._base_type_name` — have landed and their docs are deleted)
+SPLIT: gate-ab-native-part1, gate-ab-native-part2, gate-ab-native-part3, gate-ab-native-part4
 
 # Gate: `ab-native` is red because the native compiler's output differs from the reference's
 

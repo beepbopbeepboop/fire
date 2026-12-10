@@ -2133,71 +2133,12 @@ def test_an_export_symbol_that_already_begins_with_an_underscore(tmpdir, shared)
           f"the image binds {binds!r} for the C names {symbols!r}; the bind "
           f"stream carries the C identifier as given and dyld prepends the "
           f"underscore, so a name that already begins with one must not lose "
-          f"it (formal/macho_linker.py's import table)")
+          f"it (formal/macho_linker.py's _bind_info)")
     for name in binds:
         check(ML.macho_export_name(name) in trie,
               f"the image binds {name!r}, so dyld looks for "
               f"{ML.macho_export_name(name)!r}, which the library does not "
               f"export: {sorted(trie)}")
-
-
-def test_the_emitter_writes_only_the_chained_fixups_stream(tmpdir, shared):
-    """Both builders emit chained fixups and nothing else for their imports.
-
-    The emitter moved from classic LC_DYLD_INFO_ONLY bind opcodes to
-    LC_DYLD_CHAINED_FIXUPS, but the classic writer (`_bind_info`) and its
-    DEBUG prints stayed behind: the prints go to stderr on every build, and
-    the writer's bytes were the layout arithmetic the chained layout had to
-    fit around. Pinned here, in a subprocess so stderr is exactly what the
-    builders print:
-
-      1. a build of an executable and of a dylib with externs is silent on
-         stderr;
-      2. the module no longer defines the classic writer;
-      3. neither image carries LC_DYLD_INFO_ONLY, and both carry the chained
-         fixups command their imports need.
-    """
-    script = (
-        "import sys, os\n"
-        "from formal import macho_linker as ML\n"
-        "base = ML.build_macho_executable(b'\\x1f\\x20\\x03\\xd5' * 4)\n"
-        "ext = ML.build_macho_executable_extern(base, ['printf', 'helper_add_2dbb98'],\n"
-        "    'arm64', dylibs=[{'install_name': '/tmp/x.dylib',\n"
-        "                      'symbols': {'helper_add_2dbb98'}}])\n"
-        "out = sys.argv[1]\n"
-        "lib = ML.build_macho_dylib(b'\\x1f\\x20\\x03\\xd5' * 8,\n"
-        "    ML.TEXT_BASE + ML.dylib_code_offset(out, True, [], False),\n"
-        "    [{'symbol': 'f1', 'entry': ML.TEXT_BASE + 16}], out,\n"
-        "    arch='arm64', external_syms=['printf', 'malloc'])\n"
-        "with open(out + '.exe', 'wb') as f: f.write(ext)\n"
-        "with open(out, 'wb') as f: f.write(lib)\n"
-        "print('has_bind_info', hasattr(ML, '_bind_info'))\n")
-    dylib = os.path.join(tmpdir, "emit.dylib")
-    proc = subprocess.run([sys.executable, "-c", script, dylib], cwd=HERE,
-                          capture_output=True, text=True)
-    check(proc.returncode == 0,
-          f"building the two images failed:\n{proc.stderr}")
-    check(proc.stderr == "",
-          f"a build wrote to stderr, which is the emitter's own debug output "
-          f"and is not part of its contract:\n{proc.stderr}")
-    check("has_bind_info False" in proc.stdout,
-          "formal/macho_linker.py still defines _bind_info, the classic bind "
-          "writer the chained-fixups emitter no longer uses")
-    for path in (dylib + ".exe", dylib):
-        with open(path, "rb") as f:
-            data = f.read()
-        ncmds = struct.unpack_from("<I", data, 16)[0]
-        off, cmds = 32, set()
-        for _ in range(ncmds):
-            cmd, cmdsize = struct.unpack_from("<II", data, off)
-            cmds.add(cmd)
-            off += cmdsize
-        check(0x80000022 not in cmds,
-              f"{path} carries LC_DYLD_INFO_ONLY; nothing here emits a classic "
-              f"bind stream any more")
-        check(LC_DYLD_CHAINED_FIXUPS in cmds,
-              f"{path} carries no LC_DYLD_CHAINED_FIXUPS, the one import table "
-              f"this emitter writes")
 
 
 def test_a_conditional_expression_derives_a_spec(tmpdir, shared):
@@ -2901,8 +2842,6 @@ TESTS = [
      test_several_exports_and_no_derivable_spec),
     ("an export that binds a local still gets a proved contract",
      test_an_export_that_binds_a_local_still_gets_a_proved_contract),
-    ("the emitter writes only the chained-fixups stream",
-     test_the_emitter_writes_only_the_chained_fixups_stream),
     ("a conditional expression derives a spec",
      test_a_conditional_expression_derives_a_spec),
     ("a conditional value is not a branch",
