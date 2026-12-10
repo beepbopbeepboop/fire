@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An import-cycle back-edge gets the solver's return type (bugs/mid/GIR_type_solver.md, S1).
+"""An import-cycle back-edge gets the solver's return type (bugs/GIR_type_solver.md, S1).
 
 `main` imports `a`, `a` imports `b` at the top, and `b` calls `a`'s functions
 through the module attribute. Compiled in order, `b` is generated inside `a`'s
@@ -39,10 +39,10 @@ do not decide between `void` and the word is now not claimed at all
 (`Solution.ret_ctype`), so the measurement stands and no `void` is frozen. Checks
 the ledger has no `conflict`/`weak`/`shadow` line and no `early a.sorter`; the
 program's OUTPUT is not compared because `str(...)` of a word-returning `None`
-still prints `0` where python prints `None` — the None-boxing bug (a different
-bug, with the solver making no decision — the same program without the cycle
-prints the same wrong output; its literal positions are fixed and pinned by
-`test_gimple_none_literal_unboxed_positions.py`).
+still prints `0` where python prints `None`, which is
+`bugs/CODEGEN_none_literal_unboxed_positions.md` (a different bug, with the solver
+making no decision — the same program without the cycle prints the same wrong
+output).
 
 Run directly: python3 test_import_cycle_sigs.py
 """

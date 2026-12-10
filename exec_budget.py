@@ -312,7 +312,7 @@ RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
 
 def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                 wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
-                on_start=None, subject: str = 'the program'):
+                pass_fds=(), on_start=None, subject: str = 'the program'):
     """Run one child program under a CPU wedge bound and a wall backstop.
 
     Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
@@ -321,10 +321,16 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
     running (the kill is `tools.procrun.kill_group`, the tree kill the suite
     uses everywhere).
 
-    `on_start(pid)` is called with the live pid, which is what lets a test put
-    the child into a state the bound must tolerate (a stopped process is the
-    starved case made deterministic). `stdin` is `/dev/null`: a test image must
-    not wait on a terminal.
+    `pass_fds` is forwarded to `Popen`: a child that reads a socket the parent
+    created must be handed that fd, and the fd number is what the program's
+    source embeds.
+
+    `on_start(pid)` runs once the child is live and BEFORE it is waited on,
+    which is what lets a test act on the child mid-run: stall it (a stopped
+    process is the starved case made deterministic), or make a delayed write
+    to a pipe the child is blocked on. If it raises, the child is killed
+    rather than left running. `stdin` is `/dev/null`: a test image must not
+    wait on a terminal.
     """
     import signal
     import subprocess
@@ -335,9 +341,15 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
         proc = subprocess.Popen(
             [str(a) for a in argv], cwd=cwd, env=env,
             stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            pass_fds=tuple(pass_fds),
             start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
         if on_start:
-            on_start(proc.pid)
+            try:
+                on_start(proc.pid)
+            except BaseException:
+                procrun.kill_group(proc)
+                proc.wait()
+                raise
         try:
             rc = proc.wait(timeout=wall_s)
             # The rlimit fires INSIDE the child, so a wedge can arrive here as

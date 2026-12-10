@@ -1,4 +1,4 @@
-"""Source-level types of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.1).
+"""Source-level types of the whole-closure type solver (bugs/GIR_type_solver.md, 2.1).
 
 An `STy` is a SOURCE-level type: the lattice the solver computes over. It is
 neither a GIR type (`mojo/ir/types.py`) nor a C spelling; `mojo/tsolve/lower.py`
@@ -13,13 +13,12 @@ same object and `a.key == b.key` is the equality test.
 lattice ("conflicting or unknowable"); `bot` is the bottom ("no information
 yet") and the identity of `join`.
 """
-# No `from __future__ import annotations`: it turns every annotation into a string, and the compiled
-# compiler then does not see `STy` as a struct type in this module (`a: STy` became int64_t).
+from __future__ import annotations
 
 KINDS = ('bot', 'none', 'bool', 'int', 'float', 'str', 'list', 'tuple', 'dict',
          'set', 'struct', 'func', 'dyn')
 
-# Container nesting limit (bugs/mid/GIR_type_solver.md, 2.1 `cap`). A container
+# Container nesting limit (bugs/GIR_type_solver.md, 2.1 `cap`). A container
 # nested deeper than this becomes `dyn`, so the lattice has finite height and
 # the solver terminates.
 MAX_DEPTH = 3
@@ -45,51 +44,19 @@ class STy:
 _INTERN: dict = {}
 
 
-def _key_of(a: STy) -> str:
-    return a.key
-
-
-def _kind_of(a: STy) -> str:
-    return a.kind
-
-
-def _str_eq(x: str, y: str) -> bool:
-    """Text equality of two strings. The operands are typed `str` PARAMETERS on purpose: the compiled
-    compiler lowers `a.key == b.key` (two struct fields) and `ka == kb` (untyped locals) to a `char *`
-    ADDRESS compare (`cmp x1, x0`), which is never true for two equal keys built separately, while a
-    comparison of typed `str` parameters goes through `mojo_cstr_cmp`."""
-    if x == y:
-        return True
-    return False
-
-
-def same_key(a: STy, b: STy) -> bool:
-    """Do two STy values spell the same type? Text compare: a scalar's key is interned but a
-    list/dict/tuple key is built fresh on every join, so an address compare never reaches a
-    fixpoint (`tsolve: no fixpoint`)."""
-    return _str_eq(_key_of(a), _key_of(b))
-
-
-def _arg_key(args: list, i: int) -> str:
-    # `.key` through a PARAMETER typed STy is a direct field read. On an untyped list element, and
-    # on a local annotated `a: STy = args[i]` (which stays int64_t), the compiled compiler went
-    # through the dynamic getattr dispatch and raised AttributeError: key.
-    return _key_of(args[i])
-
-
 def _sty_spell(kind: str, name: str, args: list) -> str:
     if kind == 'struct':
         return 'struct:' + name
     if kind == 'list':
-        return 'list[' + _arg_key(args, 0) + ']'
+        return 'list[' + args[0].key + ']'
     if kind == 'set':
-        return 'set[' + _arg_key(args, 0) + ']'
+        return 'set[' + args[0].key + ']'
     if kind == 'dict':
-        return 'dict[' + _arg_key(args, 0) + ', ' + _arg_key(args, 1) + ']'
+        return 'dict[' + args[0].key + ', ' + args[1].key + ']'
     if kind == 'tuple':
         parts = []
-        for i in range(len(args)):
-            parts.append(_arg_key(args, i))
+        for a in args:
+            parts.append(a.key)
         return 'tuple[' + ', '.join(parts) + ']'
     return kind
 
@@ -126,14 +93,7 @@ def dict_of(key: STy, val: STy) -> STy:
 
 
 def tuple_of(slots: list) -> STy:
-    # Re-append each slot as a typed STy. A list display of struct constants (`[sty.STR, sty.STR,
-    # sty.STR]`) is built by the compiled compiler with integer-kind slots, and `list(slots)` kept
-    # that row, so `_sty_spell`'s `a.key` read an int-tagged word (AttributeError: key).
-    out: list = []
-    for i in range(len(slots)):
-        e: STy = slots[i]
-        out.append(e)
-    return _sty_intern('tuple', '', out)
+    return _sty_intern('tuple', '', list(slots))
 
 
 def struct_of(name: str) -> STy:
@@ -168,13 +128,13 @@ def cap(t: STy) -> STy:
 
 
 def join(a: STy, b: STy) -> STy:
-    """The least upper bound of two source types (bugs/mid/GIR_type_solver.md, 2.1)."""
+    """The least upper bound of two source types (bugs/GIR_type_solver.md, 2.1)."""
     # 1. `bot` is the identity; equal types join to themselves.
     if a.kind == 'bot':
         return b
     if b.kind == 'bot':
         return a
-    if _str_eq(_key_of(a), _key_of(b)):
+    if a.key == b.key:
         return cap(a)
     # 2. `None` joined with a nullable pointer is that pointer (None is NULL).
     if a.kind == 'none' or b.kind == 'none':
@@ -189,7 +149,7 @@ def join(a: STy, b: STy) -> STy:
     # Numeric promotion: int joined with float is float. Python's arithmetic
     # promotes (`2 * 2.5` is a float), a variable assigned both is a float, and
     # the backend emits `double` for both shapes the S2 shadow report measured
-    # (bugs/mid/GIR_type_solver.md, Status 2026-12-08): without this rule those
+    # (bugs/GIR_type_solver.md, Status 2026-12-08): without this rule those
     # returns lowered to the boxed word from `dyn`.
     if (ka == 'int' and kb == 'float') or (ka == 'float' and kb == 'int'):
         return FLOAT
@@ -267,7 +227,7 @@ def _bare(name: str, class_names: dict[str, str]) -> STy:
 
 
 def from_annotation(text, class_names: dict[str, str]) -> STy:
-    """Parse an annotation string into an `STy` (bugs/mid/GIR_type_solver.md, 2.1).
+    """Parse an annotation string into an `STy` (bugs/GIR_type_solver.md, 2.1).
 
     `class_names` maps each spelling a closure class can be written as (its bare name,
     `alias.Class` through a module binding) to the class's name, and a name in it is

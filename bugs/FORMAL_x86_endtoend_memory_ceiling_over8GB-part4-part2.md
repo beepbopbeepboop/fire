@@ -52,27 +52,3 @@ measurement is committed.
 
 - Filed 2026-12-09 by the replan of FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.
   Stale baseline: peak 6963 MB (2026-11-24), needs a >= 6% cut to fit.
-- 2026-12-10, LAND decision for branch `work/bug-land-formal-x86-endtoend-memory-ceil-7`
-  (DROP, nothing from it lands). The branch (archived at
-  `refs/archive/work/bug-land-formal-x86-endtoend-memory-ceil-7`, tip `e6e1c5dee`)
-  holds a fresh `list_literal_index` record: peak 4915 MB, returncode 1, wall 4683.7 s,
-  `ran_at` 2026-12-10T07:14:18Z. That number is NOT a cost. Lean refused the proof
-  partway through (`Expected type must not contain free variables`, line 2879), so the
-  peak is how far it got. See `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables.md`.
-  Not landed, for three reasons:
-  - Its `PROOF_MEMORY_MB["list_literal_index"] = 6144` entry would bless the refused
-    peak, which the free-variables doc says must not be entered.
-  - Its freshness test `test_list_literal_index_record_is_fresh` fails on master (the
-    master record's `ran_at` 2026-11-24 predates the 2026-12-09 cost reduction). Landing
-    the new record makes it pass, but only by making 4915 MB "fit" the table.
-  - `test_table_matches_the_measured_peaks` requires a table entry for any stem whose
-    record fits, so the record cannot land without either that entry or a rule that
-    keeps elaboration refusals out of the fit check. Choosing between those is a
-    decision for after the free-variables bug is fixed.
-  Master already carries the branch's `measure_proof_peaks.py` fixes (`MEASURE_MINUTES`,
-  `measured_peak_mb`, `rejection_summary`), so the only new content was the record,
-  the table entry, the test and an `expect=` text update.
-  Next step: fix `FORMAL_x86_endtoend_list_literal_index_free_variables`. Once the
-  generated proof elaborates, re-run `python3 tools/measure_proof_peaks.py list_literal_index`
-  alone under the memslot wrapper. Then take the freshness test from the archived ref,
-  and enter the stem in `PROOF_MEMORY_MB` only if `proof_ceiling_mb(peak)` is not `None`.

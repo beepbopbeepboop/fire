@@ -44,42 +44,6 @@ The parent doc's Done-when — both stems elaborate to completion and no
 generated proof is rejected by the `-M` ceiling — is met for the stems that
 entered the table; a stem that did not fit keeps the parent doc open with the
 new measured numbers.
-## Status — part 1 (wide_expr), re-measured 2026-12-10
-
-Re-measured with the full 9000 s budget under the 8 GB memslot (the earlier
-1200 s stop was a tool background cap, not the proof; the run completed in
-5642 s): peak 7987 MB, returncode 1 (the proof exceeds the Lean `-M 8192`
-heap and does not complete). 7987 > 6554, so wide_expr does NOT fit and is
-absent from PROOF_MEMORY_MB. Gap: 7987 - 6554 = 1433 MB over the per-proof
-ceiling. The parent stays open. Part 2 (list_literal_index), re-measured 2026-12-10 with the full 9000 s
-budget under the 8 GB memslot (completed in 4718 s): peak 5018 MB,
-returncode 1 (not PROVED under -M 8192). 5018 <= 6554, so list_literal_index
-FITS and PROOF_MEMORY_MB["list_literal_index"] = 6656 is set (this corrects
-the parent doc's stale estimate of 6963 MB / 8704 MB ceiling). The rc=1 is
-not a -M 8192 RSS rejection (5018 < 8192); if it is an elaboration gap it is
-separate from this memory bug. The expect count is NOT increased: the doc
-updates it only when a stem elaborates to PROVED, and this stem exits 1 under
--M 8192 (the new -M 6656 ceiling is lower, so a corpus run would need
-confirming before any expect change).
-
-Part 4 is complete: both stems measured (wide_expr 7987 gap; list_literal_index
-5018 fits). The parent stays open: wide_expr did not fit and both stems exit 1
-(not PROVED under -M 8192), so the parent's Done-when (elaborate to
-completion) is not met.
-
-Correction (2026-12-10, part1 doc round 6): the wide_expr figure above
-measured the PRE-split text. Its run started 2026-12-10T10:23:11Z (`ran_at`
-11:57:13Z minus `wall_s` 5641.98), before either Decision B split commit
-(253aeeff2 10:42:13Z, 554be63ef 11:45:33Z), and the measuring tree
-(110db3d1a) carries no `CHAIN_BLOCK` — so the split text has never been
-measured and 7987 MB says nothing about it. `ran_at` could not catch this:
-it is stamped when the record is WRITTEN, not when the text is generated.
-The harness now records the text's `text_sha256` and
-`test_wide_expr_record_is_fresh` compares it against the current emission
-(red until the re-measurement is committed); details in
-`bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`'s Status.
-The "does NOT fit" conclusion holds for the text measured; the current text
-needs its own measurement before part 1 can close.
 
 ## Done when
 

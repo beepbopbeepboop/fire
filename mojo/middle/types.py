@@ -202,31 +202,13 @@ def _elem_name(elem) -> str:
     spelling-defaulted scope merge, or a `Type`-unaware AST literal. `.name`
     is the exact inverse of `type_named` for the spellings the tables hold,
     so every text edge takes this rather than guessing."""
-    # The Type test and the `.name` read both live in mojo/ir/types.py, where
-    # `Type` is a bare name (see `type_spelling_of`). Doing the isinstance here
-    # as `gir_types.Type` made it False in the self-hosted compiler, and the
-    # Type object then went down the text path below and came out as the box
-    # pointer read as a string ("Z(" in a lambda's parameter list).
-    _sp = gir_types.type_spelling_of(elem)
-    if _sp:
-        return _sp
+    if isinstance(elem, gir_types.Type):
+        # Typed view: `elem.name` on the untyped parameter is a dynamic getattr, which hands back the
+        # field's BOX in the compiled compiler -- the box pointer read as this `str` was garbage
+        # ("Z\x03(") and `_actual_types[t] = elem` then lost a list element's struct type.
+        _et: gir_types.Type = elem
+        return _as_str(_et.name)
     return _as_str(elem)
-
-
-def _declared_as_other(gen, name: str, ctype) -> bool:
-    """True iff `name` is already declared in `gen.var_types` as a C type other
-    than `ctype` -- a rebind that needs a fresh C variable (`force=`).
-
-    An absent name is not a retype. Written as a membership test rather than
-    `_elem_name(gen.var_types.get(name)) not in (None, ctype)`: in the
-    self-hosted binary an absent key's `.get()` is the erased word 0, which is
-    not `None`, so the first loop over a name read as a retype and minted a
-    `_shadowN_<name>` duplicate of the variable it had just declared (funcs/19,
-    params/33). `ctype` may be a spelling or a `Type`; `_elem_name` answers the
-    spelling for either, so the comparison is always between two spellings."""
-    if name not in gen.var_types:
-        return False
-    return _elem_name(gen.var_types[name]) != _elem_name(ctype)
 
 
 def _elem_put(gen, name: str, value) -> None:
@@ -1119,7 +1101,7 @@ class TypeLattice:
                 or cls.is_u16(ctype) or cls.is_u8(ctype)):
             return '%u'
         return '%d'
-_TYPE_MAP: dict[str | None, str] = {'Int': 'int64_t', 'Int8': 'int8_t', 'Int16': 'int16_t', 'Int32': 'int32_t', 'Int64': 'int64_t', 'UInt': 'uint64_t', 'UInt8': 'uint8_t', 'UInt16': 'uint16_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t', 'Float16': '__fp16', 'Float32': 'float', 'Float64': 'double', 'Float': 'double', 'Double': 'double', 'float': 'double', 'Bool': '_Bool', 'bool': '_Bool', 'String': 'char *', 'str': 'char *', 'List': 'MojoList *', 'list': 'MojoList *', 'Dict': 'MojoDict *', 'dict': 'MojoDict *', 'Set': 'MojoSet *', 'set': 'MojoSet *', 'Str': 'MojoStr *', 'bytes': 'MojoBytes *', 'bytearray': 'MojoBytes *', 'memoryview': 'MojoMemoryView *', 'None': 'void', 'object': 'int64_t'}
+_TYPE_MAP: dict[str | None, str] = {'Int': 'int64_t', 'Int8': 'int8_t', 'Int16': 'int16_t', 'Int32': 'int32_t', 'Int64': 'int64_t', 'UInt': 'uint64_t', 'UInt8': 'uint8_t', 'UInt16': 'uint16_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t', 'Float16': '__fp16', 'Float32': 'float', 'Float64': 'double', 'float': 'double', 'Bool': '_Bool', 'bool': '_Bool', 'String': 'char *', 'str': 'char *', 'List': 'MojoList *', 'list': 'MojoList *', 'Dict': 'MojoDict *', 'dict': 'MojoDict *', 'Set': 'MojoSet *', 'set': 'MojoSet *', 'Str': 'MojoStr *', 'bytes': 'MojoBytes *', 'bytearray': 'MojoBytes *', 'memoryview': 'MojoMemoryView *', 'None': 'void', 'object': 'int64_t'}
 
 
 def type_map_has(name: str) -> bool:
@@ -3122,12 +3104,6 @@ def _join_import_member(mod: str, name: str) -> str:
         return mod + name
     return f'{mod}.{name}'
 
-# Every spelling of a NUL character in a literal's text, as one token. `\\\\`
-# is matched first so a doubled backslash followed by `0` is not an escape.
-_NUL_SPELLING = re.compile(
-    r'\\\\|\x00|\\x00|\\u0{4}|\\U0{8}|\\N\{NULL\}|\\0{1,3}(?![0-7])')
-
-
 def _c_escape(s: str) -> str:
     """Escape a Mojo string-literal's content for the body of a C string literal.
 
@@ -3144,12 +3120,6 @@ def _c_escape(s: str) -> str:
     `\\N{NAME}` has NO C spelling, so it is decoded here through
     `fire_compiler.decode_c_escapes` (the tree's one decoder) and its bytes are
     emitted directly; an unknown name raises, as CPython's own lookup does."""
-    # A str holds its NUL as C0 80 (modified UTF-8, see the runtime's
-    # `mojo_str_put_n`): a C string cannot hold a 0 byte, and every `char *`
-    # reader stops at one, so `"\\x00"` was an empty string and
-    # `len("a\\x00b")` was 1. Each spelling of U+0000 becomes the two octal
-    # escapes of C0 80, which C never runs on into a following digit.
-    s = _NUL_SPELLING.sub(lambda m: m.group(0) if m.group(0) == '\\\\' else '\\300\\200', s)
     known = set('ntr"\\\'0abfv')
     out = []
     i, n = (0, len(s))
@@ -3643,10 +3613,10 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     # self-compiled.
     for child in _BUILTIN_EXC_PARENT:
         anc = _BUILTIN_EXC_PARENT[child]
-        while anc:
+        while anc is not None:
             if anc not in by_name:
                 descendants.setdefault(anc, {anc}).add(child)
-            anc = _BUILTIN_EXC_PARENT.get(anc, '')
+            anc = _BUILTIN_EXC_PARENT.get(anc)
     for name, s in by_name.items():
         stack = list(getattr(s, 'bases', None) or [])
         seen = set()
@@ -3656,10 +3626,10 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
                 continue
             seen.add(base_name)
             anc = base_name
-            while anc and anc in _BUILTIN_EXC_PARENT_OR_ROOT:
+            while anc is not None and anc in _BUILTIN_EXC_PARENT_OR_ROOT:
                 if anc not in by_name:
                     descendants.setdefault(anc, {anc}).add(name)
-                anc = _BUILTIN_EXC_PARENT.get(anc, '')
+                anc = _BUILTIN_EXC_PARENT.get(anc)
     return descendants
 
 # child -> parent for the builtin exceptions whose parent a compiled `except`

@@ -1215,12 +1215,10 @@ def _is_known_struct_ptr_ctype(ctype, known_structs) -> bool:
     arbitrary/unvalidated pointer-ish string — `known_structs` (a set of
     struct names this compile actually has a layout for, e.g.
     `self.struct_field_types.keys()`) is the single source of truth this
-    checks against. THE one definition of "is this really a struct
-    pointer": the yield join in `_generator_value_ctype`, the struct-yield
-    site marking in the cpp emitter (`_cps_expr_stmt`, cpp_core.py), and
-    the gimple_codegen/resolve_shared checks all ask it here rather than
-    re-deriving a second notion (the ratchet's `endswith(' *')` spelling
-    it replaced answered only the one `' *'` shape)."""
+    checks against, mirroring `_gen_cpp_generator_unit`'s own identical
+    `TypeLattice.ends_in_star(ctype) and ctype[:-2] in self.struct_field_types` check
+    for a struct-typed generator PARAMETER — reused here rather than
+    re-deriving a second notion of "is this really a struct pointer"."""
     return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (_base_ctype(ctype) in known_structs)
 
 def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> str | None:
@@ -1283,13 +1281,9 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         return '_Bool'
     if isinstance(e, StringLiteral):
         return 'char *'
-    # `self.<field>` is resolved from the receiver's own field table, and
-    # must be decided HERE, before the module-global arm below: that arm
-    # matches ANY `<name>.<attr>` read, so with `module_global_types` threaded
-    # (every cpp unit passes it) it answered None for `self.thing` before
-    # self_fields was ever consulted, refusing `async def __aenter__(self):
-    # return self.thing` (Lib/contextlib.py's aclosing/nullcontext) even
-    # though the field's type was known.
+    if isinstance(e, MemberExpr) and module_global_types is not None \
+            and isinstance(e.obj, IdentExpr):
+        return module_global_types.get(f"{e.obj.name}.{e.member}")
     if isinstance(e, MemberExpr) and isinstance(e.obj, IdentExpr) and (e.obj.name == 'self'):
         if self_fields is None:
             return None
@@ -1299,9 +1293,6 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if _is_known_struct_ptr_ctype(ft, known_structs):
             return ft
         return None
-    if isinstance(e, MemberExpr) and module_global_types is not None \
-            and isinstance(e.obj, IdentExpr):
-        return module_global_types.get(f"{e.obj.name}.{e.member}")
     if isinstance(e, IdentExpr):
         if e.name in ('None', 'True', 'False'):
             return 'int64_t'
@@ -1380,24 +1371,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 # function — an undecodable C declaration, refused only as
                 # a g++ syntax error).
                 return 'int64_t'
-            _ct = known[e.func.name]
-            if _is_known_struct_ptr_ctype(_ct, known_structs):
-                # An INSTANCE call (`d(foo)` on a `Dec *` local): the
-                # value is `__call__`'s return, exactly as the
-                # MemberExpr-method branch below types `d.__call__(foo)`
-                # and the SubscriptExpr branch types `obj[k]` by
-                # `__getitem__` — never the receiver's own type, which
-                # typed `decorated = d(foo)` as `Dec *` and refused the
-                # later await of the returned closure. Unresolvable
-                # here (no method-return registry, or no `__call__`
-                # return recorded): None, the conservative answer this
-                # function documents, not a guess.
-                if method_return_types is not None:
-                    _rt = method_return_types.get(f'{_base_ctype(_ct)}___call__')
-                    if TypeLattice.is_py_scalar(_rt) or _is_known_struct_ptr_ctype(_rt, known_structs):
-                        return _rt
-                return None
-            return _ct
+            return known[e.func.name]
         if fn_return_types is not None:
             _frt = fn_return_types.get(e.func.name)
             if isinstance(_frt, str) and (TypeLattice.is_boxable(_frt) or (TypeLattice.ends_in_star(_frt) and known_structs is not None and (_base_ctype(_frt) in known_structs))):
@@ -2132,16 +2106,9 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
     # A plain `yield <value>` makes this False — a generator that really
     # mixes scalars and tuples still refuses below.
     _word_only = False
-    # True once two DIFFERENT struct-pointer yields have joined into the tagged
-    # word (see the struct-join arm below). From then on EVERY yield must be a
-    # struct pointer: a bare, None or scalar yield would otherwise match the
-    # 'int64_t' sentinel by equality and be read as a struct word.
-    _struct_join = False
     for n in _walk_own_body(fn.body):
         if isinstance(n, YieldExpr):
             if n.value is None:
-                if _struct_join:
-                    return None
                 if ctype is None:
                     ctype = 'int64_t'
                 continue
@@ -2167,25 +2134,11 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             # must be decided by real types from here on (see the
             # `_word_only` declaration above).
             _word_only = False
-            if _struct_join:
-                if not _is_known_struct_ptr_ctype(t, known_structs):
-                    return None
-                continue
             if ctype is None:
                 ctype = t
             elif ctype != t:
                 if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
-                if (_is_known_struct_ptr_ctype(ctype, known_structs)
-                        and _is_known_struct_ptr_ctype(t, known_structs)):
-                    # Two DIFFERENT struct pointers (`yield Table(..)` beside
-                    # `yield Section(..)`): no single C pointer type holds both,
-                    # so the promise becomes the TAGGED word. Each site is boxed
-                    # by its struct (cpp_async._cpp_tag_struct_yield_sites) and
-                    # the consumer reads the word through a class pattern.
-                    ctype = 'int64_t'
-                    _struct_join = True
-                    continue
                 if TypeLattice.is_cstr(ctype) or TypeLattice.is_cstr(t):
                     # Widen to the common `char *` representation ONLY when
                     # both sides are pointer-shaped — which is all the
@@ -2289,14 +2242,13 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             # async unit's value-ctype walk came back None and the whole
             # function was refused.
             t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-            if t is None or _struct_join:
+            if t is None:
                 return None
             if ctype is None:
                 ctype = t
             elif ctype != t:
                 return None
     return ctype
-
 
 def _dict_literal_spread_operand(key_expr):
     """The mapping a `**expr` pair spreads, or None if this pair is not one.
@@ -2317,23 +2269,6 @@ def _dict_literal_spread_operand(key_expr):
     if isinstance(key_expr, UnaryOp) and key_expr.op == '**':
         return key_expr.operand
     return None
-
-
-def _is_dict_spread_pair(key_expr) -> bool:
-    """True when a dict-literal pair is a `**spread` pair.
-
-    The DECISION half of `_dict_literal_spread_operand`, as a real bool. The
-    operand helper returns None for an ordinary pair, and `is None` / `is not
-    None` on that return is not reliable on the self-hosted path: the erased
-    None comes back as the word 0 and tests the wrong way, so every ordinary
-    `{k: v}` pair was skipped as a spread (dict value types were never
-    sampled, and `{"a": "x"}` lowered to an empty dict plus a bogus
-    `mojo_dict_update(d, NULL)` -- `containers/22_dict_setdefault_update.py`).
-    Callers that only need the yes/no ask this instead.
-    """
-    if isinstance(key_expr, UnaryOp) and key_expr.op == '**':
-        return True
-    return False
 
 
 def dict_value_kind(gen, node):
@@ -2418,7 +2353,7 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
     it recorded `int64_t` for a dict whose real values are strings.
     """
     for _pair in (pairs or ()):
-        if _is_dict_spread_pair(_pair[0]):
+        if _dict_literal_spread_operand(_pair[0]) is not None:
             continue
         _vt = _elem_name(gen._quick_type(_pair[1]))
         if _vt in _FLOAT_TYPES:
@@ -2463,7 +2398,7 @@ def dict_literal_val_ctype(gen, pairs) -> str:
     kind = None
     saw_none = False
     for _pair in (pairs or ()):
-        if _is_dict_spread_pair(_pair[0]):
+        if _dict_literal_spread_operand(_pair[0]) is not None:
             continue
         _vk = dict_value_kind(gen, _pair[1])
         if _vk == 'none':

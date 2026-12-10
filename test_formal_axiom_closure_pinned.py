@@ -9,8 +9,6 @@ def test_axiom_closure_is_pinned_not_stale():
     # t-string merge (e3a1c653bf) added 22 kernel-checked theorems and no
     # decide site. This file had drifted from the table it pins (8 rows, and
     # no Extern row at all); it is synced so that running it means something.
-    # 2026-12-10: X86 175->176 asked/clean with the PEP 750 part-2 merge's
-    # `template_new_returns_x86` (a kernel-checked projection, no decide site).
     # If any module's counts drift, this fails — the table must be
     # re-measured, not widened.
     assert AXIOM_CLOSURE["Contracts"] == (9, 0, 9, 0, 0, 0)
@@ -19,7 +17,7 @@ def test_axiom_closure_is_pinned_not_stale():
     assert AXIOM_CLOSURE["Peephole"] == (43, 4, 31, 0, 8, 0)
     assert AXIOM_CLOSURE["ProofLib"] == (336, 21, 307, 0, 8, 0)
     assert AXIOM_CLOSURE["Refine"] == (32, 0, 32, 0, 0, 0)
-    assert AXIOM_CLOSURE["X86"] == (176, 2, 173, 0, 1, 0)
+    assert AXIOM_CLOSURE["X86"] == (175, 2, 172, 0, 1, 0)
     assert AXIOM_CLOSURE["work"] == (20, 0, 18, 0, 2, 0)
     assert AXIOM_CLOSURE["Specs"] == (67, 0, 67, 0, 0, 0)
     assert AXIOM_CLOSURE["Scaffold"] == (0, 0, 0, 0, 0, 0)

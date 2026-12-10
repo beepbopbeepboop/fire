@@ -1,4 +1,4 @@
-"""The fixpoint of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.3).
+"""The fixpoint of the whole-closure type solver (bugs/GIR_type_solver.md, 2.3).
 
 `solve(prog)` fills `prog.vars`. It is a worklist over the flows: each flow
 evaluates its source term and joins the result into its destination variable.
@@ -61,7 +61,7 @@ class _Solver:
         self.queued.append(False)
         self.enqueue(len(self.prog.flows) - 1)
 
-    def read(self, var: int) -> sty.STy:
+    def read(self, var: int):
         if var < 0:
             return sty.DYN
         self.cur_reads.append(var)
@@ -91,13 +91,13 @@ class _Solver:
             dst = flow.dst
             if prog.pinned[dst] or val.kind == 'bot':
                 continue
-            old = self.prog.vars[dst]
+            old = prog.vars[dst]
             if dst in prog.kind_pinned:
                 new = sty.kind_join(prog.kind_pinned[dst], old, val)
             else:
                 new = sty.join(old, val)
-            if not sty.same_key(new, old):
-                self.prog.set_var(dst, new)
+            if new.key != old.key:
+                prog.vars[dst] = new
                 # Typed: an untyped `.get(...)` word iterates as a file (`mojo_file_lines`), and an
                 # unparametrized `dict` yields its keys as text; `dict[int, bool]` is the int-key iterator.
                 readers: dict[int, bool] = self.depends.get(dst, {})
@@ -106,7 +106,7 @@ class _Solver:
 
     # ── term evaluation ────────────────────────────────────────────────
 
-    def ev(self, t: Term) -> sty.STy:
+    def ev(self, t: Term):
         op = t.op
         if op == 'const':
             return t.ty
@@ -139,7 +139,7 @@ class _Solver:
                     # (no call-site evidence) then answered `none`, lowered to `void`,
                     # and an import-cycle back-edge froze that `void`: the definition
                     # was emitted returning nothing and the caller read a zero word
-                    # where python prints the number (bugs/mid/GIR_type_solver.md,
+                    # where python prints the number (bugs/GIR_type_solver.md,
                     # Status 2026-12-09). The `has_bot_return` guard (4.3) exists to
                     # refuse such an answer; absorption hid it from the guard.
                     return sty.BOT
@@ -165,7 +165,7 @@ class _Solver:
             return self.grow(t)
         return sty.DYN
 
-    def cast(self, t: Term) -> sty.STy:
+    def cast(self, t: Term):
         """A cast helper's result (4.2h): the argument when it already has the named kind,
         else the named kind with `dyn` contents (the backend's type tells us the kind, not
         what is in it), a unique struct, or the scalar itself."""
@@ -183,16 +183,10 @@ class _Solver:
             return arg if arg.kind == 'set' else sty.set_of(sty.DYN)
         return ty
 
-    def cont(self, t: Term) -> sty.STy:
+    def cont(self, t: Term):
         vals = []
         for a in t.args:
-            # A term that evaluates to no type is `dyn` (the honest answer). The local and the test
-            # also give the compiled compiler a typed value to append: `vals.append(self.ev(a))`
-            # appended an erased word that `sty._sty_spell` then read `.key` from (AttributeError: key).
-            _pv = self.ev(a)
-            if not _pv:
-                _pv = sty.DYN
-            vals.append(_pv)
+            vals.append(self.ev(a))
         if t.name == 'list':
             return sty.cap(sty.list_of(join_all(vals)))
         if t.name == 'set':
@@ -208,7 +202,7 @@ class _Solver:
             return sty.cap(sty.tuple_of(vals))
         return sty.DYN
 
-    def field(self, t: Term) -> sty.STy:
+    def field(self, t: Term):
         recv = self.ev(t.args[0])
         if recv.kind == 'bot' or recv.kind == 'none':
             return sty.BOT
@@ -241,7 +235,7 @@ class _Solver:
             return out
         return sty.DYN
 
-    def method(self, t: Term) -> sty.STy:
+    def method(self, t: Term):
         recv = self.ev(t.args[0])
         if recv.kind == 'bot' or recv.kind == 'none':
             return sty.BOT
@@ -275,7 +269,7 @@ class _Solver:
             if targets[i] >= 0:
                 self.add_flow(terms[i], targets[i])
 
-    def grow(self, t: Term) -> sty.STy:
+    def grow(self, t: Term):
         cont = self.ev(t.args[0])
         if cont.kind == 'bot':
             return sty.BOT
@@ -301,7 +295,7 @@ class _Solver:
         return cont
 
 
-def _grown(x: sty.STy) -> sty.STy:
+def _grown(x):
     """An element flowing INTO a resolved container's element type. A `bot` value
     means "unknown type" not "no value" (the append rule, f783d429a): treat it as
     `dyn` so the element type widens rather than the unknown being joined away --
@@ -312,19 +306,19 @@ def _grown(x: sty.STy) -> sty.STy:
     return x
 
 
-def join_all(types: list) -> sty.STy:
+def join_all(types: list):
     """The join of every type in `types`. A `bot` member is an unknown VALUE (not an
     empty accumulator), so the join waits for it instead of answering with the
     resolved members alone -- the same rule as the `join` term in `ev`."""
     out = sty.BOT
     for t in types:
-        if sty._kind_of(t) == 'bot':
+        if t.kind == 'bot':
             return sty.BOT
         out = sty.join(out, t)
     return out
 
 
-def elem_of(c: sty.STy) -> sty.STy:
+def elem_of(c):
     """The element type of a container value (a dict's element is its value).
 
     A `none` container gives `bot`: an item of `None` raises, so no value comes out of it
@@ -342,7 +336,7 @@ def elem_of(c: sty.STy) -> sty.STy:
     return sty.DYN
 
 
-def slot_of(c: sty.STy, i: int) -> sty.STy:
+def slot_of(c, i: int):
     if c.kind == 'bot' or c.kind == 'none':
         return sty.BOT
     if c.kind == 'tuple' and 0 <= i < len(c.args):
@@ -364,8 +358,8 @@ _SET_TO_SELF = ('copy', 'union', 'intersection', 'difference', 'symmetric_differ
 _DICT_TO_NONE = ('update', 'clear')
 
 
-def builtin_method(recv: sty.STy, name: str, t: Term, solver: _Solver) -> sty.STy:
-    """The result of a method of a builtin container or string (bugs/mid/GIR_type_solver.md, 2.3)."""
+def builtin_method(recv, name: str, t: Term, solver: _Solver):
+    """The result of a method of a builtin container or string (bugs/GIR_type_solver.md, 2.3)."""
     if recv.kind == 'str':
         if name in _STR_TO_STR:
             return sty.STR
@@ -440,7 +434,7 @@ def builtin_method(recv: sty.STy, name: str, t: Term, solver: _Solver) -> sty.ST
     return sty.DYN
 
 
-def eval_term(prog: Program, t: Term) -> sty.STy:
+def eval_term(prog: Program, t: Term):
     """The value of `t` in the solved program, read-only (no flows are made): used to
     ask what a return site evaluates to after the fixpoint."""
     s = _Solver(prog)
@@ -449,7 +443,7 @@ def eval_term(prog: Program, t: Term) -> sty.STy:
 
 
 def solve(prog: Program) -> None:
-    """Fill `prog.vars` with the least solution of the flows (bugs/mid/GIR_type_solver.md, 2.3)."""
+    """Fill `prog.vars` with the least solution of the flows (bugs/GIR_type_solver.md, 2.3)."""
     if not prog.vars:
         return
     s = _Solver(prog)

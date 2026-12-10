@@ -847,33 +847,6 @@ def _quick_type_raw(gen, node) -> str:
         # name only one module defines behaves exactly as before — and a
         # lambda call, which publishes no module-level return type at all,
         # is answered by the arm above.
-        #
-        # A PARAMETER (or other local) of the scanned function shadows a
-        # same-named module-level function for a bare call through it, but
-        # nothing above asked: `def _pointer_projection_type(gen, value,
-        # resolve, seen)` calling its own `resolve` parameter was answered
-        # `ModuleEntry *` from imports.resolve's bare slot in a
-        # whole-closure compile, and that foreign pointer type won the join
-        # for the `str | None` local `ann` in both `_infer_local_var_types`
-        # and `_prebound_local_ctypes` — the whole `emit_resolve` module
-        # was then refused ("bound to a container ... 'ModuleEntry *' ...
-        # also to a tagged generator word"). The emitter lowers a call
-        # through a local as an fnptr box (`_lower_fnptr_call`), so the
-        # box is the estimator's honest answer for it too.
-        #
-        # Keyed on `var_types` because every scan seeds it with the
-        # scanned function's own parameters — with one deliberate
-        # exception: `_infer_return_elem_type` seeds `var_types` FROM
-        # `func_return_types` itself, so an entry that merely echoes the
-        # bare slot must not suppress the answer it was seeded to give.
-        # Comparing against the bare slot (not
-        # `_func_return_type_for_call`'s published-home answer) is what
-        # keeps that window unchanged.
-        if fname in gen.var_types:
-            _bare_slot = gimple_ctypes._elem_name(
-                gen.func_return_types.get(fname) or '')
-            if _bare_slot != gimple_ctypes._elem_name(gen.var_types[fname]):
-                return 'int64_t'
         return gen._func_return_type_for_call(fname, 'int64_t')
     if isinstance(node, gimple_ctypes.CallExpr) and isinstance(node.func, gimple_ctypes.MemberExpr):
         # A receiver this codegen KNOWS is a registered user struct resolves
@@ -2559,19 +2532,14 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # …and the same through a copy/swap edge, to a fixpoint: a name copied
     # from a container-typed one carries a container, however many copies deep.
     _cb_changed = True
-    # Names are compared through `_as_str` on both sides: a key read out of `_alias_src` is an
-    # untyped word in the compiled compiler, the set holds `char *`, and a raw `in` test never
-    # matched, so `_cb_changed` stayed True and this loop never ended (the self-hosted
-    # `--dump-full` spun in `_gen_for_dict` and `_elaborate_generic_call`).
     while _cb_changed:
         _cb_changed = False
         for _cb_name in _alias_src:
-            _cb_nm = _as_str(_cb_name)
-            if _cb_nm in _container_bound:
+            if _cb_name in _container_bound:
                 continue
             for _cb_src in _alias_src[_cb_name]:
-                if _as_str(_cb_src) in _container_bound:
-                    _container_bound.add(_cb_nm)
+                if _cb_src in _container_bound:
+                    _container_bound.add(_cb_name)
                     _cb_changed = True
                     break
     # …but keep a container-bound name that is also DIRECTLY proven a scalar
@@ -2581,17 +2549,16 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # name's default is withdrawn.
     _alias_proven: set = set()
     for _ap_name in _direct_scalar:
-        _alias_proven.add(_as_str(_ap_name))
+        _alias_proven.add(_ap_name)
     _ap_changed = True
     while _ap_changed:
         _ap_changed = False
         for _ap_name in _alias_src:
-            _ap_nm = _as_str(_ap_name)
-            if _ap_nm in _alias_proven:
+            if _ap_name in _alias_proven:
                 continue
             for _ap_src in _alias_src[_ap_name]:
-                if _as_str(_ap_src) in _alias_proven:
-                    _alias_proven.add(_ap_nm)
+                if _ap_src in _alias_proven:
+                    _alias_proven.add(_ap_name)
                     _ap_changed = True
                     break
     for _cb_name in _container_bound:
@@ -3140,42 +3107,6 @@ def _comptime_bound_text(gen, name: str):
     return None
 
 
-def _comptime_list_elem_ann(gen, node) -> str:
-    """One element of a comptime-list bracket argument rendered as text, or
-    '' when it has no concrete spelling. The plain ann renderer first; then
-    the const folder (`Scalar[Float64](1.0)` folds through its single
-    argument, the shape `_exp_taylor`'s coefficients list leads with)."""
-    ann = gen._type_expr_to_ann(node)
-    if ann:
-        return ann
-    try:
-        v = gen._eval_const(node)
-    except Exception:
-        v = None
-    if isinstance(v, bool):
-        return 'True' if v else 'False'
-    if isinstance(v, int):
-        return str(v)
-    if isinstance(v, float):
-        return _float_type_arg_text(v)
-    if (isinstance(node, gimple_ctypes.CallExpr)
-            and len(node.args or []) == 1 and not (node.kwargs or [])):
-        return _comptime_list_elem_ann(gen, node.args[0])
-    return ''
-
-
-def _comptime_list_ann(gen, elems) -> str:
-    """`[e1, e2, ...]` for a comptime list's element nodes, or '' when any
-    element has no concrete spelling (the caller keeps declining)."""
-    parts = []
-    for e in elems:
-        a = _comptime_list_elem_ann(gen, e)
-        if not a:
-            return ''
-        parts.append(a)
-    return '[' + ', '.join(parts) + ']'
-
-
 def _type_expr_to_ann(gen, node) -> str:
     """Reconstruct a type-annotation string from a type expression node, so
     parametric types in external_call/MLIR positions resolve via _mojo_type.
@@ -3230,87 +3161,6 @@ def _type_expr_to_ann(gen, node) -> str:
     if isinstance(node, gimple_ctypes.UnaryOp) and node.op == '-' and isinstance(node.operand, gimple_ctypes.FloatLiteral):
         _text = _float_type_arg_text(node.operand.value)
         return '-' + _text if _text else ''
-    # A comptime LIST literal as a bracket argument (`polynomial_evaluate[
-    # [1.0, 0.5, ...]]`): render the elements, so the argument binds as the
-    # concrete list value it is instead of declining to a stub. Each element
-    # that cannot spell itself keeps the whole argument unbound ('').
-    if isinstance(node, gimple_ctypes.ListExpr):
-        return _comptime_list_ann(gen, node.elements or [])
-    # A slice of a comptime-bound list (`coefficients[:]`,
-    # `coefficients[:8]` in `_exp_taylor`): the bound list's AST is recorded
-    # (`_comptime_list_asts`, emit_funcs' ComptimeVarStmt arm), so the slice
-    # renders to the concrete sub-list. Steps other than 1 keep declining.
-    if isinstance(node, gimple_ctypes.SliceExpr):
-        _elems = None
-        if isinstance(node.obj, gimple_ctypes.IdentExpr):
-            _ast = (getattr(gen, '_comptime_list_asts', None) or {}).get(node.obj.name)
-            if _ast is not None:
-                _elems = _ast.elements or []
-            else:
-                _v = (getattr(gen, '_comptime_vals', None) or {}).get(node.obj.name)
-                if isinstance(_v, (list, tuple)):
-                    def _val_ann(_x):
-                        if isinstance(_x, bool):
-                            return 'True' if _x else 'False'
-                        if isinstance(_x, int):
-                            return str(_x)
-                        if isinstance(_x, float):
-                            return _float_type_arg_text(_x)
-                        return ''
-                    _rendered = [_val_ann(_x) for _x in _v]
-                    if any(not _r for _r in _rendered):
-                        return ''
-                    _elems = _rendered
-        elif isinstance(node.obj, gimple_ctypes.ListExpr):
-            _elems = node.obj.elements or []
-        if _elems is None:
-            return ''
-        if _elems and isinstance(_elems[0], str):
-            _rendered = list(_elems)
-        else:
-            _rendered = [_comptime_list_elem_ann(gen, _e) for _e in _elems]
-            if any(not _r for _r in _rendered):
-                return ''
-        def _bound_int(_b):
-            if _b is None:
-                return None
-            _t = gen._type_expr_to_ann(_b)
-            try:
-                return int(_t)
-            except Exception:
-                return 'bad'
-        _start = _bound_int(node.start)
-        _stop = _bound_int(node.stop)
-        _step = _bound_int(node.step)
-        if _start == 'bad' or _stop == 'bad' or _step == 'bad':
-            return ''
-        if _step is not None and _step != 1:
-            return ''
-        return '[' + ', '.join(_rendered[_start:_stop]) + ']'
-    # A ternary over a decidable dtype equality (`coefficients[:] if Float64
-    # == .float64 else coefficients[:8]`): both spellings canonicalize
-    # through the dtype table, so the arm is chosen by value and rendered;
-    # any other condition keeps declining ('') exactly as before.
-    if isinstance(node, gimple_ctypes.TernaryExpr):
-        _cond = node.condition
-        if (isinstance(_cond, gimple_ctypes.BinaryOp)
-                and _cond.op in ('==', '!=')):
-            _la = gen._type_expr_to_ann(_cond.left)
-            _ra = gen._type_expr_to_ann(_cond.right)
-            if _la and _ra:
-                _eq = None
-                _lt = gimple_ctypes._dtype_token_ctype(_la)
-                _rt = gimple_ctypes._dtype_token_ctype(_ra)
-                if _lt and _rt:
-                    _eq = (_lt == _rt)
-                elif _la == _ra:
-                    _eq = True
-                if _eq is not None:
-                    if _cond.op == '!=':
-                        _eq = not _eq
-                    return gen._type_expr_to_ann(
-                        node.then_val if _eq else node.else_val)
-        return ''
     return ''
 
 def _float_type_arg_text(value) -> str:
@@ -3373,26 +3223,6 @@ def _refine_generic_return_type(gen, info: dict, module_src: str, g: str,
             ret_ann = s.return_type
             for tp, concrete in zip(params, mangled_type_args):
                 ret_ann = gimple_ctypes.replace_word(ret_ann, _as_str(tp), _as_str(concrete))
-            # `-> type_of(x)` (std.math's `exp`/`expm1`/`floor` family):
-            # the annotation names a PARAMETER, not a type, so the
-            # substitution above leaves it untouched and `_resolve_type`
-            # answers the int64_t default — the caller then declared the
-            # instance `extern int64_t expm1_...` and read its `double`
-            # result out of the wrong register (`tanh` answered ~1.0 for
-            # every input). `type_of(param)` IS the parameter's type:
-            # substitute the same type args into that parameter's own
-            # annotation and resolve THAT (the definer-side twin is
-            # `funcs_shared.annotated_return_ctype`).
-            _tm = re.match(r'\s*type_of\(\s*([A-Za-z_]\w*)\s*\)\s*$', ret_ann.strip())
-            if _tm:
-                for _pn, _pa in getattr(s, 'params', None) or []:
-                    if _pn == _tm.group(1) and isinstance(_pa, str) and _pa:
-                        _pa_sub = _pa
-                        for tp, concrete in zip(params, mangled_type_args):
-                            _pa_sub = gimple_ctypes.replace_word(
-                                _pa_sub, _as_str(tp), _as_str(concrete))
-                        ret_ann = _pa_sub
-                        break
             if materialize is not None:
                 ret_ann = materialize(ret_ann.strip())
             better_ret = gen._resolve_type(ret_ann)

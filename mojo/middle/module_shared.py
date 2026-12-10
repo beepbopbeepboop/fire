@@ -1170,13 +1170,10 @@ def _gmi_prefold_host_const_assigns(self, _node_list: list):
             continue
         _src = _cn.value
         _hv = comptime_eval.host_const_value(_src)
-        # Truthiness, not `is None`: the compiled compiler answers "no host constant" with the erased
-        # None word, which `is None` never matches, so every top-level `v = 7` had its value replaced
-        # by the None box. A host constant that is falsy (0, '') is simply left unfolded.
-        if not _hv:
+        if _hv is None:
             continue
         _lit = _gmi_host_const_literal(_hv, _src)
-        if not _lit:
+        if _lit is None:
             continue
         _cn.value = _lit
         # The AST is shared by reference across passes and `_walk_ast` memoises

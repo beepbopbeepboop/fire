@@ -1,4 +1,4 @@
-"""STy to C (bugs/mid/GIR_type_solver.md, 2.4): the one place a solved source type becomes a C type.
+"""STy to C (bugs/GIR_type_solver.md, 2.4): the one place a solved source type becomes a C type.
 
 This is the only mapping from the solver's lattice to a spelling. It takes the
 backend's `gen` only for `_resolve_type`, which knows a struct's emitted C name.
@@ -10,7 +10,7 @@ from __future__ import annotations
 from mojo.tsolve import sty
 
 
-def ret_ctype(gen, t: sty.STy) -> str:
+def ret_ctype(gen, t) -> str:
     """The C return type of a solved source type `t`."""
     k = t.kind
     if k == 'bot' or k == 'none':

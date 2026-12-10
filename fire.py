@@ -385,9 +385,7 @@ def _extract_emit(args: list):
             continue
         remaining.append(a)
         i += 1
-    # Truthiness, not `is not None`: in the self-hosted binary an untyped None is the erased
-    # word 0, which `is not None` takes for a value (`unknown --emit ''`).
-    if emit and emit not in _EMIT_KINDS:
+    if emit is not None and emit not in _EMIT_KINDS:
         print(f"error: unknown --emit '{emit}' (expected one of: "
               f"{', '.join(_EMIT_KINDS)})", file=sys.stderr)
         sys.exit(2)
@@ -429,14 +427,11 @@ _SANITIZERS = ('address',)
 def _extract_sanitize(args: list):
     """Pull `--sanitize <v>` (or `--sanitize=<v>`) out of an argument list.
 
-    Returns (sanitize, remaining_args); sanitize is '' when the flag is
+    Returns (sanitize, remaining_args); sanitize is None when the flag is
     absent. A missing or unrecognised value is an error here, exit 2, naming
     the value: this flag must never be taken as an input filename (it used to
     be, and the failure was `Error reading --sanitize`) or silently ignored."""
-    # '' (not None) when absent: an untyped None is the erased word 0 in the self-hosted binary,
-    # which `is not None` takes for a value (it died at startup with `unknown --sanitize ''`).
-    sanitize = ''
-    given = False
+    sanitize = None
     remaining = []
     i = 0
     while i < len(args):
@@ -447,17 +442,15 @@ def _extract_sanitize(args: list):
                       f"(one of: {', '.join(_SANITIZERS)})", file=sys.stderr)
                 sys.exit(2)
             sanitize = args[i + 1]
-            given = True
             i += 2
             continue
         if a.startswith('--sanitize='):
             sanitize = a.split('=', 1)[1]
-            given = True
             i += 1
             continue
         remaining.append(a)
         i += 1
-    if given and sanitize not in _SANITIZERS:
+    if sanitize is not None and sanitize not in _SANITIZERS:
         print(f"error: unknown --sanitize '{sanitize}' "
               f"(the only sanitizer supported is: {', '.join(_SANITIZERS)})",
               file=sys.stderr)
@@ -1648,7 +1641,7 @@ def main():
         # --backend wins: `build --formal --backend=x86_64` is how the x86-64
         # path is asked for, and it must not be silently rewritten here.
         backend = 'arm64'
-    if sanitize and backend in ('arm64', 'x86_64'):
+    if sanitize is not None and backend in ('arm64', 'x86_64'):
         # The formal backends do not run through driver.compile_program at
         # all, so the flag would do nothing. Refuse by name rather than
         # silently produce an unsanitized image.
@@ -1661,7 +1654,7 @@ def main():
     # --target-accelerator and --emit choose what `build` produces. Every other
     # mode runs or dumps on the host and would silently ignore them, which is
     # the quiet host run these spellings exist to replace, so refuse them.
-    if (accelerator_given or bool(emit)) and sys.argv[1:2] != ['build']:
+    if (accelerator_given or emit is not None) and sys.argv[1:2] != ['build']:
         print(f"{_tool_name()}: --target-accelerator and --emit apply to `build` "
               "only; other modes run on the host", file=sys.stderr)
         sys.exit(2)
@@ -1669,7 +1662,7 @@ def main():
     # `--emit asm` writes PTX text and never a binary, so a sanitizer on the
     # same line would instrument nothing: refuse the combination instead of
     # answering an ASan request with an unsanitized artifact.
-    if sanitize and emit:
+    if sanitize is not None and emit is not None:
         print(f"error: --sanitize {sanitize} cannot be combined with "
               f"--emit {emit}: --emit produces no binary to instrument",
               file=sys.stderr)
@@ -1677,7 +1670,7 @@ def main():
 
     # No arguments: run REPL
     if len(sys.argv) < 2:
-        if sanitize:
+        if sanitize is not None:
             print(f"error: --sanitize {sanitize} applies to a compiled build; "
                   "the REPL has no AddressSanitizer", file=sys.stderr)
             sys.exit(2)
@@ -1699,7 +1692,7 @@ def main():
 
     # Check for repl command
     if sys.argv[1] == 'repl':
-        if sanitize:
+        if sanitize is not None:
             print(f"error: --sanitize {sanitize} applies to a compiled build; "
                   "the REPL has no AddressSanitizer", file=sys.stderr)
             sys.exit(2)
@@ -1717,7 +1710,7 @@ def main():
         sys.argv.remove('--jit')
         # If --jit is the only argument, run JIT REPL
         if len(sys.argv) < 2:
-            if sanitize:
+            if sanitize is not None:
                 print(f"error: --sanitize {sanitize} applies to a compiled "
                       "build; the REPL has no AddressSanitizer",
                       file=sys.stderr)
@@ -1737,7 +1730,7 @@ def main():
         run_interp = True
         sys.argv.pop(1)
 
-    if sanitize and (run_interp or jit):
+    if sanitize is not None and (run_interp or jit):
         # Both select a path with no compiled client at all (the interpreter,
         # and the JIT's own in-process compile), so instrumenting either is
         # not what this flag does. Refuse rather than silently ignore it.
@@ -1772,7 +1765,7 @@ def main():
     # --sanitize is carried into driver.compile_program, which serves `build`
     # and the bare compile-and-run. Every other compile command below
     # (dylib/precompile) or a --dump-full pass would drop it silently.
-    if sanitize and not build:
+    if sanitize is not None and not build:
         _cmd = sys.argv[1] if len(sys.argv) > 1 else ''
         if _cmd in ('precompile', 'dylib') or '--dump-full' in sys.argv:
             print(f"error: --sanitize {sanitize} applies to `build` or a bare "
@@ -1983,11 +1976,11 @@ def main():
     # formal.build (no driver, no gimple); 'gimple' uses the module-cache system
     # (link mode + per-import dylibs + CAS + reflection) with inline fallback.
     if build:
-        if backend != 'gimple' and (accelerator_given or bool(emit)):
+        if backend != 'gimple' and (accelerator_given or emit is not None):
             print(f"{_tool_name()} build: --target-accelerator and --emit need the "
                   f"gimple backend, not --backend={backend}", file=sys.stderr)
             sys.exit(2)
-        if emit:
+        if emit is not None:
             # `--emit asm`: the device kernels' PTX on stdout. Never a binary,
             # and never a run: the program is parsed and its kernels emitted.
             if gpu_target != 'nvidia':
@@ -2030,7 +2023,7 @@ def main():
                   "trying the inline pipeline", file=sys.stderr)
             rc = None
         if rc is None:
-            if sanitize:
+            if sanitize is not None:
                 # build_executable is a DIFFERENT pipeline with no sanitizer
                 # support; falling back would answer an ASan request with a
                 # plain binary, which is the silent-wrong-answer shape.
@@ -2219,7 +2212,7 @@ def main():
             if _is_user_diagnostic(e):
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
-            if sanitize:
+            if sanitize is not None:
                 # Interpreting instead would answer an ASan run request with
                 # an uninstrumented execution.
                 print(f"Error: {e}", file=sys.stderr)
@@ -2228,7 +2221,7 @@ def main():
             rc = None
         if rc is not None:
             sys.exit(rc)
-        if sanitize:
+        if sanitize is not None:
             print(f"error: --sanitize {sanitize} build failed; refusing to "
                   "interpret instead", file=sys.stderr)
             sys.exit(1)

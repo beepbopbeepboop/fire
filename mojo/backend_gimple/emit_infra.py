@@ -95,7 +95,7 @@ from mojo.middle.stmts_shared import _annotation_container_elem_type, _iter_ast
 # `_compr_list_loop`'s own comment and `starred_slot_index`'s docstring.
 from mojo.middle.loops_shared import (
     _emit_starred_slot_list, _single_loop_target_name, starred_slot_index,
-    starred_slot_name, loop_elem_needs_kinded_read,
+    starred_slot_name, loop_elem_needs_kinded_read, enumerate_start_node,
     _tuple_unpack_slot_elems,
 )
 
@@ -1022,11 +1022,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # `None` at every read (a membership needle). Per function, for the same
     # reason.
     gen._none_only_names = None
-    # Lazily filled by `emit_exprs.refs_only_locals`: the locals whose every
-    # binding is provably None or a reference (stage 5c rule 1), so the bare
-    # 0 word in the slot IS None and print/str spell it None. Per function,
-    # for the same reason.
-    gen._refs_only_names = None
     # Flow-sensitive None tracking: for each local, whether it's definitely None
     # at the current program point (join points merge states).
     gen._flow_none_state = {}
@@ -1237,7 +1232,6 @@ class FuncState:
         self.fs_tagged_opt_read: object = None
         self.fs_none_bound_names: object = None
         self.fs_none_only_names: object = None
-        self.fs_refs_only_names: object = None
         self.fs_flow_none_state: object = None
         self.fs_dict_val_types: dict = {}
         self.fs_dict_key_types: dict = {}
@@ -1368,7 +1362,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_tagged_opt_read = gen._tagged_opt_read
     st.fs_none_bound_names = gen._none_bound_names
     st.fs_none_only_names = gen._none_only_names
-    st.fs_refs_only_names = gen._refs_only_names
     st.fs_flow_none_state = dict(gen._flow_none_state or {})
     st.fs_dict_val_types = gen._dict_val_types
     st.fs_dict_key_types = gen._dict_key_types
@@ -1509,7 +1502,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._tagged_opt_read = st.fs_tagged_opt_read
     gen._none_bound_names = st.fs_none_bound_names
     gen._none_only_names = st.fs_none_only_names
-    gen._refs_only_names = st.fs_refs_only_names
     gen._flow_none_state = dict(st.fs_flow_none_state or {})
     gen._dict_val_types = st.fs_dict_val_types
     gen._dict_key_types = st.fs_dict_key_types
@@ -2607,11 +2599,7 @@ def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
 def note_fresh_result(gen, t: str) -> None:
     """A container-display lowering (`[...]`, `{...}`, a comprehension) calls
     this with the temp it is about to return: the display always builds a new
-    container, so the value is fresh for whoever consumes it next. The
-    `%`-format width specs call it with the `_sprintf_n` buffer they hand to
-    the cat: the buffer is a fresh malloc the cat copies out of and keeps
-    nothing of, so the cat may release it (Status 2026-12-10f of
-    `bugs/hard/gate-native-dumpfull.md`)."""
+    container, so the value is fresh for whoever consumes it next."""
     gen._fresh_vals.add(t)
 
 
@@ -2681,130 +2669,6 @@ def free_fresh_container(gen, val: str, ctype: str) -> None:
         gen._rt_void(f"{fn}", [val])
         gen._fresh_vals.discard(val)
         gen._owned_str_elem_vals.discard(val)
-
-
-def free_fresh_read_operand(gen, node, ctype: str, val: str) -> None:
-    """Free a fresh operand whose ONLY consumer was a read that keeps nothing.
-
-    The call sites are the positions whose consumer reads the value once and
-    never names the operand temp again: the pure-truthiness positions (an
-    `if`/`elif`/`while` condition, a `not` operand delegated to
-    `_ensure_bool_cond`, a ternary condition, a comprehension filter and the
-    `bool(x)` builtin, which ask the runtime for the truth value through
-    `mojo_truthy_cstr`, a container `len`, `mojo_truthy_word`) and the two
-    operands of a plain `in`/`not in` (`_lower_in_impl_values`, which asks
-    the container's membership test and keeps neither operand). A provably-fresh
-    container or string temp there (`s[1:4]`, `s.strip()`, `[1, 2]`, a
-    fresh-returning call) leaked on every evaluation -- the containers-and-strings
-    live set of the 2026-12-08c census (85M lists, 135M small strings). Callers
-    invoke this AFTER the read has been emitted, so the free lands behind it in
-    the same basic block; a loop-carried condition block re-executes the free
-    every iteration, against that iteration's temp.
-
-    The guard is the same predicate every other consumer uses
-    (`is_fresh_container_operand`): `node` must be an expression that
-    PRODUCES the value and `val` must still be in `_fresh_vals` when the
-    truthiness read is done (a read that claimed the value removes it, and
-    this then declines). That is what keeps the retained shapes safe: a
-    name (`t = s[1:4]; if t:` -- the node is an identifier), a walrus
-    (`if (t := s[1:4]): print(t)` -- the node binds a name the body reads),
-    and an `and`/`or` operand selected AS the result (those call sites do
-    not call this at all: their merge temp is never credited fresh, and the
-    operand temp itself may be the value the expression returns).
-    `free_fresh_container` forgets the value, so no later consumer can free
-    it a second time, and it answers '' for word/struct types, so a value
-    with no free function is simply left alone."""
-    if val == '' or val not in gen._fresh_vals:
-        return
-    if not is_fresh_container_operand(gen, node, val):
-        return
-    free_fresh_container(gen, val, ctype)
-
-
-def free_fresh_render_temp(gen, val: str) -> None:
-    """Free a fresh `char *` render temp this unit's own lowering built and a
-    consumer has now copied out of, leaving nothing behind.
-
-    The `%`-format width specs are the caller: `_stringify_value` /
-    `_repr_value` render the operand into a string that `_sprintf_n` copies
-    into its buffer, and the render is dead once the sprintf returns (the
-    f-string `!a` arm makes the same free for its repr temp, inline, in
-    `_lower_StringLiteral`). The registry membership is the whole guard --
-    there is no operand NODE to judge here, the render is this lowering's own
-    product -- so a value not in `_fresh_vals` (a name, a pooled literal from
-    the `None` arm, a cast temp, a render whose producer is deliberately not
-    in `_OWNED_REPR_FNS` because some arm answers a literal) is left alone.
-    `free_fresh_container` discards the value, so no second consumer can
-    release it twice."""
-    if val == '' or val not in gen._fresh_vals:
-        return
-    free_fresh_container(gen, val, 'char *')
-
-
-def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None) -> None:
-    """Free the fresh container/string arguments of a call to ONE local
-    definition whose matching parameter provably does not escape the callee.
-
-    `callee` is the unit's single top-level `FunctionDef` the call resolves to
-    (the caller checks that; anything else passes None and frees nothing).
-    `methods` is None for a plain function call. For a METHOD call
-    (`obj.m(s[1:4])`) the caller passes `callee` = the method's `FunctionDef`
-    and `methods` = the module's `_analysis_structs` row for the receiver's
-    struct; the receiver is `callee.params[0]`, so argument `i` maps to
-    `callee.params[i + 1]`. The caller also owns the dispatch check: it must
-    pass a method only when the emitted call is the STATIC binding (no
-    virtual-dispatch helper), because an override would run a different body.
-    The escape facts are `ownership_destruct._summarize_params`: a parameter
-    the callee never returns, stores, aliases, captures or hands to something
-    that might keep it. Called AFTER the call has been emitted, so the callee
-    has finished reading its argument; `mojo_*` consumers copy what they read
-    and never retain the pointer, which is the premise the summary is built on.
-
-    Declined (no free) for: keyword arguments, a `**`/`*` spread or any star
-    parameter (positional mapping is not 1:1), keyword-only or comptime
-    parameters, a call with fewer or more arguments than the parameter list
-    (defaults and varargs are not modelled here), and a summary that names
-    nothing. The summary resolves forwarding calls through the module's
-    `_analysis_funcs` table (the same names the ownership analysis may resolve,
-    defined once, undecorated), so a parameter handed to another such function
-    is judged by that function's own summary; a call it cannot resolve, or a
-    method call, still counts as an escape (conservative: the caller keeps its
-    owner rather than guess what the inner callee keeps).
-
-    The per-argument guard is the standing one: `node.args[i]` must produce
-    the value and `arg_pairs[i]`'s temp must still be in `_fresh_vals`, so an
-    argument the call lowering coerced or boxed (a new temp) or a named value
-    is never freed. `free_fresh_container` forgets the value, so a second
-    consumer cannot free it again."""
-    if not isinstance(callee, FunctionDef) or node is None:
-        return
-    if len(node.kwargs) != 0 or len(callee.kwonly) != 0 or len(callee.comptime_params) != 0:
-        return
-    # `self` is parameter 0 of a method; argument i is parameter i + offset.
-    offset = 0 if methods is None else 1
-    if len(arg_pairs) != len(node.args) or len(arg_pairs) + offset > len(callee.params):
-        return
-    if offset == 1 and len(callee.params) == 0:
-        return
-    for i in range(len(arg_pairs)):
-        if _as_str(callee.params[i + offset][0]).startswith('*'):
-            return
-    if methods is None:
-        names = ownership_destruct._summarize_params(
-            callee, gen._analysis_funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
-    else:
-        # The summary memo is keyed by the callee's BARE name, so a method
-        # `count` must not read or write the module function `count`'s entry:
-        # a fresh memo per method summary.
-        names = ownership_destruct._summarize_params(
-            callee, gen._analysis_funcs, methods, {}, [], gen._analysis_structs).split('|')
-    for i in range(len(arg_pairs)):
-        if _as_str(callee.params[i + offset][0]) not in names:
-            continue
-        av = _as_str(arg_pairs[i][1])
-        if not is_fresh_container_operand(gen, node.args[i], av):
-            continue
-        free_fresh_container(gen, av, _as_str(arg_pairs[i][0]))
 
 
 def claim_loop_iterable_temp(gen, node, val: str, ctype: str) -> None:
@@ -2878,12 +2742,6 @@ class EmitFrame:
         self.gctx_bases: list = []
         self.gctx_vs: list = []
         self.teardown_done: bool = False
-        # True while this frame's protected region is still on the exception
-        # stack when its body runs, so an exit must `mojo_exc_pop` it. False
-        # for an except-handler body: the landing at `bb_exc` already popped
-        # the try's region before the handler runs, and a second pop per
-        # return walks `_mojo_exc_top` one level too low on every call.
-        self.region_open: bool = True
 
 
 def new_emit_frame(kind: str) -> EmitFrame:
@@ -2939,10 +2797,8 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
         # much as falling off the end of it does: it must pop the
         # exception stack (_mojo_exc_top) like the normal-exit path, or a
         # whole compiler run creeps `_mojo_exc_top` past the end of
-        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`. A frame whose region was
-        # already left (`region_open` False) must not pop it again.
-        if fr.region_open:
-            _emit_raw(gen, "  mojo_exc_pop ();")
+        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`.
+        _emit_raw(gen, "  mojo_exc_pop ();")
         if fr.bb_finally != '':
             _emit_cf(gen, 'goto', f"  goto {fr.bb_finally};", fr.bb_finally, level - 1)
         else:
@@ -3170,17 +3026,12 @@ def _elem_of(gen, name: str) -> str:
     spelling that the C-type consumers need, and a `Type` value stored in the
     table is answered by its `.name`.
     """
-    # `_elem_name` takes a `Type` or a spelling and always answers a spelling.
-    # The old `isinstance(v, gir_types.Type)` test is a module-attribute
-    # isinstance, which is False in the self-hosted binary, so a stored `Type`
-    # fell through and came back AS the Type object: consumers that compare the
-    # result to a spelling (`_declared_as_other`) then saw a retype of every
-    # loop over a container whose element type was recorded
-    # (classes/14: a second `for it in items` minted `_shadow1_it`).
     v = gimple_ctypes._elem_stored(gen, name)
+    if isinstance(v, gir_types.Type):
+        return _elem_name(v)
     if v is None:
         return 'int64_t'
-    return _elem_name(v)
+    return _as_str(v)
 
 
 _DICT_VAL_INT_MARKER = 'int'
@@ -5408,9 +5259,8 @@ def is_non_int_c_type(ctype) -> bool:
 
 def tagged_mixed_name(gen, name) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
-    (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    `next(g)` over a tagged generator, or a call to a mixed-return function
-    whose result is the tagged word) AND also to plain values elsewhere, so
+    (a copy of a tagged for-loop target, a copy of a tagged `next()` name, or
+    `next(g)` over a tagged generator) AND also to plain values elsewhere, so
     `tagged_next_bind_name` answers False for it.
 
     Such a name is a box-holding local whose every store must be a box: a
@@ -5418,23 +5268,12 @@ def tagged_mixed_name(gen, name) -> bool:
     boxed with `mojo_box_int` at the bind site, so `print(x)` and `x == None`
     see the kind of the value last stored. Without this, a store of a bare
     word unwrapped the tagged box's payload, and a None yield copied into `x`
-    printed `0` (`x = 0; for v in g(): x = v`).
-
-    The mixed-return call shape is `compile_info_target`'s
-    `target = None` ... `target = _target_of(...)` (a tuple or None): the
-    pre-pass declares `target` the container its second binding returns
-    (`MojoList *`), so the tagged call store met the refusal in emit_stmts
-    ("also to a tagged generator word here") and the module fell back to a
-    stub -- and every consumer of the module then bound against the stub.
-    `tagged_next_bind_name` already counts such a call as a tagged binding
-    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin."""
+    printed `0` (`x = 0; for v in g(): x = v`)."""
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
-    # generator (no `mixed_slots` API) and no mixed-return callee
-    # (`_ret_may_hold_mixed`) has no tagged word to mix in.
-    if not getattr(gen, '_ret_may_hold_mixed', None) \
-            and not any((api or {}).get('mixed_slots')
-                        for api in (getattr(gen, '_generator_api', None) or {}).values()):
+    # generator (no `mixed_slots` API) has no tagged word to mix in.
+    if not any((api or {}).get('mixed_slots')
+               for api in (getattr(gen, '_generator_api', None) or {}).values()):
         return False
     params = cur_func_param_set(gen)
     if name in params:
@@ -5454,18 +5293,6 @@ def tagged_mixed_name(gen, name) -> bool:
               and v.func.name == 'next' and v.args
               and isinstance(v.args[0], gimple_ctypes.IdentExpr)
               and _tagged_generator_iterable(gen, v.args[0])):
-            tagged = True
-        elif (isinstance(v, gimple_ctypes.CallExpr)
-              and isinstance(v.func, gimple_ctypes.IdentExpr)
-              and _as_str(v.func.name) in getattr(gen, '_ret_may_hold_mixed', ())):
-            # A call to a mixed-return function: its result IS the tagged
-            # word (emit_calls marks it `_word_mark_tagged`, and emit_stmts'
-            # `_call_tagged` keeps the box for exactly this shape). Counting
-            # it here is what lets a name beside a plain binding (`target =
-            # None` then `target = _target_of(...)`) become box-holding --
-            # declared `int64_t`, every store boxed by kind -- instead of
-            # keeping the container type its inferred declaration chose and
-            # meeting the tagged-word refusal at this store.
             tagged = True
     return tagged and not tagged_next_bind_name(gen, name)
 
@@ -6061,21 +5888,6 @@ _PV_SCALAR_BUILTINS = frozenset({
 # The arithmetic operators whose two proven-scalar operands are a scalar; `/`
 # is always a scalar (Python's true division answers a float).
 _PV_SCALAR_BINOPS = SCALAR_ARITH_OPS   # one definition: mojo.middle.infra_infer
-# Builtin callees whose result is always a REFERENCE (a str/bytes/container:
-# never None, never a scalar), by dotted name. `os.path.*` is spelled as a
-# MemberExpr chain at this layer, so the callee is matched by its full name;
-# the members are the same ones `mojo.middle.exprtypes` types as `char *` /
-# `MojoList *` (join/basename/dirname/splitext/normpath/abspath/realpath are
-# strings, split is a list), stated there in its two CallExpr arms. A callee
-# that is a function DEFINED in this unit is not listed here -- its declared
-# or inferred return type answers instead (`_pv_func_result_class`).
-_PV_REF_CALLS = frozenset({
-    'str', 'String', 'repr', 'bytes', 'bytearray', 'chr', 'bin', 'hex', 'oct',
-    'list', 'tuple', 'dict', 'set', 'sorted', 'map', 'filter',
-    'os.path.join', 'os.path.basename', 'os.path.dirname',
-    'os.path.splitext', 'os.path.normpath', 'os.path.abspath',
-    'os.path.realpath', 'os.path.split',
-})
 
 
 def param_value_key(func_name, param_name) -> str:
@@ -6230,77 +6042,6 @@ def _pv_bind_local_structs(node, structs: dict, out: dict,
                         out[_nm2] = _ft
 
 
-def _pv_dotted_callee(func) -> str:
-    """The dotted name of a call's callee (`os.path.join`), or '' when it is not a plain name chain.
-
-    A bare name is an IdentExpr; an attribute chain is nested MemberExprs
-    ending in one. Anything else (a call result, a subscript) has no name."""
-    if isinstance(func, gimple_ctypes.IdentExpr):
-        return _as_str(func.name)
-    if not isinstance(func, gimple_ctypes.MemberExpr):
-        return ''
-    head = _pv_dotted_callee(func.obj)
-    if head == '':
-        return ''
-    return head + '.' + _as_str(func.member)
-
-
-def _pv_func_result_class(gen, callee) -> str:
-    """The value class a callee's RETURN TYPE proves for its call result.
-
-    A function defined in this unit publishes a C return type (its annotation,
-    or the whole-module inference): `char *` / `... *` is a reference, and
-    `double`/`float` is a scalar. That is the general answer for `self.<f> =
-    make(...)` where `make` returns a str; only BUILTINS, which have no
-    FunctionDef here, need the `_PV_REF_CALLS` table. An int64_t answer is
-    silence, not ``scalar``: it is also the spelling of the generic word (the
-    box), exactly the ambiguity `_pv_type_class` documents."""
-    try:
-        _rt = gen._func_return_type_for_call(_as_str(callee), '')
-    except (AttributeError, KeyError, TypeError):
-        return 'unknown'
-    return _pv_type_class(_as_str(_rt or ''))
-
-
-def _pv_annotation_class(gen, caller_key, param_name) -> str:
-    """The value class a parameter's ANNOTATION proves.
-
-    `collect_param_value_obs` deliberately records no call-site kind for an
-    annotated parameter -- the annotation IS the representation decision. But
-    a field store `self.<f> = <param>` still needs that parameter's kind, and
-    `param_value_class` only answers for unannotated slots, so without this
-    arm such a store was `unknown` and the field kept the None BOX instead of
-    the NULL word (`self.name = None` then `set_name("abc")` left
-    `self.name is None` False).
-
-    Deliberately conservative about structs: `param_annotation_ctype` knows
-    only the builtin `_TYPE_MAP`, so a user type resolves to `int64_t` there
-    and the `_pv_structs` membership test is what proves those are references.
-    `object` is excluded first, because "any value" is not a representation
-    decision (its call sites decide)."""
-    _anns = _as_dict(getattr(gen, '_pv_param_ann', None) or {})
-    _ck = _as_str(caller_key)
-    if _ck not in _anns:
-        return 'unknown'
-    _per = _as_dict(_anns[_ck])
-    _pn = _as_str(param_name)
-    if _pn not in _per:
-        return 'unknown'
-    _ann = _as_str(_per[_pn]).strip()
-    if not _ann or _ann == 'object':
-        return 'unknown'
-    if _ann in ('int', 'float', 'bool'):
-        return 'scalar'
-    if gimple_ctypes.is_scalar_annotation(_ann):
-        return 'scalar'
-    if _ann in _as_dict(getattr(gen, '_pv_structs', None) or {}):
-        return 'refs'
-    _ct = _as_str(gimple_ctypes.param_annotation_ctype(_ann))
-    if gimple_ctypes.TypeLattice.ends_in_star(_ct):
-        return 'refs'
-    return 'unknown'
-
-
 def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
     """The value class of one expression evaluated inside `caller_key` (a
     callee key, `'<toplevel>'` for module code), owned by struct
@@ -6358,21 +6099,12 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
         return 'unknown'
     structs = getattr(gen, '_pv_structs', None) or {}
     if isinstance(node, gimple_ctypes.CallExpr):
-        if _pv_dotted_callee(node.func) in _PV_REF_CALLS:
-            return 'refs'
         if isinstance(node.func, gimple_ctypes.IdentExpr):
             _cn = _as_str(node.func.name)
             if _cn in _PV_SCALAR_BUILTINS:
                 return 'scalar'
             if _cn in structs:
                 return 'refs'
-            # A user function's return type: `-> str` is `char *` (a
-            # reference), `-> float` a scalar, a struct/container result a
-            # `... *`. `self.<f> = make(...)` used to be `unknown`, so the
-            # field kept the None box and `self.<f> is None` was False.
-            _rc = _pv_func_result_class(gen, _cn)
-            if _rc != 'unknown':
-                return _rc
         return 'unknown'
     if isinstance(node, gimple_ctypes.IdentExpr):
         n = _as_str(node.name)
@@ -6380,13 +6112,7 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
             return 'refs'
         pnames = (getattr(gen, '_pv_param_names', None) or {}).get(_as_str(caller_key))
         if pnames and n in pnames:
-            _pc = param_value_class(gen, caller_key, n)
-            if _pc != 'unknown':
-                return _pc
-            # An ANNOTATED parameter has no call-site observation (the
-            # annotation is the decision); its declared type still proves
-            # the kind of a `self.<f> = <param>` store.
-            return _pv_annotation_class(gen, caller_key, n)
+            return param_value_class(gen, caller_key, n)
         # A plain scalar local (`x = 5` bound once) proves a scalar kind from
         # its body binding, where `_mixed_scalar_locals` deliberately stays
         # silent (it only answers the multi-kind box case). Without this a call
@@ -6985,22 +6711,6 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
         allnames[k] = set(pnames[k])
     gen._pv_structs = structs
     gen._pv_param_names = allnames
-    # `<callee>` -> {parameter: declared annotation}. An annotated parameter
-    # has no call-site kind (below, `_ann_cache` skips it: the annotation IS
-    # the representation decision), but `value_class_of` still needs the kind
-    # of a `self.<f> = <param>` store, so `_pv_annotation_class` reads this.
-    _pann: dict = {}
-    for _k in pnames:
-        _d = defs.get(_k)
-        if _d is None:
-            continue
-        _per: dict = {}
-        for _p in (getattr(_d, 'params', None) or []):
-            if isinstance(_p, (tuple, list)) and len(_p) > 1 \
-                    and not _ann_absent(_p[1]):
-                _per[_as_str(_p[0])] = _p[1]
-        _pann[_k] = _per
-    gen._pv_param_ann = _pann
     # Parameters whose declared default is the literal `None`: a
     # `self.<f> = <param>` store can put None INTO the field even though the
     # method body contains no `None` literal (the DECISION's "padded defaults
@@ -8944,13 +8654,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     if gen._word_has_slot_kinds(rav) and gimple_ctypes._elem_stored(gen, rav) is not None:
         return 'mojo_repr_list_kinds'
     # A list drained from a tagged-word generator carries its own per-slot kinds.
-    # The WordFacts flag is the form that survives self-hosting: the compiled
-    # compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so the isinstance
-    # answers False there and the comprehension's runtime kinds went unused
-    # (classes/20: `titles = [e.title() for e in staff]`). The isinstance stays
-    # for the Python-driven path's tagged rows written elsewhere.
-    if (gen._word_is_runtime_kinded(rav)
-            or isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded)):
+    if isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded):
         return 'mojo_repr_list_kinds'
     # A list of 2-element PAIR lists (what `enumerate(x)` and `zip(a, b)`
     # build): the generic repr reads each inner slot through the
@@ -9556,12 +9260,12 @@ def _try_lower_slice_region_eq(gen, slice_node, other_node, negate: bool):
     oth_t, oth_v = gen.lower_expr(other_node)
     if not gimple_ctypes.TypeLattice.is_cstr(oth_t):
         return None
-    if slice_node.start:
+    if slice_node.start is not None:
         _st, sv = gen.lower_expr(slice_node.start)
         start_v = gen._to_int64(_st, sv)
     else:
         start_v = '0'
-    if slice_node.stop:
+    if slice_node.stop is not None:
         _et, ev = gen.lower_expr(slice_node.stop)
         stop_v = gen._to_int64(_et, ev)
     else:
@@ -9866,7 +9570,7 @@ def _elaborate_overload_call(gen, node: gimple_ctypes.CallExpr):
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
-        info = elaborate.Elaborator(arch=gen._target_arch).elaborate_overload_call(
+        info = elaborate.Elaborator().elaborate_overload_call(
             module_src, g, [ct for ct, _ in arg_pairs], qualifier=_q)
     except Exception:
         gimple_ctypes._debug_note('overload elaboration failed')
@@ -11320,17 +11024,12 @@ def emit_set_probe_struct(gen, fname: str, set_val: str, ctype, val,
     ops = set_struct_elem_operands(gen, ctype, val)
     if ops is None:
         return False
-    eq_operand, hashv, repr_operand, type_name = ops
-    args = [('MojoSet *', set_val), ('void *', val),
-            ('int64_t', hashv), ('char *', type_name),
-            ('void *', eq_operand)]
-    # `remove` is the one probe whose miss RAISES, and CPython's KeyError names
-    # the value asked for, so it also takes the element-repr shim (the runtime
-    # applies it to the probe value). contains/discard never raise on a miss.
-    if fname == 'remove':
-        args.append(('void *', repr_operand))
+    eq_operand, hashv, _repr_operand, type_name = ops
     gen._emit_call('int' if fname == 'contains' else 'void', result_var,
-                   f'mojo_set_{fname}_struct', args)
+                   f'mojo_set_{fname}_struct',
+                   [('MojoSet *', set_val), ('void *', val),
+                    ('int64_t', hashv), ('char *', type_name),
+                    ('void *', eq_operand)])
     return True
 
 
@@ -12859,12 +12558,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         if _pn is None or _pn not in _names:
             out.append((_at, _av))
             continue
-        # Membership, not `.get(_i)` + `is None`: a miss is the erased word in the compiled compiler,
-        # which `is None` never matches, so an OMITTED argument was treated as an explicit one and
-        # its `= None` default was never boxed (classes/07: one `mojo_box_none()` fewer per call).
-        _omitted = _i not in _by_slot
-        _node = _by_slot[_i] if not _omitted else None
-        if _omitted:
+        _node = _by_slot.get(_i)
+        if _node is None:
             # The argument was OMITTED and padded with the parameter's
             # declared default. The pad pair is the bare word (0 for `= None`
             # and `= False`), which is the integer, not the value the
@@ -12872,10 +12567,8 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # `= None` pads the None box and a `= False` the bool box. This is
             # the only arm that can know the default (the caller only has the
             # padded pair, not the AST node).
-            _dm = _dflt_map or {}
-            _has_pdef = _pn in _dm
-            _pdef = _dm[_pn] if _has_pdef else None
-            if _has_pdef:
+            _pdef = (_dflt_map or {}).get(_pn)
+            if _pdef is not None:
                 _bv, _bt = box_word_value(gen, _pdef, _at, _av)
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
@@ -15105,7 +14798,7 @@ def _reset_scope_state(gen) -> None:
     _fet['_scoped_free_candidates'] = 'char *'
     _fet['_str_accumulators'] = 'char *'
     _fet['_exc_free_names'] = 'char *'
-    _fet['_exc_free_bare'] = 'char *'
+    _fet['_exc_free_bare'] = 'int64_t'
     _fet['_scope_armed'] = 'char *'
     _fet['_scope_live'] = 'char *'
     _fet['_scope_live_fn'] = 'char *'

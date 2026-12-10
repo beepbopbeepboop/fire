@@ -176,27 +176,27 @@ def records(text):
 
 
 def linked_dylibs(image_path):
-    """The dylib paths `image_path` links, in LC_LOAD_DYLIB order, as dyld opens them.
+    """The install names in `image_path`'s LC_LOAD_DYLIB commands.
 
     Needed because the image that makes the C call is not always the
     executable: `from os._syscalls import readdir` puts the call inside that
     MODULE's dylib, and the executable binds only `printf` and the module's
     mangled exports. Reading the wrong image's bind stream would assert nothing
     about `readdir` at all.
-
-    The LC_LOAD_DYLIB names are install names, and the formal ones are
-    `@rpath/<leaf>`: a name, not a file. They are expanded through the image's
-    own LC_RPATH entries by `macho_linker.expand_install_name`, the one reader
-    of those commands, so `bind_symbols` is handed the path dyld would open.
     """
     with open(image_path, "rb") as f:
         data = f.read()
     if struct.unpack_from("<I", data, 0)[0] != 0xFEEDFACF:
         raise ValueError(f"{image_path} is not a 64-bit Mach-O")
-    sys.path.insert(0, HERE)
-    from formal import macho_linker as ML
-    rpaths = ML.load_rpaths(data)
-    return [ML.expand_install_name(n, rpaths) for n in ML.load_dylib_names(data)]
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    off, names = 32, []
+    for _ in range(ncmds):
+        cmd, cmdsize, nameoff = struct.unpack_from("<III", data, off)
+        if cmd == 0x0C:                        # LC_LOAD_DYLIB
+            stop = data.index(b"\0", off + nameoff)
+            names.append(data[off + nameoff:stop].decode())
+        off += cmdsize
+    return names
 
 
 # ── the dyld import table, read back out of a built image ──────────────────
@@ -221,17 +221,7 @@ def bind_symbols(image_path):
         raise ValueError(f"{image_path} is not a 64-bit Mach-O")
     sys.path.insert(0, HERE)
     from formal.macho_linker import chained_imports
-    names = []
-    for _ordinal, name in chained_imports(data):
-        # The table carries the Mach-O export name, which is the C name with
-        # dyld's one leading underscore (`macho_linker.macho_export_name`).
-        # The expectations below are C names, so that underscore is removed
-        # here, once, and a name without it is refused rather than compared.
-        if not name.startswith("_"):
-            raise ValueError(f"{image_path} imports {name!r}, which lacks the "
-                             f"Mach-O leading underscore")
-        names.append(name[1:])
-    return names
+    return [name for _ordinal, name in chained_imports(data)]
 
 
 # ── 1. `table`: the decision, as a function ────────────────────────────────

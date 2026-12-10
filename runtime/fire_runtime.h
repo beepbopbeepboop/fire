@@ -1032,13 +1032,6 @@ int64_t     mojo_box_int_value(int64_t v);
 int64_t     mojo_box_from_str(char *s);      /* a str in a tagged word: a kind-'p' box, renders the string */
 int64_t     mojo_box_from_list(MojoList *l); /* a list/tuple in a tagged word: a kind-'l' box, renders the list repr */
 int64_t     mojo_box_from_bytes(void *b);    /* a bytes value in a tagged word: kind 's', renders the bytes repr (void*: MojoBytes is declared later in this header) */
-/* A STRUCT INSTANCE in a tagged word (the mixed-struct-yield join, see
- * cpp_async._cpp_tag_struct_yield_sites): a kind-'o' box whose bits are the
- * instance pointer. The instance carries its own type tag, so isinstance
- * reads it through mojo_box_ptr_word, never through the box. */
-int64_t     mojo_box_from_ptr(int64_t p);
-/* The instance pointer a kind-'o' box holds; any other word is returned unchanged. */
-int64_t     mojo_box_ptr_word(int64_t w);
 int64_t     mojo_box_none(void);             /* None in a tagged word: renders None (one shared box) */
 void        mojo_list_append_word(MojoList *l, int64_t w);   /* append a tagged word under the kind it carries */
 void        mojo_list_append_str_kinded(MojoList *l, const char *v);   /* a string slot under the 'p' kind */
@@ -2051,7 +2044,6 @@ int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
  * 0)` made a missing key a silent no-op, so a `except KeyError:` handler
  * never ran. */
 void        mojo_dict_del_item(MojoDict *d, char *key);
-void        mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key);
 MojoDict   *mojo_dict_copy(MojoDict *d);
 MojoDict   *mojo_dict_union(MojoDict *a, MojoDict *b);  /* a | b */
 /* Store every (key, value) pair of `pairs` into an EXISTING dict — `d.update([(k,
@@ -2133,16 +2125,6 @@ void        mojo_raise_file_not_found(char *path);
  * used by runtime dict-keyed %-formatting (mojo_str_format_dict) on a
  * missing key, matching real Python's `"...%(k)s..." % {}` behavior. */
 void        mojo_raise_key_error(char *key);
-/* The same KeyError for a missing STR key, with the message repr-quoted as
- * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`), and `e.args` the key
- * unquoted. Use this, not mojo_raise_key_error, whenever the key is a str.
- * An INT key goes through mojo_raise_key_error_int and the None key through
- * mojo_raise_key_error_none, so their args hold the int / None themselves. The
- * bare mojo_raise_key_error is for a key whose spelling the caller made and
- * whose type it cannot name (a struct's type name). */
-void        mojo_raise_key_error_str(char *key);
-void        mojo_raise_key_error_int(int64_t key);
-void        mojo_raise_key_error_none(void);
 void        mojo_raise_name_error(char *name);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
@@ -2442,7 +2424,7 @@ int      mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
 void     mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
                                  char *type, void *eq);
 void     mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
-                                char *type, void *eq, void *repr);
+                                char *type, void *eq);
 /* The fresh spelling of the struct element in slot `idx` (`{Tok(...)}` via the
  * element-repr shim, or `<Tok object>` when the struct got no shim). ONE
  * implementation, read by the emitted `_mojo_repr_set`, the boxed-set arm and
@@ -2582,9 +2564,6 @@ int mojo_is_struct_instance(int64_t v);
 int64_t mojo_read_type_tag(int64_t addr);
 int64_t mojo_read_type_tag_safe(int64_t addr);
 char *mojo_str(void *obj);  /* Flexible signature for both int and char* */
-/* The compiled generator/coroutine body's untyped-word renderer: int 0 is
- * "0" (mojo_str answers NULL with "None"), a pointer word is its string. */
-char *mojo_str_word(void *obj);
 char *mojo_repr_int(int64_t obj);
 char *mojo_repr_str(char *s);
 char *mojo_repr_str_or_none(char *s);
@@ -2715,25 +2694,6 @@ int64_t mojo_len(int obj);
 int64_t mojo_len_word(int64_t v);   /* len() of a word of unknown kind */
 void *mojo_range(int64_t start, int64_t stop);
 void *mojo_range3(int64_t start, int64_t stop, int64_t step);
-/* Lazy range VALUES: `mojo_range`/`mojo_range3` return one of these
- * (behind the same `void *`) when a bound is an unbounded int or the
- * element count does not fit int64_t, instead of a MojoList. The list
- * entry points (len/get/slice/...) recognize the record through
- * `mojo_is_lazy_range` and answer from it exactly; `mojo_range_len`
- * raises CPython's OverflowError when the count does not fit Py_ssize_t,
- * which is what stops a materialization before it builds anything. */
-void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step);
-int64_t mojo_range_len(void *r);
-int64_t mojo_range_get(void *r, int64_t i);
-int mojo_is_lazy_range(int64_t w);
-char *mojo_range_repr(void *r);   /* fresh heap string; caller frees */
-int mojo_range_contains_words(int64_t start, int64_t stop, int64_t step, int64_t v);
-int mojo_range_contains_double_words(int64_t start, int64_t stop, int64_t step, double v);
-/* Counted range-for with an unbounded-int bound (emit_loops._gen_for_range):
- * decided once per loop entry, then the exact per-step helpers. */
-int mojo_range_is_big(int64_t start, int64_t stop, int64_t step);
-int mojo_range_big_more(int64_t cur, int64_t stop, int64_t step);
-int64_t mojo_range_big_next(int64_t cur, int64_t step);
 void *mojo_enumerate(void *iterable);
 void *mojo_zip(void *a, void *b);
 /* `zip(a,b)` with the two inputs' element kinds known statically (the pair's
@@ -3374,6 +3334,10 @@ char *mojo_regex_sub_fn(const ReNode *prog, const ReRange *ranges, const ReClass
                          char *(*callback)(void *, char *), void *env, char *src);
 char *mojo_regex_sub_str(const ReNode *prog, const ReRange *ranges, const ReClassInfo *classinfo,
                           int root, int ngroups, char *repl, char *src);
+
+/* Heap allocator for the formal backend — wrapper around libc malloc.
+ * Exported so the formal backend can allocate closure environments. */
+__attribute__((used)) void *heap_malloc(int64_t size);
 
 /* Heap allocator for the formal backend — wrapper around libc malloc.
  * Exported so the formal backend can allocate closure environments. */

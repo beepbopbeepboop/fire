@@ -28,10 +28,12 @@ from build_config import find_gcc, find_gxx
 # rows that assert an ELAPSED window (`max_seconds = max(1.0, delay * 5)`), so
 # a 10 s ceiling on a loaded machine fired `TimeoutExpired` and took the row
 # down with a traceback instead of reporting the thing it exists to measure.
-# `RUN_TIMEOUT_S` is the right shape for it — "the child must finish" — and the
-# row's own elapsed assertion is what bounds the timing, so nothing is lost and
-# a slow machine stops being a crash.
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+# The run is `exec_budget.run_program` (CPU-bounded, see there), not a wall
+# `timeout=`: a child blocked on a socket consumes no CPU and is reaped by the
+# wall backstop, while a spinning image is caught by its CPU budget. The row's
+# own elapsed assertion still bounds the timing, so a slow machine stops being
+# a crash.
+from exec_budget import COMPILE_TIMEOUT_S, run_program
 
 # This file exercises the gimple_cpp_* C++20-coroutine backend end to end
 # (its build helper links fire_async_runtime.cpp, the cpp scheduler). Since
@@ -123,7 +125,7 @@ def test_async_stdout(name: str, mojo_src: str, expected_stdout: str):
     global _PASS, _FAIL
     try:
         exe = _build_async_program(mojo_src)
-        out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
+        out = run_program([exe]).stdout.decode()
         if out == expected_stdout:
             print(f"PASS  {name}")
             _PASS += 1
@@ -188,7 +190,7 @@ def test_async_value_consumption_is_lazy(name: str, mojo_src: str, forbidden_mar
     global _PASS, _FAIL
     try:
         exe = _build_async_program(mojo_src)
-        out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
+        out = run_program([exe]).stdout.decode()
         if forbidden_marker_line in out:
             print(f"FAIL  {name}: async function body ran (found {forbidden_marker_line!r} "
                   f"in stdout {out!r}) -- value-consuming call must stay lazy")
@@ -219,7 +221,7 @@ def test_async_stdout_timed(name: str, mojo_src: str, expected_stdout: str,
     try:
         exe = _build_async_program(mojo_src)
         t0 = time.monotonic()
-        run = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S)
+        run = run_program([exe])
         dt = time.monotonic() - t0
         out = run.stdout.decode()
         if out != expected_stdout:
@@ -316,16 +318,18 @@ def test_sock_recv_delayed_write(name: str, delay_seconds: float):
 
         byte_value = 0x41  # 'A'
         t0 = time.monotonic()
-        proc = subprocess.Popen([exe], stdout=subprocess.PIPE,
-                                 pass_fds=(read_fd,))
-        # The child inherited its own copy of read_fd across exec; this
+
+        # The child inherits its own copy of read_fd (pass_fds); this
         # process's copy (and the never-inherited write_sock) must stay
         # open on THIS side so the delayed write below actually reaches
-        # the child's kqueue registration.
-        time.sleep(delay_seconds)
-        write_sock.send(bytes([byte_value]))
+        # the child's kqueue registration. The write happens in on_start,
+        # after the child is live and before it is waited on.
+        def _delayed_write(_pid):
+            time.sleep(delay_seconds)
+            write_sock.send(bytes([byte_value]))
         try:
-            out, _ = proc.communicate(timeout=RUN_TIMEOUT_S)
+            out = run_program([exe], pass_fds=(read_fd,),
+                              on_start=_delayed_write).stdout
         finally:
             dt = time.monotonic() - t0
         expected = f"{byte_value}\n"
@@ -382,9 +386,7 @@ def test_sock_recv_already_readable_before_await(name: str):
         exe = _build_async_program(mojo_src)
 
         t0 = time.monotonic()
-        proc = subprocess.Popen([exe], stdout=subprocess.PIPE,
-                                 pass_fds=(read_fd,))
-        out, _ = proc.communicate(timeout=RUN_TIMEOUT_S)
+        out = run_program([exe], pass_fds=(read_fd,)).stdout
         dt = time.monotonic() - t0
         expected = f"{byte_value}\n"
         if out.decode() != expected:
@@ -422,11 +424,11 @@ def test_sock_recv_eof(name: str):
         mojo_src = _recv_one_mojo_src(read_fd)
         exe = _build_async_program(mojo_src)
 
-        proc = subprocess.Popen([exe], stdout=subprocess.PIPE,
-                                 pass_fds=(read_fd,))
-        time.sleep(0.05)
-        write_sock.close()  # close with nothing ever sent -> peer sees EOF
-        out, _ = proc.communicate(timeout=RUN_TIMEOUT_S)
+        def _close_peer(_pid):
+            time.sleep(0.05)
+            write_sock.close()  # close with nothing ever sent -> peer sees EOF
+        out = run_program([exe], pass_fds=(read_fd,),
+                          on_start=_close_peer).stdout
         expected = "-1\n"
         if out.decode() != expected:
             print(f"FAIL  {name}: expected stdout {expected!r}, got {out.decode()!r}")
@@ -440,6 +442,44 @@ def test_sock_recv_eof(name: str):
     finally:
         read_sock.close()
         write_sock.close()  # already closed above; socket.close() is idempotent
+
+
+def _run_children_are_cpu_bounded():
+    """Regression pin for bugs/GATE_run_wall_budget_still_load_reachable.md.
+
+    A compiled async image is run by `exec_budget.run_program`, which bounds a
+    spinning child by its CPU time (load cannot inflate that) and keeps the
+    wall clock only as a backstop for a child that consumes no CPU. A run
+    bounded by `timeout=RUN_TIMEOUT_S` on `subprocess.run` / `communicate` is
+    a wall budget, and on 2026-12-09 that is exactly what made `runner`'s
+    0.15 s program read as a compile bug under gate load. So no call in this
+    file may pass a run budget as a wall `timeout=`; compile budgets
+    (`COMPILE_TIMEOUT_S`) are not runs and are left alone.
+
+    Reads this file's own AST, so it cannot drift from the call sites it is
+    pinning.
+    """
+    import ast
+
+    global _PASS, _FAIL
+    with open(os.path.abspath(__file__)) as f:
+        tree = ast.parse(f.read())
+    wall_runs = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for kw in node.keywords:
+            if kw.arg == 'timeout' and isinstance(kw.value, ast.Name) \
+                    and kw.value.id in ('RUN_TIMEOUT_S', 'RUN_TIMEOUT'):
+                wall_runs.append(node.lineno)
+    name = "run children are CPU-bounded (no wall RUN_TIMEOUT_S)"
+    if wall_runs:
+        print(f"FAIL  {name}: run budget is a wall clock at line(s) "
+              f"{sorted(wall_runs)}; use exec_budget.run_program")
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}")
+        _PASS += 1
 
 
 def run_tests():
@@ -767,7 +807,7 @@ def main():
         try:
             exe = _build_async_program(src)
             for _ in range(3):
-                out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
+                out = run_program([exe]).stdout.decode()
                 if out != "10\n":
                     print(f"FAIL  {name}: expected '10\\n' every run, got {out!r}")
                     _FAIL += 1
@@ -1445,6 +1485,8 @@ def main():
     var c = Ctx()
     c.enqueue_async_work[mark]()
 """, "ran\n")
+
+    _run_children_are_cpu_bounded()
 
     if _FAIL:
         print(f"\n{_PASS} passed, {_FAIL} failed")

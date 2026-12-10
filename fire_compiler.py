@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 # Applied HERE, while parsing an import, so every consumer of the AST — the
 # interpreter and the compiled backend alike — sees one spelling for a module
 # and therefore agrees on its qualifier and its host shim.
-from module_aliases import canonical_module_name as _canonical_module_name
+import module_aliases as _module_aliases
 
 # ── Mojo pointer type shims ────────────────────────────────────────
 class _MojoPointerBase:
@@ -5230,16 +5230,6 @@ def _as_callexpr_node(e: object) -> CallExpr:
     return e
 
 
-def _as_lambda_node(e: object) -> LambdaExpr:
-    """See _as_ident_node: static LambdaExpr view of a boxed handle, so a
-    following `.params` / `.body` read compiles to a direct struct field load.
-    `infra_infer.callback_kind_param_names` reads both off an element of an
-    untyped `CallExpr.args` list; without the view the lambda's parameter
-    names come back boxed and the callback-kind table stays empty on the
-    self-hosted path, so `callback(x)` unboxes a False to 0 (funcs/34)."""
-    return e
-
-
 def _as_multiassignstmt_node(e: object) -> MultiAssignStmt:
     """See _as_ident_node: static MultiAssignStmt view of a boxed handle."""
     return e
@@ -6781,11 +6771,6 @@ class Parser:
             body = self._parse_block()
             handlers = []
             while self._is_kw("except"):
-                # The `except` keyword's own position: a handler is identified
-                # by it (ownership_destruct.exc_handler_key), so it must be
-                # recorded here, not left at the 0/0 default.
-                _hline = self._peek().line
-                _hcol = self._peek().col
                 self._advance()
                 # `except*` exception groups (PEP 654): the star is cosmetic for
                 # our tag-based dispatch — accept and ignore it.
@@ -6865,8 +6850,7 @@ class Parser:
                         exc_name = self._ident()
                 self._expect("COLON")
                 handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
-                                               body=self._parse_block(),
-                                               line=_hline, col=_hcol))
+                                               body=self._parse_block()))
             else_body = None
             if self._is_kw("else"):
                 self._advance(); self._expect("COLON"); else_body = self._parse_block()
@@ -7709,22 +7693,13 @@ class Parser:
                     return start  # plain index, not a slice
         # At a COLON → this element is a slice.
         self._advance()
-        # Omitted bounds are plain `None` assignments, then a conditional
-        # re-assign -- not `X if c else None` expressions. The compiled
-        # compiler lowers a None arm of a conditional expression to a boxed
-        # None (`mojo_box_none()`), which the boxed-field `is not None` test
-        # does not see as None (its box is not a plain 0 word), so
-        # `x[1:]` / `x[::2]` took the stop path with a None node and emitted
-        # "TODO: unknown expr NoneType". `start` (above) has always been
-        # assigned this way and lowers correctly.
-        stop = None
-        if self._peek().kind not in ("RBRACKET", "COMMA", "COLON"):
-            stop = self._parse_expr(0)
+        stop = (None if self._peek().kind in ("RBRACKET", "COMMA", "COLON")
+                else self._parse_expr(0))
         step = None
         if self._peek().kind == "COLON":
             self._advance()
-            if self._peek().kind not in ("RBRACKET", "COMMA"):
-                step = self._parse_expr(0)
+            step = (None if self._peek().kind in ("RBRACKET", "COMMA")
+                    else self._parse_expr(0))
         return SliceExpr(obj=None, start=start, stop=stop, step=step)
 
     def _parse_postfix(self):
@@ -11220,7 +11195,7 @@ class Parser:
         # tree implements (see module_aliases.py). The alias keeps both
         # backends on one spelling, which is what makes their module
         # qualifiers agree.
-        module = _canonical_module_name(module)
+        module = _module_aliases.canonical_module_name(module)
         alias: str = None
         if self._is_kw("as"):
             self._advance(); alias = self._ident()
@@ -11255,7 +11230,7 @@ class Parser:
         # Resolve a public alias (`from max.gpu.host import DeviceContext`) to
         # the module this tree implements. See module_aliases.py — the same
         # table the `import` form above and both backends use.
-        module = _canonical_module_name(module)
+        module = _module_aliases.canonical_module_name(module)
         if (self._peek().kind == "NAME" and self._peek().value == "lazy"
                 and self._peek(1).kind == "KW" and self._peek(1).value == "import"):
             raise SyntaxError(

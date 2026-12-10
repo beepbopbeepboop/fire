@@ -1,4 +1,4 @@
-"""The constraint IR of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.2).
+"""The constraint IR of the whole-closure type solver (bugs/GIR_type_solver.md, 2.2).
 
 A function body is summarized as FLOWS, `term -> var`: the value of the term may
 reach the variable. Flows are flow-insensitive; statement order is ignored. The
@@ -33,7 +33,7 @@ from mojo.tsolve import sty
 class Term:
     def __init__(self, op: str, ty, var: int, name: str, args: list, kwnames: list):
         self.op: str = op          # see the module docstring
-        self.ty: sty.STy = ty      # `const`: an STy; else None (typed: an `object` field is an erased word in the compiled compiler)
+        self.ty: object = ty       # `const`: an STy; else None
         self.var: int = var        # `var`/`call`/`narrow`: a TVar id; else -1
         self.name: str = name      # see the module docstring; '' when unused
         self.args: list = args     # sub-terms
@@ -75,8 +75,7 @@ class FnSummary:
         self.ret_terms: list = []         # every term that flows into `ret` (returns and fall-off)
         self.none_shape: str = ''         # how a solved `none` return lowers (see `note_return_shape`)
         self.deco: str = ''               # '' | 'staticmethod' | 'classmethod' (4.2e)
-        self.is_cast = False              # a CAST HELPER (4.2h); `cast_ty is not None` is always true self-hosted (erased None)
-        self.cast_ty = sty.DYN            # the annotated return of a CAST HELPER, else unused (4.2h)
+        self.cast_ty = None               # the annotated return of a CAST HELPER, else None (4.2h)
         self.node = None                  # the FunctionDef, for the backend's annotation routine (4.4)
 
     def note_return_shape(self, shape: str) -> None:
@@ -157,12 +156,6 @@ class Program:
         self.pinned.append(False)
         self.var_names.append(name)
         return len(self.vars) - 1
-
-    def set_var(self, var: int, ty: sty.STy) -> None:
-        """Store a variable's solution. Called through the typed `self.prog` so the store lands in the
-        real list; `prog = self.prog` then `prog.vars[dst] = new` in `Solver.run` did not persist in the
-        compiled compiler (the variable stayed `list[bot]` and the solver never reached a fixpoint)."""
-        self.vars[var] = ty
 
     def pin(self, var: int, ty) -> None:
         self.vars[var] = ty

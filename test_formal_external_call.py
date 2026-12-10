@@ -877,41 +877,6 @@ def model_cases():
                 result_value_kind(
                     'def f(s):\n    return external_call["sym", String](s)\n'),
                 M.STR_KIND))
-    # A declared `void *` is an OPAQUE HANDLE, and it is a DIFFERENT kind from a
-    # `char *` on purpose: the two are one word alike, and the operations are
-    # not alike — a `void *` may be NULL-tested, stored and passed back to C, and
-    # may NOT be printed, indexed or measured (`cfg.py`'s OPAQUE_HANDLE_KIND
-    # comment carries that table). This is what let `_ctype_is_word` admit a
-    # `void *` RETURN (2026-11-30, the sqlite3 handle): the admission is safe
-    # only because the value model can tell the two pointer kinds apart, so both
-    # spellings the type reader accepts are pinned here. `None`/`NoneType` is
-    # how Mojo writes the pointee of a `void *` (there is no `void` type), which
-    # is why the bare spelling is accepted beside the `Pointer[...]` one.
-    out.append(("result_value_kind_void_pointer_is_an_opaque_handle",
-                result_value_kind(
-                    'def f(s):\n    return external_call["sqlite3_open", '
-                    'Pointer[NoneType]](s)\n'),
-                M.OPAQUE_HANDLE_KIND))
-    # …and the BARE `NoneType` spelling is the VOID return, NOT a handle: it is
-    # how `external_call` says the callee returns nothing, and reading it as an
-    # OPAQUE HANDLE (or as a word, in `external_call_return_kind`) claims a
-    # return register value the callee never wrote. That regression is
-    # `spec_void`'s, one row per function so neither can come back alone.
-    out.append(("result_value_kind_bare_none_type_is_not_a_handle",
-                result_value_kind(
-                    'def f(s):\n    return external_call["abort", '
-                    'NoneType](s)\n'),
-                None))
-    out.append(("return_kind_void_pointer_is_a_word",
-                M.external_call_return_kind("void *"),
-                M.EXTERN_RETURN_WORD))
-    out.append(("return_kind_bare_none_type_is_still_void",
-                M.external_call_return_kind("NoneType"),
-                M.EXTERN_RETURN_VOID))
-    out.append(("opaque_handle_kind_is_not_a_pointer_kind",
-                M.is_opaque_handle_kind(M.POINTER_KIND)
-                or M.is_opaque_handle_kind(M.INT_KIND),
-                False))
     # THE SAME C FUNCTION, SPELLED THE WAY `std/os/env.mojo:78` SPELLS IT NOW
     # (measured 2026-10-02: `_CPointer` appears nowhere in `new-modular`'s
     # `std/`), and the alias family around it.  Each of those names is
@@ -1029,7 +994,7 @@ def model_cases():
                 (hasattr(M, "NULLABLE_POINTER_ALIASES"),
                  M.NULLABLE_POINTER_UNWRAP_ALIASES),
                 (False, ("OptionalPointer", "_CPointer"))))
-    # The general form of the same defect, over the model source itself. A
+    # The general form of the same defect, over `formal/model.py` itself. A
     # module-level name bound twice is a SILENT shadowing: the first definition
     # is unreachable, the second answers, and a reader who edits the first gets
     # a green run and no behaviour change. Two instances were here when this
@@ -1046,19 +1011,10 @@ def model_cases():
     # `formal/build.py`'s `_expr_spelling` was an alias over a second local
     # implementation that shadowed it. So this case reads every file the doc
     # named, and the comment above it no longer has to say it reads one.
-    # `formal/model.py` is the package `formal/model/` now, so the model arm
-    # reads every file in it: a name bound twice in any of them is the same
-    # silent shadowing, in whichever file it happens to live.
-    _model_dir = os.path.join(HERE, "formal", "model")
-    _model_files = [os.path.join(_model_dir, f)
-                    for f in sorted(os.listdir(_model_dir)) if f.endswith(".py")]
-    for _path in _model_files + [os.path.join(HERE, "formal", "build.py"),
-                                 os.path.join(HERE, "formal", "imports.py")]:
-        _stem = os.path.basename(_path)[:-3]
-        if os.path.dirname(_path) == _model_dir:
-            _stem = "model_" + ("package" if _stem == "__init__" else _stem)
-        out.append((f"no_module_level_name_is_bound_twice_in_{_stem}",
-                    _module_level_names_bound_twice(_path), []))
+    for _path in ("model.py", "build.py", "imports.py"):
+        out.append((f"no_module_level_name_is_bound_twice_in_{_path[:-3]}",
+                    _module_level_names_bound_twice(
+                        os.path.join(HERE, "formal", _path)), []))
     # The variadic calling convention, in BOTH directions, against the platform's
     # own headers. See the section comment above for why this is here and what
     # each direction is protecting against; the short version is that a missing

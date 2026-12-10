@@ -457,58 +457,6 @@ theorem template_at_agrees {mem : Nat → UInt8} {addr : Nat}
     obtain ⟨hv, hc, he, hs⟩ := interpolation_at_agrees (hrec i hi) (hrec2 i hi2)
     exact ⟨hv, hc, he, hs⟩
 
-/-- The register-level view a constructor contract reads, for one architecture:
-    the memory, the `i`-th integer ARGUMENT word (in the ABI's order: AAPCS64
-    `x0..x3`, System V `rdi, rsi, rdx, rcx`), and the integer RESULT word
-    (`x0`, `rax`).  The constructor contracts below are stated ONCE over a view
-    and instantiated per architecture: `arm64CallView` here, `x86CallView` in
-    lib/X86.lean.  Only WHICH register carries each word differs between the
-    two; the memory facts a constructor is held to do not. -/
-structure CallView (σ : Type) where
-  mem : σ → Nat → UInt8
-  arg : σ → Nat → UInt64
-  ret : σ → UInt64
-
-def arm64CallView : CallView Arm64State where
-  mem s := s.mem
-  arg s i := match i with
-    | 0 => s.x0 | 1 => s.x1 | 2 => s.x2 | 3 => s.x3 | _ => 0
-  ret s := s.x0
-
-/-- The memory side of `mojo_interpolation_new`, over any `CallView`: the four
-    argument words, the two runs the callee reads, and the record it returns at
-    the result word.  The return-address facts are NOT here: where the return
-    address lives is part of each ABI, so `CtorReturn` (arm64) and
-    `CtorReturnX86` (x86-64) carry them. -/
-structure InterpolationNewBody {σ : Type} (V : CallView σ) (s s' : σ)
-    (value : UInt64) (expr_addr spec_addr : Nat) (i : Interpolation) : Prop where
-  arg_value : V.arg s 0 = value
-  arg_expression : (V.arg s 1).toNat = expr_addr
-  arg_conversion : V.arg s 2 = UInt64.ofNat (conversionByte i.conversion).toNat
-  arg_format_spec : (V.arg s 3).toNat = spec_addr
-  in_expression : cstringBytes_at (V.mem s) expr_addr (utf8Bytes i.expression)
-  in_format_spec : cstringBytes_at (V.mem s) spec_addr (utf8Bytes i.format_spec)
-  res : InterpolationAt (V.mem s') (V.ret s').toNat i
-
-/-- The memory side of `mojo_template_new`, over any `CallView`: the strings-pointer
-    array, the interpolations-pointer array and the count (the argument words), the
-    callee's reads of both arrays, and the `Template` it returns at the result
-    word.  As `InterpolationNewBody`, the return-address facts are the ABI's own. -/
-structure TemplateNewBody {σ : Type} (V : CallView σ) (s s' : σ)
-    (strs_addr interps_addr : Nat)
-    (strs : List String) (interps : List Interpolation) : Prop where
-  arg_strings : (V.arg s 0).toNat = strs_addr
-  arg_interps : (V.arg s 1).toNat = interps_addr
-  arg_count : V.arg s 2 = UInt64.ofNat interps.length
-  arg_strings_ok : ∀ i ≤ interps.length,
-      ∃ p : UInt64, mem_read_u64 (V.mem s) (strs_addr + 8 * i) = p ∧
-        cstringBytes_at (V.mem s) p.toNat (utf8Bytes (strs.getD i ""))
-  arg_interps_ok : ∀ i < interps.length,
-      InterpolationAt (V.mem s)
-        ((mem_read_u64 (V.mem s) (interps_addr + 8 * i)).toNat)
-        (interps.getD i (mojo_interpolation_new 0 "" Conversion.none ""))
-  res : TemplateAt (V.mem s') (V.ret s').toNat (mojo_template_new strs interps)
-
 /-- What returning from an ALLOCATING extern constructor means for the
     caller's state: the callee-saved registers, `sp` and the return address
     are as the caller left them — but memory is NOT, because the constructor
@@ -531,9 +479,15 @@ structure CtorReturn (s s' : Arm64State) : Prop where
     existential witnesses in `InterpolationAt` are for that reason), holding
     the conversion byte the model's `Conversion` denotes. -/
 structure InterpolationNewReturns (s s' : Arm64State) (value : UInt64)
-    (expr_addr spec_addr : Nat) (i : Interpolation) : Prop
-    extends InterpolationNewBody arm64CallView s s' value expr_addr spec_addr i where
+    (expr_addr spec_addr : Nat) (i : Interpolation) : Prop where
   ret : CtorReturn s s'
+  arg_value : s.x0 = value
+  arg_expression : s.x1.toNat = expr_addr
+  arg_conversion : s.x2 = UInt64.ofNat (conversionByte i.conversion).toNat
+  arg_format_spec : s.x3.toNat = spec_addr
+  in_expression : cstringBytes_at s.mem expr_addr (utf8Bytes i.expression)
+  in_format_spec : cstringBytes_at s.mem spec_addr (utf8Bytes i.format_spec)
+  res : InterpolationAt s'.mem s'.x0.toNat i
 
 /-- The `mojo_template_new` contract as a HYPOTHESIS: the caller hands the
     strings-pointer array (`x0`), the interpolations-pointer array (`x1`) and
@@ -545,9 +499,18 @@ structure InterpolationNewReturns (s s' : Arm64State) (value : UInt64)
     constructor applied to the two lists. -/
 structure TemplateNewReturns (s s' : Arm64State)
     (strs_addr interps_addr : Nat)
-    (strs : List String) (interps : List Interpolation) : Prop
-    extends TemplateNewBody arm64CallView s s' strs_addr interps_addr strs interps where
+    (strs : List String) (interps : List Interpolation) : Prop where
   ret : CtorReturn s s'
+  arg_strings : s.x0.toNat = strs_addr
+  arg_interps : s.x1.toNat = interps_addr
+  arg_count : s.x2 = UInt64.ofNat interps.length
+  arg_strings_ok : ∀ i ≤ interps.length,
+      ∃ p : UInt64, mem_read_u64 s.mem (strs_addr + 8 * i) = p ∧
+        cstringBytes_at s.mem p.toNat (utf8Bytes (strs.getD i ""))
+  arg_interps_ok : ∀ i < interps.length,
+      InterpolationAt s.mem ((mem_read_u64 s.mem (interps_addr + 8 * i)).toNat)
+        (interps.getD i (mojo_interpolation_new 0 "" Conversion.none ""))
+  res : TemplateAt s'.mem s'.x0.toNat (mojo_template_new strs interps)
 
 /-- The contract's consequence, in the `strlen_returns_len` shape: a return
     from `mojo_interpolation_new` leaves an `InterpolationAt` record at the
