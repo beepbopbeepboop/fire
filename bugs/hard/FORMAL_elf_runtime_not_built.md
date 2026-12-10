@@ -1,4 +1,4 @@
-SPLIT: FORMAL_elf_runtime_not_built-part1, FORMAL_elf_runtime_not_built-part3, FORMAL_elf_runtime_not_built-part4
+SPLIT: FORMAL_elf_runtime_not_built-part1, FORMAL_elf_runtime_not_built-part4
 # FORMAL: no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF
 
 ## Goal
