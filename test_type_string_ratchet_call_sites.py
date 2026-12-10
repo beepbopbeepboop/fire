@@ -39,6 +39,20 @@ interpolation would keep the census at 0, keep both predicates correct,
 and print a Template through `mojo_interpolation_repr`. These cases pin
 the sites directly, in both spellings.
 
+The same pin for the `type_of(x)(from_bits=v)` word arm migrated when
+the ratchet went red again at the plugin-hook comptime landing
+(97ba91b77; the gate job's own ledger entry was deleted with its fix,
+2026-12-10):
+
+  - `emit_calls._lower_call`'s from_bits arm: `_ot == 'int64_t'` became
+    `TypeLattice.is_word(_ot)`, the one spelling of the word.
+
+An `is_int_word` swap at this site would keep the census at 0 and take
+the word arm for a 4-byte `int` (casting where the lowering must fall
+through to the generic fnptr dispatch); the old `== 'int64_t'` answers
+False for a `Type` value, which the stage-4 bridge must accept. Both
+wrong choices fail one of the cases below.
+
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -48,8 +62,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import fire_compiler as fc
 import mojo.ir.types as gir_types
-from mojo.backend_gimple.emit_calls import _unknown_or_fits
+from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
 from mojo.backend_gimple.emit_infra import _mg_arm_guard, _stringify_value
 from mojo.backend_gimple.emit_resolve import _repr_value
 
@@ -166,6 +181,69 @@ def main() -> int:
     check("_repr_value(Type('MojoTStrInterpolation *'), 'interp')",
           lambda: _repr_value(_gen, _interp_ty, 'interp'),
           'mojo_interpolation_repr(interp)')
+
+    # The `type_of(x)(from_bits=v)` word arm. A fake gen answers `x_type`
+    # for `x` and a word for the bits value; the fall-through past the arm
+    # (the callee is a call, so `_lower_call` ends in `_lc_non_ident_callee`'s
+    # fnptr dispatch, which this gen catches with a sentinel) makes "no arm
+    # taken" a return value rather than a crash. The arm's predicate choice is
+    # observable in what comes back: the word arm casts, the fall-through does
+    # not.
+    class _BitsGen:
+        def __init__(self, x_type):
+            self._x_type = x_type
+            self.casts = []
+
+        def _locally_binds_name(self, _name):
+            return False
+
+        def _lower_dealloc_thin_allocation(self, _node):
+            # `_lower_call` asks every gen about thin-allocation deallocs
+            # before its arms; this callee is not one.
+            return None
+
+        def _maybe_lower_mlir_op(self, _node):
+            # Same for the MLIR-op route: `type_of(...)` is not one.
+            return None
+
+        def lower_expr(self, node):
+            if isinstance(node, fc.CallExpr):
+                # The inner `type_of(...)` call, lowered only on the
+                # fall-through past the from_bits arm.
+                return 'int', 'inner'
+            if getattr(node, 'name', None) == 'x':
+                return self._x_type, 'x'
+            return 'int64_t', 'b'  # the from_bits value
+
+        def _cast(self, t, v):
+            self.casts.append((t, v))
+            return '(%s)(%s)' % (t, v)
+
+        def _lower_fnptr_call_value(self, _t, _v, _node, _ret):
+            return 'FNPTR', 'FNPTR'
+
+    def _bits_node():
+        return fc.CallExpr(
+            func=fc.CallExpr(func=fc.IdentExpr(name='type_of'),
+                             args=[fc.IdentExpr(name='x')]),
+            kwargs=[('from_bits', fc.IdentExpr(name='b'))])
+
+    _gen_w = _BitsGen('int64_t')
+    check("type_of(x)(from_bits=b), x int64_t -> the word arm casts",
+          lambda: _lower_call(_gen_w, _bits_node()), ('int64_t', '(int64_t)(b)'))
+    check("the word arm cast the bits value once",
+          lambda: _gen_w.casts, [('int64_t', 'b')])
+    # The stage-4 bridge: a `Type` value for x takes the arm too (the old
+    # `== 'int64_t'` answered False for it, dropping the bits value).
+    _gen_t = _BitsGen(gir_types.I64)
+    check("type_of(x)(from_bits=b), x Type(I64) -> the word arm casts",
+          lambda: _lower_call(_gen_t, _bits_node())[0], gir_types.I64)
+    # 'int' is NOT the word: no arm, the call falls through to the generic
+    # fnptr dispatch and casts nothing (an is_int_word swap would cast here).
+    _gen_i = _BitsGen('int')
+    check("type_of(x)(from_bits=b), x int -> no word arm",
+          lambda: _lower_call(_gen_i, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the fall-through casts nothing", lambda: _gen_i.casts, [])
 
     for b in bad:
         print('  FAIL  ' + b)

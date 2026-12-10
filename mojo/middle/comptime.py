@@ -364,6 +364,12 @@ _DTYPE_TYPE_NAMES = {
 #: than becoming a false one.
 _KNOWN_DTYPE_NAMES = _DTYPE_INTEGRAL | _DTYPE_FLOATING | _DTYPE_BOOL
 
+#: Dtype names whose width is the platform's default integer width: `int` and
+#: `uint` are the platform-width aliases, `index` is the platform index type.
+#: One table, so a caller asks this vocabulary instead of re-spelling the
+#: names (test_type_string_ratchet.py counts literal spellings in type tests).
+_PLATFORM_WIDTH_DTYPES = frozenset({'int', 'uint', 'index'})
+
 
 def _dtype_name_from_value(v):
     """Normalize a bound DType value to a lowercase dtype name, or None."""
@@ -426,9 +432,10 @@ def _bit_width_of_index(index, bindings):
         _name = _dtype_spelling_name(getattr(index, 'member', ''))
     elif DottedLiteral is not None and isinstance(index, DottedLiteral):
         _name = _dtype_spelling_name(getattr(index, 'path', ''))
-    if _name is None or _name == 'bool' or _name not in _KNOWN_DTYPE_NAMES:
+    if (_name is None or _name not in _KNOWN_DTYPE_NAMES
+            or _eval_dtype_predicate(_name, 'is_bool')):
         return None
-    if _name in ('int', 'uint', 'index'):
+    if _name in _PLATFORM_WIDTH_DTYPES:
         return 64
     _m = re.search(r'\d+', _name)
     return int(_m.group(0)) if _m else None

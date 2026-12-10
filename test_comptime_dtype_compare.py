@@ -16,6 +16,11 @@ was emitted and gcc rejected it (`(val.to_bits() & 0x7F)` on a float):
    spells the parameter as the scalar name `Float32`, which was unbound.
 
 These tests pin the evaluator for every binding spelling the codegen uses.
+
+The `bit_width_of[T]()` width fold (std/math expm1's `<= 32` gate) reads
+the same dtype-name vocabulary, so it is pinned here too — including the
+bool decline and the platform-width aliases the type-string ratchet fix
+(2026-12-10) moved into `_eval_dtype_predicate` / `_PLATFORM_WIDTH_DTYPES`.
 """
 
 import os
@@ -102,6 +107,41 @@ def test_non_dtype_enum_compare_is_unchanged():
     # it is not a DType, so no name normalization applies to it.
     assert ce.compare_op('==', ('.', 'float32'), 'float32') is False
     assert ce.compare_op('==', 'abc', 'abc') is True
+
+
+def test_bit_width_of_folds_the_dtype_name_width():
+    # `bit_width_of[T]()` (std/sys/info.mojo, read in comptime conditions like
+    # std/math expm1's `bit_width_of[dtype]() <= 32`) folds to the dtype name's
+    # first number, for every spelling a bracket parameter takes.
+    assert ce.eval_const(_cond('bit_width_of[Float64]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[Int8]()'), {}, None) == 8
+    assert ce.eval_const(_cond('bit_width_of[DType.float32]()'), {}, None) == 32
+    assert ce.eval_const(_cond('bit_width_of[float8_e4m3fn]()'), {}, None) == 8
+    assert ce.eval_const(_cond('bit_width_of[.float64]()'), {}, None) == 64
+
+
+def test_bit_width_of_platform_width_and_declines():
+    # The platform-width spellings answer the host's default integer width
+    # (`_PLATFORM_WIDTH_DTYPES`, the one table the ratchet fix named); `bool`
+    # DECLINES (its element width is a storage question this table does not
+    # answer, asked via `_eval_dtype_predicate`); an unknown spelling declines
+    # rather than fabricating a number. A decline leaves a condition UNFOLDED
+    # (None) — never a guessed branch, which is what selects a wrong std arm.
+    assert ce.eval_const(_cond('bit_width_of[Int]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[UInt]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[Index]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[Bool]()'), {}, None) is None
+    assert ce.eval_const(_cond('bit_width_of[NotAType]()'), {}, None) is None
+    assert _fold('bit_width_of[Float64]() <= 32', {}) is False
+    assert _fold('bit_width_of[Int8]() <= 32', {}) is True
+    assert _fold('bit_width_of[Bool]() <= 32', {}) is None
+
+
+def test_bit_width_of_bound_dtype_parameter_folds():
+    # A `dtype: DType` parameter bound in the instance's comptime values.
+    assert ce.eval_const(_cond('bit_width_of[dtype]()'),
+                         {'dtype': 'DType.float64'}, None) == 64
+    assert _fold('bit_width_of[dtype]() <= 32', {'dtype': 'DType.float32'}) is True
 
 
 if __name__ == '__main__':
