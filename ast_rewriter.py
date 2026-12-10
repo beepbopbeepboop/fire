@@ -444,6 +444,10 @@ class TrieNode:
         self.edge_paths: dict[str, object] = {} # str key -> path (list of field names), to re-check against a term
         self.gpath: dict[str, object] = {}      # '.'-joined path -> path, one entry per DISTINCT path of this node's edges
         self.wild = None     # TrieNode, if any rule has a wildcard at this position
+        # Whether `wild` is set. `wild is None` is NOT usable self-hosted: the field holds an erased None
+        # word that the compiled `is None` test never matches, so build_trie never allocated the wildcard
+        # child and walked into the None box (the startup crash in _list_raw_push).
+        self.has_wild = False
         self.rules = []
         # Root only, set by build_trie: True when every edge is a node-TYPE test on the term itself
         # (`|TYPE:<code>`) and there is no wildcard and no rule at the root, so a term whose type
@@ -613,8 +617,9 @@ def build_trie(rules: list):
             kind = _as_str(discs[_di][1])
             value = _as_str(discs[_di][2])
             if kind == 'WILD':
-                if node.wild is None:
+                if not node.has_wild:
                     node.wild = TrieNode()
+                    node.has_wild = True
                 node = node.wild
             else:
                 # Inlined `_edge_key`/`_token_str`, not a call: passing
@@ -644,7 +649,7 @@ def build_trie(rules: list):
                     node.edge_paths[key] = path
                 node = node.edges[key]
         node.rules.append(rule)
-    _only = root.wild is None and len(root.rules) == 0 and len(root.edges) > 0
+    _only = (not root.has_wild) and len(root.rules) == 0 and len(root.edges) > 0
     # Untyped list and `_as_str` keys: a typed `list[int]` local plus a raw dict-key iteration crashes
     # in `_list_raw_push` once self-hosted (every program died at startup in this loop).
     _codes = []
@@ -724,7 +729,7 @@ def candidate_rules(term, trie):
                         nxt.append(child)
                         if len(child.rules) > 0:
                             found = found + child.rules
-            if node.wild is not None:
+            if node.has_wild:
                 nxt.append(node.wild)
                 if len(node.wild.rules) > 0:
                     found = found + node.wild.rules
