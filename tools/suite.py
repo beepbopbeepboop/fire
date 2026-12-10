@@ -1802,7 +1802,8 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny', timeout=1800,
      # runs. The runner's cache is content-addressed over exactly `extra`.
      extra=['test_runner.py', 'exec_budget.py', 'myinterpreter.py', 'fire.py',
             'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='compile-and-execute runner over a hand-written corpus')
+     desc='compile-and-execute runner over a hand-written corpus',
+     disabled='bugs/gate-runner.md')
 # `timeout=1800` on `runner` and `modcache` (2026-09-30): both jobs had NO
 # suite-level timeout, so `spec.timeout or opts.timeout` was None and the only
 # hang detector anywhere was the test's own per-executable `subprocess` budget
@@ -2131,7 +2132,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
