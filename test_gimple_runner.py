@@ -17283,6 +17283,35 @@ def main():
     print(kept[0] + "|" + kept[1])
 """, "a|a\n")
 
+    # The float spellings `Double` and `Float` were absent from the scalar
+    # type table (`mojo/middle/types.py::_TYPE_MAP`), so they resolved to the
+    # int64 word: a `List[Double]` filled only from a callee read its doubles
+    # back as integer bit patterns (`9225623836668461056` is 2.5's bits), and
+    # scalar `Double` arithmetic was integer arithmetic (`2.5 * 2.0` printed
+    # 4). `Float64`/`Float32`/`float` were always correct.
+    test_gimple_stdout("gimple_list_double_elem_callee_filled", """\
+def fill(k: List[Double]):
+    k.append(2.5)
+
+def main():
+    var ds: List[Double] = []
+    fill(ds)
+    fill(ds)
+    print(ds[0] + ds[1])
+""", "5.0\n")
+
+    test_gimple_stdout("gimple_scalar_double_and_float_are_floats", """\
+def half(x: Double) -> Double:
+    return x / 2.0
+
+def main():
+    var a: Double = 2.5
+    print(a * 2.0)
+    print(half(a))
+    var f: Float = 3.0
+    print(f + 0.5)
+""", "5.0\n1.25\n3.5\n")
+
     test_gimple_matches_cpython("gimple_python_unpack_length_raises_value_error", """\
 def pair(text):
     try:
