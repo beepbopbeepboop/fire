@@ -20,8 +20,7 @@ either did the right thing or produced something that looked fine:
      is the module `relpkg._helper` and binds `relpkg__helper_twice_…`
      (`formal/build.py`'s `own_module_identity`). The probe defect is fixed
      (`tools/formal_sweep.py`'s `_exports` never normalises, and its static arm
-     compares the Mach-O name the image stores to the trie as it stands), and
-     the end-to-end fixture that reproduced it lives
+     uses `_macho_symbol`), and the end-to-end fixture that reproduced it lives
      in `test_formal_sweep.py::TestDyldProbe`
      (`test_a_bind_name_that_itself_begins_with_an_underscore_resolves`), on
      the shape where a relative import's prefix does begin with an underscore.

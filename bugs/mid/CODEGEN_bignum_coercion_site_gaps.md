@@ -1,5 +1,3 @@
-SPLIT: CODEGEN_bignum_coercion_site_gaps-part1, CODEGEN_bignum_coercion_site_gaps-part2, CODEGEN_bignum_coercion_site_gaps-part3
-
 # CODEGEN: the bignum coercion sites — `chr` never checks its bound and `range(2**100)` does not answer at all (the item-4 sweep of the arbitrary-precision plan)
 
 Status: PARTIAL (2026-12-08) — see the Status section at the end. Measured 2026-12-07 on master while executing the coercion-

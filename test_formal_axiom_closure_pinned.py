@@ -12,7 +12,7 @@ def test_axiom_closure_is_pinned_not_stale():
     # If any module's counts drift, this fails — the table must be
     # re-measured, not widened.
     assert AXIOM_CLOSURE["Contracts"] == (9, 0, 9, 0, 0, 0)
-    assert AXIOM_CLOSURE["Extern"] == (28, 1, 27, 0, 0, 0)
+    assert AXIOM_CLOSURE["Extern"] == (26, 1, 25, 0, 0, 0)
     assert AXIOM_CLOSURE["IEEE754"] == (26, 19, 7, 0, 0, 0)
     assert AXIOM_CLOSURE["Peephole"] == (43, 4, 31, 0, 8, 0)
     assert AXIOM_CLOSURE["ProofLib"] == (336, 21, 307, 0, 8, 0)

@@ -130,38 +130,39 @@ def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
     the `_actual_types` record, which is where a word var's boxed
     `char *` / raw `char` byte is written down — are consulted whenever
     they are known, not only for a word-typed value."""
+    _TL = gimple_ctypes.TypeLattice
     _decl = ''
     _actual = ''
     if vname:
         _decl = _as_str(_elem_name(gen.var_types.get(_as_str(vname))) or '')
         _actual = _as_str(gen._actual_types.get(_as_str(vname)) or '')
     for _t in (vtype, _decl, _actual):
-        if _t and gimple_ctypes.TypeLattice.is_bytes(_t):
+        if _t and _TL.is_bytes(_t):
             return 'word', 's'
-        if (_t and (gimple_ctypes.TypeLattice.is_list(_t) or gimple_ctypes.TypeLattice.is_dict(_t) or gimple_ctypes.TypeLattice.is_set(_t))):
+        if (_t and (_TL.is_list(_t) or _TL.is_dict(_t) or _TL.is_set(_t))):
             return 'word', 'l'
     # A string value: a `char *` by lowered, declared or actual type
     # alike, or a raw `char` byte (only string indexing produces that
     # C type, and `_cast_for_list`'s str arm turns the byte back into
     # the 1-character string it came from).
-    if (gimple_ctypes.TypeLattice.is_cstr(vtype) or gimple_ctypes.TypeLattice.is_cstr(_decl) or gimple_ctypes.TypeLattice.is_cstr(_actual)
-            or gimple_ctypes.TypeLattice.is_char(vtype) or gimple_ctypes.TypeLattice.is_char(_actual)):
+    if (_TL.is_cstr(vtype) or _TL.is_cstr(_decl) or _TL.is_cstr(_actual)
+            or _TL.is_char(vtype) or _TL.is_char(_actual)):
         return 'str', 'p'
     # A bool is the 0/1 word an int is; only its `_Bool` type separates
     # them, so it takes the word path and `_cast_for_list` boxes it for
     # `mojo_list_set_word` to stamp 'b'.
-    if gimple_ctypes.TypeLattice.is_bool(vtype) or gimple_ctypes.TypeLattice.is_bool(_decl) or gimple_ctypes.TypeLattice.is_bool(_actual):
+    if _TL.is_bool(vtype) or _TL.is_bool(_decl) or _TL.is_bool(_actual):
         return 'word', 'b'
-    if gimple_ctypes.TypeLattice.is_float(vtype) or gimple_ctypes.TypeLattice.is_float(_decl) or gimple_ctypes.TypeLattice.is_float(_actual):
+    if _TL.is_float(vtype) or _TL.is_float(_decl) or _TL.is_float(_actual):
         return 'double', 'd'
-    if gimple_ctypes.TypeLattice.is_int(vtype) or gimple_ctypes.TypeLattice.is_int(_decl) or gimple_ctypes.TypeLattice.is_int(_actual):
+    if _TL.is_int(vtype) or _TL.is_int(_decl) or _TL.is_int(_actual):
         # The untyped word (`int64_t`) is an int only when nothing says
         # it may carry a box: a may-be-box word (a generator's loop
         # variable, a heterogeneous slot read) holds its kind in the
         # box, and the int cast would truncate a boxed double before
         # the store could stamp 'd'. Those take the raw word instead.
         _vn = _as_str(vname)
-        if (gimple_ctypes.TypeLattice.is_word(vtype) and _vn and gen._word_may_be_box(_vn)
+        if (_TL.is_word(vtype) and _vn and gen._word_may_be_box(_vn)
                 and not gen._word_is_int_word(_vn)):
             return 'word', ''
         return 'int', 'i'
@@ -171,7 +172,7 @@ def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
     # one exception: `_word_slot_store` classifies it 'i' (no registry
     # owns it), so its byte is known even though its setter is 'word'.
     for _t in (vtype, _decl, _actual):
-        if _t and gimple_ctypes.TypeLattice.ends_in_star(_t) and not gimple_ctypes.TypeLattice.is_voidp(_t):
+        if _t and _TL.ends_in_star(_t) and not _TL.is_voidp(_t):
             return 'word', 'i'
     return 'word', ''
 
@@ -1647,61 +1648,6 @@ def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
 
 
 def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
-    # `self = <value>` inside a constructor is a WHOLE-VALUE reinitialization
-    # of the `out self` parameter, not a rebinding of one local to another
-    # object. `self` is a `StructName *` parameter here, so the ordinary
-    # local-assignment path emitted `self = <new struct>;` — the caller's
-    # object was never touched and every later field read saw its original
-    # (zeroed) storage. Measured on master (2026-12-09) with three programs
-    # real Mojo answers `7` to and this compiler answered `0` to (pinned by
-    # test_self_assign_in_init.py): a construction (`self = A()`), a copy
-    # ctor (`self = copy` with `copy: Self`), and a local of the receiver's
-    # own type (`var t = P(); ...; self = t` — the std/utils/index.mojo:231
-    # spelling). Mojo's `self` is a reference in every method, so a
-    # same-struct assignment writes THROUGH it. Scoped to `__init__` because
-    # that is where the stdlib spells a receiver store this way, AND to a
-    # parameter the source declares `out self`: a Python-family class's
-    # `__init__(self, ...)` has a plain (no-convention) self, where `self =
-    # ...` IS an ordinary local rebinding (measured 2026-12-09: without the
-    # conv check, `class Foo: def __init__(self, v): self = Foo()` flipped
-    # from rebind to pointee-copy).
-    _cur_fn = getattr(gen, '_current_func_node', None)
-    if (isinstance(node.target, gimple_ctypes.IdentExpr)
-            and _as_str(node.target.name) == 'self'
-            and '__init__' in _as_str(gen.current_func_name or '')
-            and _cur_fn is not None
-            and _as_str((getattr(_cur_fn, 'param_convs', None)
-                         or {}).get('self') or '') == 'out'
-            and gimple_ctypes.TypeLattice.ends_in_star(
-                gen.var_types.get('self'))):
-        # `var_types` holds interned `Type` objects (stage 4); every text
-        # edge reads the spelling through `_elem_name` (mojo/middle/types.py).
-        _self_t = _elem_name(gen.var_types['self'])
-        _val = getattr(node, 'value', None)
-        _is_ctor = isinstance(_val, gimple_ctypes.CallExpr)
-        if not _is_ctor and isinstance(_val, gimple_ctypes.IdentExpr):
-            # A local or parameter already typed as this struct (`self =
-            # other` with `other: Self`) is a value copy too. (An older base
-            # also missed a local whose DECLARED C type eroded to `int64_t`
-            # — the `var t = Self()` shape; master's VarDecl declares such a
-            # local as the struct pointer, so it is recognized here.)
-            _vt = _elem_name(gen.var_types.get(_as_str(_val.name)) or '')
-            _va = gen._get_actual_type(_vt, _as_str(_val.name))
-            _is_ctor = (_vt == _self_t or _as_str(_va) == _self_t)
-        if _is_ctor:
-            _rv_t, _rv_v = gen.lower_expr(node.value)
-            # The erased constructor call's own result is recorded as
-            # `int64_t` (its value is the struct pointer, boxed) — coerce it
-            # to the self type, exactly the cast the ordinary local-
-            # assignment path used, and then copy the pointee instead of
-            # rebinding the parameter. `_ensure_local` copies the `self`
-            # pointer into a register temp (GIMPLE wants registers on the
-            # RHS), and the copy through IT reaches the caller's object.
-            _dst = gen._ensure_local(_self_t, 'self')
-            _sv = gen._new_temp(_self_t)
-            gen._safe_coerce_emit(_as_str(_rv_t), _self_t, _rv_v, _sv)
-            gen._emit(f'  *{_dst} = *{_sv};')
-            return
     if _lower_out_param_store(gen, node):
         return
     # `globals()[key] = value` at module scope: a store through the module's

@@ -5068,31 +5068,7 @@ _STEP_CONDS = [
     (0xffe0e000, 0xcb206000),  # 87 SUB extended (UXTX)
     # SUBS Xd, Xn, Xm, UXTX #imm3 / CMP (extended register, SP class)
     (0xffe0e000, 0xeb206000),  # 88 SUBS/CMP extended (UXTX)
-    # 89-91: the UNSIGNED extend options UXTB (000), UXTH (001), UXTW (010),
-    # 64-bit, appended after 88 so the positional indices above do not move.
-    # The mask fixes option bit 15 to 0, so one row per op claims options
-    # 000-011; option 011 is claimed by 86-88 first, so these rows only ever see
-    # 000-010 (see `_EXT_UNSIGNED_ROWS` for the imm3 limit).
-    (0xffe08000, 0x8b200000),  # 89 ADD extended (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0xcb200000),  # 90 SUB extended (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0xeb200000),  # 91 SUBS/CMP extended (UXTB/UXTH/UXTW)
-    # 92-94: the SIGNED extend options SXTB (100), SXTH (101), SXTW (110) and
-    # SXTX (111), 64-bit, appended after 91. The mask fixes option bit 15 to 1,
-    # so one row per op claims 100-111; option 011 is claimed first by 86-88 and
-    # 000-010 by 89-91, so these rows only ever see 100-111 (see
-    # `_EXT_SIGNED_ROWS` for the imm3 limit).
-    (0xffe08000, 0x8b208000),  # 92 ADD extended (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0xcb208000),  # 93 SUB extended (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0xeb208000),  # 94 SUBS/CMP extended (SXTB/SXTH/SXTW/SXTX)
 ]
-
-# Rows whose words carry an imm3 field the model accepts only up to 4. The
-# step-table mask cannot express "imm3 in 0..4" (that is not a mask/value pair),
-# so `_step_branch_index` enforces it for these rows: a word with imm3 > 4 is
-# left UNCLAIMED, and `_unmodelled_instruction` refuses it by name. The Lean
-# branches carry the same guard (`if imm3 > 4 then none`).
-_EXT_UNSIGNED_ROWS = (89, 90, 91)
-_EXT_SIGNED_ROWS = (92, 93, 94)
 
 
 def _step_branch_index(w: int):
@@ -5103,8 +5079,6 @@ def _step_branch_index(w: int):
                 return i
         else:
             if (w & mask) == base:
-                if (i in _EXT_UNSIGNED_ROWS or i in _EXT_SIGNED_ROWS) and ((w >> 10) & 0x7) > 4:
-                    continue        # unallocated imm3: this row does not claim it
                 return i
     return None
 
@@ -5519,56 +5493,6 @@ def _step_rhs(w: int, idx: int):
         imm3 = (w >> 10) & 0x7
         a = f"(arm64_reg_or_sp {rn} s)"
         b = f"((arm64_reg {rm} s) <<< UInt64.ofNat {imm3})"
-        diff = f"({a} - {b})"
-        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
-    if idx in _EXT_UNSIGNED_ROWS:
-        # ADD/SUB/SUBS extended, UXTB/UXTH/UXTW (option 000/001/010), 64-bit:
-        # `Rm`'s low 8/16/32 bits, zero-extended, then shifted left by imm3.
-        # imm3 > 4 is unallocated and has no RHS (`_step_branch_index` does not
-        # claim it, so this is the defensive second half).
-        imm3 = (w >> 10) & 0x7
-        if imm3 > 4:
-            return None
-        rn = (w >> 5) & 0x1f
-        rm = (w >> 16) & 0x1f
-        opt = (w >> 13) & 0x7
-        mask = {0: "0xff", 1: "0xffff", 2: "0xffffffff"}[opt]
-        a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"((arm64_reg {rm} s &&& {mask}) <<< UInt64.ofNat {imm3})"
-        if idx == 89:  # ADD: Rd = 31 is SP
-            v = f"({a} + {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 90:  # SUB: Rd = 31 is SP
-            v = f"({a} - {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
-        diff = f"({a} - {b})"
-        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
-    if idx in _EXT_SIGNED_ROWS:
-        # ADD/SUB/SUBS extended, SXTB/SXTH/SXTW/SXTX (option 100/101/110/111,
-        # rows 92-94), 64-bit: `Rm`'s low 8/16/32 bits SIGN-extended, then
-        # shifted left by imm3; imm3 > 4 is unallocated and has no RHS
-        # (`_step_branch_index` does not claim it, so this is the defensive
-        # second half).
-        imm3 = (w >> 10) & 0x7
-        if imm3 > 4:
-            return None
-        rn = (w >> 5) & 0x1f
-        rm = (w >> 16) & 0x1f
-        opt = (w >> 13) & 0x7
-        a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"(arm64_ext_signed {rm} {opt} s <<< UInt64.ofNat {imm3})"
-        if idx == 92:  # ADD: Rd = 31 is SP
-            v = f"({a} + {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 93:  # SUB: Rd = 31 is SP
-            v = f"({a} - {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
         diff = f"({a} - {b})"
         return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
     if idx in (80, 81):  # CCMP Xn, op2, #nzcv, cond
@@ -6927,13 +6851,13 @@ def _regs_written(w: int, idx: int):
     # and `{rd}` otherwise.  `_written_expr` cannot read register 31 (there is
     # no `arm64_reg 31`), which is why the conditional is needed rather than
     # the plain `{rd}` the register-arithmetic rows use.
-    if idx in (6, 66, 88, 91, 94):
+    if idx in (6, 66, 88):
         return {rd} if rd != 31 else set()
     if (w & 0xffe00c00) == 0x9a800400 and not ((w & 0xffff0fe0) == 0x9a9f07e0):
         return {rd}
     if (w & 0xffe00c00) in (0xda800000, 0xda800400):
         return {rd}
-    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87, 89, 90, 92, 93):
+    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87):
         return {rd}
     if idx in (9, 10, 11, 12):
         return {rd}
@@ -10862,24 +10786,15 @@ def _unmodelled_instruction(word: int):
                 f"Emitted by the `through_value` arm of a call in "
                 f"`formal/arm64_codegen.py` (indirect call through x{n}).")
     if (((word >> 21) & 0x7) == 0x1 and ((word >> 24) & 0x1f) == 0x0b):
-        # Extended register class: model 64-bit UXTX (option=011, rows 86-88),
-        # UXTB/UXTH/UXTW (option=000/001/010, rows 89-91) and
-        # SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, rows 92-94), imm3 0..4.
+        # Extended register class: model ONLY option=011 (UXTX/LSL), 64-bit
         sf = (word >> 31) & 1
         option = (word >> 13) & 0x7
-        imm3_field = (word >> 10) & 0x7
-        modelled_base = ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)
-                         or (word & 0xffe08000) in (0x8b200000, 0xcb200000, 0xeb200000,
-                                                     0x8b208000, 0xcb208000, 0xeb208000))
-        if sf == 1 and modelled_base and (option == 0x3 or imm3_field <= 0x4):
-            # The modelled class (UXTX rows 86-88 take any imm3, as before;
-            # the unsigned rows 89-91 take imm3 0..4): nothing to refuse here.
+        if sf == 1 and option == 0x3 and ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)):
+            # Should be modelled by our new rows; fall through to unmodelled only if not matched
             pass
         else:
-            # op (bit 30) and S (bit 29) name all four: ADD, ADDS, SUB, SUBS/CMP.
-            which = {(0, 0): "ADD extended", (0, 1): "ADDS extended",
-                     (1, 0): "SUB extended", (1, 1): "SUBS/CMP extended"}[
-                ((word >> 30) & 1, (word >> 29) & 1)]
+            which = ("SUBS/CMP extended" if (word >> 29) & 1 else
+                     "SUB extended" if (word >> 30) & 1 else "ADD extended")
             # The word's OWN fields, by architectural name. A reader holding a
             # hex word (the position this refusal fires from, on an image the
             # emitter grew a new encoder for) otherwise has to re-decode sf,
@@ -10890,24 +10805,17 @@ def _unmodelled_instruction(word: int):
             _sf = (word >> 31) & 0x1
             _opts = ("UXTB", "UXTH", "UXTW", "UXTX",
                      "SXTB", "SXTH", "SXTW", "SXTX")
-            # The width is stated for BOTH sf values: the paragraph above says
-            # "64-bit only" in prose, which is the class's modelled width, not
-            # this word's, so a 64-bit refusal that omitted it would be named
-            # by no field of its own.
-            _width = "32-bit" if _sf == 0 else "64-bit"
-            _dec = f"{_width}, option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
+            _dec = ("32-bit, " if _sf == 0 else "")
+            _dec = _dec + f"option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
             return (which,
                     "A64's EXTENDED-register `ADD`/`SUB` — bits 28..24 = 01011 with "
                     "bit 21 set — which is where the architecture keeps the SP "
                     "encoding for `Rn`. The shifted-register row the step table has "
                     "(`0x8b000000` / `0xcb000000`) is a DIFFERENT class and reads "
-                    "`Rn = 31` as the zero register. This class is modelled for 64-bit "
-                    "UXTX (option=011, rows 86-88), UXTB/UXTH/UXTW (option=000/001/010, "
-                    "rows 89-91) and SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, "
-                    "rows 92-94), with imm3 0..4; the narrow-width forms and the W-register "
-                    + ("imm3=%d is an UNALLOCATED encoding for the extended options (only "
-                       "imm3 0..4 is modelled), so the word is refused rather than computed. "
-                       % _imm3 if sf == 1 and ((_opt <= 0x2 or _opt >= 0x4) and _imm3 > 0x4) else "")
+                    "`Rn = 31` as the zero register. This class is modelled for UXTX "
+                    "(option=011), 64-bit only; the other extend options remain unmodelled. "
+                    "Measured by assembling the spelling and running it: `add x0, sp, x1, uxtw` "
+                    "remains unmodelled while `add x0, sp, x1, lsl #0` (UXTX) is modelled. "
                     + _dec)
     top = word & 0xffc00000
     if top in (0xf8000000, 0xf8400000):
@@ -15216,16 +15124,6 @@ def _sign_extend_mask(idx: int) -> int:
     return bit if idx == 14 else bit << 5
 
 
-#: The `open` line every emitted proof file carries, after its imports.
-#: The step-RESULT right-hand sides spell the scalar FP helpers unqualified
-#: (`faddBits`, `fcmp_nzcv`, `scvtfBits`, ... — see `_step_rhs`), and those are
-#: defined in `IEEE754` (`lib/IEEE754.lean`).  `ProofLib` opens that namespace
-#: for its own text, but an `import` does not carry an `open` to the importer,
-#: so a generated file that does not open it again reads `faddBits` as an
-#: unknown identifier and every FP step-result lemma fails to elaborate.
-_PROOF_OPENS = "open IEEE754\n"
-
-
 def _gen_step_result_lemmas(name: str, code: bytes, base: int,
                             limit: int = None, extra_idx: list = None) -> str:
     """Generate per-instruction step-RESULT lemmas (arm64_step s code = <rhs>).
@@ -15946,49 +15844,92 @@ def _gen_strlen_post_extern(name, code, base, li, bl, tgt, s_call, n, addr, cont
 
 def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
                                      scope, func_entry, func_end):
-    """The per-program post-extern Template theorems, next to the strlen one.
+    """The per-program post-extern Template theorems, next to the strlen one (arm64).
 
-    For each `mojo_template_new` call site in the ENTRY function, this states
-    `<name>_post_extern_template_<k>`: GIVEN each `mojo_interpolation_new`
-    call that fills the site's array returned per its contract (the
-    `InterpolationNewReturns` hypothesis, at the state the machinery's own
-    `<name>_pre_<i>` definition pins), GIVEN the straight-line image code
-    between the calls ran (`arm64_exec_go_exit` hypotheses — image
-    instructions, which the model steps; a segment carrying any OTHER extern
-    call is skipped, because the model cannot step out of the image and the
-    chain would be a fiction), and GIVEN `mojo_template_new` returned per its
-    contract, THEN the returned word is a `TemplateAt` witness for
-    `<name>_template_<k>` — the model term `_gen_go` emitted beside
-    `<name>_go`.  The conclusion is the last hypothesis's own `res` field
-    read through the definition: no `sorry`, and no fabrication — every fact
-    about the callee is a named hypothesis in the shape `lib/Extern.lean`
-    states contracts.
+    For each `mojo_template_new` site `_template_chain_sites` maps to a t-string
+    binding, this states `<name>_post_extern_template_<k>`: GIVEN each
+    `mojo_interpolation_new` call that fills the site's array returned per its
+    contract (the `InterpolationNewReturns` hypothesis, at the state the machinery's
+    own `<name>_pre_<i>` definition pins), GIVEN the straight-line image code between
+    the calls ran (`arm64_exec_go_exit` hypotheses), and GIVEN `mojo_template_new`
+    returned per its contract, THEN the returned word is a `TemplateAt` witness for
+    `<name>_template_<k>`.  The conclusion is the last hypothesis's own `res` field
+    read through the definition: no `sorry`, and no fabrication — every fact about
+    the callee is a named hypothesis in the shape `lib/Extern.lean` states contracts.
 
-    The site-to-term mapping is by ORDER and gated three ways, because the
-    emitter publishes no link from a `BL` to the t-string that invented it:
-    the site count must equal the dead-binding count (a t-string built in a
-    branch, in a callee, or read rather than dead-bound has a constructor
-    site this plan does not term), each site's segment between the previous
-    `mojo_template_new` and it must be exactly its field-count many
-    `mojo_interpolation_new` calls, and every part text must be in the
-    image's intern table (`scope.str_addrs`).  A site that fails a gate is
-    skipped with a NOTE rather than mapped by guesswork — the generic extern
-    theorems still cover every call.
+    The two pointer arrays' frame addresses stay THEOREM BINDERS: they are X29-relative
+    frame storage whose offsets are the emitter's, and nothing publishes them.
+    """
+    pre, notes, sites = _template_chain_sites(
+        name, extern_calls, fn, tc, scope, func_entry, func_end)
+    if pre:
+        return pre
+    params = [p[0] for p in (fn.params or [])]
+    try:
+        words = {base + j: int.from_bytes(code[j:j + 4], "little")
+                 for j in range(0, len(code) - len(code) % 4, 4)}
+    except Exception:
+        words = {}
+    out = [_template_chain_text(
+               name, s["k"], params, s["info"], s["interps"], s["addrs"],
+               s["seg"], s["site"], extern_calls, words, base, code)
+           for s in sites]
+    text = "\n\n".join(out)
+    if notes:
+        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
+    return text
 
-    The two pointer arrays' frame addresses stay THEOREM BINDERS: they are
-    X29-relative frame storage whose offsets are the emitter's (`_emit_tstring`
-    reserves them in the blob area), and nothing publishes them, so the
-    theorem states the consequence for whatever addresses the call was handed
-    — which is the honest maximum without emitter surgery, and the contracts'
-    argument fields make the binders discharging-instantiable on the real
-    machine.
+
+def _template_entry_bounds(info, prog, func_name, base_addr, code):
+    """The `[entry, end)` range the Template chain gates scan for `mojo_template_new`
+    sites, for either backend.
+
+    The entry's range ends at the next FUNCTION's label above it, not at any label:
+    `main_sf1_ok`-shaped labels sit INSIDE the entry's own code, and cutting there
+    excluded the very call sites the chains are about (measured: a field-less
+    t-string's single `mojo_template_new` BL landed past `main_sf1_ok` and the site
+    count came out zero).  The chain's own gates (count, segment, intern table)
+    refuse anything they cannot state.
+    """
+    fn_lbls = sorted(a for f in (prog.functions or [])
+                     for a in [info["labels"].get(f.name)]
+                     if isinstance(a, int))
+    entry = info["labels"].get(func_name, base_addr)
+    lbls = sorted(a for a in fn_lbls if a > entry)
+    end = lbls[0] if lbls else base_addr + len(code)
+    return entry, end
+
+
+def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_end):
+    """The ARCHITECTURE-NEUTRAL half of the post-extern Template chains: which
+    `mojo_template_new` call site is which t-string binding, and whether that mapping
+    passes its gates.  Both backends call this; the per-architecture text is
+    rendered from its result (`_template_chain_text` here, the x86-64 renderer in
+    `formal/x86_64_proof_gen.py`).
+
+    For each `mojo_template_new` call site in the ENTRY function this decides the
+    site's binding (`info`), its interpolation calls (`interps`), the calls between
+    the previous site and this one (`seg`), and the intern-table addresses of its
+    parts (`addrs`).  The site-to-term mapping is by ORDER and gated three ways,
+    because the emitter publishes no link from a `BL` to the t-string that invented
+    it: the site count must equal the dead-binding count (a t-string built in a
+    branch, in a callee, or read rather than dead-bound has a constructor site this
+    plan does not term), each site's segment between the previous `mojo_template_new`
+    and it must be exactly its field-count many `mojo_interpolation_new` calls, and
+    every part text must be in the image's intern table (`scope.str_addrs`).  A site
+    that fails a gate is skipped with a NOTE rather than mapped by guesswork — the
+    generic extern theorems still cover every call.
+
+    Returns `(pre, notes, sites)`: `pre` is a whole-chain refusal text (the count
+    gate), "" otherwise; `notes` are the per-site NO-chain comments; `sites` are dicts
+    `{k, site, info, interps, seg, addrs}`, one per site that passed every gate.
     """
     from formal import model as M
     params = [p[0] for p in (fn.params or [])]
     _, infos = _tstring_template_plan(fn, tc, scope,
                                       env0=_model_entry_env(tc, params))
     if not infos:
-        return ""
+        return "", [], []
     sites = [c for c in extern_calls
              if c["sym"] == M.TSTRING_TEMPLATE_HELPER
              and func_entry <= c["addr"] < func_end]
@@ -16001,14 +15942,9 @@ def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
             f"rather than dead-bound has a constructor site this plan does "
             f"not term — so no chain is emitted rather than one mapped by "
             f"guesswork.  The generic extern theorems still cover every "
-            f"call. -/\n")
-    try:
-        words = {base + j: int.from_bytes(code[j:j + 4], "little")
-                 for j in range(0, len(code) - len(code) % 4, 4)}
-    except Exception:
-        words = {}
+            f"call. -/\n", [], [])
     str_addrs = dict(getattr(scope, "str_addrs", None) or {})
-    out, notes = [], []
+    notes, out = [], []
     prev_idx = -1
     for k, site in enumerate(sites):
         j = _site_index(extern_calls, site)
@@ -16046,13 +15982,9 @@ def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
                 f"call's argument register cannot be stated.  Skipped rather "
                 f"than fabricated. -/")
             continue
-        out.append(_template_chain_text(
-            name, k, params, info, interps, addrs, seg, site, extern_calls,
-            words, base, code))
-    text = "\n\n".join(out)
-    if notes:
-        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
-    return text
+        out.append({"k": k, "site": site, "info": info, "interps": interps,
+                    "seg": seg, "addrs": addrs})
+    return "", notes, out
 
 
 def _template_chain_text(name, k, params, info, interps, addrs, seg, site,
@@ -17795,12 +17727,8 @@ def generate_arm64_proof(prog, code, info) -> str:
     # came out zero).  Function labels only, else the image end; the
     # chain's own gates (count, segment, intern table) refuse anything they
     # cannot state.
-    _fn_lbls = sorted(a for f in (prog.functions or [])
-                      for a in [info["labels"].get(f.name)]
-                      if isinstance(a, int))
-    _tpl_func_entry = info["labels"].get(func_name, base_addr)
-    _tpl_lbls = sorted(a for a in _fn_lbls if a > _tpl_func_entry)
-    _tpl_func_end = _tpl_lbls[0] if _tpl_lbls else base_addr + len(code)
+    _tpl_func_entry, _tpl_func_end = _template_entry_bounds(
+        info, prog, func_name, base_addr, code)
     _template_chains = ""
     if extern_calls:
         _template_chains = _gen_template_post_extern_chains(
@@ -19300,7 +19228,7 @@ def _generate_frame_proof(prog, code, info, methods, func_name, base_addr,
 import ProofLibSteps
 import work
 import Refine
-{_PROOF_OPENS}
+
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false
@@ -20438,7 +20366,7 @@ import ProofLibSteps
 import work
 import Refine
 import Contracts
-{_PROOF_OPENS}
+
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false

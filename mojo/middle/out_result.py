@@ -70,7 +70,7 @@ def lower_pointer_out_results(stmts) -> None:
     _structs = {str(st.name) for st in stmts or []
                 if type(st).__name__ == 'StructDef' and not getattr(st, 'bracket_params', None)}
     for fs in stmts or []:
-        if not isinstance(fs, FunctionDef) or fs.return_type:
+        if not isinstance(fs, FunctionDef) or fs.return_type is not None:
             continue
         convs = fs.param_convs or {}
         outs = [(i, p) for i, p in enumerate(fs.params or [])

@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part2 (parts 3 and 4 landed on arm64 2026-12-10; see the last Status entry)
+SPLIT: FORMAL_PEP750_tstring_proof_model-part1, FORMAL_PEP750_tstring_proof_model-part2, FORMAL_PEP750_tstring_proof_model-part3, FORMAL_PEP750_tstring_proof_model-part4
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -379,12 +379,6 @@ measured where the measurement changed the shape:
   bounds the C `int64_t` field assumes). Full field equality needs the
   predicate to pin each string's UTF-8 bytes — a content-pinning extension,
   named here as the remainder, not smuggled in as a false uniqueness.
-  **Landed since (part 1):** `TemplateAt` and `InterpolationAt` pin the bytes
-  (`cstringBytes_at`, which takes `cstring_at` for its length), and
-  `cstring_bytes_unique`, `interpolation_at_agrees` (now over bytes) and
-  `template_at_agrees` are proved. `template_at_agrees` states the conclusion
-  over the pinned range (`i ≤ count` strings, `i < count` interpolations), not
-  as `t.strings = t'.strings`, because the predicate pins nothing past the count.
 - **Model side (step 4)**: a DEAD top-level t-string binding (`t = t"..."`
   whose `t` is never read) binds nothing in the word flow and is stated as
   a `Template`-valued model term — `def <fn>_template_<i> ... : Template :=
@@ -455,7 +449,8 @@ That refusal is lifted by commit 4bc6a8084 (one halt address at the first
 out-of-image call; the later calls are stated as their own `BL` steps), so
 the with-field FULL arm64 file now generates with its chain theorem and no
 sorry in its text (its Lean typecheck is not yet run here). Remaining: the
-X86State constructor contracts (the x86 machine tie), typed/nested-binding breadth, and the
+X86State constructor contracts (the x86 machine tie), content pinning for
+full `Template` equality (above), typed/nested-binding breadth, and the
 round-3 list's ELF runtime container.
 
 ## Done when
@@ -492,27 +487,3 @@ the x86_64 mirror of part 3 and part 4's member reads. ELF runtime build is file
 on its own at `bugs/hard/FORMAL_elf_runtime_not_built.md`, not as a part, because
 it is a container program. The arm64 with-field full file was blocked by the straight-line two-call refusal,
 which commit 4bc6a8084 lifted (see the Not done paragraph above).
-
-### 2026-12-10: parts 3 and 4 landed (arm64 emitter)
-
-- `t.strings[i]` (name-bound and literal base) lowers on arm64: Template pointer,
-  then the `strings` word at 0, then element `i` at `8*i`. A name-bound literal
-  index is checked at run time against the struct's `count` word (exit 1, the
-  shared out-of-range message); a literal base past its own parts is refused at
-  compile time (`template_index_refusal`).
-- `t.interpolations[i].value` (offset 0) and `.expression` (offset 8) lower the
-  same way. The offsets are the `MojoTStrInterpolation` layout in
-  `runtime/fire_runtime.h` and `lib/Extern.lean` (`InterpolationAt`), which agree.
-- Shared pass `refuse_member_reads_through_a_literal_base` (`formal/build.py`)
-  now exempts only `(t"...").strings` / `.interpolations` when it is the object
-  of a subscript; the bare literal member is still refused there, and the arm64
-  emitter refuses every other Template field read by name.
-- Tests: `test_formal_run.py` rows `tstring_strings_*`,
-  `tstring_interpolation_value_and_expression_build_and_evaluate`, and the
-  `tstring_member_*` refusals (`.conversion`, `.format_spec`, bare `.strings`,
-  bare `.interpolations[i]`, literal index past count).
-
-Still open here: the x86_64 mirror of these reads (x86_64 still refuses every
-Template field read by name, with the same text, so the refusal rows agree);
-`print(t)`; `.conversion` and `.format_spec` stay refused on both architectures.
-The proof generator's member refusal is unchanged.

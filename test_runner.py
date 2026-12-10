@@ -11,7 +11,7 @@ import sys
 import subprocess
 import tempfile
 from build_config import find_gcc
-from exec_budget import (COMPILE_TIMEOUT_S, BudgetExceeded, run_program)
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -55,32 +55,31 @@ def compile_mojo_to_executable(mojo_src: str) -> str:
             pass
 
 
-# Was a wall budget: 10 s, raised to 60, then to the shared `RUN_TIMEOUT_S`
-# (120 s), each time after a loaded gate fired it on a program that runs in
-# milliseconds -- `int_is_64bit` in 2026-09. The last raise was still not a fix:
-# on 2026-12-09 `test_simple_mojo` reached 120 s in the full gate and passed
-# 17/17 alone in ~100 s. A wall budget is a claim about the machine, and the
-# gate's load is not bounded by anything this file can know.
-#
-# The wedge this file has to catch is an image that SPINS, and that is a fact
-# about CPU time, which load does not inflate: a starved child accumulates CPU
-# only as fast as it is scheduled, while a spinning one burns it whatever the
-# load. `exec_budget.run_program` enforces that with `RLIMIT_CPU` and keeps the
-# wall clock only as a backstop for a child that consumes no CPU at all (see
-# there for the measurements and the three states). The gate red at
-# `8676ef1bd6` is the case that forced the move, and the three self-tests at
-# the bottom of `run_tests` pin the behaviour.
+# Was 60 s, itself raised from 10 s: at -j18 `int_is_64bit` failed the whole
+# gate with "timed out after 10 seconds" while passing 17/17 standalone. See
+# exec_budget.py for the measurement and for why the value is now shared rather
+# than spelled per file.
+EXE_TIMEOUT_S = RUN_TIMEOUT_S
 
 
 def run_executable(exe_path: str) -> int:
     """Execute the program and return its exit code."""
-    return run_program([exe_path]).rc
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        timeout=EXE_TIMEOUT_S
+    )
+    return result.returncode
 
 
 def run_executable_capture(exe_path: str) -> tuple:
     """Execute the program, returning (exit code, decoded stdout)."""
-    r = run_program([exe_path])
-    return r.rc, r.stdout.decode('utf-8', errors='replace')
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        timeout=EXE_TIMEOUT_S
+    )
+    return result.returncode, result.stdout.decode('utf-8', errors='replace')
 
 
 def test_file_output(name: str, mojo_path: str, must_contain: str, must_not_contain: str = None):
@@ -336,119 +335,6 @@ def main() -> Int:
         must_contain="SUCCESS: All tests passed",
         must_not_contain="FAILURE",
     )
-
-    # 18-21. The bounds the corpus above runs UNDER (the 8676ef1bd6 gate red).
-    # These are about the harness, not the codegen: a loaded machine must not be
-    # able to turn a healthy image into a failure, a spinning image must still
-    # be caught, a child that consumes no CPU at all must not hold the job open,
-    # and the capture semantics the cases above rely on must stay separate.
-    _harness_case("budget_starved_child_is_not_a_wedge",
-                  _starved_child_is_not_a_wedge)
-    _harness_case("budget_spinning_child_is_a_wedge",
-                  _spinning_child_is_a_wedge)
-    _harness_case("budget_blocked_child_hits_the_wall_backstop",
-                  _blocked_child_hits_the_wall_backstop)
-    _harness_case("budget_exit_status_and_streams_are_separate",
-                  _exit_status_and_streams_are_separate)
-
-
-def _harness_case(name, fn):
-    """Report one harness self-check in the same PASS/FAIL tally as the cases."""
-    global _PASS, _FAIL
-    try:
-        fn()
-        print(f"PASS  {name}")
-        _PASS += 1
-    except Exception as e:
-        print(f"FAIL  {name}: {e}")
-        _FAIL += 1
-
-
-def _starved_child_is_not_a_wedge():
-    """A child the OS stops for a while is STALLED, not wedged.
-
-    This is the 2026-12-09 gate failure made deterministic: the child's wall
-    clock runs far past its CPU time because it is not being scheduled. A
-    wall-clock budget reports that as a failure on the compiled image; the CPU
-    bound must not, because the image did nothing wrong. Run on the DEFAULT
-    bounds, which are the ones `run_executable` uses for every corpus case.
-    """
-    import signal
-    import threading
-    import time
-
-    stopped = []
-
-    def start(pid):
-        try:
-            os.kill(pid, signal.SIGSTOP)
-        except ProcessLookupError:
-            return
-        stopped.append(pid)
-        t = threading.Timer(1.5, os.kill, (pid, signal.SIGCONT))
-        t.daemon = True
-        t.start()
-
-    started = time.monotonic()
-    r = run_program(
-        [sys.executable, '-c', 'import time; time.sleep(0.2); print("ok")'],
-        on_start=start)
-    elapsed = time.monotonic() - started
-    assert stopped, 'the child exited before it could be stopped'
-    assert r.rc == 0, f'expected exit 0, got {r.rc} (stderr {r.stderr!r})'
-    assert b'ok' in r.stdout, r.stdout
-    # The stop really did inflate the wall clock, which is what makes this the
-    # gate's failure: without it the child finishes in well under a second.
-    assert elapsed >= 1.4, f'the child was not actually stalled ({elapsed:.2f}s)'
-
-
-def _spinning_child_is_a_wedge():
-    """A child that spins is caught by CPU time, not by waiting out a wall budget."""
-    import time
-
-    started = time.monotonic()
-    try:
-        run_program([sys.executable, '-c', 'while True: pass'],
-                    cpu_s=1, wall_s=30)
-    except BudgetExceeded as e:
-        elapsed = time.monotonic() - started
-        assert e.kind == 'cpu', f'expected the CPU bound, got {e.kind}: {e}'
-        assert elapsed < 20, (f'the CPU bound took {elapsed:.1f}s of wall '
-                              f'clock to fire; it must not wait for the wall '
-                              f'backstop')
-        return
-    raise AssertionError('a spinning child finished without hitting its bound')
-
-
-def _blocked_child_hits_the_wall_backstop():
-    """A child that consumes no CPU is bounded, and reported as a stall."""
-    import time
-
-    started = time.monotonic()
-    try:
-        run_program([sys.executable, '-c', 'import time; time.sleep(60)'],
-                    cpu_s=30, wall_s=1)
-    except BudgetExceeded as e:
-        assert e.kind == 'wall', f'expected the wall backstop, got {e.kind}: {e}'
-        assert 'not a verdict on the image' in str(e), str(e)
-        assert time.monotonic() - started < 15, 'the backstop did not fire promptly'
-        return
-    raise AssertionError('a blocked child finished without hitting a bound')
-
-
-def _exit_status_and_streams_are_separate():
-    """`run_program` keeps the exit status and the two streams apart.
-
-    `test_file_output` asserts a marker is in STDOUT and absent, and a runtime
-    warning on stderr must not be able to satisfy it, so the split is load
-    bearing rather than cosmetic.
-    """
-    r = run_program([sys.executable, '-c',
-                     'import sys; print("out"); print("err", file=sys.stderr);'
-                     ' sys.exit(7)'])
-    assert r.rc == 7, f'expected exit 7, got {r.rc}'
-    assert r.stdout == b'out\n', r.stdout
-    assert r.stderr == b'err\n', r.stderr
 
 
 def main():

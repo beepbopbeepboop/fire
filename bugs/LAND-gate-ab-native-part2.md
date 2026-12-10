@@ -1,9 +1,9 @@
-# Land: should finished branch bug-formal-macho-load-routines-64-cmd-si-2 land?
+# Land: should finished branch bug-gate-ab-native-part2 land?
 
-**Branch:** `work/bug-formal-macho-load-routines-64-cmd-si-2` (task `bug-formal-macho-load-routines-64-cmd-si-2`; its tip is also saved as `refs/archive/work/bug-formal-macho-load-routines-64-cmd-si-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 84 behind it; task started 2026-12-10 00:50:11
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-formal-macho-load-routines-64-cmd-si, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/F
-**Original claims:** bug:FORMAL_macho_load_routines_64_cmd_size
+**Branch:** `work/bug-gate-ab-native-part2` (task `bug-gate-ab-native-part2`; its tip is also saved as `refs/archive/work/bug-gate-ab-native-part2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 11 behind it; task started 2026-12-09 23:28:55
+**Original work:** Fix the bug in bugs/gate-ab-native-part2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK test
+**Original claims:** bug:gate-ab-native-part2, gate:ab-native-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 00:59:17: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 84 behind it; task started 2026-12-10 00:50:11)
-  Branch: work/bug-formal-macho-load-routines-64-cmd-si-2
-  Conflicting files: bugs/OPEN_WORK.md, formal/macho_linker.py, test_formal_sweep.py
+- 2026-12-09 23:42:07: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 11 behind it; task started 2026-12-09 23:28:55)
+  Branch: work/bug-gate-ab-native-part2
+  Conflicting files: bugs/hard/gate-ab-native.md
