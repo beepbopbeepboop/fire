@@ -1382,11 +1382,7 @@ AXIOM_CLOSURE = {
     # turned `formal-sweep-truth` red at e3a1c653bf (first bad) after
     # 915b1c89d3 (last green): the census measured 26 answered where the pin
     # said 16.
-    # 2026-12-09: `cstring_bytes_unique` and `template_at_agrees` added (the
-    # content-pinning half of the PEP 750 Template predicate); both depend only
-    # on propext and Quot.sound, measured by `#print axioms`. asked and clean
-    # +2; reaches unchanged.
-    "Extern": (28, 1, 27, 0, 0, 0),
+    "Extern": (26, 1, 25, 0, 0, 0),
     "IEEE754": (26, 19, 7, 0, 0, 0),
     "Peephole": (43, 4, 31, 0, 8, 0),
     # 2026-11-28: re-measured after the ProofLib proof commits since 273 (06b35f103

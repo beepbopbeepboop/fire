@@ -4128,28 +4128,6 @@ def template_subscript_refusal(expr) -> str:
         f"this path for now (`template_member_refusal`)")
 
 
-def template_index_refusal(expr, field: str, index: int, limit: int) -> str:
-    """Why `<template>.<field>[index]` is past the end, when the index is a literal.
-
-    Asked only where the Template is a LITERAL, because its parts are then
-    known at compile time: a t-string's `strings` has `interpolations + 1`
-    entries and its `interpolations` has `interpolations` entries, and the
-    literal's own split (`model.tstring_template_parts`) is the count. A
-    Template bound to a name has no such fact on this path (the name may be
-    rebound on another branch), so its literal index is checked at run time
-    against the struct's own count word instead, and stops like every other
-    out-of-range subscript rather than being refused here.
-    """
-    return (
-        f"{spelled(expr)} reads element {index} of the `{field}` field of a "
-        f"Template literal (a PEP 750 t-string) that has only {limit} of them, "
-        f"so the index is past the end: CPython raises `IndexError`, and this "
-        f"path refuses the read rather than read the next word of the array. "
-        f"The Template's fields are the literal's own parts, so the bound is "
-        f"known here (`strings` has the fields plus one, `interpolations` has "
-        f"the fields)")
-
-
 def template_print_refusal(arg) -> str:
     """Why `print(<template>)` cannot be spelled on this path, yet.
 

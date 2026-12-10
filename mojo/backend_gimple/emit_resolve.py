@@ -1768,8 +1768,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 gen._owned_stack_allocated = set()
                 gen._scoped_free_candidates = set()
                 gen._str_accumulators = set()
-                gen._exc_free_names = set()
-                gen._exc_free_bare = set()
                 gen._scope_armed = set()
                 gen._scope_live = []
                 gen._scope_live_depth = []
@@ -3350,15 +3348,6 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
 def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
     """Hoisted out of `_safe_coerce_emit` (was a nested closure showing the
     lifted-closure-env call-site arity flip) — `gen` threaded."""
-    if (s != d and s in gimple_ctypes._CONTAINER_KIND_TYPES
-            and d in gimple_ctypes._CONTAINER_KIND_TYPES
-            and _as_str(v) in gen._guessed_container_reads):
-        # The source container kind is a name-based guess (`_lower_MemberExpr`'s tie-break for
-        # an attribute typed differently by different classes); the destination is the kind the
-        # source text declared. The runtime value is whatever the object holds, so take the
-        # declared one.
-        gen._cast_into(dest, d, v)
-        return
     if (s != d and s in gimple_ctypes._CONTAINER_KIND_TYPES
             and d in gimple_ctypes._CONTAINER_KIND_TYPES):
         # DESIGN.html R2: these are distinct, non-layout-compatible runtime

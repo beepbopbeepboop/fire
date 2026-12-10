@@ -28,5 +28,3 @@ deleted in the same commit, as for any bug.
 | `gate-ab-native.md` | see doc | workers |
 | `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
 | `FORMAL_arm64_instruction_coverage.md` | see doc | workers |
-| `CODEGEN_bignum_coercion_site_gaps.md` | see doc | workers |
-| `FORMAL_elf_runtime_not_built.md` | see doc | workers |

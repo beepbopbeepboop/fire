@@ -1,4 +1,4 @@
-SPLIT: FORMAL_arm64_instruction_coverage-part2, FORMAL_arm64_instruction_coverage-part3, FORMAL_arm64_instruction_coverage-part4 (part1, the Lean closure of the scalar-FP step-result lemmas, is fixed: the generated proof headers now `open IEEE754`, pinned by `TestRegister31::test_fp_scalar_block_closes_in_lean`)
+SPLIT: FORMAL_arm64_instruction_coverage-part1, FORMAL_arm64_instruction_coverage-part2, FORMAL_arm64_instruction_coverage-part3, FORMAL_arm64_instruction_coverage-part4
 
 # FORMAL: the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it
 

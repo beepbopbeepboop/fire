@@ -224,7 +224,7 @@ def _gmm_as_str(x) -> str:
     return x
 
 
-def _gmm_sms_key(struct_name: str, method: str) -> str:
+def _gmm_sms_key(struct_name, method) -> str:
     """Same-module `str`-returning wrapper around the imported `_sms_key`
     (the `_gmm_as_str` pattern — see its docstring). A module-level call to
     the IMPORTED `fire_compiler._sms_key` has its `-> str` return type go
@@ -3359,7 +3359,7 @@ def _declared_method_return(gen, struct_name: str, method: str):
         return None
     for m in _as_structdef_node(sdef).methods:
         fm = _as_funcdef_node(m)
-        if _as_str(fm.name) == method and fm.return_type:
+        if _as_str(fm.name) == method and fm.return_type is not None:
             return gen._resolve_type(fm.return_type)
     return None
 

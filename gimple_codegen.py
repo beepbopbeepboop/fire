@@ -3387,8 +3387,6 @@ class GimpleGen:
         self._literal_storage_ctype: str = ''
         self._scoped_free_candidates: set = set()
         self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
-        self._exc_free_names: set = set()  # handler binds whose exception may be freed at fall-through
-        self._exc_free_bare: set = set()  # id()s of nameless handlers likewise (analyze_bare_exc_handlers)
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
@@ -3414,7 +3412,6 @@ class GimpleGen:
         # existing inline `do_imports` path and all suites are unaffected.
         self.link_imports: bool = link_imports
         self._link_import_decl_list: list = []
-        self._guessed_container_reads: set = set()
         # Dylibs the program must link, recorded by `import` as it resolves each
         # module to its dylib (the loader binds the symbols at load). Deduped.
         self._link_dylibs: list = []
@@ -4023,10 +4020,6 @@ class GimpleGen:
         # generator/async unit gets the chance (cpp_async), created on use
         # elsewhere -- so they must also exist for the other unit shapes.
         self._cpp_tagged_word_names: set = set()
-        # STRUCT-tagged locals (name -> struct names), and the `case C():` narrowing
-        # in force (name -> C); see cpp_async._cpp_match_struct_tagged.
-        self._cpp_struct_tagged_names: dict = {}
-        self._cpp_struct_narrow: dict = {}
         self._cpp_unpacked_call_words: set = set()
         self._cpp_word_locals: set = set()
         self._cpp_word_iter_locals: set = set()

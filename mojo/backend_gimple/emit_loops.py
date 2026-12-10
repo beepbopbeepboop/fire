@@ -4127,8 +4127,6 @@ def _gen_lifted_closure(gen, ci, outer_name: str = None) -> str:
     _sv_lit_ct = gen._literal_storage_ctype
     _sv_scoped = gen._scoped_free_candidates
     _sv_stracc = gen._str_accumulators
-    _sv_excfree = gen._exc_free_names
-    _sv_excfree_bare = gen._exc_free_bare
     _sv_armed = gen._scope_armed
     _sv_live = gen._scope_live
     _sv_live_depth = gen._scope_live_depth
@@ -4154,8 +4152,6 @@ def _gen_lifted_closure(gen, ci, outer_name: str = None) -> str:
     gen._literal_storage_ctype = _sv_lit_ct
     gen._scoped_free_candidates = _sv_scoped
     gen._str_accumulators = _sv_stracc
-    gen._exc_free_names = _sv_excfree
-    gen._exc_free_bare = _sv_excfree_bare
     gen._scope_armed = _sv_armed
     gen._scope_live = _sv_live
     gen._scope_live_depth = _sv_live_depth
@@ -4290,7 +4286,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
         match_param = node.params[0][0]
         _var_put(gen, match_param, 'char *')
 
-    if node.return_type:
+    if node.return_type is not None:
         ret_type = gen._resolve_type(node.return_type)
         # The SAME body-sensitive decision `gen_func` makes for a top-level
         # definition (see there): a `-> Tuple[...]` return whose body builds

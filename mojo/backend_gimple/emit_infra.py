@@ -76,7 +76,7 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
     _seed_addressed_locals, _type_of
@@ -5259,9 +5259,8 @@ def is_non_int_c_type(ctype) -> bool:
 
 def tagged_mixed_name(gen, name) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
-    (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    `next(g)` over a tagged generator, or a call to a mixed-return function
-    whose result is the tagged word) AND also to plain values elsewhere, so
+    (a copy of a tagged for-loop target, a copy of a tagged `next()` name, or
+    `next(g)` over a tagged generator) AND also to plain values elsewhere, so
     `tagged_next_bind_name` answers False for it.
 
     Such a name is a box-holding local whose every store must be a box: a
@@ -5269,23 +5268,12 @@ def tagged_mixed_name(gen, name) -> bool:
     boxed with `mojo_box_int` at the bind site, so `print(x)` and `x == None`
     see the kind of the value last stored. Without this, a store of a bare
     word unwrapped the tagged box's payload, and a None yield copied into `x`
-    printed `0` (`x = 0; for v in g(): x = v`).
-
-    The mixed-return call shape is `compile_info_target`'s
-    `target = None` ... `target = _target_of(...)` (a tuple or None): the
-    pre-pass declares `target` the container its second binding returns
-    (`MojoList *`), so the tagged call store met the refusal in emit_stmts
-    ("also to a tagged generator word here") and the module fell back to a
-    stub -- and every consumer of the module then bound against the stub.
-    `tagged_next_bind_name` already counts such a call as a tagged binding
-    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin."""
+    printed `0` (`x = 0; for v in g(): x = v`)."""
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
-    # generator (no `mixed_slots` API) and no mixed-return callee
-    # (`_ret_may_hold_mixed`) has no tagged word to mix in.
-    if not getattr(gen, '_ret_may_hold_mixed', None) \
-            and not any((api or {}).get('mixed_slots')
-                        for api in (getattr(gen, '_generator_api', None) or {}).values()):
+    # generator (no `mixed_slots` API) has no tagged word to mix in.
+    if not any((api or {}).get('mixed_slots')
+               for api in (getattr(gen, '_generator_api', None) or {}).values()):
         return False
     params = cur_func_param_set(gen)
     if name in params:
@@ -5305,18 +5293,6 @@ def tagged_mixed_name(gen, name) -> bool:
               and v.func.name == 'next' and v.args
               and isinstance(v.args[0], gimple_ctypes.IdentExpr)
               and _tagged_generator_iterable(gen, v.args[0])):
-            tagged = True
-        elif (isinstance(v, gimple_ctypes.CallExpr)
-              and isinstance(v.func, gimple_ctypes.IdentExpr)
-              and _as_str(v.func.name) in getattr(gen, '_ret_may_hold_mixed', ())):
-            # A call to a mixed-return function: its result IS the tagged
-            # word (emit_calls marks it `_word_mark_tagged`, and emit_stmts'
-            # `_call_tagged` keeps the box for exactly this shape). Counting
-            # it here is what lets a name beside a plain binding (`target =
-            # None` then `target = _target_of(...)`) become box-holding --
-            # declared `int64_t`, every store boxed by kind -- instead of
-            # keeping the container type its inferred declaration chose and
-            # meeting the tagged-word refusal at this store.
             tagged = True
     return tagged and not tagged_next_bind_name(gen, name)
 
@@ -11866,61 +11842,6 @@ def lower_module_globals_setitem(gen, node) -> None:
         build.end_block(gen)
 
 
-def lower_module_globals_delitem(gen, node) -> None:
-    """`del globals()[key]` at module scope -> a name check, then the module's
-    overflow namespace. The mirror of `lower_module_globals_setitem`.
-
-    The module's globals are a live view: a deletion must remove the module
-    binding, not a key from the snapshot `globals()` reads as a temporary
-    (`lower_module_globals_read`), which is what the generic subscript path
-    did, silently. `key` is a run-time string, so:
-
-    * a key that names a bound name is refused. That name is a single typed C
-      field with no presence bit, so there is nothing to clear, and removing
-      it silently would leave the field answering with the old value. A
-      LITERAL key is refused at build time; a run-time key is refused when it
-      runs, as `lower_module_globals_setitem` refuses a re-typing store;
-    * any other key is a run-time name: it is removed from the overflow
-      namespace (`mojo_dict_del_item`). That runtime call raises `KeyError`
-      on a miss, which is CPython's answer, and a NULL namespace (no run-time
-      store has created it yet, or the module has none) is a miss too. The
-      bare-name read of the removed name then raises `NameError`
-      (`mojo_globals_overflow_get_boxed`).
-    """
-    if isinstance(node.index, gimple_ctypes.SliceExpr):
-        raise RuntimeError(
-            'error: del globals()[slice] cannot be compiled: the module namespace '
-            'is a mapping, and CPython refuses a slice key at run time (TypeError).')
-    _kt, _kv = gen.lower_expr(node.index)
-    _kc, _key = gen._char_to_cstr(_kt, _kv, True, True)
-    _bound = []
-    for _name in module_globals_bound_names(gen):
-        _lit = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
-        _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_key}", _lit])
-        _bound.append((_name, gen._cmp(_cmp, '==', '0')))
-    if isinstance(node.index, gimple_ctypes.StringLiteral):
-        _lit_key = _as_str(getattr(node.index, 'value', ''))
-        if _lit_key in [_n for _n, _ in _bound]:
-            raise RuntimeError(
-                'error: del globals()[' + repr(_lit_key) + '] cannot be compiled: '
-                'the module global ' + _lit_key + ' is a single typed C field with no '
-                'presence bit, and the compiled path cannot delete a global at run '
-                'time (CPython unbinds the name).')
-    # Computed before any `if` is opened: `_new_val` emits where it is called.
-    for _name, _cond in _bound:
-        build.if_block(gen, _cond)
-        gen._rt_void('mojo_raise_not_implemented',
-                     ['"del globals()[name]: deleting a module global of the compiled '
-                      'module is not supported by the compiled path"'])
-        build.end_block(gen)
-    if module_has_overflow_dict(gen):
-        _ov = gen._new_val('MojoDict *', _mg_overflow_field_ref(gen))
-    else:
-        _ov = '(MojoDict *)0'
-    gen._emit_call('void', '', 'mojo_dict_del_item',
-                   [('MojoDict *', _ov), (_kc, _key)])
-
-
 def _repr_boxed_container(gen, value: str):
     """`repr()` of a container held in an `int64_t` box whose KIND is not
     statically known, as a `char *` temp.
@@ -14796,12 +14717,6 @@ def _reset_scope_state(gen) -> None:
     # so a lifted closure or a struct method starts with none, and the parent's
     # set is restored on the way out (emit_loops' lifted-closure save block).
     gen._str_accumulators = set()
-    # The exception objects a handler fall-through may free (see
-    # `mojo_exc_free` in runtime/fire_runtime.c). Per function, like the
-    # accumulators above: names a handler binds only as a sanctioned read,
-    # and the ids of handlers that bind no name at all.
-    gen._exc_free_names = set()
-    gen._exc_free_bare = set()
     gen._scope_armed = set()
     gen._scope_live = []
     gen._scope_live_depth = []
@@ -14821,8 +14736,6 @@ def _reset_scope_state(gen) -> None:
     _fet = gen._field_elem_types.setdefault('GimpleGen', {})
     _fet['_scoped_free_candidates'] = 'char *'
     _fet['_str_accumulators'] = 'char *'
-    _fet['_exc_free_names'] = 'char *'
-    _fet['_exc_free_bare'] = 'int64_t'
     _fet['_scope_armed'] = 'char *'
     _fet['_scope_live'] = 'char *'
     _fet['_scope_live_fn'] = 'char *'
@@ -14835,7 +14748,7 @@ def _reset_scope_state(gen) -> None:
     # Which of the above are SETS (the rest are lists): see `_set_elem_fields`.
     for _sf in ('_scoped_free_candidates', '_scope_armed', '_owned_str_elem_names',
                 '_owned_str_elem_vals', '_owned_closure_names', '_owned_env_names',
-                '_fresh_vals', '_fresh_str_tmps', '_exc_free_names', '_exc_free_bare'):
+                '_fresh_vals', '_fresh_str_tmps'):
         gen._set_elem_fields.add(_sf)
 
 
@@ -15218,8 +15131,6 @@ def begin_function(gen, fn) -> None:
     gen._owned_stack_allocated = set()
     _reset_scope_state(gen)
     gen._str_accumulators = _compute_str_accumulators(fn)
-    gen._exc_free_names = _compute_exc_free_names(fn)
-    gen._exc_free_bare = _compute_exc_free_bare(fn)
     gen._cur_func_body = fn.body
     gen._int_keyed_dicts = _compute_int_keyed_dicts(fn)
     gen._scoped_free_candidates = _compute_scoped_free_candidates(fn, gen._owned_free_candidates, gen._analysis_funcs, gen._analysis_structs)

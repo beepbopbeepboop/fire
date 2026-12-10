@@ -5068,31 +5068,7 @@ _STEP_CONDS = [
     (0xffe0e000, 0xcb206000),  # 87 SUB extended (UXTX)
     # SUBS Xd, Xn, Xm, UXTX #imm3 / CMP (extended register, SP class)
     (0xffe0e000, 0xeb206000),  # 88 SUBS/CMP extended (UXTX)
-    # 89-91: the UNSIGNED extend options UXTB (000), UXTH (001), UXTW (010),
-    # 64-bit, appended after 88 so the positional indices above do not move.
-    # The mask fixes option bit 15 to 0, so one row per op claims options
-    # 000-011; option 011 is claimed by 86-88 first, so these rows only ever see
-    # 000-010 (see `_EXT_UNSIGNED_ROWS` for the imm3 limit).
-    (0xffe08000, 0x8b200000),  # 89 ADD extended (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0xcb200000),  # 90 SUB extended (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0xeb200000),  # 91 SUBS/CMP extended (UXTB/UXTH/UXTW)
-    # 92-94: the SIGNED extend options SXTB (100), SXTH (101), SXTW (110) and
-    # SXTX (111), 64-bit, appended after 91. The mask fixes option bit 15 to 1,
-    # so one row per op claims 100-111; option 011 is claimed first by 86-88 and
-    # 000-010 by 89-91, so these rows only ever see 100-111 (see
-    # `_EXT_SIGNED_ROWS` for the imm3 limit).
-    (0xffe08000, 0x8b208000),  # 92 ADD extended (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0xcb208000),  # 93 SUB extended (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0xeb208000),  # 94 SUBS/CMP extended (SXTB/SXTH/SXTW/SXTX)
 ]
-
-# Rows whose words carry an imm3 field the model accepts only up to 4. The
-# step-table mask cannot express "imm3 in 0..4" (that is not a mask/value pair),
-# so `_step_branch_index` enforces it for these rows: a word with imm3 > 4 is
-# left UNCLAIMED, and `_unmodelled_instruction` refuses it by name. The Lean
-# branches carry the same guard (`if imm3 > 4 then none`).
-_EXT_UNSIGNED_ROWS = (89, 90, 91)
-_EXT_SIGNED_ROWS = (92, 93, 94)
 
 
 def _step_branch_index(w: int):
@@ -5103,8 +5079,6 @@ def _step_branch_index(w: int):
                 return i
         else:
             if (w & mask) == base:
-                if (i in _EXT_UNSIGNED_ROWS or i in _EXT_SIGNED_ROWS) and ((w >> 10) & 0x7) > 4:
-                    continue        # unallocated imm3: this row does not claim it
                 return i
     return None
 
@@ -5519,56 +5493,6 @@ def _step_rhs(w: int, idx: int):
         imm3 = (w >> 10) & 0x7
         a = f"(arm64_reg_or_sp {rn} s)"
         b = f"((arm64_reg {rm} s) <<< UInt64.ofNat {imm3})"
-        diff = f"({a} - {b})"
-        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
-    if idx in _EXT_UNSIGNED_ROWS:
-        # ADD/SUB/SUBS extended, UXTB/UXTH/UXTW (option 000/001/010), 64-bit:
-        # `Rm`'s low 8/16/32 bits, zero-extended, then shifted left by imm3.
-        # imm3 > 4 is unallocated and has no RHS (`_step_branch_index` does not
-        # claim it, so this is the defensive second half).
-        imm3 = (w >> 10) & 0x7
-        if imm3 > 4:
-            return None
-        rn = (w >> 5) & 0x1f
-        rm = (w >> 16) & 0x1f
-        opt = (w >> 13) & 0x7
-        mask = {0: "0xff", 1: "0xffff", 2: "0xffffffff"}[opt]
-        a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"((arm64_reg {rm} s &&& {mask}) <<< UInt64.ofNat {imm3})"
-        if idx == 89:  # ADD: Rd = 31 is SP
-            v = f"({a} + {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 90:  # SUB: Rd = 31 is SP
-            v = f"({a} - {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
-        diff = f"({a} - {b})"
-        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
-    if idx in _EXT_SIGNED_ROWS:
-        # ADD/SUB/SUBS extended, SXTB/SXTH/SXTW/SXTX (option 100/101/110/111,
-        # rows 92-94), 64-bit: `Rm`'s low 8/16/32 bits SIGN-extended, then
-        # shifted left by imm3; imm3 > 4 is unallocated and has no RHS
-        # (`_step_branch_index` does not claim it, so this is the defensive
-        # second half).
-        imm3 = (w >> 10) & 0x7
-        if imm3 > 4:
-            return None
-        rn = (w >> 5) & 0x1f
-        rm = (w >> 16) & 0x1f
-        opt = (w >> 13) & 0x7
-        a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"(arm64_ext_signed {rm} {opt} s <<< UInt64.ofNat {imm3})"
-        if idx == 92:  # ADD: Rd = 31 is SP
-            v = f"({a} + {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 93:  # SUB: Rd = 31 is SP
-            v = f"({a} - {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
         diff = f"({a} - {b})"
         return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
     if idx in (80, 81):  # CCMP Xn, op2, #nzcv, cond
@@ -6927,13 +6851,13 @@ def _regs_written(w: int, idx: int):
     # and `{rd}` otherwise.  `_written_expr` cannot read register 31 (there is
     # no `arm64_reg 31`), which is why the conditional is needed rather than
     # the plain `{rd}` the register-arithmetic rows use.
-    if idx in (6, 66, 88, 91, 94):
+    if idx in (6, 66, 88):
         return {rd} if rd != 31 else set()
     if (w & 0xffe00c00) == 0x9a800400 and not ((w & 0xffff0fe0) == 0x9a9f07e0):
         return {rd}
     if (w & 0xffe00c00) in (0xda800000, 0xda800400):
         return {rd}
-    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87, 89, 90, 92, 93):
+    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87):
         return {rd}
     if idx in (9, 10, 11, 12):
         return {rd}
@@ -10483,22 +10407,12 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
     """Every `BL` in `[func_entry, func_end)` the CFG walk cannot follow, in
     address order — the LIST `_call_boundary` takes its first element from.
 
-    The list exists because an image can carry several.  The walk discharges an
-    out-of-image call by HALTING at it (`exit_at`), and it halts only on the
-    path whose last instruction sits immediately before that one address — so
-    the caller takes the FIRST opaque entry inside the entry function as the
-    halt (the list is in address order, and the caller filters it to the entry's
-    extent) and names the rest in the boundary note it emits.  A call
-    after the first is unreachable in the model by construction, and the
-    theorem's claim is the first call's reachability, so no second exit address
-    is needed; what a second call does still need is a proper statement, which
-    is `_gen_extern_test`'s per-call `extern_*_step_*` fact and the conditional
-    post-call theorems.
-
-    **The list was once a refusal, and its absence from that role is the fix
-    this docstring records.**  Before the halt-at-first rule the walk walked
-    past the first `BL` and executed the second as if it were a self-call,
-    which ended at
+    The list exists because one is not always enough.  The walk discharges a
+    call out of the image by HALTING at it (`exit_at`), and it halts only on the
+    path whose last instruction sits immediately before that one address.  A
+    program with TWO such calls has a path that reaches the second without ever
+    passing the first, and the walk walks it and executes the `BL` as if it were
+    a self-call — which ended at
 
         ValueError: unsupported: recursion argument bound (not a dec1 pattern)
 
@@ -10512,9 +10426,10 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
             print(2)
             return 0
 
-    where the `else` path reaches `print(2)` without touching `print(1)`; that
-    shape is still refused, as it must be, but by `_reached_without_a_condition`
-    (the first call is behind a source condition) rather than by the count.
+    where the `else` path reaches `print(2)` without touching `print(1)`.
+    Turning that into a named refusal is `generate_arm64_proof`'s job (it knows
+    whether the caller can say anything better); this function's job is only to
+    be able to tell it there are two.
 
     **A `BL` in a block that cannot return is not here at all**, and the rule is
     stated on the machine rather than on the symbol: the call's continuation is
@@ -10862,24 +10777,15 @@ def _unmodelled_instruction(word: int):
                 f"Emitted by the `through_value` arm of a call in "
                 f"`formal/arm64_codegen.py` (indirect call through x{n}).")
     if (((word >> 21) & 0x7) == 0x1 and ((word >> 24) & 0x1f) == 0x0b):
-        # Extended register class: model 64-bit UXTX (option=011, rows 86-88),
-        # UXTB/UXTH/UXTW (option=000/001/010, rows 89-91) and
-        # SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, rows 92-94), imm3 0..4.
+        # Extended register class: model ONLY option=011 (UXTX/LSL), 64-bit
         sf = (word >> 31) & 1
         option = (word >> 13) & 0x7
-        imm3_field = (word >> 10) & 0x7
-        modelled_base = ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)
-                         or (word & 0xffe08000) in (0x8b200000, 0xcb200000, 0xeb200000,
-                                                     0x8b208000, 0xcb208000, 0xeb208000))
-        if sf == 1 and modelled_base and (option == 0x3 or imm3_field <= 0x4):
-            # The modelled class (UXTX rows 86-88 take any imm3, as before;
-            # the unsigned rows 89-91 take imm3 0..4): nothing to refuse here.
+        if sf == 1 and option == 0x3 and ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)):
+            # Should be modelled by our new rows; fall through to unmodelled only if not matched
             pass
         else:
-            # op (bit 30) and S (bit 29) name all four: ADD, ADDS, SUB, SUBS/CMP.
-            which = {(0, 0): "ADD extended", (0, 1): "ADDS extended",
-                     (1, 0): "SUB extended", (1, 1): "SUBS/CMP extended"}[
-                ((word >> 30) & 1, (word >> 29) & 1)]
+            which = ("SUBS/CMP extended" if (word >> 29) & 1 else
+                     "SUB extended" if (word >> 30) & 1 else "ADD extended")
             # The word's OWN fields, by architectural name. A reader holding a
             # hex word (the position this refusal fires from, on an image the
             # emitter grew a new encoder for) otherwise has to re-decode sf,
@@ -10890,24 +10796,17 @@ def _unmodelled_instruction(word: int):
             _sf = (word >> 31) & 0x1
             _opts = ("UXTB", "UXTH", "UXTW", "UXTX",
                      "SXTB", "SXTH", "SXTW", "SXTX")
-            # The width is stated for BOTH sf values: the paragraph above says
-            # "64-bit only" in prose, which is the class's modelled width, not
-            # this word's, so a 64-bit refusal that omitted it would be named
-            # by no field of its own.
-            _width = "32-bit" if _sf == 0 else "64-bit"
-            _dec = f"{_width}, option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
+            _dec = ("32-bit, " if _sf == 0 else "")
+            _dec = _dec + f"option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
             return (which,
                     "A64's EXTENDED-register `ADD`/`SUB` — bits 28..24 = 01011 with "
                     "bit 21 set — which is where the architecture keeps the SP "
                     "encoding for `Rn`. The shifted-register row the step table has "
                     "(`0x8b000000` / `0xcb000000`) is a DIFFERENT class and reads "
-                    "`Rn = 31` as the zero register. This class is modelled for 64-bit "
-                    "UXTX (option=011, rows 86-88), UXTB/UXTH/UXTW (option=000/001/010, "
-                    "rows 89-91) and SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, "
-                    "rows 92-94), with imm3 0..4; the narrow-width forms and the W-register "
-                    + ("imm3=%d is an UNALLOCATED encoding for the extended options (only "
-                       "imm3 0..4 is modelled), so the word is refused rather than computed. "
-                       % _imm3 if sf == 1 and ((_opt <= 0x2 or _opt >= 0x4) and _imm3 > 0x4) else "")
+                    "`Rn = 31` as the zero register. This class is modelled for UXTX "
+                    "(option=011), 64-bit only; the other extend options remain unmodelled. "
+                    "Measured by assembling the spelling and running it: `add x0, sp, x1, uxtw` "
+                    "remains unmodelled while `add x0, sp, x1, lsl #0` (UXTX) is modelled. "
                     + _dec)
     top = word & 0xffc00000
     if top in (0xf8000000, 0xf8400000):
@@ -15216,16 +15115,6 @@ def _sign_extend_mask(idx: int) -> int:
     return bit if idx == 14 else bit << 5
 
 
-#: The `open` line every emitted proof file carries, after its imports.
-#: The step-RESULT right-hand sides spell the scalar FP helpers unqualified
-#: (`faddBits`, `fcmp_nzcv`, `scvtfBits`, ... — see `_step_rhs`), and those are
-#: defined in `IEEE754` (`lib/IEEE754.lean`).  `ProofLib` opens that namespace
-#: for its own text, but an `import` does not carry an `open` to the importer,
-#: so a generated file that does not open it again reads `faddBits` as an
-#: unknown identifier and every FP step-result lemma fails to elaborate.
-_PROOF_OPENS = "open IEEE754\n"
-
-
 def _gen_step_result_lemmas(name: str, code: bytes, base: int,
                             limit: int = None, extra_idx: list = None) -> str:
     """Generate per-instruction step-RESULT lemmas (arm64_step s code = <rhs>).
@@ -17936,31 +17825,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     # function up to the call", not "and returns the model".  `_opaque_call_
     # boundary` finds the first such call; when there is one, the halt address
     # is that call and the terminal proposition is the reachability of it.
-    #
-    # **The halt candidates are the ENTRY FUNCTION's extent, not every `RET`
-    # after it.**  `_unfollowable_calls` classifies against the IMAGE's extent
-    # on purpose (`_bl_is_same_image_call` calls a `BL` to a later function of
-    # this image "intralocal", and that distinction is what lets the same-image
-    # walk follow it), so the scan still runs to the image's last `RET` and the
-    # filter below keeps only the calls INSIDE the entry.  Filtering the scan
-    # instead — passing the entry's end as `func_end` — reclassified every
-    # same-image callee laid out after the entry as an out-of-image call
-    # (measured: `same_image_leaf` and `two_leaf_callees` refused).
-    #
-    # The filter is what keeps a call in a helper the entry never calls from
-    # becoming the halt address: the theorem would claim reachability of code
-    # the entry cannot reach, which `_reached_without_a_condition` refuses (or,
-    # for a block the walk would accept, states a false premise).  The entry's
-    # extent is the next FUNCTION label above its own — the same boundary
-    # `_gen_template_post_extern_chains` uses; `main_sf1_ok`-shaped labels are
-    # inside the entry, which is why the list is function labels, not every
-    # label.  An out-of-image call in a same-image callee is not lost by the
-    # filter: `_same_image_call_plan` refuses such a callee by name before this
-    # point ("it calls OUT of the image at …"), so no proof reaches here with
-    # one.
-    _calls = [c for c in _unfollowable_calls(code, base_addr, func_entry_addr,
-                                             None)
-              if c["pc"] < _tpl_func_end]
+    _calls = _unfollowable_calls(code, base_addr, func_entry_addr, None)
     # A call OUT OF THE IMAGE is what changes what the theorem can say; a call
     # into another function of the SAME image is not, because the model has
     # every byte of the callee and steps it.  The two were one list, and the
@@ -17985,37 +17850,36 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"the shape named above.")
     # Counted as OPAQUE calls and not as "calls minus the one the map followed":
     # every intra-image call is followed once the plan above returned (it returns
-    # all of them or refuses), so the calls still past the model's boundary are
-    # exactly the out-of-image ones.  The list is used for the BOUNDARY NOTE
-    # below, not as a refusal.
-    _opaque_calls = [c for c in _calls if c["kind"] == "opaque"]
-    n_opaque = len(_opaque_calls)
-    # **One halt address serves an image with any number of out-of-image calls,
-    # because of what the theorem CLAIMS rather than what the walk can do.**  A
-    # function that calls out of the image gets `<fn>_reaches_call_at_<p>`: "the
-    # model's run reaches the first out-of-image call, for every input".  The
-    # model has no bytes for the callee, so `arm64_step` answers `none` past the
-    # first call and no execution the model can follow -- and no theorem here
-    # claims to follow one -- reaches a later call.  A later call is past the
-    # boundary the theorem names, and every fact this file states about it is
-    # the machine's own BL step (`_gen_extern_test`'s `extern_*_step_*`) or a
-    # post-call claim conditional on the callee returning
-    # (`<fn>_post_extern_given_callee_returns`, and the t-string
-    # `<fn>_post_extern_template_*` chain).  So there is nothing for a second
-    # exit address to say.
-    #
-    # That is why there is no longer a count-based refusal here.  It used to
-    # refuse `n_opaque > 1` with "ONE halt address cannot discharge them", which
-    # made the two-`print` program -- and the PEP 750 t-string Done-when, whose
-    # one binding calls `mojo_interpolation_new` then `mojo_template_new` -- a
-    # named refusal although the reachability claim was provable and true.  The
-    # count was checked instead of the claim: the claim is `_opaque`, the FIRST
-    # out-of-image call in address order, and the walk halts there before any
-    # later call is reached.  What still refuses a multi-call program is the
-    # CONDITIONAL check below, which is a fact about reachability rather than
-    # about the count: a first call that only one path reaches needs the
-    # disjunction (one terminal per path), and that shape remains refused by
-    # name above the walk.
+    # all of them or refuses), so the calls that still need a halt address are
+    # exactly the out-of-image ones — and a program may now have more than one
+    # FOLLOWED intra-image call, which the old `len(_calls) - 1` miscounted as an
+    # unfollowable one.
+    n_opaque = sum(1 for c in _calls if c["kind"] == "opaque")
+    if n_opaque > 1:
+        # The halt address is ONE address and the walk reaches it only on the
+        # paths that pass it, so a second unfollowable call has a path of its own
+        # and the walk executes it as if it were a self-call — landing in the
+        # recursion arm of `_gen_universal_e2e_cfg` and raising
+        # `ValueError: unsupported: recursion argument bound (not a dec1
+        # pattern)` for a program with no recursion.  That is a crash where a
+        # refusal is what the generator owes the reader: `NotImplementedError` is
+        # the type every other limit in this file raises, and it is the one
+        # `tools/formal_proof_breadth.py` classifies as `proof-refused` rather
+        # than as a defect in the generator.
+        where = ", ".join(f"{c['pc']:#x} -> {c['target']:#x} ({c['kind']})"
+                          for c in _calls if c["kind"] == "opaque")
+        raise NotImplementedError(
+            f"universal theorem: {n_opaque} calls this walk cannot follow "
+            f"({where}), every one of them OUT OF THE IMAGE, and ONE halt "
+            f"address cannot discharge "
+            f"them.  The run "
+            f"reaches {_opaque['pc']:#x} only on the paths that pass it, so a "
+            f"second call has paths of its own -- the honest statement would be "
+            f"a disjunction over the call addresses, which is one exit address "
+            f"more than this framework has.  The semantic model is emitted and "
+            f"correct for all of them; what is missing is the machine half.  "
+            f"Raised here rather than left to the walk, which reported this as "
+            f"a recursion problem.")
     if _opaque is not None and _trap_stop:
         # TWO terminals, one halt address: the out-of-image call the
         # reachability statement halts at, AND a trap block the walk closes
@@ -18075,11 +17939,7 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"which is what it did, with eleven Lean errors, on "
             f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
             f"is emitted and correct; what is missing is the machine half for a "
-            f"call on a path a condition selects -- the honest statement is a "
-            f"disjunction over the paths (one terminal per call, closed where "
-            f"the condition selects it), which this framework does not have.  "
-            f"A second call AFTER an unconditionally-reached first one needs no "
-            f"such disjunction and is proved (the theorem halts at the first).")
+            f"call on a path a condition selects.")
 
     # The `ast` VALUE is built here rather than beside `eval_eq_mojo_section`
     # above, and the reason is the check just made: `_stmts_ast` reaches
@@ -18177,16 +18037,13 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"that says\n"
             f"   so, which is why it names both theorems instead of "
             f"describing the\n"
-            f"   boundary.  The theorem's claim stops at the FIRST out-of-image "
-            f"call\n"
-            f"   ({_opaque['pc']:#x}); a call after it is past the model's "
-            f"boundary and is\n"
-            f"   stated separately, as the `BL` step it is "
-            f"(`extern_<sym>_step[...]`), not\n"
-            f"   as another halt address.  A call the FIRST one cannot promise "
-            f"for every\n"
-            f"   input -- one a source condition selects -- is still refused by "
-            f"name.\n\n"
+            f"   boundary.  Two out-of-image calls are REFUSED by name "
+            f"(`_cfg_decomposition_\n"
+            f"   refusal`) rather than substituted, because the walk halts on "
+            f"one address\n"
+            f"   only and a program with two of them has a path that reaches "
+            f"the second\n"
+            f"   without passing the first.\n\n"
             f"   What IS proved below is the whole of what the model supports: "
             f"the run\n"
             f"   from the function entry reaches the call, for every input. -/")
@@ -18267,45 +18124,6 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"itself is machine-checked separately (`_extern_test`'s step "
             f"theorem), so what the BL does to the link register and program "
             f"counter is a proved fact, not an assumption. -/\n")
-        if n_opaque > 1:
-            # NAME the calls this theorem does not (and cannot) discharge.  A
-            # proof that stops at the first of several calls is honest only if
-            # it says so: a reader who saw one `reaches_call_at_` theorem and no
-            # sentence about the others would read the boundary as the program's
-            # end.  The per-call facts are named by KIND rather than by theorem
-            # name because `_gen_extern_test` suffixes them per symbol (and
-            # disambiguates duplicate symbols with an index), so a name written
-            # here could drift from the one it emits.
-            _all_at = ", ".join(f"{c['pc']:#x}" for c in _opaque_calls)
-            _later = ", ".join(f"{c['pc']:#x}" for c in _opaque_calls
-                               if c["pc"] != _opaque["pc"])
-            _opaque_note += (
-                f"\n"
-                f"/- THE OTHER OUT-OF-IMAGE CALLS.  The entry's own code calls "
-                f"out of the image {n_opaque} times (`BL`s at {_all_at}); the "
-                f"theorem\n"
-                f"  below is about {_opaque['pc']:#x}, the FIRST of them, and "
-                f"that is the whole of\n"
-                f"  what one halt address claims.  The later call(s) -- "
-                f"{_later} -- are past the\n"
-                f"  model's boundary by construction: `arm64_step` answers "
-                f"`none` at the first\n"
-                f"  call's target, so no execution the model follows reaches "
-                f"them, and no\n"
-                f"  theorem in this file claims it does.  Each is still "
-                f"machine-checked as the\n"
-                f"  `BL` instruction it is (`extern_<sym>_step[...]`), and every "
-                f"claim about what\n"
-                f"  happens AFTER a call is stated conditionally on the callee "
-                f"returning\n"
-                f"  (`..._post_extern_given_callee_returns`, and the t-string "
-                f"`..._post_extern_\n"
-                f"  template_*` chains).  A disjunction over per-path terminals "
-                f"is needed only\n"
-                f"  when the FIRST call is reached on some inputs and not "
-                f"others; that shape is\n"
-                f"  refused above the walk (`_reached_without_a_condition`), "
-                f"not here. -/\n")
     universal_text = _gen_universal_e2e_cfg(func_name, code, base_addr, func_entry_addr,
                                             recursive=_is_recursive(fn),
                                             go_lemmas=_go_simp_lemmas(fn),
@@ -19300,7 +19118,7 @@ def _generate_frame_proof(prog, code, info, methods, func_name, base_addr,
 import ProofLibSteps
 import work
 import Refine
-{_PROOF_OPENS}
+
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false
@@ -20438,7 +20256,7 @@ import ProofLibSteps
 import work
 import Refine
 import Contracts
-{_PROOF_OPENS}
+
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false
