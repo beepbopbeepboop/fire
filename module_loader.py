@@ -851,6 +851,25 @@ def host_shim_source(module_name: str) -> str | None:
     return _HOST_SHIM_SOURCES.get(module_name)
 
 
+def _package_qualified_name(path: str) -> str:
+    """The qualifier of a module OUTSIDE the stdlib tree: its basename, prefixed by
+    each enclosing package directory (one holding an `__init__.py`), outermost first.
+
+    `mojo/middle/types.py` is `mojo_middle_types` and `mojo/ir/types.py` is
+    `mojo_ir_types`; a bare `types` named both, so two modules shared one symbol prefix.
+    It is also what an importer derives from the dotted import (`mojo.middle.types`
+    with the dots made underscores), so the definer's symbols and every importer's call
+    sites and declarations come from one spelling. A module in a directory that is not a
+    package (a test file, a top-level script) keeps its bare basename."""
+    base = os.path.splitext(os.path.basename(path))[0].replace('-', '_')
+    parts = [base]
+    d = os.path.dirname(path)
+    while d and d != '/' and os.path.exists(d + '/__init__.py'):
+        parts.insert(0, os.path.basename(d).replace('-', '_'))
+        d = os.path.dirname(d)
+    return '_'.join(parts)
+
+
 def module_name_for_path(path: str) -> str:
     """Path-relative module name so __init__.mojo files from different
     packages get unique symbol prefixes (std_os___init__ vs std___init__).
@@ -897,10 +916,10 @@ def module_name_for_path(path: str) -> str:
         # (`runtime_test_helper_mojo_double_9f63a2` vs
         # `test_helper_mojo_double_9f63a2`), a real stage1-vs-stage2
         # `make bootstrap` divergence (example_imports.mojo).
-        return os.path.splitext(os.path.basename(path))[0].replace('-', '_')
+        return _package_qualified_name(path)
     rel = path[len(_pfx):]
     if rel.startswith('..'):
-        return os.path.splitext(os.path.basename(path))[0].replace('-', '_')
+        return _package_qualified_name(path)
     # '/', not os.sep: the compiled backend leaves `os.sep` opaque (see
     # gimple_gen_exprs.py's `os` member handling), and every supported host
     # path here is slash-separated.

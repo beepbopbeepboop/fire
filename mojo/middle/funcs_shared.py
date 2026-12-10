@@ -1071,7 +1071,10 @@ def _resolved_export_entry(gen, module: str, name: str, info):
     if _fn.return_type:
         # The definer's own answer (see annotated_return_ctype).
         _ret = annotated_return_ctype(gen, _fn)
-    _pts = gen._signature_ctypes(_fn.params, _fn)
+    # The DEFINER's parameter types, not the importer's resolver's: a parameter typed with a class
+    # of `module` that this unit never imported would otherwise be the `int64_t` word, and the
+    # overload suffix (a hash of this list) would name a symbol the definer does not define.
+    _pts = _home_signature_ctypes(gen, module, _fn)
     _cparams = []
     for _i, _cpt in enumerate(_pts):
         _pn = (_fn.params or [])[_i][0] if _i < len(_fn.params or []) else ''
@@ -1237,7 +1240,14 @@ def register_imported_symbol(gen, name: str, info: dict,
         _fn_params = _info.get('fn_params')
         _fn_node = _info.get('fn_node')
         if _fn_params is not None:
-            _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
+            _home_mod = _as_str(_info.get('module') or '')
+            if _home_mod and _fn_node is not None:
+                # The DEFINER's parameter types: a class of that module this unit never
+                # imported must not fall to the `int64_t` word, or the overload suffix names a
+                # symbol the definer does not define.
+                _sentinel_pts = _home_signature_ctypes(gen, _home_mod, _fn_node, sentinel='...')
+            else:
+                _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
             gen.func_param_types[_sk] = [
                 gimple_ctypes.c_client_callable_ctype(t) for t in _sentinel_pts
             ]
@@ -2612,7 +2622,7 @@ def _resolve_test_relative_module(gen, module: str) -> str | None:
         d = parent
     return None
 
-def _home_signature_ctypes(gen, module: str, fs) -> list:
+def _home_signature_ctypes(gen, module: str, fs, sentinel=None) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
 
@@ -2626,7 +2636,10 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
     (the tag spelling of the definer's `Name *`; `overload_suffix_for` hashes
     them alike, and an importer has no `Name` typedef to spell).
     """
-    pts = gen._signature_ctypes(fs.params, fs)
+    if sentinel is None:
+        pts = gen._signature_ctypes(fs.params, fs)
+    else:
+        pts = gen._signature_ctypes(fs.params, fs, sentinel=sentinel)
     params = fs.params or []
     if len(pts) != len(params):
         return pts

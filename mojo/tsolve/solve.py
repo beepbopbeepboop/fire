@@ -106,7 +106,7 @@ class _Solver:
 
     # ── term evaluation ────────────────────────────────────────────────
 
-    def ev(self, t: Term):
+    def ev(self, t: Term) -> sty.STy:
         op = t.op
         if op == 'const':
             return t.ty
@@ -172,7 +172,13 @@ class _Solver:
     def cont(self, t: Term):
         vals = []
         for a in t.args:
-            vals.append(self.ev(a))
+            # A term that evaluates to no type is `dyn` (the honest answer). The local and the test
+            # also give the compiled compiler a typed value to append: `vals.append(self.ev(a))`
+            # appended an erased word that `sty._sty_spell` then read `.key` from (AttributeError: key).
+            _pv = self.ev(a)
+            if not _pv:
+                _pv = sty.DYN
+            vals.append(_pv)
         if t.name == 'list':
             return sty.cap(sty.list_of(join_all(vals)))
         if t.name == 'set':
