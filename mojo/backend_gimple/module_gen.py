@@ -3448,6 +3448,15 @@ def _emit_reflection_dispatch(self, parts):
         tag_cases_repr_elem = "\n".join(
             f'    if (_tag == {_struct_type_id(sn)}) return _mojo_repr_{sn}(({sn} *)(intptr_t)val);'
             for sn in reflect_emitted)
+        # The struct-repr hook's gate is the SAME set `_mojo_dispatch_repr`
+        # switches on (`reflect_emitted`: every struct with a `_mojo_repr_<S>`,
+        # field-bearing or a fieldless struct with a user `__repr__`). It must
+        # NOT be `_mojo_dispatch_is_dataclass`: that table is Python's
+        # `dataclasses.is_dataclass` answer and rightly omits fieldless classes,
+        # so a fieldless `__repr__` struct reaching an untyped word (a set's
+        # int slot, a tuple word) fell through to its address.
+        _repr_tag_set_literal = ", ".join(
+            str(_struct_type_id(sn)) for sn in reflect_emitted) or "0"
         _sr_sym = _ctor_sym(self, '__mojo_register_struct_repr')
         parts.append(
             (REPR_CLUSTER_DEFS_HEAD + "\n"
@@ -3514,10 +3523,13 @@ def _emit_reflection_dispatch(self, parts):
                # gate withdraws the whole block from a module that cannot reach
                # any of the six helpers, and a hook placed outside it named
                # `_mojo_dispatch_repr` and kept the cluster in every module.
-               "static int _mojo_dispatch_is_dataclass (void *);\n"
                "static char * _mojo_try_repr_struct (int64_t v) {\n"
-               "  if (!_mojo_dispatch_is_dataclass((void *)(intptr_t)v)) return 0;\n"
-               "  return _mojo_dispatch_repr((void *)(intptr_t)v);\n"
+               f"  static const int64_t _repr_known[] = {{{_repr_tag_set_literal}}};\n"
+               "  int64_t _tag = mojo_read_type_tag_safe(v);\n"
+               "  if (_tag == 0) return 0;\n"
+               "  for (size_t _i = 0; _i < sizeof(_repr_known)/sizeof(_repr_known[0]); _i++)\n"
+               "    if (_repr_known[_i] == _tag) return _mojo_dispatch_repr((void *)(intptr_t)v);\n"
+               "  return 0;\n"
                "}\n"
                f"void {_sr_sym} (void) __attribute__((constructor, used));\n"
                f"void {_sr_sym} (void) {{\n"

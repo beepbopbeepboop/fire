@@ -20675,6 +20675,24 @@ main()
 """)
 
 
+def test_fieldless_struct_user_repr_in_set():
+    """A struct with NO fields and NO __init__, but a user __repr__, must
+    render through that __repr__ inside a SET too -- not as the object's
+    address. A repr-only struct has no __eq__/__hash__, so the set store
+    keeps it as a plain int word; the set renderer must still reach the
+    user's __repr__ the way the list and dict renderers do."""
+    test_gimple_matches_cpython("gimple_fieldless_struct_user_repr_in_set", """\
+class L:
+    def __repr__(self):
+        return "L<lit>"
+
+def main():
+    print({L()})
+
+main()
+""")
+
+
 def _run_child_peak_rss_kb(exe_path: str) -> int:
     """Run `exe_path` in its own process and return ITS peak resident set in
     KB. A probe interpreter does the running, so `RUSAGE_CHILDREN` holds only
@@ -21032,6 +21050,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_fieldless_struct_user_repr_in_container()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_fieldless_struct_user_repr_in_set()
     except Exception as e:
         print(f"ERR: {e}")
     main()
