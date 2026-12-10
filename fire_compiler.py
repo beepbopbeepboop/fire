@@ -5230,6 +5230,16 @@ def _as_callexpr_node(e: object) -> CallExpr:
     return e
 
 
+def _as_lambda_node(e: object) -> LambdaExpr:
+    """See _as_ident_node: static LambdaExpr view of a boxed handle, so a
+    following `.params` / `.body` read compiles to a direct struct field load.
+    `infra_infer.callback_kind_param_names` reads both off an element of an
+    untyped `CallExpr.args` list; without the view the lambda's parameter
+    names come back boxed and the callback-kind table stays empty on the
+    self-hosted path, so `callback(x)` unboxes a False to 0 (funcs/34)."""
+    return e
+
+
 def _as_multiassignstmt_node(e: object) -> MultiAssignStmt:
     """See _as_ident_node: static MultiAssignStmt view of a boxed handle."""
     return e

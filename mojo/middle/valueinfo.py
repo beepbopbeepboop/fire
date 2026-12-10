@@ -101,7 +101,7 @@ class WordFacts:
         self._values: dict[str, ValueInfo] = {}
 
     # ── records ───────────────────────────────────────────────────────────
-    def _info(self, name, create: bool):
+    def _info(self, name: str, create: bool) -> ValueInfo:
         """The record for `name`. Never None.
 
         Reads do not create one: a temp no writer has described is Plain by
