@@ -69,7 +69,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_macho_dead_classic_bind_stream.md` | **unclaimed** | FORMAL linker: classic bind opcodes are still written, but no load command points at them |
 | `bugs/FORMAL_macho_load_routines_64_cmd_size.md` | **unclaimed** | FORMAL mach-O: the executable's LC_ROUTINES_64 load command has the wrong command id and size |
 
 ### `unclassified` — 2 documents, 0 claimed
