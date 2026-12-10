@@ -421,6 +421,10 @@ class NvidiaEmitter(Float8DeviceRefusals):
         # initialisers sit here, after the parameter loads.
         for rname, _init in nops.INDEX_SPECIAL_REGISTERS:
             self._emit(f'.reg .b32 {rname};')
+        # Temporaries used by INDEX_SPECIAL_REGISTERS initialisers
+        self._emit('.reg .b32 %tmp_ctaid;')
+        self._emit('.reg .b32 %tmp_ntid;')
+        self._emit('.reg .b32 %tmp_tid;')
         for load in self._param_loads:
             self._emit(load)
         for rname, init in nops.INDEX_SPECIAL_REGISTERS:
@@ -663,7 +667,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
         return self.text()
 
     def _emit_attn_state_update_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized attn state update: S = alpha*S + k ⊗ v"""
+        """Emit optimized attn state update: S = alpha*S + k ⊗ v (rank-1 outer product)"""
         self.lines = []
         self._ind = 0
         for pline in self.PREAMBLE.rstrip('\n').split('\n'):
@@ -673,7 +677,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._emit(f'.entry {self.name}(.param .u64 S, .param .u64 k, .param .u64 v, .param .f32 alpha, .param .b32 d, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
         self._emit('{')
         self._ind = 1
-        # Registers
+        # Registers - ALL registers used must be declared here
         self._emit('.reg .u64 %S;')
         self._emit('.reg .u64 %k;')
         self._emit('.reg .u64 %v;')
@@ -684,6 +688,30 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._emit('.reg .b32 %lid;')
         self._emit('.reg .b32 %grid;')
         self._emit('.reg .b32 %block;')
+        self._emit('.reg .b32 %tid;')
+        self._emit('.reg .b32 %total_threads;')
+        self._emit('.reg .b32 %j;')
+        self._emit('.reg .b32 %i;')
+        self._emit('.reg .pred %p;')
+        self._emit('.reg .pred %p_j;')
+        self._emit('.reg .pred %p_i;')
+        self._emit('.reg .pred %p_oob;')
+        self._emit('.reg .u64 %j64;')
+        self._emit('.reg .u64 %i64;')
+        self._emit('.reg .u64 %k_offset;')
+        self._emit('.reg .u64 %k_addr;')
+        self._emit('.reg .f32 %k_j;')
+        self._emit('.reg .u64 %v_offset;')
+        self._emit('.reg .u64 %v_addr;')
+        self._emit('.reg .f32 %v_i;')
+        self._emit('.reg .b32 %idx;')
+        self._emit('.reg .u64 %idx64;')
+        self._emit('.reg .u64 %byte_offset;')
+        self._emit('.reg .u64 %S_addr;')
+        self._emit('.reg .f32 %S_old;')
+        self._emit('.reg .f32 %outer;')
+        self._emit('.reg .f32 %scaled;')
+        self._emit('.reg .f32 %S_new;')
         self._emit('ld.param.u64 %S, [S];')
         self._emit('ld.param.u64 %k, [k];')
         self._emit('ld.param.u64 %v, [v];')
@@ -695,41 +723,42 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._emit('ld.param.b32 %grid, [__grid];')
         self._emit('ld.param.b32 %block, [__block];')
         
-        # 2D thread index: j = blockIdx.y * blockDim.y + threadIdx.y, i = blockIdx.x * blockDim.x + threadIdx.x
-        # For simplicity, use 1D grid and compute j, i from global thread ID
+        # 1D grid: each thread handles one element (j, i) of the d x d matrix
+        # Use 16x16 thread blocks: tid = blockIdx.x * blockDim.x + threadIdx.x
+        # j = tid / d, i = tid % d
         self._emit('mov.b32 %tid, %gid;')
         self._emit('mov.b32 %total_threads, %grid;')
-        self._emit('mul.b32 %total_threads, %total_threads, %block;')
+        self._emit('mul.lo.u32 %total_threads, %total_threads, %block;')
         self._emit('setp.ge.s32 %p, %tid, %d;')
-        self._emit('mov.b32 %bx, %bid;')
-        self._emit('mov.b32 %by, %bid;')
-        self._emit('mov.b32 %tx, %lid;')
-        self._emit('mov.b32 %ty, %lid;')
-        self._emit('mov.b32 %i, %tx;')
-        self._emit('mov.b32 %j, %ty;')
-        self._emit('setp.ge.s32 %p_i, %i, %d;')
+        self._emit('@%p bra L_exit;')
+        
+        # Compute j = tid / d, i = tid % d using integer division
+        self._emit('mov.b32 %j, %tid;')
+        self._emit('div.u32 %j, %j, %d;')
+        self._emit('mov.b32 %i, %tid;')
+        self._emit('rem.u32 %i, %i, %d;')
         self._emit('setp.ge.s32 %p_j, %j, %d;')
-        self._emit('or.pred %p_oob, %p_i, %p_j;')
+        self._emit('setp.ge.s32 %p_i, %i, %d;')
+        self._emit('or.pred %p_oob, %p_j, %p_i;')
         self._emit('@%p_oob bra L_exit;')
         
-        # Shared memory for k and v
-        self._emit('.shared .f32 k_s[16];')
-        self._emit('.shared .f32 v_s[16];')
-        self._emit('ld.global.f32 %k_val, [%k + %ty * 4];')
-        self._emit('st.shared.f32 [%k_s + %ty * 4], %k_val;')
-        self._emit('ld.global.f32 %v_val, [%v + %tx * 4];')
-        self._emit('st.shared.f32 [%v_s + %tx * 4], %v_val;')
-        self._emit('bar.sync 0;')
+        # Load k and v into registers (each thread loads its own k[j] and v[i])
+        self._emit('cvt.u64.s32 %j64, %j;')
+        self._emit('mul.lo.u64 %k_offset, %j64, 4;')
+        self._emit('add.u64 %k_addr, %k, %k_offset;')
+        self._emit('ld.global.f32 %k_j, [%k_addr];')
+        self._emit('cvt.u64.s32 %i64, %i;')
+        self._emit('mul.lo.u64 %v_offset, %i64, 4;')
+        self._emit('add.u64 %v_addr, %v, %v_offset;')
+        self._emit('ld.global.f32 %v_i, [%v_addr];')
         
-        # S[j*d + i] = alpha * S[j*d + i] + k_s[ty] * v_s[tx]
+        # S[j*d + i] = alpha * S[j*d + i] + k_j * v_i
         self._emit('mul.lo.s32 %idx, %j, %d;')
         self._emit('add.s32 %idx, %idx, %i;')
         self._emit('cvt.u64.s32 %idx64, %idx;')
         self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
         self._emit('add.u64 %S_addr, %S, %byte_offset;')
         self._emit('ld.global.f32 %S_old, [%S_addr];')
-        self._emit('ld.shared.f32 %k_j, [%k_s + %ty * 4];')
-        self._emit('ld.shared.f32 %v_i, [%v_s + %tx * 4];')
         self._emit('mul.f32 %outer, %k_j, %v_i;')
         self._emit('mul.f32 %scaled, %alpha, %S_old;')
         self._emit('add.f32 %S_new, %scaled, %outer;')
@@ -1033,12 +1062,18 @@ class NvidiaEmitter(Float8DeviceRefusals):
         outer = body[0]
         if not self._is_range_loop(outer, 'd'):
             return False
-        inner_body = outer.body or []
-        if len(inner_body) != 1:
+        outer_body = outer.body or []
+        # Expect: sum=0.0, inner loop, o[i]=sum
+        if len(outer_body) < 2:
             return False
-        if not isinstance(inner_body[0], ForStmt):
+        # Find inner ForStmt
+        inner = None
+        for stmt in outer_body:
+            if isinstance(stmt, ForStmt) and self._is_range_loop(stmt, 'd'):
+                inner = stmt
+                break
+        if inner is None:
             return False
-        inner = inner_body[0]
         if not self._is_range_loop(inner, 'd'):
             return False
         innermost = inner.body or []
