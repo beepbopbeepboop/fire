@@ -1,8 +1,41 @@
 # CODEGEN: a callable `open` default is called with the wrong C arity (`mode ''`)
 
-**Status 2026-12-10: open, not fixed.** Measured while fixing the registered
-`None` default (`06ae6c34d`); that fix is not the cause and does not close
-this.
+**Status 2026-12-10: PARTIAL — the `mode ''` OSError is fixed (commit
+`e893f2c1f`); the c-analyzer consumer arm is still red with a different cause.**
+
+Landed in `e893f2c1f`:
+- `open` as a callable VALUE is now a variadic callable, `mojo_open_vf`,
+  registered as the data word `mojo_open_w` (the same shape as csv.reader's
+  `mojo_csv_reader_vf` / `mojo_csv_reader_w`). `mojo_fnptr_call_N` and
+  `mojo_dyn_call` reach it with the arguments the call site wrote, and
+  `mojo_open_vf` binds `mode` / `newline` by open()'s Python signature. The
+  three-argument `mojo_open_default` is gone.
+- `cpp_async.py`'s `_RUNTIME_CALLABLE_WORDS` now aliases
+  `calls_shared._RUNTIME_CALLABLE_VALUES` (it was a verbatim copy).
+- Regression: `test_gimple_generator_runner.py::_regression_callable_open_default_arity`
+  (cpp-pinned; `opener(a)`, `opener(a, 'r')`, `opener(a, newline='')`).
+  FAILS on pristine HEAD (compiled stdout empty, CPython `4 4 4`), PASSES now.
+  `_regression_with_tabled_open_in_generator` and
+  `_regression_read_table_callable_reader` still pass.
+
+Still open (re-measured 2026-12-10 after the fix):
+- `MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py` →
+  `ValueError: bad header ''` raised from the consumer's `read_table`. The
+  `open` call now SUCCEEDS (no OSError), so the mode defect is no longer what
+  reaches this line. The header read sees an empty stream. Not yet root-caused.
+  Suspects, in the order to check them: (1) `with _open(infile, newline='') as
+  infile:` followed by `yield from read_table(infile, ...)` inside a generator
+  with a `return` in the `with` body, where the file object is the `with`
+  alias and the recursive generator reads from a closed or already-drained
+  handle; (2) `strutil._iter_significant_lines(infile)` iterating a file
+  object that came through the callable-value path (`_open` default) rather
+  than a direct `open()`. Next step: a one-file repro of `read_table`'s exact
+  shape (string path, `_open=open` default, `yield from` recursion, `with`
+  alias) under `coro.pinned('cpp')`, compared against CPython; then the
+  narrowest fix for whichever suspect it shows.
+- `_get_reader=csv.reader` (the adjacent callable default) was NOT separately
+  checked this round; it is already a variadic callable, so it is expected to
+  take the same route.
 
 ## Symptom
 
