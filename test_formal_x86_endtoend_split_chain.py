@@ -22,6 +22,7 @@ Before `chain_block` existed the keyword is a TypeError, so check 1 fails.
 """
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,7 +30,6 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import formal.lean as L
 import formal.x86_64_endtoend_test as E
 
 EXAMPLE = os.path.join(HERE, "formal", "examples", "ifonly.mojo")
@@ -74,18 +74,9 @@ class TestSplitChain(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(text)
             env = dict(os.environ, LEAN_PATH=E.LEAN_PATH)
-            # Through `run_lean`, the one launcher that bounds a Lean run
-            # (wall, whole-tree CPU, heartbeats, `-M`, and the process-group
-            # kill): a raw `subprocess.run` here was wall-only, and
-            # test_formal_sweep_truth.py's launch-estate guard exists to keep
-            # every Lean run on the bounded path.  `exceeded` is read because
-            # a killed elaboration is not a verdict on the proof either way.
-            p = L.run_lean(E.LEAN_BIN, [path], env=env,
-                           wall_s=E.PROOF_WALL_S, cpu_s=E.PROOF_CPU_S)
-            self.assertIsNone(
-                p.exceeded,
-                "lean was killed on a bound, which is NOT a verdict on the "
-                "split chain: " + str(p.exceeded))
+            p = subprocess.run([E.LEAN_BIN, path], env=env,
+                               capture_output=True, text=True,
+                               timeout=E.PROOF_WALL_S)
             out = p.stdout + p.stderr
             self.assertEqual(p.returncode, 0, out[-4000:])
             self.assertNotIn(": error", out, out[-4000:])

@@ -3140,42 +3140,6 @@ def _comptime_bound_text(gen, name: str):
     return None
 
 
-def _comptime_list_elem_ann(gen, node) -> str:
-    """One element of a comptime-list bracket argument rendered as text, or
-    '' when it has no concrete spelling. The plain ann renderer first; then
-    the const folder (`Scalar[Float64](1.0)` folds through its single
-    argument, the shape `_exp_taylor`'s coefficients list leads with)."""
-    ann = gen._type_expr_to_ann(node)
-    if ann:
-        return ann
-    try:
-        v = gen._eval_const(node)
-    except Exception:
-        v = None
-    if isinstance(v, bool):
-        return 'True' if v else 'False'
-    if isinstance(v, int):
-        return str(v)
-    if isinstance(v, float):
-        return _float_type_arg_text(v)
-    if (isinstance(node, gimple_ctypes.CallExpr)
-            and len(node.args or []) == 1 and not (node.kwargs or [])):
-        return _comptime_list_elem_ann(gen, node.args[0])
-    return ''
-
-
-def _comptime_list_ann(gen, elems) -> str:
-    """`[e1, e2, ...]` for a comptime list's element nodes, or '' when any
-    element has no concrete spelling (the caller keeps declining)."""
-    parts = []
-    for e in elems:
-        a = _comptime_list_elem_ann(gen, e)
-        if not a:
-            return ''
-        parts.append(a)
-    return '[' + ', '.join(parts) + ']'
-
-
 def _type_expr_to_ann(gen, node) -> str:
     """Reconstruct a type-annotation string from a type expression node, so
     parametric types in external_call/MLIR positions resolve via _mojo_type.
@@ -3230,87 +3194,6 @@ def _type_expr_to_ann(gen, node) -> str:
     if isinstance(node, gimple_ctypes.UnaryOp) and node.op == '-' and isinstance(node.operand, gimple_ctypes.FloatLiteral):
         _text = _float_type_arg_text(node.operand.value)
         return '-' + _text if _text else ''
-    # A comptime LIST literal as a bracket argument (`polynomial_evaluate[
-    # [1.0, 0.5, ...]]`): render the elements, so the argument binds as the
-    # concrete list value it is instead of declining to a stub. Each element
-    # that cannot spell itself keeps the whole argument unbound ('').
-    if isinstance(node, gimple_ctypes.ListExpr):
-        return _comptime_list_ann(gen, node.elements or [])
-    # A slice of a comptime-bound list (`coefficients[:]`,
-    # `coefficients[:8]` in `_exp_taylor`): the bound list's AST is recorded
-    # (`_comptime_list_asts`, emit_funcs' ComptimeVarStmt arm), so the slice
-    # renders to the concrete sub-list. Steps other than 1 keep declining.
-    if isinstance(node, gimple_ctypes.SliceExpr):
-        _elems = None
-        if isinstance(node.obj, gimple_ctypes.IdentExpr):
-            _ast = (getattr(gen, '_comptime_list_asts', None) or {}).get(node.obj.name)
-            if _ast is not None:
-                _elems = _ast.elements or []
-            else:
-                _v = (getattr(gen, '_comptime_vals', None) or {}).get(node.obj.name)
-                if isinstance(_v, (list, tuple)):
-                    def _val_ann(_x):
-                        if isinstance(_x, bool):
-                            return 'True' if _x else 'False'
-                        if isinstance(_x, int):
-                            return str(_x)
-                        if isinstance(_x, float):
-                            return _float_type_arg_text(_x)
-                        return ''
-                    _rendered = [_val_ann(_x) for _x in _v]
-                    if any(not _r for _r in _rendered):
-                        return ''
-                    _elems = _rendered
-        elif isinstance(node.obj, gimple_ctypes.ListExpr):
-            _elems = node.obj.elements or []
-        if _elems is None:
-            return ''
-        if _elems and isinstance(_elems[0], str):
-            _rendered = list(_elems)
-        else:
-            _rendered = [_comptime_list_elem_ann(gen, _e) for _e in _elems]
-            if any(not _r for _r in _rendered):
-                return ''
-        def _bound_int(_b):
-            if _b is None:
-                return None
-            _t = gen._type_expr_to_ann(_b)
-            try:
-                return int(_t)
-            except Exception:
-                return 'bad'
-        _start = _bound_int(node.start)
-        _stop = _bound_int(node.stop)
-        _step = _bound_int(node.step)
-        if _start == 'bad' or _stop == 'bad' or _step == 'bad':
-            return ''
-        if _step is not None and _step != 1:
-            return ''
-        return '[' + ', '.join(_rendered[_start:_stop]) + ']'
-    # A ternary over a decidable dtype equality (`coefficients[:] if Float64
-    # == .float64 else coefficients[:8]`): both spellings canonicalize
-    # through the dtype table, so the arm is chosen by value and rendered;
-    # any other condition keeps declining ('') exactly as before.
-    if isinstance(node, gimple_ctypes.TernaryExpr):
-        _cond = node.condition
-        if (isinstance(_cond, gimple_ctypes.BinaryOp)
-                and _cond.op in ('==', '!=')):
-            _la = gen._type_expr_to_ann(_cond.left)
-            _ra = gen._type_expr_to_ann(_cond.right)
-            if _la and _ra:
-                _eq = None
-                _lt = gimple_ctypes._dtype_token_ctype(_la)
-                _rt = gimple_ctypes._dtype_token_ctype(_ra)
-                if _lt and _rt:
-                    _eq = (_lt == _rt)
-                elif _la == _ra:
-                    _eq = True
-                if _eq is not None:
-                    if _cond.op == '!=':
-                        _eq = not _eq
-                    return gen._type_expr_to_ann(
-                        node.then_val if _eq else node.else_val)
-        return ''
     return ''
 
 def _float_type_arg_text(value) -> str:
@@ -3373,26 +3256,6 @@ def _refine_generic_return_type(gen, info: dict, module_src: str, g: str,
             ret_ann = s.return_type
             for tp, concrete in zip(params, mangled_type_args):
                 ret_ann = gimple_ctypes.replace_word(ret_ann, _as_str(tp), _as_str(concrete))
-            # `-> type_of(x)` (std.math's `exp`/`expm1`/`floor` family):
-            # the annotation names a PARAMETER, not a type, so the
-            # substitution above leaves it untouched and `_resolve_type`
-            # answers the int64_t default — the caller then declared the
-            # instance `extern int64_t expm1_...` and read its `double`
-            # result out of the wrong register (`tanh` answered ~1.0 for
-            # every input). `type_of(param)` IS the parameter's type:
-            # substitute the same type args into that parameter's own
-            # annotation and resolve THAT (the definer-side twin is
-            # `funcs_shared.annotated_return_ctype`).
-            _tm = re.match(r'\s*type_of\(\s*([A-Za-z_]\w*)\s*\)\s*$', ret_ann.strip())
-            if _tm:
-                for _pn, _pa in getattr(s, 'params', None) or []:
-                    if _pn == _tm.group(1) and isinstance(_pa, str) and _pa:
-                        _pa_sub = _pa
-                        for tp, concrete in zip(params, mangled_type_args):
-                            _pa_sub = gimple_ctypes.replace_word(
-                                _pa_sub, _as_str(tp), _as_str(concrete))
-                        ret_ann = _pa_sub
-                        break
             if materialize is not None:
                 ret_ann = materialize(ret_ann.strip())
             better_ret = gen._resolve_type(ret_ann)

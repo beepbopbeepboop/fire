@@ -1,7 +1,5 @@
 """heap.mojo - Heap allocator for the formal backend.
 
-Status convention: hoststatus.mojo.
-
 This module provides a simple heap allocator using libc's malloc/free.
 On the formal path, all values are single 64-bit words in frame scratch,
 which is reclaimed on function return. For containers that need to outlive
@@ -16,7 +14,7 @@ correct implementations.
 # ── the admitted contracts ────────────────────────────────────────────────
 
 ADMITTED_EXIT_STATUS = 125
-"""The status an admitted call exits with; `formal/hostmods/subprocess.mojo` says why. 125 is INSIDE 0..255 and no exit code can be outside it, so this is a RESERVED nonzero status and the diagnostic on stdout is the channel that says "refused", not the number."""
+"""The status an admitted call exits with."""
 
 def _admitted(what: str) -> int:
     """Refuse to answer, naming the contract that would have to be trusted."""
@@ -43,7 +41,7 @@ def free(ptr: Pointer[UInt8]) -> Int:
     """Free a heap allocation.
 
     ADMITTED: the formal target uses the host's libc free.
-    Returns 0 on success (hoststatus.mojo). Behavior is undefined if `ptr` was not
+    Returns 0 on success. Behavior is undefined if `ptr` was not
     returned by `malloc()`, `calloc()`, or `realloc()`.
     """
     return _free_admitted(ptr)

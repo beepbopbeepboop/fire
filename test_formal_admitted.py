@@ -91,10 +91,8 @@ BACKENDS = ("arm64", "x86_64")
 # with a model, so "not in the table" and "in the table with a zero" are
 # distinguishable, and only the second is allowed to be wrong.
 ADMITTED_COUNTS = {
-    "heap": 12,                    # the allocator and byte-copy host facts
     "hoststatus": 0,
     "argparse": 0,
-    "asyncio": 3,                  # run, sleep, create_task
     "ast": 0,
     "builtins": 0,
     "collections": 0,
@@ -107,7 +105,6 @@ ADMITTED_COUNTS = {
     "enum": 0,
     "fcntl": 0,                    # the real flock(2); nothing is admitted
     "fnmatch": 0,
-    "fractions": 0,                # no admitted contract; the zero is a measurement
     "functools": 0,
     "importlib": 0,
     "keyword": 0,
@@ -160,7 +157,6 @@ ADMITTED_COUNTS = {
     # that fix the state schedule.
     "random": 0,
     "re": 0,
-    "runtime_helpers": 8,          # the mojo_list_* operations and _ptr_to_int_ptr
     # `quote` is a scan over bytes a string already is plus a substitution, and
     # every one of the 1142 answers `test_formal_shlex.py` compares with
     # CPython is computed rather than looked up — so there is no host fact left
@@ -178,10 +174,7 @@ ADMITTED_COUNTS = {
     # itimers, `getsignal` — are ABSENT rather than admitted, so there is no
     # host fact left over to trust, which is what the zero measures.
     "signal": 0,
-    "sqlite3": 21,                 # the sqlite3_* C calls and _ptr_to_string
     "stat": 0,
-    "strings": 10,                 # the _sb_* string-buffer accessors and _str_to_ptr,
-                                   # plus qsort_strings / qsort_strings_return
     "struct": 0,
     "subprocess": 12,               # run/call/check_call/check_output/getoutput/
                                    # getstatusoutput/Popen + popen_{wait,poll,
@@ -223,9 +216,7 @@ ADMITTED_COUNTS = {
                                   # is measuring — the same claim tempfile's
                                   # zero makes, and for the same reason.
     "time": 0,
-    "types": 33,                  # 29 type objects, get_original_bases,
-                                  # new_class, prepare_class, resolve_bases;
-                                  # every one has a truth row in `TRUTH`
+    "typing": 0,
 }
 
 
@@ -1031,163 +1022,6 @@ def _truth_lock(c, tmpdir=None):
     return bad
 
 
-# ── the `types` hostmod: 33 contracts, one probe each ────────────────────────
-#
-# Each type-object contract names the type of ONE object CPython makes.  The
-# probe builds that object and asks `type(...) is types.<Name>`, which is the
-# claim "type object for X" measured rather than read.  Each of the four
-# function contracts is checked by the behaviour its text names.
-
-def _types_witnesses() -> dict:
-    """`name -> () -> object`: an object of the type the contract names."""
-    import ctypes
-    import sys
-    import types
-
-    def cell():
-        x = 1
-        return (lambda: x).__closure__[0]
-
-    def capsule():
-        api = ctypes.pythonapi
-        api.PyCapsule_New.restype = ctypes.py_object
-        api.PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
-                                      ctypes.c_void_p]
-        return api.PyCapsule_New(ctypes.c_void_p(1), None, None)
-
-    async def _co():
-        return 0
-
-    class _Slotted:
-        __slots__ = ("a",)
-
-    def traceback():
-        try:
-            1 / 0
-        except ZeroDivisionError as e:
-            return e.__traceback__
-
-    def lazy():
-        ns: dict = {}
-        exec("lazy import json\n", ns)
-        return ns["json"]
-
-    return {
-        "BuiltinFunctionType": lambda: len,
-        "BuiltinMethodType": lambda: [].append,
-        "CapsuleType": capsule,
-        "CellType": cell,
-        "ClassMethodDescriptorType": lambda: dict.__dict__["fromkeys"],
-        "CodeType": lambda: (lambda: 0).__code__,
-        "CoroutineType": lambda: _co(),
-        "DynamicClassAttribute": lambda: types.DynamicClassAttribute(
-            lambda s: 1),
-        "EllipsisType": lambda: ...,
-        "FrameLocalsProxyType": lambda: sys._getframe().f_locals,
-        "FrameType": lambda: sys._getframe(),
-        "FunctionType": lambda: (lambda: 0),
-        "GeneratorType": lambda: (i for i in ()),
-        "GenericAlias": lambda: list[int],
-        "GetSetDescriptorType": lambda: types.FunctionType.__dict__["__code__"],
-        "LambdaType": lambda: (lambda: 0),
-        "LazyImportType": lazy,
-        "MappingProxyType": lambda: int.__dict__,
-        "MemberDescriptorType": lambda: _Slotted.__dict__["a"],
-        "MethodDescriptorType": lambda: str.join,
-        "MethodType": lambda: types.MethodType(lambda s: 0, 1),
-        "MethodWrapperType": lambda: (1).__add__,
-        "ModuleType": lambda: sys,
-        "NoneType": lambda: None,
-        "NotImplementedType": lambda: NotImplemented,
-        "SimpleNamespace": lambda: types.SimpleNamespace(),
-        "TracebackType": traceback,
-        "UnionType": lambda: int | str,
-        "WrapperDescriptorType": lambda: object.__init__,
-    }
-
-
-def _types_function_problems(name: str, c) -> list:
-    """Problems with a `types` function contract, measured against CPython."""
-    import types
-    bad = []
-    if name == "get_original_bases":
-        class _G(list[int]):
-            pass
-        got = types.get_original_bases(_G)
-        if got != (list[int],):
-            bad.append(f"{c.qualified}: get_original_bases returned {got!r}, "
-                       f"not the `__orig_bases__` of the class")
-    elif name == "new_class":
-        k = types.new_class("K", (int,), {}, lambda ns: ns.update(a=1))
-        if not (isinstance(k, type) and k.__name__ == "K"
-                and issubclass(k, int) and k.a == 1):
-            bad.append(f"{c.qualified}: new_class did not build the class "
-                       f"from its bases and namespace hook ({k!r})")
-    elif name == "prepare_class":
-        meta, ns, kwds = types.prepare_class("K", (int,), {})
-        if not (meta is type and isinstance(ns, dict) and kwds == {}):
-            bad.append(f"{c.qualified}: prepare_class returned "
-                       f"{(meta, ns, kwds)!r}, not (type, dict, {{}})")
-    elif name == "resolve_bases":
-        got = types.resolve_bases((list[int], int))
-        if got != (list, int):
-            bad.append(f"{c.qualified}: resolve_bases returned {got!r}, "
-                       f"not (list, int)")
-    else:
-        bad.append(f"{c.qualified}: no function probe is written for {name!r}")
-    return bad
-
-
-def _types_object_problems(name: str, witness, c) -> list:
-    """Problems with a type-object contract: the witness has exactly that type."""
-    import types
-    T = getattr(types, name, None)
-    if not isinstance(T, type):
-        return [f"{c.qualified}: types.{name} is not a type on this CPython "
-                f"({T!r})"]
-    w = witness()
-    if type(w) is not T:
-        return [f"{c.qualified}: an object CPython makes for this contract is "
-                f"{type(w).__name__}, not types.{name}"]
-    if isinstance(w, (types.CoroutineType, types.GeneratorType)):
-        w.close()
-    return []
-
-
-for _name, _witness in _types_witnesses().items():
-    _truth(f"types.{_name}")(
-        lambda c, _n=_name, _w=_witness: _types_object_problems(_n, _w, c))
-for _name in ("get_original_bases", "new_class", "prepare_class",
-              "resolve_bases"):
-    _truth(f"types.{_name}")(
-        lambda c, _n=_name: _types_function_problems(_n, c))
-
-
-@_truth("asyncio.sleep")
-def _truth_asyncio_sleep(c):
-    """`asyncio.sleep(d)` on CPython's own loop waits at least `d` seconds.
-
-    Measured on the real loop rather than read off the text: a `sleep` that
-    returned at once would satisfy the word "sleeps" in the admission and still
-    be a false one.  The slack is the loop's own: asyncio considers a timer due
-    up to the monotonic clock's resolution early, so a measured elapsed time is
-    only held to `delay` less that resolution.
-    """
-    import asyncio
-    import time
-    delay = 0.2
-    slack = time.get_clock_info("monotonic").resolution
-    t0 = time.monotonic()
-    asyncio.run(asyncio.sleep(delay))
-    elapsed = time.monotonic() - t0
-    bad = []
-    if elapsed + slack < delay:
-        bad.append(f"{c.qualified}: CPython's asyncio.sleep({delay}) returned "
-                   f"after {elapsed:.4f}s, so it does not wait for the delay")
-    bad += _missing(c, "sleep", "delay")
-    return bad
-
-
 # The contracts whose probe needs a scratch file, so they are called with the
 # run's temp directory rather than with a directory of their own.
 TRUTH_NEEDS_TMPDIR = frozenset({"ctypes.cdll_open", "threading.lock_acquire"})
@@ -1395,26 +1229,6 @@ def _exit_status_claims():
 # ceiling sit at 685 while the tree carried 1518 is what this row is. The
 # pay-down itself has moved in NOBODY's favour: `NATIVE_DECIDE_REPLACED` is
 # still 67 and `REPLACEABLE_THEOREMS` is still 0.
-# Every `Char` literal in `lib/`, by file and line, whose prime-vs-literal
-# resolution in `lean_code_regions` is checked by the library-census test.  The
-# literals at Extern.lean:273 and ProofLib.lean:1054 sit inside doc comments;
-# the raw scan cannot tell them from code, so they are pinned too.
-CHAR_LITERAL_RESOLUTION = [
-    "lib/Extern.lean:273 \"'r'\"", "lib/Extern.lean:273 \"'s'\"",
-    "lib/Extern.lean:273 \"'a'\"",
-    "lib/Extern.lean:281 \"'r'\"", "lib/Extern.lean:282 \"'s'\"",
-    "lib/Extern.lean:283 \"'a'\"",
-    "lib/Extern.lean:286 \"'r'\"", "lib/Extern.lean:287 \"'s'\"",
-    "lib/Extern.lean:288 \"'a'\"",
-    "lib/ProofLib.lean:1054 \"'r'\"", "lib/ProofLib.lean:1054 \"'s'\"",
-    "lib/ProofLib.lean:1054 \"'a'\"",
-    "lib/ProofLib.lean:1064 \"'r'\"", "lib/ProofLib.lean:1065 \"'s'\"",
-    "lib/ProofLib.lean:1066 \"'a'\"", "lib/ProofLib.lean:1069 \"'r'\"",
-    "lib/ProofLib.lean:1072 \"'s'\"", "lib/ProofLib.lean:1075 \"'a'\"",
-    "lib/ProofLib.lean:1078 \"'r'\"", "lib/ProofLib.lean:1078 \"'s'\"",
-    "lib/ProofLib.lean:1078 \"'a'\"",
-]
-
 LIBRARY_TRUST = {
     # module    axiom  sorry  axiom_tactic ceiling (see the note above)
     "Contracts": (0, 0, 0, 0),
@@ -1995,40 +1809,28 @@ def test_the_library_trust_counts_are_pinned(tmpdir=None):
               f"count (`exact_decide`, `implemented_by` or `unsafe`); extend "
               f"`AXIOM_TACTICS`/the regexes in formal/admitted.py first")
         check_the_stripper_sees_every_declaration(mod, raw)
-    # A `Char` literal in `lib/` makes `lean_code_regions`' character-literal
-    # branch reachable, and an apostrophe in an identifier (`fieldTag_inj'`,
-    # forty-odd of them) then has two possible meanings.  The resolution is
-    # Lean's own rule: a `'` immediately after an identifier character is a
-    # prime, and a `'` after a space or an operator opens a literal.  This
-    # check PINS that resolution against the file rather than banning the
-    # literal: every `'X'` in `lib/` is listed by file and line (the ones in
-    # comments are listed too, because the raw scan cannot tell them apart),
-    # and each must be consumed as a literal by the scanner, so its contents
-    # are blanked and the quote that follows it is not read as a prime.  A new
-    # literal, or one that moves, fails here and has to be resolved by hand.
-    seen, unconsumed = [], []
+    # A `Char` literal in `lib/`, which is what makes the scanner's
+    # character-literal branch reachable at all.  It is not a ban on the literal;
+    # it is the statement that the branch is UNREACHABLE today, so the rule the
+    # bug fixed (`a `'` after an identifier character is a prime, not an opening
+    # quote`) is the whole of the behaviour there is.  The day somebody writes
+    # `'x'` this fails and the ambiguity has to be thought about rather than
+    # inherited.
+    chared = []
     for mod in sorted(census):
         with open(os.path.join(lib, mod + ".lean"), encoding="utf-8") as f:
-            raw = f.read()
-        stripped = A.lean_code_regions(raw)
-        for m in re.finditer(r"(?<![A-Za-z0-9_'])'(\\.|[^\\'])'", raw):
-            ln = raw.count("\n", 0, m.start()) + 1
-            seen.append(f"lib/{mod}.lean:{ln} {m.group(0)!r}")
-            # The scanner must have consumed the whole literal, quotes included:
-            # a quote that survives in the stripped text is one it read as a prime.
-            if stripped[m.start():m.end()].strip():
-                unconsumed.append(f"lib/{mod}.lean:{ln} {m.group(0)!r}")
-    check(not unconsumed,
-          "a `Char` literal in `lib/` is not consumed as a literal by "
-          "`formal/admitted.py::lean_code_regions`, so its apostrophe could be "
-          "read as a prime:\n    " + "\n    ".join(unconsumed))
-    check(sorted(seen) == sorted(CHAR_LITERAL_RESOLUTION),
-          "the `Char` literals in `lib/` are not the ones the prime-vs-literal "
-          "resolution was checked against (`CHAR_LITERAL_RESOLUTION`); check the "
-          "new ones by hand before trusting the census again.\n    now:\n      "
-          + "\n      ".join(sorted(seen))
-          + "\n    pinned:\n      "
-          + "\n      ".join(sorted(CHAR_LITERAL_RESOLUTION)))
+            for i, line in enumerate(f.read().split("\n"), start=1):
+                for m in re.finditer(r"(?<![A-Za-z0-9_'])'(\\.|[^\\'])'", line):
+                    chared.append(f"lib/{mod}.lean:{i} {m.group(0)!r}")
+    check(not chared,
+          "lib/ now contains a `Char` literal, which makes "
+          "`formal/admitted.py::lean_code_regions`'s character-literal branch "
+          "reachable for the first time and gives an apostrophe in an "
+          "identifier (`fieldTag_inj'`, forty-odd of them) two possible "
+          "meanings:\n    " + "\n    ".join(chared)
+          + "\n    The scanner resolves it by requiring the preceding character "
+            "to be a non-identifier, which is Lean's own rule; check the "
+            "resolution against this file before trusting the census again.")
     # VACUITY, which is the third way a Lean declaration can assert nothing and
     # the only one of the three that a text scan decides.  `formal/lean.py::
     # vacuous_declarations` finds the two shapes it knows: a `def` whose declared

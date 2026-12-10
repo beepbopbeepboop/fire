@@ -46,13 +46,8 @@ Re-measured at the parts 2+3 landing (label `landp3-full-runtime-link`):
    Re-measured at the parts 2+3 landing: 10 checks in this class (the sqlite
    box refusal and its message on both arches, the `void *`-return refusal
    pair, and the two `mojo_open` word-rule rows).
-3. **otool on-disk checks fail on `@rpath` names** (2 checks:
-   `test_image_carries_the_load_command`,
-   `test_module_dylib_carries_the_load_command`): `otool -L` names
-   `@rpath/libmojostdlib.<arch>.<digest>.dylib`, and `os.path.exists` on that
-   literal spelling is False. The check needs the rpath resolved (the runpath
-   the image carries, or the CAS path `runtime_library(...)[path]`), not the
-   loader spelling.
+3. ~~**otool on-disk checks fail on `@rpath` names**~~ — FIXED 2026-12-10 (see
+   Status below).
 
 ## Pre-existing, measured
 
@@ -65,6 +60,37 @@ remain after it and in none of them does the ELF section participate.
 (Re-measured at the parts 2+3 landing: 18 remain, none in the ELF section;
 `test_word_shaped_call_links_and_runs`, which crashes on unmodified master at
 `linked_dylibs == []`, passes 8/8 after.)
+
+## Status
+
+**2026-12-10 (worker, branch work/bug-formal-runtime-link-suite-red-on-hea) —
+partial.** Item 3 landed. Root cause: the two checks ran `os.path.exists` on
+the loader spelling `@rpath/<base>` that `otool -L` prints. That spelling names
+no file; dyld resolves it against the image's own `LC_RPATH` entries (measured:
+the built image carries `LC_RPATH /Users/mrs/.gmojo/cas/rtdylib`, and the
+library sits there under the same basename). The fix is in the test file:
+`resolve_load_name` / `otool_l` (next to `OTOOL_TIMEOUT_S`) resolve an `@rpath/`
+name through the LC_RPATH walk, and both on-disk checks use it. Pinned by
+`test_resolve_load_name_walks_lc_rpath` (3 checks, registered in `main()`).
+
+Measured after the change: `python3 test_formal_runtime_link.py` under
+`memslot --gb 8` → **215 passed, 18 failed, 233 checks** (was 210/20/230).
+The two otool checks and the three new resolver checks pass; the 18 that
+remain are items 1 and 2 below, unchanged.
+
+**Still open (items 1 and 2) — owner decision, not landed:**
+- Census (6 checks): 568/489/422 live vs 564/427/370 published, and the
+  exported-but-undeclared set is 32 names vs the pinned 8. Needs FORMAL.md §6
+  and `formal/build.py::_runtime_library_for`'s docstring re-measured together.
+- Word rule (10 checks): `mojo_open` reports `word: True` and the sqlite box
+  program now builds. Needs the owner's answer on whether the model change was
+  deliberate; the refusal pins follow that answer.
+
+## Done when
+
+`python3 test_formal_runtime_link.py` exits 0 (0 failed checks), i.e. items 1
+and 2 are resolved and their pins moved with them. Suite job:
+`formal-runtime-link` (`tools/suite.py`), proofs bucket.
 
 ## Next step
 

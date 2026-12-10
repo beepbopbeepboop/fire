@@ -1252,8 +1252,6 @@ def register_imported_symbol(gen, name: str, info: dict,
             _home_ret = gen._func_return_type_for_call(_sk, None)
             if not (_home_ret and _home_ret.startswith('MojoTuple_')):
                 _c_ret = _home_ret if _home_ret else 'MojoList *'
-        _c_ret = _upgrade_home_struct_return(gen, _as_str(_info.get('module') or ''),
-                                             _as_str(name), _c_ret)
         gen.func_return_types[_sk] = _c_ret
     _c_params = _info.get('c_parameters')
     if write_param_types:
@@ -1436,25 +1434,6 @@ def annotated_return_ctype(gen, fn_node) -> str:
     `MojoTuple_*` whose body builds a RUNTIME (list-backed) tuple literal is `MojoList *` (the
     by-value struct is only for a body that builds the struct). An importer's early decision and
     the definer's own record both call this, so the two cannot disagree by construction."""
-    # `-> type_of(x)` where `x` is a parameter (std.math's `exp`/`expm1`/
-    # `floor` family: `def expm1[dtype, width](x: SIMD[dtype, width]) ->
-    # type_of(x)`): `_resolve_type` alone reads `type_of(x)` as an unknown
-    # type name and answers the `int64_t` default, so the DEFINITION was
-    # emitted returning `int64_t` and every `return` coerced the real
-    # `double` result down to an integer (`expm1(-2.0)` -> 0 through
-    # `tanh`). Resolve the name against this function's own parameter
-    # annotations — `type_of(param)` IS that parameter's type.
-    _ret_ann = getattr(fn_node, 'return_type', None)
-    if isinstance(_ret_ann, str):
-        _m = re.match(r'\s*type_of\(\s*([A-Za-z_]\w*)\s*\)\s*$', _ret_ann)
-        if _m:
-            for _p in getattr(fn_node, 'params', None) or []:
-                try:
-                    _pname, _pann = _p
-                except (TypeError, ValueError):
-                    continue
-                if _pname == _m.group(1) and isinstance(_pann, str) and _pann:
-                    return gen._resolve_type(_pann)
     ret = gen._resolve_type(fn_node.return_type)
     if (isinstance(ret, str) and ret.startswith('MojoTuple_')
             and not _body_builds_struct_tuple(getattr(fn_node, 'body', None))):
@@ -2721,37 +2700,6 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
     """
     pts = gen._signature_ctypes(fs.params, fs)
     return _upgrade_home_struct_params(gen, module, fs.params, pts)
-
-
-def _upgrade_home_struct_return(gen, module: str, fname: str, c_ret):
-    """`c_ret` for a Python function whose return annotation names a class of its own module,
-    when the export scan answered the `int64_t` word (the importer never saw the class): the
-    same `struct Name *` the definer returns, so a local bound to the call is typed."""
-    # Only where definer and importers share one translation unit: separate per-module units
-    # agree on the word ABI, and typing the result there made a local's type depend on order.
-    if not gen.do_imports:
-        return c_ret
-    if not module or not isinstance(c_ret, str) or not gimple_ctypes.TypeLattice.is_word(c_ret):
-        return c_ret
-    _ue_path = gen._parsed_import(module)[0] or ''
-    if not _ue_path.endswith('.py'):
-        return c_ret
-    _ue_stmts = gen._parsed_import(module)[2] or []
-    for _ue_fn in _ue_stmts:
-        if isinstance(_ue_fn, gimple_ctypes.FunctionDef) and _as_str(_ue_fn.name) == fname:
-            _ue_ra = getattr(_ue_fn, 'return_type', None)
-            if isinstance(_ue_ra, str):
-                _ue_base = _ue_ra.split('[', 1)[0].strip()
-                for _ue_st in _ue_stmts:
-                    if isinstance(_ue_st, StructDef) and _as_str(_ue_st.name) == _ue_base:
-                        # A pointer to a class whose layout this unit does not have would make
-                        # every field access an "undefined type" error: register the layout
-                        # first, and keep the word when it cannot be derived.
-                        if gen._materialize_imported_struct(module, _ue_base, _ue_base):
-                            return 'struct ' + _ue_base + ' *'
-                        return c_ret
-            break
-    return c_ret
 
 
 def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:

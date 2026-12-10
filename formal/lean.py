@@ -385,7 +385,6 @@ LEAN_HEARTBEATS = 200000
 #: The other two stems exceed the ceiling and are filed as a separate bug.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
-    "list_literal_index": 6656,
 }
 #: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
 #: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored

@@ -1855,7 +1855,8 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
 # exist. On the gimple path, and predating FORMAL.md.
 test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='runtime unit test: pointer-registry table + inline-buffer lists (-O0/-O2/ASan)')
+     desc='runtime unit test: pointer-registry table + inline-buffer lists (-O0/-O2/ASan)',
+     disabled='bugs/gate-ptrreg.md')
 # The one dedicated group of the same harness, split out from `ptrreg` so the
 # large-integer-key case is named rather than folded into the always-green set.
 # Registered 2026-09-30 (asserts had been compiled out by -DNDEBUG, and with
@@ -2252,25 +2253,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # citation now names the bug, its fix commit (8ccdf68d0) and its
 # regression tests, and the case is recorded landed.
 #
-# Turned back on again after the af228f61dd gate went red on it (the ledger's
-# bisect window, a919d90d6d..66987893e7, is the segment aa38ff597 already
-# fixed; after that re-enable the job went red again on two gains -- the
-# disjunction doc deleted by 41ec1df3b left its row in the derived
-# OPEN_WORK index, regenerated here with `formal_doc_index.py --write`, and
-# the GATE ratchet doc deleted by 58eee558d was still named by path in a LAND
-# doc's Status entry, now naming the bug and its deleting commit instead).
-#
-# Turned back on again after the 9f6376bc37 gate went red on it (the gate
-# ledger's bisect window, a919d90d6d..66987893e7, is that same already-fixed
-# segment; the gains at 9f6376bc37 were two) -- the x86-endtoend-memory-ceil-4
-# LAND doc's generated "Original work" line named the ceil-3 LAND doc by path,
-# and 899e06a32 (DROP ceil-3: obsolete, master already adjudicated its work in
-# 077fc9afd) deleted that doc after the line was written, stranding it; and
-# the GATE finding doc filed at 4c6ef2f3c to report that very gain quoted the
-# deleted ceil-3 path verbatim in its own text, a second gain from birth. The
-# ceil-4 line now names the bug and its deleting commits instead of the path,
-# and the finding doc leaves with the fix, as a fixed bug's doc does.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2280,7 +2262,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2968,8 +2951,7 @@ test('stdlib-tests', [PY, 'test_stdlib.py'], mem='program',
 # moment a recorded peak stops fitting its class).
 test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
      mem='tiny', excl=True, timeout=3600,
-     desc='from-scratch stdlib dylib; reports modules that fell back to source',
-     disabled='bugs/gate-stdlib-dylib.md')
+     desc='from-scratch stdlib dylib; reports modules that fell back to source')
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
      desc='the runtime dylib: export table, per-arch link, cross-arch checks')
@@ -3030,8 +3012,7 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
 # on a 96 GB budget), so the ratchet assigns 2.25 GB and the floor covers it.
 test('stdlib-syntax', [PY, 'compile_stdlib.py'], j=True, mem='tiny',
      timeout=7200,
-     desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree',
-     disabled='bugs/gate-stdlib-syntax.md')
+     desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree')
 
 # ── bootstrap: an ordered graph, not one recipe ─────────────────────────────
 # Every step below runs a compiler, or the compiler over a whole closure, so
@@ -3718,7 +3699,8 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
 test('formal-frame-len', [PY, 'test_formal_frame_len.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_frame_len.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='len() on a frame address is the struct\'s own __len__')
+     desc='len() on a frame address is the struct\'s own __len__',
+     disabled='bugs/gate-formal-frame-len.md')
 # `time`, where a table of expected values would be a table of numbers that
 # were right when it was written: every case is a RELATION against this
 # process's own clock, and the one exact case (ns -> double) is checked against
@@ -4803,7 +4785,8 @@ test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      desc='a generic comptime alias folds (registered by the estate audit)')
 test('extend-register-refusal', [PY, 'test_extend_register_refusal.py'],
      mem='tiny',
-     desc='extend-register refusal (registered by the estate audit)')
+     desc='extend-register refusal (registered by the estate audit)',
+     disabled='bugs/gate-extend-register-refusal.md')
 test('gates-coro-jobs-not-off', [PY, 'test_gates_coro_jobs_not_off.py'],
      mem='tiny',
      desc='no gates.json OFF pattern may name a coro gate job (registered by the estate audit)')

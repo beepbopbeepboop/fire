@@ -81,6 +81,46 @@ from exec_budget import RUN_TIMEOUT_S
 # is not a stale budget, and it is named so the census does not read it as one.
 OTOOL_TIMEOUT_S = 60
 
+
+def resolve_load_name(load_name, otool_l_text):
+    """Map a Mach-O load-command name to a path on disk.
+
+    `otool -L` reports a dependency as its loader spelling, `@rpath/<base>`,
+    which names no file: dyld resolves it against the image's own LC_RPATH
+    entries, in order. So the on-disk question is answered by walking the
+    `otool -l` LC_RPATH paths and returning the first `<rpath>/<base>` that
+    exists; a name that is not `@rpath/` relative is returned unchanged, and
+    so is an `@rpath/` name no runpath resolves (the caller's exists() check
+    then fails on the honest spelling, not on a guess).
+    """
+    if not load_name.startswith('@rpath/'):
+        return load_name
+    base = load_name[len('@rpath/'):]
+    lines = otool_l_text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.strip() != 'cmd LC_RPATH':
+            continue
+        for follow in lines[i + 1:i + 4]:
+            s = follow.strip()
+            if s.startswith('path '):
+                rpath = s[len('path '):].rsplit(' (offset', 1)[0]
+                cand = os.path.join(rpath, base)
+                if os.path.exists(cand):
+                    return cand
+                break
+    return load_name
+
+
+def otool_l(binary):
+    """`otool -l` for *binary*, or None when otool is unavailable."""
+    try:
+        p = subprocess.run(['otool', '-l', binary], capture_output=True,
+                           text=True, timeout=OTOOL_TIMEOUT_S)
+    except OSError:
+        return None
+    return p.stdout
+
+
 RESULTS = []
 
 
@@ -262,8 +302,42 @@ def test_image_carries_the_load_command():
     check(any(ln == '/usr/lib/libSystem.B.dylib' for ln in lines),
           "and still carries libSystem", str(lines))
     if named:
-        check(os.path.exists(named[0]),
-              "the library dyld is told to load is actually on disk", named[0])
+        # `named[0]` is the loader spelling (`@rpath/...`); dyld resolves it
+        # against the image's LC_RPATH entries, so that is what must exist.
+        resolved = resolve_load_name(named[0], otool_l(r["path"]) or '')
+        check(os.path.exists(resolved),
+              "the library dyld is told to load is actually on disk",
+              f"{named[0]} -> {resolved}")
+
+
+def test_resolve_load_name_walks_lc_rpath():
+    # The loader spelling `@rpath/<base>` is resolved against the image's
+    # LC_RPATH entries in order, not against the literal name on disk.
+    d1 = tempfile.mkdtemp(prefix='rpath_miss_', dir=WORK)
+    d2 = tempfile.mkdtemp(prefix='rpath_hit_', dir=WORK)
+    base = 'libmojostdlib.arm64.deadbeef.dylib'
+    with open(os.path.join(d2, base), 'w') as f:
+        f.write('')
+    otool_l_text = (
+        "Load command 9\n"
+        "          cmd LC_RPATH\n"
+        "      cmdsize 48\n"
+        f"         path {d1} (offset 12)\n"
+        "Load command 10\n"
+        "          cmd LC_RPATH\n"
+        "      cmdsize 48\n"
+        f"         path {d2} (offset 12)\n")
+    got = resolve_load_name('@rpath/' + base, otool_l_text)
+    check(got == os.path.join(d2, base),
+          'an @rpath name resolves to the first LC_RPATH dir that holds it',
+          f'{got}')
+    check(resolve_load_name('/usr/lib/libSystem.B.dylib', otool_l_text)
+          == '/usr/lib/libSystem.B.dylib',
+          'a non-@rpath name is returned unchanged')
+    unresolved = resolve_load_name('@rpath/absent.dylib', otool_l_text)
+    check(unresolved == '@rpath/absent.dylib' and not os.path.exists(unresolved),
+          'an @rpath name no runpath holds is returned as the loader spelling, '
+          'which does not exist on disk', unresolved)
 
 
 # ── 2. the refusal surface, which must not have moved ──────────────────────
@@ -838,8 +912,9 @@ def test_module_dylib_carries_the_load_command():
     p = subprocess.run(['otool', '-L', out], capture_output=True, text=True)
     named = [ln.strip().split(' ')[0] for ln in p.stdout.splitlines()[1:]
              if 'libmojostdlib' in ln]
-    check(len(named) == 1 and os.path.exists(named[0]),
-          'and it is on disk', str(named))
+    resolved = [resolve_load_name(n, otool_l(out) or '') for n in named]
+    check(len(named) == 1 and os.path.exists(resolved[0]),
+          'and it is on disk', str(resolved))
     # A library that names nothing in the runtime does not carry it.
     path2 = os.path.join(WORK, 'modplain.mojo')
     with open(path2, 'w') as f:
@@ -1266,6 +1341,7 @@ def main():
     test_optional_unit_word_call_links_and_runs()
     test_optional_unit_box_call_is_still_refused()
     test_image_carries_the_load_command()
+    test_resolve_load_name_walks_lc_rpath()
     test_box_surface_still_refused()
     test_float_surface_refused()
     test_dereferenced_pointer_refused()

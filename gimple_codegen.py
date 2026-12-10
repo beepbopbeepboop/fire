@@ -6081,11 +6081,9 @@ class GimpleGen:
     def _gen_stmt_VarDecl(self, node):
         return gst._gen_stmt_VarDecl(self, node)
     def _track_pointer_actual_type(self, tname: str, dst: str, v: str, vtype: str,
-                                   rhs_is_none: bool = False,
-                                   carry_elem: bool = True) -> None:
+                                   rhs_is_none: bool = False) -> None:
         return gst._track_pointer_actual_type(self, tname, dst, v, vtype,
-                                              rhs_is_none=rhs_is_none,
-                                              carry_elem=carry_elem)
+                                              rhs_is_none=rhs_is_none)
     def _assign_target(self, tgt, et, ev):
         return gst._assign_target(self, tgt, et, ev)
     def _is_except_as_member_target(self, obj_node) -> bool:
@@ -6705,9 +6703,8 @@ class GimpleGen:
         return gex._closure_value(self, name, ci)
     def _build_outer_closure_env(self, ci):
         return ggc._build_outer_closure_env(self, ci)
-    def _cpp_sig_default_word(self, dv, is_double: bool = False,
-                              param_ctype=None):
-        return gca._cpp_sig_default_word(self, dv, is_double, param_ctype)
+    def _cpp_sig_default_word(self, dv, is_double: bool = False):
+        return gca._cpp_sig_default_word(self, dv, is_double)
     def _generator_star_slot(self, api: dict, node):
         return ggc._generator_star_slot(api, node)
     def _pack_generator_star_args(self, arg_pairs: list, star: int) -> list:

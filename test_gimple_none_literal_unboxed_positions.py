@@ -125,14 +125,6 @@ def align_like(dec):
     args = None
     if isinstance(dec, list):
         args = dec
-    # Print of a pointer-typed None printing `0`: `args` is the
-    # int64_t word local (`dec` is an untyped parameter), its None store
-    # the bare word 0, and `print` routed it through
-    # `mojo_cstr_or_int_str`, printing `0` where CPython prints `None`.
-    # The local's every binding is None or a reference (stage 5c rule 1),
-    # so the read is marked refs-none and both spellings say None.
-    print(args)
-    print(str(args))
     print(args is None)
     if args is None:
         return -1

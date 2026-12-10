@@ -1,7 +1,7 @@
 """Regression: `await g.athrow(exc)` on a compiled async generator VALUE.
 
-Part 4 of the contextlib `__aexit__` dynamic-await work (`await g.athrow(exc)`).
-`athrow(exc)` must throw `exc` at the generator's current
+Part 4 of the split of bugs/hard/CODEGEN_contextlib_aexit_dynamic_await_on_
+async_generator.md. `athrow(exc)` must throw `exc` at the generator's current
 suspension point: if the generator catches it and yields, the yielded value is
 the await's result; if it propagates, the exception reaches the caller; if it
 is already finished, StopAsyncIteration is raised. The three acceptance

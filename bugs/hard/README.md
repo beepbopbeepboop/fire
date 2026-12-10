@@ -19,6 +19,7 @@ deleted in the same commit, as for any bug.
 | `FORMAL_eval_eq_mojo_bridge_red_on_head.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling.md` | see doc | workers |
 | `GIR_selfhost_compiled_output_diverges.md` | see doc | workers |
+| `CODEGEN_contextlib_aexit_dynamic_await_on_async_generator.md` | see doc | workers |
 | `CODEGEN_contextlib_exit_wrapper_captured_callback.md` | see doc | workers |
 | `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
@@ -27,5 +28,5 @@ deleted in the same commit, as for any bug.
 | `gate-ab-native.md` | see doc | workers |
 | `FORMAL_PEP750_tstring_proof_model.md` | see doc | workers |
 | `FORMAL_arm64_instruction_coverage.md` | see doc | workers |
+| `CODEGEN_bignum_coercion_site_gaps.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built.md` | see doc | workers |
-| `FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` | see doc | workers |
