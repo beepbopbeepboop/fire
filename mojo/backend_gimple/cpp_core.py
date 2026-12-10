@@ -11836,8 +11836,117 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
 
     # Body + __aexit__ on normal path. (Exceptions in body not fully
     # propagated to __aexit__ args in this narrow lowering.)
-    for st in s.body:
-        lines.extend(gen._cpp_stmt(st, declared, indent))
+    #
+    # A `return` inside the body must run __aexit__ first (real shape:
+    # Lib/contextlib.py's inner(): `async with self._recreate_cm(): return
+    # await func(...)`). The body's `co_return` instrs are therefore
+    # rewritten below to stash the value into a function-scope slot, set a
+    # pending flag, and goto a shared tail that awaits __aexit__ and only
+    # then co_returns. Registering this `async with` as an (empty-bodied)
+    # awaiting-finally region while the body lowers buys the two halves of
+    # the existing try/finally discipline for free: returns route through
+    # `_cps_return_through_finally` (value materialised in an `auto` tmp
+    # before any finally copy at the site), and a `break`/`continue` that
+    # would leave the body for a loop outside it is refused honestly by
+    # `_cpp_stmt_dispatch`'s loop-mark check instead of silently skipping
+    # __aexit__ — exactly as a jump out of an awaiting `try:` finally is.
+    _run_flag = gen._cpp_fresh_name('_mg_arun')
+    _regions = _finally_regions(gen)
+    _regions.append({'kind': 'await', 'run_flag': _run_flag,
+                     'finally_body': [], 'declared': declared})
+    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_run_flag} = false"))
+    # When the body carries a `return`, it is emitted inside its own block:
+    # the goto from a rewritten return site must not cross the initialization
+    # of a later return's through-finally `auto` temporary (`auto
+    # __mojoretN = ...`), which C++ forbids when that temporary is in scope
+    # at the label. Inside the block it is not. (Function-scope hoisted
+    # locals carry no initializer, so jumping over their declarations is
+    # fine, and Python-level locals assigned in the body are hoisted there
+    # by _cpp_stmt regardless of this block.)
+    _has_ret = any(isinstance(_rn, gimple_ctypes.ReturnStmt)
+                   for _rn in gimple_exprtypes._walk_own_body(s.body))
+    _body_indent = indent + '    ' if _has_ret else indent
+    _body_lines: list[Instr] = []
+    try:
+        for st in s.body:
+            _body_lines.extend(gen._cpp_stmt(st, declared, _body_indent))
+    finally:
+        _regions.pop()
+    _coreturn_idx = [i for i, _ln in enumerate(_body_lines)
+                     if isinstance(_ln, Instr) and _ln.kind == 'coreturn']
+    _stash = None
+    _pend = None
+    _done_label = None
+    if _coreturn_idx:
+        _pend = gen._cpp_fresh_name('_mg_apend')
+        _done_label = gen._cpp_fresh_name('_mg_adone')
+        if gen._cpp_emit_kind == 'async':
+            _ret_cts = set()
+            for _rn in gimple_exprtypes._walk_own_body(s.body):
+                if not (isinstance(_rn, gimple_ctypes.ReturnStmt)
+                        and _rn.value is not None):
+                    continue
+                _rt = gimple_exprtypes._infer_simple_expr_ctype(
+                    _rn.value, declared,
+                    getattr(gen, '_cpp_gen_self_fields', None),
+                    getattr(gen, '_async_api', None),
+                    known_structs=frozenset(gen.struct_field_types.keys()),
+                    method_return_types=gen.func_return_types,
+                    self_struct_ctype=(f"{gen._cpp_gen_self_struct} *"
+                                       if getattr(gen, '_cpp_gen_self_struct', None) else None))
+                if _rt is None:
+                    raise gimple_exprtypes._UnsupportedAsyncShape(
+                        "`return` inside `async with` whose value type "
+                        "cannot be inferred (the __aexit__-then-return "
+                        "rewrite needs one stash type for the value)")
+                _ret_cts.add(_rt)
+            if len(_ret_cts) != 1:
+                raise gimple_exprtypes._UnsupportedAsyncShape(
+                    "`return` inside `async with` with disagreeing value "
+                    "types (the __aexit__-then-return rewrite needs one "
+                    "stash type for the value)")
+            _stash = gen._cpp_fresh_name('_mg_aret')
+            _stash_ct = _ret_cts.pop()
+            declared[_stash] = _stash_ct
+            declared[_pend] = 'int64_t'
+            if gen._cpp_func_scope_decls is not None:
+                gen._cpp_func_scope_decls.append(
+                    f"{gimple_exprtypes._c_to_cpp_scalar_type(_stash_ct)} {_stash};")
+                gen._cpp_func_scope_decls.append(f"int64_t {_pend};")
+            lines.append(_cpp_assign_line(_pend, '0', indent))
+        else:
+            # async generator: `return` carries no promise value (a valued
+            # return already stored into the `{base}_return_slot` global
+            # ahead of its co_return), so only the pending flag is needed.
+            declared[_pend] = 'int64_t'
+            if gen._cpp_func_scope_decls is not None:
+                gen._cpp_func_scope_decls.append(f"int64_t {_pend};")
+            lines.append(_cpp_assign_line(_pend, '0', indent))
+        _stash_cpp = (gimple_exprtypes._c_to_cpp_scalar_type(_stash_ct)
+                      if _stash else None)
+        _rewritten: list[Instr] = []
+        for _ln in _body_lines:
+            if isinstance(_ln, Instr) and _ln.kind == 'coreturn':
+                _ind = ' ' * _ln.indent
+                if _stash is not None:
+                    _rewritten.append(_cpp_assign_line(
+                        _stash,
+                        _cpp_cast_ex(_stash_cpp,
+                                     _paren_ex(ex_text(_ln.rhs.show()))),
+                        _ind))
+                _rewritten.append(_cpp_assign_line(_pend, '1', _ind))
+                _gt = Instr('goto')
+                _gt.label = _done_label
+                _gt.indent = _ln.indent
+                _rewritten.append(_gt)
+            else:
+                _rewritten.append(_ln)
+        _body_lines = _rewritten
+    if _has_ret:
+        lines.append(_cpp_ir_line(indent, 'block'))
+    lines.extend(_body_lines)
+    if _has_ret:
+        lines.append(_cpp_ir_line(indent, 'end'))
     _aexit_args = _protocol_impl_args(aexit_api, ['0', '0', '0'])
     if _aexit_args is None:
         _aexit_args = f"(int64_t)(intptr_t)({mgr_tmp}), 0, 0, 0"
@@ -11854,6 +11963,21 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _cpp_record_xmod_async_ref(gen, aexit_api)
         aexit_call = (f"co_await _mojoasync_DynAwaiter"
                       f"{{(void *)(intptr_t){aexit_base}_start({_aexit_args})}}")
+    if _done_label is not None:
+        # Shared return tail: a body `return` stashed its value and goto'd
+        # here; run __aexit__ and only then deliver that value. The
+        # fallthrough path below runs __aexit__ exactly once as before.
+        _lbl = Instr('label')
+        _lbl.label = _done_label
+        lines.append(_lbl)
+        lines.append(_cpp_ir_line(indent, 'if', _pend))
+        lines.append(_cpp_ir_line(indent + '    ', 'expr', f"(void)({aexit_call})"))
+        _co = Instr('coreturn')
+        if _stash is not None:
+            _co.rhs = ex_text(_stash)
+        _co.indent = len(indent) + 4
+        lines.append(_co)
+        lines.append(_cpp_ir_line(indent, 'end'))
     lines.append(_cpp_ir_line(indent, 'expr', f"(void)({aexit_call})"))
     return lines
 
