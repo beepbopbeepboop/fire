@@ -51,3 +51,27 @@ measurement is committed.
 
 - Filed 2026-12-09 by the replan of FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.
   Stale baseline: peak 7987 MB (2026-11-24), needs a >= 18% cut to fit.
+- 2026-12-10 (this round): re-measured. `python3 tools/measure_proof_peaks.py
+  wide_expr` (lean under `memslot.py --gb 8`, `-M 8192`) recorded peak
+  7987 MB, returncode 1, wall 2619.86 s, `ran_at` 2026-12-10T05:44:06+00:00
+  in `formal/proof_memory_peaks.json`. The peak is unchanged at memcap's
+  0.1 GB reporting resolution (the 2026-11-24 record was also 7.8 GB ->
+  7987 MB): parts 2/3 did not move `wide_expr`'s peak. It does not fit:
+  `proof_ceiling_mb(7987)` is `None` (needed ceiling 10240 MB > 8192 MB),
+  so `wide_expr` stays absent from `PROOF_MEMORY_MB` and `CEILING_MAX_MB`
+  is not raised. Remaining gap: 7987 - 6554 = 1433 MB over the fit line,
+  i.e. a further 17.9% peak reduction is needed before this stem can
+  enter the table. The `formal-x86-endtoend` `expect=` marker is
+  unchanged: returncode is still 1, so the corpus case still fails and
+  its checked count still matches; no corpus run was made this round.
+  `test_wide_expr_record_is_fresh` (in
+  `test_formal_lean_proof_memory_ceiling.py`) now passes; it failed on
+  the stale record. Harness fix landed first (1bc7a2178): `job_argv` now
+  passes `--minutes 150` to memslot, without which memcap's default
+  20-minute wall would have killed this run at 1200 s and recorded the
+  peak as reached at the kill.
+- Next step: a further cost reduction worth >= 17.9% of peak on
+  `wide_expr` (a new part under
+  `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md`, since parts
+  2/3 are spent), then re-measure. Do not re-measure the current text
+  expecting a different peak.
