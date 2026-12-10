@@ -49,6 +49,28 @@ Landed:
   file); the second copy is removed. Declared admitted contracts: 107 → 106.
   Also removed a duplicated `"typing": 0` key in `ADMITTED_COUNTS`.
 
+**2026-12-10 (work/bug-gate-formal-admitted-2): failure 6 (counts) — fixed.**
+`ADMITTED_COUNTS` now has the rows for `asyncio` 3, `fractions` 0, `heap` 12,
+`runtime_helpers` 8, `sqlite3` 21, `strings` 10 (each equal to the census's
+declared count, 106 in all). `test_formal_admitted.py`'s `counts` group passes.
+Failures still red: 1, 2, 3, 4, 7, 8.
+
+Findings from reading the six modules' contracts against CPython, for the
+truth-row work (`asyncio` is the first slice, not yet written):
+
+- `asyncio.create_task` says it "returns an admitted task handle (a positive
+  integer)". CPython returns a `Task` object, so its truth row cannot pass
+  against the current text. The fix is a decision about what the model's
+  handle IS, not a probe: either the text describes an opaque handle, or the
+  model keeps an int and the probe is written against that. Decide before
+  writing the row.
+- `asyncio.run` says "returns its exit status". CPython returns the
+  coroutine's value (`asyncio.run(c())` with `c` returning 7 gives 7). The text
+  is wrong as a description of CPython, though it agrees for a coroutine that
+  returns 0. Same decision: correct the text or the row.
+- `asyncio.sleep` is measurable (elapsed ≥ delay) and is the easiest of the
+  three; start there if the other two wait on the decision.
+
 Still open (not touched this round):
 
 - **Failure 4 (FORMAL.md §7 says 19; census is 106).** Row 8 of FORMAL.md's

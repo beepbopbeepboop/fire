@@ -91,8 +91,10 @@ BACKENDS = ("arm64", "x86_64")
 # with a model, so "not in the table" and "in the table with a zero" are
 # distinguishable, and only the second is allowed to be wrong.
 ADMITTED_COUNTS = {
+    "heap": 12,                    # the allocator and byte-copy host facts
     "hoststatus": 0,
     "argparse": 0,
+    "asyncio": 3,                  # run, sleep, create_task
     "ast": 0,
     "builtins": 0,
     "collections": 0,
@@ -105,6 +107,7 @@ ADMITTED_COUNTS = {
     "enum": 0,
     "fcntl": 0,                    # the real flock(2); nothing is admitted
     "fnmatch": 0,
+    "fractions": 0,                # no admitted contract; the zero is a measurement
     "functools": 0,
     "importlib": 0,
     "keyword": 0,
@@ -157,6 +160,7 @@ ADMITTED_COUNTS = {
     # that fix the state schedule.
     "random": 0,
     "re": 0,
+    "runtime_helpers": 8,          # the mojo_list_* operations and _ptr_to_int_ptr
     # `quote` is a scan over bytes a string already is plus a substitution, and
     # every one of the 1142 answers `test_formal_shlex.py` compares with
     # CPython is computed rather than looked up — so there is no host fact left
@@ -174,7 +178,10 @@ ADMITTED_COUNTS = {
     # itimers, `getsignal` — are ABSENT rather than admitted, so there is no
     # host fact left over to trust, which is what the zero measures.
     "signal": 0,
+    "sqlite3": 21,                 # the sqlite3_* C calls and _ptr_to_string
     "stat": 0,
+    "strings": 10,                 # the _sb_* string-buffer accessors and _str_to_ptr,
+                                   # plus qsort_strings / qsort_strings_return
     "struct": 0,
     "subprocess": 12,               # run/call/check_call/check_output/getoutput/
                                    # getstatusoutput/Popen + popen_{wait,poll,
