@@ -1,5 +1,7 @@
 """strings.mojo - Heap string builder for the formal backend.
 
+Status convention: hoststatus.mojo.
+
 This module provides a heap-allocated string builder for runtime string
 composition. The formal backend has no buffer for runtime string composition,
 so instead of building an interpolated string, we lower it to a series of
@@ -80,7 +82,7 @@ def string_builder_free(builder: Pointer[UInt8]) -> Int:
 
 
 def string_builder_append(builder: Pointer[UInt8], s: String) -> Int:
-    """Append string to builder. Returns 0 on success, -1 on failure."""
+    """Append string to builder. Returns 0 on success, -1 on failure (hoststatus.mojo)."""
     if builder == 0:
         return -1
     
@@ -109,7 +111,7 @@ def string_builder_append(builder: Pointer[UInt8], s: String) -> Int:
 
 
 def string_builder_append_fmt(builder: Pointer[UInt8], fmt: String, args: ...) -> Int:
-    """Append formatted string to builder. Returns 0 on success, -1 on failure."""
+    """Append formatted string to builder. Returns 0 on success, -1 on failure (hoststatus.mojo)."""
     # For simplicity, we only support %s and %d format specifiers
     # A full implementation would parse the format string
     # For now, we just append the format string as-is (no formatting)
@@ -246,7 +248,7 @@ def qsort_strings(list_ptr: Pointer[UInt8]) -> Int:
     The list must be a formal heap list (Pointer[UInt8] to [count][elements...]).
     Each element is a String (Pointer[UInt8]).
     Uses qsort with strcmp for comparison.
-    Returns 0 on success.
+    Returns 0 on success (hoststatus.mojo).
     """
     return _admitted("qsort_strings")
 
