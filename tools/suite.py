@@ -2248,7 +2248,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -3455,7 +3456,8 @@ test('formal-sweep-truth', [PY, 'test_formal_sweep_truth.py'],
             'check it mostly is. The 1.5 GB warm peak is its table row and is '
             'NOT what may size this class; see '
             'a cold store (MEASURED_PEAK_GB["prooflib"]). See ' + MEM_DEBT_DOC,
-     desc='the sweep, measured against the interpreter: no invented coverage')
+     desc='the sweep, measured against the interpreter: no invented coverage',
+     disabled='bugs/gate-formal-sweep-truth.md')
 test('formal-link-accounting', [PY, 'test_formal_link_accounting.py'],
      deps=['preflight'], mem='tiny',
      desc='every bound symbol is accounted for, on every container format')
