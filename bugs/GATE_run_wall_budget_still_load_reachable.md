@@ -292,6 +292,27 @@ here; the next step for those rows is to assert the timer's lower bound
 bound it by CPU time. Recorded so the next session does not read a red there
 as a compile bug.
 
+### Seventh round (2026-12-10): `test_formal_interop.py` (suite `formal-interop`)
+
+Landed:
+
+* `test_formal_interop.py`: its 3 run sites (the C client built against each
+  library, the x86-64 interpreter probe in `x86_64_python`, and the ctypes
+  client) now go through `exec_budget.run_captured`. The link of the C client
+  keeps `LINK_TIMEOUT_S` (a compile/link is a wall budget on purpose).
+* Pin `test_every_run_is_cpu_bounded` (first entry in `TESTS`), the same AST
+  walk as the other per-file pins. HEAD's file: `wall_timeout_lines` returns
+  `[884, 1110, 1134]` (FAIL). This tree: `[]` (PASS).
+
+Measured (quick tests only, `memslot --gb 8`): `python3 test_formal_interop.py`
+PASS=9 FAIL=0, peak 0.2 GB, 7 s. Both the C-client and ctypes-client run paths
+executed for arm64 and x86_64 (the file reports `libraries: arm64, x86_64`).
+
+Tree-wide count not recounted this round; the previous round's figure was 340
+run-budget sites in 159 files, and this file accounts for three of them. Next
+unclaimed candidates, same conversion plus pin: `test_formal_monomorph.py`,
+`test_formal_returned_frame.py`, `test_formal_sweep.py`.
+
 ## Done when
 
 The pin in `test_gimple_async_runner.py` generalises: a tree-wide version of
