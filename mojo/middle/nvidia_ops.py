@@ -409,7 +409,9 @@ DEVICE_CMPOPS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 #: PTX version and target. Every generated kernel needs this.
-PTX_PREAMBLE = ('.version 7.8\n'
+# Version 7.7 is the latest supported by CUDA 11.7's ptxas.
+# Target sm_70 is a reasonable baseline (Volta+) that runs on newer GPUs.
+PTX_PREAMBLE = ('.version 7.7\n'
                 '.target sm_70\n'
                 '.address_size 64\n\n')
 
