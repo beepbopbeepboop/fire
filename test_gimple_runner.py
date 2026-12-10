@@ -17208,6 +17208,37 @@ def main():
 main()
 """, filename='flow_finally.py')
 
+    # A `return` inside an `except` handler whose `try` has a `finally` must
+    # leave the exception stack exactly once. The handler's region was already
+    # left at the landing (`bb_exc` pops it), so a second `mojo_exc_pop` on the
+    # return walked `_mojo_exc_top` one level too low per call: the first call
+    # was right, and the second one died inside `mojo_raise`. Two calls are the
+    # minimum that shows the imbalance. The element read is `len`, not
+    # `kept[1]`: a list filled from an `except ... as e` binding reads its
+    # later elements as int (separate bug, bugs/CODEGEN_list_element_from_except_binding.md).
+    test_gimple_stdout("gimple_handler_return_with_finally_repeated_calls", """\
+def boom(n: Int) raises:
+    if n == 0:
+        raise Error("zero")
+    raise Error("one")
+
+def g(n: Int, kept: List[String]) -> Int:
+    try:
+        boom(n)
+    except Error as e:
+        kept.append(e)
+        return len(e) + 100
+    finally:
+        print("fin")
+    return 7
+
+def main():
+    var kept: List[String] = []
+    print(g(1, kept))
+    print(g(0, kept))
+    print(len(kept))
+""", "fin\n103\nfin\n104\n2\n")
+
     test_gimple_matches_cpython("gimple_python_unpack_length_raises_value_error", """\
 def pair(text):
     try:

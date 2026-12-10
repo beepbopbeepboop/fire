@@ -2742,6 +2742,12 @@ class EmitFrame:
         self.gctx_bases: list = []
         self.gctx_vs: list = []
         self.teardown_done: bool = False
+        # True while this frame's protected region is still on the exception
+        # stack when its body runs, so an exit must `mojo_exc_pop` it. False
+        # for an except-handler body: the landing at `bb_exc` already popped
+        # the try's region before the handler runs, and a second pop per
+        # return walks `_mojo_exc_top` one level too low on every call.
+        self.region_open: bool = True
 
 
 def new_emit_frame(kind: str) -> EmitFrame:
@@ -2797,8 +2803,10 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
         # much as falling off the end of it does: it must pop the
         # exception stack (_mojo_exc_top) like the normal-exit path, or a
         # whole compiler run creeps `_mojo_exc_top` past the end of
-        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`.
-        _emit_raw(gen, "  mojo_exc_pop ();")
+        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`. A frame whose region was
+        # already left (`region_open` False) must not pop it again.
+        if fr.region_open:
+            _emit_raw(gen, "  mojo_exc_pop ();")
         if fr.bb_finally != '':
             _emit_cf(gen, 'goto', f"  goto {fr.bb_finally};", fr.bb_finally, level - 1)
         else:

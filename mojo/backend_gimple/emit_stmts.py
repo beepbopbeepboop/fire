@@ -8139,6 +8139,9 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     if node.finally_body:
         _hframe = ginf.new_emit_frame('try')
         _hframe.bb_finally = gen._new_bb()
+        # The try's region was popped at the `bb_exc` landing before this
+        # handler ran, so a return here must not pop it a second time.
+        _hframe.region_open = False
         ginf.push_emit_frame(gen, _hframe)
     try:
         _bscope = ginf._open_block_scope(gen)
