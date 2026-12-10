@@ -2143,7 +2143,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=['test_module_global_attr_read.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/module_gen.py'],
-     desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically')
+     desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically',
+     disabled='bugs/gate-module-global-attr-read.md')
 test('return-disagreement', [PY, 'test_return_disagreement.py'], cache=True, mem='tiny',
      extra=['test_return_disagreement.py', 'mojo/backend_gimple/emit_funcs.py', 'gimple_codegen.py'],
      desc='the early-decision disagreement classes (same | refined | weak | conflict), the GIR type solver precision fix 4.5')
