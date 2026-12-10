@@ -107,6 +107,38 @@ Next step: convert the next file in the list above, then the rest, each sized
 from its own worst healthy case. Then the tree-wide pin.
 
 
+### Third round (2026-12-10): `test_link_mode.py` converted, shared pin walker
+
+Landed:
+
+* `exec_budget.wall_timeout_lines(tree, exempt=NON_RUN_BUDGET_NAMES)` is the
+  one AST walk behind the per-file pins: the line numbers of every call that
+  passes a wall `timeout=` (a bare name in `exempt`, i.e. a compile/link
+  budget, is not counted). `test_formal_argparse.py`'s pin now calls it
+  instead of its own copy of the walk.
+* `test_link_mode.py` (suite `linkmode`): all 4 wall run sites (the linked
+  program twice, the CPython baseline, and one more linked-program run) now go
+  through `run_captured`. Pin `test_every_run_is_cpu_bounded` registered in
+  `CASES`. The walk on HEAD's file returns lines `[74, 104, 2690, 2945]` (FAIL);
+  the worktree returns `[]` (PASS).
+* Measured, quick tests only: `python3 test_link_mode.py` under
+  `memslot --gb 8`: 66 passed, 0 failed, peak 0.9 GB. `python3
+  test_formal_argparse.py` under the same: 11/0, peak 0.7 GB.
+
+Not done, and the reason the doc stays: the tree-wide pin is not yet green.
+`wall_timeout_lines` over `test_*.py` and `tools/*.py` finds 685 `timeout=`
+keywords in 304 files, a broader count than the run-only count above because
+it also catches waits and any non-named budget. Largest, for the next session:
+`test_gimple.py` 59, `test_gimple_runner.py` 20 (`gimplerunner`, claimed),
+`test_formal_core_hostmods.py` 17, `tools/suite.py` 16 (the suite's own job
+timeouts; review before converting), `test_gimple_generator_runner.py` 12
+(`gimplegenerators`, claimed), `test_module_globals_compiled.py` 10,
+`test_formal_run.py` 10, `test_metal_codegen.py` 9. Files whose run sites are
+claimed by another gate lane (`formal-os`, `formal-time`, the `gimple*` suites)
+were left alone. `test_formal_imports.py`'s pin keeps its own
+`wait()`-exempting rule and was not switched to the shared walk, for that
+reason.
+
 ### First round (earlier 2026-12-10)
 
 **Two suites converted (`gimple-async-runner`, `formal-argparse`), the rest still open.**

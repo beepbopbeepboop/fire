@@ -410,3 +410,28 @@ def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
         [str(a) for a in argv], res.rc,
         res.stdout.decode('utf-8', 'replace'),
         res.stderr.decode('utf-8', 'replace'))
+
+
+# The names a compile or link budget is passed under. A `timeout=` keyword that
+# names one of these is a compile, not a run, and is exempt from the run pin.
+NON_RUN_BUDGET_NAMES = frozenset(("COMPILE_TIMEOUT_S", "BUILD_TIMEOUT",
+                                  "LINK_TIMEOUT_S"))
+
+
+def wall_timeout_lines(tree, exempt=NON_RUN_BUDGET_NAMES):
+    """Line numbers of every call in `tree` that passes a wall `timeout=` keyword.
+
+    The shared AST half of the per-file pins (`test_*.py`'s
+    `test_every_run_is_cpu_bounded`): a call whose `timeout=` value is a bare
+    name in `exempt` is a compile or link budget and is not counted; any other
+    `timeout=` is a wall-clock bound on something, and a run that must not be
+    bounded by a wall clock belongs under `run_program`. Walks the parsed tree,
+    so it cannot drift from the call sites it pins.
+    """
+    import ast
+    return sorted(
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        for kw in node.keywords
+        if kw.arg == "timeout"
+        and not (isinstance(kw.value, ast.Name) and kw.value.id in exempt))

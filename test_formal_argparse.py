@@ -76,7 +76,7 @@ import tempfile
 # left to be discovered: the seven builds this file makes per case are one
 # `formal/build.py` over a source with no import closure, and `exec_budget`'s
 # 600 is ~50x the observed worst `gcc -fgimple` it was derived from.
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -1156,16 +1156,7 @@ def test_every_run_is_cpu_bounded(tmp, _shared):
     own AST, so it cannot drift from the call sites it pins.
     """
     with open(os.path.abspath(__file__)) as f:
-        tree = ast.parse(f.read())
-    # The only wall `timeout=` this file may pass is the COMPILE budget on the
-    # `fire.py build` call; a compile is not a run.
-    wall_runs = sorted(
-        node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        for kw in node.keywords
-        if kw.arg == "timeout"
-        and not (isinstance(kw.value, ast.Name)
-                 and kw.value.id == "COMPILE_TIMEOUT_S"))
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
     if wall_runs:
         raise TestFailure(
             f"wall-clock timeout= on a call at line(s) {wall_runs}; "
