@@ -1239,3 +1239,31 @@ merge is advanced ONCE per merge, not once per CFG path.
    further (the candidates are the frame-step simp and the theorem's concrete
    arm proofs over the zero-init chain).
 2. The doc stays until bigbody's proof is Lean-verified (fixed-but-not-verified).
+
+## Status 2026-12-10 (round 13, `bug-mid-formal-eval-eq-mojo-bridge-red-o-3`):
+## the named Done-when test is GREEN; the doc stays for the bigbody Lean check only
+
+Measured, no emitter change this round (the round-12 walk is the head).
+
+- `python3 test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`
+  => `OK` (text-only, 2.0 s, peak 0.1 GB under memslot 8 GB).  Its `expectedFailure`
+  marker is off.
+- `pytest test_formal_eval_eq_mojo_bridge.py -k "not Typechecks"` =>
+  `38 passed, 3 skipped, 7 deselected, 125 subtests passed`.
+- The round-12 regression pin `test_the_nested_merge_walk_shares_one_continuation_chain`
+  is part of that green set.
+
+Why the doc is NOT deleted: the defect's acceptance is text-only and is met, but
+round 12 recorded that `bigbody`'s Lean check is unverified (the light lane's
+6 GB generated-proof ceiling fires at `cont_1` + the theorem, which is a ceiling
+firing, not a verdict).  That is fixed-but-not-verified, which is the case the
+bug-doc policy keeps a doc for.  Verifying it is a heavy Lean run, outside a
+light worker's remit.
+
+### What still has to happen
+
+1. Integrator's heavy run: Lean-check the `bigbody` proof (the Typechecks class
+   case for it) with a ceiling above 6 GB.  If the ceiling still fires, shrink
+   `cont_1` and the theorem (the frame-step simp and the concrete arm proofs over
+   the zero-init chain are the candidates; see round 12).  Only a clean Lean
+   verdict with 0 sorries lets the doc be `git rm`'d, with the ratchet run.
