@@ -8705,13 +8705,19 @@ def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
             # OR the equality check across every known descendant's tag,
             # not just the handler's own type.
             handler_name = gen._handler_exc_name(h)
-            descendant_names = set()
+            # A list with explicit de-duplication, not `set()` + `|=` + `sorted(set)`: the compiled
+            # compiler lowered that empty set to a NULL and `sorted` segfaulted in `mojo_set_sorted`
+            # for every typed `except` handler.
+            descendant_list = []
             for _hn in gen._handler_exc_all_names(h):
-                descendant_names |= gen._exc_descendants.get(_hn, {_hn})
-            if len(descendant_names) == 0:
-                descendant_names = {handler_name}
+                for _dn in gen._exc_descendants.get(_hn, [_hn]):
+                    _dn = _as_str(_dn)
+                    if _dn not in descendant_list:
+                        descendant_list.append(_dn)
+            if len(descendant_list) == 0:
+                descendant_list.append(_as_str(handler_name))
             is_match = None
-            for dname in sorted(descendant_names):
+            for dname in sorted(descendant_list):
                 tid = gen._exc_type_id(dname)
                 tid_t = gen._new_temp('int64_t')
                 gen._cast_into(tid_t, 'int64_t', f"{tid}")

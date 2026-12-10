@@ -13192,7 +13192,7 @@ def _note_literal_arg_node(gen, node, pair) -> tuple:
 
 
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
-                                          arg_pairs, expected_params):
+                                          arg_pairs: list, expected_params: list):
     """`f(*iterable)` against a callee with KNOWN, FIXED positional params
     (no `*args`/`**kwargs` of its own — those forwarding shapes are
     deliberately excluded below): real Python unpacks the iterable's

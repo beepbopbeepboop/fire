@@ -96,7 +96,7 @@ class _Solver:
                 new = sty.kind_join(prog.kind_pinned[dst], old, val)
             else:
                 new = sty.join(old, val)
-            if sty._key_of(new) != sty._key_of(old):
+            if not sty.same_key(new, old):
                 prog.vars[dst] = new
                 # Typed: an untyped `.get(...)` word iterates as a file (`mojo_file_lines`), and an
                 # unparametrized `dict` yields its keys as text; `dict[int, bool]` is the int-key iterator.
