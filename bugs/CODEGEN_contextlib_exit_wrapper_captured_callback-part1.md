@@ -167,3 +167,25 @@ Gate note: the integrator runs `compile_stdlib.py` / `build_stdlib_dylib.py`
 for any change that touches `cpp_core.py` or `gimple_codegen.py`, and the
 `skip <module>:` count must not rise (option A changes what stdlib modules
 are inlined, so it will be the first place that count moves).
+
+### Measurement (2026-12-09, option-A cost reading)
+
+Program: `contextlib._BaseExitStack` + `contextlib.AsyncExitStack` copied
+verbatim from CPython 3.14 into one TU, with the module-level names they use
+(`from collections import deque`, `_sentinel = object()`, and
+`contextlib._lookup_special`), plus a sync `main` that builds and uses one.
+Compiled with `gimple_codegen.compile_to_gimple_with_cpp(src,
+do_imports=False, filename="inline.mojo")` under `tools/memslot.py --gb 8`.
+The filename must not end in `.py`: `unknown_decl_check.check_module` skips
+`.py` names, so a `.py` filename hides unresolved names and gives a false green.
+The first attempt (no helpers, `.py` filename) reported OK for that reason;
+it is not evidence.
+
+Result: OK, 0.74 s, peak 0.1 GB. GIMPLE text 132,503 bytes (`ci`),
+companion `.cpp` 17,006 bytes. Lowered, not opaque: `AsyncExitStack` 243
+occurrences in `ci`, `__aexit__` 39, `_BaseExitStack` 74, `push_async_callback` 9.
+Baseline comparison: a 10-line same-file class lowers to 30,548 bytes of `ci`.
+So the stdlib class adds roughly 100 KB of GIMPLE text per TU that uses it.
+
+Not measured: the gcc compile of the emitted C, and the final binary size.
+The next round must take that before the cost of option A is settled.
