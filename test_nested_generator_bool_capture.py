@@ -15,6 +15,12 @@ Shapes pinned, each compared against CPython:
     captured bool after its yields;
   * escape: the generator is returned, so the closure trampoline starts
     the moved generator with the captured bool;
+  * mixed direct / mixed escape: the enclosing parameter gets a bool at
+    one call site and an int at another (`outer(False)` / `outer(1)`), so
+    it is not provably bool and the capture is a dynamic word. The moved
+    generator must still print the bool as `False`, not as the word `0`
+    (the moved generator printed `restore 0`, the caller unboxing the
+    bool before the call, and the C++ companion printing the raw word);
   * yield-only: the captured bool is the generator's only yielded value
     (a generator that also yields an int widens its value slot to int64_t
     -- the deliberate mixed int/bool decision in `_generator_value_kind`
@@ -101,6 +107,37 @@ SRC_ANNOTATED = (
     'outer(True)\n'
 )
 
+SRC_MIXED_DIRECT = (
+    'def outer(showtb):\n'
+    '    def gen():\n'
+    '        yield 0\n'
+    '        print("restore", showtb)\n'
+    '    for v in gen():\n'
+    '        print(v)\n'
+    '\n'
+    '\n'
+    'outer(False)\n'
+    'outer(1)\n'
+)
+
+SRC_MIXED_ESCAPE = (
+    'def outer(showtb):\n'
+    '    def gen():\n'
+    '        yield 0\n'
+    '        print("restore", showtb)\n'
+    '    return gen()\n'
+    '\n'
+    '\n'
+    'def main():\n'
+    '    for v in outer(False):\n'
+    '        print(v)\n'
+    '    for v in outer(1):\n'
+    '        print(v)\n'
+    '\n'
+    '\n'
+    'main()\n'
+)
+
 SRC_INT_GUARD = (
     'def outer(n):\n'
     '    def gen():\n'
@@ -141,7 +178,8 @@ SRC_YIELD_ONLY = (
 
 CASES = {'direct': SRC_DIRECT, 'escape': SRC_ESCAPE, 'local': SRC_LOCAL,
          'annotated': SRC_ANNOTATED, 'int_guard': SRC_INT_GUARD,
-         'rebind_guard': SRC_REBIND_GUARD, 'yield_only': SRC_YIELD_ONLY}
+         'rebind_guard': SRC_REBIND_GUARD, 'yield_only': SRC_YIELD_ONLY,
+         'mixed_direct': SRC_MIXED_DIRECT, 'mixed_escape': SRC_MIXED_ESCAPE}
 
 
 def run_case(name: str, src_text: str, tmp: str) -> str | None:
@@ -183,7 +221,8 @@ def main() -> int:
             print('FAIL:', m)
         return 1
     print('PASS: nested generator reads an enclosing bool (direct, escape, '
-          'local, annotated, yield-only; int and rebind guards)')
+          'local, annotated, mixed bool/int call sites, yield-only; int and '
+          'rebind guards)')
     return 0
 
 
