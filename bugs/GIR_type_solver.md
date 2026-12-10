@@ -266,6 +266,14 @@ Determinism: modules in BFS order, flows in creation order, a FIFO worklist with
 | `dict` / `set` | `MojoDict *` / `MojoSet *` |
 | `struct` C | `gen._resolve_type(C)` (it knows the struct's emitted C name) |
 
+A `none` RETURN is the one row the lattice cannot settle alone: the backend spells
+a function that never produces a value `void`, and one whose `return` produces
+Python's `None` the boxed word (measured; and it never ADOPTS `void`). So
+`Solution.ret_ctype` lowers a solved `none` by the SHAPE its return sites allow
+(`FnSummary.none_shape`, `lower.none_ret_ctype`) — `void` for a fall-off or bare
+`return`, the boxed word for `return None` — and claims nothing when the sites do
+not decide it. The row above is the mapping once the answer is claimed.
+
 When GIR stage 4 (one type vocabulary) lands, this returns a `mojo.ir.types.Type`
 instead of a string. That changes this file only.
 
@@ -562,9 +570,14 @@ until then each stage has its own acceptance, in order:
     lowers a None literal in a direct `return` / tuple-literal slot / list-literal element
     to `0LL` / a raw address instead of `mojo_box_none()`, printing `0` / an address where
     python prints `None`; no cycle involved (the reference path), so it dominates that
-    probe's output. `bugs/GIR_type_solver_freeze_void.md` — a RESOLVED `none` answer (a
-    function with an explicit `return` whose value is None) still lowers to `void` and
-    freezes at a back-edge: a `conflict` ledger row against the measured `int64_t` (the S1
-    acceptance "no conflicts" is violable), and the report mislabels the row REFINED
-    ("S3 adopts the solver's") when the backend never adopts `void`
-    (`_return_disagreement(void, int64_t)` = conflict).
+    probe's output. The other half of the `void` problem — a RESOLVED `none` answer (a
+    function with an explicit `return` whose value is None) still lowering to `void` and
+    freezing at a back-edge, a `conflict` ledger row against the measured `int64_t` (the S1
+    acceptance "no conflicts" is violable), with the report mislabelling the row REFINED
+    ("S3 adopts the solver's") although the backend never adopts `void`
+    (`_return_disagreement(void, int64_t)` = conflict) — was fixed on 2026-12-09: a solved
+    `none` is lowered by the SHAPE its return sites allow (`void` for a fall-off or bare
+    `return`, the boxed word for `return None`), and is not claimed at all when the sites
+    do not decide it (`FnSummary.none_shape`, `Solution.ret_ctype`,
+    `lower.none_ret_ctype`; pinned by `test_tsolve.py::NoneReturnShapes` and
+    `test_import_cycle_sigs.py`'s fourth case).

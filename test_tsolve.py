@@ -193,6 +193,79 @@ class LowerRows(unittest.TestCase):
             self.assertEqual(lower.ret_ctype(g, t), c, t.key)
 
 
+class NoneReturnShapes(unittest.TestCase):
+    """A solved `none` does not name a C return type on its own.
+
+    The backend emits `void` for a function that never produces a value (`pass`, a
+    bare `return`, or `return f()` where `f` is itself void) and the boxed word
+    `int64_t` for one whose `return` produces Python's `None` — both measured — and
+    it never ADOPTS `void` (`_is_boxable_ctype('void')` is False, so
+    `_return_disagreement('void', 'int64_t')` is `conflict`). Lowering every `none`
+    to `void` therefore froze a `void` that disagreed with the definition's own
+    measurement on an import-cycle back-edge. `Solution.ret_ctype` now lowers a
+    `none` answer by the SHAPE its return sites allow, and claims nothing when they
+    do not decide it."""
+
+    class _Gen:
+        def _resolve_type(self, name):
+            return name + ' *'
+
+    def _answer(self, src, name='f'):
+        """(C return type or None, why_none, the solved STy) for `name`."""
+        sol = _solve({'main': src})
+        return (sol.ret_ctype(self._Gen(), '/t/main.py', name),
+                sol.why_none('/t/main.py', name),
+                sol.ret_sty('/t/main.py', name))
+
+    def test_pure_fall_off_is_void(self):
+        self.assertEqual(self._answer('def f():\n    pass\n'),
+                         ('void', '', NONE))
+
+    def test_a_bare_return_is_void(self):
+        self.assertEqual(self._answer('def f():\n    return\n'),
+                         ('void', '', NONE))
+
+    def test_return_none_is_the_boxed_word(self):
+        self.assertEqual(self._answer('def f():\n    return None\n'),
+                         ('int64_t', '', NONE))
+
+    def test_a_fall_off_beside_return_none_is_the_word(self):
+        # `join_all(['int64_t', 'void'])` is the word, so the fall-off arm does not
+        # turn a None-returning body back into a void one (measured on the backend).
+        self.assertEqual(self._answer('def f(x):\n    if x:\n        return None\n'),
+                         ('int64_t', '', NONE))
+
+    def test_a_bare_return_beside_return_none_is_the_word(self):
+        self.assertEqual(self._answer('def f(x):\n    if x:\n        return\n    return None\n'),
+                         ('int64_t', '', NONE))
+
+    def test_a_method_returning_none_is_not_claimed(self):
+        # `list.sort()` returns None at the source level, but the backend types the
+        # return arm itself (measured: the boxed word); the solver does not reproduce
+        # that inference, so the cycle probe's `return items.sort()` must decline
+        # instead of freezing a `void` the definition's measurement calls a conflict.
+        self.assertEqual(self._answer('def f():\n    xs = [1]\n    return xs.sort()\n'),
+                         (None, 'none-shape', NONE))
+
+    def test_a_variable_bound_to_none_is_not_claimed(self):
+        self.assertEqual(self._answer('def f():\n    x = None\n    return x\n'),
+                         (None, 'none-shape', NONE))
+
+    def test_a_join_of_nones_is_not_claimed(self):
+        self.assertEqual(self._answer('def f(x):\n    return None if x else None\n'),
+                         (None, 'none-shape', NONE))
+
+    def test_a_call_to_a_void_function_is_not_claimed(self):
+        # The backend measures `void` here (the call's own inferred return type is
+        # void), so answering the word would be a new conflict: decline instead.
+        self.assertEqual(self._answer('def f():\n    return g()\ndef g():\n    pass\n'),
+                         (None, 'none-shape', NONE))
+
+    def test_a_typed_return_keeps_its_own_lowering(self):
+        # The shape rule is consulted for a `none` answer only.
+        self.assertEqual(self._answer('def f():\n    return 3\n')[0], 'int64_t')
+
+
 class Origins(unittest.TestCase):
     """the GIR type solver precision fix, step 1: every flow records its statement's line,
     and why `ret_sty` has no answer."""
@@ -1014,6 +1087,10 @@ class ShadowReportMatching(unittest.TestCase):
         self.assertEqual(c('list', 'MojoList *', 'int64_t'), 'refined')
         self.assertEqual(c('struct', 'STy *', 'char *'), 'refined')
         self.assertEqual(c('none', 'void', 'int'), 'entry')
+        # The backend never ADOPTS `void` (`_is_boxable_ctype('void')` is False, and
+        # `_return_disagreement('void', 'int64_t')` is `conflict`), so this row is one
+        # to work, not a refinement S3 will land.
+        self.assertEqual(c('none', 'void', 'int64_t'), 'conflict')
         self.assertEqual(c('str', 'char *', 'MojoList *'), 'conflict')
         self.assertEqual(c('int', 'int64_t', 'double'), 'conflict')
 
