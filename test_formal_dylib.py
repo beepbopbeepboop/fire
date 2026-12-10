@@ -2656,6 +2656,47 @@ def test_a_dylib_export_traps_at_its_stack_floor(tmpdir, shared):
               f"to stderr; stderr was {deep.stderr.strip()[-200:]!r}")
 
 
+def test_the_object_writer_packs_a_section_type_into_its_flags(tmpdir, shared):
+    """The object writer's `__DATA,__mod_init_func` header carries the section
+    TYPE `S_MOD_INIT_FUNC_POINTERS` in the low byte of `section_64.flags`.
+
+    The writer used to pack `Section.flags` (attributes) and `Section.type`
+    as two adjacent words, so the type landed in `reserved1` and the flags word
+    read `S_REGULAR`. dyld parses that section and never calls it, which is why
+    a library's load-time floor initializer never ran (the trap test above).
+    The check reads the header bytes directly, so it does not depend on the
+    system linker's behaviour: the object file is the writer's own output.
+    """
+    from formal.macho_object import (LC_SEGMENT_64, MachOObjectBuilder,
+                                     S_MOD_INIT_FUNC_POINTERS)
+
+    builder = MachOObjectBuilder("arm64")
+    builder.add_mod_init_func(["_init_probe"])
+    data = builder.build()
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    header = None
+    o = 32
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, o)
+        if cmd == LC_SEGMENT_64:
+            nsects = struct.unpack_from("<I", data, o + 64)[0]
+            for i in range(nsects):
+                s = o + 72 + 80 * i
+                if data[s:s + 16].rstrip(b"\0") == b"__mod_init_func":
+                    # section_64: flags at +64, reserved1 at +68.
+                    header = struct.unpack_from("<II", data, s + 64)
+        o += cmdsize
+    check(header is not None, "the object has no __mod_init_func section")
+    flags_word, reserved1 = header
+    check(flags_word & 0xFF == S_MOD_INIT_FUNC_POINTERS,
+          f"__mod_init_func's section type is {flags_word & 0xFF:#x}, "
+          f"not S_MOD_INIT_FUNC_POINTERS ({S_MOD_INIT_FUNC_POINTERS:#x}): "
+          f"dyld would parse it as data and never run the initializer")
+    check(reserved1 == 0,
+          f"__mod_init_func's reserved1 is {reserved1:#x}, not 0 (the type "
+          f"was packed there)")
+
+
 def _segment_flags_and_section_metadata(data):
     """Header flags, and per-segment `segflags` + per-section flags/reserved1/
     reserved2, walked here rather than through `parse_macho`.
@@ -2811,6 +2852,8 @@ TESTS = [
      test_a_branching_exports_stack_guard_does_not_defeat_termination),
     ("a dylib export traps at its stack floor, not a signal",
      test_a_dylib_export_traps_at_its_stack_floor),
+    ("the object writer packs a section type into its flags",
+     test_the_object_writer_packs_a_section_type_into_its_flags),
     ("a branching export's termination proves in Lean",
      test_a_branching_export_termination_proves_in_lean),
     ("a wrong spec on a multi-export image is rejected",
