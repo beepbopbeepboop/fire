@@ -747,8 +747,25 @@ def _gen_stmt_VarDecl(gen, node):
         if ((gen._in_toplevel_gen or node.name in getattr(gen, '_func_declared_globals', ()))
                 and node.name in gen._global_var_types):
             actual_dst = gen._global_dst_ctype(node.name)
+        # The binding's OWN annotation, when it names a container ELEMENT type
+        # (`List[String]` -> `char *`). An empty-literal initializer's element
+        # record is the STORAGE default `_lower_list_literal` pins on every
+        # `[]` — "a STORAGE default, not evidence", in that function's own
+        # words — so when the annotation answers, that default must not be
+        # carried onto the name: the copy below is gated on
+        # `not _init_is_empty`, the annotation seed further down writes the
+        # annotation's own answer, and `_track_pointer_actual_type` below is
+        # told not to carry the default either. Without this,
+        # `var kept: List[String] = []` — filled only from a callee, so no
+        # append in THIS function ever refined the record — reached the
+        # subscript reads as `int64_t` and printed its string slots as
+        # pointer decimals.
+        _ann_et = _annotation_container_elem_type(gen, node.type_ann, actual_dst)
+        _init_is_empty = (_ann_et is not None
+                          and _is_empty_container_literal(node.value))
         _record_bool_valued(gen, node.name, node.value)
-        if (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)) and v in gen._elem_types:
+        if ((gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype))
+                and v in gen._elem_types and not _init_is_empty):
             _elem_put(gen, node.name, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[node.name] = gen._nested_elem_types[v]
@@ -874,7 +891,8 @@ def _gen_stmt_VarDecl(gen, node):
         # record instead of leaving a stale one. See
         # bugs/RUNTIME_int64_key_above_2gb_dereferenced_as_pointer.md.
         gen._track_pointer_actual_type(node.name, actual_dst, v, vtype,
-                                       rhs_is_none=gen._is_none_literal(node.value))
+                                       rhs_is_none=gen._is_none_literal(node.value),
+                                       carry_elem=not _init_is_empty)
         if _gbanner:
             # BUG-2026-037: the store below lands on the globals-struct
             # FIELD (`_write_dest`'s `_in_toplevel_gen` arm), so carry the
@@ -1036,7 +1054,8 @@ def _dyn_word_locals_add(gen, name: str) -> None:
 
 
 def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
-                               rhs_is_none: bool = False) -> None:
+                               rhs_is_none: bool = False,
+                               carry_elem: bool = True) -> None:
     """When storing a pointer value into an int64_t-declared local (either
     because the local's own type was widened joining another assignment
     site in the same function, or it's simply this codegen's
@@ -1051,6 +1070,19 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
     fire_compiler.py's own _strip_string_prefix_and_quotes, where
     `len(rest)`/`rest[0]` on the tuple-unpacked `rest` misread it as a
     MojoList* and segfaulted deep in mojo_list_get_int.
+
+    `carry_elem=False` suppresses the `_elem_types`/`_nested_elem_types`
+    carry from the VALUE below. The binding paths pass it when the RHS is
+    a syntactically EMPTY container literal and the binding's own
+    annotation names the container's element type: that record is the
+    STORAGE default `_lower_list_literal` pins on every `[]` ("a STORAGE
+    default, not evidence" — see its comment), and carrying it onto the
+    name overwrote the annotation the binding had just seeded, so
+    `var kept: List[String] = []` — filled only from a callee, so no
+    append ever refined the record — read back through
+    `mojo_list_get_int_checked` and printed its string slots as pointer
+    decimals. The annotation's element type is the evidence; the empty
+    literal's default is not.
 
     `_as_str(tname)` — a CHOKEPOINT guard (the same pattern `_new_temp`
     uses for `ctype`). `tname` here is an IdentExpr's `.name` FIELD read
@@ -1094,7 +1126,8 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
     if not gimple_ctypes.TypeLattice.is_word(dst):
         if v in gen._struct_field_owners:
             gen._struct_field_owners[tname] = list(gen._struct_field_owners[v])
-        if gimple_ctypes.TypeLattice.is_list(dst) and v in gen._elem_types:
+        if (carry_elem and gimple_ctypes.TypeLattice.is_list(dst)
+                and v in gen._elem_types):
             _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
@@ -2478,6 +2511,12 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _note_global_store_types(gen, tname, vtype, v, node.value)
             return
         # Regular local variable assignment
+        # Set True below when the RHS is a syntactically EMPTY container
+        # literal and the binding's annotation names the element type: the
+        # literal's record is the storage default, not evidence, so the
+        # value->name element carries below must not let it outrank the
+        # annotation (same gate as the VarDecl path's `_init_is_empty`).
+        _init_is_empty = False
         if tname not in gen.var_types:
             # A name bound to more than one distinct container kind has no
             # container pointer type at all, so it is declared as the box and
@@ -2755,6 +2794,12 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _et = _annotation_container_elem_type(gen, _ann_as, ctype)
             if _et:
                 _elem_put(gen, tname, _et)
+                if _is_empty_container_literal(node.value):
+                    # The RHS is a syntactically EMPTY container literal: its
+                    # element record is the storage default, not evidence, so
+                    # the value->name carries below are gated on it and the
+                    # annotation's answer above is what the reads see.
+                    _init_is_empty = True
         # A heap-boxed mutable capture: _write_dest returns `*name` (the
         # deref, pointee-typed lvalue), so the coercion target must be
         # the POINTEE ctype, not the box pointer ctype — otherwise the
@@ -2776,7 +2821,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         if _reified is not None:
             vtype, v = dst, _reified
 
-        if (gimple_ctypes.TypeLattice.is_set(dst) or gimple_ctypes.TypeLattice.is_list(dst)) and v in gen._elem_types:
+        if ((gimple_ctypes.TypeLattice.is_set(dst) or gimple_ctypes.TypeLattice.is_list(dst))
+                and v in gen._elem_types and not _init_is_empty):
             _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
@@ -2901,7 +2947,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             if v in gen._struct_formats:
                 gen._struct_formats[tname] = gen._struct_formats[v]
         gen._track_pointer_actual_type(tname, dst, v, vtype,
-                                       rhs_is_none=gen._is_none_literal(node.value))
+                                       rhs_is_none=gen._is_none_literal(node.value),
+                                       carry_elem=not _init_is_empty)
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
         # BUG-2026-035 residual D: the store hook. `_write_dest` (inside the
         # call above) just discarded this name's fw provenance — the store
