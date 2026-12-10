@@ -481,6 +481,39 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
         'it leaves with the fix'
 
 
+def test_land_pep750_tstring_proof_mod_decision_is_recorded():
+    """The mod LAND doc asked whether the finished branch of that name
+    should land. That branch's only change was deleting the mod-4 LAND
+    doc and recording DROP of the mod-4 branch, whose PEP 750 part-2
+    work (the x86_64 field-less Template tie, landed via 698cbdcdf) is
+    already on master: the mod-4 branch tip is an ancestor of master
+    and the tie's named test passes its text layer there. The mod-3
+    branch then landed that DROP decision from its then-master; its
+    tip is not on today's master, its pin was written against a master
+    whose ratchet was red, and its copy of this file has since been
+    rewritten by the doc-refs fix (7bfc234c3) -- this round adapts the
+    pin to today's master, asserting the ratchet green as the other
+    pins here now do. All three decision docs leave the queue together:
+    a resurrection is noticed and needs its own decision commit. The
+    stems are assembled below so this file does not itself become a
+    citation of any deleted doc."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the pep750 tstring-proof-mod decision landed:\n' \
+        f'{result.stdout}{result.stderr}'
+    for stem in ('LAND-formal-pep750-tstring-proof-mod',
+                 'LAND-formal-pep750-tstring-proof-mod-3',
+                 'LAND-formal-pep750-tstring-proof-mod-4'):
+        assert not os.path.exists(
+            os.path.join(HERE, 'bugs', stem + '.md')), \
+            f'{stem} LAND doc is back; its decision (land the mod ' \
+            f'branch\'s DROP of the already-on-master mod-4 work, then ' \
+            f'delete all three decision docs) is recorded -- a re-file ' \
+            f'needs its own decision commit'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -497,4 +530,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_c57b6813_gains_are_retargeted()
     test_gate_doc_refs_af228_gains_are_retargeted()
     test_gate_doc_refs_9f6376bc_gains_are_retargeted()
+    test_land_pep750_tstring_proof_mod_decision_is_recorded()
     print('regression: PASS')
