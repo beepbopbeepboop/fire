@@ -2640,6 +2640,111 @@ _MACHO_THIN = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf")
 _MACHO_MAGICS = _MACHO_THIN
 
 
+def _load_commands(binary: bytes) -> list:
+    """(cmd, offset) for every load command in a Mach-O image, in order.
+
+    Total on purpose: a buffer too short to hold a header yields no commands
+    rather than raising, because the callers must be able to ANSWER "I cannot
+    read this image" — an exception here would surface as a `tool` verdict,
+    which says nothing about the file, where a stated reason says the image
+    could not be examined at all.
+    """
+    if len(binary) < 32:
+        return []
+    ncmds = struct.unpack_from("<I", binary, 16)[0]
+    off, out = 32, []
+    for _ in range(ncmds):
+        if off + 8 > len(binary):
+            break
+        cmd, cmdsize = struct.unpack_from("<II", binary, off)
+        if not cmdsize:
+            break                       # a zero cmdsize would loop forever
+        out.append((cmd, off))
+        off += cmdsize
+    return out
+
+
+def _command_string(binary: bytes, off: int, header: int):
+    """The NUL-terminated string a load command carries, or None if it has none.
+
+    LC_LOAD_DYLIB and LC_RPATH both hold their string at a byte offset from the
+    start of the command (`name.offset` / `path.offset`). `header` is the size
+    of the command's fixed part, and a string that begins inside it is refused:
+    the offset is then not pointing at a string at all, and reading one from
+    there would invent a name.
+    """
+    str_off = struct.unpack_from("<I", binary, off + 8)[0]
+    start = off + str_off
+    if not off + header <= start < len(binary):
+        return None
+    end = binary.find(b"\0", start)
+    if end < 0:
+        return None
+    return binary[start:end].decode("utf-8", "replace")
+
+
+def _load_dylib_names(binary: bytes) -> list:
+    """The LC_LOAD_DYLIB paths, in the image's own order.
+
+    Order is the whole point: this emitter writes libSystem first and the
+    linked formal libraries after it, and the bind stream's dylib ordinals are
+    1-based over exactly this list (ordinal 1 = libSystem, ordinal k+2 =
+    dylibs[k]). That is macho_linker.build_macho_executable_extern's own stated
+    contract, and the same one its dylib layout follows ("libSystem is 1, then
+    deps in the order recorded"), so there is no second numbering here to keep
+    in step with the linker's.
+
+    The names are returned as the image WRITES them. An `@rpath/` name is not
+    a path yet; `_expand_install_name` is what turns it into one, and it is
+    done in one place (`_unresolved_imports`) so this stays the raw reader.
+    """
+    names = []
+    for cmd, off in _load_commands(binary):
+        if cmd == ML.LOAD_DYLIB_CMD:
+            # dylib_command: cmd, cmdsize, name.offset, …, then the name.
+            name = _command_string(binary, off, 24)
+            if name is not None:
+                names.append(name)
+    return names
+
+
+def _load_rpaths(binary: bytes) -> list:
+    """The LC_RPATH paths, in the image's own order (dyld's @rpath search order)."""
+    out = []
+    for cmd, off in _load_commands(binary):
+        if cmd == ML.RPATH_CMD:
+            # rpath_command: cmd, cmdsize, path.offset, then the path.
+            path = _command_string(binary, off, 12)
+            if path is not None:
+                out.append(path)
+    return out
+
+
+def _expand_install_name(name: str, rpaths: list) -> str:
+    """The path dyld would open for the install name `name`, as far as the bytes say.
+
+    An `@rpath/<rest>` install name is searched through the image's LC_RPATH
+    entries in order, and the first candidate that exists is the library —
+    dyld's own rule. When none exists, the first candidate is returned, so the
+    finding names a concrete path rather than the placeholder. A name with no
+    `@rpath/` prefix is returned unchanged.
+
+    `@loader_path` and `@executable_path` are NOT expanded here: they are the
+    location of the image itself, which these bytes do not carry. A name that
+    still begins with one of them is therefore not on disk as far as this
+    probe can say, and `_loadable_for` reports it unreadable — the honest
+    answer, rather than a guess at where the image was.
+    """
+    if not name.startswith("@rpath/"):
+        return name
+    rest = name[len("@rpath/"):]
+    candidates = [os.path.join(rp, rest) for rp in rpaths]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[0] if candidates else name
+
+
 def _uleb_at(stream: bytes, i: int):
     """(value, next index) of the unsigned LEB128 at `stream[i]`."""
     value = shift = 0
@@ -2788,10 +2893,10 @@ def _binds(binary: bytes) -> list:
     resolved in ONE named library, so the question "is this name available?"
     is only meaningful relative to the library the image said provides it.
     """
-    if any(cmd == ML.DYLD_CHAINED_FIXUPS_CMD for cmd, _off in ML.load_commands(binary)):
+    if any(cmd == ML.DYLD_CHAINED_FIXUPS_CMD for cmd, _off in _load_commands(binary)):
         return ML.chained_imports(binary)
     fields = None
-    for cmd, off in ML.load_commands(binary):
+    for cmd, off in _load_commands(binary):
         if cmd == ML.DYLD_INFO_ONLY_CMD:
             # dyld_info_command: cmd, cmdsize, then (offset, size) pairs for
             # rebase, bind, weak_bind, lazy_bind, export. Field 4 is bind_off,
@@ -2836,7 +2941,7 @@ def _bind_symbols(binary: bytes) -> list:
 #
 # The method here answers the question asked, from the image's own bytes:
 #
-#   1. read the image's LC_LOAD_DYLIB list, in order (ML.load_dylib_names);
+#   1. read the image's LC_LOAD_DYLIB list, in order (_load_dylib_names);
 #   2. read each bind as the (ordinal, name) pair dyld itself will use (_binds);
 #   3. look the name up in THAT library alone — by dlopen+dlsym where this
 #      process can load it, and otherwise by reading the library's EXPORT
@@ -3340,7 +3445,7 @@ def _unresolved_imports(binary: bytes) -> list:
     and the summary has to be able to say how many verdicts rest on it (see
     `_bump_static_probe`).
     """
-    raw = ML.load_dylib_names(binary)
+    raw = _load_dylib_names(binary)
     if not raw and binary[:4] not in _MACHO_MAGICS:
         # A real image of this project always loads libSystem, so no load
         # commands at all means the header was not readable — NOT "there is
@@ -3350,10 +3455,10 @@ def _unresolved_imports(binary: bytes) -> list:
                         f"{len(binary)} bytes with no Mach-O header, so what "
                         f"it binds could not be read at all", False, None)]
     # The install names as dyld would open them: `@rpath/` through this image's
-    # own LC_RPATH entries. Done here, once, so `ML.load_dylib_names` stays the
+    # own LC_RPATH entries. Done here, once, so `_load_dylib_names` stays the
     # raw reader and every verdict below sees the path it would be loaded from.
-    rpaths = ML.load_rpaths(binary)
-    dylibs = [ML.expand_install_name(n, rpaths) for n in raw]
+    rpaths = _load_rpaths(binary)
+    dylibs = [_expand_install_name(n, rpaths) for n in raw]
     cputype = struct.unpack_from("<i", binary, 4)[0]
     out = []
     static = 0
@@ -3633,7 +3738,7 @@ def run_one(path, timeout, flags, mem_gb=MEMCAP_GB, population=None) -> Verdict:
             # Whether the image links anything but libSystem decides whether
             # its verdict may be published at all — see the publish guard
             # below, which is the whole reason this is computed here.
-            linked = [d for d in ML.load_dylib_names(binary) if d != _LIBSYSTEM]
+            linked = [d for d in _load_dylib_names(binary) if d != _LIBSYSTEM]
             cause = None
             if missing:
                 # Split first, because the two kinds need different files. A

@@ -26,14 +26,14 @@ was DROP: land nothing, delete the LAND doc.
      tools/procrun.py and test_procrun.py footprint tests). Master has
      since extended procrun/memcap further (261b6690a adds memcap's
      wall-clock limit), so landing the branch tip would regress them.
-   * adc75e498, the restored SUITE_gimplegenerators planning doc
-     (SUITE_gimplegenerators.md, deleted; 10 failing cases measured on the
-     branch, whose base 871b05790 predates master's fixes) — superseded
-     twice over. Master deleted that doc in 2d412d0ca (2026-11-12), when
-     its fix (with e6c5b89d3, tagged dir-iterator yields as str, not raw
-     pointers, and 94635584f, received_or_str_operand_cpp) made the suite
-     pass; the branch's 440/10 measurement was taken on a base missing
-     those fixes, so its inventory describes a tree master no longer has.
+   * adc75e498, the restored planning doc bugs/mid/SUITE_gimplegenerators.md
+     (10 failing cases measured on the branch, whose base 871b05790
+     predates master's fixes) — superseded twice over. Master deleted
+     that doc in 2d412d0ca (2026-11-12) when its fix, with e6c5b89d3
+     (tagged dir-iterator yields as str, not raw pointers) and
+     94635584f (received_or_str_operand_cpp), made the suite pass; the
+     branch's 440/10 measurement was taken on a base missing those
+     fixes, so its inventory describes a tree master no longer has.
      The still-open gimplegenerators red on today's master (a later,
      different regression, first bad eb2c09f1d5) is tracked by
      bugs/gate-gimplegenerators.md, which this decision leaves alone.
@@ -85,11 +85,10 @@ def test_land_doc_is_deleted():
 
 
 def test_mid_planning_doc_is_not_resurrected():
-    doc = os.path.join(HERE, 'bugs', 'mid', 'SUITE_gimplegenerators.md')  # deliberate: pins that the deleted planning doc stays dropped
+    doc = os.path.join(HERE, 'bugs', 'mid', 'SUITE_gimplegenerators.md')  # deliberate: pins that the stale restoration stays dropped
     assert not os.path.exists(doc), (
-        'the mid/ SUITE_gimplegenerators planning doc exists again — '
-        'master deleted it in 2d412d0ca when '
-        'e6c5b89d3/94635584f/2d412d0ca made the suite '
+        'bugs/mid/SUITE_gimplegenerators.md exists again — master deleted '
+        'it in 2d412d0ca when e6c5b89d3/94635584f/2d412d0ca made the suite '
         'pass, and the branch\'s 10-case inventory was measured on base '
         '871b05790, before those fixes. The still-open red is tracked by '
         'bugs/gate-gimplegenerators.md')

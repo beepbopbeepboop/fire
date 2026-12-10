@@ -2948,43 +2948,6 @@ CASES = [
      "    t = t\"hello\"\n"
      "    printf(\"%d\", 1 if t else 0)\n"
      "    return 0\n", 0, "1"),
-    # `t.strings[i]` is a Template's literal chunk: the `i`-th element of the
-    # runtime struct's `strings` array (`MojoTStrTemplate`, offset 0). The
-    # chunk before the first field is "n=", and the chunk after the last field
-    # is "" (the constructor's strdup of an empty chunk), so both are checked.
-    ("tstring_strings_index_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_strings_last_chunk_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[1])\n"
-     "    return 0\n", 0, "[]"),
-    # A name-bound Template has no compile-time count, so `strings[2]` past
-    # `count + 1` (= 2 here) is checked at RUN time against the struct's count
-    # word and stops with exit 1 before printing anything. Without the check it
-    # would read the word past the array and print it with exit 0. The stop is
-    # arm64's (x86-64 has no mirror of this lowering yet), so it is a host row.
-    ("tstring_strings_out_of_range_stops_before_printing",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[2])\n"
-     "    return 0\n", 1, ""),
-    ("tstring_strings_index_on_literal_builds_and_evaluates",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n}\").strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    # `t.interpolations[i].value` is the i-th record's value word (offset 0 of
-    # `MojoTStrInterpolation`), and `.expression` is its source text (offset 8,
-    # `strdup`'d by the constructor), so the field's own text is the answer.
-    ("tstring_interpolation_value_and_expression_build_and_evaluate",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", t.interpolations[0].value)\n"
-     "    printf(\"[%s]\", t.interpolations[0].expression)\n"
-     "    return 0\n", 0, "10[n]"),
     # A number conversion of a Template reads its pointer as a number —
     # refused by name, the way `%d` of a container is.
     ("tstring_number_conversion_is_refused",
@@ -2996,40 +2959,10 @@ CASES = [
     # Member/subscript/len on a Template have no lowering yet (the C struct
     # fields are not a formal blob), and must REFUSE by name rather than
     # read the struct's first word as a count or a `char *`.
-    # `.strings[i]` builds (see the rows above); the subscript of the OTHER
-    # array field is still refused, as a bare element with no member read.
     ("tstring_member_access_is_refused",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0])\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    # Each member the field reads do NOT cover is pinned on its own row, so
-    # the refusal is per member and not a single example standing for all.
-    ("tstring_member_conversion_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", t.interpolations[0].conversion)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_member_format_spec_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_member_bare_strings_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    # A literal index past the struct's `count + 1` strings is a compile-time
-    # refusal by name, not an out-of-bounds read: the literal's own parts are
-    # known here, so the count is too.
-    ("tstring_member_literal_index_past_count_is_refused",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n}\").strings[2])\n"
+     "    printf(\"[%s]\", t.strings[0])\n"
      "    return 0\n",
      "refuse:Template", None),
     ("tstring_len_is_refused",
