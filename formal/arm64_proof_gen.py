@@ -10734,6 +10734,99 @@ def _reached_without_a_condition(code: bytes, base: int, func_entry: int,
     return False
 
 
+def _must_source_selections(code: bytes, base: int, func_entry: int,
+                            func_end: int, cond_branches=None) -> dict:
+    """For each block reachable from `func_entry`, the SOURCE-condition edges
+    `(branch_pc, taken)` that EVERY path from the entry crosses to reach it.
+
+    This is the dual of `_reached_without_a_condition`, and the two answer
+    different questions. That walk is a MAY question: is there a path to the
+    halt that crosses no source conditional? This one is a MUST question: which
+    source condition, and which direction of it, does every path to this block
+    go through? The two-path disjunction the arm64 generator refuses (`if n > 0:
+    printf(...) else: printf(...)`) needs the second: each call's terminal is
+    reached only when ITS selecting edge is taken, and the theorem's premise for
+    each terminal is that edge.
+
+    Forward dataflow over the same `_cfg_blocks` the walk uses. A block's value
+    is the INTERSECTION, over the paths discovered to it, of the edges those
+    paths cross; an edge out of a source `cbz` adds `(pc, False)` to the fall
+    successor and `(pc, True)` to the taken one; every other edge adds nothing.
+    The transfer `X -> X | E` distributes over intersection, so the worklist
+    converges to the meet over all paths, and a value only ever shrinks after
+    its first assignment, so it terminates.
+
+    Edges are followed exactly as `_reached_without_a_condition` follows them:
+    `b` and `cbz` successors, and `seq` by address. A `bl` block has no
+    successor, which is the same boundary that walk draws.
+
+    The result is keyed by BLOCK START. A `pc` inside a block has the block's
+    value, because a block's only branch is its last instruction, so no edge is
+    crossed before it.
+    """
+    words = {base + i: int.from_bytes(code[i:i + 4], "little")
+             for i in range(0, len(code) - len(code) % 4, 4)}
+    if func_entry not in words:
+        return {}
+    blocks = _cfg_blocks(words, func_entry, func_end)
+    by_start = {b["start"]: b for b in blocks}
+    order = [b["start"] for b in blocks]
+    cond = set(cond_branches or ())
+
+    def successors(start):
+        block = by_start[start]
+        if block["kind"] == "b":
+            return [(t, frozenset()) for t in block["targets"] if t is not None]
+        if block["kind"] == "cbz":
+            fall, taken = block["targets"]
+            pc = block["instrs"][-1]
+            if pc not in cond:
+                return [(t, frozenset()) for t in block["targets"]
+                        if t is not None]
+            out = []
+            if fall is not None:
+                out.append((fall, frozenset({(pc, False)})))
+            if taken is not None:
+                out.append((taken, frozenset({(pc, True)})))
+            return out
+        if block["kind"] == "seq":
+            i = order.index(start)
+            if i + 1 < len(order):
+                return [(order[i + 1], frozenset())]
+        return []
+
+    must = {func_entry: frozenset()}
+    work = [func_entry]
+    while work:
+        start = work.pop()
+        for nxt, edge in successors(start):
+            if nxt not in by_start:
+                continue
+            incoming = must[start] | edge
+            if nxt not in must:
+                must[nxt] = incoming
+                work.append(nxt)
+            elif (must[nxt] & incoming) != must[nxt]:
+                must[nxt] = must[nxt] & incoming
+                work.append(nxt)
+    return must
+
+
+def _source_selections_for_pc(code: bytes, base: int, func_entry: int,
+                              func_end: int, pc: int, cond_branches=None):
+    """The `(branch_pc, taken)` edges every path from the entry to `pc` crosses,
+    or None when no path reaches `pc` at all. See `_must_source_selections`."""
+    must = _must_source_selections(code, base, func_entry, func_end,
+                                   cond_branches)
+    for block in _cfg_blocks(
+            {base + i: int.from_bytes(code[i:i + 4], "little")
+             for i in range(0, len(code) - len(code) % 4, 4)},
+            func_entry, func_end):
+        if pc in block["instrs"]:
+            return must.get(block["start"])
+    return None
+
+
 
 def _unmodelled_instruction(word: int):
     """`(name, why)` for an instruction word `arm64_step` has no branch for.

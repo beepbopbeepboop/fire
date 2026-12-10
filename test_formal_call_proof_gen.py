@@ -11524,6 +11524,82 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
             "walk must refuse it")
 
 
+class TestTheMustSelectionsAreTheEdgesEveryPathCrosses(unittest.TestCase):
+    """`_source_selections_for_pc`: the source-condition edges that EVERY path
+    from the entry crosses to reach a pc. This is the MUST dual of
+    `TestTheReachedWalkIsPerPath`'s MAY walk, and it is the per-terminal input
+    the two-path disjunction needs: a call reached only when its selecting
+    edge is taken has that edge in its selections.
+
+    Built from real encodings, as the MAY tests are:
+
+        0x1000  CBZ x0, ->0x1008   (a SOURCE conditional, cond_branches)
+        0x1004  B   ->0x100c       (the fall-through arm, joins at 0x100c)
+        0x1008  NOP                (the taken arm, falls through to 0x100c)
+        0x100c  RET                (the join)
+
+    The fall-through arm is reached only via `(0x1000, False)` and the taken arm
+    only via `(0x1000, True)`: each arm's selection is exact. The join is reached
+    by BOTH arms, so every path to it crosses the condition but in no one
+    direction, and its must-set is empty — the intersection is what makes the
+    join forget the direction, which is the point of a MUST analysis.
+    """
+
+    @staticmethod
+    def _code():
+        from formal.arm64 import encode_cbz_xn, encode_b, encode_ret
+        nop = (0xd503201f).to_bytes(4, "little")
+        return (encode_cbz_xn(0x8, 0)        # 0x1000 -> 0x1008
+                + encode_b(0x2)              # 0x1004 -> 0x100c (word offset)
+                + nop                        # 0x1008 (falls into 0x100c)
+                + encode_ret())              # 0x100c
+
+    def test_each_arm_carries_its_own_direction(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        cond = {base}
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0x4, cond_branches=cond),
+            frozenset({(base, False)}),
+            "the fall-through arm of the source conditional is selected by "
+            "its NOT-taken direction")
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0x8, cond_branches=cond),
+            frozenset({(base, True)}),
+            "the taken arm is selected by the taken direction, not both")
+
+    def test_a_join_after_both_arms_forgets_the_direction(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0xc, cond_branches={base}),
+            frozenset(),
+            "the join is reached through BOTH arms, so no edge is on every "
+            "path to it; the must-set must be the intersection, not the union")
+
+    def test_a_non_source_branch_adds_nothing(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        self.assertEqual(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0xc, cond_branches=set()),
+            frozenset(),
+            "with no recorded source conditional the same shape selects "
+            "nothing: a branch that is the emitter's own structure is not a "
+            "fact about the data")
+
+    def test_an_unreached_pc_is_none(self):
+        import formal.arm64_proof_gen as G
+        base, code = 0x1000, self._code()
+        self.assertIsNone(
+            G._source_selections_for_pc(code, base, base, base + 0x10,
+                                        base + 0x20, cond_branches={base}),
+            "a pc outside the function's blocks is reached by no path")
+
+
 class TestAComparisonWithTheImmediateOnTheLeft(unittest.TestCase):
     """`if 0 == n:` elaborates, exactly as `if n == 0:` does.
 

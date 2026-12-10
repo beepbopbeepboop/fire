@@ -137,3 +137,44 @@ I did not generate the `.proof` for `TWO_OPAQUE_CALLS` and read its text, and I
 did not run Lean. The guide's claims about the `bl` arm (the `rfl` closure of
 the out-of-slice `hnone`) come from reading the code and must be checked at
 implementation time.
+
+## Status (2026-12-10, round 2): partial — step 1 infrastructure landed
+
+**Landed** (`formal/arm64_proof_gen.py`, `test_formal_call_proof_gen.py`):
+
+- `_must_source_selections(code, base, func_entry, func_end, cond_branches)`:
+  forward MUST-analysis over the same `_cfg_blocks` walk. Per block start, the
+  `(branch_pc, taken)` source-condition edges EVERY path from the entry crosses.
+  Edges follow `_reached_without_a_condition`'s rules (`b`/`cbz` successors,
+  `seq` by address, `bl` has no successor). Intersection at joins; terminates.
+- `_source_selections_for_pc(...)`: the same, for the block containing `pc`
+  (`None` when no path reaches it).
+- Tests: `TestTheMustSelectionsAreTheEdgesEveryPathCrosses` (4 cases: each arm
+  carries its own direction; a join forgets direction; a non-source branch adds
+  nothing; an unreached pc is None). Synthetic encodings, no Lean.
+- `_reached_without_a_condition` is UNCHANGED. The MAY walk (some path crosses no
+  source condition) and this MUST analysis answer different questions and both
+  are needed; the bool walk keeps its existing tests.
+
+**Verified:** `python3 -m pytest -q test_formal_call_proof_gen.py -k "MustSelections
+or ReachedWalk or two_calls_on_separate or two_straight"` under
+`tools/memslot.py --gb 8`: 8 passed, peak 0.1 GB.
+
+**Not done (the refusal still fires; the doc's Done-when is NOT met):**
+
+- Step 2 (call site, `generate_arm64_proof` ~line 17949): still `raise`s for
+  `TWO_OPAQUE_CALLS`. The must-selections for its two calls are NOT yet checked
+  on the real binary. The expected result is `{(cbz_n, True)}` and
+  `{(cbz_n, False)}`, but that is a prediction, not a measurement.
+- Step 3 (assembly, ~line 18160-18200): no disjunction theorem is emitted and the
+  boundary note still names only the first terminal.
+- Step 4: `test_two_calls_on_separate_paths_are_refused_as_conditional` is not
+  rewritten; it still asserts the refusal, which is correct until step 2 lands.
+- Lean: the disjunction's proof is unwritten and unchecked. `lib/ProofLib.olean`
+  is not built in this tree, so no `lean` check of a generated file was run.
+  The integrator must run `TestLean` once step 2-3 exist.
+
+**Next step:** measure the must-selections for `TWO_OPAQUE_CALLS` on the real
+image (one `compile_formal` run, prove=False is enough to get `info`), confirm
+they are disjoint and each non-empty, then write the disjunction emission against
+them (step 2 and 3 together, because the raise and the theorem are one change).
