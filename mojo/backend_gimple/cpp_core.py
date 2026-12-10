@@ -9154,15 +9154,9 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # boxes each site by this marker (a TAGGED-word value slot);
         # otherwise it is just a comment.
         _yexpr = s.value.value
-        # The site is typed with the same struct/method context
-        # `_gen_cpp_generator_unit` types the promise slot with, so a
-        # `v[key]` dispatched to a struct's `__getitem__` is tagged by the
-        # method's return type, not as the str-key convention.
         _ysite = gimple_exprtypes._infer_simple_expr_ctype(
             _yexpr, declared, getattr(gen, '_cpp_gen_self_fields', None),
-            gen._async_api,
-            known_structs=frozenset(gen.struct_field_types.keys()),
-            method_return_types=gen.func_return_types) or 'unresolved'
+            gen._async_api) or 'unresolved'
         _yexpr_cpp = gen._cpp_expr(_yexpr)
         _ytag = {'char *': 'str', 'double': 'dbl', '_Bool': 'bool',
                  'int64_t': 'int', 'MojoBytes *': 'bytes'}.get(_ysite, 'other')   # no raw `*` in a comment
