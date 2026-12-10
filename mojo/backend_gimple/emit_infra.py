@@ -53,6 +53,7 @@ import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
 import mojo.ir.types as gir_types
+from mojo.ir.types import Type as _GirType
 from mojo.ir.instr import AsmOperand, render_lines
 from build_config import find_gxx, runtime_dir as _bc_runtime_dir
 import mojo.backend_gimple.emit_methods as gmp
@@ -3043,7 +3044,7 @@ def _elem_of(gen, name: str) -> str:
     table is answered by its `.name`.
     """
     v = gimple_ctypes._elem_stored(gen, name)
-    if isinstance(v, gir_types.Type):
+    if isinstance(v, _GirType):
         return _elem_name(v)
     if v is None:
         return 'int64_t'
