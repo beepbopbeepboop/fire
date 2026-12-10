@@ -5068,7 +5068,31 @@ _STEP_CONDS = [
     (0xffe0e000, 0xcb206000),  # 87 SUB extended (UXTX)
     # SUBS Xd, Xn, Xm, UXTX #imm3 / CMP (extended register, SP class)
     (0xffe0e000, 0xeb206000),  # 88 SUBS/CMP extended (UXTX)
+    # 89-91: the UNSIGNED extend options UXTB (000), UXTH (001), UXTW (010),
+    # 64-bit, appended after 88 so the positional indices above do not move.
+    # The mask fixes option bit 15 to 0, so one row per op claims options
+    # 000-011; option 011 is claimed by 86-88 first, so these rows only ever see
+    # 000-010 (see `_EXT_UNSIGNED_ROWS` for the imm3 limit).
+    (0xffe08000, 0x8b200000),  # 89 ADD extended (UXTB/UXTH/UXTW), SP class
+    (0xffe08000, 0xcb200000),  # 90 SUB extended (UXTB/UXTH/UXTW), SP class
+    (0xffe08000, 0xeb200000),  # 91 SUBS/CMP extended (UXTB/UXTH/UXTW)
+    # 92-94: the SIGNED extend options SXTB (100), SXTH (101), SXTW (110) and
+    # SXTX (111), 64-bit, appended after 91. The mask fixes option bit 15 to 1,
+    # so one row per op claims 100-111; option 011 is claimed first by 86-88 and
+    # 000-010 by 89-91, so these rows only ever see 100-111 (see
+    # `_EXT_SIGNED_ROWS` for the imm3 limit).
+    (0xffe08000, 0x8b208000),  # 92 ADD extended (SXTB/SXTH/SXTW/SXTX), SP class
+    (0xffe08000, 0xcb208000),  # 93 SUB extended (SXTB/SXTH/SXTW/SXTX), SP class
+    (0xffe08000, 0xeb208000),  # 94 SUBS/CMP extended (SXTB/SXTH/SXTW/SXTX)
 ]
+
+# Rows whose words carry an imm3 field the model accepts only up to 4. The
+# step-table mask cannot express "imm3 in 0..4" (that is not a mask/value pair),
+# so `_step_branch_index` enforces it for these rows: a word with imm3 > 4 is
+# left UNCLAIMED, and `_unmodelled_instruction` refuses it by name. The Lean
+# branches carry the same guard (`if imm3 > 4 then none`).
+_EXT_UNSIGNED_ROWS = (89, 90, 91)
+_EXT_SIGNED_ROWS = (92, 93, 94)
 
 
 def _step_branch_index(w: int):
@@ -5079,6 +5103,8 @@ def _step_branch_index(w: int):
                 return i
         else:
             if (w & mask) == base:
+                if (i in _EXT_UNSIGNED_ROWS or i in _EXT_SIGNED_ROWS) and ((w >> 10) & 0x7) > 4:
+                    continue        # unallocated imm3: this row does not claim it
                 return i
     return None
 
@@ -5493,6 +5519,56 @@ def _step_rhs(w: int, idx: int):
         imm3 = (w >> 10) & 0x7
         a = f"(arm64_reg_or_sp {rn} s)"
         b = f"((arm64_reg {rm} s) <<< UInt64.ofNat {imm3})"
+        diff = f"({a} - {b})"
+        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
+    if idx in _EXT_UNSIGNED_ROWS:
+        # ADD/SUB/SUBS extended, UXTB/UXTH/UXTW (option 000/001/010), 64-bit:
+        # `Rm`'s low 8/16/32 bits, zero-extended, then shifted left by imm3.
+        # imm3 > 4 is unallocated and has no RHS (`_step_branch_index` does not
+        # claim it, so this is the defensive second half).
+        imm3 = (w >> 10) & 0x7
+        if imm3 > 4:
+            return None
+        rn = (w >> 5) & 0x1f
+        rm = (w >> 16) & 0x1f
+        opt = (w >> 13) & 0x7
+        mask = {0: "0xff", 1: "0xffff", 2: "0xffffffff"}[opt]
+        a = f"(arm64_reg_or_sp {rn} s)"
+        b = f"((arm64_reg {rm} s &&& {mask}) <<< UInt64.ofNat {imm3})"
+        if idx == 89:  # ADD: Rd = 31 is SP
+            v = f"({a} + {b})"
+            return (f"some {{ s with sp := {v} }}" if rd == 31
+                    else f"some (arm64_set_reg {rd} s {v})")
+        if idx == 90:  # SUB: Rd = 31 is SP
+            v = f"({a} - {b})"
+            return (f"some {{ s with sp := {v} }}" if rd == 31
+                    else f"some (arm64_set_reg {rd} s {v})")
+        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
+        diff = f"({a} - {b})"
+        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
+    if idx in _EXT_SIGNED_ROWS:
+        # ADD/SUB/SUBS extended, SXTB/SXTH/SXTW/SXTX (option 100/101/110/111,
+        # rows 92-94), 64-bit: `Rm`'s low 8/16/32 bits SIGN-extended, then
+        # shifted left by imm3; imm3 > 4 is unallocated and has no RHS
+        # (`_step_branch_index` does not claim it, so this is the defensive
+        # second half).
+        imm3 = (w >> 10) & 0x7
+        if imm3 > 4:
+            return None
+        rn = (w >> 5) & 0x1f
+        rm = (w >> 16) & 0x1f
+        opt = (w >> 13) & 0x7
+        a = f"(arm64_reg_or_sp {rn} s)"
+        b = f"(arm64_ext_signed {rm} {opt} s <<< UInt64.ofNat {imm3})"
+        if idx == 92:  # ADD: Rd = 31 is SP
+            v = f"({a} + {b})"
+            return (f"some {{ s with sp := {v} }}" if rd == 31
+                    else f"some (arm64_set_reg {rd} s {v})")
+        if idx == 93:  # SUB: Rd = 31 is SP
+            v = f"({a} - {b})"
+            return (f"some {{ s with sp := {v} }}" if rd == 31
+                    else f"some (arm64_set_reg {rd} s {v})")
+        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
         diff = f"({a} - {b})"
         return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
     if idx in (80, 81):  # CCMP Xn, op2, #nzcv, cond
@@ -6851,13 +6927,13 @@ def _regs_written(w: int, idx: int):
     # and `{rd}` otherwise.  `_written_expr` cannot read register 31 (there is
     # no `arm64_reg 31`), which is why the conditional is needed rather than
     # the plain `{rd}` the register-arithmetic rows use.
-    if idx in (6, 66, 88):
+    if idx in (6, 66, 88, 91, 94):
         return {rd} if rd != 31 else set()
     if (w & 0xffe00c00) == 0x9a800400 and not ((w & 0xffff0fe0) == 0x9a9f07e0):
         return {rd}
     if (w & 0xffe00c00) in (0xda800000, 0xda800400):
         return {rd}
-    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87):
+    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87, 89, 90, 92, 93):
         return {rd}
     if idx in (9, 10, 11, 12):
         return {rd}
@@ -10786,15 +10862,24 @@ def _unmodelled_instruction(word: int):
                 f"Emitted by the `through_value` arm of a call in "
                 f"`formal/arm64_codegen.py` (indirect call through x{n}).")
     if (((word >> 21) & 0x7) == 0x1 and ((word >> 24) & 0x1f) == 0x0b):
-        # Extended register class: model ONLY option=011 (UXTX/LSL), 64-bit
+        # Extended register class: model 64-bit UXTX (option=011, rows 86-88),
+        # UXTB/UXTH/UXTW (option=000/001/010, rows 89-91) and
+        # SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, rows 92-94), imm3 0..4.
         sf = (word >> 31) & 1
         option = (word >> 13) & 0x7
-        if sf == 1 and option == 0x3 and ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)):
-            # Should be modelled by our new rows; fall through to unmodelled only if not matched
+        imm3_field = (word >> 10) & 0x7
+        modelled_base = ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)
+                         or (word & 0xffe08000) in (0x8b200000, 0xcb200000, 0xeb200000,
+                                                     0x8b208000, 0xcb208000, 0xeb208000))
+        if sf == 1 and modelled_base and (option == 0x3 or imm3_field <= 0x4):
+            # The modelled class (UXTX rows 86-88 take any imm3, as before;
+            # the unsigned rows 89-91 take imm3 0..4): nothing to refuse here.
             pass
         else:
-            which = ("SUBS/CMP extended" if (word >> 29) & 1 else
-                     "SUB extended" if (word >> 30) & 1 else "ADD extended")
+            # op (bit 30) and S (bit 29) name all four: ADD, ADDS, SUB, SUBS/CMP.
+            which = {(0, 0): "ADD extended", (0, 1): "ADDS extended",
+                     (1, 0): "SUB extended", (1, 1): "SUBS/CMP extended"}[
+                ((word >> 30) & 1, (word >> 29) & 1)]
             # The word's OWN fields, by architectural name. A reader holding a
             # hex word (the position this refusal fires from, on an image the
             # emitter grew a new encoder for) otherwise has to re-decode sf,
@@ -10816,10 +10901,13 @@ def _unmodelled_instruction(word: int):
                     "bit 21 set — which is where the architecture keeps the SP "
                     "encoding for `Rn`. The shifted-register row the step table has "
                     "(`0x8b000000` / `0xcb000000`) is a DIFFERENT class and reads "
-                    "`Rn = 31` as the zero register. This class is modelled for UXTX "
-                    "(option=011), 64-bit only; the other extend options remain unmodelled. "
-                    "Measured by assembling the spelling and running it: `add x0, sp, x1, uxtw` "
-                    "remains unmodelled while `add x0, sp, x1, lsl #0` (UXTX) is modelled. "
+                    "`Rn = 31` as the zero register. This class is modelled for 64-bit "
+                    "UXTX (option=011, rows 86-88), UXTB/UXTH/UXTW (option=000/001/010, "
+                    "rows 89-91) and SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, "
+                    "rows 92-94), with imm3 0..4; the narrow-width forms and the W-register "
+                    + ("imm3=%d is an UNALLOCATED encoding for the extended options (only "
+                       "imm3 0..4 is modelled), so the word is refused rather than computed. "
+                       % _imm3 if sf == 1 and ((_opt <= 0x2 or _opt >= 0x4) and _imm3 > 0x4) else "")
                     + _dec)
     top = word & 0xffc00000
     if top in (0xf8000000, 0xf8400000):

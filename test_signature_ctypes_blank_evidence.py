@@ -7,7 +7,8 @@ useful. The reference path treats that exactly like a missing entry: it falls
 through to the parameter's default evidence. The signature reader must do the
 same, or `_signature_ctypes` answers `['']` and that blank type reaches the
 definition, every prototype, and the mangled-signature hash (the measured
-`int64_t g_000000 ( a)` symptom in bugs/gate-ab-native-part3.md).
+`int64_t g_000000 ( a)` symptom of gate-ab-native-part3, whose fix
+4601c82f5 deleted its doc).
 
 Three answers for the same unannotated parameter, all through the qualified
 table: entry absent, entry `''`, entry `'char *'`. The first two must be the

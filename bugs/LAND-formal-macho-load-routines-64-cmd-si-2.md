@@ -1,9 +1,9 @@
-# Land: should finished branch fix-gate-doc-refs-stale-verdicts land?
+# Land: should finished branch bug-formal-macho-load-routines-64-cmd-si-2 land?
 
-**Branch:** `work/fix-gate-doc-refs-stale-verdicts` (task `fix-gate-doc-refs-stale-verdicts`; its tip is also saved as `refs/archive/work/fix-gate-doc-refs-stale-verdicts`, so dropping it loses nothing).
-**Age:** last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 29 behind it; task started 2026-12-09 23:49:24
-**Original work:** The full gate (a919d90d) is red on master in job `doc-refs-stale-verdicts`. Last working commit: 08c1b36bde. First not working: 5396237d28. Read the failing output in /Users/mrs/net/chatgpt/claude/wor
-**Original claims:** gate:doc-refs-stale-verdicts
+**Branch:** `work/bug-formal-macho-load-routines-64-cmd-si-2` (task `bug-formal-macho-load-routines-64-cmd-si-2`; its tip is also saved as `refs/archive/work/bug-formal-macho-load-routines-64-cmd-si-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 84 behind it; task started 2026-12-10 00:50:11
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-formal-macho-load-routines-64-cmd-si, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/F
+**Original claims:** bug:FORMAL_macho_load_routines_64_cmd_size
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 00:25:38: conflicts with master (last commit 2026-12-09, first unlanded commit 2026-12-09; 1 commit(s) ahead of master, 29 behind it; task started 2026-12-09 23:49:24)
-  Branch: work/fix-gate-doc-refs-stale-verdicts
-  Conflicting files: bugs/hard/README.md
+- 2026-12-10 00:59:17: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 2 commit(s) ahead of master, 84 behind it; task started 2026-12-10 00:50:11)
+  Branch: work/bug-formal-macho-load-routines-64-cmd-si-2
+  Conflicting files: bugs/OPEN_WORK.md, formal/macho_linker.py, test_formal_sweep.py

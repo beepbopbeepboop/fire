@@ -1690,7 +1690,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     # table, which is the reason this line used to sit here.
     has_globals = True
     base_extern = TEXT_BASE + extern_entry_offset(
-        [d["install_name"] for d in dylibs], has_globals=has_globals)
+        dylibs, has_globals=has_globals)
     base_noextern = TEXT_BASE + (NOEXTERN_GLOBALS_ENTRYOFF if has_globals
                                  else NOEXTERN_ENTRYOFF)
     import sys
