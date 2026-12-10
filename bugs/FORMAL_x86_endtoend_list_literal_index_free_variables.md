@@ -50,9 +50,11 @@ memory" as done.
 
 ## Next step
 
-**Steps 1-3 are DONE in the 2026-12-10 fix below (step 3's pin is
-`test_formal_x86_endtoend_shift_count_literal.py`); step 4 is what remains.**
-Keep the list as the reasoning the fix was checked against.
+**Steps 1-3 are DONE in the 2026-12-10 fix below (step 3's pins are
+`test_formal_x86_endtoend_shift_count_literal.py` and, since the ind-2
+round, `test_formal_x86_endtoend_shift_count_elaborates.py`, which pins
+that the three blocks actually elaborate in Lean); step 4 is what
+remains.** Keep the list as the reasoning the fix was checked against.
 
 1. Reproduce without Lean, in seconds: emit the termination text for
    `formal/examples/list_literal_index.mojo` (`compile_formal(..., arch="x86_64")`
@@ -118,6 +120,17 @@ real `x86_step_shl_imm8` application supplying the symbolic successor, typecheck
 for `k = 40, 60, 86` in ~3.3 s each (`formal.lean.check_proof`, under
 `tools/memslot.py --gb 8`). The full 5529-line file is still unmeasured.
 
+`python3 test_formal_x86_endtoend_shift_count_elaborates.py` — the probe
+above, landed as a durable test: for every shift step it assembles a
+standalone theorem from the generated file (its header, its
+`x86_mem_fact_*` theorems, the `all_bytes` and predecessor `hval`
+STATEMENTS as binders, the real step-lemma application with `sorry` side
+conditions, then the verbatim block) and elaborates it via
+`_run_lean`. It passes in ~5 s for all three steps, and its negative
+control — the same probe with the `rw [hcnt{k}]` line removed —
+reproduces the original `Expected type must not contain free variables`
+error, so it is sensitive to the bug rather than vacuous.
+
 ## Status
 
 - Filed 2026-12-10 from the part-2 re-measurement of
@@ -148,3 +161,21 @@ for `k = 40, 60, 86` in ~3.3 s each (`formal.lean.check_proof`, under
   then update the `formal-x86-endtoend` `expect=` count, decide the
   `PROOF_MEMORY_MB` entry with `proof_ceiling_mb(peak)` as part4-part2's
   acceptance says, and delete this doc in the commit that records the run.
+- 2026-12-10, ind-2 round: the probe evidence above is no longer prose —
+  it is landed as `test_formal_x86_endtoend_shift_count_elaborates.py`
+  (see `## Done when`), in the same commit as this entry. Re-measured
+  here, under `tools/memslot.py --gb 8`: the named text test passes
+  (4 tests), the touched cost-baseline pin passes (2 tests), and the new
+  elaboration test passes (2 tests / 3 shift blocks, ~5 s, 1.4 GB peak);
+  with the `rw [hcnt39]` line removed from its probe the original
+  free-variables error returns, which is the negative control. No
+  emitter change in this round, so no generated text moved.
+  STILL OPEN, unchanged: the whole-file measurement is a heavy run a
+  light worker does not do (it wraps `lean` in its own
+  `memslot --gb 8` internally). The integrator's exact steps are
+  (1) `python3 tools/measure_proof_peaks.py list_literal_index`, then
+  (2) the `formal-x86-endtoend` suite job, which shows the corpus verdict
+  under the 1500 s / 6144 MB defaults the measurement does not use;
+  then the `expect=` count, the `PROOF_MEMORY_MB` decision via
+  `proof_ceiling_mb(peak)`, the `wide_expr` re-check, and this doc's
+  deletion — all in the commit that records those runs.
