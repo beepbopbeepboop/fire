@@ -26,6 +26,49 @@ work; Modular marks the case `UNSUPPORTED: asan, system-linux`).
   collapsing the name) is unmeasured — measuring the `-O3` report text
   for a two-function probe is the worker's first step.
 
+## Status (2026-12-09, worker round 2 — measured on master; blocked on branch base)
+
+**Part 6 IS on master now** (`50ac78564` plumbing, `932b8a348`/`1a31aa295`
+landing; its doc is gone from master). This branch
+(`work/bug-gpu-offload-validation-nvidia-part7`, base `f15b80442`) is 116
+commits behind master and has no `--sanitize` code, so the blocker named
+below is gone on master but the branch cannot run the test. Rule 4 forbids
+rebasing, so the measurement was taken from a `git archive master` snapshot
+(`.tmp/snap`, scratch only).
+
+Measured on master, probe = the two-function shape from the section above
+(`step_b` stores `p[i]` one past a 4-`Int` alloc, `step_a` calls it,
+`main` frees), `python3 fire.py build --sanitize address -O{0,3} probe.mojo`:
+
+- `-O3`: exit 134 (ASan abort). Report line:
+  `ERROR: AddressSanitizer: heap-buffer-overflow ... WRITE of size 8`,
+  frames `#0 step_b_743522 probe.mojo:2`, `#1 step_a_55072c probe.mojo:5`,
+  `#2 _gimple_main`, `#3 main`, all at the same PC. `nm` lists
+  `T _step_b_743522` and `T _step_a_55072c`, and the binary has no `bl`
+  to `_step_b`, so `step_b` IS inlined into `step_a` and its name survives
+  through debug info. The inlined-frame case this doc names is already
+  correct on master for this probe.
+- `-O0`: the same report, same frames.
+
+So the acceptance check's ASan-and-helper-name criterion already holds on
+master. What is still missing is the pinning test and the doc deletion.
+Next step for the round that has master's part 6 in its base:
+
+1. Add `test_gpu_offload_validation_nvidia_part7.py` next to part 6's test.
+   It builds the probe above with `--sanitize address -O3` and `-O0` under
+   `tools/memslot.py --gb 8`, asserts non-zero exit, and asserts stderr
+   contains `heap-buffer-overflow` and `step_b`. Skip only when clang is
+   absent. Clean up the binaries. Use a volatile or read-back store if the
+   write is ever made dead (the store above is observable through `p[0]`'s
+   so keep the OOB write observable with a volatile store or read-back, or
+   `-O3` can delete it and the test becomes vacuous).
+2. Keep the `-O3` non-sanitized build check as a second assertion
+   (exit 0, `42` printed) for the "CAS key does not collide" acceptance.
+3. Then `git rm bugs/GPU_offload_validation_nvidia-part7.md` and run
+   `python3 tools/dangling_doc_refs.py --ratchet` in the same commit.
+
+The `-O3` hello-world sanitized check is not measured yet.
+
 ## Status (2026-12-09, planning round — no code landed)
 
 Blocked on part 6, and the clang-level premise is not what breaks.
