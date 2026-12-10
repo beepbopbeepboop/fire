@@ -2725,6 +2725,11 @@ _KIND_NEUTRAL_NONE_OPS = ('is', 'is not', '==', '!=')
 
 
 def param_kind_test_names(gen, func) -> set:
+    return _param_kind_test_names_of(
+        list(getattr(func, 'params', None) or []), list(getattr(func, 'body', None) or []))
+
+
+def _param_kind_test_names_of(_params: list, _body0: list) -> set:
     """UNANNOTATED parameter names that the body only ever asks the KIND of:
     `isinstance(x, T)` or `type(x)`.
 
@@ -2746,7 +2751,7 @@ def param_kind_test_names(gen, func) -> set:
     included and nothing changes for it."""
     out: set = set()
     _untyped: set = set()
-    for _p in (getattr(func, 'params', None) or []):
+    for _p in _params:
         _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
         if _pn.startswith('*'):
             continue
@@ -2755,7 +2760,7 @@ def param_kind_test_names(gen, func) -> set:
             _untyped.add(_pn)
     if not _untyped:
         return out
-    _body = getattr(func, 'body', None) or []
+    _body = _body0
     _tested: set = set()
     _allowed: dict = {_pn: set() for _pn in _untyped}
     for _n in gimple_exprtypes._walk_ast(_body):
@@ -3034,12 +3039,10 @@ def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
             if not isinstance(_an, gimple_ctypes.LambdaExpr):
                 continue
             _lam = _as_lambda_node(_an)
-            _syn = gimple_ctypes.FunctionDef(
-                name='<callback>',
-                params=_lambda_param_names(_lam),
-                return_type=None,
-                body=[gimple_ctypes.ReturnStmt(value=_lam.body, line=0, col=0)])
-            _kt = param_kind_test_names(gen, _syn)
+            # The params and body go straight in: building a synthetic `FunctionDef(...)` here came
+            # back as the null word in the compiled compiler (`func=0` reached the callee), so the
+            # callback-kind table was always empty (funcs/34).
+            _kt = _param_kind_test_names_of(_lambda_param_names(_lam), [_lam.body])
             if not _kt:
                 continue
             _param = _pnames[_j]
