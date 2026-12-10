@@ -5359,7 +5359,17 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         # selecting the boxed 0 because `best` was read as a bare word).
         _rmaybox = (isinstance(_rq, str) and gimple_ctypes.TypeLattice.is_word(_rq)
                     and gen._word_may_be_box(_as_str(gen._quick_type(node.right) or '')))
-        if _mixed_word or _bytes_mix or _lmaybox:
+        # A word-typed and/or result is the SELECTED operand, and that operand
+        # may be a word whose kind only the runtime knows (a None box is a
+        # non-zero pointer). The left operand's truth is already asked from the
+        # runtime above, whether or not it is marked dyn, so the result must be
+        # asked the same way when the `if` / `while` tests it. Otherwise
+        # `if a and b:` with `a=None` (an A3 generator parameter, a plain
+        # int64_t local from `__mojo_gen_arg`) tested the box with a raw `!= 0`
+        # and took the true arm. CODEGEN_a3_generator_default_none_param_is_truthy.
+        _word_result = (gimple_ctypes.TypeLattice.is_word(res_type)
+                        and (_lword or _rword))
+        if _mixed_word or _bytes_mix or _lmaybox or _word_result:
             gen._word_mark_dyn(result)
         bb_short = gen._new_bb()
         bb_eval_right = gen._new_bb()
