@@ -23,6 +23,30 @@ is green. Then delete this doc in that commit and run
 
 ## Status
 
+**2026-12-10 (work/bug-gate-formal-admitted-2, round 2): failure 7 (`spctor`) — fixed.
+Failures still red: 1, 2, 8. Failure 8 has been split out (below).**
+
+- **Failure 7 (`subprocess`: `spctor: the image did not build`) — fixed at the
+  root.** The cause was the hostmod, not the compiler. `CompletedProcess` in
+  `formal/hostmods/subprocess.mojo` declared `__init__(self, returncode)`,
+  but CPython's constructor is `(args, returncode, stdout=None, stderr=None)`.
+  The compiler binds a keyword to the parameter it names and refuses one that
+  names nothing, so `CompletedProcess(["a"], 7, stdout=1, stderr=2)` failed the
+  build. The constructor now declares CPython's full signature (`args`,
+  `stdout`, `stderr` accepted and not stored, since none is a word in this
+  model), and `run`'s one construction site passes `args` through. Measured:
+  the `spctor` program builds on arm64 and prints `7 3 30`, which is CPython's
+  `returncode`, `CalledProcessError.returncode` and `TimeoutExpired.timeout`.
+- **Failure 8 (`subprocess-surface`: `spsurf-x86_64-run: the image did not
+  build`) — NOT the same cause, split out.** On x86_64 the first admitted `run`
+  row (`capture_output`, `text`, `timeout`, `cwd`, `check` given; the rest
+  defaulted) is refused by design in `formal/model/calls.py` (~L4090-4161):
+  a cross-module call that omits defaulted arguments is refused on x86_64 because
+  the callee's default expressions are not materialized. arm64 builds the same
+  program. The fix is in the x86 call lowering, not the admitted model; filed as
+  `bugs/FORMAL_x86_cross_module_default_args_refused.md`.
+- Failure 1 and failure 2 are unchanged this round.
+
 **2026-12-10 (work/bug-gate-formal-admitted-3): failures 3 and 4 — fixed.
 Four of the eight are still red: 1, 2, 7, 8. The file's run is now
 PASS=24 FAIL=4.**
