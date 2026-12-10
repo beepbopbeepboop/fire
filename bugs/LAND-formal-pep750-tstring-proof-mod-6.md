@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-bignum-coercion-site-gaps-pa-4 land?
+# Land: should finished branch bug-land-formal-pep750-tstring-proof-mod-6 land?
 
-**Branch:** `work/bug-codegen-bignum-coercion-site-gaps-pa-4` (task `bug-codegen-bignum-coercion-site-gaps-pa-4`; its tip is also saved as `refs/archive/work/bug-codegen-bignum-coercion-site-gaps-pa-4`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 2 commit(s) ahead of master, 86 behind it; task started 2026-12-10 03:31:01
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-codegen-bignum-coercion-site-gaps-pa, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/C
-**Original claims:** bug:CODEGEN_bignum_coercion_site_gaps-part1
+**Branch:** `work/bug-land-formal-pep750-tstring-proof-mod-6` (task `bug-land-formal-pep750-tstring-proof-mod-6`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod-6`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 52 behind it; task started 2026-12-10 04:37:27
+**Original work:** An earlier attempt left 4 commit(s) on branch work/bug-land-formal-pep750-tstring-proof-mod-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:LAND-formal-pep750-tstring-proof-mod
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 04:23:43: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 2 commit(s) ahead of master, 86 behind it; task started 2026-12-10 03:31:01)
-  Branch: work/bug-codegen-bignum-coercion-site-gaps-pa-4
-  Conflicting files: see `git merge master`
+- 2026-12-10 04:50:06: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 52 behind it; task started 2026-12-10 04:37:27)
+  Branch: work/bug-land-formal-pep750-tstring-proof-mod-6
+  Conflicting files: bugs/LAND-formal-pep750-tstring-proof-model-pa-2.md

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-pep750-tstring-proof-mod-2 land?
+# Land: should finished branch bug-land-formal-pep750-tstring-proof-mod-5 land?
 
-**Branch:** `work/bug-land-formal-pep750-tstring-proof-mod-2` (task `bug-land-formal-pep750-tstring-proof-mod-2`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 32 behind it; task started 2026-12-10 03:42:45
-**Original work:** Fix the bug in bugs/LAND-formal-pep750-tstring-proof-mod.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or rep
-**Original claims:** bug:LAND-formal-pep750-tstring-proof-mod
+**Branch:** `work/bug-land-formal-pep750-tstring-proof-mod-5` (task `bug-land-formal-pep750-tstring-proof-mod-5`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod-5`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 152 behind it; task started 2026-12-10 04:07:57
+**Original work:** An earlier attempt left 4 commit(s) on branch work/bug-land-formal-pep750-tstring-proof-mod-3, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
+**Original claims:** bug:LAND-formal-pep750-tstring-proof-model-pa-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 04:23:43: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 32 behind it; task started 2026-12-10 03:42:45)
-  Branch: work/bug-land-formal-pep750-tstring-proof-mod-2
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-10 04:50:05: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 152 behind it; task started 2026-12-10 04:07:57)
+  Branch: work/bug-land-formal-pep750-tstring-proof-mod-5
+  Conflicting files: bugs/OPEN_WORK.md, bugs/hard/FORMAL_PEP750_tstring_proof_model.md
