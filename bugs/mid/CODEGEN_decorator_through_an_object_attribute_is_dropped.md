@@ -37,6 +37,9 @@ print(step(7))
 ```text
 CPython     : 16
 compiled    : 8      exit 0   (the decorator was never applied)
+fire.py run : 16     (the interpreter resolves a dotted decorator as an
+                      attribute since 2026-12-10, so the two engines now
+                      DISAGREE here and the compiled side is the wrong one)
 ```
 
 `_gmi_is_rebindable` answers False for `_gmi_decorator_path = ['h', 'deco']`
