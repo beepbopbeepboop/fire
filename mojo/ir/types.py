@@ -321,6 +321,28 @@ def spelled(name: str) -> Type:
     return t
 
 
+def _type_name(t: Type) -> str:
+    """The C spelling of `t`. Annotated PARAMETER with the bare class name:
+    the compiled compiler reads `.name` off an untyped receiver through a
+    dynamic getattr (the field's box, not the string), so the class has to be
+    on the signature for `.name` to lower as a typed field read."""
+    return t.name
+
+
+def type_spelling_of(v) -> str:
+    """The C spelling of `v` when it is a `Type`, else `''`.
+
+    The test is a BARE-name `isinstance` inside the module that defines
+    `Type`. Done as `isinstance(v, gir_types.Type)` from another module it is a
+    module-attribute test, which is False in the self-hosted compiler, so every
+    `Type` fell through to the text path and the box pointer was read as a
+    string (`Z( w` in a lifted lambda's parameter list). Callers take the
+    spelling only when it is non-empty and otherwise decide what text means."""
+    if isinstance(v, Type):
+        return _type_name(v)
+    return ''
+
+
 def trivially_convertible(dst: Type, src: Type) -> bool:
     """May a `src` value be used where `dst` is expected with NO cast
     statement?  This is GIMPLE's `useless_type_conversion_p`."""
