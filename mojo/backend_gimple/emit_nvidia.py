@@ -415,8 +415,16 @@ class NvidiaEmitter(Float8DeviceRefusals):
             self._emit(f'.reg {t} {reg};')
         for name, t in self._ltypes.items():
             self._emit(f'.reg {t} {name};')
+        # The index space: declare each register, then read it from the
+        # hardware special registers. PTX needs every .reg ahead of the first
+        # executable instruction, which is why both the declarations and the
+        # initialisers sit here, after the parameter loads.
+        for rname, _init in nops.INDEX_SPECIAL_REGISTERS:
+            self._emit(f'.reg .b32 {rname};')
         for load in self._param_loads:
             self._emit(load)
+        for rname, init in nops.INDEX_SPECIAL_REGISTERS:
+            self._emit(init)
         self._ind = 1
         self.lines.extend(body)
         self._ind = 0
@@ -1095,7 +1103,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
         return True
 
     def _signature(self) -> str:
-        parts = []
+        buffers: list[str] = []
+        scalars: list[str] = []
         for pname, _ptype in self.params:
             pname = _as_str(pname)
             # Kernel arguments are scalars or global/const pointers by
@@ -1107,35 +1116,32 @@ class NvidiaEmitter(Float8DeviceRefusals):
             ptx_t = self._param_type(pname, _ptype)
             self._ptypes[pname] = ptx_t
             if ptx_t.endswith('*'):
-                # A buffer argument. PTX kernel parameters are in .param state
-                # space. The address is a 64-bit global address; the .global
-                # space is implied by the fact that it's a kernel parameter
-                # pointer (not a .local or .shared pointer). The element
-                # type stays in `_ptypes` (that is what loads/stores are
-                # typed by); only the declaration is the address.
-                parts.append(f'.param .u64 {pname}')
+                # A buffer argument. PTX has no pointer type in a `.param`
+                # declaration: a kernel pointer argument IS a 64-bit global
+                # address, declared `.param .u64 <name>` -- the
+                # `.global .f32 *` shape this rendered before is not valid
+                # `.param` syntax and ptxas rejects the module with
+                # "Multiple state spaces specified". The element type stays
+                # in `_ptypes` (that is what loads/stores are typed by);
+                # only the declaration is the address.
+                buffers.append(f'.param .u64 {pname}')
                 reg = self._new_reg('.u64')
                 self._param_regs[pname] = reg
                 self._param_loads.append(f'ld.param.u64 {reg}, [{pname}];')
             else:
                 # A SCALAR kernel argument is passed by value.
-                parts.append(f'.param {ptx_t} {pname}')
+                scalars.append(f'.param {ptx_t} {pname}')
                 reg = self._new_reg(ptx_t)
                 self._param_regs[pname] = reg
                 self._param_loads.append(
                     f'ld.param{ptx_t} {reg}, [{pname}];')
-        # The index parameters, unconditionally. A kernel's parallelism IS
-        # its index space, so these are not optional decoration -- and
-        # emitting all of them always keeps the signature a function of the
-        # KERNEL rather than of the body's current text.
-        for _pname, _decl in nops.INDEX_PARAMS:
-            self._ptypes[_pname] = '.b32'
-            parts.append(_decl)
-            reg = self._new_reg('.b32')
-            self._param_regs[_pname] = reg
-            self._param_loads.append(f'ld.param.b32 {reg}, [{_pname}];')
+        # The index variables are NOT kernel parameters: the driver never
+        # supplies them. They are registers initialised in the prologue
+        # (see nvidia_ops.INDEX_SPECIAL_REGISTERS).
+        for _rname, _init in nops.INDEX_SPECIAL_REGISTERS:
+            self._ptypes[_rname] = '.b32'
         kw = '.entry ' if self.kernel else '.func '
-        return f'{kw}{self.name}({", ".join(parts)})'
+        return f'{kw}{self.name}({", ".join(buffers + scalars)})'
 
     def _param_type(self, pname: str, ptype) -> str:
         """PTX type for a kernel parameter.
