@@ -1475,7 +1475,38 @@ def test_a_void_return_is_a_legal_call_and_an_illegal_value():
           '…and the CALL is still answerable, because it is')
 
 
+def test_each_test_is_defined_and_called_once():
+    """Structural pin on this file, not a build: a `def test_*` name written
+    twice silently shadows the first body (Python binds the name at import), so
+    that body never runs and its checks never count. A duplicated call in
+    `main()` runs the same body twice and reports its failures twice.
+
+    Measured before the fix: `test_optional_unit_word_call_links_and_runs` was
+    defined at two places and called twice from `main()`, so the first
+    definition (the 19c docstring body) was dead code.
+    """
+    import ast
+    with open(__file__, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=__file__)
+    defs = [n.name for n in tree.body
+            if isinstance(n, ast.FunctionDef) and n.name.startswith('test_')]
+    dup_defs = sorted({n for n in defs if defs.count(n) > 1})
+    check(not dup_defs,
+          'every test_* name is defined once (a second def shadows the first)',
+          ', '.join(dup_defs))
+    main_fn = next(n for n in tree.body
+                   if isinstance(n, ast.FunctionDef) and n.name == 'main')
+    calls = [n.func.id for n in ast.walk(main_fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id.startswith('test_')]
+    twice = sorted({c for c in calls if calls.count(c) > 1})
+    check(not twice,
+          'every test_* is called from main() once',
+          ', '.join(twice))
+
+
 def main():
+    test_each_test_is_defined_and_called_once()
     test_word_shaped_call_links_and_runs()
     test_optional_unit_word_call_links_and_runs()
     test_optional_unit_handle_call_links_and_runs()
