@@ -31,7 +31,9 @@ Shapes pinned, each compared against CPython:
     fcb0d4866's ratchet fix (which replaced the census-counted
     `in ('bool', 'Bool')` tuple test with that lookup) as semantically
     unchanged; `_check_ctor_table` below pins the `Bool` spelling the
-    same way, which a CPython-compared program cannot spell.
+    same way, which a CPython-compared program cannot spell, and pins
+    the `_provably_bool_expr` branch directly (see there for why an
+    end-to-end case alone no longer isolates it).
 Two guards pin the evidence rule from the other side: an unannotated
 parameter every call site passes an INT to still prints as an int, an
 `int(x)` constructor argument (scores 'i', not 'b') likewise prints as
@@ -223,12 +225,27 @@ def _check_ctor_table() -> str | None:
     """The `Bool` spelling, which no CPython-compared program above can
     spell: fcb0d4866 replaced `name in ('bool', 'Bool')` with
     `_NUMERIC_CTORS.get(name) == 'b'`, so both spellings must still
-    score 'b' (and `int` must not)."""
-    from mojo.middle.coro import _NUMERIC_CTORS
+    score 'b' (and `int` must not).
+
+    Also pin `_provably_bool_expr`'s ctor branch itself, on a fabricated
+    `name(...)` call. The end-to-end `ctor_bool` case no longer isolates
+    that branch on current master: with the branch's `'b'` broken to
+    `'z'` (measured, reverted), the capture falls back to a dynamic word
+    and the mixed-case printing still renders `False`/`True`, while a
+    direct call answers False for `bool(...)`. A CPython-compared
+    program also cannot spell `Bool(...)`, so the fabricated call is
+    the only pin for that spelling's branch."""
+    import fire_compiler as N
+    from mojo.middle.coro import _NUMERIC_CTORS, _provably_bool_expr
     for name, want_b in (('bool', True), ('Bool', True), ('int', False)):
         if (_NUMERIC_CTORS.get(name) == 'b') != want_b:
             return (f'ctor table: _NUMERIC_CTORS.get({name!r}) == '
                     f'{_NUMERIC_CTORS.get(name)!r}, want_b={want_b}')
+        got = _provably_bool_expr(N.CallExpr(N.IdentExpr(name), []),
+                                  None, {}, {})
+        if got != want_b:
+            return (f'ctor branch: _provably_bool_expr({name}(...)) == '
+                    f'{got}, want {want_b}')
     return None
 
 
@@ -275,7 +292,7 @@ def main() -> int:
         return 1
     print('PASS: nested generator reads an enclosing bool (direct, escape, '
           'local, annotated, mixed bool/int call sites, yield-only, '
-          'bool-ctor; int, int-ctor and rebind guards; Bool/bool ctor table)')
+          'bool-ctor; int, int-ctor and rebind guards; Bool/bool ctor branch)')
     return 0
 
 
