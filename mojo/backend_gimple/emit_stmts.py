@@ -1700,7 +1700,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _dst = gen._ensure_local(_self_t, 'self')
             _sv = gen._new_temp(_self_t)
             gen._safe_coerce_emit(_as_str(_rv_t), _self_t, _rv_v, _sv)
-            gen._emit(f'  *{_dst} = *{_sv};')
+            build.assign(gen, f'*{_dst}', f'*{_sv}')
             return
     if _lower_out_param_store(gen, node):
         return
