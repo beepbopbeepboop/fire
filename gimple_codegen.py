@@ -4022,6 +4022,10 @@ class GimpleGen:
         # generator/async unit gets the chance (cpp_async), created on use
         # elsewhere -- so they must also exist for the other unit shapes.
         self._cpp_tagged_word_names: set = set()
+        # STRUCT-tagged locals (name -> struct names), and the `case C():` narrowing
+        # in force (name -> C); see cpp_async._cpp_match_struct_tagged.
+        self._cpp_struct_tagged_names: dict = {}
+        self._cpp_struct_narrow: dict = {}
         self._cpp_unpacked_call_words: set = set()
         self._cpp_word_locals: set = set()
         self._cpp_word_iter_locals: set = set()

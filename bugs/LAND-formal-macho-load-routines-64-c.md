@@ -1,9 +1,9 @@
-# Land: should finished branch bug-codegen-generator-mixed-struct-yield-3 land?
+# Land: should finished branch bug-land-formal-macho-load-routines-64-c land?
 
-**Branch:** `work/bug-codegen-generator-mixed-struct-yield-3` (task `bug-codegen-generator-mixed-struct-yield-3`; its tip is also saved as `refs/archive/work/bug-codegen-generator-mixed-struct-yield-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 4 commit(s) ahead of master, 229 behind it; task started 2026-12-09 23:57:55
-**Original work:** An earlier attempt left 3 commit(s) on branch work/bug-codegen-generator-mixed-struct-yield-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:CODEGEN_generator_mixed_struct_yield_types
+**Branch:** `work/bug-land-formal-macho-load-routines-64-c` (task `bug-land-formal-macho-load-routines-64-c`; its tip is also saved as `refs/archive/work/bug-land-formal-macho-load-routines-64-c`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 34 behind it; task started 2026-12-10 02:09:40
+**Original work:** An earlier attempt left 4 commit(s) on branch work/bug-land-formal-macho-load-routines-64-c-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
+**Original claims:** bug:LAND-formal-macho-load-routines-64-cmd-si-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 01:16:42: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 4 commit(s) ahead of master, 229 behind it; task started 2026-12-09 23:57:55)
-  Branch: work/bug-codegen-generator-mixed-struct-yield-3
-  Conflicting files: test_regress_codegen_generator_closure_factory.py
+- 2026-12-10 02:28:45: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 34 behind it; task started 2026-12-10 02:09:40)
+  Branch: work/bug-land-formal-macho-load-routines-64-c
+  Conflicting files: bugs/OPEN_WORK.md
