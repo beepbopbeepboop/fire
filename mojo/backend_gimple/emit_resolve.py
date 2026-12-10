@@ -670,6 +670,33 @@ def publish_a3_generators(gen, meta) -> None:
                 gen._generator_home_api[_key] = _api
 
 
+def _record_mojoc_def_stmts(gen, art: dict, path: str, key: str) -> None:
+    """Record a `.mojoc` package's top-level statements under `key` in
+    `gen._imported_module_stmts`, the map the root's decorator check reads.
+
+    The artifact stores the package's `.mojo` sources (`_package_sources`), so
+    the defs an imported decorator names are re-parsed from them, exactly as
+    `_compile_imported_module` parses a source module. They are NOT inlined:
+    a `.mojoc` contributes signatures only, and the map has no other reader.
+    Without this a scalar-returning decorator from a precompiled package was
+    rebound unrefused and the call site jumped through the stored integer.
+
+    Parsed once per key: every import of the package reaches this function.
+    """
+    stmts_map = getattr(gen, '_imported_module_stmts', None)
+    if stmts_map is None or not key or key in stmts_map:
+        return
+    stmts = []
+    for _fn, _src in sorted((art.get('sources') or {}).items()):
+        if not isinstance(_src, str):
+            continue
+        try:
+            stmts.extend(parse_module_source(_src, os.path.join(os.path.dirname(path), _fn)))
+        except Exception as e:
+            gimple_ctypes._debug_note('mojoc source unparseable', e)
+    stmts_map[key] = stmts
+
+
 def _load_mojoc_signatures(gen, path: str, module_name: str = None) -> None:
     """Register a precompiled `.mojoc` artifact's struct/trait records on
     `gen`.
@@ -732,6 +759,7 @@ def _load_mojoc_signatures(gen, path: str, module_name: str = None) -> None:
     # registered under some other realpath-equivalent situation, ensure
     # consistency (canonical is already set).
     _canon_name = _canon if _canon_map is not None else _pkg
+    _record_mojoc_def_stmts(gen, art, path, module_name or _art_pkg)
     for _n, _rec in (art.get('structs') or {}).items():
         if isinstance(_rec, dict):
             gen._mojoc_structs.setdefault(_n, _rec)
@@ -1079,6 +1107,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
 
                 # Compile the module to get both code and type info
                 stmts = parse_module_source(source, path)
+                gen._imported_module_stmts[module_name] = stmts  # the root's decorator check reads the def an imported decorator names
 
                 # Create a temporary codegen to extract types
                 # Use do_imports=True for transitive closure; share dedup sets and type information
@@ -1125,6 +1154,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # itself. See GimpleGen._module_source_paths.
                 gen._module_source_paths[module_name] = _abspath
                 temp_gen._module_source_paths = gen._module_source_paths
+                temp_gen._imported_module_stmts = gen._imported_module_stmts  # share: see GimpleGen._imported_module_stmts
                 temp_gen._compiled_modules = gen._compiled_modules
                 temp_gen._inline_module_qualifiers = gen._inline_module_qualifiers
                 temp_gen._compiling_file_paths = gen._compiling_file_paths  # share: path-identity self-import guard (see its own declaration)

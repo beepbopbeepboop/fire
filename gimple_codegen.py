@@ -2685,6 +2685,7 @@ class GimpleGen:
         self._func_used_setjmp: bool = False
         self._gg_synth_struct_registered: bool = False
         self._gmi_imported_names: set = set()
+        self._gmi_imported_rebinds: list = []
         self._in_custom_self_method: int = 0
         self._in_struct_method_body: int = 0
         self._in_toplevel_gen: bool = False
@@ -3632,6 +3633,14 @@ class GimpleGen:
         # class's method body is emitted a second time as a SUBCLASS method
         # and would otherwise be attributed to the subclass's file.
         self._module_source_paths: dict = {}
+        # Imported module name -> its parsed top-level statements, for every
+        # module the inline (do_imports) closure parsed. SHARED by reference
+        # into every temp_gen, like `_module_source_paths`: the root's
+        # decorator check (`_gmi_check_imported_scalar_rebinds`) runs after
+        # the imports compile and needs the DEF an imported decorator names
+        # (its return type decides whether the rebind is a scalar), and that
+        # def is only in hand in the temp_gen that parsed the module.
+        self._imported_module_stmts: dict = {}
         # Imported free-function bare name -> its home module's C-symbol
         # qualifier — the free-function analog of _imported_struct_home
         # above, added to fix SB-1 (doc/STDLIB-BUGS.md): two modules' same-
