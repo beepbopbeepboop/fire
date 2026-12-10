@@ -3351,15 +3351,6 @@ def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
     """Hoisted out of `_safe_coerce_emit` (was a nested closure showing the
     lifted-closure-env call-site arity flip) — `gen` threaded."""
     if (s != d and s in gimple_ctypes._CONTAINER_KIND_TYPES
-            and d in gimple_ctypes._CONTAINER_KIND_TYPES
-            and _as_str(v) in gen._guessed_container_reads):
-        # The source container kind is a name-based guess (`_lower_MemberExpr`'s tie-break for
-        # an attribute typed differently by different classes); the destination is the kind the
-        # source text declared. The runtime value is whatever the object holds, so take the
-        # declared one.
-        gen._cast_into(dest, d, v)
-        return
-    if (s != d and s in gimple_ctypes._CONTAINER_KIND_TYPES
             and d in gimple_ctypes._CONTAINER_KIND_TYPES):
         # DESIGN.html R2: these are distinct, non-layout-compatible runtime
         # structs (MojoDict/MojoList/MojoSet/MojoBytes each have their own
