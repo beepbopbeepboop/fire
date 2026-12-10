@@ -1447,6 +1447,18 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 if _vt is not None:
                     return _vt
             return 'int64_t'
+        # `obj[key]` on a local/parameter whose type is a USER STRUCT that
+        # defines `__getitem__` is the dunder protocol (the same dispatch
+        # `_cpx_subscript_expr` emits as a direct `Struct___getitem__(obj,
+        # key)` call): the subscript's static type is the method's declared
+        # return type, not the str-key convention below. Typing it `char *`
+        # put an int64_t call into a `yield_value(char *)` slot (g++ error).
+        if method_return_types is not None and known is not None and isinstance(e.obj, IdentExpr):
+            _recv_ct = known.get(e.obj.name)
+            if _is_known_struct_ptr_ctype(_recv_ct, known_structs):
+                _gi_rt = method_return_types.get(f'{_base_ctype(_recv_ct)}___getitem__')
+                if TypeLattice.is_py_scalar(_gi_rt) or _is_known_struct_ptr_ctype(_gi_rt, known_structs):
+                    return _gi_rt
         return 'char *'
     if isinstance(e, AwaitExpr):
         _recv_ct = None

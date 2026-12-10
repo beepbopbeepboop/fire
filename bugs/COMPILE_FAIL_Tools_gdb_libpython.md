@@ -111,8 +111,11 @@ came to be pinned on C++ that g++ rejects).
 
 - Struct-typed generator PARAMETER admission on stack-switch (branch
   `e2fbd607a`) — remaining-work item 2 below. On master the shape falls to
-  the companion, where it hits a separate typing defect filed as
-  `bugs/CODEGEN_cpp_companion_getitem_dispatch_yields_char_slot.md`. The
+  the companion, where it hit a separate typing defect (a `__getitem__`
+  dispatch typed as the str-key `char *` yield slot, g++ "invalid conversion
+  from 'int64_t' to 'char*'"; fixed in `mojo/middle/exprtypes.py`'s
+  subscript inference, pinned by `generator_struct_param_getitem_dispatch_via_cpp_path`).
+  The
   branch's implementation is written against a `coro.py` that moved 6745
   commits; porting it is a re-implementation, wide-blast, and owes the full
   gate — a program of its own, not a merge.
