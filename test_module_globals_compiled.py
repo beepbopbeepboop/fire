@@ -81,6 +81,35 @@ print(alpha, beta)
 print(sorted(name for name in globals() if name in ("N", "alpha", "beta")))
 '''
 
+# The same run-time creation in an IMPORTED module: the helper stores a new
+# name into `globals()` at import time and reads it back in a function.
+# The imported module's `_toplev` struct is emitted by the importing
+# fragment's sibling-module preamble (guarded, first emission wins), so the
+# overflow field must be declared there as well as in the module's own block;
+# when it was not, the build failed with "'struct _<mod>_toplev' has no
+# member named '__mojo_globals_overflow'" (the compiled analyzer, whose
+# imported `lexer` stores into `globals()`, hit exactly this). The helper's
+# name sorts AFTER the entry module's fragment (`zzz_...`), which is what
+# puts the importing fragment's preamble first in the assembled file, as in
+# the analyzer (`analyzer` < `lexer`); with the helper sorting first, its
+# own block wins the guard and the missing preamble field is hidden.
+IMPORTED_OVERFLOW_HELPER = r'''
+seed = 1
+for k in ["made"]:
+    globals()[k] = 41
+
+
+def get_made():
+    return made + 1
+'''
+
+IMPORTED_OVERFLOW_MAIN = r'''
+import zzz_ovhelper
+
+print(zzz_ovhelper.get_made())
+print(zzz_ovhelper.seed)
+'''
+
 # `file:line:col: error:` — the shape of every gcc/codegen diagnostic that
 # carries a location. Used to tell THIS program's diagnostics from the stdlib
 # dylib's own fallback blocks; see `_program_errors`.
@@ -311,6 +340,43 @@ def main() -> int:
                   f'from CPython:\n  cpython: {ov_ref.stdout!r}\n  binary:  {ov_got.stdout!r}')
             return 1
         print('PASS  run-time globals() store of new names matches CPython')
+
+        # Run-time creation in an imported module: the sibling preamble's
+        # `_toplev` typedef must carry the overflow field too.
+        imp_dir = os.path.join(tmp, 'imported_overflow')
+        os.makedirs(imp_dir)
+        with open(os.path.join(imp_dir, 'zzz_ovhelper.py'), 'w') as f:
+            f.write(IMPORTED_OVERFLOW_HELPER)
+        imp_src = os.path.join(imp_dir, 'main.py')
+        with open(imp_src, 'w') as f:
+            f.write(IMPORTED_OVERFLOW_MAIN)
+        imp_ref = subprocess.run([sys.executable, imp_src], capture_output=True,
+                                 text=True, timeout=120, cwd=imp_dir)
+        if imp_ref.returncode != 0:
+            print(f'FAIL  test_module_globals_compiled  imported-overflow CPython '
+                  f'exit {imp_ref.returncode}: {imp_ref.stderr[:500]}')
+            return 1
+        imp_exe = os.path.join(imp_dir, 'imported-overflow-bin')
+        imp_build = _build(imp_src, imp_exe, 'module-globals-imported-overflow')
+        imp_errs = _program_errors(imp_build.stdout + imp_build.stderr, imp_src)
+        if imp_build.returncode != 0 or imp_errs:
+            _errlines = [ln for ln in (imp_build.stdout + imp_build.stderr).splitlines()
+                         if 'error:' in ln]
+            print(f'FAIL  test_module_globals_compiled  imported-overflow build '
+                  f'exit {imp_build.returncode}: {_errlines[:3]!r}')
+            return 1
+        imp_got = subprocess.run([imp_exe], capture_output=True, text=True,
+                                 timeout=60, cwd=imp_dir)
+        if imp_got.returncode != 0:
+            print(f'FAIL  test_module_globals_compiled  imported-overflow binary '
+                  f'exit {imp_got.returncode}: {(imp_got.stdout + imp_got.stderr)[:500]!r}')
+            return 1
+        if imp_got.stdout != imp_ref.stdout:
+            print('FAIL  test_module_globals_compiled  imported-overflow binary '
+                  f'output differs from CPython:\n  cpython: {imp_ref.stdout!r}\n'
+                  f'  binary:  {imp_got.stdout!r}')
+            return 1
+        print('PASS  run-time globals() store in an imported module matches CPython')
         return 0
     finally:
         import shutil

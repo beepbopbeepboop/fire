@@ -1,6 +1,13 @@
 # CODEGEN: `globals()[name] = value` for a name the module never binds aborts the compiled analyzer
 
-**Status (2026-12-09): partly fixed. The `globals()` store this doc was filed for no
+**Status (2026-12-09, second round): the store, the read and `globals()`
+enumeration are fixed, including in an imported module. The compiled analyzer
+builds again (it did not, after the first overflow landing). The acceptance
+test's remaining blocker is fixed on master but not in this branch's base;
+see the second Landed section below. This doc is deleted by whichever commit
+first runs `test_analyzer_build.py` green on a tree containing both.**
+
+**Status (2026-12-09, first round): partly fixed. The `globals()` store this doc was filed for no
 longer raises; the analyzer's raise was a different bug, now fixed. The acceptance
 test still fails, for a separate reason that has its own doc.**
 
@@ -59,6 +66,47 @@ Verified: `python3 test_module_globals_compiled.py` 4/4 PASS (the reproducer
 **Still open:** `test_analyzer_build.py` (the Done-when) also needs the garbled
 cache-entry name (its own doc). Not covered by this change: `globals()`-enumeration
 of a name created after a function-scope store, and `del globals()[k]`.
+
+## Landed 2026-12-09 (second round: the imported module's struct)
+
+Measured on this branch before the fix: `python3 test_analyzer_build.py` FAILED
+at BUILD with `'struct _lexer_toplev' has no member named
+'__mojo_globals_overflow'` at `lexer.py:76` (`globals().items()`), `:78` (the
+store) and `analyzer.py:1067`. The first overflow landing declared the field
+only in the defining module's own `_<mod>_toplev` block
+(`module_gen.py`'s globals-struct emission). A sibling module's struct is
+also emitted by the importing fragment's preamble
+(`_gmp_emit_imported_toplevel_decls`), under the same
+`_MOJO_TOPLEV_GUARD_<mod>` guard -- first emission in the assembled file
+wins, and module fragments assemble in sorted module order, so the analyzer
+fragment (`analyzer` < `lexer`) emitted `lexer`'s typedef first, without the
+field, and the defining block was guard-skipped. The single-module tests
+could not see it: there the defining block is the only emission.
+
+Fix (`mojo/backend_gimple/module_gen.py`): the field declarations of a
+`_<mod>_toplev` struct are now rendered by ONE helper,
+`_toplevel_struct_field_lines(items, has_overflow)` (plus
+`_overflow_field_line()`), used by both the defining block and the sibling
+preamble under the same `_<mod> in _module_dyn_globals` predicate, and by
+the C++ mirror struct. A module with no `globals()` store renders byte-identical
+field lines (the helper reproduces the previous loop exactly).
+
+Regression: `test_module_globals_compiled.py` gained an imported-module case
+whose helper name sorts after the entry module (`zzz_ovhelper`), putting the
+importing fragment's preamble first -- the analyzer's shape. It FAILED at the
+pre-fix HEAD (build exit 1, missing-member error) and passes with the fix:
+5/5 cases, `python3 tools/memslot.py --gb 8 -- python3
+test_module_globals_compiled.py`.
+
+After the fix the compiled analyzer builds (exit 0) and runs on
+`bytecodes.c` with exactly 56 differing lines (112 `!` lines in a unified
+diff), every one the garbled `CacheEntry` name of
+`bugs/CODEGEN_cache_entry_name_garbled_in_analyzer.md`. That bug is FIXED on
+master by `c29b54a90` ("call-site element types come from each caller's own
+scope", which deleted its doc there) but this branch's base predates it, so
+`test_analyzer_build.py` still fails here with `UnicodeDecodeError` on the
+garbled bytes. On a tree containing both this change and `c29b54a90` the
+acceptance is expected green; delete this doc in that commit, per Done-when.
 
 ## Remaining scope (measured 2026-12-09, planning round; the store and read are now done)
 
@@ -130,7 +178,9 @@ that now works)? The plan above assumes the first.
 ## Done when
 
 `python3 test_analyzer_build.py` exits 0 (the byte-identical comparison and the
-RSS check both pass). That needs the garbled cache name fixed (its own doc). The
+RSS check both pass). That needs the garbled cache name fixed (its own doc;
+fixed on master by `c29b54a90`, not yet in this branch's base -- see the second
+Landed section). The
 regression for the nonlocal Optional bug is `python3 test_nonlocal_optional_none.py`.
 
 ## What was run (original report, master `5d7bf71c1`, 2026-12-08)
