@@ -8699,7 +8699,13 @@ def _list_repr_fn(gen, rav: str) -> str:
     if gen._word_has_slot_kinds(rav) and gimple_ctypes._elem_stored(gen, rav) is not None:
         return 'mojo_repr_list_kinds'
     # A list drained from a tagged-word generator carries its own per-slot kinds.
-    if isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded):
+    # The WordFacts flag is the form that survives self-hosting: the compiled
+    # compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so the isinstance
+    # answers False there and the comprehension's runtime kinds went unused
+    # (classes/20: `titles = [e.title() for e in staff]`). The isinstance stays
+    # for the Python-driven path's tagged rows written elsewhere.
+    if (gen._word_is_runtime_kinded(rav)
+            or isinstance(gen._struct_slot_kinds.get(rav), _RuntimeKinded)):
         return 'mojo_repr_list_kinds'
     # A list of 2-element PAIR lists (what `enumerate(x)` and `zip(a, b)`
     # build): the generic repr reads each inner slot through the

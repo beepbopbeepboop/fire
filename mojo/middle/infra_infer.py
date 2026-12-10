@@ -10,7 +10,7 @@ from __future__ import annotations
 from fire_compiler import _ann_absent
 import dataclasses
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _sms_key
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _as_lambda_node, _sms_key
 import regex_compile
 import mlir
 import ownership_destruct
@@ -2725,6 +2725,11 @@ _KIND_NEUTRAL_NONE_OPS = ('is', 'is not', '==', '!=')
 
 
 def param_kind_test_names(gen, func) -> set:
+    return _param_kind_test_names_of(
+        list(getattr(func, 'params', None) or []), list(getattr(func, 'body', None) or []))
+
+
+def _param_kind_test_names_of(_params: list, _body0: list) -> set:
     """UNANNOTATED parameter names that the body only ever asks the KIND of:
     `isinstance(x, T)` or `type(x)`.
 
@@ -2746,7 +2751,7 @@ def param_kind_test_names(gen, func) -> set:
     included and nothing changes for it."""
     out: set = set()
     _untyped: set = set()
-    for _p in (getattr(func, 'params', None) or []):
+    for _p in _params:
         _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
         if _pn.startswith('*'):
             continue
@@ -2755,7 +2760,7 @@ def param_kind_test_names(gen, func) -> set:
             _untyped.add(_pn)
     if not _untyped:
         return out
-    _body = getattr(func, 'body', None) or []
+    _body = _body0
     _tested: set = set()
     _allowed: dict = {_pn: set() for _pn in _untyped}
     for _n in gimple_exprtypes._walk_ast(_body):
@@ -2985,6 +2990,16 @@ def param_boxed_names(gen, func, func_key: str = None,
         out |= forwarded_param_names(gen, func)
     return out
 
+def _lambda_param_names(lam) -> list:
+    """`[(name, None), ...]` for a LambdaExpr's parameters, read by index:
+    each entry is a `(pname, default)` 2-tuple (fire_compiler.LambdaExpr)."""
+    out = []
+    for _li in range(len(lam.params or [])):
+        _lp = lam.params[_li]
+        out.append((_as_str(_lp[0]), None))
+    return out
+
+
 def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
     """Which of a function's PARAMETERS receive a first-class callable whose
     own parameter only asks a value's KIND, keyed `{function: {param_name}}`.
@@ -3005,31 +3020,36 @@ def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
     _pn_by_fn: dict = {}
     for s in all_functions:
         if isinstance(s, gimple_ctypes.FunctionDef):
+            _fd = _as_funcdef_node(s)
             _names = []
-            for _p in (getattr(s, 'params', None) or []):
+            # Index-based, NOT `for _p in ...` plus tuple unpacking: the
+            # parameter entries are 2-tuples and the self-hosted compiler
+            # boxes names read out of unpacked pairs (see _lambda_param_names).
+            for _pi in range(len(_fd.params or [])):
+                _p = _fd.params[_pi]
                 _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
                 _names.append(_pn)
-            _pn_by_fn[_as_str(s.name)] = _names
+            _pn_by_fn[_as_str(_fd.name)] = _names
     out: dict = {}
     for _n in gimple_exprtypes._walk_ast(list(module_stmts or [])):
         if not (isinstance(_n, gimple_ctypes.CallExpr)
                 and isinstance(_n.func, gimple_ctypes.IdentExpr)):
             continue
-        _fname = _as_str(_n.func.name)
+        _cn = _as_callexpr_node(_n)
+        _fname = _as_str(_as_ident_node(_cn.func).name)
         _pnames = _pn_by_fn.get(_fname)
         if not _pnames:
             continue
-        _args = list(getattr(_n, 'args', None) or [])
+        _args = list(getattr(_cn, 'args', None) or [])
         for _j in range(min(len(_args), len(_pnames))):
             _an = _args[_j]
             if not isinstance(_an, gimple_ctypes.LambdaExpr):
                 continue
-            _syn = gimple_ctypes.FunctionDef(
-                name='<callback>',
-                params=[(_as_str(_p), None) for _p, _pd in (_an.params or [])],
-                return_type=None,
-                body=[gimple_ctypes.ReturnStmt(value=_an.body, line=0, col=0)])
-            _kt = param_kind_test_names(gen, _syn)
+            _lam = _as_lambda_node(_an)
+            # The params and body go straight in: building a synthetic `FunctionDef(...)` here came
+            # back as the null word in the compiled compiler (`func=0` reached the callee), so the
+            # callback-kind table was always empty (funcs/34).
+            _kt = _param_kind_test_names_of(_lambda_param_names(_lam), [_lam.body])
             if not _kt:
                 continue
             _param = _pnames[_j]
@@ -3249,7 +3269,12 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
     bare `return` contributes `None` there, keeping the two lists aligned."""
     for node in stmts:
         if isinstance(node, gimple_ctypes.ReturnStmt):
-            acc.append('void' if node.value is None else gen._quick_type(node.value))
+            # `ReturnStmt.value` is an untyped `object` field: a bare `return` (or
+            # `return None`) reads back as the erased word 0 on the self-hosted
+            # path, where `is None` is unreliable (see `_is_none_return_arm`).
+            # Truthiness of an AST node is identity (no node defines __bool__ or
+            # __len__), so `not` is the same answer on both paths.
+            acc.append('void' if not node.value else gen._quick_type(node.value))
             if arms is not None:
                 arms.append(node.value)
         elif isinstance(node, gimple_ctypes.IfStmt):
@@ -3358,7 +3383,7 @@ def _is_none_return_arm(node) -> bool:
     pointer arm is the ordinary nullable-pointer shape, and widening it to a
     boxed word would change the signature of every function that has an early
     `return None`."""
-    if node is None:
+    if not node:
         return True
     if isinstance(node, gimple_ctypes.NoneLiteral):
         return True

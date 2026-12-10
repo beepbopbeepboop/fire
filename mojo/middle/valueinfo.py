@@ -78,6 +78,12 @@ FLAG_STRUCT_UNION = 128   # a word holding a RAW struct pointer of one of
                           # returns mix `Node *` and `Leaf *`): not an
                           # integer, not a box -- a consumer must dispatch on
                           # the object's own type tag (`_mojo_dispatch_repr`)
+FLAG_RUNTIME_KINDED = 256  # a container whose slot kinds are known only at
+                          # run time: it carries its own kinds row (a list
+                          # built by `mojo_list_append_word`). The compiled
+                          # compiler cannot carry the `_RuntimeKinded` list
+                          # subclass tag (it lowers to a sentinel), so the
+                          # fact lives here, where it survives self-hosting.
 
 
 class ValueInfo:
@@ -101,7 +107,7 @@ class WordFacts:
         self._values: dict[str, ValueInfo] = {}
 
     # ── records ───────────────────────────────────────────────────────────
-    def _info(self, name, create: bool):
+    def _info(self, name: str, create: bool) -> ValueInfo:
         """The record for `name`. Never None.
 
         Reads do not create one: a temp no writer has described is Plain by
@@ -253,6 +259,8 @@ class WordFacts:
                 _d.erased_type = _s.erased_type
         if (_s.flags & FLAG_SLOT_KINDS) != 0:
             _d.flags = _d.flags | FLAG_SLOT_KINDS
+        if (_s.flags & FLAG_RUNTIME_KINDED) != 0:
+            _d.flags = _d.flags | FLAG_RUNTIME_KINDED
         if (_s.flags & FLAG_BOXED_CONTAINER) != 0:
             _d.flags = _d.flags | FLAG_BOXED_CONTAINER
         if (_s.flags & FLAG_REFS_NONE) != 0:
@@ -329,6 +337,10 @@ class WordFacts:
     def has_slot_kinds(self, name: str) -> bool:
         _rec = self._info(name, False)
         return _rec is not None and (_rec.flags & FLAG_SLOT_KINDS) != 0
+
+    def is_runtime_kinded(self, name: str) -> bool:
+        _rec = self._info(name, False)
+        return _rec is not None and (_rec.flags & FLAG_RUNTIME_KINDED) != 0
 
     def is_boxed_container(self, name: str) -> bool:
         _rec = self._info(name, False)
@@ -425,6 +437,10 @@ class WordFacts:
     def mark_slot_kinds(self, name: str) -> None:
         _rec = self._info(name, True)
         _rec.flags = _rec.flags | FLAG_SLOT_KINDS
+
+    def mark_runtime_kinded(self, name: str) -> None:
+        _rec = self._info(name, True)
+        _rec.flags = _rec.flags | FLAG_RUNTIME_KINDED
 
     def mark_boxed_container(self, name: str) -> None:
         _rec = self._info(name, True)
