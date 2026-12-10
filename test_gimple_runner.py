@@ -17036,6 +17036,7 @@ def main():
                   test_except_around_builtin_errors_matches_cpython,
                   test_empty_message_exception_str_repr_is_empty_string,
                   test_except_as_args_matches_cpython,
+                  test_except_as_args_repr_is_tuple_matches_cpython,
                   test_raise_call_message_matches_cpython,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
@@ -19834,6 +19835,43 @@ main()
 """)
 
 
+def test_except_as_args_repr_is_tuple_matches_cpython():
+    """The whole-list repr of `e.args` must be a TUPLE, as CPython's
+    `BaseException.args` is: `print(e.args)` printed `['littext']` (a list
+    spelling), because `mojo_exc_args` answered a plain `MojoList` that no tuple
+    marker had been put on. Covers the raise-stored list (literal- and
+    call-fed, `mojo_exc_text_new`) and the fallback list a message-less raise
+    builds (`mojo_exc_args`'s own construction, answered as `()`)."""
+    test_gimple_matches_cpython("gimple_except_as_args_repr_tuple", """\
+def make_msg():
+    return "from" + "call"
+
+def literal_fed():
+    try:
+        raise ValueError("littext")
+    except ValueError as e:
+        print(e.args)
+
+def call_fed():
+    try:
+        raise ValueError(make_msg())
+    except ValueError as e:
+        print(e.args)
+
+def message_less():
+    try:
+        raise StopIteration
+    except StopIteration as e:
+        print(e.args)
+
+def main():
+    literal_fed()
+    call_fed()
+    message_less()
+main()
+""")
+
+
 def test_except_as_args_matches_cpython():
     """`e.args` on a handler-bound exception (`except ValueError as e`) must
     recover the args list the raise stored, as CPython does. It used to fall
@@ -19842,7 +19880,7 @@ def test_except_as_args_matches_cpython():
     Covers a literal-fed raise, a call-fed raise, and a runtime-raised error
     (no args header on its text: `int("x")`, and a message-less StopIteration,
     whose args are `()`). The shapes read are an element and the length; the
-    whole-list repr is a separate gap (args prints as a list, not a tuple)."""
+    whole-list repr is pinned by test_except_as_args_repr_is_tuple_matches_cpython."""
     test_gimple_matches_cpython("gimple_except_as_args", """\
 def make_msg():
     return "from" + "call"
