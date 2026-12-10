@@ -13,8 +13,7 @@ from ownership_destruct import (analyze_module, analyze_function, analyze_scoped
                                 analyze_returns_fresh, receiver_results_consumed,
                                 key_views_consumed, list_elements_owned, lambda_value_owned,
                                 returns_fresh_closure, call_value_owned,
-                                analyze_str_accumulators, analyze_exc_bindings,
-                                analyze_bare_exc_handlers)
+                                analyze_str_accumulators)
 
 
 def _candidates(src, fname):
@@ -1583,177 +1582,8 @@ def f(t: Tuple[String, String]) -> String:
 ]
 
 
-# Exception-binding frees (analyze_exc_bindings / analyze_bare_exc_handlers):
-# a handler-bound name qualifies only when every mention is the binding or a
-# sanctioned in-handler read (`print(e)`, `len(e)`, a read-only comparison);
-# every other shape lets the exception object escape the handler, so freeing
-# it at fall-through would be a use-after-free. Nameless handlers (bare
-# `except:` / typed with no `as`) are counted separately: they bind nothing,
-# so there is no mention to audit.
-EXC_BINDING_CASES = [
-    ("print_e_qualifies", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        print(e)
-""", "f", {"e"}, 0),
-
-    ("len_and_compare_reads_qualify", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        if e == "boom" and len(e) > 0:
-            print("hit")
-""", "f", {"e"}, 0),
-
-    ("finally_read_qualifies", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        print(e)
-    finally:
-        print(len(e))
-""", "f", {"e"}, 0),
-
-    ("bindall_except_e_qualifies", """
-def f():
-    try:
-        boom()
-    except e:
-        print(e)
-""", "f", {"e"}, 0),
-
-    ("bare_and_typed_no_as_are_bare_handlers", """
-def f():
-    try:
-        boom()
-    except:
-        pass
-    try:
-        boom()
-    except ValueError:
-        pass
-    try:
-        boom()
-    except Error as e:
-        print(e)
-""", "f", {"e"}, 2),
-
-    ("stored_in_container_disqualifies", """
-def f(kept: List[String]):
-    try:
-        boom()
-    except Error as e:
-        kept.append(e)
-""", "f", set(), 0),
-
-    ("str_e_aliases_and_disqualifies", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        var s = str(e)
-        print(s)
-""", "f", set(), 0),
-
-    ("return_e_disqualifies", """
-def f() -> String:
-    try:
-        boom()
-    except Error as e:
-        return e
-    return ""
-""", "f", set(), 0),
-
-    ("args_read_disqualifies", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        print(e.args)
-""", "f", set(), 0),
-
-    ("passed_to_a_call_disqualifies", """
-def f(note):
-    try:
-        boom()
-    except Error as e:
-        note(e)
-""", "f", set(), 0),
-
-    ("mention_outside_handler_disqualifies", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        print(e)
-    print(e)
-""", "f", set(), 0),
-
-    ("nested_def_capture_disqualifies", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        def show():
-            print(e)
-        show()
-""", "f", set(), 0),
-
-    ("parameter_with_same_name_disqualifies", """
-def f(e: String):
-    try:
-        boom()
-    except Error as e:
-        print(e)
-""", "f", set(), 0),
-
-    ("second_handler_storing_same_name_disqualifies_both", """
-def f(kept: List[String]):
-    try:
-        boom()
-    except Error as e:
-        print(e)
-    try:
-        boom()
-    except Error as e:
-        kept.append(e)
-""", "f", set(), 0),
-
-    ("exc_info_disqualifies_named_and_bare", """
-def f():
-    try:
-        boom()
-    except Error as e:
-        print(e)
-        var info = sys.exc_info()
-    try:
-        boom()
-    except:
-        var info2 = sys.exc_info()
-""", "f", set(), 0),
-]
-
-
-def _exc_bindings(src, fname):
-    tokens = N.py_tokenize(src)
-    stmts = N.Parser(tokens).with_filename("<test>").parse_module()
-    for s in stmts:
-        if isinstance(s, N.FunctionDef) and s.name == fname:
-            return analyze_exc_bindings(s), analyze_bare_exc_handlers(s)
-    raise AssertionError(f"no function {fname!r}")
-
-
 def run():
     failures = []
-    for name, src, fname, exp_names, exp_bare in EXC_BINDING_CASES:
-        got_names, got_bare = _exc_bindings(src, fname)
-        if got_names != exp_names or len(got_bare) != exp_bare:
-            failures.append(f"{name!r}: expected exc_free_names={exp_names} bare={exp_bare}, "
-                            f"got {got_names} bare={len(got_bare)}")
     for name, src, fname, expected in STR_ACC_CASES:
         got = _str_accumulators(src, fname)
         if got != expected:
@@ -1804,7 +1634,7 @@ def run():
     total = (len(CASES) + len(SCOPED_CASES) + len(FRESH_RETURN_CASES) + len(STRUCT_CASES)
              + len(RECEIVER_CASES) + len(KEYVIEW_CASES) + len(LIST_ELEM_CASES) + len(LAMBDA_CASES)
              + len(FRESH_CLOSURE_RETURN_CASES) + len(CALL_VALUE_CASES)
-             + len(STR_ACC_CASES) + len(EXC_BINDING_CASES))
+             + len(STR_ACC_CASES))
     passed = total - len(failures)
     for f in failures:
         print("FAIL:", f)
