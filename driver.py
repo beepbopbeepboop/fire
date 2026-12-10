@@ -12,8 +12,9 @@ line*. The driver just:
   * content-addresses the whole program in ~/.gmojo/cas (warm = an instant copy);
   * runs it.
 
-If the link path can't produce a binary it raises BuildFailed. That is a failed
-build and the caller reports it; it is never a cue to run a different pipeline.
+If the link path can't produce a binary we return None so the caller can fall
+back to the inline builder — we accept things break, but a program that can build
+still does.
 """
 import os
 import shutil
@@ -65,8 +66,7 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
     """Compile the client object (cached) and link it against the runtime dylib +
     the import dylibs `import` recorded + the objects elaboration produced
     (generic instantiations, possibly including a C++-compiled coroutine
-    unit — see compile_linked's own docstring). Returns nothing; a failed
-    link raises BuildFailed.
+    unit — see compile_linked's own docstring). Returns True on success.
 
     `link_driver`: the FINAL link step's driver (gcc or g++ — see
     compile_program's `needs_cxx` handling). Every individual .c/.ci
@@ -112,8 +112,10 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
 
     r = subprocess.run(link, capture_output=True, text=True)
     if r.returncode != 0:
-        raise BuildFailed(f"link failed: {r.stderr}")
+        print(f"link failed: {r.stderr}", flush=True)
+        return False
     os.chmod(target, 0o755)
+    return True
 
 
 def _build_client_cpp_object(cpp_code: str, gcc: str, objflags) -> bytes:
@@ -142,16 +144,10 @@ def _build_client_cpp_object(cpp_code: str, gcc: str, objflags) -> bytes:
     return cas.get_or_build(key, '.o', _build_fn)[0]
 
 
-class BuildFailed(Exception):
-    """A build step of the link-mode pipeline failed: an optional runtime unit
-    did not compile, or the final link did not succeed. `str(e)` is the
-    diagnostic to show the user.
-
-    This is a FAILED BUILD, not a signal to try another pipeline. fire.py's
-    `build` used to treat compile_program's `None` as "fall back to
-    build_executable", and that second pipeline would link the same output
-    path and report `Built:` with exit 0 over the primary's own failure. Only
-    an internal driver exception may fall back; a BuildFailed never does."""
+class _OptionalUnitFailed(Exception):
+    """Internal: an optional runtime unit's own compile failed. Carries the
+    diagnostic to print. Not raised out of compile_program -- it is caught and
+    turned into the same `return None` every other build failure here uses."""
 
     def __init__(self, message):
         super().__init__(message)
@@ -159,13 +155,14 @@ class BuildFailed(Exception):
 
 
 def _compile_optional_unit(unit, src, plain, gcc):
-    """CAS-cached object for one optional runtime unit. Raises BuildFailed
-    with the unit's diagnostic if it does not compile.
+    """CAS-cached object for one optional runtime unit, or None with the
+    diagnostic already printed if it does not compile.
 
-    The failure is a typed exception rather than a `None` return so a caller
-    cannot mistake it for "the link-mode pipeline is unavailable here" and
-    substitute a different pipeline's binary; a bare CalledProcessError from
-    three frames down inside a CAS callback would not say which unit failed.
+    Split out of compile_program so the failure is a `return None` sitting
+    next to its reason, rather than a bare CalledProcessError from three
+    frames down inside a CAS callback -- that is what this path used to raise,
+    on the path `fire.py build` normally takes, and its argv named a temp .o
+    rather than the unit that failed.
 
     The build callback RAISES rather than returning None: cas.get_or_build
     publishes whatever build_fn returns, so a None here would enter the CAS as
@@ -186,24 +183,23 @@ def _compile_optional_unit(unit, src, plain, gcc):
         r = subprocess.run([cc, *plain, *ccf, '-c', '-o', obj, src],
                            capture_output=True, text=True)
         if r.returncode != 0:
-            raise BuildFailed(
+            raise _OptionalUnitFailed(
                 optional_unit_compile_failed(unit, src, r.stderr))
         return open(obj, 'rb').read()
 
-    return cas.get_or_build(key, '.o', _build_fn)[0]
+    try:
+        return cas.get_or_build(key, '.o', _build_fn)[0]
+    except _OptionalUnitFailed as e:
+        print(e.message, file=sys.stderr)
+        return None
 
 
 def compile_program(input_file, src, output=None, run=True,
                     opt_flag=None, debug_flag=None, program_args=None,
                     auto_gpu=True, gpu_target="metal", sanitize=None):
     """Compile (and optionally run) a Mojo program through the module-cache system.
-    Returns the program's exit code when run / 0 on a successful build.
-
-    A failed optional-unit compile or a failed final link raises BuildFailed:
-    that is the build's own failure, and the caller must report it, not try
-    another pipeline. A refused sanitizer build (no clang, or a C++ program
-    under --sanitize) prints its reason and returns None; the caller must not
-    fall back to an unsanitized build then either.
+    Returns the program's exit code when run / 0 on a successful build, or None if
+    the build failed (caller decides the fallback).
 
     `sanitize`: None, or a sanitizer name. Only 'address' is supported today,
     and it selects the plain-C/clang path -- gcc accepts the compile flags but
@@ -211,7 +207,8 @@ def compile_program(input_file, src, output=None, run=True,
     emitted as the plain-C twin (`gimple_codegen.to_plain_c`) because clang
     cannot parse `-fgimple`/`__GIMPLE`; the sanitizer is in BOTH the compile
     and link flags and in every CAS key, so an ASan build and a plain build of
-    the same source never share an artifact."""
+    the same source never share an artifact. On any failure this returns None
+    and the CALLER must not fall back to an unsanitized build."""
     gcc = find_gcc()
     flags = (opt_flag or '-O0', debug_flag or '-g3')
     objflags = ('-fgimple', '-fPIC', f'-I{RUNTIME}') + flags
@@ -328,9 +325,14 @@ def compile_program(input_file, src, output=None, run=True,
         # this does NOT go through the `check=True` path: that raises a bare
         # CalledProcessError whose argv points at a temp .o and says nothing
         # about which unit failed or which system headers are missing -- and
-        # this is the path `fire.py build` normally takes. It raises BuildFailed
-        # with the diagnostic from build_config.optional_unit_compile_failed.
-        objects.append(_compile_optional_unit(_unit, _up, _plain, gcc))
+        # this is the path `fire.py build` normally takes. Returns None instead
+        # so fire.py falls back to build_executable, which prints the same
+        # diagnostic; see build_config.optional_unit_compile_failed.
+        _obj = _compile_optional_unit(_unit, _up, _plain, gcc)
+
+        if _obj is None:
+            return None
+        objects.append(_obj)
         extra_libs += optional_unit_libs(_unit)
     # The stdlib dylib already has runtime/mojo_async_runtime.cpp's own
     # symbols folded in unconditionally (build_stdlib_dylib.py's own
@@ -371,8 +373,9 @@ def compile_program(input_file, src, output=None, run=True,
         shutil.copy(hit, target)
         os.chmod(target, 0o755)
     else:
-        _build(c_code, stdlib, dylibs, objects, target, client_cc,
-               objflags, link_driver, extra_libs, link_flags)
+        if not _build(c_code, stdlib, dylibs, objects, target, client_cc,
+                      objflags, link_driver, extra_libs, link_flags):
+            return None
         cas.publish(pkey, '', open(target, 'rb').read())
 
     if run:

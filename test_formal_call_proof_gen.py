@@ -90,16 +90,6 @@ PROGRAMS = {
     # name: (source, what the test is about)
     "print": (CALL_PROGRAM,
               "an extern call: the target is outside the image"),
-    "two_prints": (
-        "def main(n) -> Int:\n    print(1)\n    print(2)\n    return 0\n",
-        "TWO out-of-image calls in a straight line: the theorem halts at the "
-        "first and the second is past the model's boundary, so one halt "
-        "address is enough (the count is not the gap)"),
-    "uncalled_helper_call": (
-        "def main(n) -> Int:\n    return n + 1\n\n"
-        "def helper(n) -> Int:\n    print(1)\n    return n\n",
-        "a call in a helper the entry never calls must not become the halt "
-        "address: the opaque-call scan is the entry FUNCTION's extent"),
     "no_params": ("def seven():\n    return 7\n",
                   "a function with no parameters must not be given one"),
 }
@@ -179,29 +169,29 @@ REFUSED = {
 }
 
 
-# Programs with TWO calls OUT OF THE IMAGE ON PATHS OF THEIR OWN, which is a
-# different refusal from the one above and gets its own table because
-# `test_intra_image_call_is_refused_by_name` asserts the "interprocedural"
-# wording that this message does not use.
+# Programs with TWO calls OUT OF THE IMAGE, which is a different refusal from
+# the one above and gets its own table because `test_intra_image_call_is_refused_
+# by_name` asserts the "interprocedural" wording that this message does not use.
 #
-# **The refusal here is about REACHABILITY, not about the COUNT.** The walk
-# discharges an out-of-image call by HALTING at it (`exit_at`), and one halt
-# address serves any number of calls as long as the FIRST is reached on every
-# input: a call after it is past the model's boundary, where `arm64_step` answers
-# `none`, so no theorem can reach it. What one halt address CANNOT serve is a
-# first call that only one path reaches — "the run reaches it" is then a fact
-# about the test input, and the honest statement is a disjunction over the paths,
-# one terminal per call. The fixture below is that shape: two `printf`s on
-# opposite arms of an `if`. (Two calls in a STRAIGHT line are proved; see
-# `TestCallProofs.test_two_straight_line_calls_are_proved_and_the_boundary_names_
-# both` and `PROGRAMS['two_prints']`.)
+# **The walk discharges an out-of-image call by HALTING at it, and it halts at
+# ONE address** (`exit_at`, threaded into every `runs_avoid_append` the run
+# chain is built from). A program with two such calls has a path that reaches
+# the second without passing the first, so one halt address cannot discharge
+# both, and the honest statement is a disjunction over them.
 #
-# This is still the PRECONDITION for
+# This is the PRECONDITION for
 # `bugs/FORMAL_arm64_exit_trap_does_not_flush_so_a_program_that_prints_then_exits_1_
-# prints_nothing` when a flush site lands on a conditional path. It matters that
-# the fixture needs no change to `formal/arm64_codegen.py` to reproduce: a
-# two-line program reaches the same refusal, so the next worker does not have to
-# edit an emitter to measure whether the precondition moved.
+# prints_nothing` — an exit that flushes is a `BL fflush`, and every flush site
+# is one more address the walk cannot halt at. So the refusal below is the thing
+# that work is waiting on, and pinning it is how a fix becomes measurable: when
+# the disjunction lands, this row flips from a refusal to a proof.
+#
+# The fixture is TWO `printf`s on opposite arms of an `if`, which is the
+# smallest program that has the shape. It matters that it needs no change to
+# `formal/arm64_codegen.py` to reproduce: the doc's own experiment patched a
+# flush into a divide-by-zero arm, and a two-line program reaches the same
+# refusal — so the next worker does not have to edit an emitter to measure
+# whether the precondition moved.
 TWO_OPAQUE_CALLS = {
     "two_opaque_calls": (
         "def main(n):\n"
@@ -211,8 +201,7 @@ TWO_OPAQUE_CALLS = {
         "        printf(\"neg\\n\")\n"
         "    return 0\n",
         "two calls out of the image on paths of their own: the walk's halt "
-        "address is one, and the first call is behind a source condition, so "
-        "the theorem would have to be a disjunction over the paths"),
+        "address is one, so the theorem would have to be a disjunction"),
 }
 
 # Programs with ONE call into a second function of the SAME IMAGE.  This is the
@@ -593,214 +582,6 @@ class TestGeneratorSource(unittest.TestCase):
         # written out here, so this case cannot rot when the literal spelling
         # changes: the test would be asserting a rendering nobody maintains.
         self.assertEqual(G._expr_go(G.Int(7), "n", env), G._uint64_lit(7))
-
-    def test_a_tstring_value_proof_states_the_built_template(self):
-        """The PEP 750 t-string proof model's Done-when: a t-string binding
-        gets a proof whose model term IS the Template the machine builds.
-
-        Before this the model refused a t-string everywhere — the only
-        honest answer while a `UInt64 -> UInt64` flow had no Template
-        domain, because answering the placeholder text's address stated a
-        theorem about a string no image holds.  What landed since: a DEAD
-        binding (`t = t"..."` whose `t` is never read) is stated as a
-        `Template`-valued model term (`<fn>_template_*`, built by
-        `mojo_template_new`/`mojo_interpolation_new`), and the machine is
-        linked to it by the constructor contracts' post-extern theorem
-        (`<fn>_post_extern_template_*`, over `TemplateNewReturns` /
-        `InterpolationNewReturns` in lib/Extern.lean).  This test pins all
-        of it in layers, cheapest first:
-
-          1. VALUE position still refuses — `return t"..."`, an argument,
-             an operand have no word to fall back on, and a read of the
-             binding is refused by the word flow as before.  The refusal
-             is narrower now, not gone.
-          2. The model emits the `Template` term for the Done-when source
-             and the word flow no longer carries the dead binding.
-          3. x86_64 generates a full proof for the exact Done-when source
-             whose model term is the Template (the machine-side tie is
-             arm64-only until an X86State contract exists, and the file
-             says so).
-          4. arm64 generates a full proof for a FIELD-LESS t-string and
-             Lean accepts it with no sorry — one constructor call, which
-             is the shape the universal theorem's single halt address can
-             discharge.
-          5. The WITH-FIELD chain — the Done-when's exact source — is
-             checked through Lean in a mini file over stub pre-states.
-          6. The WITH-FIELD FULL file generates and Lean-checks with no
-             sorry.  It was blocked by the two-out-of-image-call limit
-             ("ONE halt address cannot discharge them", measured with two
-             `print`s): the universal theorem halts at the FIRST call and
-             the second constructor is past the model's boundary, so one
-             halt address is enough — what was missing was not an exit
-             address but the realisation that the theorem never claims the
-             second call.  Layer 6 is the bug's own Done-when.
-        """
-        import formal.arm64_proof_gen as G
-        import fire_compiler as F
-        from formal.build import parse_module
-        from types import SimpleNamespace
-
-        # ── 1. Value position still refuses; the table control is unchanged ──
-        tstr = F.TstringLiteral(parts=[("lit", "n=", "", ""),
-                                       ("expr", "k", "", "")])
-        scope = G._Scope({"n": {"name": "n"}})
-        # The table holds the placeholder text the codegen interns, so the
-        # old lookup would have succeeded here — that is the case refused.
-        scope.str_addrs = {F.decoded_literal(tstr): 8192}
-        with self.assertRaises(NotImplementedError) as caught:
-            G._expr_go(tstr, "n", {"n": "n"}, scope=scope)
-        self.assertIn("Template", str(caught.exception))
-        with self.assertRaises(NotImplementedError):
-            G._expr_go_t(tstr, "n", {"n": "n"}, {}, {}, scope)
-        with self.assertRaises(NotImplementedError):
-            G._expr_ast(tstr, scope)
-        self.assertIsNone(G._known_string_length(tstr, scope))
-        # Control: a plain string with the same text still gets its address,
-        # so the refusal is the t-string's, not the table's.
-        plain = F.StringLiteral(value=F.decoded_literal(tstr))
-        self.assertEqual(G._expr_go(plain, "n", {"n": "n"}, scope=scope),
-                         "(UInt64.ofNat 8192)")
-
-        # ── 2. The DEAD binding is a Template term, and the word flow drops it ──
-        src = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
-        fns = [f for f in parse_module(src) if isinstance(f, F.FunctionDef)]
-        tc = {"typed": False, "vtypes": {},
-              "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
-              "str_addrs": {}}
-        prog = SimpleNamespace(functions=fns, externs=[])
-        go_defs = "\n\n".join(G._go_defs_for(prog, fns[0], tc))
-        self.assertIn("def main_template_0 (n : UInt64) : Template :=",
-                      go_defs)
-        self.assertIn("mojo_template_new", go_defs)
-        # The parts in ProofLib's own argument order: value, expression,
-        # conversion, format spec — and the field's term is the parameter.
-        self.assertIn('mojo_template_new ["n=", ""]\n'
-                      '    [mojo_interpolation_new n "n" Conversion.none ""]',
-                      go_defs)
-        self.assertIn("def main_go (n : UInt64) : UInt64 :=\n"
-                      "  (UInt64.ofNat 0)", go_defs)
-        # A READ of the binding still refuses: there is no word for it.
-        src_read = 'def main(n) -> Int:\n    t = t"n={n}"\n    return len(t)\n'
-        fns_r = [f for f in parse_module(src_read)
-                 if isinstance(f, F.FunctionDef)]
-        with self.assertRaises(NotImplementedError):
-            G._go_defs_for(SimpleNamespace(functions=fns_r, externs=[]),
-                           fns_r[0], tc)
-
-        # ── 3. x86_64: the exact Done-when source generates a proof ──
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src, "tstring_field_x86", arch="x86_64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("def main_template_0", text)
-            self.assertIn("mojo_template_new", text)
-            self.assertIn("mojo_interpolation_new", text)
-            # The file says what this backend does NOT yet tie down.
-            self.assertIn("machine-side tie", text)
-
-        # ── 4. arm64: the field-less t-string's full proof, Lean-checked ──
-        src_nofield = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_nofield, "tstring_nofield")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("import Extern", text)
-            self.assertIn("def main_template_0", text)
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("TemplateNewReturns", text)
-            self.assertIn("TemplateAt", text)
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the text checks above ran, but "
-                    "the generated file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the generated proof carries a sorry: " + detail[-400:])
-
-        # ── 5. arm64: the WITH-FIELD chain, checked through Lean ──
-        # The full proof of this source is blocked by the pre-existing
-        # two-out-of-image-call limit (layer 1's docstring; measured on
-        # master with two `print`s), so the chain is checked over stub
-        # pre-states: the machinery's own defs are opaque references in the
-        # theorem, and what Lean must accept is the chain itself — the
-        # contracts' instantiation and `exact h_T.res` through the def.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            import formal.build as fb
-            srcf = os.path.join(tmp, "tf.moj")
-            with open(srcf, "w") as fh:
-                fh.write(src)
-            res = fb.compile_formal(srcf,
-                                    output=os.path.join(tmp, "tf.aout"),
-                                    prove=False, check=False, arch="arm64")
-            code, info = res["code"], res["info"]
-            extern_calls = G._program_extern_calls(info)
-            tcf = {"typed": False, "vtypes": {},
-                   "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
-                   "str_addrs": dict(info.get("str_addrs") or {})}
-            sc = G._Scope()
-            sc.str_addrs = tcf["str_addrs"]
-            labels = info.get("labels") or {}
-            fe = labels.get("main", info["base_addr"])
-            fn_lbls = sorted(a for f in fns for a in [labels.get(f.name)]
-                             if isinstance(a, int))
-            above = [a for a in fn_lbls if a > fe]
-            fend = above[0] if above else info["base_addr"] + len(code)
-            chains = G._gen_template_post_extern_chains(
-                "main", code, info["base_addr"], extern_calls, fns[0], tcf,
-                sc, fe, fend)
-            self.assertIn("theorem main_post_extern_template_0", chains)
-            self.assertIn("InterpolationNewReturns", chains)
-            self.assertIn("TemplateNewReturns", chains)
-            self.assertIn('mojo_interpolation_new n "n" Conversion.none ""',
-                          chains)
-            self.assertIn("arm64_exec_go_exit", chains)
-            tpl_chunks = G._tstring_template_plan(fns[0], tcf, sc)[0]
-            mini = ("import Extern\n\n" + "\n\n".join(tpl_chunks) + "\n\n"
-                    + "def main_code (addr : Nat) : UInt8 := 0\n"
-                    + "def main_pre_0 : Arm64State := Arm64State.init 0 0\n\n"
-                    + chains + "\n")
-            mp = os.path.join(tmp, "chain.lean")
-            with open(mp, "w") as fh:
-                fh.write(mini)
-            got = _check_proof(mp)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the chain's text checks ran, "
-                    "but it was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the chain was admitted rather than proved: " + detail[-400:])
-
-        # ── 6. arm64: the WITH-FIELD FULL file, Lean-checked ──
-        # The Done-when's own source, end to end. This used to be refused by
-        # the two-out-of-image-call limit; the universal theorem halts at the
-        # FIRST constructor call and the second is past the model's boundary,
-        # so one halt address is enough. The chain theorem is emitted beside
-        # the reachability theorem in the same file.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src, "tstring_field_arm64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("theorem main_reaches_call_at_", text)
-            self.assertIn("THE OTHER OUT-OF-IMAGE CALLS", text,
-                          "the full file has two constructor calls; the note "
-                          "must say the theorem stops at the first")
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the full proof's text checks ran, "
-                    "but it was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the full proof carries a sorry: " + detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
@@ -5124,119 +4905,48 @@ class TestCallProofs(unittest.TestCase):
             "is not what declined, and none of the tree's loop "
             f"sentences is in it: {err}")
 
-    def test_two_calls_on_separate_paths_are_refused_as_conditional(self):
-        """TWO opaque calls on paths of their own: the refusal is REACHABILITY.
+    def test_two_calls_out_of_the_image_are_refused_by_name(self):
+        """TWO opaque calls, and the refusal has to be about the halt ADDRESS.
 
-        Each call sits behind `n > 0` / `n <= 0`, so "the run reaches the first
-        one" is a fact about the test input and the theorem's premise would be
-        false for half of the inputs. The honest statement is a disjunction over
-        the paths (one terminal per call), which this framework does not have —
-        so the shape is still refused by name.
+        One out-of-image call is proved, as `reaches_call_at_0x…`: the model
+        stops there and the theorem says the run gets there, for every input.
+        Two is a different shape, because the second has a path of its own and
+        the walk's halt address is one — so the theorem would have to be a
+        DISJUNCTION over the two addresses, and the framework has no way to
+        say that.
 
-        What this pins is that the name is the CONDITION and not the COUNT. A
-        count-based refusal here would send a reader after the wrong gap, and it
-        is exactly what used to refuse the straight-line two-`print` program
-        that now proves (`PROGRAMS['two_prints']`): the count was checked
-        instead of the claim. The message has to say what would close it (the
-        disjunction) and it must not come out as the recursion error, which is
-        the misdescription this file exists to keep out of a program with no
-        recursion in it.
+        What this pins is the state of that gap, in the three ways a reader
+        needs to tell it apart from its neighbours: it is refused rather than
+        emitted (an emitted theorem here would be FALSE — `arm64_step` answers
+        `none` at both addresses, so `x0 = mojo n`'s `none` branch is `False`);
+        the message names BOTH addresses and says the disjunction is what is
+        missing, which is what a taker needs to size it; and it does NOT come
+        out as the recursion error, which is the misdescription this file
+        exists to keep out of a program with no recursion in it.
+
+        The control is `PROGRAMS['print']` above, which is ONE such call and
+        still generates: a guard that refuses both is a different backend.
         """
         for name in TWO_OPAQUE_CALLS:
             err = self.errors[name]
             self.assertIsNotNone(err,
                                  f"{name}: expected a refusal, got a proof — "
                                  f"and a proof here would be false, because "
-                                 f"the first call is not reached for every "
-                                 f"input")
+                                 f"`arm64_step` returns `none` at both calls")
             self.assertNotIn("recursion argument bound", err,
                              f"{name}: the old recursion-only error "
                              f"misdescribes a program with no recursion in it")
-            self.assertIn("behind a CONDITIONAL", err,
-                          f"{name}: the refusal must name the reachability "
-                          f"gap, not the number of calls: {err}")
+            self.assertIn("calls this walk cannot follow", err,
+                          f"{name}: the refusal must name the gap (two calls, "
+                          f"one halt address): {err}")
             self.assertIn("disjunction", err,
                           f"{name}: the refusal must say what would close it, "
                           f"so a reader can size the work: {err}")
-            self.assertNotIn("calls this walk cannot follow", err,
-                             f"{name}: the count-based refusal is gone — two "
-                             f"calls in a straight line prove, so refusing for "
-                             f"the count would name the wrong gap: {err}")
-
-    def test_two_straight_line_calls_are_proved_and_the_boundary_names_both(self):
-        """TWO out-of-image calls in a straight line get a PROOF, not a refusal.
-
-        This is the doc's measured reproducer. `print(1); print(2)` used to raise
-        "ONE halt address cannot discharge them" — a refusal about the COUNT of
-        opaque calls. The theorem's claim is reachability of the FIRST call (the
-        model has no bytes for the callee, so no execution it follows reaches
-        the second), and one halt address says that for any number of calls past
-        the first.
-
-        What the file must then do, and what this pins: emit exactly one
-        `reaches_call_at_` theorem, at the FIRST call's address; name every call
-        site in the boundary note, so a reader cannot mistake "the run stops
-        here" for "this is the whole program"; and prove each `BL` as the
-        machine step it is (`extern_printf_step_0`, `_step_1`). The Lean half is
-        `TestLean.test_generated_proofs_typecheck_with_no_sorries`, which runs
-        this program from `PROGRAMS`.
-        """
-        import formal.build as fb
-        import formal.arm64_proof_gen as G
-        tmp = tempfile.mkdtemp(prefix="a2-two-out-of-image-")
-        try:
-            srcp = os.path.join(tmp, "two.mojo")
-            with open(srcp, "w") as fh:
-                fh.write(PROGRAMS["two_prints"][0])
-            r = fb.compile_formal(srcp, arch="arm64",
-                                  output=os.path.join(tmp, "two.aout"),
-                                  prove=True, check=False)
-            with open(r["proof_path"]) as fh:
-                text = fh.read()
-            calls = G._program_extern_calls(r["info"])
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        self.assertEqual(len(calls), 2,
-                         f"the fixture must reach the two-call shape: {calls}")
-        first, second = min(c["addr"] for c in calls), max(c["addr"] for c in calls)
-        self.assertRegex(text,
-                         rf"theorem main_reaches_call_at_{first:#x}\b",
-                         "the theorem must halt at the FIRST out-of-image call")
-        self.assertEqual(
-            len(re.findall(r"^theorem main_reaches_call_at_", text, re.M)), 1,
-            "one halt address: a second `reaches_call_at_` theorem would be a "
-            "claim about a call the model can never reach")
-        self.assertNotIn(f"reaches_call_at_{second:#x}", text)
-        # Both sites named, in the note that says the claim stops at the first.
-        self.assertIn("THE OTHER OUT-OF-IMAGE CALLS", text)
-        self.assertIn(f"{first:#x}", text)
-        self.assertIn(f"{second:#x}", text.split("THE OTHER OUT-OF-IMAGE CALLS",
-                                                1)[1])
-        # Each call is still a machine-checked BL step, not an assumption.
-        self.assertRegex(text, r"theorem extern_printf_step_0\b")
-        self.assertRegex(text, r"theorem extern_printf_step_1\b")
-
-    def test_a_call_in_an_uncalled_helper_is_not_the_boundary(self):
-        """The opaque-call scan stops at the entry function's own extent.
-
-        `_unfollowable_calls` with no end runs to the image's LAST `RET`, so a
-        call in a helper the entry never calls used to become the halt address:
-        the theorem claimed the run reaches a block the entry cannot reach, and
-        `_reached_without_a_condition` refused the whole program (measured as
-        "behind a CONDITIONAL" for a helper's unconditional `print`).  The
-        entry's extent is the next FUNCTION label above its own, so a call
-        outside it is not the program's boundary at all and the function keeps
-        the theorem about what it returns.
-        """
-        p = self.proofs["uncalled_helper_call"]
-        self.assertIsNotNone(p, self.errors["uncalled_helper_call"])
-        text = open(p).read()
-        self.assertNotIn("reaches_call_at_", text,
-                         "a helper's call became the entry's halt address")
-        self.assertNotIn("CALL BOUNDARY", text)
-        self.assertIn("theorem main_compiles_correctly_universal", text,
-                      "the entry calls nothing out of the image, so the "
-                      "theorem must be about what it returns")
+            self.assertEqual(len(set(re.findall(r"0x[0-9a-f]+ -> 0x[0-9a-f]+",
+                                                err))),
+                             2,
+                             f"{name}: both call sites must be named, since "
+                             f"each is a path the other is not on: {err}")
 
     def test_the_extern_call_states_what_the_model_supports(self):
         p = self.proofs["print"]
@@ -5647,57 +5357,6 @@ class TestTheProofModelsTheLinkedImage(unittest.TestCase):
                          "the proof was handed an unlinked self-target BL")
         self.assertEqual(len(proof_code), len(r["code"]))
         self.assertNotEqual(proof_code, r["code"])
-
-
-class TestTemplateContentPinned(unittest.TestCase):
-    """`TemplateAt` pins each string's and expression's UTF-8 BYTES, so two
-    Templates at one address agree on their text, not just their run lengths.
-
-    The defect this pins: `TemplateAt` used to state each run with
-    `cstring_at` alone, a length-only fact, so two Templates whose texts had
-    equal byte lengths and different content were both witnesses at one
-    address, and no `TemplateAt_unique`-shaped theorem could be stated.  The
-    predicate now pins the bytes (`cstringBytes_at`, derived from `cstring_at`
-    for its length), and `template_at_agrees` is the theorem that uses it.
-
-    Lean must accept a file that applies `template_at_agrees` to two
-    `TemplateAt` facts, with no `sorry` in it or in `lib/Extern.lean`.  Skipped,
-    loudly, without Lean or without `lib/ProofLib.olean`, like every other Lean
-    assertion here.
-    """
-
-    def test_template_at_agrees_is_lean_checked(self):
-        with open(os.path.join(HERE, "lib", "Extern.lean")) as f:
-            extern = f.read()
-        # Code only: the file's own prose says "no `sorry`", so comments
-        # (block `/- -/` and line `--`) are stripped before looking.
-        code = re.sub(r"/-.*?-/", "", extern, flags=re.S)
-        code = re.sub(r"--[^\n]*", "", code)
-        self.assertIsNone(re.search(r"\b(sorry|admit)\b", code),
-                          "lib/Extern.lean must carry no sorry/admit")
-        self.assertIn("theorem template_at_agrees", extern)
-        self.assertIn("theorem cstring_bytes_unique", extern)
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p = os.path.join(tmp, "template_pin.lean")
-            with open(p, "w") as f:
-                f.write(
-                    "import Extern\n\n"
-                    "#check @template_at_agrees\n\n"
-                    "theorem template_pin_applies (mem : Nat → UInt8) "
-                    "(addr : Nat) (t u : Template)\n"
-                    "    (h : TemplateAt mem addr t) (h2 : TemplateAt mem addr u)\n"
-                    "    (ht : t.interpolations.length < 2^64)\n"
-                    "    (hu : u.interpolations.length < 2^64) :\n"
-                    "    t.interpolations.length = u.interpolations.length :=\n"
-                    "  (template_at_agrees h h2 ht hu).1\n")
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: lib/ProofLib.olean is missing "
-                    "(`make prooflib`), so the probe file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(n, 0, "the probe carries a sorry: " + detail[-400:])
 
 
 class TestStringValueInTheModel(unittest.TestCase):

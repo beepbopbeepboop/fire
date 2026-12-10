@@ -1,5 +1,3 @@
-SPLIT: gate-ab-native-part3, gate-ab-native-part4 (part 1 — the struct-field `_ann_absent` reflection gate in `reflect._struct_layout_sig` — and part 2 — the base-constraint `_ann_absent` half, `elaborate._base_type_name` — have landed and their docs are deleted)
-
 # Gate: `ab-native` is red because the native compiler's output differs from the reference's
 
 **Job:** `ab-native`. Filed 2026-11-25 by the full gate at `ec1c68c09` (165 passed, 5 failed; the other three were fixed the same day).

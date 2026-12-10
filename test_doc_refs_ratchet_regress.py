@@ -261,10 +261,10 @@ def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
         f'ratchet red after the gate-doc-refs gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     svc_deleted = 'FORMAL_svc_step_result_binder_pin_stale'
-    # The arm64 coverage doc moved into its class directory in 9fa2c55a4
-    # (`bugs/mid/`) and again in 1aa343d92 (`bugs/hard/`) without updating
-    # this pin; the text asserted below is unchanged by either move.
-    with open(os.path.join(HERE, 'bugs', 'hard',
+    # The arm64 coverage doc moved into its class directory (`bugs/mid/`) in
+    # 9fa2c55a4 without updating this pin; the text asserted below is
+    # unchanged until then.
+    with open(os.path.join(HERE, 'bugs', 'mid',
                            'FORMAL_arm64_instruction_coverage.md'),
               encoding='utf-8') as f:
         formal_text = f.read()
@@ -293,9 +293,7 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
     conflict, so its `bugs/OPEN_WORK.md` row arrived citing the doc at the
     root, where it no longer lives. The citation is retargeted to the class
     directory and the job's `disabled=` marker and this filing both leave with
-    the fix. The doc has since moved again, to `bugs/hard/` (1aa343d92),
-    which updated the OPEN_WORK row with it; this pin follows it there.
-    This pin asserts the citing text itself, not only a green ratchet,
+    the fix. This pin asserts the citing text itself, not only a green ratchet,
     so raising a baseline ceiling cannot mask a reintroduced citation; the
     stem is assembled below so this file does not itself become a citation."""
     result = subprocess.run(
@@ -305,7 +303,7 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
         f'ratchet red after the 2026-12-09 gain was retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     stem = 'FORMAL_arm64_instruction_coverage'
-    moved = os.path.join(HERE, 'bugs', 'hard', stem + '.md')
+    moved = os.path.join(HERE, 'bugs', 'mid', stem + '.md')
     assert os.path.exists(moved), \
         f'{stem} is not in its class directory; the open-work row must ' \
         f'follow it, not name a path that has stopped existing'
@@ -314,7 +312,7 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
     assert 'bugs/' + stem + '.md' not in open_work, \
         'the open-work index cites the arm64 coverage doc at the root again, ' \
         'where it no longer lives'
-    assert 'bugs/hard/' + stem + '.md' in open_work, \
+    assert 'bugs/mid/' + stem + '.md' in open_work, \
         'the open-work index lost its arm64 coverage row'
 
 

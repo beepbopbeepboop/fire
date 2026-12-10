@@ -1,39 +1,46 @@
-# GPU offload validation NVIDIA: the PTX device kernel's launch ABI did not match the host launcher
+# GPU offload validation NVIDIA: `--gpu-target nvidia` builds never reach the PTX emitter
 
-## Status (2026-12-09)
+## Symptom
 
-**Routing: fixed on master.** `module_gen.py`'s device-kernel loop (~line 24970)
-lowers `--gpu-target nvidia` kernels with `emit_nvidia.emit_kernel` and catches
-`NvidiaUnsupported` next to `MetalUnsupported`. Landed by 037fbe277 (wiring) and
-5ac2f8bbb (valid PTX: `.reg` declarations, `ld.param`, computed addresses). The
-branch `work/bug-gpu-offload-validation-nvidia-ptx-em` (576ac0996) carried an
-earlier routing change and a shared `DeviceUnsupported` base; both were dropped
-as obsolete because master already catches each emitter's refusal explicitly.
+`mojo/backend_gimple/emit_nvidia.py` (the PTX emitter, "Seam 2") has no caller
+outside the tests. `fire.py build --gpu-target nvidia` of an `@gpu` kernel lowers
+it through `mojo/backend_gimple/emit_metal.py` (MSL) and only switches the
+device *sidecar* to `device_glue_nvidia`:
 
-**Launch ABI: fixed in the commit that carries this Status.** Pinned by
-`TestLaunchAbi` in `test_nvidia_ptx_emitter.py` (3 fail on the pre-fix emitter,
-all pass after; `test_gpu_offload_validation_nvidia_part4.py` still passes).
-- The `.entry` parameter list is the argument list `device_glue_nvidia._mg_run`
-  marshals: buffers first, then scalars, each in declaration order. Before, the
-  scalars and buffers were interleaved in source order.
-- The five index variables (`__gid __bid __lid __grid __block`) are no longer
-  `.param .b32` kernel parameters: the driver never supplies them. They are
-  `.reg .b32` registers initialised in the prologue from `%tid.x`, `%ctaid.x`,
-  `%nctaid.x`, `%ntid.x` (`nvidia_ops.INDEX_SPECIAL_REGISTERS`, replacing
-  `INDEX_PARAMS`).
+- `mojo/backend_gimple/module_gen.py` ~line 24887 calls
+  `_gmi_emit_metal.emit_kernel(stmt, kernel=True)` for every device kernel,
+  whatever the target.
+- `module_gen.py` ~16611 / ~16642 pick `device_glue_nvidia` only for the
+  sidecar text.
+- `grep -rn emit_nvidia` outside `test_*.py` finds only the module itself.
 
-**Still open:**
-- Pointer declaration spelling. Master declares `.param .global .u64 <name>`,
-  which `test_pointer_params_are_global_u64` pins. The abandoned branch used
-  `.param .u64 <name>`. Which one `ptxas` accepts is unverified: this Mac has no
-  CUDA toolchain. Decide on a CUDA machine, and change the test with the emitter.
-- `global_idx.y` / `global_idx.z` all lower to the one flat `__gid`. That is
-  correct only for 1-D kernels.
-- Acceptance has not run. `fire.py build --gpu-target nvidia` on this Mac stops
-  at the C compile (no `cuda.h`).
+Measured 2026-12-09 (this tree, `python3 tools/memslot.py --gb 8 -- python3
+fire.py build --gpu-target nvidia -o .tmp/conv_bin .tmp/conv_kernel.mojo`, with
+`@gpu def kern(x: Float8_e3m4, len: Int, out: UnsafePointer[Float32, MutAnyOrigin])`
+and `out[0] = x`): the refusal text is the MSL emitter's, and the build reports
+it through a RuntimeError.
 
-## Done when
+## Expected
 
-A `--gpu-target nvidia` build of a Float32 device kernel with a buffer and a
-scalar parameter launches on a CUDA machine and writes the expected output.
-Until then the `TestLaunchAbi` tests keep the signature from regressing.
+A `--gpu-target nvidia` build of a device kernel lowers it with the PTX emitter
+(`.entry`, `st.f32`), and a kernel it refuses is refused with the PTX emitter's
+own message.
+
+## Why this matters
+
+`GPU_offload_validation_nvidia-part3.md` describes the NVIDIA backend as
+"already exists behind `--gpu-target nvidia`". Only the sidecar does. Every
+NVIDIA-target device kernel today is MSL-emitted and then glued with the PTX
+sidecar, which cannot be correct for real kernels. The float8 refusal wording
+was made consistent across both emitters in the part 4 fix
+(`mojo/backend_gimple/device_float8.py`); the wiring itself is not.
+
+## Next step
+
+Route `module_gen.py`'s device-kernel lowering by `_gpu_target`: `nvidia` calls
+`emit_nvidia.emit_kernel`, catching `NvidiaUnsupported` in the same
+explicit-vs-inferred split the MSL path uses (~line 24887). Then check the
+PTX sidecar's launch-argument layout against `emit_nvidia._signature`
+(`nops.INDEX_PARAMS`), which the MSL path does not share. Quick test to add:
+a `--gpu-target nvidia` build of the plain Float32 kernel whose emitted C
+contains `.entry kern`. This is a feature project, not a one-line route.

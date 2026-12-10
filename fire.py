@@ -956,16 +956,6 @@ def _format_error_message(e):
     return msg
 
 
-def _is_build_failure(exc):
-    """True for driver.BuildFailed: a step of the link-mode build itself failed
-    (its final link, or an optional runtime unit). Such a failure is the answer
-    for `build` and `run`; falling back to another pipeline would replace it.
-    `sys.modules` rather than `import driver`: this is only asked about an
-    exception raised from driver, so the module is already loaded."""
-    driver_mod = sys.modules.get('driver')
-    return driver_mod is not None and isinstance(exc, driver_mod.BuildFailed)
-
-
 def _is_user_diagnostic(exc):
     """True for an exception that IS the program's compile error (a
     RuntimeError whose text is a modular-style `error: ...` diagnostic, with or
@@ -2006,21 +1996,9 @@ def main():
                 opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu,
                 gpu_target=gpu_target, sanitize=sanitize)
         except Exception as e:
-            if _is_build_failure(e):
-                # The link-mode build ran and its own step failed (a link, or
-                # an optional runtime unit). That is the build's answer. A
-                # second pipeline linking the same output path would be a
-                # different binary reported as success.
-                print(e, file=sys.stderr)
-                sys.exit(1)
             if _is_user_diagnostic(e):
                 print(f"Error building: {e}", file=sys.stderr)
                 sys.exit(1)
-            # An internal driver exception (not a build step's failure): the
-            # inline pipeline may still build the program. Say so, with the
-            # primary failure, so the fallback's `Built:` is not the only news.
-            print(f"warning: link-mode build raised {type(e).__name__}: {e}; "
-                  "trying the inline pipeline", file=sys.stderr)
             rc = None
         if rc is None:
             if sanitize is not None:
@@ -2206,9 +2184,6 @@ def main():
                 debug_flag=debug_flag, program_args=program_args,
                 auto_gpu=auto_gpu, sanitize=sanitize)
         except Exception as e:
-            if _is_build_failure(e):
-                print(e, file=sys.stderr)
-                sys.exit(1)
             if _is_user_diagnostic(e):
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)

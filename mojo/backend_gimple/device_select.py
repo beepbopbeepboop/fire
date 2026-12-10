@@ -45,7 +45,6 @@ from fire_compiler import (
 )
 
 import mojo.middle.device_encoding as _device_encoding
-from mojo.middle.compile_info_target import nvidia_compile_info_refusals
 
 #: HOST — emit as C. The default for everything.
 HOST = 'host'
@@ -658,17 +657,3 @@ def validate_enqueue_arguments(stmts) -> None:
                     f"constraint failed: argument #{arg_index} of "
                     f"'{kernel_name}' of type '{display}' is not encodable "
                     f"as the declared function argument type '{annotation}'")
-
-
-def validate_nvidia_compile_info(stmts) -> None:
-    """Refuse the kernels a `compile_info[kern, ..., target=<NVIDIA>]` names
-    whose comptime asserts are false for that target (GPU offload validation
-    NVIDIA part 2, compiled half). Raises RuntimeError carrying every refusal,
-    one `constraint failed: ...` line per kernel in mangled-name order, before
-    import resolution, so the diagnostic is not masked by an unrelated module
-    failure. The same pass the interpreter's static diagnostics run
-    (mojo/middle/compile_info_target.py); a module with no such request is a
-    no-op."""
-    refusals = nvidia_compile_info_refusals(stmts)
-    if refusals:
-        raise RuntimeError('\n'.join(text for _name, _line, _col, text in refusals))

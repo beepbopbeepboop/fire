@@ -22110,8 +22110,8 @@ def _c_export_name(macho_name: str):
     not one.
 
     A Mach-O symbol is its C name with a leading underscore — that underscore is
-    dyld's, and `macho_export_name` says so: the import table carries the C
-    spelling as given. So `_mojo_strlen` is `mojo_strlen`.
+    dyld's, and `_bind_info` says so where it takes the C spelling back off
+    before writing the bind stream. So `_mojo_strlen` is `mojo_strlen`.
 
     Exactly ONE leading underscore. C++ template instantiations and the rest of
     what the mangler emitted are `__ZNSt...`, i.e. two, and there is no C
@@ -22295,27 +22295,6 @@ def _runtime_word_calls(ordered: list) -> list:
                         _e = abi.get(_h)
                         if _e is not None and _e["word"] and _h not in local:
                             found.add(_h)
-        if isinstance(node, F.TstringLiteral):
-            # A t-string BUILD invents these calls at emission (one
-            # `mojo_interpolation_new` per field, one `mojo_template_new`
-            # per literal — `model.tstring_runtime_helpers` names them),
-            # and no CallExpr in the source spells either, so without
-            # this arm the scan under-approximates and the image links
-            # with dangling symbols the audit refuses. The `word` filter
-            # the arms above apply is NOT applied here, deliberately:
-            # `word` asks whether a SOURCE-level call can cross the
-            # boundary as formal values (`char **`/`MojoTStr* *` cannot),
-            # but these calls are made by the emitter itself, which
-            # hands the constructors frame addresses and interned text
-            # pointers it placed in registers — every argument is one
-            # word the emitter wrote, which is the printf helpers' case
-            # with struct pointers where their `char *`s were. What is
-            # still asked is that a header declares the name: an
-            # undeclared name is a symbol nothing defines, and the audit
-            # should be the one to say so.
-            for _h in M.tstring_runtime_helpers(node):
-                if abi.get(_h) is not None and _h not in local:
-                    found.add(_h)
         for field in getattr(node, "__dataclass_fields__", {}):
             walk(getattr(node, field))
 

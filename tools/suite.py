@@ -1802,8 +1802,7 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny', timeout=1800,
      # runs. The runner's cache is content-addressed over exactly `extra`.
      extra=['test_runner.py', 'exec_budget.py', 'myinterpreter.py', 'fire.py',
             'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='compile-and-execute runner over a hand-written corpus',
-     disabled='bugs/gate-runner.md')
+     desc='compile-and-execute runner over a hand-written corpus')
 # `timeout=1800` on `runner` and `modcache` (2026-09-30): both jobs had NO
 # suite-level timeout, so `spec.timeout or opts.timeout` was None and the only
 # hang detector anywhere was the test's own per-executable `subprocess` budget
@@ -1952,8 +1951,7 @@ test('selfhost-struct-layout-map',
      [PY, 'test_selfhost_struct_layout_map_regression.py'], mem='tiny',
      desc='every field declared in fire_compiler.py has a row in the '
           'hardcoded struct_field_types map in module_gen.py, so the emitted '
-          'self-host C struct defines every member the closure reads',
-     disabled='bugs/gate-selfhost-struct-layout-map.md')
+          'self-host C struct defines every member the closure reads')
 test('presence-store-before-mint',
      [PY, 'test_presence_store_before_mint.py'], mem='tiny',
      desc='a field is not minted presence-tracked after a store of it was '
@@ -2141,8 +2139,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          'fire_compiler.py', 'ast_rewriter.py'],
      desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
-                             'imports.py'],
+     extra=['test_module_global_attr_read.py', 'fire.py', 'gimple_codegen.py',
+            'mojo/backend_gimple/module_gen.py'],
      desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically')
 test('return-disagreement', [PY, 'test_return_disagreement.py'], cache=True, mem='tiny',
      extra=['test_return_disagreement.py', 'mojo/backend_gimple/emit_funcs.py', 'gimple_codegen.py'],
@@ -2274,8 +2272,7 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     desc='the stale-verdict report flags a wrong row and passes a right one',
-     disabled='bugs/gate-doc-refs-stale-verdicts.md')
+     desc='the stale-verdict report flags a wrong row and passes a right one')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')

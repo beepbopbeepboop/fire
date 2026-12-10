@@ -1,9 +1,9 @@
-SPLIT: LAND-codegen-bignum-coercion-site-gaps-part1, LAND-codegen-bignum-coercion-site-gaps-part2, LAND-codegen-bignum-coercion-site-gaps-part3 (fixed upstream on master, commit c4e54abe5: the materialization-site refusal in `_range_bound_word`, pinned by test_gimple_range_bignum_bound_refuses_instead_of_materializing; doc deleted), LAND-codegen-bignum-coercion-site-gaps-part4 (pinned lenient on master, commit c4e54abe5: the struct-field bignum store keeps the exact box, pinned by test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython; doc deleted)
+SPLIT: LAND-codegen-bignum-coercion-site-gaps-part1, LAND-codegen-bignum-coercion-site-gaps-part2, LAND-codegen-bignum-coercion-site-gaps-part3 (fixed upstream on master, commit c4e54abe5: the materialization-site refusal in `_range_bound_word`, pinned by test_gimple_range_bignum_bound_refuses_instead_of_materializing; doc deleted), LAND-codegen-bignum-coercion-site-gaps-part4
 # Land: should finished branch bug-codegen-bignum-coercion-site-gaps land?
 
 **Branch:** `work/bug-codegen-bignum-coercion-site-gaps` (task `bug-codegen-bignum-coercion-site-gaps`; its tip is also saved as `refs/archive/work/bug-codegen-bignum-coercion-site-gaps`, so dropping it loses nothing).
 **Age:** last commit 2026-12-08, first unlanded commit 2026-12-08; 2 commit(s) ahead of master, 36 behind it; task started 2026-12-08 13:13:50
-**Original work:** Fix the bug in bugs/hard/CODEGEN_bignum_coercion_site_gaps.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report
+**Original work:** Fix the bug in bugs/CODEGEN_bignum_coercion_site_gaps.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report
 **Original claims:** bug:CODEGEN_bignum_coercion_site_gaps
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

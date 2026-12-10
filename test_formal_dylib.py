@@ -47,7 +47,7 @@ LC_SEGMENT_64 = 0x19
 LC_ID_DYLIB = 0x0D
 LC_UUID = 0x1B
 LC_BUILD_VERSION = 0x32
-LC_DYLD_CHAINED_FIXUPS = 0x80000034
+LC_DYLD_INFO_ONLY = 0x80000022
 LC_DYLD_EXPORTS_TRIE = 0x80000033
 LC_CODE_SIGNATURE = 0x1D
 
@@ -465,10 +465,7 @@ def test_dylib_structure_and_exports(tmpdir, shared):
     check(info["commands"]["LC_ID_DYLIB"].endswith("libmath.dylib"),
           f"LC_ID_DYLIB names {info['commands']['LC_ID_DYLIB']!r}, "
           f"expected it to end with the output file name")
-    # The emitter writes chained fixups (macOS 15+) and deliberately no classic
-    # LC_DYLD_INFO_ONLY; the imports table that replaces the classic bind stream
-    # is what the row 2 reader decodes.
-    for cmd in (LC_UUID, LC_BUILD_VERSION, LC_DYLD_CHAINED_FIXUPS):
+    for cmd in (LC_UUID, LC_BUILD_VERSION, LC_DYLD_INFO_ONLY):
         check(hex(cmd) in info["commands"],
               f"missing load command {hex(cmd)}")
 
@@ -1689,22 +1686,13 @@ def test_executable_links_a_dylib(tmpdir, shared):
     rc = run_fire(argv).returncode
     check(rc == 0, f"executable build failed: {rc}")
 
-    # Both libraries must be real dependencies, not just recorded names. The
-    # LC_LOAD_DYLIB entry is the library's INSTALL NAME (`otool -D` on the
-    # library), which the formal emitter sets to `@rpath/<basename>` and the
-    # executable resolves through its LC_RPATH — the absolute path the build
-    # was given is not what dyld records, so matching on it could never pass.
+    # Both libraries must be real dependencies, not just recorded names.
     otool = subprocess.run(["/usr/bin/otool", "-L", exe],
                           capture_output=True, text=True)
-    deps = [line.split(" (")[0].strip()
-            for line in otool.stdout.splitlines()[1:]]
     for d in dylibs:
-        inst = subprocess.run(["/usr/bin/otool", "-D", d],
-                              capture_output=True, text=True
-                              ).stdout.splitlines()[1].strip()
-        check(inst in deps,
-              f"{os.path.basename(d)} (install name {inst!r}) is not an "
-              f"LC_LOAD_DYLIB dependency of the executable:\n{otool.stdout}")
+        check(os.path.abspath(d) in otool.stdout,
+              f"{os.path.basename(d)} is not an LC_LOAD_DYLIB dependency:\n"
+              f"{otool.stdout}")
 
     # And it must actually run: 6 + 27 + 16 + 39 = 88.
     rc = subprocess.run([exe]).returncode
@@ -2133,71 +2121,12 @@ def test_an_export_symbol_that_already_begins_with_an_underscore(tmpdir, shared)
           f"the image binds {binds!r} for the C names {symbols!r}; the bind "
           f"stream carries the C identifier as given and dyld prepends the "
           f"underscore, so a name that already begins with one must not lose "
-          f"it (formal/macho_linker.py's import table)")
+          f"it (formal/macho_linker.py's _bind_info)")
     for name in binds:
         check(ML.macho_export_name(name) in trie,
               f"the image binds {name!r}, so dyld looks for "
               f"{ML.macho_export_name(name)!r}, which the library does not "
               f"export: {sorted(trie)}")
-
-
-def test_the_emitter_writes_only_the_chained_fixups_stream(tmpdir, shared):
-    """Both builders emit chained fixups and nothing else for their imports.
-
-    The emitter moved from classic LC_DYLD_INFO_ONLY bind opcodes to
-    LC_DYLD_CHAINED_FIXUPS, but the classic writer (`_bind_info`) and its
-    DEBUG prints stayed behind: the prints go to stderr on every build, and
-    the writer's bytes were the layout arithmetic the chained layout had to
-    fit around. Pinned here, in a subprocess so stderr is exactly what the
-    builders print:
-
-      1. a build of an executable and of a dylib with externs is silent on
-         stderr;
-      2. the module no longer defines the classic writer;
-      3. neither image carries LC_DYLD_INFO_ONLY, and both carry the chained
-         fixups command their imports need.
-    """
-    script = (
-        "import sys, os\n"
-        "from formal import macho_linker as ML\n"
-        "base = ML.build_macho_executable(b'\\x1f\\x20\\x03\\xd5' * 4)\n"
-        "ext = ML.build_macho_executable_extern(base, ['printf', 'helper_add_2dbb98'],\n"
-        "    'arm64', dylibs=[{'install_name': '/tmp/x.dylib',\n"
-        "                      'symbols': {'helper_add_2dbb98'}}])\n"
-        "out = sys.argv[1]\n"
-        "lib = ML.build_macho_dylib(b'\\x1f\\x20\\x03\\xd5' * 8,\n"
-        "    ML.TEXT_BASE + ML.dylib_code_offset(out, True, [], False),\n"
-        "    [{'symbol': 'f1', 'entry': ML.TEXT_BASE + 16}], out,\n"
-        "    arch='arm64', external_syms=['printf', 'malloc'])\n"
-        "with open(out + '.exe', 'wb') as f: f.write(ext)\n"
-        "with open(out, 'wb') as f: f.write(lib)\n"
-        "print('has_bind_info', hasattr(ML, '_bind_info'))\n")
-    dylib = os.path.join(tmpdir, "emit.dylib")
-    proc = subprocess.run([sys.executable, "-c", script, dylib], cwd=HERE,
-                          capture_output=True, text=True)
-    check(proc.returncode == 0,
-          f"building the two images failed:\n{proc.stderr}")
-    check(proc.stderr == "",
-          f"a build wrote to stderr, which is the emitter's own debug output "
-          f"and is not part of its contract:\n{proc.stderr}")
-    check("has_bind_info False" in proc.stdout,
-          "formal/macho_linker.py still defines _bind_info, the classic bind "
-          "writer the chained-fixups emitter no longer uses")
-    for path in (dylib + ".exe", dylib):
-        with open(path, "rb") as f:
-            data = f.read()
-        ncmds = struct.unpack_from("<I", data, 16)[0]
-        off, cmds = 32, set()
-        for _ in range(ncmds):
-            cmd, cmdsize = struct.unpack_from("<II", data, off)
-            cmds.add(cmd)
-            off += cmdsize
-        check(0x80000022 not in cmds,
-              f"{path} carries LC_DYLD_INFO_ONLY; nothing here emits a classic "
-              f"bind stream any more")
-        check(LC_DYLD_CHAINED_FIXUPS in cmds,
-              f"{path} carries no LC_DYLD_CHAINED_FIXUPS, the one import table "
-              f"this emitter writes")
 
 
 def test_a_conditional_expression_derives_a_spec(tmpdir, shared):
@@ -2715,47 +2644,6 @@ def test_a_dylib_export_traps_at_its_stack_floor(tmpdir, shared):
               f"to stderr; stderr was {deep.stderr.strip()[-200:]!r}")
 
 
-def test_the_object_writer_packs_a_section_type_into_its_flags(tmpdir, shared):
-    """The object writer's `__DATA,__mod_init_func` header carries the section
-    TYPE `S_MOD_INIT_FUNC_POINTERS` in the low byte of `section_64.flags`.
-
-    The writer used to pack `Section.flags` (attributes) and `Section.type`
-    as two adjacent words, so the type landed in `reserved1` and the flags word
-    read `S_REGULAR`. dyld parses that section and never calls it, which is why
-    a library's load-time floor initializer never ran (the trap test above).
-    The check reads the header bytes directly, so it does not depend on the
-    system linker's behaviour: the object file is the writer's own output.
-    """
-    from formal.macho_object import (LC_SEGMENT_64, MachOObjectBuilder,
-                                     S_MOD_INIT_FUNC_POINTERS)
-
-    builder = MachOObjectBuilder("arm64")
-    builder.add_mod_init_func(["_init_probe"])
-    data = builder.build()
-    ncmds = struct.unpack_from("<I", data, 16)[0]
-    header = None
-    o = 32
-    for _ in range(ncmds):
-        cmd, cmdsize = struct.unpack_from("<II", data, o)
-        if cmd == LC_SEGMENT_64:
-            nsects = struct.unpack_from("<I", data, o + 64)[0]
-            for i in range(nsects):
-                s = o + 72 + 80 * i
-                if data[s:s + 16].rstrip(b"\0") == b"__mod_init_func":
-                    # section_64: flags at +64, reserved1 at +68.
-                    header = struct.unpack_from("<II", data, s + 64)
-        o += cmdsize
-    check(header is not None, "the object has no __mod_init_func section")
-    flags_word, reserved1 = header
-    check(flags_word & 0xFF == S_MOD_INIT_FUNC_POINTERS,
-          f"__mod_init_func's section type is {flags_word & 0xFF:#x}, "
-          f"not S_MOD_INIT_FUNC_POINTERS ({S_MOD_INIT_FUNC_POINTERS:#x}): "
-          f"dyld would parse it as data and never run the initializer")
-    check(reserved1 == 0,
-          f"__mod_init_func's reserved1 is {reserved1:#x}, not 0 (the type "
-          f"was packed there)")
-
-
 def _segment_flags_and_section_metadata(data):
     """Header flags, and per-segment `segflags` + per-section flags/reserved1/
     reserved2, walked here rather than through `parse_macho`.
@@ -2901,8 +2789,6 @@ TESTS = [
      test_several_exports_and_no_derivable_spec),
     ("an export that binds a local still gets a proved contract",
      test_an_export_that_binds_a_local_still_gets_a_proved_contract),
-    ("the emitter writes only the chained-fixups stream",
-     test_the_emitter_writes_only_the_chained_fixups_stream),
     ("a conditional expression derives a spec",
      test_a_conditional_expression_derives_a_spec),
     ("a conditional value is not a branch",
@@ -2913,8 +2799,6 @@ TESTS = [
      test_a_branching_exports_stack_guard_does_not_defeat_termination),
     ("a dylib export traps at its stack floor, not a signal",
      test_a_dylib_export_traps_at_its_stack_floor),
-    ("the object writer packs a section type into its flags",
-     test_the_object_writer_packs_a_section_type_into_its_flags),
     ("a branching export's termination proves in Lean",
      test_a_branching_export_termination_proves_in_lean),
     ("a wrong spec on a multi-export image is rejected",

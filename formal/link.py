@@ -334,15 +334,9 @@ def link_dylib_with_clang(
             # "-Wl,-dead_strip",       # Remove unused code -- DISABLED: breaks entry point symbol resolution
             "-Wl,-exported_symbols_list," + exports_file,
         ])
-        # NOT `-no_pie`. A dylib is never MH_PIE in either form, and dyld slides
-        # it regardless; its code is re-emitted at the __text address this link
-        # measured (`build._text_actual`), not at a fixed one. The flag did
-        # real damage here: with `-no_pie` ld64 places a dylib's `__got` in
-        # `__DATA` instead of `__DATA_CONST` (measured: identical header flags,
-        # identical __TEXT vmaddr 0, the GOT segment alone differs), so a
-        # library that calls out lost the read-only GOT that `ld` gives the
-        # same object (test_formal_dylib.py, "the dylib's mach header flags and
-        # stub/GOT metadata match ld").
+        # Same absolute-address contract as the executable path: the code is
+        # emitted for `TEXT_BASE`/`GLOBALS_VM` with no slide.
+        cmd.append("-Wl,-no_pie")
         if arch == "arm64":
             # ld64 automatically ad-hoc signs every arm64 image it produces,
             # and that signature covers the (random) LC_UUID -- so re-deriving
