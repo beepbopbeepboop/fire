@@ -1370,6 +1370,26 @@ def _exit_status_claims():
 # ceiling sit at 685 while the tree carried 1518 is what this row is. The
 # pay-down itself has moved in NOBODY's favour: `NATIVE_DECIDE_REPLACED` is
 # still 67 and `REPLACEABLE_THEOREMS` is still 0.
+# Every `Char` literal in `lib/`, by file and line, whose prime-vs-literal
+# resolution in `lean_code_regions` is checked by the library-census test.  The
+# literals at Extern.lean:273 and ProofLib.lean:1054 sit inside doc comments;
+# the raw scan cannot tell them from code, so they are pinned too.
+CHAR_LITERAL_RESOLUTION = [
+    "lib/Extern.lean:273 \"'r'\"", "lib/Extern.lean:273 \"'s'\"",
+    "lib/Extern.lean:273 \"'a'\"",
+    "lib/Extern.lean:281 \"'r'\"", "lib/Extern.lean:282 \"'s'\"",
+    "lib/Extern.lean:283 \"'a'\"",
+    "lib/Extern.lean:286 \"'r'\"", "lib/Extern.lean:287 \"'s'\"",
+    "lib/Extern.lean:288 \"'a'\"",
+    "lib/ProofLib.lean:1054 \"'r'\"", "lib/ProofLib.lean:1054 \"'s'\"",
+    "lib/ProofLib.lean:1054 \"'a'\"",
+    "lib/ProofLib.lean:1064 \"'r'\"", "lib/ProofLib.lean:1065 \"'s'\"",
+    "lib/ProofLib.lean:1066 \"'a'\"", "lib/ProofLib.lean:1069 \"'r'\"",
+    "lib/ProofLib.lean:1072 \"'s'\"", "lib/ProofLib.lean:1075 \"'a'\"",
+    "lib/ProofLib.lean:1078 \"'r'\"", "lib/ProofLib.lean:1078 \"'s'\"",
+    "lib/ProofLib.lean:1078 \"'a'\"",
+]
+
 LIBRARY_TRUST = {
     # module    axiom  sorry  axiom_tactic ceiling (see the note above)
     "Contracts": (0, 0, 0, 0),
@@ -1941,28 +1961,40 @@ def test_the_library_trust_counts_are_pinned(tmpdir=None):
               f"count (`exact_decide`, `implemented_by` or `unsafe`); extend "
               f"`AXIOM_TACTICS`/the regexes in formal/admitted.py first")
         check_the_stripper_sees_every_declaration(mod, raw)
-    # A `Char` literal in `lib/`, which is what makes the scanner's
-    # character-literal branch reachable at all.  It is not a ban on the literal;
-    # it is the statement that the branch is UNREACHABLE today, so the rule the
-    # bug fixed (`a `'` after an identifier character is a prime, not an opening
-    # quote`) is the whole of the behaviour there is.  The day somebody writes
-    # `'x'` this fails and the ambiguity has to be thought about rather than
-    # inherited.
-    chared = []
+    # A `Char` literal in `lib/` makes `lean_code_regions`' character-literal
+    # branch reachable, and an apostrophe in an identifier (`fieldTag_inj'`,
+    # forty-odd of them) then has two possible meanings.  The resolution is
+    # Lean's own rule: a `'` immediately after an identifier character is a
+    # prime, and a `'` after a space or an operator opens a literal.  This
+    # check PINS that resolution against the file rather than banning the
+    # literal: every `'X'` in `lib/` is listed by file and line (the ones in
+    # comments are listed too, because the raw scan cannot tell them apart),
+    # and each must be consumed as a literal by the scanner, so its contents
+    # are blanked and the quote that follows it is not read as a prime.  A new
+    # literal, or one that moves, fails here and has to be resolved by hand.
+    seen, unconsumed = [], []
     for mod in sorted(census):
         with open(os.path.join(lib, mod + ".lean"), encoding="utf-8") as f:
-            for i, line in enumerate(f.read().split("\n"), start=1):
-                for m in re.finditer(r"(?<![A-Za-z0-9_'])'(\\.|[^\\'])'", line):
-                    chared.append(f"lib/{mod}.lean:{i} {m.group(0)!r}")
-    check(not chared,
-          "lib/ now contains a `Char` literal, which makes "
-          "`formal/admitted.py::lean_code_regions`'s character-literal branch "
-          "reachable for the first time and gives an apostrophe in an "
-          "identifier (`fieldTag_inj'`, forty-odd of them) two possible "
-          "meanings:\n    " + "\n    ".join(chared)
-          + "\n    The scanner resolves it by requiring the preceding character "
-            "to be a non-identifier, which is Lean's own rule; check the "
-            "resolution against this file before trusting the census again.")
+            raw = f.read()
+        stripped = A.lean_code_regions(raw)
+        for m in re.finditer(r"(?<![A-Za-z0-9_'])'(\\.|[^\\'])'", raw):
+            ln = raw.count("\n", 0, m.start()) + 1
+            seen.append(f"lib/{mod}.lean:{ln} {m.group(0)!r}")
+            # The scanner must have consumed the whole literal, quotes included:
+            # a quote that survives in the stripped text is one it read as a prime.
+            if stripped[m.start():m.end()].strip():
+                unconsumed.append(f"lib/{mod}.lean:{ln} {m.group(0)!r}")
+    check(not unconsumed,
+          "a `Char` literal in `lib/` is not consumed as a literal by "
+          "`formal/admitted.py::lean_code_regions`, so its apostrophe could be "
+          "read as a prime:\n    " + "\n    ".join(unconsumed))
+    check(sorted(seen) == sorted(CHAR_LITERAL_RESOLUTION),
+          "the `Char` literals in `lib/` are not the ones the prime-vs-literal "
+          "resolution was checked against (`CHAR_LITERAL_RESOLUTION`); check the "
+          "new ones by hand before trusting the census again.\n    now:\n      "
+          + "\n      ".join(sorted(seen))
+          + "\n    pinned:\n      "
+          + "\n      ".join(sorted(CHAR_LITERAL_RESOLUTION)))
     # VACUITY, which is the third way a Lean declaration can assert nothing and
     # the only one of the three that a text scan decides.  `formal/lean.py::
     # vacuous_declarations` finds the two shapes it knows: a `def` whose declared

@@ -23,6 +23,29 @@ is green. Then delete this doc in that commit and run
 
 ## Status
 
+**2026-12-10 (work/bug-gate-formal-admitted-3): failures 3 and 4 — fixed.
+Four of the eight are still red: 1, 2, 7, 8. The file's run is now
+PASS=24 FAIL=4.**
+
+- **Failure 4 (FORMAL.md's inventory) — fixed.** FORMAL.md row 8 now says 106
+  across the ten modules the census finds (`asyncio`, `concurrent.futures`,
+  `ctypes`, `heap`, `runtime_helpers`, `sqlite3`, `strings`, `subprocess`,
+  `threading`, `types`), and §7a's table has a row for each of the six new
+  modules with its counts (3, 12, 8, 21, 10, 33). The figures are the census's,
+  read off `formal/admitted.py::counts_by_module()`, not re-typed from a copy.
+- **Failure 3 (Lean `Char` literals) — fixed as a pinned resolution, not a
+  ban.** `lib/` has 22 `'r'`/`'s'`/`'a'` literals (`Extern.lean` 273, 281-283,
+  286-288; `ProofLib.lean` 1054, 1064-1078). Each is blanked by
+  `lean_code_regions` as a literal, so none is read as a prime; the check now
+  pins the list (`CHAR_LITERAL_RESOLUTION` in `test_formal_admitted.py`) and
+  fails on any new or moved literal, or any literal the scanner leaves
+  unconsumed.
+
+Still open, unchanged this round: failure 2 (truth rows for `asyncio`, `heap`,
+`runtime_helpers`, `sqlite3`, `strings`, and the `asyncio` text decision),
+failure 1 (`_SUBPROCESS_VALUE_ABSENT` decision), failures 7-8 (`subprocess`
+image builds; not investigated). The doc stays: the job is not green.
+
 **2026-12-09 (work/bug-gate-formal-admitted): partial, 2 of 8 failures landed.**
 
 Landed:
