@@ -65,20 +65,37 @@ globals()["N"] = "s"
 print(N)
 '''
 
-# A run-time store of a NEW name, of two value kinds, read back by bare name
+# A run-time store of a NEW name, of three value kinds, read back by bare name
 # and enumerated through `globals()`. Before the overflow namespace these
-# aborted the binary with "creating a new module global at run time".
+# aborted the binary with "creating a new module global at run time". It also
+# covers the two paths the module-scope store alone would not reach: a store
+# inside a FUNCTION body (the scan is module-wide, the namespace is the
+# module's), and the read of a name nobody created, which must be CPython's
+# `NameError` -- catchable, with its message -- and not the codegen's
+# placeholder 0.
 OVERFLOW_PROGRAM = r'''
 N = 1
 for k in ["alpha"]:
     globals()[k] = 5
 for k in ["beta"]:
     globals()[k] = "text"
+
+
+def setup():
+    for name in ["gamma"]:
+        globals()[name] = 2.5
+
+
+setup()
 print(N)
 print(alpha + 1)
 print(beta)
-print(alpha, beta)
-print(sorted(name for name in globals() if name in ("N", "alpha", "beta")))
+print(alpha, beta, gamma)
+print(sorted(name for name in globals() if name in ("N", "alpha", "beta", "gamma")))
+try:
+    print(absent_name)
+except NameError as e:
+    print("NameError:", str(e))
 '''
 
 # The same run-time creation in an IMPORTED module: the helper stores a new
