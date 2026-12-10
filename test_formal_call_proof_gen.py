@@ -1862,12 +1862,12 @@ the text; it does not find out whether any word can arrive there.  So:
         """
         import formal.arm64_proof_gen as G
         cases = [
-            ("add x0, sp, w1, sxtw", "ADD extended",
-             "option=110 (SXTW), imm3=0"),
-            ("sub x0, sp, w2, sxtw #2", "SUB extended",
-             "option=110 (SXTW), imm3=2"),
-            ("add sp, x1, w2, sxtb", "ADD extended",
-             "option=100 (SXTB), imm3=0"),
+            ("add w0, w1, w2, sxtb", "ADD extended",
+             "32-bit, option=100 (SXTB), imm3=0"),
+            ("sub w0, w1, w2, sxtw #2", "SUB extended",
+             "32-bit, option=110 (SXTW), imm3=2"),
+            ("add w0, w1, w2, sxth", "ADD extended",
+             "32-bit, option=101 (SXTH), imm3=0"),
         ]
         for form, want_name, want_decode in cases:
             with self.subTest(form=form):
@@ -1931,6 +1931,75 @@ the text; it does not find out whether any word can arrive there.  So:
                         "subs": 0xeb200000}[op]
                 opt_bits = {"uxtb": 0, "uxth": 1, "uxtw": 2}[opt]
                 word = base | (opt_bits << 13) | (5 << 10) | (2 << 16) | (1 << 5)
+                with self.subTest(form=f"{op} {opt} #5 (0x{word:08x})"):
+                    self.assertIsNone(
+                        G._step_branch_index(word),
+                        f"imm3=5 word 0x{word:08x} is claimed by a row")
+                    name, why = G._unmodelled_instruction(word)
+                    self.assertIsNotNone(name)
+                    self.assertIn("imm3=5", why)
+
+    def test_extend_signed_options_are_modelled(self):
+        """SXTB/SXTH/SXTW/SXTX (64-bit, imm3 0..4) are rows 92-94; imm3 > 4 refused.
+
+        Part 3 of the extended-register census.  Option 100/101/110/111 used to
+        be refused for every op; they now decode to one row per op (ADD 92, SUB
+        93, SUBS 94) whose mask `0xffe08000` fixes option bit 15 to 1, so
+        options 100-111 are claimed.  Rows 86-91 claim 011 / 000-010 first, so
+        these rows only ever see 100-111, and 011 is unchanged.
+
+        The right-hand side is the SIGN-extension of `Rm`'s low 8/16/32 bits
+        (SXTX is the full 64-bit value) then the shift by imm3, via
+        `arm64_ext_signed`; `Rd = 31` on ADD/SUB writes SP, and on SUBS/CMP is
+        the zero register, as rows 86-88 do.
+
+        `clang` refuses `#5` on an extend, so the imm3=5 words are built from
+        the row's own signed base and must be refused by name.
+        """
+        import formal.arm64_proof_gen as G
+        rows = {"add": 92, "sub": 93, "subs": 94}
+        opts = {"sxtb": 4, "sxth": 5, "sxtw": 6, "sxtx": 7}
+        src = {"sxtb": "w2", "sxth": "w2", "sxtw": "w2", "sxtx": "x2"}
+        for op, idx in rows.items():
+            for opt, opt_val in opts.items():
+                for imm3 in range(5):
+                    suffix = f" #{imm3}"
+                    form = f"{op} x0, x1, {src[opt]}, {opt}{suffix}"
+                    with self.subTest(form=form):
+                        word = _assembler_word(form)
+                        self.assertIsNotNone(word, f"clang refuses `{form}`")
+                        self.assertEqual(
+                            G._step_branch_index(word), idx,
+                            f"`{form}` (0x{word:08x}) is not claimed by row {idx}")
+                        rhs = G._step_rhs(word, idx)
+                        self.assertIsNotNone(rhs, f"`{form}`: _step_rhs is None")
+                        self.assertIn(
+                            f"arm64_ext_signed 2 {opt_val} s", rhs,
+                            f"`{form}`: rhs does not sign-extend Rm's low bits "
+                            f"through arm64_ext_signed: {rhs}")
+                        self.assertIn(f"<<< UInt64.ofNat {imm3}", rhs)
+                # Rd = 31 on ADD/SUB is SP; on SUBS/CMP it is the zero register.
+                if op in ("add", "sub"):
+                    with self.subTest(form=f"{op} sp, x1, {src[opt]}, {opt}"):
+                        word = _assembler_word(f"{op} sp, x1, {src[opt]}, {opt}")
+                        self.assertIsNotNone(word)
+                        self.assertIn("with sp :=", G._step_rhs(word, idx))
+                else:
+                    # SUBS/CMP with Rd = 31 is the zero register. clang does
+                    # not assemble SUBS with Rd = SP in this class, so build
+                    # the word from the row's base (the encoding the
+                    # architecture defines) and check the RHS.
+                    word = 0xeb208000 | (opt_val << 13) | 31 | (2 << 16) | (1 << 5)
+                    with self.subTest(
+                            form=f"subs sp, x1, {src[opt]}, {opt} (0x{word:08x})"):
+                        self.assertEqual(G._step_branch_index(word), idx)
+                        rhs = G._step_rhs(word, idx)
+                        self.assertNotIn("with sp :=", rhs)
+                        self.assertIn("arm64_set_reg 31", rhs)
+                # imm3 = 5: built from the row's signed base (clang refuses it).
+                base = {"add": 0x8b208000, "sub": 0xcb208000,
+                        "subs": 0xeb208000}[op]
+                word = base | (opt_val << 13) | (5 << 10) | (2 << 16) | (1 << 5)
                 with self.subTest(form=f"{op} {opt} #5 (0x{word:08x})"):
                     self.assertIsNone(
                         G._step_branch_index(word),
@@ -2279,8 +2348,9 @@ the text; it does not find out whether any word can arrive there.  So:
                 self.assertEqual(
                     idx, form[1],
                     f"`{form[0]}` assembles to 0x{word:08x}, expected row {form[1]} but got {idx}")
-        # Signed extend options remain unmodelled and named
-        word = _assembler_word("add x0, sp, w1, sxtw")
+        # 32-bit extend forms remain unmodelled and named (the 64-bit signed
+        # options are modelled now; the 32-bit forms are not)
+        word = _assembler_word("add w0, w1, w2, sxtw")
         self.assertIsNotNone(word)
         self.assertIsNone(G._step_branch_index(word))
         name, why = G._unmodelled_instruction(word)
@@ -2299,12 +2369,12 @@ the text; it does not find out whether any word can arrive there.  So:
         """
         import formal.arm64_proof_gen as G
         cases = [
-            ("add x0, sp, w1, sxtw", "ADD extended",
-             "option=110 (SXTW), imm3=0"),
-            ("sub x0, sp, w2, sxtw #2", "SUB extended",
-             "option=110 (SXTW), imm3=2"),
-            ("add sp, x1, w2, sxtb", "ADD extended",
-             "option=100 (SXTB), imm3=0"),
+            ("add w0, w1, w2, sxtb", "ADD extended",
+             "32-bit, option=100 (SXTB), imm3=0"),
+            ("sub w0, w1, w2, sxtw #2", "SUB extended",
+             "32-bit, option=110 (SXTW), imm3=2"),
+            ("add w0, w1, w2, sxth", "ADD extended",
+             "32-bit, option=101 (SXTH), imm3=0"),
         ]
         for form, want_name, want_decode in cases:
             with self.subTest(form=form):
@@ -12231,11 +12301,13 @@ class TestExtendOptionCensus(unittest.TestCase):
     def test_all_options_all_ops_64bit(self):
         """Every option 0-7 × add/sub/subs at 64-bit width is in the census.
 
-        Options 000-011 are modelled (UXTB/UXTH/UXTW on rows 89-91, UXTX on
-        86-88); the signed options 100-111 are refused and named.
+        Options 000-111 are modelled at 64-bit (UXTX on 86-88, unsigned
+        UXTB/UXTH/UXTW on 89-91, signed SXTB/SXTH/SXTW/SXTX on 92-94); the
+        32-bit forms are refused and named.
         """
         G = self._import_gen()
         unsigned_rows = {"add": 89, "sub": 90, "subs": 91}
+        signed_rows = {"add": 92, "sub": 93, "subs": 94}
         for op, (model_idx, _name) in self._OP_META.items():
             for opt_name, opt_val, srcw in self._OPTIONS:
                 form = f"{op} x0, x1, {srcw}2, {opt_name}"
@@ -12244,7 +12316,7 @@ class TestExtendOptionCensus(unittest.TestCase):
                 elif opt_val <= 0x2:
                     self._assert_modelled(G, form, unsigned_rows[op])
                 else:
-                    self._assert_refused(G, form, _name)
+                    self._assert_modelled(G, form, signed_rows[op])
 
     def test_uxtx_imm3_0_to_4_modelled(self):
         """64-bit UXTX imm3 0-4 → rows 86/87/88 with non-None _step_rhs."""
@@ -12263,11 +12335,14 @@ class TestExtendOptionCensus(unittest.TestCase):
             self._assert_refused(G, form, _name)
 
     def test_one_imm3_gt0_non_uxtx_per_op_refused(self):
-        """One imm3>0 signed-option spelling per op is refused (not dropped)."""
+        """One imm3>0 32-bit signed-option spelling per op is refused (not dropped).
+
+        The 64-bit signed options are modelled now; the 32-bit forms are not,
+        so the still-refused imm3>0 spelling is 32-bit.
+        """
         G = self._import_gen()
-        # sxtw with #1 is a representative imm3>0 signed (unmodelled) spelling
         for op, (_model_idx, _name) in self._OP_META.items():
-            form = f"{op} x0, x1, w2, sxtw #1"
+            form = f"{op} w0, w1, w2, sxtw #1"
             self._assert_refused(G, form, _name)
 
     def test_handcrafted_uxtx_imm3_7_claimed_caveat(self):
@@ -12306,9 +12381,9 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
 
     # (spelling, expected `name`, option name, imm3, sf)
     CASES = (
-        ("add x0, x1, w2, sxtw", "ADD extended", "SXTW", 0, 1),
-        ("sub x0, x1, x2, sxtx #4", "SUB extended", "SXTX", 4, 1),
-        ("cmp x1, x2, sxtx", "SUBS/CMP extended", "SXTX", 0, 1),
+        ("add w0, w1, w2, sxtw", "ADD extended", "SXTW", 0, 0),
+        ("sub w0, w1, w2, sxtb #4", "SUB extended", "SXTB", 4, 0),
+        ("subs w0, w1, w2, sxth", "SUBS/CMP extended", "SXTH", 0, 0),
         # ADDS sets S (bit 29) but not op (bit 30): it is NOT the SUBS/CMP row.
         ("adds x0, sp, w1, uxtb", "ADDS extended", "UXTB", 0, 1),
         ("add w0, w1, w2, uxtx", "ADD extended", "UXTX", 0, 0),

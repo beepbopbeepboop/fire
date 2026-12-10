@@ -2244,8 +2244,10 @@ in the add/subtract extended-register class is modelled for the UXTX option
 unsigned options UXTB/UXTH/UXTW (`option=000/001/010`, `imm3 <= 4`) by branches
 89-91 (mask `0xffe08000`), so words such as `add x0, sp, x16`, `sub x0, sp, x16`,
 `cmp sp, x16`, and `add x0, sp, w16, uxtw` are decoded and stepped with `Rn`
-read as SP.  The signed options (SXTB/SXTH/SXTW/SXTX) and the 32-bit forms in
-that class remain outside the model and are refused rather than mis-read;
+read as SP.  The SIGNED options (SXTB/SXTH/SXTW/SXTX) are modelled by
+branches 92-94 (mask 0xffe08000, option bit 15 = 1) alongside the unsigned
+options; only the 32-bit forms in that class remain outside the model and are
+refused rather than mis-read;
 `bugs/hard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
 
 The 7 spellings this replaces were `if rn = 31 then s.sp else arm64_reg rn s`
@@ -2263,6 +2265,15 @@ the shift by imm3 is applied by the caller. -/
 def arm64_ext_unsigned (i opt : Nat) (s : Arm64State) : UInt64 :=
   let v := arm64_reg i s
   if opt = 0 then v &&& 0xff else if opt = 1 then v &&& 0xffff else v &&& 0xffffffff
+
+/-- The extended-register operand for the SIGNED options of the add/subtract
+extended-register class: option 100 (SXTB), 101 (SXTH), 110 (SXTW) sign-extend
+`Rm`'s low 8, 16 or 32 bits to 64, and 111 (SXTX) is the full 64-bit value.
+Only those four are modelled (rows 92-94); the shift by imm3 is applied by the
+caller. -/
+def arm64_ext_signed (i opt : Nat) (s : Arm64State) : UInt64 :=
+  let v := arm64_reg i s
+  if opt = 0 then t8s v else if opt = 1 then t16s v else if opt = 2 then t32s v else v
 
 /-- The 31 case, which is the definition: `arm64_reg_or_sp 31 s` IS `s.sp`. -/
 @[simp] theorem arm64_reg_or_sp_31 (s : Arm64State) :
@@ -3559,6 +3570,40 @@ def arm64_step (s : Arm64State) (code : Nat → UInt8) : Option Arm64State :=
     if imm3 > 4 then none else
     let a := arm64_reg_or_sp rn s
     let b := arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3
+    some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
+  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, SXTB|SXTH|SXTW|SXTX #imm3 (rows 92-94,
+  -- 64-bit): mask 0xffe08000 fixes option bit 15 to 1, so options 100-111 are
+  -- claimed here, and 000-011 / 011 are claimed by 89-91 / 86-88 first.
+  -- `Rm`'s low 8/16/32 bits are sign-extended, then shifted by imm3; imm3 > 4
+  -- is an unallocated encoding and is refused (`none`), matching
+  -- `_step_branch_index` on the Python side.
+  else if (insn &&& 0xffe08000) = 0x8b208000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := arm64_reg_or_sp rn s + (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0xcb208000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := arm64_reg_or_sp rn s - (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0xeb208000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let a := arm64_reg_or_sp rn s
+    let b := arm64_ext_signed rm opt s <<< UInt64.ofNat imm3
     some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
   else
     none
