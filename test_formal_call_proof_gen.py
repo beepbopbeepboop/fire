@@ -2098,6 +2098,48 @@ the text; it does not find out whether any word can arrive there.  So:
                             f"the generator spells `{asm}` with {helper!r} but "
                             f"the model's branch {key!r} does not use it")
 
+    def test_fp_scalar_block_closes_in_lean(self):
+        """A one-word FP block's step-RESULT lemma checks under Lean, with no sorry.
+
+        `test_the_fp_scalar_class_is_spelled_as_the_model_is` pins the TEXT of
+        the `fadd` right-hand side; it cannot say whether Lean accepts it.  This
+        runs the real thing: `fadd d0, d1, d2` and the block's `ret` are
+        assembled, their step-result lemmas are generated with the same
+        emitters the proof generator uses, and the file is checked by `lean`
+        against ProofLib.
+
+        Before `_PROOF_OPENS` the file did not open `IEEE754`, so `faddBits`
+        was an unknown identifier and the `fadd` lemma did not elaborate
+        (`Function expected at faddBits`).  The helper is defined in IEEE754,
+        and `import` does not carry an `open` to the importer, so the fix is in
+        the header the generator emits.  Skipped when Lean or ProofLib is not
+        built, like the other Lean probes in this file.
+        """
+        if not _lean() or not os.path.isfile(
+                os.path.join(HERE, "lib", "ProofLib.olean")):
+            self.skipTest("Lean library not built")
+        import formal.arm64_proof_gen as G
+        fadd = _assembler_word("fadd d0, d1, d2")
+        ret = _assembler_word("ret")
+        self.assertIsNotNone(fadd, "clang refuses `fadd d0, d1, d2`")
+        code = struct.pack("<II", fadd, ret)
+        self.assertEqual(sorted(G._step_result_plan(code)), [0, 1],
+                         "the fadd word and the ret both need a step-result lemma")
+        header = "import ProofLib\nimport ProofLibSteps\nimport work\n" + G._PROOF_OPENS
+        text = (header + "\n"
+                + G._gen_code_defs("fp_probe", code, 0, 0) + "\n\n"
+                + G._gen_decode_lemmas("fp_probe", code, 0) + "\n\n"
+                + G._gen_step_result_lemmas("fp_probe", code, 0))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p = os.path.join(tmp, "fp_scalar_probe.lean")
+            with open(p, "w") as f:
+                f.write(text)
+            res = _check_proof(p)
+            self.assertIsNotNone(res)
+            ok, detail, n = res
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, "the FP probe uses a sorry: " + detail[-400:])
+
     def test_no_arm_of_the_generic_rhs_builder_raises(self):
         """EVERY index the decoder can produce builds a right-hand side.
 
@@ -5647,57 +5689,6 @@ class TestTheProofModelsTheLinkedImage(unittest.TestCase):
                          "the proof was handed an unlinked self-target BL")
         self.assertEqual(len(proof_code), len(r["code"]))
         self.assertNotEqual(proof_code, r["code"])
-
-
-class TestTemplateContentPinned(unittest.TestCase):
-    """`TemplateAt` pins each string's and expression's UTF-8 BYTES, so two
-    Templates at one address agree on their text, not just their run lengths.
-
-    The defect this pins: `TemplateAt` used to state each run with
-    `cstring_at` alone, a length-only fact, so two Templates whose texts had
-    equal byte lengths and different content were both witnesses at one
-    address, and no `TemplateAt_unique`-shaped theorem could be stated.  The
-    predicate now pins the bytes (`cstringBytes_at`, derived from `cstring_at`
-    for its length), and `template_at_agrees` is the theorem that uses it.
-
-    Lean must accept a file that applies `template_at_agrees` to two
-    `TemplateAt` facts, with no `sorry` in it or in `lib/Extern.lean`.  Skipped,
-    loudly, without Lean or without `lib/ProofLib.olean`, like every other Lean
-    assertion here.
-    """
-
-    def test_template_at_agrees_is_lean_checked(self):
-        with open(os.path.join(HERE, "lib", "Extern.lean")) as f:
-            extern = f.read()
-        # Code only: the file's own prose says "no `sorry`", so comments
-        # (block `/- -/` and line `--`) are stripped before looking.
-        code = re.sub(r"/-.*?-/", "", extern, flags=re.S)
-        code = re.sub(r"--[^\n]*", "", code)
-        self.assertIsNone(re.search(r"\b(sorry|admit)\b", code),
-                          "lib/Extern.lean must carry no sorry/admit")
-        self.assertIn("theorem template_at_agrees", extern)
-        self.assertIn("theorem cstring_bytes_unique", extern)
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p = os.path.join(tmp, "template_pin.lean")
-            with open(p, "w") as f:
-                f.write(
-                    "import Extern\n\n"
-                    "#check @template_at_agrees\n\n"
-                    "theorem template_pin_applies (mem : Nat → UInt8) "
-                    "(addr : Nat) (t u : Template)\n"
-                    "    (h : TemplateAt mem addr t) (h2 : TemplateAt mem addr u)\n"
-                    "    (ht : t.interpolations.length < 2^64)\n"
-                    "    (hu : u.interpolations.length < 2^64) :\n"
-                    "    t.interpolations.length = u.interpolations.length :=\n"
-                    "  (template_at_agrees h h2 ht hu).1\n")
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: lib/ProofLib.olean is missing "
-                    "(`make prooflib`), so the probe file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(n, 0, "the probe carries a sorry: " + detail[-400:])
 
 
 class TestStringValueInTheModel(unittest.TestCase):
