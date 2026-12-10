@@ -11699,16 +11699,44 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
                       + encode_ret()                 # 0x100c
                       + encode_ret())                # 0x1010
 
-    def test_a_halt_on_a_condition_free_path_is_reached(self):
+    def _merge_code(self):
+        # 0x1000 CBZ x0 -> 0x1008 (source conditional)
+        # 0x1004 B -> 0x100c        (fall-through arm, joins the merge)
+        # 0x1008 NOP               (taken arm, falls to the merge)
+        # 0x100c BL -> 0x9000      (the halt AFTER the merge: both arms reach it)
+        from formal.arm64 import encode_cbz_xn, encode_b, encode_bl
+        nop = (0xd503201f).to_bytes(4, "little")
+        return 0x1000, (encode_cbz_xn(0x8, 0) + encode_b(0x2) + nop
+                        + encode_bl((0x9000 - 0x100c) // 4))
+
+    def test_a_halt_on_one_arm_only_is_not_reached(self):
+        # RENAMED from test_a_halt_on_a_condition_free_path_is_reached: the
+        # halt 0x1004 is on the 0x1000 fall-through, but the 0x1008 arm returns
+        # via RET and bypasses it, so it is NOT reached on every path.  The
+        # post-dominator premise correctly refuses it.  (The old assertion was
+        # True under the MAY walk, which is what this doc replaces.)
         import formal.arm64_proof_gen as G
         base, code = self._code()
-        self.assertTrue(
+        self.assertFalse(
             G._reached_without_a_condition(
                 code, base, base, base + 0x14, base + 0x4,
                 cond_branches={base + 0x8}),
-            "the halt at 0x1004 is on the entry branch's condition-free "
-            "fall-through, but the walk refused it because a source "
-            "conditional (0x1008) is reachable on the other edge")
+            "the halt at 0x1004 is on one arm; the 0x1008 arm returns via "
+            "RET and bypasses it, so it is not reached on every input")
+
+    def test_a_halt_after_a_merge_is_reached(self):
+        # The fix: a halt AFTER an if/else merge is reached by BOTH arms, so it
+        # is reached on every input and must NOT be refused.  The old MAY walk
+        # refused it because no path crossed NO source conditional; the
+        # post-dominator sees that both arms reach the halt.
+        import formal.arm64_proof_gen as G
+        base, code = self._merge_code()
+        self.assertTrue(
+            G._reached_without_a_condition(
+                code, base, base, base + 0x14, base + 0xc,
+                cond_branches={base}),
+            "the halt at 0x100c is after an if/else merge: both arms reach "
+            "it, so it is reached on every input (the false refusal is gone)")
 
     def test_a_halt_behind_the_source_conditional_is_not_reached(self):
         import formal.arm64_proof_gen as G
@@ -11717,9 +11745,9 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
             G._reached_without_a_condition(
                 code, base, base, base + 0x14, base + 0xc,
                 cond_branches={base + 0x8}),
-            "the halt at 0x100c is on the fall-through of the source "
-            "conditional at 0x1008, so the premise is about the data and the "
-            "walk must refuse it")
+            "the block at 0x100c is bypassed by the 0x1004 halt on the "
+            "0x1000 fall-through, so it is not reached on every input and "
+            "the post-dominator premise refuses it")
 
 
 class TestTheMustSelectionsAreTheEdgesEveryPathCrosses(unittest.TestCase):
