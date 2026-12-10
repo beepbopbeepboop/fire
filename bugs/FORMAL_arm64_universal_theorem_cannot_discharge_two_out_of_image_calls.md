@@ -1,7 +1,7 @@
 # FORMAL: the universal theorem cannot discharge TWO out-of-image calls — one halt address
 
 Filed 2026-12-09 while landing the PEP 750 t-string proof model
-(`bugs/FORMAL_PEP750_tstring_proof_model.md`). That bug's Done-when program
+(`bugs/hard/FORMAL_PEP750_tstring_proof_model.md`). That bug's Done-when program
 (`def main(n) -> Int: t = t"n={n}"; return 0`) makes TWO out-of-image calls
 (`mojo_interpolation_new` then `mojo_template_new`), so it cannot get an
 arm64 proof on this tree — and the blocker is not t-string-specific: it is
