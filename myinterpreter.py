@@ -8229,19 +8229,8 @@ class Interpreter:
             if isinstance(d, str):
                 if d in self._COMPILE_TIME_DECORATORS:
                     continue
-                # `@deco` -- the decorator is the name's value. A DOTTED name
-                # (`@mod.deco`) is stored as ONE string, so it is an attribute
-                # of the root binding and not a variable with a dot in its
-                # name: evaluating `IdentExpr("mod.deco")` raised
-                # `name 'mod.deco' is not defined` for every module-qualified
-                # decorator, on the engine that is the oracle for the compiled
-                # path. Same nested IdentExpr/MemberExpr the parser builds for
-                # a dotted name in `_dotted_name_expr`.
-                _dparts = d.split('.')
-                _dexpr = N.IdentExpr(name=_dparts[0])
-                for _dp in _dparts[1:]:
-                    _dexpr = N.MemberExpr(obj=_dexpr, member=_dp)
-                decorator = self.eval_expr(_dexpr)
+                # `@deco` -- the decorator is the name's value.
+                decorator = self.eval_expr(N.IdentExpr(name=d))
             elif isinstance(d, N.CallExpr):
                 # `@deco(x, k=1)` is `@deco(x, k=1)` applied to f, i.e. TWO
                 # evaluations: the CallExpr produces the decorator (calling

@@ -1,5 +1,3 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part3
-
 # FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg`
 
 ## Goal

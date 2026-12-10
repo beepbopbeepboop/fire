@@ -18,12 +18,11 @@
 # (a pre-existing divergence outside this fix), so the rows print a fixed
 # marker and the error CLASS is what is being compared.
 #
-# range(2**100) IS here now: a range value is lazy (a MojoRange carrying
-# start/stop/step), so r[0]/r[1] answer exactly like CPython's lazy range and
-# a CPython diff is valid. The one refusal that stays is the operation that
-# must materialize the range -- list(range(2**100)) -- which raises CPython's
-# own OverflowError (the error CPython prints for the same source), so the row
-# pins the lazy answer and the materialization refusal together.
+# range(2**100) is deliberately NOT here: the fix lands the documented REFUSAL
+# semantics (a catchable OverflowError at the materialization site), which is
+# CPython's error for `list(range(2**100))` but not for the lazy `range(...)`
+# itself, so a CPython-diff row on the same source would report WRONG by
+# construction. test_gimple_runner pins that shape as a fixed answer.
 
 
 def main():
@@ -59,18 +58,6 @@ def main():
         print(int(float("nan")))
     except ValueError:
         print("nan ValueError")
-    r = range(2 ** 100)
-    print(r[0], r[1])
-    print(range(2 ** 100, 2 ** 100 + 5)[0])
-    try:
-        print(len(r))
-    except OverflowError:
-        print("huge range OverflowError")
-    try:
-        list(range(2 ** 100))
-    except OverflowError:
-        print("materialize OverflowError")
-    print(list(range(2 ** 100, 2 ** 100 + 3)))
 
 
 main()
