@@ -2679,27 +2679,29 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     # S3 (bugs/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
-    ctype = _adopt_solver_refinement(gen, bare_name, qualifier, ctype)
+    ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype)
     store[key] = ctype
     return ctype
 
 
-def _adopt_solver_refinement(gen, bare_name: str, qualifier: str, measured: str) -> str:
+def _adopt_solver_refinement(gen, solver_name: str, label: str, measured: str) -> str:
     """The solver's return ctype for an unannotated definer when it refines the
     measured boxed word (`_return_disagreement` == 'refined'), else `measured`.
-    The ledger gets one `adopted` line per function."""
+
+    `solver_name` is the solver's key for the definition: `f` for a free function,
+    `Cls.m` for a method (the closure keys methods that way, `summary.func_key`).
+    `label` is the spelling the ledger's `adopted` line uses. One line per function."""
     sol = getattr(gen, '_tsolve', None)
     if sol is None or not gen._current_filename:
         return measured
     path = os.path.abspath(gen._current_filename)
-    if not sol.knows(path, bare_name) or sol.is_annotated(path, bare_name):
+    if not sol.knows(path, solver_name) or sol.is_annotated(path, solver_name):
         return measured
-    solver = sol.ret_ctype(gen, path, bare_name)
+    solver = sol.ret_ctype(gen, path, solver_name)
     if not solver or _return_disagreement(solver, measured) != 'refined':
         return measured
-    _tsolve_log(gen, 'adopted:' + qualifier + '.' + bare_name,
-                'adopted ' + qualifier + '.' + bare_name + ' solver=' + solver
-                + ' measured=' + measured)
+    _tsolve_log(gen, 'adopted:' + label,
+                'adopted ' + label + ' solver=' + solver + ' measured=' + measured)
     return solver
 
 
@@ -6777,6 +6779,12 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         gen.var_types = _saved_lv
         if gimple_ctypes.TypeLattice.is_void(ret_type):
             ret_type = 'void'
+        # S3 (bugs/GIR_type_solver.md): the same adoption a free function gets,
+        # for a method the solver keys `Cls.m`. An overload set keeps its measured
+        # answer (only the canonical overload is the bare name's own).
+        if not overload_id:
+            _mkey_s = f"{_as_str(struct_name)}.{_as_str(node.name)}"
+            ret_type = _adopt_solver_refinement(gen, _mkey_s, _mkey_s, ret_type)
 
     gen.func_ret_type = ret_type
     gen.current_func_ret_ann = (

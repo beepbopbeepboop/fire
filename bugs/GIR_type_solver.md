@@ -594,3 +594,16 @@ until then each stage has its own acceptance, in order:
     refines `dyn` to the type Python produces, so the closure ledger should shed `erased`
     rows the same way; S3's remaining work is unchanged (the `erased` adoption to the boxed
     word, deleting the four `_gmp_infer_return_types*` passes).
+- 2026-12-09 (S3, methods): the adoption reaches methods. `emit_funcs._gen_struct_method` (the definition of an
+  UNANNOTATED, non-overloaded method) now calls `_adopt_solver_refinement` under the solver's `Cls.m` key, so a method
+  whose backend-measured return is the boxed word takes the solver's `char *`/`_Bool` like a free function does. The
+  helper takes the solver's key and a ledger label separately (`solver_name`, `label`) instead of assuming a free name.
+  Probe: `class Cache` with `where(self, key): return self.path if key else None` builds, prints what CPython prints,
+  and the ledger has `adopted Cache.where solver=char * measured=int64_t`. Test: `test_tsolve.py::MethodAdoption`
+  (build + run + ledger line). Limits: the test checks the ledger, not the emitted C, because the pre-fix binary
+  prints the same output (the boxed word still prints correctly at this call site). Overloaded methods keep the measured
+  answer. The prototype is taken from the same inference pass, so this is verified only by the probe build, not by the
+  closure; the self-host `bootstrap-verify` byte-identity run has not been done for this change. The 2 REFINED rows
+  of the corpus report that were methods (`BinaryTree._insert`) should now be adopted: re-run
+  `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` to confirm (not run here: a corpus sweep is the integrator's).
+  Remaining S3: the `erased` rows, and deleting the four `_gmp_infer_return_types*` passes.

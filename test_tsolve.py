@@ -1110,7 +1110,7 @@ class AdoptRefinement(unittest.TestCase):
     def _adopt(self, answer, measured, annotated=False):
         from mojo.backend_gimple import emit_funcs
         gen = self._Gen(self._Sol(answer, annotated))
-        return emit_funcs._adopt_solver_refinement(gen, 'f', 'm', measured), gen._tsolve_ledger
+        return emit_funcs._adopt_solver_refinement(gen, 'f', 'm.f', measured), gen._tsolve_ledger
 
     def test_pointer_refines_boxed_word(self):
         got, ledger = self._adopt('char *', 'int64_t')
@@ -1128,6 +1128,49 @@ class AdoptRefinement(unittest.TestCase):
     def test_annotated_and_unsolved_keep_measured(self):
         self.assertEqual(self._adopt('char *', 'int64_t', annotated=True)[0], 'int64_t')
         self.assertEqual(self._adopt(None, 'int64_t')[0], 'int64_t')
+
+
+class MethodAdoption(unittest.TestCase):
+    """S3 for methods: a `refined` method return is taken from the solver, as a
+    free function's already is (`emit_funcs._gen_struct_method`). Built and run
+    through `fire.py build`, the way test_import_cycle_sigs.py does it.
+
+    `Cache.where` returns `self.path` (a `str` field) or `None`. The solver answers
+    `char *`; the backend's own inference boxes it to `int64_t`. Before the fix no
+    `adopted Cache.where` ledger line exists: the backend kept the boxed word."""
+
+    SOURCE = ('class Cache:\n'
+              '    def __init__(self, path):\n'
+              '        self.path = path\n'
+              '    def where(self, key):\n'
+              '        return self.path if key else None\n'
+              'def main():\n'
+              '    c = Cache("p")\n'
+              '    print(c.where(1))\n'
+              '    print(c.where(0))\n'
+              'main()\n')
+
+    def test_refined_method_return_is_adopted_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'main.py')
+            with open(src, 'w') as f:
+                f.write(self.SOURCE)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted Cache.where solver=char * measured=int64_t', lines)
 
 
 def main():
