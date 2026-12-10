@@ -1250,6 +1250,94 @@ class MethodAdoption(unittest.TestCase):
         self.assertIn('adopted Cache.where solver=char * measured=int64_t', lines)
 
 
+class ErasedAdoption(unittest.TestCase):
+    """S3 `erased`: a free function the solver answers `dyn` returns the tagged word.
+
+    `make_adder` returns a closure (the backend measures `MojoBoundMethod *`); the
+    solver's answer is the honest join `dyn`. It is reached through an import cycle,
+    where the solver's early decision froze the word for the back-edge. Before the
+    fix the definer kept its pointer and the ledger read `weak a.make_adder
+    early=int64_t measured=MojoBoundMethod *` (the solver lost a pointer the backend
+    knew, which the ledger treats as a miscompile risk). After it, the definer and the
+    early freeze both return the word, the return arm is boxed, and the ledger reads
+    `adopted a.make_adder solver=dyn`, with no `weak` line and the output matching
+    python.
+    """
+
+    FILES = {
+        'main.py': 'import a\nprint(a.run())\n',
+        'a.py': ('import b\n'
+                 'def make_adder(n):\n'
+                 '    def add(x):\n'
+                 '        return x + n\n'
+                 '    return add\n'
+                 'def run():\n'
+                 '    return b.use()\n'),
+        'b.py': ('import a\n'
+                 'def use():\n'
+                 '    add2 = a.make_adder(2)\n'
+                 '    return str(add2(3))\n'),
+    }
+
+    def test_erased_return_is_adopted_in_a_cycle_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in self.FILES.items():
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write(text)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            self.assertEqual(got.returncode, 0)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted a.make_adder solver=dyn measured=MojoBoundMethod *', lines)
+        self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
+
+    def test_only_a_free_function_is_erased(self):
+        # A method keeps its measured pointer: its call sites are not keyed by bare name
+        # (`_ret_may_hold_mixed`), so a word return would not be unboxed at them.
+        from mojo.backend_gimple import emit_funcs
+
+        class _Ty:
+            kind = 'dyn'
+
+        class _Sol:
+            def knows(self, path, name):
+                return True
+            def is_annotated(self, path, name):
+                return False
+            def ret_sty(self, path, name):
+                return _Ty()
+            def ret_ctype(self, gen, path, name):
+                return 'int64_t'
+
+        class _Gen:
+            _tsolve = _Sol()
+            _current_filename = '/tmp/m.py'
+            _tsolve_logged = {}
+            _tsolve_ledger = []
+            _mixed_return_bodies = set()
+
+        gen = _Gen()
+        body = []
+        got = emit_funcs._adopt_solver_refinement(gen, 'f', 'm.f', 'MojoBoundMethod *')
+        self.assertEqual(got, 'MojoBoundMethod *')
+        self.assertEqual(gen._mixed_return_bodies, set())
+        got = emit_funcs._adopt_solver_refinement(gen, 'f', 'm.f', 'MojoBoundMethod *', body=body)
+        self.assertEqual(got, 'int64_t')
+        self.assertIn(emit_funcs.gimple_exprtypes._nid(body), gen._mixed_return_bodies)
+
+
 def main():
     # Auto-discovery, not a hand-kept class list: a list silently skips a newly
     # added class (the script run then passes while its tests never ran).

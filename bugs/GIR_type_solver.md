@@ -655,3 +655,31 @@ until then each stage has its own acceptance, in order:
       byte-identical). The closure's erased rows (76) move with it and need `stage1/fire.ci` to measure.
   - Not done in this round: no code change. The branch is 165 commits behind master (master already has
     `01179824f`, `79f190599`, `ad0348049`, `6daccaed9`, `17a1de787`); the integrator will reconcile that.
+- 2026-12-10: **S3 erased landed for FREE functions (partial; methods remain).** The planning entry above is
+  carried out for a free function the solver answers `dyn` whose backend measure is a pointer or `_Bool`:
+  - `emit_funcs._solver_erased_word` is the one decision (solver row `dyn`, measured boxable). It is read in three
+    places that must agree: `_adopt_solver_refinement` (new `body=` argument, the `erased` arm: returns `int64_t`
+    and marks the body in `_mixed_return_bodies`), `_record_home_def_return_type`'s FROZEN branch (an early
+    back-edge freeze of the word is no longer a `weak` row: the definer returns the word too), and
+    `module_gen`'s `_note_mixed_return` (adds the body and the bare name to `_ret_may_hold_mixed`, so call sites
+    unbox). The return emitter boxes each arm through the existing mixed-return path (a closure arm travels as its
+    raw word, which `mojo_box_word` passes through).
+  - Why it mattered: before this change an import-cycle closure factory froze `int64_t` at the back-edge
+    and the definer measured `MojoBoundMethod *`: the ledger read `weak a.make_adder early=int64_t measured=...`
+    (a solver-lost-a-type row, which must be 0) while the program happened to print the right answer.
+  - Tests: `test_tsolve.py::ErasedAdoption` (the import-cycle closure factory: output matches python, the ledger
+    reads `adopted a.make_adder solver=dyn measured=MojoBoundMethod *`, no `weak`/`conflict` line; and a method keeps
+    its pointer). Run: `ErasedAdoption` + `AdoptRefinement` + `MethodAdoption` 7/7 OK; full `test_tsolve.py` 160/160 OK;
+    `test_import_cycle_sigs.py` PASS. Corpus: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`:
+    **CONFLICT 0** (the gate), MATCH 289 → 295, ERASED 8 → 2 (`classes/11 Queue.dequeue`, `classes/25
+    Pair.__getitem__`, both methods), TOTAL SOLVER 573 (unchanged).
+  - NOT done, and the next step: (1) METHODS. A method's call sites are keyed by `Cls.m`, not by the bare name
+    `_ret_may_hold_mixed` holds, so the method site (`_gen_struct_method`, which calls `_adopt_solver_refinement`
+    without a `body`) still keeps the pointer. The next round needs the method call sites that read a method's
+    return ctype to unbox a word where they read the pointer (`emit_calls`' method path), keyed by `Cls.m`, then pass
+    `body=` at the method site and add its key to the same set. This is the `Queue.dequeue` / `Pair.__getitem__` pair.
+    (2) The ACCEPTANCE the doc names for the whole-closure erased count (the 76 `erased` rows measured on
+    `stage1/fire.ci`) and `bootstrap-verify`'s byte identity were not run here (heavy; integrator's). The
+    `c_oracle check` is expected to differ for every erased function (the C signature changed) and must be
+    re-baselined by the owner, not compared as identical. (3) Deleting the four `_gmp_infer_return_types*` passes in S3
+    still waits on (1) and (2).

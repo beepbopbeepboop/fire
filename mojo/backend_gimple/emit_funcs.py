@@ -2670,6 +2670,15 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     key = _pair_key(qualifier, bare_name)
     frozen = gen._tsolve_frozen.get(key)
     if frozen is not None:
+        # An erased answer frozen at a back-edge is the boxed word the definer must
+        # now return too (`_adopt_solver_refinement`'s erased arm), not a `weak` row.
+        if (gimple_ctypes.TypeLattice.is_word(frozen)
+                and _solver_erased_word(gen, bare_name, ctype)):
+            _mark_erased_body(gen, getattr(stmt, 'body', None))
+            _tsolve_log(gen, 'adopted:' + qualifier + '.' + bare_name,
+                        'adopted ' + qualifier + '.' + bare_name
+                        + ' solver=dyn measured=' + ctype)
+            return frozen
         kind = _return_disagreement(frozen, ctype)
         if kind != 'same':
             _tsolve_log(gen, kind + ':' + qualifier + '.' + bare_name,
@@ -2679,14 +2688,45 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     # S3 (bugs/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
-    ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype)
+    ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
+                                     body=getattr(stmt, 'body', None))
     store[key] = ctype
     return ctype
 
 
-def _adopt_solver_refinement(gen, solver_name: str, label: str, measured: str) -> str:
+def _solver_erased_word(gen, solver_name: str, measured: str) -> bool:
+    """S3 `erased` (bugs/GIR_type_solver.md): the solver's answer for this unannotated
+    free function in the module being compiled is `dyn` (the honest join of unlike
+    kinds, which lowers to the boxed word), and the backend measured a pointer or a
+    `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
+    boxed by its kind (the mixed-return machinery), and the solver is the side the
+    backend's erasure disagreed with. The decision is a function of the solver's
+    answer and the measured type only, so the definer, an importer's early freeze and
+    the module-level call-site set all reach the same answer."""
+    if not _is_boxable_ctype(measured):
+        return False
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not gen._current_filename:
+        return False
+    t = sol.ret_sty(os.path.abspath(gen._current_filename), solver_name)
+    return t is not None and t.kind == 'dyn'
+
+
+def _mark_erased_body(gen, body) -> None:
+    """Record that `body` returns the tagged word, so the return emitter boxes each arm
+    (`emit_stmts._is_mixed_return`). The same set the mixed-return widening writes."""
+    if body is not None:
+        gen._mixed_return_bodies.add(gimple_exprtypes._nid(body))
+
+
+def _adopt_solver_refinement(gen, solver_name: str, label: str, measured: str,
+                             body=None) -> str:
     """The solver's return ctype for an unannotated definer when it refines the
     measured boxed word (`_return_disagreement` == 'refined'), else `measured`.
+
+    The S3 `erased` arm (`_solver_erased_word`) applies only where `body` is given,
+    i.e. a FREE function: its call sites are keyed by bare name (`_ret_may_hold_mixed`),
+    which is what lets them unbox the word. A method keeps its measured pointer.
 
     `solver_name` is the solver's key for the definition: `f` for a free function,
     `Cls.m` for a method (the closure keys methods that way, `summary.func_key`).
@@ -2697,6 +2737,11 @@ def _adopt_solver_refinement(gen, solver_name: str, label: str, measured: str) -
     path = os.path.abspath(gen._current_filename)
     if not sol.knows(path, solver_name) or sol.is_annotated(path, solver_name):
         return measured
+    if body is not None and _solver_erased_word(gen, solver_name, measured):
+        _mark_erased_body(gen, body)
+        _tsolve_log(gen, 'adopted:' + label,
+                    'adopted ' + label + ' solver=dyn measured=' + measured)
+        return 'int64_t'
     solver = sol.ret_ctype(gen, path, solver_name)
     if not solver or _return_disagreement(solver, measured) != 'refined':
         return measured

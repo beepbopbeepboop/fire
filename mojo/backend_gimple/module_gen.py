@@ -22774,19 +22774,32 @@ def gen_module_impl(self, stmts: list):
     # refuses it at compile time.
     _ret_mixed: set = set()
 
-    def _note_mixed_return(_mf_name, _mf_body):
+    def _note_mixed_return(_mf_name, _mf_body, _erasable=False):
         # The SAME entry point the definition emitter uses, overlays and all:
         # it records the mix in `_mixed_return_bodies` when (and only when) it widens the
         # return type, so a call site marked here and the definition emitting
         # there are answering one question.
         if funcs_shared.body_returns_mixed_word(self, _mf_body):
             _ret_mixed.add(_as_str(_mf_name))
+            return
+        # S3 `erased` (bugs/GIR_type_solver.md): a free function the solver answers
+        # `dyn` returns the tagged word too. The definer decides the same thing in
+        # `emit_funcs._record_home_def_return_type`, so the call sites marked here agree.
+        if (_erasable and _mf_body is not None
+                and _ggf_dup._solver_erased_word(
+                    self, _as_str(_mf_name), self._infer_return_type(_mf_body))):
+            _ggf_dup._mark_erased_body(self, _mf_body)
+            _ret_mixed.add(_as_str(_mf_name))
 
     for _rf_name in _fn_by_name:
         _rf_fn = _fn_by_name[_rf_name]
         if getattr(_rf_fn, 'return_type', None) is not None:
             continue
-        _note_mixed_return(_rf_name, getattr(_rf_fn, 'body', None))
+        # An overload set keeps its measured answer (`emit_funcs._def_is_canonical`): only
+        # a single definition's bare name is its own, so only it can be erased.
+        _overloads = getattr(self, '_local_def_overloads', None) or {}
+        _note_mixed_return(_rf_name, getattr(_rf_fn, 'body', None),
+                           _erasable=not _overloads.get(_rf_name))
     for _gni in range(len(_gmi_src)):
         _note_mixed_return(_as_str(_gmi_lift[_gni]),
                            getattr(_gmi_def[_gni], 'body', None))
