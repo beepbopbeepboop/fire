@@ -130,38 +130,39 @@ def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
     the `_actual_types` record, which is where a word var's boxed
     `char *` / raw `char` byte is written down — are consulted whenever
     they are known, not only for a word-typed value."""
+    _TL = gimple_ctypes.TypeLattice
     _decl = ''
     _actual = ''
     if vname:
         _decl = _as_str(_elem_name(gen.var_types.get(_as_str(vname))) or '')
         _actual = _as_str(gen._actual_types.get(_as_str(vname)) or '')
     for _t in (vtype, _decl, _actual):
-        if _t and gimple_ctypes.TypeLattice.is_bytes(_t):
+        if _t and _TL.is_bytes(_t):
             return 'word', 's'
-        if (_t and (gimple_ctypes.TypeLattice.is_list(_t) or gimple_ctypes.TypeLattice.is_dict(_t) or gimple_ctypes.TypeLattice.is_set(_t))):
+        if (_t and (_TL.is_list(_t) or _TL.is_dict(_t) or _TL.is_set(_t))):
             return 'word', 'l'
     # A string value: a `char *` by lowered, declared or actual type
     # alike, or a raw `char` byte (only string indexing produces that
     # C type, and `_cast_for_list`'s str arm turns the byte back into
     # the 1-character string it came from).
-    if (gimple_ctypes.TypeLattice.is_cstr(vtype) or gimple_ctypes.TypeLattice.is_cstr(_decl) or gimple_ctypes.TypeLattice.is_cstr(_actual)
-            or gimple_ctypes.TypeLattice.is_char(vtype) or gimple_ctypes.TypeLattice.is_char(_actual)):
+    if (_TL.is_cstr(vtype) or _TL.is_cstr(_decl) or _TL.is_cstr(_actual)
+            or _TL.is_char(vtype) or _TL.is_char(_actual)):
         return 'str', 'p'
     # A bool is the 0/1 word an int is; only its `_Bool` type separates
     # them, so it takes the word path and `_cast_for_list` boxes it for
     # `mojo_list_set_word` to stamp 'b'.
-    if gimple_ctypes.TypeLattice.is_bool(vtype) or gimple_ctypes.TypeLattice.is_bool(_decl) or gimple_ctypes.TypeLattice.is_bool(_actual):
+    if _TL.is_bool(vtype) or _TL.is_bool(_decl) or _TL.is_bool(_actual):
         return 'word', 'b'
-    if gimple_ctypes.TypeLattice.is_float(vtype) or gimple_ctypes.TypeLattice.is_float(_decl) or gimple_ctypes.TypeLattice.is_float(_actual):
+    if _TL.is_float(vtype) or _TL.is_float(_decl) or _TL.is_float(_actual):
         return 'double', 'd'
-    if gimple_ctypes.TypeLattice.is_int(vtype) or gimple_ctypes.TypeLattice.is_int(_decl) or gimple_ctypes.TypeLattice.is_int(_actual):
+    if _TL.is_int(vtype) or _TL.is_int(_decl) or _TL.is_int(_actual):
         # The untyped word (`int64_t`) is an int only when nothing says
         # it may carry a box: a may-be-box word (a generator's loop
         # variable, a heterogeneous slot read) holds its kind in the
         # box, and the int cast would truncate a boxed double before
         # the store could stamp 'd'. Those take the raw word instead.
         _vn = _as_str(vname)
-        if (gimple_ctypes.TypeLattice.is_word(vtype) and _vn and gen._word_may_be_box(_vn)
+        if (_TL.is_word(vtype) and _vn and gen._word_may_be_box(_vn)
                 and not gen._word_is_int_word(_vn)):
             return 'word', ''
         return 'int', 'i'
@@ -171,7 +172,7 @@ def _list_store_decision(gen, vtype: str, elem: str, vname: str = '') -> tuple:
     # one exception: `_word_slot_store` classifies it 'i' (no registry
     # owns it), so its byte is known even though its setter is 'word'.
     for _t in (vtype, _decl, _actual):
-        if _t and gimple_ctypes.TypeLattice.ends_in_star(_t) and not gimple_ctypes.TypeLattice.is_voidp(_t):
+        if _t and _TL.ends_in_star(_t) and not _TL.is_voidp(_t):
             return 'word', 'i'
     return 'word', ''
 
@@ -685,12 +686,6 @@ def _gen_stmt_VarDecl(gen, node):
         gen._layout_hint = layout
     if node.value is not None:
         vtype, v = gen.lower_expr(node.value)
-        # An owned string accumulator (ownership_destruct.analyze_str_accumulators)
-        # starts from a heap copy of its literal, so the reassignments that free
-        # what they replace never free static text (ginf.str_accumulator_store).
-        if (isinstance(node.name, str) and _as_str(node.name) in gen._str_accumulators
-                and gimple_ctypes.TypeLattice.is_cstr(vtype)):
-            v = ginf.str_accumulator_value(gen, v)
         # A `var`-declared name bound to more than one scalar kind in this
         # function is the int64_t box, exactly as its plain-assignment twin
         # (`ginf.mixed_scalar_locals`): box the initializer by its kind.
@@ -1326,19 +1321,7 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
             gen._dict_key_types[tname] = gen._dict_key_types[v]
     elif gimple_ctypes.TypeLattice.is_list(vtype):
         if v in gen._elem_types:
-            # An EMPTY literal (`seen = []`) is a storage default, not evidence
-            # of the element type. When the global already has one on record
-            # (a function's append refined it: `global seen` / lambda appends,
-            # recorded in `_global_elem_types` by `_refine_list_elem`), the
-            # store keeps that record; otherwise the module-level read takes
-            # the int walker over the string pointers appended later. The
-            # toplevel store is lowered after the function bodies, so the
-            # refinement is already on record when it runs.
-            if (tname in gen._global_elem_types and value_node is not None
-                    and _is_empty_container_literal(value_node)):
-                _elem_put(gen, tname, gen._global_elem_types[tname])
-            else:
-                _elem_put(gen, tname, gen._elem_types[v])
+            _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
     if v in gen._actual_types:
@@ -1647,61 +1630,6 @@ def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
 
 
 def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
-    # `self = <value>` inside a constructor is a WHOLE-VALUE reinitialization
-    # of the `out self` parameter, not a rebinding of one local to another
-    # object. `self` is a `StructName *` parameter here, so the ordinary
-    # local-assignment path emitted `self = <new struct>;` — the caller's
-    # object was never touched and every later field read saw its original
-    # (zeroed) storage. Measured on master (2026-12-09) with three programs
-    # real Mojo answers `7` to and this compiler answered `0` to (pinned by
-    # test_self_assign_in_init.py): a construction (`self = A()`), a copy
-    # ctor (`self = copy` with `copy: Self`), and a local of the receiver's
-    # own type (`var t = P(); ...; self = t` — the std/utils/index.mojo:231
-    # spelling). Mojo's `self` is a reference in every method, so a
-    # same-struct assignment writes THROUGH it. Scoped to `__init__` because
-    # that is where the stdlib spells a receiver store this way, AND to a
-    # parameter the source declares `out self`: a Python-family class's
-    # `__init__(self, ...)` has a plain (no-convention) self, where `self =
-    # ...` IS an ordinary local rebinding (measured 2026-12-09: without the
-    # conv check, `class Foo: def __init__(self, v): self = Foo()` flipped
-    # from rebind to pointee-copy).
-    _cur_fn = getattr(gen, '_current_func_node', None)
-    if (isinstance(node.target, gimple_ctypes.IdentExpr)
-            and _as_str(node.target.name) == 'self'
-            and '__init__' in _as_str(gen.current_func_name or '')
-            and _cur_fn is not None
-            and _as_str((getattr(_cur_fn, 'param_convs', None)
-                         or {}).get('self') or '') == 'out'
-            and gimple_ctypes.TypeLattice.ends_in_star(
-                gen.var_types.get('self'))):
-        # `var_types` holds interned `Type` objects (stage 4); every text
-        # edge reads the spelling through `_elem_name` (mojo/middle/types.py).
-        _self_t = _elem_name(gen.var_types['self'])
-        _val = getattr(node, 'value', None)
-        _is_ctor = isinstance(_val, gimple_ctypes.CallExpr)
-        if not _is_ctor and isinstance(_val, gimple_ctypes.IdentExpr):
-            # A local or parameter already typed as this struct (`self =
-            # other` with `other: Self`) is a value copy too. (An older base
-            # also missed a local whose DECLARED C type eroded to `int64_t`
-            # — the `var t = Self()` shape; master's VarDecl declares such a
-            # local as the struct pointer, so it is recognized here.)
-            _vt = _elem_name(gen.var_types.get(_as_str(_val.name)) or '')
-            _va = gen._get_actual_type(_vt, _as_str(_val.name))
-            _is_ctor = (_vt == _self_t or _as_str(_va) == _self_t)
-        if _is_ctor:
-            _rv_t, _rv_v = gen.lower_expr(node.value)
-            # The erased constructor call's own result is recorded as
-            # `int64_t` (its value is the struct pointer, boxed) — coerce it
-            # to the self type, exactly the cast the ordinary local-
-            # assignment path used, and then copy the pointee instead of
-            # rebinding the parameter. `_ensure_local` copies the `self`
-            # pointer into a register temp (GIMPLE wants registers on the
-            # RHS), and the copy through IT reaches the caller's object.
-            _dst = gen._ensure_local(_self_t, 'self')
-            _sv = gen._new_temp(_self_t)
-            gen._safe_coerce_emit(_as_str(_rv_t), _self_t, _rv_v, _sv)
-            gen._emit(f'  *{_dst} = *{_sv};')
-            return
     if _lower_out_param_store(gen, node):
         return
     # `globals()[key] = value` at module scope: a store through the module's
@@ -2026,11 +1954,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         ('int64_t', gen._to_int64(_fv_t, _fv_v))])
         return
     vtype, v = gen.lower_expr(node.value)
-    if (isinstance(node.target, gimple_ctypes.IdentExpr)
-            and _as_str(node.target.name) in gen._str_accumulators):
-        # Reassigning an owned string accumulator: free the value it replaces
-        # (ginf.str_accumulator_store). The store below is unchanged.
-        v = ginf.str_accumulator_store(gen, node.target, vtype, v)
     if isinstance(node.target, gimple_ctypes.IdentExpr):
         # `_as_str`: the `.name` field is an untyped word on the self-hosted
         # path, and as a `var_types` key it must be the canonical `char *`
@@ -5758,14 +5681,6 @@ def _gen_stmt_DelStmt(gen, node):
                         type(target).__name__)
             build.comment(gen, f"/* TODO: del {type(target).__name__} not supported */")
             continue
-        # `del globals()[key]` at module scope: a deletion through the module's
-        # namespace, not through the snapshot dict `globals()` returns. Must run
-        # before the generic subscript path, which would delete from that
-        # temporary snapshot and leave the module binding in place (silently).
-        # See `emit_infra.lower_module_globals_delitem`.
-        if ginf.is_module_globals_call(gen, target.obj):
-            ginf.lower_module_globals_delitem(gen, target)
-            continue
         ot, ov = gen.lower_expr(target.obj)
         if isinstance(target.index, gimple_ctypes.SliceExpr):
             start_v, stop_v = gen._lower_slice_bounds(target.index)
@@ -7971,13 +7886,6 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     # `except Exception as e: note(e)`.
     bind_name = _as_str(gen._handler_bind_name(handler))
     _exc_obj_bound = False
-    # The caught exception object to free at this handler's fall-through
-    # exit (`mojo_exc_free`), or '' when this handler keeps it alive: a
-    # struct-bound exception (not a message block), a boxed name (the box
-    # outlives the handler), or a binding the ownership analysis did not
-    # prove non-escaping. Set at the binding below; emitted after the
-    # inline finally copy, on the fall-through path only.
-    _exc_free_ptr = ''
     if bind_name:
         # Exception handlers are typed as pointers to exception objects.
         exc_type_name = gen._handler_exc_name(handler)
@@ -8095,24 +8003,6 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if _box_dest is not None:
             _box_ct = gen._boxed_mut_locals[bind_name]
             build.assign(gen, f'{_box_dest}', f'({_box_ct}) {bound}')
-        # Free the message block at fall-through only when the analysis
-        # proved every mention of this name is a sanctioned read inside a
-        # handler binding it (analyze_exc_bindings) -- never for a struct
-        # instance or a boxed name, whose pointer outlives this handler.
-        if not _exc_obj_bound and _box_dest is None \
-                and bind_name in gen._exc_free_names:
-            _exc_free_ptr = bound
-    elif id(handler) in gen._exc_free_bare:
-        # A nameless handler (bare `except:` / typed with no `as`) the
-        # analysis cleared (analyze_bare_exc_handlers): capture the live
-        # exception object now, at handler entry, so the fall-through free
-        # releases THIS block even if a nested handler inside the body
-        # overwrites the globals with its own exception meanwhile.
-        _bare_temp = gen._new_temp('void *')
-        gen._rt_into(_bare_temp, 'mojo_exc_obj_get', [])
-        _bare_bound = gen._new_temp('char *')
-        build.assign(gen, f'{_bare_bound}', f'(char *) {_bare_temp}')
-        _exc_free_ptr = _bare_bound
     gen._last_was_terminal = False
     # An early `return` INSIDE a handler must run the `finally` before it
     # returns, exactly like one in the try body (`_gen_stmt_TryStmt`'s own
@@ -8151,16 +8041,8 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         for s in node.finally_body:
             gen.gen_stmt(s)
         ginf._close_block_scope(gen, _bscope)
-    # Only emit goto if the exception handler didn't end with a return.
-    # The fall-through also frees the caught exception object when the
-    # ownership analysis proved this handler's reference is the only one
-    # (`_exc_free_ptr`, set at the binding above): after the inline finally
-    # copy, so a finally body still sees the live exception, and only on
-    # this path -- a return/break/continue/raise exit from the handler
-    # jumps elsewhere and keeps today's leak, the safe direction.
+    # Only emit goto if the exception handler didn't end with a return
     if not gen._last_was_terminal:
-        if _exc_free_ptr:
-            gen._rt_void('mojo_exc_free', [_exc_free_ptr])
         gen._goto(bb_after)
     # The early-return landing pad (see `_hframe` above): the handler body
     # jumped here with the return value saved, and the finally copy just

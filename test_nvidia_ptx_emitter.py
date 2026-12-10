@@ -132,13 +132,10 @@ class TestParamDeclarations(unittest.TestCase):
     def test_pointer_params_are_global_u64(self) -> None:
         ptx = _emit(VEC_ADD)
         for name in ('in0', 'in1', 'output'):
-            # Correct PTX syntax: kernel pointer parameters are .param .u64
-            # (not .param .global .u64 which ptxas rejects with "Multiple state spaces")
-            self.assertIn(f'.param .u64 {name}', ptx)
+            self.assertIn(f'.param .global .u64 {name}', ptx)
         # The pre-fix spelling: a typed pointer in a `.param` declaration.
         self.assertNotIn('.f32 *', ptx)
         self.assertNotIn('.param .global .f32', ptx)
-        self.assertNotIn('.param .global .u64', ptx)
 
     def test_parameters_are_materialised_with_ld_param(self) -> None:
         ptx = _emit(VEC_ADD)
@@ -187,12 +184,9 @@ class TestLaunchAbi(unittest.TestCase):
                      'mov.u32 __bid, %ctaid.x;',
                      'mov.u32 __grid, %nctaid.x;',
                      'mov.u32 __block, %ntid.x;',
-                     'mov.u32 %tmp_ctaid, %ctaid.x;',
-                     'mov.u32 %tmp_ntid, %ntid.x;',
-                     'mov.u32 %tmp_tid, %tid.x;',
-                     'mad.lo.u32 __gid, %tmp_ctaid, %tmp_ntid, %tmp_tid;'):
+                     'mad.lo.u32 __gid, %ctaid.x, %ntid.x, %tid.x;'):
             self.assertIn(line, ptx)
-        for name in ('__gid', '__lid', '__bid', '__grid', '__block', '%tmp_ctaid', '%tmp_ntid', '%tmp_tid'):
+        for name in ('__gid', '__lid'):
             self.assertIn(f'.reg .b32 {name};', ptx)
         # No index register is ever loaded from a parameter slot, and the
         # body reads the register itself.

@@ -3132,12 +3132,6 @@ class GimpleGen:
         self._has_toplevel_code: bool = False  # set per-module; whether root has top-level statements
         self._module_globals: dict[str, list[tuple[str, str, str]]] = {}  # module_name -> [(name, c_type, mojo_type), ...] (shared)
         self._module_global_inits: dict[str, dict[str, str]] = {}  # module_name -> {name -> init_code} (shared)
-        # Module keys whose source contains a `globals()[k] = v` store: such a
-        # module owns a run-time overflow namespace for names it never binds
-        # (`emit_infra.MODULE_OVERFLOW_FIELD`). Shared across every nested
-        # temp_gen like `_module_globals`, so a read in a function body and the
-        # store in the module body agree on whether the namespace exists.
-        self._module_dyn_globals: set = set()
         # Which "unresolved import" stub symbols (e.g. GimpleGen's own
         # methods, referenced-but-not-yet-compiled from a nested fragment)
         # have already had their `#ifndef GUARD ... #endif`-guarded stub
@@ -3386,9 +3380,6 @@ class GimpleGen:
         self._literal_storage: str = ''        # see emit_infra.emit_container_new
         self._literal_storage_ctype: str = ''
         self._scoped_free_candidates: set = set()
-        self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
-        self._exc_free_names: set = set()  # handler binds whose exception may be freed at fall-through
-        self._exc_free_bare: set = set()  # id()s of nameless handlers likewise (analyze_bare_exc_handlers)
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
@@ -3414,7 +3405,6 @@ class GimpleGen:
         # existing inline `do_imports` path and all suites are unaffected.
         self.link_imports: bool = link_imports
         self._link_import_decl_list: list = []
-        self._guessed_container_reads: set = set()
         # Dylibs the program must link, recorded by `import` as it resolves each
         # module to its dylib (the loader binds the symbols at load). Deduped.
         self._link_dylibs: list = []
@@ -4023,10 +4013,6 @@ class GimpleGen:
         # generator/async unit gets the chance (cpp_async), created on use
         # elsewhere -- so they must also exist for the other unit shapes.
         self._cpp_tagged_word_names: set = set()
-        # STRUCT-tagged locals (name -> struct names), and the `case C():` narrowing
-        # in force (name -> C); see cpp_async._cpp_match_struct_tagged.
-        self._cpp_struct_tagged_names: dict = {}
-        self._cpp_struct_narrow: dict = {}
         self._cpp_unpacked_call_words: set = set()
         self._cpp_word_locals: set = set()
         self._cpp_word_iter_locals: set = set()
@@ -5313,9 +5299,8 @@ class GimpleGen:
                            kwargs: list = None) -> tuple:
         return gmp._lower_dict_method(self, ov, method, args, kwargs)
     def _lower_list_method(self, ov: str, method: str, args: list,
-                           kwargs: list = None, recv_global=None) -> tuple:
-        return gmp._lower_list_method(self, ov, method, args, kwargs,
-                                      recv_global=recv_global)
+                           kwargs: list = None) -> tuple:
+        return gmp._lower_list_method(self, ov, method, args, kwargs)
     def _lower_set_method(self, ov: str, method: str, args: list) -> tuple:
         return gmp._lower_set_method(self, ov, method, args)
     def _lower_pointer_method(self, ov: str, ot: str, method: str, args: list) -> tuple:

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 # Applied HERE, while parsing an import, so every consumer of the AST — the
 # interpreter and the compiled backend alike — sees one spelling for a module
 # and therefore agrees on its qualifier and its host shim.
-from module_aliases import canonical_module_name as _canonical_module_name
+import module_aliases as _module_aliases
 
 # ── Mojo pointer type shims ────────────────────────────────────────
 class _MojoPointerBase:
@@ -562,9 +562,6 @@ class SubscriptExpr:
     attrs: object = None   # keyword bracket params, e.g. MLIR op attrs [pred=..., _type=...]
     line: int = 0
     col: int = 0
-    # Names of `index`'s elements (None = positional) for a bracket that mixes
-    # positional and keyword items after a positional first item. None otherwise.
-    kw_names: object = None
 
 @dataclass
 class SliceExpr:
@@ -7860,12 +7857,6 @@ class Parser:
                         # so this covers 1-D slicing (a[1:2]), generic params
                         # (List[T, n]), and multi-dim slicing (a[0:2, ::]).
                         items = [self._parse_subscript_item()]
-                        # The name of each item (None when positional), kept
-                        # because `compile_info[k, target=A100.target]` leads with
-                        # a positional and so lands HERE: its keyword name must
-                        # survive or `target=` is unreadable. See `kw_names`.
-                        item_names = [None]
-                        has_keyword = False
                         while self._peek().kind == "COMMA":
                             self._advance()
                             if self._peek().kind == "RBRACKET": break
@@ -7873,25 +7864,19 @@ class Parser:
                             if self._peek().kind == "OP" and self._peek().value == "*":
                                 self._advance()
                                 items.append(self._parse_expr(0))
-                                item_names.append(None)
                             # Keyword argument: name = value (generic params)
                             elif self._peek().kind in ("NAME", "KW") and self._peek(1).kind == "ASSIGN":
-                                kw_name = self._peek().value
                                 self._advance()  # name
                                 self._advance()  # =
                                 items.append(self._parse_subscript_item())
-                                item_names.append(kw_name)
-                                has_keyword = True
                             # Ellipsis: ...
                             elif (self._peek().kind == "DOT" and
                                   self._peek(1).kind == "DOT" and
                                   self._peek(2).kind == "DOT"):
                                 self._advance(); self._advance(); self._advance()
                                 items.append(EllipsisLiteral())
-                                item_names.append(None)
                             else:
                                 items.append(self._parse_subscript_item())
-                                item_names.append(None)
                         self._expect("RBRACKET")
                         if len(items) == 1:
                             only = items[0]
@@ -7921,12 +7906,7 @@ class Parser:
                             else:
                                 expr = SubscriptExpr(obj=expr, index=only)
                         else:
-                            # `attrs` stays None here: it would share its nodes
-                            # with `index`, which every AST walker would then see
-                            # twice. `kw_names` is the names alone.
-                            expr = SubscriptExpr(
-                                obj=expr, index=TupleExpr(elements=items),
-                                kw_names=item_names if has_keyword else None)
+                            expr = SubscriptExpr(obj=expr, index=TupleExpr(elements=items))
             elif t.kind == "LPAREN":
                 args, kwargs_list = self._parse_paren_args()
                 expr = CallExpr(func=expr, args=args, kwargs=kwargs_list, line=line, col=col)
@@ -11195,7 +11175,7 @@ class Parser:
         # tree implements (see module_aliases.py). The alias keeps both
         # backends on one spelling, which is what makes their module
         # qualifiers agree.
-        module = _canonical_module_name(module)
+        module = _module_aliases.canonical_module_name(module)
         alias: str = None
         if self._is_kw("as"):
             self._advance(); alias = self._ident()
@@ -11230,7 +11210,7 @@ class Parser:
         # Resolve a public alias (`from max.gpu.host import DeviceContext`) to
         # the module this tree implements. See module_aliases.py — the same
         # table the `import` form above and both backends use.
-        module = _canonical_module_name(module)
+        module = _module_aliases.canonical_module_name(module)
         if (self._peek().kind == "NAME" and self._peek().value == "lazy"
                 and self._peek(1).kind == "KW" and self._peek(1).value == "import"):
             raise SyntaxError(

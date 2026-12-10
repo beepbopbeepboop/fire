@@ -33,7 +33,7 @@ from mojo.tsolve import sty
 class Term:
     def __init__(self, op: str, ty, var: int, name: str, args: list, kwnames: list):
         self.op: str = op          # see the module docstring
-        self.ty: sty.STy = ty      # `const`: an STy; else None (typed: an `object` field is an erased word in the compiled compiler)
+        self.ty: object = ty       # `const`: an STy; else None
         self.var: int = var        # `var`/`call`/`narrow`: a TVar id; else -1
         self.name: str = name      # see the module docstring; '' when unused
         self.args: list = args     # sub-terms

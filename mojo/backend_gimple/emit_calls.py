@@ -1157,76 +1157,12 @@ def _generator_api_for_call(gen, fname_raw: str):
 
     A name THIS module defines at top level keeps winning: a local `def
     _parse_files` is a different function from an import of the same name,
-    and the local definition is the one a call in this module means.
-
-    A module-qualified call re-dispatched on the bare name
-    (`_coro._walk(s, True)`, `_lower_method_call`'s sibling branch) pins the
-    member's home (`_note_own_func_home`, tier 2 of `_func_qualifier`)
-    BEFORE the re-dispatch, and that pin must win the same way: the pinned
-    module's own generator api (from `_generator_home_api`, keyed by module
-    qualifier) if the member is a generator THERE, and NO api at all if the
-    bare-name entry belongs to a different module -- the member is then a
-    plain function of the pinned module, and answering with the foreign
-    generator emitted its 1-parameter `_start` at a 2-argument call site
-    (`cross_module._coro._walk(s, True)` against
-    `compile_info_target._walk`, a same-named generator in a sibling whose
-    module was refused for an unrelated reason and existed here ONLY as
-    this bare-name entry). The foreign-mismatch arm only fires on proof:
-    the bare api filed in `_generator_home_api` under qualifiers disjoint
-    from the pin's. An api the home registry does not know keeps the
-    historical bare answer, so single-module compiles are untouched."""
+    and the local definition is the one a call in this module means."""
     _imp = getattr(gen, '_imported_generator_bindings', {}).get(fname_raw)
     if (_imp is not None
             and fname_raw not in getattr(gen, '_local_top_level_func_names', ())):
         return _imp, True
-    if fname_raw not in getattr(gen, '_local_top_level_func_names', ()):
-        _pinned = _pinned_func_home(gen, fname_raw)
-        if _pinned:
-            _spellings = [_as_str(_s) for _s in
-                          _gfs.generator_home_spellings(gen, _pinned)]
-            _home_tbl = getattr(gen, '_generator_home_api', None) or {}
-            for _sp in _spellings:
-                _home_api = _home_tbl.get(_sp + '::' + _as_str(fname_raw))
-                if _home_api is not None:
-                    return _home_api, True
-            _bare = gen._generator_api.get(fname_raw)
-            if _bare is not None and _home_tbl:
-                _suffix = '::' + _as_str(fname_raw)
-                _bare_quals = set()
-                for _k in _home_tbl:
-                    _ks = _as_str(_k)
-                    if not _ks.endswith(_suffix):
-                        continue
-                    _v = _home_tbl[_k]
-                    if _v is _bare or (isinstance(_v, dict)
-                                       and _v.get('base') == _bare.get('base')):
-                        _bare_quals.add(_ks[:-len(_suffix)])
-                if _bare_quals and _bare_quals.isdisjoint(_spellings):
-                    return None, False
     return gen._generator_api.get(fname_raw), False
-
-
-def _pinned_func_home(gen, bare_name: str):
-    """The module ref `bare_name` is pinned to in THIS compile unit: the
-    innermost lexical import scope's binding, else the flat
-    `_own_imported_func_home` entry (the same resolution
-    `_imported_function_param_defaults` uses). None for no pin or an
-    ambiguous one -- an ambiguous bare name is `_func_qualifier`'s refusal
-    to make, not this lookup's."""
-    _stack = getattr(gen, '_import_scope_stack', None) or ()
-    _ref = None
-    for _si in range(len(_stack) - 1, -1, -1):
-        _frame = _as_dict(_stack[_si])
-        if bare_name in _frame:
-            _ref = _as_str(_frame[bare_name])
-            break
-    if _ref is None:
-        _own = _as_dict(getattr(gen, '_own_imported_func_home', None) or {})
-        if bare_name in _own:
-            _ref = _as_str(_own[bare_name])
-    if not _ref or _ref == gimple_codegen._AMBIGUOUS_FUNC_HOME:
-        return None
-    return _ref
 
 
 def _emit_imported_generator_start(gen, node, api: dict, fname_raw: str):
@@ -11564,19 +11500,6 @@ def _seed_captured_append_kinds(gen, lam_node) -> None:
         # We are INSIDE a lifted closure ourselves: the names belong to this
         # body's own scope, whose records are already the right ones.
         return
-    # An UNANNOTATED lambda parameter has no type from its own name or body
-    # when the enclosing function is read, so `_quick_type` calls it int64_t.
-    # Its real type is the callback call-site evidence stamped on the node
-    # (`module_gen._gmi_lambda_callback_call_site_evidence`), the same fallback
-    # `_lower_LambdaExpr` reads for the lifted body. Without it,
-    # `f(lambda x: seen.append(x))` with `f` calling `cb('x')` left the
-    # enclosing `seen` as an int list and printed the strings as addresses.
-    _stamp = getattr(lam_node, '_call_site_param_types', None) or {}
-    _lam_param_ct: dict = {}
-    for _lp in (lam_node.params or []):
-        _lpn = _as_str(_lp[0])
-        if _ann_absent(_lp[1]) and _lpn in _stamp:
-            _lam_param_ct[_lpn] = _as_str(_stamp[_lpn])
     for _n in gimple_exprtypes._walk_ast([lam_node.body]):
         if not (isinstance(_n, gimple_ctypes.CallExpr)
                 and isinstance(_n.func, gimple_ctypes.MemberExpr)
@@ -11590,11 +11513,7 @@ def _seed_captured_append_kinds(gen, lam_node) -> None:
                     or gimple_ctypes.TypeLattice.is_no_type(_cur)):
             continue
         _an = _n.args[0]
-        if (isinstance(_an, gimple_ctypes.IdentExpr)
-                and _as_str(_an.name) in _lam_param_ct):
-            _vt = _lam_param_ct[_as_str(_an.name)]
-        else:
-            _vt = _as_str(gen._quick_type(_an) or '')
+        _vt = _as_str(gen._quick_type(_an) or '')
         if (gimple_ctypes.TypeLattice.is_cstr(_vt)
                 or _append_value_is_text(gen, _an)):
             _elem_put(gen, _cap, 'char *')
@@ -14422,29 +14341,10 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
 
 
 def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
-    """`int(x)` with one argument: dispatches a user struct's own `__int__`, parses the digits of a value the type tracking knows is a boxed string, converts through the value's ctype otherwise, and drops stale tracked types.
+    """`int(x)` with one argument: parses the digits of a value the type tracking knows is a boxed string, converts through the value's ctype otherwise, and drops stale tracked types.
 
     One arm of `_lower_named_call`, which tests the condition and calls this."""
     at, av = arg_pairs[0]
-    # `int(obj)` where obj is a user struct that DEFINES `__int__` is the
-    # dunder protocol: a call to that struct's own `__int__` C method (the
-    # gdb.Value shape of Tools/gdb/libpython.py, `has_values = int(values)`;
-    # the coroutine emitters already dispatch it -- cpp_core.py's `int` arm).
-    # Checked FIRST because a pointer matches none of the arms below (a
-    # struct pointer is neither an int word nor a double), so without this
-    # the call fell through to the generic BUILTIN_VALUE_MAP['int'] =
-    # 'mojo_make_int' path, whose char* argument coercion parsed the
-    # struct's bytes as digits -- measured on master: a build of
-    # `print(int(v))` over a `__int__`-bearing struct raises
-    # `ValueError: invalid literal for int() with base 10: '<struct bytes>'`
-    # where CPython answers the method's value. Mirrors the `len(obj)` ->
-    # `__len__` dispatch in `_lower_builtin_len`.
-    if gimple_ctypes.TypeLattice.ends_in_star(at) and at[:-2] in gen.struct_field_types:
-        _isn = at[:-2]
-        if gen._struct_defines_method(_isn, '__int__'):
-            import mojo.backend_gimple.emit_funcs as _gef
-            _isym = _gef._struct_method_csym(gen, _isn, '__int__', '')
-            return 'int64_t', gen._call_expr('int64_t', _isym, [(at, av)])
     # A var statically declared int64_t but _actual_types-tracked as
     # 'char *' holds a BOXED STRING (e.g. a tuple-unpack slot typed by
     # the loop machinery's int64_t convention while the runtime value
@@ -17425,20 +17325,6 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])
         gen._word_mark_dyn(_wt)
-        # The result's None is BOXED here, never the bare 0: a list slot's
-        # None comes back as its 'n' box (`mojo_list_get_boxed`) and a dict
-        # slot's as the shared None box (`mojo_dict_subscript_boxed`, kind
-        # 4). Marking maybe-none routes `x is None`/`x == None` through
-        # `mojo_word_is_none`, which asks the box's kind; without it the
-        # identity test compared the word with 0 and answered backwards
-        # both ways -- a stored None (a non-zero box) read False and a
-        # stored int 0 read True -- for `people[0]["tags"] is None` on a
-        # list of dicts read as a dyn word (containers/39_list_of_dicts,
-        # regressed when a dict element of a list literal started storing
-        # under the 'o' container kind and its reads went through this
-        # arm). The same mark every other container-slot read arm sets
-        # (the boxed read below, the untyped-elem read, `_note_dict_slot_read`).
-        gen._word_mark_maybe_none(_wt)
         return 'int64_t', _wt
     # A TAGGED word (`_tagged_word_vals`: the result of a float+pointer
     # mixed return, or a kind-mixed yield) may hold a list/tuple, a str,

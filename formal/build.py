@@ -1514,7 +1514,7 @@ def _advertised_but_absent(path: str, exports: list) -> list:
     # `f"_{s}"`, and a conditional prepend in `_export_trie`) that disagreed for
     # every ABI symbol already beginning with an underscore, which is what a
     # module whose own NAME does is. `formal/build.py` writes the audit and
-    # `tools/formal_sweep.py`'s export-trie arm reads it, and all three now ask one
+    # `tools/formal_sweep.py::_macho_symbol` reads it, and all three now ask one
     # function, so a fourth spelling cannot be introduced here without this line
     # changing too.
     return [s for s in advertised if macho_export_name(s) not in defined]
@@ -1690,7 +1690,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     # table, which is the reason this line used to sit here.
     has_globals = True
     base_extern = TEXT_BASE + extern_entry_offset(
-        dylibs, has_globals=has_globals)
+        [d["install_name"] for d in dylibs], has_globals=has_globals)
     base_noextern = TEXT_BASE + (NOEXTERN_GLOBALS_ENTRYOFF if has_globals
                                  else NOEXTERN_ENTRYOFF)
     import sys
@@ -18683,20 +18683,8 @@ def refuse_member_reads_through_a_literal_base(functions: list) -> None:
     """
     for fn in functions:
         call_recv = _call_receivers(fn)
-        # The `(t"...").strings` / `.interpolations` nodes that are the OBJECT of
-        # a subscript (`(t"...").strings[0]`): the array field of a Template
-        # literal, which the arm64 emitter lowers from its own shape check
-        # (`_template_field_parts`) and refuses by name when the shape is not one
-        # it lowers. Collected by identity, as `_call_receivers` is, because
-        # `iter_nodes` yields no parent. A bare `(t"...").strings` is not in
-        # this set and is refused here as before.
-        subscripted = {id(n.obj) for n in M.iter_nodes(getattr(fn, "body", None))
-                       if isinstance(n, F.SubscriptExpr)}
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.MemberExpr) or id(node) in call_recv:
-                continue
-            if id(node) in subscripted and isinstance(node.obj, F.TstringLiteral) \
-                    and node.member in ("strings", "interpolations"):
                 continue
             # The BASE, not the chain: `(7).foo.bar` is a member read through a
             # member read, and it is the OUTER hop that has no storage — its
@@ -22122,8 +22110,8 @@ def _c_export_name(macho_name: str):
     not one.
 
     A Mach-O symbol is its C name with a leading underscore — that underscore is
-    dyld's, and `macho_export_name` says so: the import table carries the C
-    spelling as given. So `_mojo_strlen` is `mojo_strlen`.
+    dyld's, and `_bind_info` says so where it takes the C spelling back off
+    before writing the bind stream. So `_mojo_strlen` is `mojo_strlen`.
 
     Exactly ONE leading underscore. C++ template instantiations and the rest of
     what the mangler emitted are `__ZNSt...`, i.e. two, and there is no C
@@ -22341,7 +22329,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1161 entry points, 564 of them word-shaped,
+    §3.1 for the word-shaped surface (1146 entry points, 558 of them word-shaped,
     measured over every header in `runtime/`).
     """
     import sys

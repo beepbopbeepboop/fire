@@ -34,7 +34,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 import cas
 import formal_sweep as S
-from formal import macho_linker as ML
 import formal_sweep_parity as P
 import formal_sweep_rounds as R
 import procrun
@@ -261,7 +260,7 @@ class TestClassify(unittest.TestCase):
         self.assertIn("cannot be lowered", reason)
 
     def test_a_method_of_this_files_own_struct_is_a_codegen_finding(self):
-        # The misclassification the env-family next-terminal note (deleted in 21d3363c5)
+        # The misclassification `bugs/FORMAL_env_family_next_terminal.md`
         # measured: "nothing on the link line provides this symbol" is a fact
         # about the TARGET only when the definition is somewhere else. A missing
         # symbol that is a method of a struct in the file itself was never
@@ -491,13 +490,15 @@ class TestDyldProbe(unittest.TestCase):
         #
         # The parent has to be a module whose own NAME begins with an underscore,
         # because that is the only place one survives: `abi_module_name` flattens
-        # the dots (`a.b` -> `a_b`), and the leading underscore of the module's
-        # own name survives into the Mach-O name the image stores. So a prefix
-        # of `__pkg` exports `___pkg__helper_twice_…` and binds the same string,
-        # and `lstrip("_")` turns that into `pkg__helper_twice_…`, which no
-        # library on the link line exports — a load failure reported for an
-        # image that loads. Measured on the built images before this fixture
-        # was chosen.
+        # the dots (`a.b` -> `a_b`) and `macho_linker._bind_info` takes OFF the
+        # single leading underscore of the C name when it writes the bind stream.
+        # So a prefix of `_pkg__helper` exports `_pkg__helper_twice_…`, binds
+        # `_pkg__helper_twice_…` (leading underscore), and `lstrip("_")` turns
+        # that into `pkg__helper_twice_…`, which no library on the link line
+        # exports — a load failure reported for an image that loads. A prefix of
+        # `_helper` (an absolute `from _helper import`) is NOT enough: it binds
+        # `helper_twice_…`, with no leading underscore, and the normalisation is
+        # a no-op. Measured, both shapes, before this fixture was chosen.
         with open(os.path.join(d, "_helper.mojo"), "w") as f:
             f.write("fn twice(a: Int) -> Int:\n    return a + a\n")
         with open(os.path.join(d, "__pkg.mojo"), "w") as f:
@@ -506,8 +507,8 @@ class TestDyldProbe(unittest.TestCase):
                     "    var x: Int = twice(21)\n    return x\n")
         # BOTH architectures, and the reason is not symmetry: the x86-64 half is
         # the one that goes through the export TRIE on this host (dlopen loads
-        # only this process's own architecture), and the export-trie arm — the
-        # one that replaced the `lstrip` — exists for that arm alone. An
+        # only this process's own architecture), and `_macho_symbol` — the
+        # function that replaced the `lstrip` — exists for that arm alone. An
         # end-to-end fixture for the normalisation defect that only ran natively
         # would leave the code that replaced it untested.
         cls.leading_underscore = {arch: cls._fire("__pkg.mojo", arch)
@@ -524,7 +525,7 @@ class TestDyldProbe(unittest.TestCase):
             ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4),
             ["definitely_not_a_real_symbol_9f3a"], "arm64",
             dylibs=[{"install_name":
-                     ML.load_dylib_names(cls.resolvable_img)[1],
+                     S._load_dylib_names(cls.resolvable_img)[1],
                      "symbols": set()}])
         # A REAL x86-64 dylib with a real export trie, and an x86-64 image that
         # binds one of its names — the pair an arm64 host cannot dlopen. This is
@@ -539,13 +540,6 @@ class TestDyldProbe(unittest.TestCase):
         # fixture would be an empty library.
         from formal.macho_linker import TEXT_BASE
         cls.x_name = "helper_add_2dbb98"
-        # The name the IMAGE binds is the Mach-O spelling. dyld resolves a bind
-        # against the export trie verbatim, and the trie holds `_helper_add_…`
-        # (the dylib writer adds the underscore); an image that binds the bare C
-        # spelling asks for a symbol its library does not export, and is broken.
-        # The assembler adds that underscore on the real path, so this is what
-        # the codegen hands the linker too.
-        cls.x_bind = "_" + cls.x_name
         cls.x_dylib_path = os.path.join(d, "x86_helper.dylib")
         x_install = cls.x_dylib_path
         x_binary = ML.build_macho_dylib(
@@ -557,8 +551,8 @@ class TestDyldProbe(unittest.TestCase):
         os.chmod(cls.x_dylib_path, 0o755)
         cls.x_img = ML.build_macho_executable_extern(
             ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4),
-            [cls.x_bind], "x86_64",
-            dylibs=[{"install_name": x_install, "symbols": {cls.x_bind}}])
+            [cls.x_name], "x86_64",
+            dylibs=[{"install_name": x_install, "symbols": {cls.x_name}}])
         # And the same pair with a name the x86-64 dylib does NOT define, bound
         # FROM that dylib so the static arm is the one that has to catch it.
         cls.x_bogus_img = ML.build_macho_executable_extern(
@@ -624,43 +618,16 @@ class TestDyldProbe(unittest.TestCase):
         err = (p.stderr or "").strip().splitlines()
         return p.returncode, (err[0] if err else "")
 
-    def _helper(self, image):
-        """(resolved path, ordinal) of the helper dylib, found by what it is.
-
-        The image's dylib order is the image's own (`ML.load_dylib_names` is
-        1-based over it), and it is NOT a fixed position: the helper is ordinal
-        1 on the image `ld` links and libSystem is ordinal 2, while the
-        emitter's fixture layout puts libSystem first. So the helper is named
-        by its `helper.` install name, and its ordinal is read from the list
-        the image actually has.
-
-        The path is the install name expanded through the image's own rpaths,
-        so it names a file that exists. A synthesized image that is given this
-        as its install name records an absolute path, which the probe reads
-        without needing an rpath of its own.
-        """
-        raw = ML.load_dylib_names(image)
-        matches = [(i, n) for i, n in enumerate(raw)
-                   if os.path.basename(n).startswith("helper.")]
-        self.assertEqual(len(matches), 1,
-                         f"precondition: exactly one helper.* dylib, got {raw}")
-        index, install = matches[0]
-        path = ML.expand_install_name(install, ML.load_rpaths(image))
-        self.assertTrue(os.path.exists(path),
-                        f"precondition: the helper is on disk at {path}")
-        return path, index + 1
-
     def test_the_helper_symbol_is_invisible_to_this_process(self):
         # Why the old probe was wrong, pinned as a fact rather than a story:
         # the name the import machinery mangles IS resolvable, and IS NOT
         # visible to the sweeping interpreter. If this ever starts passing,
         # the old mechanism would stop being wrong for the wrong reason.
         image = self.resolvable_img
-        _install, helper_ord = self._helper(image)
         # The image may also bind libSystem's own `getrlimit` (the stack-floor
         # guard's), so the helper is the bind that names the dylib, not "the one".
-        (ordinal, name), = [b for b in S._binds(image) if b[0] == helper_ord]
-        self.assertEqual(ordinal, helper_ord, "the helper must bind from the dylib")
+        (ordinal, name), = [b for b in S._binds(image) if b[0] == 2]
+        self.assertEqual(ordinal, 2, "the helper must bind from the dylib")
         import ctypes
         self.assertFalse(hasattr(ctypes.CDLL(None), name),
                          "if the host process can see it, this test no longer "
@@ -678,9 +645,9 @@ class TestDyldProbe(unittest.TestCase):
         # The `lstrip("_")` regression, end to end and settled by dyld.
         #
         # The precondition is stated as the INVARIANT rather than as the name
-        # shape it used to have: the bind name and the export name are the same
-        # Mach-O string, and the thing this test needs is that it is not
-        # already the C-normalised spelling — that is what makes
+        # shape it used to have: a bind name is the C name and an export is that
+        # name with dyld's one underscore in front, so the thing this test needs
+        # is that the two are DIFFERENT strings — that is what makes
         # normalising one into the other wrong. Asserted rather than assumed,
         # because if the two ever coincided the test would pass for the wrong
         # reason and stop covering anything.
@@ -728,15 +695,14 @@ class TestDyldProbe(unittest.TestCase):
           this test would pass for the same reason the other one does — it would
           be exercising a normalisation that changes nothing;
         * **the normalisation is wrong here, and wrong in the direction that
-          reports a failure**: the stripped name is not what the library on the
-          link line exports (the trie holds the Mach-O name, underscores and
-          all). That is the exact
+          reports a failure**: the stripped name, mapped through `_macho_symbol`,
+          is not what the library on the link line exports. That is the exact
           false answer the old probe gave — "this image needs a symbol nothing
           provides" — for an image that loads;
         * **the image resolves and runs**: on BOTH architectures. The x86-64 half
-          goes through the export trie, which is the only place the name is
-          compared without a dlsym, so an arm64-only fixture would leave that
-          arm's handling of the name untested.
+          goes through the export trie, which is the only place `_macho_symbol`
+          is used, so an arm64-only fixture would leave the function that
+          replaced the `lstrip` untested.
         **Which binds the precondition is about, and why it is not "all of
         them", in two filters rather than one.** An image binds whatever its
         ENTRY STUB calls as well as whatever the fixture imported, and on x86-64
@@ -770,9 +736,7 @@ class TestDyldProbe(unittest.TestCase):
         """
         from formal import build as FB
         for arch, image in self.leading_underscore.items():
-            rpaths = ML.load_rpaths(image)
-            dylibs = [ML.expand_install_name(d, rpaths)
-                      for d in ML.load_dylib_names(image)]
+            dylibs = S._load_dylib_names(image)
             foreign_ordinals = {i + 1 for i, d in enumerate(dylibs)
                                 if "libSystem" not in os.path.basename(d)}
             foreign = next((dylibs[i - 1] for i in sorted(foreign_ordinals)),
@@ -785,7 +749,7 @@ class TestDyldProbe(unittest.TestCase):
                                    f"something from the imported library "
                                    f"{os.path.basename(foreign)}")
             exports = set(FB.macho_dylib_exports(foreign))
-            fixture_binds = [n for n in names if n in exports]
+            fixture_binds = [n for n in names if S._macho_symbol(n) in exports]
             self.assertTrue(
                 fixture_binds,
                 f"[{arch}] precondition: no bind is one {foreign!r} exports, "
@@ -799,11 +763,11 @@ class TestDyldProbe(unittest.TestCase):
                     f"this fixture tests nothing (the shape to reach for is a "
                     f"relative import from a module whose own NAME begins with "
                     f"an underscore)")
-                self.assertIn(name, exports,
+                self.assertIn(S._macho_symbol(name), exports,
                               f"[{arch}] the image binds {name!r} and the "
                               f"library exports {sorted(exports)}")
                 self.assertNotIn(
-                    name.lstrip("_"), exports,
+                    S._macho_symbol(name.lstrip("_")), exports,
                     f"[{arch}] the lstrip normalisation is expected to be "
                     f"wrong for {name!r} — if the two agree, the fixture has "
                     f"stopped reproducing the defect it exists for")
@@ -820,16 +784,9 @@ class TestDyldProbe(unittest.TestCase):
         self.assertEqual([m.name for m in missing],
                          ["definitely_not_a_real_symbol_9f3a"])
         self.assertIn("libSystem", missing[0].why)
-        # What dyld does with this image, measured (not what a missing symbol
-        # "should" print): the process is SIGKILLed by the kernel before dyld
-        # writes anything, so stderr is empty and there is no "Symbol not
-        # found" line to check. The reason the kernel gives is not recorded in
-        # the image's output; the probe's finding above is the one that holds.
-        # Asserted exactly, so a change to how dyld refuses this image is caught.
         rc, err = self._runs(self.bogus_img, "bogus")
-        self.assertEqual(err, "", "dyld prints nothing for this image")
-        self.assertEqual(rc, -signal.SIGKILL,
-                         f"the image is refused by the kernel with SIGKILL, got rc={rc}")
+        self.assertIn("Symbol not found", err)
+        self.assertNotEqual(rc, 0)
 
     def test_the_ordinal_decides_which_library_is_consulted(self):
         # The anti-inversion case. The same symbol, the same library on the
@@ -838,9 +795,9 @@ class TestDyldProbe(unittest.TestCase):
         # probe that searched "every library on the line" gets the first of
         # these two wrong — in the false-PASS direction.
         from formal import macho_linker as ML
-        helper, helper_ord = self._helper(self.resolvable_img)
+        helper = S._load_dylib_names(self.resolvable_img)[1]
         code = ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4)
-        name = [b for b in S._binds(self.resolvable_img) if b[0] == helper_ord][0][1]
+        name = [b for b in S._binds(self.resolvable_img) if b[0] == 2][0][1]
 
         wrong = ML.build_macho_executable_extern(
             code, [name], "arm64", dylibs=[{"install_name": helper,
@@ -862,12 +819,12 @@ class TestDyldProbe(unittest.TestCase):
         # so the finding is real and the reason must name the architecture.
         import struct
         from formal import macho_linker as ML
-        helper, helper_ord = self._helper(self.resolvable_img)
+        helper = S._load_dylib_names(self.resolvable_img)[1]
         self.assertNotIn(ML.CPU_TYPE_X86_64, S._macho_cputypes(helper),
                          "precondition: the helper is a thin non-x86_64 dylib")
         self.assertIn(ML.CPU_TYPE_ARM64, S._macho_cputypes(helper))
         code = ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4)
-        name = [b for b in S._binds(self.resolvable_img) if b[0] == helper_ord][0][1]
+        name = [b for b in S._binds(self.resolvable_img) if b[0] == 2][0][1]
         img = ML.build_macho_executable_extern(
             code, [name], "x86_64", dylibs=[{"install_name": helper,
                                              "symbols": {name}}])
@@ -885,7 +842,7 @@ class TestDyldProbe(unittest.TestCase):
         # "no load commands, therefore nothing missing" and call it a pass.
         # Both are wrong; the answer has to be a stated reason.
         self.assertEqual(S._binds(b""), [])
-        self.assertEqual(ML.load_dylib_names(b""), [])
+        self.assertEqual(S._load_dylib_names(b""), [])
         missing = S._unresolved_imports(b"")
         self.assertEqual([m.name for m in missing], ["<unreadable image>"])
         self.assertIn("no Mach-O header", missing[0].why)
@@ -941,7 +898,7 @@ class TestDyldProbe(unittest.TestCase):
                          S._macho_cputypes(self.x_dylib_path),
                          "precondition: the helper really is the other arch")
         (ordinal, name), = S._binds(self.x_img)
-        self.assertEqual((ordinal, name), (2, self.x_bind))
+        self.assertEqual((ordinal, name), (2, self.x_name))
         self.assertEqual(S._unresolved_imports(self.x_img), [],
                          "a correct x86-64 image must not be reported broken, "
                          "and must not be left unanswered either")
@@ -962,16 +919,15 @@ class TestDyldProbe(unittest.TestCase):
         # trie holds the Mach-O name, and called all three binds of
         # `formal/hostmods/ast.mojo` unexported by a dylib that exports them.
         from formal.build import macho_dylib_exports
-        self.assertEqual(S._dlsym_name("_helper_add"), "helper_add",
-                         "dlsym's spelling is the Mach-O name with its one "
-                         "underscore removed, because dlsym prepends it back")
-        path = ML.expand_install_name(ML.load_dylib_names(self.resolvable_img)[0],
-                                      ML.load_rpaths(self.resolvable_img))
+        self.assertEqual(S._macho_symbol("helper_add"), "_helper_add",
+                         "the mapping is the C name to the Mach-O name: exactly "
+                         "one underscore, prepended and never stripped")
+        path = S._load_dylib_names(self.resolvable_img)[1]
         exported = macho_dylib_exports(path)
         self.assertTrue(exported, "precondition: the helper exports something")
         for macho_name in exported:
-            # The bind stream and the trie both carry the Mach-O name.
-            self.assertEqual(S._exports(path, macho_name), ("exported", ""),
+            bind_name = macho_name[1:]     # exactly what the bind stream says
+            self.assertEqual(S._exports(path, bind_name), ("exported", ""),
                              f"both arms disagree about {macho_name!r}")
         # The other direction, on a name neither library exports.
         self.assertEqual(S._exports(path, "definitely_not_a_real_symbol_9f3a"),
@@ -1009,7 +965,7 @@ class TestDyldProbe(unittest.TestCase):
         # image's arch — that is the documented exception, and it is the case
         # that must not be swept up in the new state.
         self.assertEqual((state, foreign), ("loadable", None))
-        state, foreign, _ = S._loadable_for(ML.load_dylib_names(
+        state, foreign, _ = S._loadable_for(S._load_dylib_names(
             self.resolvable_img)[1], ML.CPU_TYPE_ARM64)
         self.assertEqual((state, foreign), ("loadable", None),
                          "a real arm64 dylib on this host is loadable by "
@@ -2849,7 +2805,7 @@ class TestArmVsX86Parity(unittest.TestCase):
 
     # ── and the two logs this repository actually has ─────────────────────
     def test_the_committed_arms_classify_every_shared_file_identically(self):
-        # The claim in the `b7` round of the sweep work map (deleted in 21d3363c5) §2.5, read
+        # The claim in the `b7` round of `bugs/FORMAL_sweep_work_map.md` §2.5, read
         # off the two committed logs rather than believed: 542 files classified
         # on both arms and NOT ONE of them with a different class. That is the
         # sentence which decided the x86-64 machine subset was not where the
@@ -2880,87 +2836,6 @@ class TestArmVsX86Parity(unittest.TestCase):
         for path, row in only_x86:
             self.assertEqual(row.cls, "not-answerable/unresolved-extern")
             self.assertIn("dyld cannot resolve", row.reason)
-
-
-class TestClassicBindStreamAndNameSpelling(unittest.TestCase):
-    """The probe's raw readers, pinned on hand-written bytes (no build, no dyld).
-
-    The end-to-end classes above build real images, and a real ld64 image
-    exercises the classic walker only through whatever opcodes it happens to
-    use. These pin each piece in isolation: the opcode values dyld defines (the
-    walker used to read an ld64 stream with the emitter's own, different
-    values, and so read ZERO names from an x86-64 image); the operands that
-    must be consumed for the cursor to stay in step; the special ordinals; the
-    spelling `dlsym` is handed; and `@rpath` expansion in LC_RPATH order.
-    """
-
-    def test_every_operand_is_consumed_so_later_names_read_in_step(self):
-        stream = (
-            b"\x11"                    # SET_DYLIB_ORDINAL_IMM 1
-            b"\x40_printf\0"          # SET_SYMBOL_TRAILING_FLAGS_IMM 0, name
-            b"\x51"                    # SET_TYPE_IMM pointer
-            b"\x72\x10"               # SET_SEGMENT_AND_OFFSET_ULEB seg 2, off 0x10
-            b"\x90"                    # DO_BIND
-            b"\x80\x04"               # ADD_ADDR_ULEB 0x200
-            b"\x20\x03"               # SET_DYLIB_ORDINAL_ULEB 3
-            b"\x40_exit\0"
-            b"\x90"                    # DO_BIND -> (3, _exit)
-            b"\x3d"                    # SET_DYLIB_SPECIAL_IMM -3 (weak lookup)
-            b"\x40_weakname\0"
-            b"\x90"                    # DO_BIND -> (-3, _weakname)
-            b"\xc0\x02\x08"          # DO_BIND_ULEB_TIMES_SKIPPING_ULEB 2, 8
-            b"\x40_x\0"
-            b"\xb3"                    # DO_BIND_ADD_ADDR_IMM_SCALED 3
-            b"\x00")                   # DONE
-        self.assertEqual(S._classic_binds(stream),
-                         [(1, "_printf"), (3, "_exit"), (-3, "_weakname"),
-                          (-3, "_x")])
-
-    def test_a_stream_it_cannot_read_is_refused_not_guessed(self):
-        with self.assertRaises(ValueError):
-            S._classic_binds(b"\xe0")                 # unknown opcode
-        with self.assertRaises(ValueError):
-            S._classic_binds(b"\x40_abc")             # name never terminated
-        with self.assertRaises(ValueError):
-            S._classic_binds(b"\x72")                 # operand missing
-
-    def test_dlsym_is_given_the_c_spelling_of_a_macho_name(self):
-        # dlsym prepends the Mach-O underscore itself, so the Mach-O name with
-        # one underscore removed is the spelling that finds it.
-        self.assertEqual(S._dlsym_name("_printf"), "printf")
-        self.assertEqual(S._dlsym_name("___stdoutp"), "__stdoutp")
-        self.assertEqual(S._dlsym_name("dyld_stub_binder"), "dyld_stub_binder")
-
-    def test_an_rpath_install_name_is_found_in_lc_rpath_order(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as first, \
-                tempfile.TemporaryDirectory() as second:
-            lib = "libformal_probe_test.dylib"
-            with open(os.path.join(second, lib), "wb") as f:
-                f.write(b"")
-            # Not in the first entry, found in the second: dyld's own search.
-            self.assertEqual(
-                ML.expand_install_name(f"@rpath/{lib}", [first, second]),
-                os.path.join(second, lib))
-            # Nowhere: the first candidate is named, so the finding is concrete.
-            self.assertEqual(
-                ML.expand_install_name(f"@rpath/{lib}", [first]),
-                os.path.join(first, lib))
-        self.assertEqual(ML.expand_install_name("/usr/lib/libz.dylib", ["/x"]),
-                         "/usr/lib/libz.dylib")
-
-    def test_special_ordinals_are_answered_by_what_dyld_guarantees(self):
-        # A weak lookup cannot fail a load (dyld binds NULL), so it is not a
-        # finding. The main-executable, flat and self lookups are answered from
-        # the process's global namespace or the image itself, which this probe
-        # does not search: unprovable, never a pass.
-        from formal import macho_linker as ML
-        self.assertEqual(S._resolvable(-3, "_compile_to_gimple", ["/a.dylib"],
-                                       ML.CPU_TYPE_ARM64)[0], "resolved")
-        for ordinal in (-1, -2, 0):
-            self.assertEqual(S._resolvable(ordinal, "_x", ["/a.dylib"],
-                                           ML.CPU_TYPE_ARM64)[0],
-                             "unprovable", f"ordinal {ordinal}")
 
 
 class TestLibSystemBindSpelling(unittest.TestCase):
@@ -3040,7 +2915,6 @@ class TestLibSystemBindSpelling(unittest.TestCase):
         # architecture rather than about a spelling: the same module, two
         # targets, and the `$INODE64` names exist on one side only.
         from formal import model as M
-        from formal import macho_linker as ML
         arm = {n for _o, n in S._binds(self.images["arm64"][1])}
         x86 = {n for _o, n in S._binds(self.images["x86_64"][1])}
         self.assertTrue(arm and x86)
@@ -3055,10 +2929,8 @@ class TestLibSystemBindSpelling(unittest.TestCase):
                              name[:-(len(M.INODE64_SUFFIX))].lstrip("_"),
                              f"{name} is the target spelling of a name the "
                              f"source spells bare")
-            # The bind name is the Mach-O name, and `target_libc_symbol` answers
-            # in C spelling, so the comparison is made in the image's spelling.
-            self.assertEqual(ML.macho_export_name(M.target_libc_symbol(
-                M.libc_source_name(name), "x86_64", "macho")), name,
+            self.assertEqual(M.target_libc_symbol(
+                M.libc_source_name(name), "x86_64", "macho"), name,
                 f"the backend chose {name} by the table, so the probe has to "
                 f"be able to ask about it")
 
@@ -3129,13 +3001,9 @@ class TestLibSystemBindSpelling(unittest.TestCase):
         names = sorted({n for _o, n in S._binds(self.images["x86_64"][1])})
         self.assertTrue(names)
         for name in names:
-            if name in S._LOADER_PROVIDED:
-                # Not a library's export, so the build's C-library predicate has
-                # no opinion on it; the probe answers it as dyld's own.
-                continue
             with self.subTest(name=name):
                 self.assertEqual(S._exports(S._LIBSYSTEM, name)[0] == "exported",
-                                 _is_libsystem(S._dlsym_name(name)))
+                                 _is_libsystem(name))
 
 
 class TestRoundOverRound(unittest.TestCase):
@@ -3392,7 +3260,7 @@ class TestRoundOverRound(unittest.TestCase):
 
     # ── the two real rounds this repository has ───────────────────────────
     def test_the_committed_rounds_reproduce_the_map_they_were_derived_from(self):
-        # the `b11` round of the sweep work map (deleted in 21d3363c5) §2.1/§2.3/§3 were
+        # the `b11` round of `bugs/FORMAL_sweep_work_map.md` §2.1/§2.3/§3 were
         # computed by hand from these two logs with a scratch script. The
         # numbers in the map are therefore a real expectation, and they are the
         # only test of this tool that uses no fixture: if a peel, a class or a

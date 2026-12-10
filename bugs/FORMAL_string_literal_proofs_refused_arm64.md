@@ -1,5 +1,39 @@
 # FORMAL: string-literal programs get no proof on arm64 (pre-existing, found 2026-12-08)
 
+## Status (2026-12-09)
+
+**The model/generation half is fixed on this branch; the Lean half is not verified.**
+
+Measured on `work/bug-formal-string-literal-proofs-refused` at f1551ea98:
+
+- `python3 -m pytest -q test_formal_call_proof_gen.py -k "tstring or refus or modelled or StringValue"`
+  → 61 passed, 2 skipped (both skips are the Lean-library gate), 57 subtests passed.
+- `-k TestStringValueInTheModel` → 9 passed, 1 skipped (the Lean typecheck).
+- `compile_formal(printf_literal.mojo, arch='arm64', prove=True, check=False)`
+  returns a result dict; no `NotImplementedError` / "no proof was generated" refusal.
+
+So `printf_literal`, `len_of_literal_local`, `len_of_literal_direct` and
+`return_literal` now build and generate a proof on arm64, and the x86_64 `return_literal`
+generates too. I did NOT bisect a refusal to a sub-expression, because none reproduces.
+I also did not check the bug at a pre-fix commit, so "was failing" rests on the doc's record.
+
+**Not verified — the doc's Done-when condition:**
+
+`test_the_generated_proofs_typecheck_on_both_machines` (the Lean typecheck of the generated
+proofs on both machines) is SKIPPED because `lib/ProofLib.olean` is not built. Two attempts
+to build it under `tools/memslot.py --gb 8` were killed for memory (RESOURCE, not a verdict):
+- `formal.lean.ensure_library(lean, 'lib')` — 8 concurrent lean processes, breached 8 GB;
+  left a 19.6 MB `lib/ProofLib.olean` (a complete build is ~27 MB, so do not trust it) and
+  stale `*.buildlock` files.
+- running the typecheck test — it also breached 8 GB at 9 procs.
+
+**Exact next step:** on a machine budget that can hold the prooflib build (integrator, not a
+light worker), run `python3 -m pytest -q test_formal_call_proof_gen.py -k test_the_generated_proofs_typecheck_on_both_machines`
+with the library built fresh (`rm -f lib/ProofLib.olean*` first). If both architectures
+typecheck, delete this doc with a pinning commit and run `python3 tools/dangling_doc_refs.py --ratchet`.
+If the typecheck fails, the generation fix is incomplete at the Lean level — record the
+failing obligation here and fix the model.
+
 ## What I ran
 
 `python3 -m pytest -q test_formal_call_proof_gen.py -k "tstring or refus or modelled"`

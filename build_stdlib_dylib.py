@@ -17,7 +17,6 @@ import os
 import re
 import sys
 import shutil
-import struct
 import platform
 import argparse
 import tempfile
@@ -111,56 +110,18 @@ def arch_flags(arch: str) -> tuple:
     return ('-arch', normalize_arch(arch))
 
 
-# ELF `e_machine` values (the header's machine field, bytes 18-19) for the
-# architectures this tree names. Anything else is UNKNOWN, not a guess.
-_ELF_MACHINE_ARCH = {
-    0x03: 'i386',      # EM_386
-    0x14: 'ppc',       # EM_PPC
-    0x15: 'ppc64',     # EM_PPC64
-    0x3e: 'x86_64',    # EM_X86_64
-    0xb7: 'aarch64',   # EM_AARCH64
-}
-
-
-def _elf_arches(path: str):
-    """The architecture of an ELF file, read from its header, or None if the
-    file is not ELF.
-
-    Reads the ELF64/ELF32 identification bytes and the `e_machine` field in
-    the file's own byte order (`e_ident[EI_DATA]`). This is the contract ELF
-    defines; it does not depend on `lipo` (which refuses a non-Mach-O) or on
-    `file(1)` (an optional package with unspecified wording), so it is the
-    answer on a host that has neither. An ELF whose `e_machine` is not in
-    `_ELF_MACHINE_ARCH` returns the empty set: UNKNOWN, not a guess.
-    """
-    with open(path, 'rb') as f:
-        head = f.read(20)
-    if len(head) < 4 or head[:4] != b'\x7fELF':
-        return None
-    if len(head) < 20 or head[5] not in (1, 2):   # EI_DATA: LSB or MSB
-        return frozenset()
-    order = '<' if head[5] == 1 else '>'
-    (machine,) = struct.unpack_from(order + 'H', head, 18)
-    name = _ELF_MACHINE_ARCH.get(machine)
-    return frozenset({normalize_arch(name)}) if name else frozenset()
-
-
 def arches_of(path: str) -> frozenset:
-    """The architectures a Mach-O or ELF file really contains, read back from
-    the file.
+    """The architectures a Mach-O file really contains, read back from the file.
 
     This is the check that makes the arch in a cache key an assertion rather
-    than a hope. An ELF file is answered from its own header (`_elf_arches`):
-    no system tool is involved, and there is no second reader to disagree with
-    the loader. A Mach-O file asks the SYSTEM TOOL: `lipo -archs` is dyld's own
-    view of the thing, so there is no second Mach-O reader in this file either.
-    `file` is the fallback for a Mach-O on a toolchain without `lipo`; if
-    nothing can answer, the result is UNKNOWN, which callers must treat as "do
-    not claim this artifact is for `arch`" rather than as a pass.
+    than a hope, and it deliberately asks the SYSTEM TOOL rather than
+    re-parsing the header: `lipo -archs` is dyld's own view of the thing, so
+    there is no second Mach-O reader in this file to disagree with the loader
+    that will eventually have to load it. `file` is the fallback for a
+    toolchain without `lipo`; if neither exists the answer is UNKNOWN, which
+    callers must treat as "do not claim this artifact is for `arch`" rather
+    than as a pass.
     """
-    elf = _elf_arches(path)
-    if elf is not None:
-        return elf
     lipo = shutil.which('lipo')
     if lipo:
         try:
@@ -591,13 +552,8 @@ def compile_module_to_c(src: str, path: str, module_name: str,
     def _run():
         try:
             sys.setrecursionlimit(120000)
-            # MOJO_DYLIB_RELAXED=1: a generator/async function this backend cannot compile is
-            # stubbed (a weak symbol that prints "unavailable in compiled mode") instead of
-            # refusing the whole module, as the whole-closure compile does. Opt-in: a library
-            # build should still refuse and fall back to source.
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
-                            no_mangle=no_mangle, stdlib_mode=True,
-                            relaxed_imports=os.environ.get('MOJO_DYLIB_RELAXED') == '1')
+                            no_mangle=no_mangle, stdlib_mode=True)
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
             # pipeline does (`gen._source_text = mojo_src`). `module_gen`'s
@@ -608,19 +564,6 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # float_literal_arg_erases_to_int64).
             gen._source_text = src
             _stmts = Parser(py_tokenize(src)).parse_module()
-            if path.endswith('.py'):
-                # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
-                # stack-switch lowering turns each eligible generator into plain C in THIS
-                # module's own `.c`. Without it the generator goes to the C++20 emitter, whose
-                # definitions live in a second translation unit this path cannot link.
-                import gimple_codegen as _gc
-                _gc.gimple_gen_coro._PY_SRC[0] = True
-                _stmts, _coro_meta = _gc.gimple_gen_coro.lower(_stmts)
-                gen._closure_call_stmts = [_stmts]
-                _gc.gimple_gen_coro.register_abi_externs(gen)
-                if _coro_meta or _gc.gimple_gen_coro._NATIVE_FUTURE_CLASSES:
-                    _gc.gimple_gen_coro.register(gen, _coro_meta)
-                    _gc.grsl.publish_a3_generators(gen, _coro_meta)
             box['c'] = gen.gen_module(_stmts)
             # H2: publish what THIS unit actually emitted, for an importer's
             # extern/signature and for the refs-only word class (below).
@@ -2510,7 +2453,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1041
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1026
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it

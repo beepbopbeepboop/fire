@@ -145,13 +145,7 @@ INDEX_SPECIAL_REGISTERS: list[tuple[str, str]] = [
     ('__bid', 'mov.u32 __bid, %ctaid.x;'),
     ('__grid', 'mov.u32 __grid, %nctaid.x;'),
     ('__block', 'mov.u32 __block, %ntid.x;'),
-    # __gid = blockIdx.x * blockDim.x + threadIdx.x
-    # Must move special registers to regular registers first (PTX doesn't allow
-    # special registers as arithmetic operands)
-    ('__gid', 'mov.u32 %tmp_ctaid, %ctaid.x;\n'
-     'mov.u32 %tmp_ntid, %ntid.x;\n'
-     'mov.u32 %tmp_tid, %tid.x;\n'
-     'mad.lo.u32 __gid, %tmp_ctaid, %tmp_ntid, %tmp_tid;'),
+    ('__gid', 'mad.lo.u32 __gid, %ctaid.x, %ntid.x, %tid.x;'),
 ]
 
 
@@ -415,9 +409,7 @@ DEVICE_CMPOPS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 #: PTX version and target. Every generated kernel needs this.
-# Version 7.7 is the latest supported by CUDA 11.7's ptxas.
-# Target sm_70 is a reasonable baseline (Volta+) that runs on newer GPUs.
-PTX_PREAMBLE = ('.version 7.7\n'
+PTX_PREAMBLE = ('.version 7.8\n'
                 '.target sm_70\n'
                 '.address_size 64\n\n')
 
