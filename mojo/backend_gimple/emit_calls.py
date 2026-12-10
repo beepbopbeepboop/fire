@@ -11780,7 +11780,13 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # pads them at the call, which is why the doc is kept rather than deleted.
     _supplied_params = _gld.params_supplied_at_calls(gen, node)
     captures = []
-    for pname, default in node.params:
+    # Index walk, not `for pname, default in node.params`: a two-element
+    # for-target unpack boxes both slots on the self-hosted path, so `pname`
+    # came out as a boxed word and `pname in _supplied_params` / the
+    # `default` isinstance test were wrong under the compiler's own codegen.
+    for _cp in node.params:
+        pname = _cp[0]
+        default = _cp[1]
         if pname in _supplied_params:
             continue
         if isinstance(default, gimple_ctypes.IdentExpr) and default.name in gen.var_types:
@@ -11860,7 +11866,12 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # own params/bindings and anything reachable only through a default
     # argument (`lambda e, self=self: ...`, the existing capture form).
     _bound = set()
-    for _pn, _pd in node.params:
+    # Names via the shared helper (index-based), not a two-element unpack:
+    # a boxed `_pn` never equals the bare name in `_bound`, so every
+    # parameter read in the body looked like a captured enclosing local and
+    # the lambda grew a spurious `_env` (the `main_lambda_N_env` structs and
+    # the `Z( w)` declarations in the self-hosted .ci).
+    for _pn in _gld._param_names(node):
         _bound.add(_pn)
     for _n2 in _ast_walk(node.body):
         if isinstance(_n2, gimple_ctypes.AssignStmt) and isinstance(_n2.target, gimple_ctypes.IdentExpr):
@@ -12161,7 +12172,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     _inferred = getattr(ci, 'inferred_params', None)
     if _inferred:
         _mirrored = []
-        for _pn, _ in node.params:
+        for _pn in _gld._param_names(node):
             _bare = _pn.lstrip('*')
             _ct = _inferred.get(_pn) or _inferred.get(_bare)
             if not _ct:
@@ -18377,7 +18388,7 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
         gen._struct_slot_kinds[t] = src
         return
     bounds = []
-    for part in (node.start, node.stop, getattr(node, 'step', None)):
+    for part in (node.start, node.stop, node.step):
         if part is None:
             bounds.append(None)
         elif isinstance(part, gimple_ctypes.IntLiteral):
@@ -18442,7 +18453,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         return 'MojoStr *', t
 
     if gimple_ctypes.TypeLattice.is_bytes(ot):
-        if getattr(node, 'step', None) is not None:
+        if node.step is not None:
             _kt, kv = gen.lower_expr(node.step)
             step_v = gen._to_int64(_kt, kv)
         else:
@@ -18486,7 +18497,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         # has_* flags tell the runtime which bounds were omitted —
         # _lower_slice_bounds's defaults (0 start / STOP_OMITTED stop) are
         # ignored when the flag is 0.
-        if getattr(node, 'step', None) is not None:
+        if node.step is not None:
             _kt, kv = gen.lower_expr(node.step)
             step_v = gen._to_int64(_kt, kv)
             _stepv = _emit_slice_step_zero_check(gen, step_v)
@@ -18545,7 +18556,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_cstr(ot):
         # A spelled step (`s[::2]`, `s[::-1]`) keeps its step: the step-less
         # helper below answered the whole string for both.
-        if getattr(node, 'step', None) is not None:
+        if node.step is not None:
             _kt, kv = gen.lower_expr(node.step)
             _stepv = _emit_slice_step_zero_check(gen, gen._to_int64(_kt, kv))
             _hs = '0' if node.start is None else '1'

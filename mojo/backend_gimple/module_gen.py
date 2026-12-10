@@ -2161,9 +2161,10 @@ def _reflect_struct_names(self) -> list:
     Ordering here is load-bearing beyond determinism: it drives the struct
     walk order, hence the `_str_pool` intern order, hence every `_slit_N` in
     the output."""
-    _cached = getattr(self, '_reflect_structs_cache', None)
-    if _cached is not None:
-        return _cached
+    # A flag, not `getattr(.., None) is not None`: the erased None word makes that test true, so the
+    # first call returned the missing cache (an empty list) and every reflection helper was dropped.
+    if getattr(self, '_reflect_structs_ready', False):
+        return self._reflect_structs_cache
     _es_str = set()
     for _esx in self._emitted_structs:
         _es_str.add(_as_str(_esx))
@@ -2192,6 +2193,7 @@ def _reflect_struct_names(self) -> list:
             _rs_names.append(_ern)
 
     self._reflect_structs_cache = _rs_names
+    self._reflect_structs_ready = True
     return _rs_names
 
 
@@ -2212,15 +2214,15 @@ def _reflect_emitted_names(self) -> list:
 
     Cached for `_reflect_struct_names`'s reason: the forward-declaration pass
     and the definition pass must agree exactly."""
-    _cached = getattr(self, '_reflect_emitted_cache', None)
-    if _cached is not None:
-        return _cached
+    if getattr(self, '_reflect_emitted_ready', False):
+        return self._reflect_emitted_cache
     _out = []
     for _rsn in _reflect_struct_names(self):
         if (len(self.struct_field_types.get(_rsn, {})) > 0
                 or gimple_exprtypes.struct_has_user_repr(self, _rsn)):
             _out.append(_rsn)
     self._reflect_emitted_cache = _out
+    self._reflect_emitted_ready = True
     return _out
 
 
