@@ -13619,10 +13619,6 @@ def main():
 main()
 """, "ordinary parameters before its *args")
 
-    if _FAIL:
-        print(f"\n{_PASS} passed, {_FAIL} failed")
-        raise SystemExit(1)
-
     # A nested `def` or a nested `class` inside a coroutine body is its OWN
     # function scope, and the A3 rewrite used to descend into it: every
     # `_rewrite_*_stmts` in `mojo/middle/coro.py` recurses into a statement's
@@ -13760,9 +13756,9 @@ main()
 
     _test_method_returns_generator_via_subclass_inchain()
 
-    if _FAIL:
-        print(f"\n{_PASS} passed, {_FAIL} failed")
-        raise SystemExit(1)
+    # No mid-run exit on a failure: every case must report, so the tally
+    # counts the whole file. The exit status is decided once, by the
+    # `__main__` block below (see the note there).
     print(f"\n{_PASS} passed, {_FAIL} failed")
 
 
