@@ -53,23 +53,36 @@ decorator 'deco' on 'step' returns int64_t (not callable), so 'step' is
 rebound to a scalar; ...
 ```
 
-## Exact next step
+## Status (2026-12-10): the reported repro is refused; the `.mojoc` case is open
 
-Extend the refusal to the imported spelling, driven by a type rather than by
-the name:
+Landed on `work/bug-mid-codegen-an-imported-decorator-th`:
 
-- `module_loader.get_symbol_type(module, name)` is NOT usable as-is for this:
-  it raises `Only stdlib and test imports supported` for an ordinary sibling
-  module, and its export value is the symbol's type, not its RETURN type.
-  Measure first what the export carries for a function symbol (and whether the
-  inline `do_imports=True` compile already has the defining `FunctionDef`
-  available, in which case the same inference the same-module check uses can
-  answer for it).
-- The link-mode path compiles the defining module as a separate translation
-  unit and has no `FunctionDef` in hand, so decide explicitly whether the
-  refusal is inline-path-only (refuse there, leave link mode unrefused and say
-  so) or whether the export table must start carrying return types.
-- Test: `test_gimple.py` case that compiles both spellings and expects the
-  compile to raise `returns int64_t (not callable)`; the same-module cases
-  (`scalar_decorator_rebind_is_refused`,
-  `scalar_decorator_factory_rebind_is_refused`) are the pattern.
+- `_gmi_decorator_pass` records every rebound decorator that names no def in
+  scope (`self._gmi_imported_rebinds`).
+- `_compile_imported_module` records each parsed module's top-level statements
+  in `GimpleGen._imported_module_stmts`, shared into every temp_gen like
+  `_module_source_paths`.
+- `_gmp_compile_imports` is followed by `_gmi_check_imported_scalar_rebinds`,
+  which resolves each recorded decorator through the file's imports
+  (`from mod import deco [as x]`, `import mod [as m]` + `@m.deco`,
+  `import pkg.mod` + `@pkg.mod.deco`), reads the imported def, and runs the
+  SAME verdict the same-module check uses (`_gmi_check_scalar_rebind`).
+- Quick tests (`test_gimple.py`): `imported_scalar_decorator_rebind_is_refused`,
+  `imported_module_attr_scalar_decorator_is_refused`,
+  `imported_aliased_scalar_decorator_factory_is_refused` (all fail before the
+  fix: the program compiled), and the negative control
+  `imported_pass_through_decorator_still_compiles`.
+- Measured: `fire.py build` / link mode also refuses the `import mod` +
+  `@mod.scalar` repro, because the sibling is inlined into the link closure and
+  is parsed there (`_gmi_check_imported_scalar_rebinds` runs in link mode too).
+- The refusal message no longer claims "the compiled path does not apply
+  decorators yet"; it now says the rebinding cannot be carried.
+
+Still open: a decorator whose module reaches the compile only as a precompiled
+`.mojoc` signature artifact (`_load_mojoc_signatures`, no statements to inline)
+has no def in hand, so it stays unrefused and the scalar-return case still
+crashes there. The next step is to carry the return type of each exported
+function in the `.mojoc` signature, then run the same verdict against that
+(the verdict needs the callable/`return f` exemption, so the artifact must
+record enough to answer it, not just the return type).
+

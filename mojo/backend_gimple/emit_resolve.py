@@ -1079,6 +1079,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
 
                 # Compile the module to get both code and type info
                 stmts = parse_module_source(source, path)
+                gen._imported_module_stmts[module_name] = stmts  # the root's decorator check reads the def an imported decorator names
 
                 # Create a temporary codegen to extract types
                 # Use do_imports=True for transitive closure; share dedup sets and type information
@@ -1125,6 +1126,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # itself. See GimpleGen._module_source_paths.
                 gen._module_source_paths[module_name] = _abspath
                 temp_gen._module_source_paths = gen._module_source_paths
+                temp_gen._imported_module_stmts = gen._imported_module_stmts  # share: see GimpleGen._imported_module_stmts
                 temp_gen._compiled_modules = gen._compiled_modules
                 temp_gen._inline_module_qualifiers = gen._inline_module_qualifiers
                 temp_gen._compiling_file_paths = gen._compiling_file_paths  # share: path-identity self-import guard (see its own declaration)
