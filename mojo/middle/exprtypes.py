@@ -2470,41 +2470,36 @@ def struct_has_user_repr(gen, sn) -> bool:
         gen.func_return_types.get(gen._struct_method_csym(sn, '__repr__', '')))
 
 
-def struct_elem_repr_shim(gen, ctype) -> str:
-    """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
+def struct_repr_dump_struct(gen, ctype) -> str:
+    """The struct name whose generated `_mojo_repr_<S>` field dump this unit
+    emits for a struct-pointer `ctype`, else ''.
 
-    The one decision behind `mojo_list_set_elem_repr` (a list or tuple) and
-    `mojo_dict_set_val_repr` (a dict, via its `kind == 5` slots), and the one
-    place that RECORDS that a shim is wanted — because the name it returns is
-    written into the generated C at the store, so the reflection preamble has
-    no choice but to emit that symbol. Asking twice (once per container, with
-    the same ctype) is what makes the two drift, and one of the two copies
-    going stale is how `struct_field_types[struct]` being non-empty stopped
-    being the same question as "a shim exists": the emitter's `reflect_structs`
-    is narrower (it also requires the struct to be emitted and allocated here),
-    so the store named `_mojo_elem_repr_TrieNode` in a module that never emits
+    The ONE decision behind "may this unit name a struct's repr dump, and is
+    one emitted for it", shared by the two places that write such a name into
+    the generated C: `print(obj)` (which calls `_mojo_repr_<S>` directly) and
+    `struct_elem_repr_shim` (whose element shim falls back to it). Asking the
+    question twice is what makes the answers drift, and one of the copies going
+    stale is how `struct_field_types[struct]` being non-empty stopped being the
+    same question as "a dump exists": the emitter's `reflect_structs` is
+    narrower (it also requires the struct to be emitted and allocated in this
+    unit), so a caller named `_mojo_repr_TrieNode` in a module that never emits
     it and the self-host closure failed to LINK with
-    `'_mojo_elem_repr_TrieNode' undeclared` (ast_rewriter.py). The request is
-    therefore recorded in `gen._elem_repr_needed`, and `_emit_reflection_dispatch`
-    emits a shim for every struct in it — so the two cannot disagree.
+    `'_mojo_repr_TrieNode' undeclared` (ast_rewriter.py). The request is
+    therefore recorded in `gen._elem_repr_needed` — the set
+    `_emit_reflection_dispatch` reads — so the name written and the symbol
+    emitted cannot disagree.
 
     A unit compiled with `emit_struct_defs=False` emits no reflection preamble
-    of its own, so it must not name a shim either -- unless its output is
+    of its own, so it must not name a dump either -- unless its output is
     spliced into a root unit that does (`_elem_repr_hosted`, set by
     `emit_resolve` for an inline import, which also shares the root's
     `_elem_repr_needed` so the request reaches the preamble that emits it).
     That is why the answer is '' for any other unit, checked BEFORE anything is
     recorded.
 
-    Returns the shim's NAME, which the caller hands to the runtime as a
-    function pointer; the runtime calls it with the slot's word. Empty string
-    for every other value type (int, str, bytes, a nested list, a dict), where
-    the runtime's own per-slot reader is already right — that is what makes
-    this a strict improvement and not a new dispatch to get wrong.
-
-    Lives here, in the middle tier, rather than in the backend module that
-    first needed it: the two containers ask the same question about the same
-    ctype, and a copy per container is how the two drifted before.
+    Answers '' for a ctype that is not a struct pointer, and for a struct with
+    neither a field table nor a user `__repr__` (the reflection emitter gives
+    those no helper).
     """
     ctype = _elem_name(ctype)
     if not (getattr(gen, 'emit_struct_defs', False)
@@ -2518,6 +2513,31 @@ def struct_elem_repr_shim(gen, ctype) -> str:
     if not (gen.struct_field_types.get(sn) or struct_has_user_repr(gen, sn)):
         return ''
     gen._elem_repr_needed.add(sn)
+    return sn
+
+
+def struct_elem_repr_shim(gen, ctype) -> str:
+    """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
+
+    The one decision behind `mojo_list_set_elem_repr` (a list or tuple) and
+    `mojo_dict_set_val_repr` (a dict, via its `kind == 5` slots). Which structs
+    have an element shim, and the request that makes the preamble emit it, are
+    `struct_repr_dump_struct`'s answer — the same gate the direct `print(obj)`
+    spelling names, so the two call sites cannot drift.
+
+    Returns the shim's NAME, which the caller hands to the runtime as a
+    function pointer; the runtime calls it with the slot's word. Empty string
+    for every other value type (int, str, bytes, a nested list, a dict), where
+    the runtime's own per-slot reader is already right — that is what makes
+    this a strict improvement and not a new dispatch to get wrong.
+
+    Lives here, in the middle tier, rather than in the backend module that
+    first needed it: the two containers ask the same question about the same
+    ctype, and a copy per container is how the two drifted before.
+    """
+    sn = struct_repr_dump_struct(gen, ctype)
+    if not sn:
+        return ''
     return f'_mojo_elem_repr_{sn}'
 
 def _struct_type_id(name: str) -> int:

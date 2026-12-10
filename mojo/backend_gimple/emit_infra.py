@@ -13040,11 +13040,15 @@ def _gen_print(gen, args: list, kwargs: list = None):
             continue
         # A user struct value: `print(x)` is `print(str(x))`, which is the
         # struct's `__str__`, else its `__repr__` (the same lookup `str(x)`
-        # uses). With neither the value falls through as it did. This arm did
-        # not exist, so `print(p)` printed the object's ADDRESS as a decimal
-        # while `str(p)` / `repr(p)` were right.
+        # uses). With neither, CPython's `str(x)` falls back to `repr(x)`, and
+        # this compile's answer to that is the reflection-generated
+        # `_mojo_repr_<S>`: the field dump for a `@dataclass`, or the
+        # `<module.Name object at 0x...>` spelling for a plain class. This arm
+        # did not exist, so `print(p)` printed the object's ADDRESS as a
+        # decimal while `str(p)` / `repr(p)` were right — and a `@dataclass`
+        # has no `__str__` at all, so it could never reach the dunder arm.
         if isinstance(atype, str) and gimple_ctypes.TypeLattice.ends_in_star(atype) and not gimple_ctypes.TypeLattice.is_voidp(atype):
-            _psn = atype[:-2].strip()
+            _psn = gimple_exprtypes._struct_name_of(atype)
             if _psn in gen.struct_field_types:
                 _pprefer = ('__str__', '__repr__')
                 # The print owns the dunder's result only when the dunder is
@@ -13060,6 +13064,18 @@ def _gen_print(gen, args: list, kwargs: list = None):
                         # Freed after the last `mojo_print` that copies it.
                         _owned_reprs.append(_pcall)
                     resolved_parts.append(('char *', _pcall))
+                    continue
+                # No dunder: the generated dump, which allocates on every arm
+                # (field dump, user-`__repr__` copy, `None` and the plain-class
+                # `<module.Name object at 0x...>` spelling all `strdup`), so
+                # the print owns it and frees it with the other repr buffers.
+                _pdump = gimple_exprtypes.struct_repr_dump_struct(gen, atype)
+                if _pdump:
+                    _pdv = gen._cast(f'{_pdump} *', f"{aval}")
+                    _pv = gen._call_expr('char *', f'_mojo_repr_{_pdump}',
+                                         [(f'{_pdump} *', _pdv)])
+                    _owned_reprs.append(_pv)
+                    resolved_parts.append(('char *', _pv))
                     continue
         resolved_parts.append((atype, aval))
     parts = resolved_parts
