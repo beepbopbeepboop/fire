@@ -7704,6 +7704,92 @@ def _coawait_ex(a) -> Ex:
     return e
 
 
+def _cpp_async_api_is_foreign(gen, api) -> bool:
+    """True when `api` (an `_async_api` entry) was registered by a DIFFERENT
+    module than the one `gen` is compiling: its coroutine unit — the typed
+    `{base}_Awaiter`/`{base}_impl` types, `impl` being `static` — lives in
+    that module's own linked .cpp object, so this TU's bodies cannot spell
+    the typed composition (g++: "'<base>_Awaiter' was not declared in this
+    scope", measured on `await helper(41)` across a plain sibling import as
+    well as on the contextlib shim's `__aenter__`) and must compose through
+    the extern "C" `{base}_start` + the generic `_mojoasync_DynAwaiter`
+    instead (the stored-handle mechanism). Entries registered before the
+    defining module was recorded (nested-closure entries, resumed maps)
+    carry no `'module'` and keep the typed spelling — they are only ever
+    produced for callees in the emitting module itself."""
+    if not isinstance(api, dict):
+        return False
+    _mod = api.get('module')
+    return _mod is not None and _mod != (getattr(gen, 'module_name', '') or '')
+
+
+def _cpp_record_xmod_async_ref(gen, api) -> None:
+    """Record a foreign callee's `{base}_start` signature for the preamble's
+    extern declaration (module_gen's `_cpp_xmod_async_refs` block), storing
+    bare param ctypes — the definition's own signature carries names, but a
+    declaration needs only types. `api['params']` entries are
+    `(name, ctype)` pairs (see `_gen_cpp_async_unit`); a bare string entry
+    (older registry spellings) is taken as the ctype itself."""
+    _refs = getattr(gen, '_cpp_xmod_async_refs', None)
+    if _refs is None:
+        return
+    _base = gimple_ctypes._as_str(api.get('base') or '')
+    if not _base or _base in _refs:
+        return
+    _ctypes = []
+    for _p in (api.get('params') or []):
+        if isinstance(_p, (list, tuple)):
+            _ctypes.append(gimple_ctypes._as_str(_p[1]) if len(_p) > 1 else 'int64_t')
+        else:
+            _ctypes.append(gimple_ctypes._as_str(_p))
+    _refs[_base] = _ctypes
+
+
+def _cpp_xmod_async_value_ctype_ok(api) -> bool:
+    """The DynAwaiter erases the callee's result to ONE int64_t word: the
+    defining unit's `{base}_dyn_ops` value word carries a pointer result as
+    its bits and a floating result as its BIT PATTERN. Pointer/int/bool
+    results round-trip through a plain cast (below); a double/float result
+    would need a bitcast the word assignment cannot express — refuse that
+    one kind honestly instead of emitting a numerically-converted garbage
+    value."""
+    _vct = api.get('value_ctype') or 'int64_t'
+    return not (gimple_ctypes.TypeLattice.is_double(_vct)
+                or gimple_ctypes.TypeLattice.is_c_float(_vct)
+                or gimple_ctypes.TypeLattice.is_fp16(_vct))
+
+
+def _cpp_xmod_async_await_ex(gen, api, call_args: str):
+    """The cross-module spelling of `await <callee>(<call_args>)` for a
+    FOREIGN `_async_api` callee (see `_cpp_async_api_is_foreign`): call the
+    extern "C" `{base}_start` (which registers the handle's type-erased ops
+    record exactly like a stored handle) and drive it with the generic
+    `_mojoasync_DynAwaiter`, casting the returned word to the registered
+    `value_ctype` when that type is pointer-like (the cast is the bitcast
+    the word already is). Returns None for a same-module callee, leaving
+    the typed `{base}_Awaiter{{base}_impl(...).h}` composition untouched;
+    raises the honest refusal for a floating-result foreign callee."""
+    if not _cpp_async_api_is_foreign(gen, api):
+        return None
+    if not _cpp_xmod_async_value_ctype_ok(api):
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            f"awaiting the foreign async callee `{api.get('base', '?')}` "
+            f"whose result type is floating-point is not supported across "
+            f"module boundaries (the dynamic awaiter carries one int64_t "
+            f"word; a float result would need a bitcast)")
+    _cpp_record_xmod_async_ref(gen, api)
+    _base = gimple_ctypes._as_str(api.get('base') or '')
+    _inner = _coawait_ex(
+        f"_mojoasync_DynAwaiter{{(void *)(intptr_t){_base}_start({call_args})}}")
+    _vct = api.get('value_ctype') or 'int64_t'
+    if gimple_ctypes.TypeLattice.ends_in_star(_vct):
+        _par = Ex('paren')
+        _par.a = _inner
+        return _cpp_cast_ex(
+            gimple_exprtypes._c_to_cpp_scalar_type(_vct), _par)
+    return _inner
+
+
 def _cpp_async_exc_arg_word(gen, arg):
     """The `int64_t` WORD text for an exception-CLASS or exception-
     CONSTRUCTOR argument bound to a word-typed async impl parameter, or
@@ -8192,6 +8278,13 @@ def _cpx_await_expr(gen, e) -> Ex:
                 x for x in [_cpp_async_call_args(gen, target.args, api_hit,
                                                  kwargs=getattr(target, 'kwargs', None) or ()),
                             *_cpp_async_capture_args(gen, api_hit)] if x)
+            # A callee defined in ANOTHER module has no typed awaiter/impl
+            # in this TU (its unit is a linked sibling object): compose
+            # through `{base}_start` + DynAwaiter instead. None (the common
+            # same-module case) falls through to the typed spelling below.
+            _xmod = _cpp_xmod_async_await_ex(gen, api_hit, call_args)
+            if _xmod is not None:
+                return _xmod
             return _coawait_ex(f"{callee_base}_Awaiter{{{callee_base}_impl ({call_args}).h}}")
         # api_hit is None: the callee is NOT a compiled async function this
         # module knows by name. If it IS a word-typed callable parameter (or
@@ -8336,6 +8429,13 @@ def _cpx_await_expr(gen, e) -> Ex:
             _m_recv = f"(int64_t)(intptr_t)({gen._cpp_expr(target.func.obj)})"
             _m_args = _cpp_async_call_args(gen, target.args, _m_api, receiver=_m_recv,
                                            kwargs=getattr(target, 'kwargs', None) or ())
+            # Foreign method (defined in another module's linked object):
+            # the typed awaiter/impl do not exist in this TU — compose
+            # through `{base}_start` + DynAwaiter (see the Ident-callee
+            # site above).
+            _xmod_m = _cpp_xmod_async_await_ex(gen, _m_api, _m_args)
+            if _xmod_m is not None:
+                return _xmod_m
             return _coawait_ex(f"{_m_base}_Awaiter{{{_m_base}_impl ({_m_args}).h}}")
     if gimple_exprtypes._is_asyncio_sleep_call(target):
         raise gimple_exprtypes._UnsupportedAsyncShape(
@@ -11709,6 +11809,22 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     if _aenter_args is None:
         _aenter_args = f"(int64_t)(intptr_t)({mgr_tmp})"
     aenter_call = f"co_await {aenter_base}_Awaiter{{{aenter_base}_impl({_aenter_args}).h}}"
+    if _cpp_async_api_is_foreign(gen, aenter_api):
+        # The manager protocol methods live in ANOTHER module's linked
+        # .cpp object (e.g. the contextlib shim's `__aenter__`): its typed
+        # awaiter/`static` impl do not exist in this TU. Drive the extern
+        # "C" `{base}_start` through the generic DynAwaiter instead; the
+        # `({vct})(...)` cast at the alias assignment below is the word ->
+        # value-type reinterpretation. (Same rule as the direct-await
+        # sites in `_cpp_await_expr`.)
+        if not _cpp_xmod_async_value_ctype_ok(aenter_api):
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                f"`async with` protocol: the foreign `{aenter_base}` "
+                f"callee's floating-point result cannot cross modules "
+                f"through the dynamic awaiter")
+        _cpp_record_xmod_async_ref(gen, aenter_api)
+        aenter_call = (f"co_await _mojoasync_DynAwaiter"
+                       f"{{(void *)(intptr_t){aenter_base}_start({_aenter_args})}}")
     if alias_name:
         if alias_name not in declared:
             declared[alias_name] = aenter_vct
@@ -11726,6 +11842,18 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     if _aexit_args is None:
         _aexit_args = f"(int64_t)(intptr_t)({mgr_tmp}), 0, 0, 0"
     aexit_call = f"co_await {aexit_base}_Awaiter{{{aexit_base}_impl({_aexit_args}).h}}"
+    if _cpp_async_api_is_foreign(gen, aexit_api):
+        # Foreign `__aexit__` (another module's linked .cpp object): same
+        # DynAwaiter route as the `__aenter__` arm above. The result is
+        # discarded here, so no value-type cast is involved.
+        if not _cpp_xmod_async_value_ctype_ok(aexit_api):
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                f"`async with` protocol: the foreign `{aexit_base}` "
+                f"callee's floating-point result cannot cross modules "
+                f"through the dynamic awaiter")
+        _cpp_record_xmod_async_ref(gen, aexit_api)
+        aexit_call = (f"co_await _mojoasync_DynAwaiter"
+                      f"{{(void *)(intptr_t){aexit_base}_start({_aexit_args})}}")
     lines.append(_cpp_ir_line(indent, 'expr', f"(void)({aexit_call})"))
     return lines
 

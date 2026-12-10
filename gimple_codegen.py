@@ -1356,6 +1356,21 @@ class GimpleGen:
         # module_gen._cpp_resolve_fnvalue_word): base -> param ctypes. Drives
         # the extern "C" declarations ahead of the companion units.
         self._cpp_fnvalue_start_refs: dict[str, list] = {}
+        # CROSS-MODULE async composition (`await foreign_fn(...)` /
+        # `await recv.foreign_method(...)` / `async with ForeignCM()`)
+        # references via `{base}_start` + the generic `_mojoasync_DynAwaiter`:
+        # the typed `{base}_Awaiter{{base}_impl(...).h}` spelling names a
+        # `static` impl and per-function awaiter/promise types that exist
+        # only in the DEFINING module's own .cpp unit (compiled to its own
+        # linked object), so a caller TU that spells it fails g++ with
+        # "'<base>_Awaiter' was not declared in this scope" — measured on a
+        # plain sibling `await helper(41)` as well as on the contextlib
+        # shim's `__aenter__`. Keyed by base -> bare param ctypes; drives
+        # the extern "C" `{base}_start` declarations in generated_cpp's
+        # preamble (mirrors `_cpp_xmod_generator_refs` above). Only FOREIGN
+        # bases (api entry's recorded defining module != this gen's) are
+        # recorded; same-module composition keeps the typed spelling.
+        self._cpp_xmod_async_refs: dict[str, list] = {}
         # Set by _gen_cpp_async_generator_unit: whether the unit it just built
         # has a value word (int64_t yields only). Read at registration.
         self._cpp_last_agen_word: bool = False
@@ -6081,11 +6096,9 @@ class GimpleGen:
     def _gen_stmt_VarDecl(self, node):
         return gst._gen_stmt_VarDecl(self, node)
     def _track_pointer_actual_type(self, tname: str, dst: str, v: str, vtype: str,
-                                   rhs_is_none: bool = False,
-                                   carry_elem: bool = True) -> None:
+                                   rhs_is_none: bool = False) -> None:
         return gst._track_pointer_actual_type(self, tname, dst, v, vtype,
-                                              rhs_is_none=rhs_is_none,
-                                              carry_elem=carry_elem)
+                                              rhs_is_none=rhs_is_none)
     def _assign_target(self, tgt, et, ev):
         return gst._assign_target(self, tgt, et, ev)
     def _is_except_as_member_target(self, obj_node) -> bool:

@@ -398,6 +398,28 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         except Exception as e:
             gimple_ctypes._debug_note(f'stdlib path resolution failed for {module_name!r}', e)
 
+    # A HOST SHIM under a NON-`std.*` canonical name (`contextlib`: CPython's
+    # module, hand-ported at runtime/host_shims/contextlib.mojo) resolves to
+    # no file anywhere above — there is no std/contextlib in the Mojo stdlib
+    # checkout and the loader refuses bare non-`std` names — so without this
+    # arm the name stayed unresolvable to `_compile_imported_module` (and to
+    # `_parsed_import`/`_submodule_source_path`, which reuse these paths),
+    # degraded to the opaque CPython-stdlib answer, and `AsyncExitStack()`
+    # inside a compiled coroutine body refused the module as an unresolved
+    # callee. Appended LAST, after every real search directory: a project
+    # sibling or CPython-Lib source of the same name still wins exactly as
+    # before, and the shim only ever answers a name nothing else provides.
+    # (`std.*` shims already arrive through the branch above —
+    # `resolve_module_path` returns `host_shim_source` for them — so this
+    # duplicate candidate for those names is harmless.)
+    try:
+        from module_loader import host_shim_source as _host_shim_source_cand
+        _shim_path = _host_shim_source_cand(module_name)
+        if _shim_path and gimple_ctypes.os.path.exists(_shim_path):
+            mojo_paths.append(_shim_path)
+    except Exception as e:
+        gimple_ctypes._debug_note(f'host shim resolution failed for {module_name!r}', e)
+
     return mojo_paths
 
 

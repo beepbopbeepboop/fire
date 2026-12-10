@@ -6661,6 +6661,42 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
     # call sites recorded, or `fn` -- and so `walk`'s slot -- is a hole.
     for _nd in _nested_plain_defs_for_scan(stmts):
         _record_plain(_nd, drop_self=False)
+    # Classes THIS module defines, name -> method names. The closure walk
+    # below uses it to recognise a call on an INSTANCE of one of them
+    # (`stack.push_async_callback(...)` where `stack` was bound to
+    # `AsyncExitStack()` in the importing module): the receiver is a local
+    # variable, not the module, so the module-qualified spelling check in
+    # `_closure_callee` cannot see it, and without it the evidence that call
+    # carries -- a callable value and its literal arguments, forwarded by
+    # the method into the callable -- never reaches the callable's own
+    # parameters when the defining module is reached through an import.
+    _own_class_methods: dict = {}
+    for _s in stmts:
+        if isinstance(_s, N.StructDef):
+            _cm_names: set = set()
+            for _m in _s.methods:
+                if isinstance(_m, N.FunctionDef):
+                    _cm_names.add(_cm_as_str(_m.name))
+            _own_class_methods[_cm_as_str(_s.name)] = _cm_names
+    # Callees DEFINED in a closure module (an importer), by bare name:
+    # top-level defs only, and only names this module does not itself
+    # define (its own def wins, as everywhere in this scan). A callable
+    # value handed INTO this module (`push_async_callback(on_exit, ...)`)
+    # and called back through a parameter (`await callback(*args)`)
+    # can then be typed from the closure call site that supplied it,
+    # exactly as the same-module `_param_callables` flow types it. Bare
+    # names are the registry's existing keying (see `_CALLSITE_PARAM_KINDS`),
+    # collisions included; the singleton rule on `_param_callables` is
+    # what keeps two different callees for one parameter unresolved.
+    # Populated further below, once `_module_aliases` exists; the empty
+    # dicts are created here so every reader sees every name.
+    _foreign_gen_params: dict = {}
+    _foreign_plain_params: dict = {}
+    _foreign_fdefs: dict = {}
+    # Closure-module local name -> this module's class it is bound to
+    # (`stack` above), filled by the same population block. A name bound
+    # to two different such classes reads '' here and matches nothing.
+    _closure_instances: dict = {}
     if not gen_params and not plain_params:
         return
 
@@ -6723,6 +6759,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             _nm = a.name
             if _nm in gen_names or _nm in plain_names:
                 return _nm
+            if _nm in _foreign_gen_params or _nm in _foreign_plain_params:
+                return _nm
             _f = cenv.get(_FNFACT_KEY) if isinstance(cenv, dict) else None
             if _f is not None:
                 return _f.get('fnref', {}).get(_nm)
@@ -6742,27 +6780,44 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             (fn.member if isinstance(fn, N.MemberExpr) else None))
         fd = None
         pinfo = None
+        if callee is None and isinstance(fn, N.IdentExpr):
+            # A call through a callable VALUE (`callback(...)`, `w(...)`):
+            # resolve through the caller scope's facts, when they name
+            # exactly one registered callee for that local/parameter.
+            # The fact is consulted BEFORE the spelling lookup below, not
+            # only when that lookup misses: a parameter or local shadows a
+            # same-spelled module-level def in the language itself, and
+            # this module may well DEFINE a `callback` method (the
+            # contextlib shim does, twice) while a nested closure calls
+            # its captured `callback` PARAMETER. The old order resolved
+            # that call to the method's parameter list, the forwarding
+            # evidence went to the wrong slot, and the real callee's
+            # parameters kept the `int64_t` default -- the string printed
+            # as its decimal address.
+            _f = (caller_env.get(_FNFACT_KEY)
+                  if isinstance(caller_env, dict) else None)
+            _r = _f.get('fnref', {}).get(fn.name) if _f is not None else None
+            if _r is not None:
+                gname = _r
         if gname in gen_names:
             pinfo = gen_params[gname]
             fd = gen_fdefs.get(gname)
         elif gname in plain_names:
             pinfo = plain_params[gname]
             fd = plain_fdefs.get(gname)
-        if pinfo is None and callee is None and isinstance(fn, N.IdentExpr):
-            # A call through a callable VALUE (`callback(...)`, `w(...)`):
-            # resolve through the caller scope's facts, when they name
-            # exactly one registered callee for that local/parameter.
-            _f = (caller_env.get(_FNFACT_KEY)
-                  if isinstance(caller_env, dict) else None)
-            _r = _f.get('fnref', {}).get(fn.name) if _f is not None else None
-            if _r is not None:
-                gname = _r
-                if gname in gen_names:
-                    pinfo = gen_params[gname]
-                    fd = gen_fdefs.get(gname)
-                elif gname in plain_names:
-                    pinfo = plain_params[gname]
-                    fd = plain_fdefs.get(gname)
+        if pinfo is None and gname in _foreign_gen_params:
+            # The callee was resolved through a callable VALUE to a def in
+            # an importing module (`await callback(*args)` where `callback`
+            # was handed this module's `on_exit`): its parameters are the
+            # foreign ones, and the covered-spread evidence below records
+            # into `seen[gname]` under the bare name, where `_classify`
+            # publishes it to `_CALLSITE_PARAM_KINDS` for the defining
+            # module's own `_param_ctype`.
+            pinfo = _foreign_gen_params[gname]
+            fd = _foreign_fdefs.get(gname)
+        elif pinfo is None and gname in _foreign_plain_params:
+            pinfo = _foreign_plain_params[gname]
+            fd = _foreign_fdefs.get(gname)
         if pinfo is None:
             return
         cenv = caller_env
@@ -6994,7 +7049,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         state must not leak between runs. Deliberately does NOT clear the
         registries: pass 2 has to READ what pass 1 classified, which is the
         entire reason it exists."""
-        for _n in list(gen_params.keys()) + list(plain_params.keys()):
+        for _n in (list(gen_params.keys()) + list(plain_params.keys())
+                   + list(_foreign_gen_params.keys())
+                   + list(_foreign_plain_params.keys())):
             seen[_n] = {}
             cseen[_n] = {}
         _collect()
@@ -7019,6 +7076,18 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             if (fn.member in gen_names and module_name is not None
                     and (_obj == module_name or _obj in _alias_here)):
                 _callee = fn.member
+            elif isinstance(fn.obj, N.IdentExpr):
+                # `stack.push_async_callback(...)`: the receiver is a local
+                # bound to an instance of a class THIS module defines (see
+                # `_closure_instances`), and the member is a method of that
+                # class. Counting the call by member name alone would charge
+                # some other object's same-named method to this module; the
+                # instance binding is what makes the attribution sound.
+                _cls = _closure_instances.get(_cm_as_str(fn.obj.name))
+                if (_cls is not None
+                        and _cm_as_str(fn.member)
+                        in _own_class_methods.get(_cls, ())):
+                    _callee = fn.member
         elif isinstance(fn, N.IdentExpr):
             _local = _cm_as_str(fn.name)
             if _local in _bound_here:
@@ -7202,6 +7271,106 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     aliases.add(_cm_as_str(_al))
         return aliases
 
+    # Populate the foreign-callee and instance tables (declared beside
+    # `_record_plain` above) from every closure module. Runs ONCE per scan,
+    # before the fixpoint driver: `_visit_call`/`_closure_callee` read the
+    # tables through the enclosing scope at call time.
+    _known_inst_cache: dict = {}
+
+    def _ctor_class(_call, _aliases):
+        # The class a constructor call constructs, when it is one of THIS
+        # module's classes spelled bare (`AsyncExitStack()`, bound by a
+        # from-import) or module-qualified (`contextlib.AsyncExitStack()`).
+        if not isinstance(_call, N.CallExpr):
+            return None
+        _f = _call.func
+        if isinstance(_f, N.IdentExpr) and _cm_as_str(_f.name) in _own_class_methods:
+            return _cm_as_str(_f.name)
+        if isinstance(_f, N.MemberExpr) and _cm_as_str(_f.member) in _own_class_methods:
+            _o = _dotted_name(_f.obj)
+            if _o == module_name or _o in _aliases:
+                return _cm_as_str(_f.member)
+        return None
+
+    def _note_instance(_nm, _cls):
+        if _nm is None or _cls is None:
+            return
+        _prev = _closure_instances.get(_nm)
+        if _prev is not None and _prev != _cls:
+            # Bound to two different classes of this module somewhere in
+            # the closure: no call through it is attributed ('' is in no
+            # `_own_class_methods` table, so it simply never matches).
+            _closure_instances[_nm] = ''
+        else:
+            _closure_instances[_nm] = _cls
+
+    if module_name is not None:
+        for _csrc in closure_stmts:
+            for _s in _csrc:
+                if isinstance(_s, N.FunctionDef):
+                    _nm = _cm_as_str(_s.name)
+                    if _nm in gen_names or _nm in plain_names:
+                        continue
+                    if getattr(_s, 'is_generator', False) or getattr(_s, 'is_async', False):
+                        if _nm not in _foreign_gen_params and _nm not in _foreign_plain_params:
+                            _foreign_gen_params[_nm] = list(_s.params or [])
+                            _foreign_fdefs[_nm] = _s
+                    elif _nm not in _foreign_plain_params and _nm not in _foreign_gen_params:
+                        _foreign_plain_params[_nm] = list(_s.params or [])
+                        _foreign_fdefs[_nm] = _s
+            _aliases = _module_aliases(_csrc)
+            for _s in _csrc:
+                for _n in _walk(_s):
+                    if isinstance(_n, N.AssignStmt) and isinstance(_n.target, N.IdentExpr):
+                        _note_instance(_cm_as_str(_n.target.name),
+                                       _ctor_class(_n.value, _aliases))
+                    elif isinstance(_n, N.VarDecl):
+                        _note_instance(_n.name, _ctor_class(_n.value, _aliases))
+                    elif isinstance(_n, N.WithStmt):
+                        for _item in (_n.items or []):
+                            _al = getattr(_item, 'alias', None)
+                            _an = None
+                            if isinstance(_al, N.IdentExpr):
+                                _an = _cm_as_str(_al.name)
+                            elif isinstance(_al, str):
+                                _an = _al
+                            if (isinstance(_an, str) and _an and ',' not in _an
+                                    and '.' not in _an and '[' not in _an):
+                                _note_instance(_an, _ctor_class(_item.expr, _aliases))
+                    elif isinstance(_n, N.FunctionDef):
+                        for _pp in (_n.params or []):
+                            _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
+                            _pa = _pp[1] if isinstance(_pp, (tuple, list)) and len(_pp) > 1 else None
+                            if isinstance(_pa, str) and _pa in _own_class_methods and isinstance(_pn, str):
+                                _note_instance(_pn.lstrip('*'), _pa)
+
+    def _closure_calls_known_instance(src) -> bool:
+        # Whether `src` calls a method on a local bound to an instance of
+        # one of this module's classes -- the `_collect` gate's instance
+        # twin of `_cm_calls_member_in`. Cached by identity: `_collect`
+        # runs once per fixpoint pass and must not re-walk per pass.
+        _key = id(src)
+        _hit = _known_inst_cache.get(_key)
+        if _hit is not None:
+            return _hit
+        _hit = False
+        if _closure_instances:
+            for _s in src:
+                for _n in _walk(_s):
+                    if (isinstance(_n, N.CallExpr)
+                            and isinstance(_n.func, N.MemberExpr)
+                            and isinstance(_n.func.obj, N.IdentExpr)):
+                        _cls = _closure_instances.get(_cm_as_str(_n.func.obj.name))
+                        if (_cls is not None
+                                and _cm_as_str(_n.func.member)
+                                in _own_class_methods.get(_cls, ())):
+                            _hit = True
+                            break
+                if _hit:
+                    break
+        _known_inst_cache[_key] = _hit
+        return _hit
+
     def _collect_from(src, visit, closure):
         # The module-level caller env, built on the first module-level call
         # (see the module-level branch below).
@@ -7267,7 +7436,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # `_closure_callee` accepts a bare call only through `_bound_here` and a member call only when
             # its member is one of this module's generator names: a module with neither cannot add a
             # single observation, and walking it was the quadratic part (see `_cm_facts`).
-            if len(_bound_here) == 0 and not _cm_calls_member_in(_cs, gen_names):
+            if (len(_bound_here) == 0 and not _cm_calls_member_in(_cs, gen_names)
+                    and not _closure_calls_known_instance(_cs)):
                 continue
             _collect_from(_cs, _visit_closure_call, True)
 
@@ -7348,7 +7518,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     # and silently truncating a float / printing a pointer as
                     # an address.
                     conflicted.add(pname)
-            if gname in plain_names:
+            if gname in plain_names or gname in _foreign_plain_params:
                 # An ordinary function's parameter types are decided later, by
                 # GimpleGen's own inference -- there is no fixed-slot hazard
                 # here, so a conflict is just a non-answer. Record the
