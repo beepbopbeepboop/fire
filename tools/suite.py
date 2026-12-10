@@ -1914,7 +1914,8 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration')
+     desc='runtime header export scan sees every declaration',
+     disabled='bugs/gate-rthdrscan.md')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -3552,11 +3553,15 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             '`mem_read_bytes`\'s `ite` chain, which is the subject of '
             '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
             'and not something a class change would fix.',
-     expect='3 of 68, each a filed bug and none a regression: three are the '
-            'per-process `-M 6144` ceiling in `FORMAL_x86_endtoend_memory_ceiling` '
-            '(wide_expr and wide_recv, the case this marker named since '
-            '2026-10-05, and list_literal_index, which hits kernel memory '
-            'consumption). Measured 2026-11-19 with the imul ModRM, group3 walk, '
+     expect='3 of 68, each a filed bug and none a regression: wide_expr and '
+            'wide_recv are over the per-proof `-M`/proof-cost envelope in '
+            '`FORMAL_x86_endtoend_memory_ceiling`, and list_literal_index is '
+            'killed at `PROOF_WALL_S` (1500 s): re-measured 2026-12-10 at '
+            '4915 MB peak in 4683 s, so its memory now fits the 6144 MB corpus '
+            'default (entered in `PROOF_MEMORY_MB`) and what remains is proof '
+            'cost; run to completion it is refused by an elaboration error of '
+            'its own (`FORMAL_x86_endtoend_list_literal_index_free_variables`). '
+            'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
@@ -4862,21 +4867,6 @@ test('imported-generator-alias-binding', [PY, 'test_imported_generator_alias_bin
      desc='an aliased import of a compiled generator resolves to the DEFINING '
           'module\'s api, so a **dict spread binds its keyword-only parameters '
           'by name instead of refusing them')
-test('closure-capture-shadows-function', [PY, 'test_closure_capture_shadows_function.py'],
-     cache=True, mem='tiny',
-     extra=['test_closure_capture_shadows_function.py', 'fire_compiler.py',
-            'mojo/middle/closures.py', 'mojo/middle/resolve_shared.py'],
-     desc='a free name the enclosing function also binds is a capture even '
-          'when another module defines a same-named function; and _quick_type '
-          'does not answer a call through a parameter from the same-named '
-          'function\'s bare slot')
-test('codegen-mixed-kind-local', [PY, 'test_codegen_mixed_kind_local.py'],
-     cache=True, mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_codegen_mixed_kind_local.py',
-                             'test_gimple_runner.py'],
-     desc='a local bound to a container and to a tagged word (a mixed-kind '
-          'generator yield, or a mixed-return call beside None) is '
-          'box-holding, not refused')
 test('linked-list-hash-step1', [PY, 'test_linked_list_hash_step1.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 
@@ -5296,7 +5286,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',

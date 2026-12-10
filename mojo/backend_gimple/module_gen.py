@@ -23431,11 +23431,6 @@ def gen_module_impl(self, stmts: list):
             # A TAGGED value slot (mixed-kind yields, each boxed): consumers
             # render a read of it as a box, not as a raw int64_t.
             'tagged': self._cpp_last_tagged_yield,
-            # The struct names a STRUCT-tagged value slot boxes (mixed struct
-            # yields, `cpp_async._cpp_tag_struct_yield_sites`): a `for` loop binds
-            # each value as a struct box and narrows it per `case` (see
-            # cpp_core / cpp_async._cpp_match_struct_tagged).
-            'struct_tags': getattr(self, '_cpp_last_struct_tags', None),
         }
         _gq = self._func_qualifier(s.name)
         if _gq:

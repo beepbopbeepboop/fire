@@ -73,25 +73,78 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
             self.assertEqual(argv.index("--") + 1, argv.index("lean"))
         self.assertIn("-M 8192", buf.getvalue())
 
-    def test_job_argv_names_the_wall_budget_for_memslot(self):
-        # The measured proofs historically take far longer than memcap's
-        # 20-minute default wall (wide_expr's 2026-11-24 record is 2231 s,
-        # before that default existed; `MEASURE_WALL_S` exists precisely
-        # because these stems outrun the corpus bound). `job_argv` must name
-        # its own budget via memslot's `--minutes`, at least MEASURE_WALL_S,
-        # or memcap kills lean at 1200 s and the harness records the peak as
-        # reached at the kill (rc 124) as if it were the proof's peak.
-        for stem in M.STEMS:
-            argv = M.job_argv(stem, "lean", "p.lean")
-            self.assertIn("--minutes", argv,
-                          "%s: argv names no --minutes: %r" % (stem, argv))
-            minutes = float(argv[argv.index("--minutes") + 1])
-            self.assertGreaterEqual(minutes * 60, M.MEASURE_WALL_S,
-                                    "%s: --minutes %.3g is under the "
-                                    "MEASURE_WALL_S budget" % (stem, minutes))
-            self.assertLess(argv.index("--minutes"), argv.index("--"),
-                            "%s: --minutes must reach memslot, not lean"
-                            % stem)
+    def test_wrapper_wall_limit_outlives_the_longest_proof(self):
+        """The memslot/memcap wrapper must not die at memcap's 20 min default.
+
+        The memory-ceiling proofs are the ones that cost more than the corpus's
+        1500 s proof bound (measured 1587 s and 2231 s). memcap's wall limit
+        always applies and defaults to 20 minutes, and a killed run still
+        prints `peak observed before the kill`, so without an explicit
+        `--minutes` the harness records a TRUNCATED peak as if it were real.
+        The wrapper's limit must be longer than the slowest measured proof and
+        shorter than this driver's own `MEASURE_WALL_S` timeout, so an
+        over-long run is reported by memcap with its peak instead of being
+        SIGKILLed by the driver with no figure.
+        """
+        argv = M.job_argv("wide_expr", "lean", "p.lean")
+        self.assertIn("--minutes", argv,
+                      "the memslot wrapper must lift memcap's 20 min default: %r"
+                      % (argv,))
+        minutes = float(argv[argv.index("--minutes") + 1])
+        self.assertGreater(minutes * 60.0, 2231.0,
+                           "wrapper limit %.1f min must exceed the slowest "
+                           "measured proof (2231 s)" % minutes)
+        self.assertLess(minutes * 60.0, M.MEASURE_WALL_S,
+                        "wrapper limit must sit inside the driver timeout, so "
+                        "memcap reports the peak rather than the driver "
+                        "SIGKILLing it")
+
+    def test_wrapper_timeout_is_refused_not_recorded(self):
+        """A wall-limit kill is not a measurement, and must not be recorded.
+
+        memcap prints `peak observed before the kill` on a TIMEOUT as well as
+        on a memory breach, and `procrun.memcap_verdict` reads that line as a
+        peak. Recording it would replace an unmeasured stem with a number that
+        is simply how far elaboration got.
+        """
+        timeout_output = (
+            "memcap: measure-wide_expr -- ceiling 8.0 GB across the process "
+            "tree, time limit 20.0 min\n"
+            "\nmemcap: TIMEOUT  ran 20.0 min > 20.0 min time limit -- killing "
+            "measure-wide_expr\n"
+            "memcap: peak observed before the kill: 5.6 GB\n"
+            "memcap: this is a TIME failure, not a verdict on the thing under "
+            "test -- the process was killed at its wall-clock limit before it "
+            "finished.\n")
+        with self.assertRaises(RuntimeError):
+            M.measured_peak_mb("wide_expr", timeout_output, 124, 1200.0)
+
+    def test_ceiling_breach_records_the_peak_reached(self):
+        """A memory BREACH is the measurement itself: the peak as reached."""
+        breach_output = (
+            "\nmemcap: BREACH  8.1 GB > 8.0 GB ceiling (101%), 1 procs -- "
+            "killing measure-wide_expr\n"
+            "memcap: peak observed before the kill: 8.1 GB\n")
+        self.assertEqual(M.measured_peak_mb("wide_expr", breach_output, 125,
+                                           60.0), 8294)
+
+    def test_normal_exit_reads_memcaps_done_line(self):
+        output = ("memcap: measure-wide_recv -- ceiling 8.0 GB across the "
+                  "process tree, time limit 149.0 min\n"
+                  "memcap: done, peak 6.2 GB across up to 3 procs (ceiling "
+                  "8.0 GB), child exit 0\n")
+        self.assertEqual(M.measured_peak_mb("wide_recv", output, 0, 300.0),
+                         6349)
+
+    def test_rejection_summary_names_the_error(self):
+        output = ("some preamble\n"
+                  "/tmp/x.lean:42:7: error: maximum heartbeats exceeded\n"
+                  "warning: declaration uses 'sorry'\n")
+        self.assertEqual(M.rejection_summary(output),
+                         "/tmp/x.lean:42:7: error: maximum heartbeats exceeded")
+        self.assertEqual(M.rejection_summary("two lines\nlast line\n"),
+                         "last line")
+        self.assertEqual(M.rejection_summary(""), "")
 
     def test_fixture_record_validates(self):
         tmp_base = os.environ.get("TMPDIR") or os.path.join(ROOT, ".tmp")

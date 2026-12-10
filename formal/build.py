@@ -18683,20 +18683,8 @@ def refuse_member_reads_through_a_literal_base(functions: list) -> None:
     """
     for fn in functions:
         call_recv = _call_receivers(fn)
-        # The `(t"...").strings` / `.interpolations` nodes that are the OBJECT of
-        # a subscript (`(t"...").strings[0]`): the array field of a Template
-        # literal, which the arm64 emitter lowers from its own shape check
-        # (`_template_field_parts`) and refuses by name when the shape is not one
-        # it lowers. Collected by identity, as `_call_receivers` is, because
-        # `iter_nodes` yields no parent. A bare `(t"...").strings` is not in
-        # this set and is refused here as before.
-        subscripted = {id(n.obj) for n in M.iter_nodes(getattr(fn, "body", None))
-                       if isinstance(n, F.SubscriptExpr)}
         for node in M.iter_nodes(getattr(fn, "body", None)):
             if not isinstance(node, F.MemberExpr) or id(node) in call_recv:
-                continue
-            if id(node) in subscripted and isinstance(node.obj, F.TstringLiteral) \
-                    and node.member in ("strings", "interpolations"):
                 continue
             # The BASE, not the chain: `(7).foo.bar` is a member read through a
             # member read, and it is the OUTER hop that has no storage — its
@@ -22341,7 +22329,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1161 entry points, 564 of them word-shaped,
+    §3.1 for the word-shaped surface (1146 entry points, 558 of them word-shaped,
     measured over every header in `runtime/`).
     """
     import sys
