@@ -11500,6 +11500,19 @@ def _seed_captured_append_kinds(gen, lam_node) -> None:
         # We are INSIDE a lifted closure ourselves: the names belong to this
         # body's own scope, whose records are already the right ones.
         return
+    # An UNANNOTATED lambda parameter has no type from its own name or body
+    # when the enclosing function is read, so `_quick_type` calls it int64_t.
+    # Its real type is the callback call-site evidence stamped on the node
+    # (`module_gen._gmi_lambda_callback_call_site_evidence`), the same fallback
+    # `_lower_LambdaExpr` reads for the lifted body. Without it,
+    # `f(lambda x: seen.append(x))` with `f` calling `cb('x')` left the
+    # enclosing `seen` as an int list and printed the strings as addresses.
+    _stamp = getattr(lam_node, '_call_site_param_types', None) or {}
+    _lam_param_ct: dict = {}
+    for _lp in (lam_node.params or []):
+        _lpn = _as_str(_lp[0])
+        if _ann_absent(_lp[1]) and _lpn in _stamp:
+            _lam_param_ct[_lpn] = _as_str(_stamp[_lpn])
     for _n in gimple_exprtypes._walk_ast([lam_node.body]):
         if not (isinstance(_n, gimple_ctypes.CallExpr)
                 and isinstance(_n.func, gimple_ctypes.MemberExpr)
@@ -11513,7 +11526,11 @@ def _seed_captured_append_kinds(gen, lam_node) -> None:
                     or gimple_ctypes.TypeLattice.is_no_type(_cur)):
             continue
         _an = _n.args[0]
-        _vt = _as_str(gen._quick_type(_an) or '')
+        if (isinstance(_an, gimple_ctypes.IdentExpr)
+                and _as_str(_an.name) in _lam_param_ct):
+            _vt = _lam_param_ct[_as_str(_an.name)]
+        else:
+            _vt = _as_str(gen._quick_type(_an) or '')
         if (gimple_ctypes.TypeLattice.is_cstr(_vt)
                 or _append_value_is_text(gen, _an)):
             _elem_put(gen, _cap, 'char *')
