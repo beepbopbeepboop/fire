@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 import cas
 import formal_sweep as S
+from formal import macho_linker as ML
 import formal_sweep_parity as P
 import formal_sweep_rounds as R
 import procrun
@@ -523,7 +524,7 @@ class TestDyldProbe(unittest.TestCase):
             ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4),
             ["definitely_not_a_real_symbol_9f3a"], "arm64",
             dylibs=[{"install_name":
-                     S._load_dylib_names(cls.resolvable_img)[1],
+                     ML.load_dylib_names(cls.resolvable_img)[1],
                      "symbols": set()}])
         # A REAL x86-64 dylib with a real export trie, and an x86-64 image that
         # binds one of its names — the pair an arm64 host cannot dlopen. This is
@@ -623,16 +624,43 @@ class TestDyldProbe(unittest.TestCase):
         err = (p.stderr or "").strip().splitlines()
         return p.returncode, (err[0] if err else "")
 
+    def _helper(self, image):
+        """(resolved path, ordinal) of the helper dylib, found by what it is.
+
+        The image's dylib order is the image's own (`ML.load_dylib_names` is
+        1-based over it), and it is NOT a fixed position: the helper is ordinal
+        1 on the image `ld` links and libSystem is ordinal 2, while the
+        emitter's fixture layout puts libSystem first. So the helper is named
+        by its `helper.` install name, and its ordinal is read from the list
+        the image actually has.
+
+        The path is the install name expanded through the image's own rpaths,
+        so it names a file that exists. A synthesized image that is given this
+        as its install name records an absolute path, which the probe reads
+        without needing an rpath of its own.
+        """
+        raw = ML.load_dylib_names(image)
+        matches = [(i, n) for i, n in enumerate(raw)
+                   if os.path.basename(n).startswith("helper.")]
+        self.assertEqual(len(matches), 1,
+                         f"precondition: exactly one helper.* dylib, got {raw}")
+        index, install = matches[0]
+        path = ML.expand_install_name(install, ML.load_rpaths(image))
+        self.assertTrue(os.path.exists(path),
+                        f"precondition: the helper is on disk at {path}")
+        return path, index + 1
+
     def test_the_helper_symbol_is_invisible_to_this_process(self):
         # Why the old probe was wrong, pinned as a fact rather than a story:
         # the name the import machinery mangles IS resolvable, and IS NOT
         # visible to the sweeping interpreter. If this ever starts passing,
         # the old mechanism would stop being wrong for the wrong reason.
         image = self.resolvable_img
+        _install, helper_ord = self._helper(image)
         # The image may also bind libSystem's own `getrlimit` (the stack-floor
         # guard's), so the helper is the bind that names the dylib, not "the one".
-        (ordinal, name), = [b for b in S._binds(image) if b[0] == 2]
-        self.assertEqual(ordinal, 2, "the helper must bind from the dylib")
+        (ordinal, name), = [b for b in S._binds(image) if b[0] == helper_ord]
+        self.assertEqual(ordinal, helper_ord, "the helper must bind from the dylib")
         import ctypes
         self.assertFalse(hasattr(ctypes.CDLL(None), name),
                          "if the host process can see it, this test no longer "
@@ -742,9 +770,9 @@ class TestDyldProbe(unittest.TestCase):
         """
         from formal import build as FB
         for arch, image in self.leading_underscore.items():
-            rpaths = S._load_rpaths(image)
-            dylibs = [S._expand_install_name(d, rpaths)
-                      for d in S._load_dylib_names(image)]
+            rpaths = ML.load_rpaths(image)
+            dylibs = [ML.expand_install_name(d, rpaths)
+                      for d in ML.load_dylib_names(image)]
             foreign_ordinals = {i + 1 for i, d in enumerate(dylibs)
                                 if "libSystem" not in os.path.basename(d)}
             foreign = next((dylibs[i - 1] for i in sorted(foreign_ordinals)),
@@ -792,9 +820,16 @@ class TestDyldProbe(unittest.TestCase):
         self.assertEqual([m.name for m in missing],
                          ["definitely_not_a_real_symbol_9f3a"])
         self.assertIn("libSystem", missing[0].why)
+        # What dyld does with this image, measured (not what a missing symbol
+        # "should" print): the process is SIGKILLed by the kernel before dyld
+        # writes anything, so stderr is empty and there is no "Symbol not
+        # found" line to check. The reason the kernel gives is not recorded in
+        # the image's output; the probe's finding above is the one that holds.
+        # Asserted exactly, so a change to how dyld refuses this image is caught.
         rc, err = self._runs(self.bogus_img, "bogus")
-        self.assertIn("Symbol not found", err)
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(err, "", "dyld prints nothing for this image")
+        self.assertEqual(rc, -signal.SIGKILL,
+                         f"the image is refused by the kernel with SIGKILL, got rc={rc}")
 
     def test_the_ordinal_decides_which_library_is_consulted(self):
         # The anti-inversion case. The same symbol, the same library on the
@@ -803,9 +838,9 @@ class TestDyldProbe(unittest.TestCase):
         # probe that searched "every library on the line" gets the first of
         # these two wrong — in the false-PASS direction.
         from formal import macho_linker as ML
-        helper = S._load_dylib_names(self.resolvable_img)[1]
+        helper, helper_ord = self._helper(self.resolvable_img)
         code = ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4)
-        name = [b for b in S._binds(self.resolvable_img) if b[0] == 2][0][1]
+        name = [b for b in S._binds(self.resolvable_img) if b[0] == helper_ord][0][1]
 
         wrong = ML.build_macho_executable_extern(
             code, [name], "arm64", dylibs=[{"install_name": helper,
@@ -827,12 +862,12 @@ class TestDyldProbe(unittest.TestCase):
         # so the finding is real and the reason must name the architecture.
         import struct
         from formal import macho_linker as ML
-        helper = S._load_dylib_names(self.resolvable_img)[1]
+        helper, helper_ord = self._helper(self.resolvable_img)
         self.assertNotIn(ML.CPU_TYPE_X86_64, S._macho_cputypes(helper),
                          "precondition: the helper is a thin non-x86_64 dylib")
         self.assertIn(ML.CPU_TYPE_ARM64, S._macho_cputypes(helper))
         code = ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4)
-        name = [b for b in S._binds(self.resolvable_img) if b[0] == 2][0][1]
+        name = [b for b in S._binds(self.resolvable_img) if b[0] == helper_ord][0][1]
         img = ML.build_macho_executable_extern(
             code, [name], "x86_64", dylibs=[{"install_name": helper,
                                              "symbols": {name}}])
@@ -850,7 +885,7 @@ class TestDyldProbe(unittest.TestCase):
         # "no load commands, therefore nothing missing" and call it a pass.
         # Both are wrong; the answer has to be a stated reason.
         self.assertEqual(S._binds(b""), [])
-        self.assertEqual(S._load_dylib_names(b""), [])
+        self.assertEqual(ML.load_dylib_names(b""), [])
         missing = S._unresolved_imports(b"")
         self.assertEqual([m.name for m in missing], ["<unreadable image>"])
         self.assertIn("no Mach-O header", missing[0].why)
@@ -930,8 +965,8 @@ class TestDyldProbe(unittest.TestCase):
         self.assertEqual(S._dlsym_name("_helper_add"), "helper_add",
                          "dlsym's spelling is the Mach-O name with its one "
                          "underscore removed, because dlsym prepends it back")
-        path = S._expand_install_name(S._load_dylib_names(self.resolvable_img)[0],
-                                      S._load_rpaths(self.resolvable_img))
+        path = ML.expand_install_name(ML.load_dylib_names(self.resolvable_img)[0],
+                                      ML.load_rpaths(self.resolvable_img))
         exported = macho_dylib_exports(path)
         self.assertTrue(exported, "precondition: the helper exports something")
         for macho_name in exported:
@@ -974,7 +1009,7 @@ class TestDyldProbe(unittest.TestCase):
         # image's arch — that is the documented exception, and it is the case
         # that must not be swept up in the new state.
         self.assertEqual((state, foreign), ("loadable", None))
-        state, foreign, _ = S._loadable_for(S._load_dylib_names(
+        state, foreign, _ = S._loadable_for(ML.load_dylib_names(
             self.resolvable_img)[1], ML.CPU_TYPE_ARM64)
         self.assertEqual((state, foreign), ("loadable", None),
                          "a real arm64 dylib on this host is loadable by "
@@ -2905,13 +2940,13 @@ class TestClassicBindStreamAndNameSpelling(unittest.TestCase):
                 f.write(b"")
             # Not in the first entry, found in the second: dyld's own search.
             self.assertEqual(
-                S._expand_install_name(f"@rpath/{lib}", [first, second]),
+                ML.expand_install_name(f"@rpath/{lib}", [first, second]),
                 os.path.join(second, lib))
             # Nowhere: the first candidate is named, so the finding is concrete.
             self.assertEqual(
-                S._expand_install_name(f"@rpath/{lib}", [first]),
+                ML.expand_install_name(f"@rpath/{lib}", [first]),
                 os.path.join(first, lib))
-        self.assertEqual(S._expand_install_name("/usr/lib/libz.dylib", ["/x"]),
+        self.assertEqual(ML.expand_install_name("/usr/lib/libz.dylib", ["/x"]),
                          "/usr/lib/libz.dylib")
 
     def test_special_ordinals_are_answered_by_what_dyld_guarantees(self):

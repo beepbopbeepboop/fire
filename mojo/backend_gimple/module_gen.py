@@ -606,25 +606,70 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                 gen._closure_call_site_types.setdefault(lifted, {})[pname] = _as_str(cts[0])
 
 
-def _gmi_callable_param_literal_args(fdef, cname: str, arity: int):
+def _gmi_callable_param_literal_args(fdef, cname: str, arity: int, mod_index: dict,
+                                     defs: dict, _visiting=None):
     """What a top-level def's body passes to its own callable parameter `cname`.
 
-    Returns `{position: ctype}` for each position that EVERY call `cname(...)`
-    in `fdef`'s body supplies as an unambiguous `char *` literal, or `{}` when
+    Returns `{position: ctype}` for each position that EVERY way `cname` is
+    reached supplies as an unambiguous `char *` argument, or `{}` when
     `cname` is rebound in the body (the callee is then unknowable) or when no
-    call supplies a position at all. A call that passes a non-literal, or too
-    few arguments, makes that position ambiguous and it is left out."""
+    call supplies a position at all. An argument is unambiguous when it is a
+    literal, or an identifier whose one binder in `fdef`'s own scope is a
+    literal (`_gmi_arg_literal_ctype`); a call inside a nested def resolves
+    only literals, since the name there may be bound by that nested scope.
+
+    `cname` is reached two ways: a direct call `cname(...)`, and FORWARDING:
+    `cname` passed as an argument to a top-level def `g` in `fdef`'s own
+    scope, whose matching parameter is then the callable. A forwarded use
+    contributes the evidence `g` itself yields for that parameter (recursively,
+    the same rules), so `h(cb)` calling `f(cb)` grounds `cb` through `f`. Any
+    use that cannot be followed (a non-def callee, a nested scope, a `*`
+    parameter, a cycle) makes every position ambiguous, and so returns `{}`.
+    A call that passes anything else, or too few arguments, makes that
+    position ambiguous and it is left out. `mod_index` is the module's
+    `binding_index`, `defs` its top-level function defs by name."""
     for nd in _walk_ast(fdef.body):
         if isinstance(nd, gimple_ctypes.AssignStmt) \
                 and isinstance(nd.target, gimple_ctypes.IdentExpr) \
                 and _as_str(nd.target.name) == cname:
             return {}
+    # (def, callable) pairs on the current chain: a forwarding cycle has no
+    # finite evidence, so re-entering one is ambiguous, not a recursion.
+    visiting = set() if _visiting is None else set(_visiting)
+    key = (_as_str(fdef.name), cname)
+    if key in visiting:
+        return {}
+    visiting.add(key)
+    # The calls whose own scope is `fdef`'s body: only these resolve an
+    # identifier argument, against `fdef`'s scope census.
+    own_calls = {id(c) for c, enc in _gmi_scoped_calls([fdef]) if enc is fdef}
+    enc_idx = _gmi_scope_index(fdef)
     calls: list = []
+    forwards: list = []
     for call in _gmi_iter_calls(fdef.body):
         if isinstance(call.func, gimple_ctypes.IdentExpr) \
                 and _as_str(call.func.name) == cname:
             calls.append(call)
-    if not calls:
+            continue
+        for k, arg in enumerate(call.args or []):
+            if not (isinstance(arg, gimple_ctypes.IdentExpr)
+                    and _as_str(arg.name) == cname):
+                continue
+            # A forwarding use: it must be a direct def call in fdef's own
+            # scope, or the callee is unknowable from here.
+            if id(call) not in own_calls \
+                    or not isinstance(call.func, gimple_ctypes.IdentExpr) \
+                    or _as_str(call.func.name) not in defs:
+                return {}
+            callee = defs[_as_str(call.func.name)]
+            if len(call.args or []) != len(callee.params) \
+                    or _as_str(callee.params[k][0]).startswith('*'):
+                return {}
+            sub = _gmi_callable_param_literal_args(
+                callee, _as_str(callee.params[k][0]), arity, mod_index,
+                defs, visiting)
+            forwards.append(sub)
+    if not calls and not forwards:
         return {}
     out: dict = {}
     for pos in range(arity):
@@ -635,7 +680,10 @@ def _gmi_callable_param_literal_args(fdef, cname: str, arity: int):
             if pos >= len(args):
                 ok = False
                 break
-            ct = _gmi_literal_ctype(args[pos])
+            if id(call) in own_calls:
+                ct = _gmi_arg_literal_ctype(args[pos], enc_idx, mod_index)
+            else:
+                ct = _gmi_literal_ctype(args[pos])
             if ct is None or not gimple_ctypes.TypeLattice.is_cstr(_as_str(ct)):
                 ok = False
                 break
@@ -644,6 +692,17 @@ def _gmi_callable_param_literal_args(fdef, cname: str, arity: int):
             elif ctype != _as_str(ct):
                 ok = False
                 break
+        if ok:
+            for sub in forwards:
+                if pos not in sub:
+                    ok = False
+                    break
+                ct = _as_str(sub[pos])
+                if ctype is None:
+                    ctype = ct
+                elif ctype != ct:
+                    ok = False
+                    break
         if ok and ctype is not None:
             out[pos] = ctype
     return out
@@ -674,6 +733,7 @@ def _gmi_lambda_callback_call_site_evidence(gen, stmts: list) -> None:
     for st in stmts:
         if isinstance(st, gimple_ctypes.FunctionDef):
             defs[_as_str(st.name)] = st
+    mod_index = _gmi_binding_index(stmts)
     for call in _gmi_iter_calls(stmts):
         if not isinstance(call.func, gimple_ctypes.IdentExpr):
             continue
@@ -693,7 +753,8 @@ def _gmi_lambda_callback_call_site_evidence(gen, stmts: list) -> None:
             if cname.startswith('*'):
                 continue
             lam_params = arg.params
-            evid = _gmi_callable_param_literal_args(fdef, cname, len(lam_params))
+            evid = _gmi_callable_param_literal_args(
+                fdef, cname, len(lam_params), mod_index, defs)
             if not evid:
                 continue
             stamp = getattr(arg, '_call_site_param_types', None) or {}
@@ -23370,6 +23431,11 @@ def gen_module_impl(self, stmts: list):
             # A TAGGED value slot (mixed-kind yields, each boxed): consumers
             # render a read of it as a box, not as a raw int64_t.
             'tagged': self._cpp_last_tagged_yield,
+            # The struct names a STRUCT-tagged value slot boxes (mixed struct
+            # yields, `cpp_async._cpp_tag_struct_yield_sites`): a `for` loop binds
+            # each value as a struct box and narrows it per `case` (see
+            # cpp_core / cpp_async._cpp_match_struct_tagged).
+            'struct_tags': getattr(self, '_cpp_last_struct_tags', None),
         }
         _gq = self._func_qualifier(s.name)
         if _gq:

@@ -62,8 +62,20 @@ def _callee_leaf(func):
     return None
 
 
-def _cit_walk(root):
-    """Every AST node under `root` (lists, tuples and dicts included)."""
+def _walk(root):
+    """Every AST node under `root` (lists, tuples and dicts included), as a
+    list.
+
+    Deliberately NOT a generator, for the reason `mojo/middle/coro.py`'s
+    identically-named `_walk` gives in its own docstring: a `yield` function
+    compiles to a real stack-switching coroutine in this codegen, and a
+    `mojo_raise()` longjmp from elsewhere in this compiler's pipeline while
+    the walk is mid-iteration crosses that coroutine's fiber stack --
+    undefined behavior (and, measured here, the bare-name generator entry
+    also captured `cross_module`'s `_coro._walk(s, True)` calls, whose
+    `_walk` is coro's plain list-returning function). The sole caller fully
+    consumes the result, so building the list up front loses nothing."""
+    out = []
     stack = [root]
     while stack:
         x = stack.pop()
@@ -76,10 +88,11 @@ def _cit_walk(root):
         d = getattr(x, '__dict__', None)
         if d is None or isinstance(x, type):
             continue
-        yield x
+        out.append(x)
         for v in d.values():
             if isinstance(v, (list, tuple, dict)) or hasattr(v, '__dict__'):
                 stack.append(v)
+    return out
 
 
 def _descriptor_imports(stmts):
@@ -169,7 +182,7 @@ def nvidia_compile_info_refusals(stmts):
         return []
     kernels = {st.name: st for st in stmts if isinstance(st, N.FunctionDef)}
     wanted = set()
-    for node in _cit_walk(stmts):
+    for node in _walk(stmts):
         if not isinstance(node, N.SubscriptExpr):
             continue
         if _callee_leaf(node.obj) != 'compile_info':

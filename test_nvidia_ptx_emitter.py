@@ -187,9 +187,12 @@ class TestLaunchAbi(unittest.TestCase):
                      'mov.u32 __bid, %ctaid.x;',
                      'mov.u32 __grid, %nctaid.x;',
                      'mov.u32 __block, %ntid.x;',
-                     'mad.lo.u32 __gid, %ctaid.x, %ntid.x, %tid.x;'):
+                     'mov.u32 %tmp_ctaid, %ctaid.x;',
+                     'mov.u32 %tmp_ntid, %ntid.x;',
+                     'mov.u32 %tmp_tid, %tid.x;',
+                     'mad.lo.u32 __gid, %tmp_ctaid, %tmp_ntid, %tmp_tid;'):
             self.assertIn(line, ptx)
-        for name in ('__gid', '__lid'):
+        for name in ('__gid', '__lid', '__bid', '__grid', '__block', '%tmp_ctaid', '%tmp_ntid', '%tmp_tid'):
             self.assertIn(f'.reg .b32 {name};', ptx)
         # No index register is ever loaded from a parameter slot, and the
         # body reads the register itself.
