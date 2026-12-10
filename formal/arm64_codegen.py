@@ -2375,18 +2375,13 @@ dylib_exports: list = None, globals_base: int = None,
         initializer (`_emit_library_floor_init`), both outside every function
         body, and that placement is the whole reason this is its own method. The read
         is a `getrlimit` CALL, and a call inside a guarded prologue is a `BL` on
-        a path `formal/arm64_proof_gen.py` WALKS.  The walker cannot follow a
-        call out of the image, so the universal theorem HALTS at the first such
-        call it meets on the entry's range: with the read in the prologue the
-        theorem would state "the run reaches `getrlimit`" instead of anything
-        about the program's own calls, for every guarded program in the corpus.
-        Moving it here puts it BELOW `func_offset`, where no run test starts and
-        no path tree walks; `_program_extern_calls` subtracts it by address for
-        the same reason x86-64's `_program_externs` does.  (The same placement
-        was originally forced by a count-based refusal -- two `getrlimit` sites
-        plus the program's own call, "ONE halt address cannot discharge them" --
-        which no longer exists, but the halt-at-the-first rule makes the
-        boundary argument on its own.)
+        a path `formal/arm64_proof_gen.py` WALKS: the walker cannot follow a call
+        out of the image, so with the read in the prologue it refused proof
+        generation for every guarded program in the corpus (measured: two
+        `getrlimit` call sites in one image, and "ONE halt address cannot
+        discharge them"). Moving it here puts it BELOW `func_offset`, where no
+        run test starts and no path tree walks; `_program_extern_calls` subtracts
+        it by address for the same reason x86-64's `_program_externs` does.
 
         The arithmetic is `model.stack_floor_budget_for_limit`:
         `budget = min(BUDGET, max(limit - MARGIN - frame, MIN))`, clamped with
@@ -4734,13 +4729,20 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(expr, F.TstringLiteral):
-            self._emit_tstring(expr)
-            return
-
-        # A Template's array-field read (`t.strings[i]`, `t.interpolations[i]
-        # .value`), asked before the member and subscript arms below, which
-        # would read the Template's struct as a frame slot or a blob.
-        if self._emit_template_field(expr):
+            # Template string (PEP 750): evaluate as a Template object.
+            # For now, emit the plain string representation (like f-string)
+            # by concatenating all literal parts.
+            parts = expr.parts
+            plain = ''
+            for kind, text, spec, conv in parts:
+                if kind == 'lit':
+                    plain += text
+                else:
+                    plain += '{' + text + '}'
+            # Create a synthetic StringLiteral with the plain representation
+            synthetic = F.StringLiteral(value=plain, line=expr.line, col=expr.col)
+            label = self._intern_string(synthetic)
+            self.asm.emit_adrp_add(0, label)
             return
 
         if isinstance(expr, F.UnaryOp):
@@ -4913,15 +4915,7 @@ dylib_exports: list = None, globals_base: int = None,
                 # compute. Refused by name here, because the arm below would
                 # read the slot key `DType.<member>` and report a missing FIELD.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
-            if self._expr_str_kind(expr.obj) == M.TEMPLATE_KIND:
-                # A Template FIELD (`t.strings`, `t.interpolations[i].value`
-                # reaches here one hop at a time): the value is built, its
-                # fields have no blob to convert into yet — refused by name
-                # rather than read out of the struct as a frame slot, which
-                # would answer with an array pointer. x86-64's twin asks
-                # the same kind question at the same place.
-                raise CodegenError(M.template_member_refusal(expr))
-
+            
             # Handle enum variant access: EnumType.VariantName
             # Check if the base is an IdentExpr (type name) and that type is an enum
             if isinstance(expr.obj, F.IdentExpr):
@@ -6785,12 +6779,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         `KeyError` on a missing key, so stopping is the right answer there —
         and a flag the store caller sets and every other caller has to
         remember to clear is a flag that survives an exception path."""
-        if self._expr_str_kind(e.obj) == M.TEMPLATE_KIND:
-            # Here rather than in `_emit_subscript`, because this is the
-            # address every subscript form (read, store, augmented) goes
-            # through; x86-64's twin asks the same kind question in its
-            # own `_emit_subscript_addr`.
-            raise CodegenError(M.template_subscript_refusal(e))
         self._refuse_frame_container_operand("a subscript", e.obj)
         self._refuse_scalar_container_operand("a subscript", e.obj)
         self._refuse_non_container_operand("a subscript", e.obj)
@@ -7353,12 +7341,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         returned 3 elements where CPython returns 2: the comprehension's `x`
         was in no kind map at all, so `if x:` fell to `TRUTHY_NONZERO` and
         tested the ADDRESS of the empty string for zeroness."""
-        # A Template's `strings[i]` and `.expression` are `char *` words; asked
-        # first, because the shapes are Template-rooted and no name table holds
-        # them (`_template_field_kind`).
-        tkind = self._template_field_kind(expr)
-        if tkind is not None:
-            return tkind
         try:
             if isinstance(expr, F.SubscriptExpr):
                 try:
@@ -9326,21 +9308,16 @@ ctor_field_value=self._ctor_field_value_for(name),
         one thing about it that is a decision rather than an accident:
 
         a `BL` here is an *unfollowable call* as far as
-        `arm64_proof_gen.py::_unfollowable_calls` is concerned, and the
-        universal theorem HALTS at the first one on the entry's range. A trap
-        block that reached libc — once for `write`, once for the `fflush` inside
-        `_emit_exit` — would put a call at an address BELOW the program's own
-        calls, so the theorem's halt address would be a stop on a guarded path
-        rather than the program's call. For the guarded traps that is a
-        refusal (`_reached_without_a_condition`: the stop is behind a source
-        condition); for a stop the run takes unconditionally it would be a
-        theorem about the trap and not about the program. Measured when the
-        count-based refusal still existed: with a libc `write`,
-        `def main(n): return n + 1` refused with "universal theorem: 2 calls
-        this walk cannot follow (…), and ONE halt address cannot discharge
-        them"; the count refusal is gone, the halt-at-the-wrong-address
-        argument is not. A trap is never the program's answer, so it must not
-        be the theorem's halt: zero calls is the right number.
+        `arm64_proof_gen.py::_unfollowable_calls` is concerned, and that
+        function's own docstring states the limit it imposes: a proved function
+        may contain **at most one** of them, because the universal theorem's
+        halt address is a single address. A trap block that reached libc twice
+        — once for `write`, once for the `fflush` inside `_emit_exit` — would
+        spend the whole budget on a path that is not the program's answer, so
+        any proved program that also called `printf` would stop being provable.
+        Measured: with a libc `write`, `def main(n): return n + 1` refused with
+        "universal theorem: 2 calls this walk cannot follow (…), and ONE halt
+        address cannot discharge them".
 
         Darwin's `write` is `x16 = 4` (SYS_write) with `x0`/`x1`/`x2` the fd,
         the buffer and the length — the same register the C library call would
@@ -9879,206 +9856,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_mov_imm(f"X{self._BLOB_OFFSET_REG}", byte_off)
         self.asm.emit(encode_ldr_xt_xn_xm(
             val, base, self._BLOB_OFFSET_REG))
-
-    def _emit_tstring(self, expr) -> None:
-        """A t-string literal → a real Template, built by the runtime.
-
-        The arm this replaces interned a synthetic plain literal
-        (`n=` + `{k}` re-spelled) and handed back a `char *`, so
-        `t = t"n={k}"` built, ran and held the placeholder text where
-        CPython's value is a Template. This one evaluates each field and
-        calls the constructors the runtime already ships
-        (`mojo_interpolation_new` per field, then `mojo_template_new`
-        over the two arrays — both linked into formal images), so the
-        word in X0 is a `MojoTStrTemplate *` whose parts are the
-        program's, field values included. The x86-64 twin emits the
-        same calls over the same parts (`model.tstring_template_parts`
-        normalises them once, so neither backend can build a Template
-        with a different split).
-
-        The two pointer arrays live in the frame's blob area, reserved
-        BEFORE any field is evaluated (the `_emit_list` discipline): a
-        field's own emission may call out, and the extern calls below
-        certainly do, but neither writes into this function's blob
-        region, so an array filled now is still the array the
-        constructor reads. The strings' TEXTS are interned `__TEXT`
-        bytes, which the constructor `strdup`s; the array of their
-        addresses is frame storage the constructor copies out of before
-        returning, so nothing here needs to outlive the call.
-
-        `M.tstring_build_refusal` is asked first, and it is the same
-        refusal the pipeline asks (`refuse_interpolated_literals`), so a
-        caller that reaches an emitter without the pipeline — a
-        synthetic node, a unit test — is refused in the same words
-        rather than building the nested-spec Template it would
-        misdescribe.
-        """
-        refusal = M.tstring_build_refusal(expr)
-        if refusal is not None:
-            raise CodegenError(refusal)
-        strings, interpolations = M.tstring_template_parts(expr)
-        count = len(interpolations)
-        strs_off = self._reserve_blob(8 * (len(strings) + count),
-                                      "the arrays of a t-string literal")
-        interps_off = strs_off + 8 * len(strings)
-        # The strings array: interned addresses, no calls between the
-        # fills, so the order here cannot be observed.
-        for i, text in enumerate(strings):
-            self.asm.emit_adrp_add(10, self._intern_string(text))
-            self._emit_list_base(strs_off)
-            self.asm.emit(encode_str_xt_xn_imm(10, 9, 8 * i))
-        # One Interpolation per field: evaluate the field into X0 (the
-        # constructor's first argument, the value word), then its text,
-        # conversion byte and spec into X1/X2/X3, and store the returned
-        # pointer where `mojo_template_new` will read it. The base is
-        # recomputed after the call, because the call clobbers X9.
-        for i, (expr_text, spec, conv) in enumerate(interpolations):
-            self._emit_expr(M.tstring_expr_node(expr_text, expr))
-            self.asm.emit_adrp_add(1, self._intern_string(expr_text))
-            self._emit_mov_imm("X2", ord(conv) if conv else 0)
-            self.asm.emit_adrp_add(3, self._intern_string(spec))
-            self._emit_extern_call("mojo_interpolation_new")
-            self._emit_list_base(interps_off)
-            self.asm.emit(encode_str_xt_xn_imm(0, 9, 8 * i))
-        self._emit_list_base(strs_off)
-        self.asm.emit(encode_mov_zr_xn(0, 9))
-        self._emit_list_base(interps_off)
-        self.asm.emit(encode_mov_zr_xn(1, 9))
-        self._emit_mov_imm("X2", count)
-        self._emit_extern_call("mojo_template_new")
-
-    # The `MojoTStrTemplate` and `MojoTStrInterpolation` word offsets, as
-    # `runtime/fire_runtime.h` declares them: the Template's `strings` pointer
-    # at 0, `interpolations` at 8, `count` at 16; an interpolation's `value` at
-    # 0 and `expression` at 8. `lib/Extern.lean` states the same layout
-    # (`TemplateAt`, `InterpolationAt`), and the two are the same numbers.
-    _TSTR_STRINGS = 0
-    _TSTR_INTERPOLATIONS = 8
-    _TSTR_COUNT = 16
-    _TSTR_IVALUE = 0
-    _TSTR_IEXPR = 8
-
-    def _template_field_parts(self, expr):
-        """`(field, member_node, index, member)` for a read of a Template's array fields.
-
-        `field` is `"strings"` or `"interpolations"`, the Template member the
-        subscript reads; `member_node` is that `<T>.<field>` node (its `.obj` is
-        the Template), `index` is the subscript's index node, and `member` is
-        the `.value`/`.expression`/`.conversion`/`.format_spec` read off an
-        interpolation, or None when the subscript is the whole read. Returns
-        None for anything else, so the caller falls through to the ordinary
-        paths.
-
-        Two spellings reach this: `<T>.strings[i]` and
-        `<T>.interpolations[i].<member>`. Both are asked of the KIND of the
-        Template-valued base (a bound name or a literal), so a name bound to
-        some other value with a `.strings` field of its own is not taken."""
-        if isinstance(expr, F.SubscriptExpr) \
-                and isinstance(expr.obj, F.MemberExpr) \
-                and expr.obj.member in ("strings", "interpolations") \
-                and self._is_template_base(expr.obj.obj):
-            return (expr.obj.member, expr.obj, expr.index, None)
-        if isinstance(expr, F.MemberExpr) \
-                and isinstance(expr.obj, F.SubscriptExpr) \
-                and isinstance(expr.obj.obj, F.MemberExpr) \
-                and expr.obj.obj.member == "interpolations" \
-                and self._is_template_base(expr.obj.obj.obj):
-            return ("interpolations", expr.obj.obj, expr.obj.index,
-                    expr.member)
-        return None
-
-    def _is_template_base(self, expr) -> bool:
-        """True when `expr` is a Template VALUE: a t-string literal, or a name the
-        kind map says holds one. The literal is asked by node because
-        `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
-        builds it, and nothing else on this path needs its kind)."""
-        return isinstance(expr, F.TstringLiteral) \
-            or self._expr_str_kind(expr) == M.TEMPLATE_KIND
-
-    def _template_field_kind(self, expr):
-        """The kind a Template field read answers, or None when it is not one.
-
-        `<T>.strings[i]` and `<T>.interpolations[i].expression` are `char *`
-        words, so they are `str`, which is what `printf("%s")` and the
-        string-comparison arms ask. `.value` is the boxed word and has no kind
-        of its own here (the value's type is the interpolated expression's,
-        which the Template does not carry), so it is answered as None and the
-        ordinary integer read decides, as it does for any other word."""
-        parts = self._template_field_parts(expr)
-        if parts is None:
-            return None
-        field, _member_node, _index, member = parts
-        if field == "strings" and member is None:
-            return M.STR_KIND
-        if field == "interpolations" and member == "expression":
-            return M.STR_KIND
-        return None
-
-    def _emit_template_field(self, expr) -> bool:
-        """Lower `<T>.strings[i]`, `<T>.interpolations[i].value` and `.expression`.
-
-        Returns False when `expr` is not a Template array-field read at all.
-        Every OTHER Template field read is refused by name here, with the
-        shared `template_member_refusal` text, so a `.conversion`,
-        `.format_spec`, a bare `.interpolations[i]` or a non-literal index is
-        never read as a word of the struct.
-
-        The load: the Template pointer (the base, emitted into X0), then the
-        array word at its offset, then the element at `8*i`, then the field.
-        Each step is a load out of the struct the constructor wrote, so the
-        offsets are the ones `_TSTR_*` names and nothing else is read.
-
-        A literal base (`(t"...").strings[i]`) has its parts in the source, so
-        an index past its count is refused at compile time
-        (`template_index_refusal`). A base bound to a name does not: the name
-        may be rebound on another branch, so the literal index is checked at
-        RUN TIME against the struct's own count word, and an out-of-range read
-        says what it hit and exits 1 (the shape every out-of-range subscript
-        has here), rather than reading the next word of the array."""
-        parts = self._template_field_parts(expr)
-        if parts is None:
-            return False
-        field, member_node, index, member = parts
-        if not isinstance(index, F.IntLiteral):
-            raise CodegenError(M.template_member_refusal(member_node))
-        if field == "interpolations":
-            if member not in ("value", "expression"):
-                raise CodegenError(M.template_member_refusal(expr))
-            member_off = (self._TSTR_IVALUE if member == "value"
-                          else self._TSTR_IEXPR)
-        base = member_node.obj
-        i = index.value
-        if isinstance(base, F.TstringLiteral):
-            strings, interps = M.tstring_template_parts(base)
-            limit = len(strings) if field == "strings" else len(interps)
-            if i >= limit:
-                raise CodegenError(M.template_index_refusal(
-                    expr, field, i, limit))
-        self._emit_expr(base)                   # X0 = the Template pointer
-        if not isinstance(base, F.TstringLiteral):
-            # Run-time bound against the struct's `count` word. The strings
-            # array holds count + 1 entries (index <= count) and the
-            # interpolations array holds count (index < count).
-            self._sub_counter += 1
-            sid = self._sub_counter
-            ok_label = f"{self.func_name}_tstr{sid}_ok"
-            self._emit_blob_load(0, self._TSTR_COUNT, 1)   # X1 = count
-            self._emit_mov_imm("X2", i)
-            self.asm.emit(encode_cmp_xn_xm(1, 2))          # count - index
-            self._emit_b_cond_to("hs" if field == "strings" else "hi",
-                                 ok_label)
-            self._emit_stop_diagnostic(M.subscript_out_of_range_message(
-                M.spelled(expr), f"Template {field} array"))
-            self._emit_exit(1)
-            self.asm.label(ok_label)
-        if field == "strings":
-            self._emit_blob_load(0, self._TSTR_STRINGS, 0)   # X0 = strings
-            self._emit_blob_load(0, 8 * i, 0)                # X0 = strings[i]
-            return True
-        self._emit_blob_load(0, self._TSTR_INTERPOLATIONS, 0)  # X0 = records
-        self._emit_blob_load(0, 8 * i, 0)                      # X0 = record i
-        self._emit_blob_load(0, member_off, 0)                 # the field
-        return True
 
     def _emit_list(self, expr: F.ListExpr) -> None:
         """Allocate a list blob: [count:i64][elem0]...[elemN-1].

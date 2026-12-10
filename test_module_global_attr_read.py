@@ -22,41 +22,8 @@ FILES = {
 PY = sys.executable
 
 
-def _classifier_helper_failures() -> list:
-    """Pin the text scan the link-mode classifier uses to decide whether a
-    bare `import M` + `M.NAME` read should inline M.
-
-    Annotated globals and unannotated literal globals are decidable DATA
-    globals; a factory call (`g = _mk()`) is deliberately not -- that shape
-    stays on the loud dispatch refusal pinned in test_link_mode's
-    `nested_def_is_not_a_module_level_fn_export`, and inlining for it would
-    change that refusal's mechanism without making the read work."""
-    from mojo.middle.types import source_declares_global
-
-    cases = [
-        ('BOX: Box = Box(1)\n', 'BOX', True),
-        ('X: int = 5\n', 'X', True),
-        ('X = 5\n', 'X', True),
-        ("NAME = 'x'\n", 'NAME', True),
-        ('g = _mk()\n', 'g', False),
-        ('g = other\n', 'g', False),
-        ('    X = 5\n', 'X', False),
-        ('X += 1\n', 'X', False),
-        ('BOXES = 1\n', 'BOX', False),
-        ('X = Nonex\n', 'X', False),
-    ]
-    failures = []
-    for text, name, want in cases:
-        got = source_declares_global(text, name)
-        if got != want:
-            failures.append(
-                'source_declares_global(%r, %r) = %r, want %r'
-                % (text, name, got, want))
-    return failures
-
-
 def main() -> int:
-    failures = _classifier_helper_failures()
+    failures = []
     with tempfile.TemporaryDirectory() as d:
         for name in FILES:
             with open(os.path.join(d, name), 'w') as f:

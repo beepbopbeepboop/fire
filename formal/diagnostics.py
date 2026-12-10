@@ -311,13 +311,6 @@ def spelled(expr) -> str:
     """
     if isinstance(expr, _F_lazy().StringLiteral):
         return repr(expr.value)
-    if isinstance(expr, _F_lazy().TstringLiteral):
-        # The literal AS WRITTEN (`t"""n={n}"""` — `TstringLiteral.value`
-        # reconstructs the source spelling, prefix included). Without
-        # this arm the fallback below named the node type, so a refusal
-        # about `len(t"n={n}")` quoted `` `TstringLiteral` `` — a name
-        # that appears nowhere in the author's source.
-        return str(expr.value)
     if isinstance(expr, _F_lazy().IdentExpr):
         return expr.name
     if isinstance(expr, _F_lazy().MemberExpr):

@@ -1,4 +1,4 @@
-"""The constraint IR of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.2).
+"""The constraint IR of the whole-closure type solver (bugs/GIR_type_solver.md, 2.2).
 
 A function body is summarized as FLOWS, `term -> var`: the value of the term may
 reach the variable. Flows are flow-insensitive; statement order is ignored. The
@@ -14,6 +14,8 @@ Term ops (`Term.op`):
     slot    `name` (index as text), args [tuple]   one tuple slot
     narrow  `name` (class), `var`                  `n` inside `isinstance(n, C)`
     join    args                                   join of every argument
+    mul     args [l, r]                            `l * r`: repetition keeps the repeated
+                                                   operand's type, else the operands' join
     cont    `name` (list|set|dict|tuple), args     a container literal
     grow    `name` (append|add|extend|setitem),    a container's write: its new
             args [container var term, ...]         type is the flow's `dst`
@@ -33,7 +35,7 @@ from mojo.tsolve import sty
 class Term:
     def __init__(self, op: str, ty, var: int, name: str, args: list, kwnames: list):
         self.op: str = op          # see the module docstring
-        self.ty: sty.STy = ty      # `const`: an STy; else None (typed: an `object` field is an erased word in the compiled compiler)
+        self.ty: object = ty       # `const`: an STy; else None
         self.var: int = var        # `var`/`call`/`narrow`: a TVar id; else -1
         self.name: str = name      # see the module docstring; '' when unused
         self.args: list = args     # sub-terms
@@ -73,47 +75,9 @@ class FnSummary:
         self.annotated_ret: bool = False  # the return is pinned to its annotation
         self.decidable: bool = True       # False: no answer is claimed for it
         self.ret_terms: list = []         # every term that flows into `ret` (returns and fall-off)
-        self.none_shape: str = ''         # how a solved `none` return lowers (see `note_return_shape`)
         self.deco: str = ''               # '' | 'staticmethod' | 'classmethod' (4.2e)
-        self.is_cast = False              # a CAST HELPER (4.2h); `cast_ty is not None` is always true self-hosted (erased None)
-        self.cast_ty = sty.DYN            # the annotated return of a CAST HELPER, else unused (4.2h)
+        self.cast_ty = None               # the annotated return of a CAST HELPER, else None (4.2h)
         self.node = None                  # the FunctionDef, for the backend's annotation routine (4.4)
-
-    def note_return_shape(self, shape: str) -> None:
-        """Record what ONE return site contributes to a solved `none` answer.
-
-        `none` is a SOURCE answer ("this returns None, or nothing"), and it does
-        not determine the backend's C return type: the backend emits `void` for
-        a function that never produces a value (a bare `return`, falling off the
-        end, or `return f()` where `f` itself is `void`) and the boxed word
-        `int64_t` when a `return` produces Python's `None` (`return None` lowers
-        to `0LL`). The backend decides by joining its return arms
-        (`infra_infer._infer_return_type_core`), so this records the same arms:
-
-        shape 'void'   a bare `return`, or the fall-off arm the summarizer adds
-                       when a body can end without returning.
-        shape 'word'   `return None` — the backend's `_quick_type(NoneLiteral)`
-                       is `int64_t`, so this arm decides the word.
-        shape 'other'  `return <expression>` of any other shape (`return x`,
-                       `return items.sort()`, `return f()`). It evaluates to
-                       `none`, but whether the backend types it `void` (an
-                       identifier bound to a void call, a call to a void
-                       function) or the word (a method, an identifier bound to
-                       `None`) is the backend's own inference, which the
-                       solver does not reproduce — so the answer is not
-                       claimed once this shape is in the function.
-
-        The arms are JOINED the way the backend joins them: `void` is the
-        identity (`join_all(['void', 'int64_t'])` is the word, measured), and
-        an undecided arm poisons the answer (nothing is claimed) even beside a
-        word arm, because the solver has no lower bound for it."""
-        old = self.none_shape
-        if shape == 'other' or old == 'other':
-            self.none_shape = 'other'
-        elif shape == 'word' or old == 'word':
-            self.none_shape = 'word'
-        else:
-            self.none_shape = 'void'
 
 
 class ClassSummary:
@@ -157,12 +121,6 @@ class Program:
         self.pinned.append(False)
         self.var_names.append(name)
         return len(self.vars) - 1
-
-    def set_var(self, var: int, ty: sty.STy) -> None:
-        """Store a variable's solution. Called through the typed `self.prog` so the store lands in the
-        real list; `prog = self.prog` then `prog.vars[dst] = new` in `Solver.run` did not persist in the
-        compiled compiler (the variable stayed `list[bot]` and the solver never reached a fixpoint)."""
-        self.vars[var] = ty
 
     def pin(self, var: int, ty) -> None:
         self.vars[var] = ty

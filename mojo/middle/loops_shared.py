@@ -295,29 +295,22 @@ def starred_slot_index(slots: list) -> int:
     return -1
 
 
-def enumerate_start_nodes(node) -> list:
-    """The `start=` expression of an `enumerate(...)` call, as a one-element
-    list, or `[]` when the call has no start.
+def enumerate_start_node(node):
+    """The `start=` expression of an `enumerate(...)` call, or None.
 
     Both spellings Python allows: a second POSITIONAL argument and the
     `start=` KEYWORD. The keyword one was silently dropped by the
     `for`-statement and comprehension lowerings (only `node.args` was read), so
     `for i, ch in enumerate(letters, start=1)` counted from 0 — containers/30
     printed `0 'c'` where CPython prints `1 'c'`, with no error anywhere.
-
-    Returns a list rather than the node or None: in the self-hosted compiler
-    an untyped `None` return is the erased word 0, so a caller's
-    `node is not None` test answered True and lowered the `NoneType` as an
-    expression (`/* TODO: unknown expr NoneType */`, and enumerate counted
-    from a bogus start). A list's truthiness is reliable there.
     """
     _args = getattr(node, 'args', None) or []
     if len(_args) >= 2:
-        return [_args[1]]
+        return _args[1]
     for _k, _v in (getattr(node, 'kwargs', None) or []):
         if _as_str(_k) == 'start':
-            return [_v]
-    return []
+            return _v
+    return None
 
 
 def loop_elem_needs_kinded_read(gen, it_val: str, list_ptr: str) -> bool:
@@ -595,15 +588,12 @@ class ZipLongestFillRefusal(ValueError):
 # does belong to this loop. The original nodes are never mutated (a module can be compiled
 # twice): new statement nodes are built.
 
-def _loop_else_flag_name(line, col) -> str:
-    # Named by the loop's own source position, not by a module-level counter:
-    # a flag is function-local, and a position is unique among the loops of one
-    # file, so no global state is needed. The counter was read-modify-written
-    # through a module list; under the self-hosted binary every for-else in a
-    # function got `_loop_ok_1` (the bump did not persist), so the flags
-    # aliased, and the reference's numbering depended on what compiled earlier
-    # in the process.
-    return '_loop_ok_L' + str(line) + '_C' + str(col)
+_LOOP_ELSE_COUNTER: list = [0]
+
+
+def _loop_else_flag_name() -> str:
+    _LOOP_ELSE_COUNTER[0] = _LOOP_ELSE_COUNTER[0] + 1
+    return '_loop_ok_' + str(_LOOP_ELSE_COUNTER[0])
 
 
 def _loop_else_rewrite_breaks(stmts: list, flag: str) -> list:
@@ -670,9 +660,9 @@ def _loop_else_rewrite_stmt(st, flag: str):
 def desugar_loop_else(node) -> list:
     """The statements a `for`/`while` WITH an `else` clause stands for (see above); the loop
     inside has no `else` of its own."""
+    flag = _loop_else_flag_name()
     line = node.line
     col = node.col
-    flag = _loop_else_flag_name(line, col)
     body = _loop_else_rewrite_breaks(node.body, flag)
     if isinstance(node, ForStmt):
         loop = ForStmt(target=node.target, iterable=node.iterable, body=body, else_body=None,

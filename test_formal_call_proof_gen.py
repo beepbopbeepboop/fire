@@ -90,16 +90,6 @@ PROGRAMS = {
     # name: (source, what the test is about)
     "print": (CALL_PROGRAM,
               "an extern call: the target is outside the image"),
-    "two_prints": (
-        "def main(n) -> Int:\n    print(1)\n    print(2)\n    return 0\n",
-        "TWO out-of-image calls in a straight line: the theorem halts at the "
-        "first and the second is past the model's boundary, so one halt "
-        "address is enough (the count is not the gap)"),
-    "uncalled_helper_call": (
-        "def main(n) -> Int:\n    return n + 1\n\n"
-        "def helper(n) -> Int:\n    print(1)\n    return n\n",
-        "a call in a helper the entry never calls must not become the halt "
-        "address: the opaque-call scan is the entry FUNCTION's extent"),
     "no_params": ("def seven():\n    return 7\n",
                   "a function with no parameters must not be given one"),
 }
@@ -179,29 +169,29 @@ REFUSED = {
 }
 
 
-# Programs with TWO calls OUT OF THE IMAGE ON PATHS OF THEIR OWN, which is a
-# different refusal from the one above and gets its own table because
-# `test_intra_image_call_is_refused_by_name` asserts the "interprocedural"
-# wording that this message does not use.
+# Programs with TWO calls OUT OF THE IMAGE, which is a different refusal from
+# the one above and gets its own table because `test_intra_image_call_is_refused_
+# by_name` asserts the "interprocedural" wording that this message does not use.
 #
-# **The refusal here is about REACHABILITY, not about the COUNT.** The walk
-# discharges an out-of-image call by HALTING at it (`exit_at`), and one halt
-# address serves any number of calls as long as the FIRST is reached on every
-# input: a call after it is past the model's boundary, where `arm64_step` answers
-# `none`, so no theorem can reach it. What one halt address CANNOT serve is a
-# first call that only one path reaches — "the run reaches it" is then a fact
-# about the test input, and the honest statement is a disjunction over the paths,
-# one terminal per call. The fixture below is that shape: two `printf`s on
-# opposite arms of an `if`. (Two calls in a STRAIGHT line are proved; see
-# `TestCallProofs.test_two_straight_line_calls_are_proved_and_the_boundary_names_
-# both` and `PROGRAMS['two_prints']`.)
+# **The walk discharges an out-of-image call by HALTING at it, and it halts at
+# ONE address** (`exit_at`, threaded into every `runs_avoid_append` the run
+# chain is built from). A program with two such calls has a path that reaches
+# the second without passing the first, so one halt address cannot discharge
+# both, and the honest statement is a disjunction over them.
 #
-# This is still the PRECONDITION for
+# This is the PRECONDITION for
 # `bugs/FORMAL_arm64_exit_trap_does_not_flush_so_a_program_that_prints_then_exits_1_
-# prints_nothing` when a flush site lands on a conditional path. It matters that
-# the fixture needs no change to `formal/arm64_codegen.py` to reproduce: a
-# two-line program reaches the same refusal, so the next worker does not have to
-# edit an emitter to measure whether the precondition moved.
+# prints_nothing` — an exit that flushes is a `BL fflush`, and every flush site
+# is one more address the walk cannot halt at. So the refusal below is the thing
+# that work is waiting on, and pinning it is how a fix becomes measurable: when
+# the disjunction lands, this row flips from a refusal to a proof.
+#
+# The fixture is TWO `printf`s on opposite arms of an `if`, which is the
+# smallest program that has the shape. It matters that it needs no change to
+# `formal/arm64_codegen.py` to reproduce: the doc's own experiment patched a
+# flush into a divide-by-zero arm, and a two-line program reaches the same
+# refusal — so the next worker does not have to edit an emitter to measure
+# whether the precondition moved.
 TWO_OPAQUE_CALLS = {
     "two_opaque_calls": (
         "def main(n):\n"
@@ -211,8 +201,7 @@ TWO_OPAQUE_CALLS = {
         "        printf(\"neg\\n\")\n"
         "    return 0\n",
         "two calls out of the image on paths of their own: the walk's halt "
-        "address is one, and the first call is behind a source condition, so "
-        "the theorem would have to be a disjunction over the paths"),
+        "address is one, so the theorem would have to be a disjunction"),
 }
 
 # Programs with ONE call into a second function of the SAME IMAGE.  This is the
@@ -593,220 +582,6 @@ class TestGeneratorSource(unittest.TestCase):
         # written out here, so this case cannot rot when the literal spelling
         # changes: the test would be asserting a rendering nobody maintains.
         self.assertEqual(G._expr_go(G.Int(7), "n", env), G._uint64_lit(7))
-
-    def test_a_tstring_value_proof_states_the_built_template(self):
-        """The PEP 750 t-string proof model's Done-when: a t-string binding
-        gets a proof whose model term IS the Template the machine builds.
-
-        Before this the model refused a t-string everywhere — the only
-        honest answer while a `UInt64 -> UInt64` flow had no Template
-        domain, because answering the placeholder text's address stated a
-        theorem about a string no image holds.  What landed since: a DEAD
-        binding (`t = t"..."` whose `t` is never read) is stated as a
-        `Template`-valued model term (`<fn>_template_*`, built by
-        `mojo_template_new`/`mojo_interpolation_new`), and the machine is
-        linked to it by the constructor contracts' post-extern theorem
-        (`<fn>_post_extern_template_*`, over `TemplateNewReturns` /
-        `InterpolationNewReturns` in lib/Extern.lean).  This test pins all
-        of it in layers, cheapest first:
-
-          1. VALUE position still refuses — `return t"..."`, an argument,
-             an operand have no word to fall back on, and a read of the
-             binding is refused by the word flow as before.  The refusal
-             is narrower now, not gone.
-          2. The model emits the `Template` term for the Done-when source
-             and the word flow no longer carries the dead binding.
-          3. x86_64 generates a full proof for the exact Done-when source
-             whose model term is the Template, WITH its machine-side tie
-             stated for the WITH-FIELD shape (the per-interpolation chain
-             over `X86State`); the field-less shape's tie is also
-             `TestX86TemplateTie`.
-          4. arm64 generates a full proof for a FIELD-LESS t-string and
-             Lean accepts it with no sorry — one constructor call, which
-             is the shape the universal theorem's single halt address can
-             discharge.
-          5. The WITH-FIELD chain — the Done-when's exact source — is
-             checked through Lean in a mini file over stub pre-states.
-          6. The WITH-FIELD FULL file generates and Lean-checks with no
-             sorry.  It was blocked by the two-out-of-image-call limit
-             ("ONE halt address cannot discharge them", measured with two
-             `print`s): the universal theorem halts at the FIRST call and
-             the second constructor is past the model's boundary, so one
-             halt address is enough — what was missing was not an exit
-             address but the realisation that the theorem never claims the
-             second call.  Layer 6 is the bug's own Done-when.
-        """
-        import formal.arm64_proof_gen as G
-        import fire_compiler as F
-        from formal.build import parse_module
-        from types import SimpleNamespace
-
-        # ── 1. Value position still refuses; the table control is unchanged ──
-        tstr = F.TstringLiteral(parts=[("lit", "n=", "", ""),
-                                       ("expr", "k", "", "")])
-        scope = G._Scope({"n": {"name": "n"}})
-        # The table holds the placeholder text the codegen interns, so the
-        # old lookup would have succeeded here — that is the case refused.
-        scope.str_addrs = {F.decoded_literal(tstr): 8192}
-        with self.assertRaises(NotImplementedError) as caught:
-            G._expr_go(tstr, "n", {"n": "n"}, scope=scope)
-        self.assertIn("Template", str(caught.exception))
-        with self.assertRaises(NotImplementedError):
-            G._expr_go_t(tstr, "n", {"n": "n"}, {}, {}, scope)
-        with self.assertRaises(NotImplementedError):
-            G._expr_ast(tstr, scope)
-        self.assertIsNone(G._known_string_length(tstr, scope))
-        # Control: a plain string with the same text still gets its address,
-        # so the refusal is the t-string's, not the table's.
-        plain = F.StringLiteral(value=F.decoded_literal(tstr))
-        self.assertEqual(G._expr_go(plain, "n", {"n": "n"}, scope=scope),
-                         "(UInt64.ofNat 8192)")
-
-        # ── 2. The DEAD binding is a Template term, and the word flow drops it ──
-        src = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
-        fns = [f for f in parse_module(src) if isinstance(f, F.FunctionDef)]
-        tc = {"typed": False, "vtypes": {},
-              "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
-              "str_addrs": {}}
-        prog = SimpleNamespace(functions=fns, externs=[])
-        go_defs = "\n\n".join(G._go_defs_for(prog, fns[0], tc))
-        self.assertIn("def main_template_0 (n : UInt64) : Template :=",
-                      go_defs)
-        self.assertIn("mojo_template_new", go_defs)
-        # The parts in ProofLib's own argument order: value, expression,
-        # conversion, format spec — and the field's term is the parameter.
-        self.assertIn('mojo_template_new ["n=", ""]\n'
-                      '    [mojo_interpolation_new n "n" Conversion.none ""]',
-                      go_defs)
-        self.assertIn("def main_go (n : UInt64) : UInt64 :=\n"
-                      "  (UInt64.ofNat 0)", go_defs)
-        # A READ of the binding still refuses: there is no word for it.
-        src_read = 'def main(n) -> Int:\n    t = t"n={n}"\n    return len(t)\n'
-        fns_r = [f for f in parse_module(src_read)
-                 if isinstance(f, F.FunctionDef)]
-        with self.assertRaises(NotImplementedError):
-            G._go_defs_for(SimpleNamespace(functions=fns_r, externs=[]),
-                           fns_r[0], tc)
-
-        # ── 3. x86_64: the exact Done-when source generates a proof ──
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src, "tstring_field_x86", arch="x86_64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("def main_template_0", text)
-            self.assertIn("mojo_template_new", text)
-            self.assertIn("mojo_interpolation_new", text)
-            # The WITH-FIELD machine-side tie IS stated (part 5): the chain
-            # theorem over `X86State`, and the "not stated" NOTE is gone.
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("InterpolationNewReturnsX86", text)
-            self.assertIn("x86_exec_go_exit", text)
-            self.assertIn("TemplateNewReturnsX86", text)
-            self.assertNotIn("is NOT stated for this image", text)
-
-        # ── 4. arm64: the field-less t-string's full proof, Lean-checked ──
-        src_nofield = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_nofield, "tstring_nofield")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("import Extern", text)
-            self.assertIn("def main_template_0", text)
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("TemplateNewReturns", text)
-            self.assertIn("TemplateAt", text)
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the text checks above ran, but "
-                    "the generated file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the generated proof carries a sorry: " + detail[-400:])
-
-        # ── 5. arm64: the WITH-FIELD chain, checked through Lean ──
-        # The full proof of this source is blocked by the pre-existing
-        # two-out-of-image-call limit (layer 1's docstring; measured on
-        # master with two `print`s), so the chain is checked over stub
-        # pre-states: the machinery's own defs are opaque references in the
-        # theorem, and what Lean must accept is the chain itself — the
-        # contracts' instantiation and `exact h_T.res` through the def.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            import formal.build as fb
-            srcf = os.path.join(tmp, "tf.moj")
-            with open(srcf, "w") as fh:
-                fh.write(src)
-            res = fb.compile_formal(srcf,
-                                    output=os.path.join(tmp, "tf.aout"),
-                                    prove=False, check=False, arch="arm64")
-            code, info = res["code"], res["info"]
-            extern_calls = G._program_extern_calls(info)
-            tcf = {"typed": False, "vtypes": {},
-                   "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
-                   "str_addrs": dict(info.get("str_addrs") or {})}
-            sc = G._Scope()
-            sc.str_addrs = tcf["str_addrs"]
-            labels = info.get("labels") or {}
-            fe = labels.get("main", info["base_addr"])
-            fn_lbls = sorted(a for f in fns for a in [labels.get(f.name)]
-                             if isinstance(a, int))
-            above = [a for a in fn_lbls if a > fe]
-            fend = above[0] if above else info["base_addr"] + len(code)
-            chains = G._gen_template_post_extern_chains(
-                "main", code, info["base_addr"], extern_calls, fns[0], tcf,
-                sc, fe, fend)
-            self.assertIn("theorem main_post_extern_template_0", chains)
-            self.assertIn("InterpolationNewReturns", chains)
-            self.assertIn("TemplateNewReturns", chains)
-            self.assertIn('mojo_interpolation_new n "n" Conversion.none ""',
-                          chains)
-            self.assertIn("arm64_exec_go_exit", chains)
-            tpl_chunks = G._tstring_template_plan(fns[0], tcf, sc)[0]
-            mini = ("import Extern\n\n" + "\n\n".join(tpl_chunks) + "\n\n"
-                    + "def main_code (addr : Nat) : UInt8 := 0\n"
-                    + "def main_pre_0 : Arm64State := Arm64State.init 0 0\n\n"
-                    + chains + "\n")
-            mp = os.path.join(tmp, "chain.lean")
-            with open(mp, "w") as fh:
-                fh.write(mini)
-            got = _check_proof(mp)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the chain's text checks ran, "
-                    "but it was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the chain was admitted rather than proved: " + detail[-400:])
-
-        # ── 6. arm64: the WITH-FIELD FULL file, Lean-checked ──
-        # The Done-when's own source, end to end. This used to be refused by
-        # the two-out-of-image-call limit; the universal theorem halts at the
-        # FIRST constructor call and the second is past the model's boundary,
-        # so one halt address is enough. The chain theorem is emitted beside
-        # the reachability theorem in the same file.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src, "tstring_field_arm64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("theorem main_reaches_call_at_", text)
-            self.assertIn("THE OTHER OUT-OF-IMAGE CALLS", text,
-                          "the full file has two constructor calls; the note "
-                          "must say the theorem stops at the first")
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the full proof's text checks ran, "
-                    "but it was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the full proof carries a sorry: " + detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
@@ -1859,21 +1634,21 @@ the text; it does not find out whether any word can arrive there.  So:
     def test_sp_in_rn_refusals_decode_the_words_own_fields(self):
         """An `sp` in `Rn` does not stop the refusal naming option/imm3.
 
-        `add x0, sp, w1, sxtw` is the spelling clang emits for a stack-pointer
-        addend in the extended class. These words are refused (the SIGNED
-        options are not modelled), and the refusal must decode the word's OWN
+        `add x0, sp, w1, uxtw` is the spelling clang emits for a stack-pointer
+        addend in the extended class. These words are refused (they are not the
+        modelled 64-bit UXTX rows), and the refusal must decode the word's OWN
         sf/option/imm3 -- the same acceptance as the register forms, which
         putting `sp` in `Rn` does not change. This pins the part-2 fix on the
         spellings whose `Rn` is the reason they reach the refusal at all.
         """
         import formal.arm64_proof_gen as G
         cases = [
-            ("add w0, w1, w2, sxtb", "ADD extended",
-             "32-bit, option=100 (SXTB), imm3=0"),
-            ("sub w0, w1, w2, sxtw #2", "SUB extended",
-             "32-bit, option=110 (SXTW), imm3=2"),
-            ("add w0, w1, w2, sxth", "ADD extended",
-             "32-bit, option=101 (SXTH), imm3=0"),
+            ("add x0, sp, w1, uxtw", "ADD extended",
+             "option=010 (UXTW), imm3=0"),
+            ("sub x0, sp, w2, sxtw #2", "SUB extended",
+             "option=110 (SXTW), imm3=2"),
+            ("add sp, x1, w2, uxtw", "ADD extended",
+             "option=010 (UXTW), imm3=0"),
         ]
         for form, want_name, want_decode in cases:
             with self.subTest(form=form):
@@ -1886,133 +1661,6 @@ the text; it does not find out whether any word can arrive there.  So:
                 name, why = G._unmodelled_instruction(word)
                 self.assertEqual(name, want_name)
                 self.assertIn(want_decode, why)
-
-    def test_extend_unsigned_options_are_modelled(self):
-        """UXTB/UXTH/UXTW (64-bit, imm3 0..4) are rows 89-91, and imm3 > 4 is refused.
-
-        Part 2 of the extended-register census (bugs/hard/FORMAL_arm64_
-        instruction_coverage.md).  Option 000/001/010 used to be refused for every
-        op; they now decode to one row per op (ADD 89, SUB 90, SUBS 91) whose mask
-        `0xffe08000` fixes option bit 15 to 0, so options 000-011 are claimed.  Row
-        86-88 claim option 011 first, so the new rows never see it, and option 011
-        is unchanged.
-
-        The right-hand side is the zero-extension of `Rm`'s low 8/16/32 bits then
-        the shift by imm3; `Rd = 31` on ADD/SUB writes SP, as rows 86/87 do.
-
-        `clang` refuses `#5` on an extend, so the imm3=5 words are built from the
-        row's own base, which is the encoding the architecture defines, and must
-        be refused by name (the refusal reads imm3 off the word).
-        """
-        import formal.arm64_proof_gen as G
-        rows = {"add": 89, "sub": 90, "subs": 91}
-        masks = {"uxtb": "0xff", "uxth": "0xffff", "uxtw": "0xffffffff"}
-        for op, idx in rows.items():
-            for opt, mask in masks.items():
-                for imm3 in range(5):
-                    suffix = f" #{imm3}" if imm3 else ""
-                    form = f"{op} x0, x1, w2, {opt}{suffix}"
-                    with self.subTest(form=form):
-                        word = _assembler_word(form)
-                        self.assertIsNotNone(word, f"clang refuses `{form}`")
-                        self.assertEqual(
-                            G._step_branch_index(word), idx,
-                            f"`{form}` (0x{word:08x}) is not claimed by row {idx}")
-                        rhs = G._step_rhs(word, idx)
-                        self.assertIsNotNone(rhs, f"`{form}`: _step_rhs is None")
-                        self.assertIn(
-                            f"(arm64_reg 2 s &&& {mask})", rhs,
-                            f"`{form}`: rhs does not zero-extend Rm's low bits "
-                            f"({mask}): {rhs}")
-                        self.assertIn(f"<<< UInt64.ofNat {imm3}", rhs)
-                # Rd = 31 on ADD/SUB is SP; on SUBS it is the zero register.
-                if op in ("add", "sub"):
-                    with self.subTest(form=f"{op} sp, x1, w2, {opt}"):
-                        word = _assembler_word(f"{op} sp, x1, w2, {opt}")
-                        self.assertIsNotNone(word)
-                        self.assertIn("with sp :=",
-                                      G._step_rhs(word, idx))
-                # imm3 = 5: built from the row's base (clang refuses to write it).
-                base = {"add": 0x8b200000, "sub": 0xcb200000,
-                        "subs": 0xeb200000}[op]
-                opt_bits = {"uxtb": 0, "uxth": 1, "uxtw": 2}[opt]
-                word = base | (opt_bits << 13) | (5 << 10) | (2 << 16) | (1 << 5)
-                with self.subTest(form=f"{op} {opt} #5 (0x{word:08x})"):
-                    self.assertIsNone(
-                        G._step_branch_index(word),
-                        f"imm3=5 word 0x{word:08x} is claimed by a row")
-                    name, why = G._unmodelled_instruction(word)
-                    self.assertIsNotNone(name)
-                    self.assertIn("imm3=5", why)
-
-    def test_extend_signed_options_are_modelled(self):
-        """SXTB/SXTH/SXTW/SXTX (64-bit, imm3 0..4) are rows 92-94; imm3 > 4 refused.
-
-        Part 3 of the extended-register census.  Option 100/101/110/111 used to
-        be refused for every op; they now decode to one row per op (ADD 92, SUB
-        93, SUBS 94) whose mask `0xffe08000` fixes option bit 15 to 1, so
-        options 100-111 are claimed.  Rows 86-91 claim 011 / 000-010 first, so
-        these rows only ever see 100-111, and 011 is unchanged.
-
-        The right-hand side is the SIGN-extension of `Rm`'s low 8/16/32 bits
-        (SXTX is the full 64-bit value) then the shift by imm3, via
-        `arm64_ext_signed`; `Rd = 31` on ADD/SUB writes SP, and on SUBS/CMP is
-        the zero register, as rows 86-88 do.
-
-        `clang` refuses `#5` on an extend, so the imm3=5 words are built from
-        the row's own signed base and must be refused by name.
-        """
-        import formal.arm64_proof_gen as G
-        rows = {"add": 92, "sub": 93, "subs": 94}
-        opts = {"sxtb": 4, "sxth": 5, "sxtw": 6, "sxtx": 7}
-        src = {"sxtb": "w2", "sxth": "w2", "sxtw": "w2", "sxtx": "x2"}
-        for op, idx in rows.items():
-            for opt, opt_val in opts.items():
-                for imm3 in range(5):
-                    suffix = f" #{imm3}"
-                    form = f"{op} x0, x1, {src[opt]}, {opt}{suffix}"
-                    with self.subTest(form=form):
-                        word = _assembler_word(form)
-                        self.assertIsNotNone(word, f"clang refuses `{form}`")
-                        self.assertEqual(
-                            G._step_branch_index(word), idx,
-                            f"`{form}` (0x{word:08x}) is not claimed by row {idx}")
-                        rhs = G._step_rhs(word, idx)
-                        self.assertIsNotNone(rhs, f"`{form}`: _step_rhs is None")
-                        self.assertIn(
-                            f"arm64_ext_signed 2 {opt_val} s", rhs,
-                            f"`{form}`: rhs does not sign-extend Rm's low bits "
-                            f"through arm64_ext_signed: {rhs}")
-                        self.assertIn(f"<<< UInt64.ofNat {imm3}", rhs)
-                # Rd = 31 on ADD/SUB is SP; on SUBS/CMP it is the zero register.
-                if op in ("add", "sub"):
-                    with self.subTest(form=f"{op} sp, x1, {src[opt]}, {opt}"):
-                        word = _assembler_word(f"{op} sp, x1, {src[opt]}, {opt}")
-                        self.assertIsNotNone(word)
-                        self.assertIn("with sp :=", G._step_rhs(word, idx))
-                else:
-                    # SUBS/CMP with Rd = 31 is the zero register. clang does
-                    # not assemble SUBS with Rd = SP in this class, so build
-                    # the word from the row's base (the encoding the
-                    # architecture defines) and check the RHS.
-                    word = 0xeb208000 | (opt_val << 13) | 31 | (2 << 16) | (1 << 5)
-                    with self.subTest(
-                            form=f"subs sp, x1, {src[opt]}, {opt} (0x{word:08x})"):
-                        self.assertEqual(G._step_branch_index(word), idx)
-                        rhs = G._step_rhs(word, idx)
-                        self.assertNotIn("with sp :=", rhs)
-                        self.assertIn("arm64_set_reg 31", rhs)
-                # imm3 = 5: built from the row's signed base (clang refuses it).
-                base = {"add": 0x8b208000, "sub": 0xcb208000,
-                        "subs": 0xeb208000}[op]
-                word = base | (opt_val << 13) | (5 << 10) | (2 << 16) | (1 << 5)
-                with self.subTest(form=f"{op} {opt} #5 (0x{word:08x})"):
-                    self.assertIsNone(
-                        G._step_branch_index(word),
-                        f"imm3=5 word 0x{word:08x} is claimed by a row")
-                    name, why = G._unmodelled_instruction(word)
-                    self.assertIsNotNone(name)
-                    self.assertIn("imm3=5", why)
 
     def test_the_hardware_agrees_with_the_model_about_rn_31(self):
         """Ask the MACHINE, for the three words the model branches on.
@@ -2231,48 +1879,6 @@ the text; it does not find out whether any word can arrive there.  So:
                             f"the generator spells `{asm}` with {helper!r} but "
                             f"the model's branch {key!r} does not use it")
 
-    def test_fp_scalar_block_closes_in_lean(self):
-        """A one-word FP block's step-RESULT lemma checks under Lean, with no sorry.
-
-        `test_the_fp_scalar_class_is_spelled_as_the_model_is` pins the TEXT of
-        the `fadd` right-hand side; it cannot say whether Lean accepts it.  This
-        runs the real thing: `fadd d0, d1, d2` and the block's `ret` are
-        assembled, their step-result lemmas are generated with the same
-        emitters the proof generator uses, and the file is checked by `lean`
-        against ProofLib.
-
-        Before `_PROOF_OPENS` the file did not open `IEEE754`, so `faddBits`
-        was an unknown identifier and the `fadd` lemma did not elaborate
-        (`Function expected at faddBits`).  The helper is defined in IEEE754,
-        and `import` does not carry an `open` to the importer, so the fix is in
-        the header the generator emits.  Skipped when Lean or ProofLib is not
-        built, like the other Lean probes in this file.
-        """
-        if not _lean() or not os.path.isfile(
-                os.path.join(HERE, "lib", "ProofLib.olean")):
-            self.skipTest("Lean library not built")
-        import formal.arm64_proof_gen as G
-        fadd = _assembler_word("fadd d0, d1, d2")
-        ret = _assembler_word("ret")
-        self.assertIsNotNone(fadd, "clang refuses `fadd d0, d1, d2`")
-        code = struct.pack("<II", fadd, ret)
-        self.assertEqual(sorted(G._step_result_plan(code)), [0, 1],
-                         "the fadd word and the ret both need a step-result lemma")
-        header = "import ProofLib\nimport ProofLibSteps\nimport work\n" + G._PROOF_OPENS
-        text = (header + "\n"
-                + G._gen_code_defs("fp_probe", code, 0, 0) + "\n\n"
-                + G._gen_decode_lemmas("fp_probe", code, 0) + "\n\n"
-                + G._gen_step_result_lemmas("fp_probe", code, 0))
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p = os.path.join(tmp, "fp_scalar_probe.lean")
-            with open(p, "w") as f:
-                f.write(text)
-            res = _check_proof(p)
-            self.assertIsNotNone(res)
-            ok, detail, n = res
-            self.assertTrue(ok, detail[-1200:])
-            self.assertEqual(n, 0, "the FP probe uses a sorry: " + detail[-400:])
-
     def test_no_arm_of_the_generic_rhs_builder_raises(self):
         """EVERY index the decoder can produce builds a right-hand side.
 
@@ -2354,9 +1960,8 @@ the text; it does not find out whether any word can arrive there.  So:
                 self.assertEqual(
                     idx, form[1],
                     f"`{form[0]}` assembles to 0x{word:08x}, expected row {form[1]} but got {idx}")
-        # 32-bit extend forms remain unmodelled and named (the 64-bit signed
-        # options are modelled now; the 32-bit forms are not)
-        word = _assembler_word("add w0, w1, w2, sxtw")
+        # Other extend options remain unmodelled and named
+        word = _assembler_word("add x0, sp, w1, uxtw")
         self.assertIsNotNone(word)
         self.assertIsNone(G._step_branch_index(word))
         name, why = G._unmodelled_instruction(word)
@@ -2366,21 +1971,21 @@ the text; it does not find out whether any word can arrive there.  So:
     def test_sp_in_rn_refusals_decode_the_words_own_fields(self):
         """An `sp` in `Rn` does not stop the refusal naming option/imm3.
 
-        `add x0, sp, w1, sxtw` is the spelling clang emits for a stack-pointer
-        addend in the extended class. These words are refused (the SIGNED
-        options are not modelled), and the refusal must decode the word's OWN
+        `add x0, sp, w1, uxtw` is the spelling clang emits for a stack-pointer
+        addend in the extended class. These words are refused (they are not the
+        modelled 64-bit UXTX rows), and the refusal must decode the word's OWN
         sf/option/imm3 -- the same acceptance as the register forms, which
         putting `sp` in `Rn` does not change. This pins the part-2 fix on the
         spellings whose `Rn` is the reason they reach the refusal at all.
         """
         import formal.arm64_proof_gen as G
         cases = [
-            ("add w0, w1, w2, sxtb", "ADD extended",
-             "32-bit, option=100 (SXTB), imm3=0"),
-            ("sub w0, w1, w2, sxtw #2", "SUB extended",
-             "32-bit, option=110 (SXTW), imm3=2"),
-            ("add w0, w1, w2, sxth", "ADD extended",
-             "32-bit, option=101 (SXTH), imm3=0"),
+            ("add x0, sp, w1, uxtw", "ADD extended",
+             "option=010 (UXTW), imm3=0"),
+            ("sub x0, sp, w2, sxtw #2", "SUB extended",
+             "option=110 (SXTW), imm3=2"),
+            ("add sp, x1, w2, uxtw", "ADD extended",
+             "option=010 (UXTW), imm3=0"),
         ]
         for form, want_name, want_decode in cases:
             with self.subTest(form=form):
@@ -2393,52 +1998,6 @@ the text; it does not find out whether any word can arrive there.  So:
                 name, why = G._unmodelled_instruction(word)
                 self.assertEqual(name, want_name)
                 self.assertIn(want_decode, why)
-
-    def test_extend_census_names_every_refused_option(self):
-        """Every (sf, option) word of the extended-register class is either
-        claimed by the step table or refused with its own sf and option named.
-
-        The census of arm64 instruction-coverage part 4. The modelled set is
-        derived from `_STEP_CONDS` (the table itself, not a hard-coded list),
-        so a row added later without a census update changes the expected set
-        and fails here. A refused word whose message does not state its width
-        ("32-bit" / "64-bit") and its option ("option=ooo (NAME)") is a failure.
-        """
-        import formal.arm64_proof_gen as G
-        opt_names = ("UXTB", "UXTH", "UXTW", "UXTX",
-                     "SXTB", "SXTH", "SXTW", "SXTX")
-        # Rn=1, Rd=0, imm3=0: the class bits (21 set, 28..24 = 01011) with the
-        # option field and sf left free.
-        bases = {"add": 0x0b200000, "sub": 0x4b200000, "subs": 0x6b200000}
-        modelled = set()
-        for sf in (0, 1):
-            for opt in range(8):
-                for op, base in bases.items():
-                    word = (base | (sf << 31) | (opt << 13) | (1 << 5))
-                    with self.subTest(op=op, sf=sf, option=opt):
-                        # The class predicate the refusal arm itself uses.
-                        self.assertEqual((word >> 21) & 0x7, 0x1)
-                        self.assertEqual((word >> 24) & 0x1f, 0x0b)
-                        claimed = any(
-                            m is not None and (word & m) == b
-                            for m, b in G._STEP_CONDS)
-                        if claimed:
-                            modelled.add((sf, opt))
-                            continue
-                        name, why = G._unmodelled_instruction(word)
-                        self.assertIn(name, {"ADD extended", "SUB extended",
-                                             "SUBS/CMP extended"})
-                        width = "64-bit" if sf == 1 else "32-bit"
-                        self.assertIn(
-                            f"{width}, option={opt:03b} ({opt_names[opt]})", why,
-                            f"0x{word:08x} ({op} sf={sf} option={opt:03b}) is "
-                            f"refused as {name!r}, but its message does not state "
-                            f"its own width and option: {why[:120]!r}")
-        # Non-vacuous: the table does claim at least one word of the class,
-        # and the 64-bit UXTX one is it.
-        self.assertIn((1, 3), modelled,
-                      "the step table claims no 64-bit UXTX word; the census "
-                      "would pass vacuously")
 
     def test_blr_is_named_not_unnamed(self):
         import formal.arm64 as A
@@ -4872,89 +4431,6 @@ class TestGuardedValueIdentity(unittest.TestCase):
             self.assertEqual(nsorry, 0, "the probe uses a sorry: " + detail[-400:])
 
 
-class TestX86TemplateTie(unittest.TestCase):
-    """The x86-64 machine-side tie for a t-string's constructor call (PEP 750
-    part 2): the System V `TemplateNewReturnsX86` contract in lib/X86.lean and the
-    `<fn>_post_extern_template_<k>` theorem that concludes `TemplateAt` over `rax`.
-    The field-less shape is part 2; the WITH-FIELD chain — the
-    `InterpolationNewReturnsX86` hypotheses tied by `x86_exec_go_exit` steps —
-    is part 5."""
-
-    SOURCE = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
-    SOURCE_WITH_FIELD = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
-
-    def test_x86_field_less_template_is_tied_and_lean_checked(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, self.SOURCE, "tstring_nofield_x86",
-                               arch="x86_64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("TemplateNewReturnsX86", text)
-            self.assertIn("import Extern", text)
-            # The tie exists, so the "not stated" NOTE must not be emitted.
-            self.assertNotIn("is NOT stated for this image", text)
-            self.assertNotIn("arm64-only", text)
-            # The tie theorem itself carries no sorry of its own.
-            start = text.index("theorem main_post_extern_template_0")
-            end = text.index("exact h_T.res", start)
-            self.assertNotIn("sorry", text[start:end])
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the text checks above ran, but "
-                    "the generated file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            # Exactly the two trust-boundary sorries every x86-64 file carries
-            # (`main_compile_correct`, `main_compiles_correctly`).  They are the
-            # backend's documented boundary, not this tie; see the bug doc.
-            self.assertEqual(
-                n, 2,
-                "expected only the two x86-64 trust-boundary sorries, got "
-                f"{n}: {detail[-400:]}")
-
-    def test_x86_with_field_template_is_tied_and_lean_checked(self):
-        """Part 5: the WITH-FIELD chain over `X86State` — per-interpolation
-        `InterpolationNewReturnsX86` hypotheses tied by `x86_exec_go_exit`
-        steps through `<fn>_code`, concluding `TemplateAt` over `rax` by
-        `exact h_T.res`, with no per-site NOTE and no sorry of its own."""
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, self.SOURCE_WITH_FIELD,
-                               "tstring_withfield_x86", arch="x86_64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("InterpolationNewReturnsX86", text)
-            self.assertIn("x86_exec_go_exit", text)
-            self.assertIn("TemplateNewReturnsX86", text)
-            self.assertIn("import Extern", text)
-            # The tie exists, so the "not stated" NOTE must not be emitted,
-            # and the steps must cite a `<fn>_code` already defined above
-            # the theorem (Lean has no forward references).
-            self.assertNotIn("is NOT stated for this image", text)
-            self.assertLess(text.index("def main_code "),
-                            text.index("theorem main_post_extern_template_0"))
-            # The tie theorem itself carries no sorry of its own.
-            start = text.index("theorem main_post_extern_template_0")
-            end = text.index("exact h_T.res", start)
-            self.assertNotIn("sorry", text[start:end])
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the text checks above ran, but "
-                    "the generated file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            # Exactly the two trust-boundary sorries every x86-64 file carries
-            # (`main_compile_correct`, `main_compiles_correctly`), as in the
-            # field-less sibling above.
-            self.assertEqual(
-                n, 2,
-                "expected only the two x86-64 trust-boundary sorries, got "
-                f"{n}: {detail[-400:]}")
-
-
 class TestCallProofs(unittest.TestCase):
     """Compile the programs and read what came out."""
 
@@ -5429,142 +4905,48 @@ class TestCallProofs(unittest.TestCase):
             "is not what declined, and none of the tree's loop "
             f"sentences is in it: {err}")
 
-    def test_two_calls_on_separate_paths_are_proved_as_a_disjunction(self):
-        """TWO opaque calls on paths of their own get the DISJUNCTION, not a refusal.
+    def test_two_calls_out_of_the_image_are_refused_by_name(self):
+        """TWO opaque calls, and the refusal has to be about the halt ADDRESS.
 
-        Each call sits behind `n > 0` / `n <= 0`, so "the run reaches the first
-        one" is a fact about the test input and a single-terminal theorem's
-        premise would be false for half of the inputs.  The honest statement is
-        a disjunction over the paths (one terminal per call), and that is what
-        is emitted now: two per-arm reachability theorems, each carrying the
-        direction of the source condition that selects it as a hypothesis, and
-        `main_reaches_some_call`, the case split that turns them into one claim
-        about every input.
+        One out-of-image call is proved, as `reaches_call_at_0x…`: the model
+        stops there and the theorem says the run gets there, for every input.
+        Two is a different shape, because the second has a path of its own and
+        the walk's halt address is one — so the theorem would have to be a
+        DISJUNCTION over the two addresses, and the framework has no way to
+        say that.
 
-        This test used to assert the by-name refusal and was the doc's
-        Done-when; it asserts the PROOF now, in the same place.  What it pins is
-        that the reason two calls are refused (when they are) is REACHABILITY
-        and not the COUNT: the straight-line two-`print` program proves without
-        a disjunction (`PROGRAMS['two_prints']`), because there the first call
-        IS reached for every input.
+        What this pins is the state of that gap, in the three ways a reader
+        needs to tell it apart from its neighbours: it is refused rather than
+        emitted (an emitted theorem here would be FALSE — `arm64_step` answers
+        `none` at both addresses, so `x0 = mojo n`'s `none` branch is `False`);
+        the message names BOTH addresses and says the disjunction is what is
+        missing, which is what a taker needs to size it; and it does NOT come
+        out as the recursion error, which is the misdescription this file
+        exists to keep out of a program with no recursion in it.
+
+        The control is `PROGRAMS['print']` above, which is ONE such call and
+        still generates: a guard that refuses both is a different backend.
         """
         for name in TWO_OPAQUE_CALLS:
             err = self.errors[name]
-            self.assertIsNone(err,
-                              f"{name}: the two-arm `if`/`else` shape gets a "
-                              f"disjunction proof now, so a refusal here is a "
-                              f"regression: {err}")
-            p = self.proofs[name]
-            self.assertIsNotNone(p)
-            with open(p) as f:
-                text = f.read()
-            with self.subTest(program=name):
-                self.assertNotIn("behind a CONDITIONAL", text,
-                                 "the reachability refusal is what this shape "
-                                 "no longer gets")
-                self.assertNotIn("calls this walk cannot follow", text,
-                                 "the count-based refusal is gone -- two calls "
-                                 "in a straight line prove")
-                self.assertIn("theorem main_reaches_some_call", text,
-                              "the disjunction theorem is the statement the "
-                              "whole shape is about")
-                arms = [ln for ln in text.splitlines()
-                        if ln.startswith("theorem main_reaches_call_at_")]
-                self.assertEqual(len(arms), 2,
-                                 f"one conditional reachability theorem per "
-                                 f"call, got {arms}")
-                # The implication each per-arm theorem carries is what makes
-                # its single terminal honest: a theorem without an `hsel`
-                # premise would be claiming that call is reached for EVERY
-                # input, which is the false statement the old refusal named.
-                for arm in arms:
-                    seg = text.split(arm, 1)[1].split("\ntheorem ", 1)[0]
-                    self.assertIn("(hsel : ", seg,
-                                  f"{arm}: the arm must carry the source "
-                                  f"condition that selects it")
-                self.assertIn("∨", text.split("main_reaches_some_call", 1)[1],
-                              "the theorem's proposition is a DISJUNCTION, not "
-                              "one reachability claim")
-                self.assertIn("exact Or.inl", text)
-                self.assertIn("exact Or.inr", text)
-                self.assertIn("by_cases hsel", text,
-                              "the proof is the case split over the one source "
-                              "condition the two arms divide")
-
-    def test_two_straight_line_calls_are_proved_and_the_boundary_names_both(self):
-        """TWO out-of-image calls in a straight line get a PROOF, not a refusal.
-
-        This is the doc's measured reproducer. `print(1); print(2)` used to raise
-        "ONE halt address cannot discharge them" — a refusal about the COUNT of
-        opaque calls. The theorem's claim is reachability of the FIRST call (the
-        model has no bytes for the callee, so no execution it follows reaches
-        the second), and one halt address says that for any number of calls past
-        the first.
-
-        What the file must then do, and what this pins: emit exactly one
-        `reaches_call_at_` theorem, at the FIRST call's address; name every call
-        site in the boundary note, so a reader cannot mistake "the run stops
-        here" for "this is the whole program"; and prove each `BL` as the
-        machine step it is (`extern_printf_step_0`, `_step_1`). The Lean half is
-        `TestLean.test_generated_proofs_typecheck_with_no_sorries`, which runs
-        this program from `PROGRAMS`.
-        """
-        import formal.build as fb
-        import formal.arm64_proof_gen as G
-        tmp = tempfile.mkdtemp(prefix="a2-two-out-of-image-")
-        try:
-            srcp = os.path.join(tmp, "two.mojo")
-            with open(srcp, "w") as fh:
-                fh.write(PROGRAMS["two_prints"][0])
-            r = fb.compile_formal(srcp, arch="arm64",
-                                  output=os.path.join(tmp, "two.aout"),
-                                  prove=True, check=False)
-            with open(r["proof_path"]) as fh:
-                text = fh.read()
-            calls = G._program_extern_calls(r["info"])
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        self.assertEqual(len(calls), 2,
-                         f"the fixture must reach the two-call shape: {calls}")
-        first, second = min(c["addr"] for c in calls), max(c["addr"] for c in calls)
-        self.assertRegex(text,
-                         rf"theorem main_reaches_call_at_{first:#x}\b",
-                         "the theorem must halt at the FIRST out-of-image call")
-        self.assertEqual(
-            len(re.findall(r"^theorem main_reaches_call_at_", text, re.M)), 1,
-            "one halt address: a second `reaches_call_at_` theorem would be a "
-            "claim about a call the model can never reach")
-        self.assertNotIn(f"reaches_call_at_{second:#x}", text)
-        # Both sites named, in the note that says the claim stops at the first.
-        self.assertIn("THE OTHER OUT-OF-IMAGE CALLS", text)
-        self.assertIn(f"{first:#x}", text)
-        self.assertIn(f"{second:#x}", text.split("THE OTHER OUT-OF-IMAGE CALLS",
-                                                1)[1])
-        # Each call is still a machine-checked BL step, not an assumption.
-        self.assertRegex(text, r"theorem extern_printf_step_0\b")
-        self.assertRegex(text, r"theorem extern_printf_step_1\b")
-
-    def test_a_call_in_an_uncalled_helper_is_not_the_boundary(self):
-        """The opaque-call scan stops at the entry function's own extent.
-
-        `_unfollowable_calls` with no end runs to the image's LAST `RET`, so a
-        call in a helper the entry never calls used to become the halt address:
-        the theorem claimed the run reaches a block the entry cannot reach, and
-        `_reached_without_a_condition` refused the whole program (measured as
-        "behind a CONDITIONAL" for a helper's unconditional `print`).  The
-        entry's extent is the next FUNCTION label above its own, so a call
-        outside it is not the program's boundary at all and the function keeps
-        the theorem about what it returns.
-        """
-        p = self.proofs["uncalled_helper_call"]
-        self.assertIsNotNone(p, self.errors["uncalled_helper_call"])
-        text = open(p).read()
-        self.assertNotIn("reaches_call_at_", text,
-                         "a helper's call became the entry's halt address")
-        self.assertNotIn("CALL BOUNDARY", text)
-        self.assertIn("theorem main_compiles_correctly_universal", text,
-                      "the entry calls nothing out of the image, so the "
-                      "theorem must be about what it returns")
+            self.assertIsNotNone(err,
+                                 f"{name}: expected a refusal, got a proof — "
+                                 f"and a proof here would be false, because "
+                                 f"`arm64_step` returns `none` at both calls")
+            self.assertNotIn("recursion argument bound", err,
+                             f"{name}: the old recursion-only error "
+                             f"misdescribes a program with no recursion in it")
+            self.assertIn("calls this walk cannot follow", err,
+                          f"{name}: the refusal must name the gap (two calls, "
+                          f"one halt address): {err}")
+            self.assertIn("disjunction", err,
+                          f"{name}: the refusal must say what would close it, "
+                          f"so a reader can size the work: {err}")
+            self.assertEqual(len(set(re.findall(r"0x[0-9a-f]+ -> 0x[0-9a-f]+",
+                                                err))),
+                             2,
+                             f"{name}: both call sites must be named, since "
+                             f"each is a path the other is not on: {err}")
 
     def test_the_extern_call_states_what_the_model_supports(self):
         p = self.proofs["print"]
@@ -5660,14 +5042,7 @@ class TestLean(unittest.TestCase):
                 "generated file, and none of it runs without it.")
         cls.tmp = tempfile.mkdtemp(prefix="a2-call-lean-")
         cls.results = {}
-        # `TWO_OPAQUE_CALLS` is here for the two-path DISJUNCTION: its proof is
-        # the only generated file whose statement is two reachability claims
-        # with a `by_cases` over a source condition between them, so the arm
-        # theorems' `hsel` binders and the case-split application have no other
-        # Lean check.  Same cost class as the rest (the file is ~1.6x the
-        # one-call proof, both arms included).
-        for name, (src, _why) in (list(PROGRAMS.items())
-                                  + list(TWO_OPAQUE_CALLS.items())):
+        for name, (src, _why) in PROGRAMS.items():
             p, err = _generate(cls.tmp, src, name)
             if err:
                 cls.results[name] = (False, err, 0)
@@ -5982,57 +5357,6 @@ class TestTheProofModelsTheLinkedImage(unittest.TestCase):
                          "the proof was handed an unlinked self-target BL")
         self.assertEqual(len(proof_code), len(r["code"]))
         self.assertNotEqual(proof_code, r["code"])
-
-
-class TestTemplateContentPinned(unittest.TestCase):
-    """`TemplateAt` pins each string's and expression's UTF-8 BYTES, so two
-    Templates at one address agree on their text, not just their run lengths.
-
-    The defect this pins: `TemplateAt` used to state each run with
-    `cstring_at` alone, a length-only fact, so two Templates whose texts had
-    equal byte lengths and different content were both witnesses at one
-    address, and no `TemplateAt_unique`-shaped theorem could be stated.  The
-    predicate now pins the bytes (`cstringBytes_at`, derived from `cstring_at`
-    for its length), and `template_at_agrees` is the theorem that uses it.
-
-    Lean must accept a file that applies `template_at_agrees` to two
-    `TemplateAt` facts, with no `sorry` in it or in `lib/Extern.lean`.  Skipped,
-    loudly, without Lean or without `lib/ProofLib.olean`, like every other Lean
-    assertion here.
-    """
-
-    def test_template_at_agrees_is_lean_checked(self):
-        with open(os.path.join(HERE, "lib", "Extern.lean")) as f:
-            extern = f.read()
-        # Code only: the file's own prose says "no `sorry`", so comments
-        # (block `/- -/` and line `--`) are stripped before looking.
-        code = re.sub(r"/-.*?-/", "", extern, flags=re.S)
-        code = re.sub(r"--[^\n]*", "", code)
-        self.assertIsNone(re.search(r"\b(sorry|admit)\b", code),
-                          "lib/Extern.lean must carry no sorry/admit")
-        self.assertIn("theorem template_at_agrees", extern)
-        self.assertIn("theorem cstring_bytes_unique", extern)
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p = os.path.join(tmp, "template_pin.lean")
-            with open(p, "w") as f:
-                f.write(
-                    "import Extern\n\n"
-                    "#check @template_at_agrees\n\n"
-                    "theorem template_pin_applies (mem : Nat → UInt8) "
-                    "(addr : Nat) (t u : Template)\n"
-                    "    (h : TemplateAt mem addr t) (h2 : TemplateAt mem addr u)\n"
-                    "    (ht : t.interpolations.length < 2^64)\n"
-                    "    (hu : u.interpolations.length < 2^64) :\n"
-                    "    t.interpolations.length = u.interpolations.length :=\n"
-                    "  (template_at_agrees h h2 ht hu).1\n")
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: lib/ProofLib.olean is missing "
-                    "(`make prooflib`), so the probe file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(n, 0, "the probe carries a sorry: " + detail[-400:])
 
 
 class TestStringValueInTheModel(unittest.TestCase):
@@ -9183,6 +8507,10 @@ class TestDec1PathContext(unittest.TestCase):
 EXPECTED_CFG_LEAF_SITES = {
     # the eight the trust audit's table named
     "walk-terminal",
+    # the compositional walk's (`_gen_wp_walk`) own terminal, added with the
+    # walk itself (06b35f103): the one closed value-flow goal `W_0 init`
+    # reduces to.
+    "wp-walk-terminal",
     "dec-while-back-edge-decrement",
     "dec-while-back-edge-frame-slot",
     "runs-ret-x0",
@@ -9294,7 +8622,7 @@ class TestCfgLeafCensus(unittest.TestCase):
 
         `formal/examples` as a whole is 50 files and each build compiles and
         links an image; this takes the shapes that are cheap and that between
-        them reach seven of the seventeen sites -- a recursion (the `runs-*`
+        them reach seven of the eighteen sites -- a recursion (the `runs-*`
         sites and the terminal), a `while n != 0` (the back edge the overflow
         flip left without a loop contract, plus its terminals), and a plain
         leaf (the frame-contract terminal).  Before the flip the `while`
@@ -11744,44 +11072,16 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
                       + encode_ret()                 # 0x100c
                       + encode_ret())                # 0x1010
 
-    def _merge_code(self):
-        # 0x1000 CBZ x0 -> 0x1008 (source conditional)
-        # 0x1004 B -> 0x100c        (fall-through arm, joins the merge)
-        # 0x1008 NOP               (taken arm, falls to the merge)
-        # 0x100c BL -> 0x9000      (the halt AFTER the merge: both arms reach it)
-        from formal.arm64 import encode_cbz_xn, encode_b, encode_bl
-        nop = (0xd503201f).to_bytes(4, "little")
-        return 0x1000, (encode_cbz_xn(0x8, 0) + encode_b(0x2) + nop
-                        + encode_bl((0x9000 - 0x100c) // 4))
-
-    def test_a_halt_on_one_arm_only_is_not_reached(self):
-        # RENAMED from test_a_halt_on_a_condition_free_path_is_reached: the
-        # halt 0x1004 is on the 0x1000 fall-through, but the 0x1008 arm returns
-        # via RET and bypasses it, so it is NOT reached on every path.  The
-        # post-dominator premise correctly refuses it.  (The old assertion was
-        # True under the MAY walk, which is what this doc replaces.)
+    def test_a_halt_on_a_condition_free_path_is_reached(self):
         import formal.arm64_proof_gen as G
         base, code = self._code()
-        self.assertFalse(
+        self.assertTrue(
             G._reached_without_a_condition(
                 code, base, base, base + 0x14, base + 0x4,
                 cond_branches={base + 0x8}),
-            "the halt at 0x1004 is on one arm; the 0x1008 arm returns via "
-            "RET and bypasses it, so it is not reached on every input")
-
-    def test_a_halt_after_a_merge_is_reached(self):
-        # The fix: a halt AFTER an if/else merge is reached by BOTH arms, so it
-        # is reached on every input and must NOT be refused.  The old MAY walk
-        # refused it because no path crossed NO source conditional; the
-        # post-dominator sees that both arms reach the halt.
-        import formal.arm64_proof_gen as G
-        base, code = self._merge_code()
-        self.assertTrue(
-            G._reached_without_a_condition(
-                code, base, base, base + 0x14, base + 0xc,
-                cond_branches={base}),
-            "the halt at 0x100c is after an if/else merge: both arms reach "
-            "it, so it is reached on every input (the false refusal is gone)")
+            "the halt at 0x1004 is on the entry branch's condition-free "
+            "fall-through, but the walk refused it because a source "
+            "conditional (0x1008) is reachable on the other edge")
 
     def test_a_halt_behind_the_source_conditional_is_not_reached(self):
         import formal.arm64_proof_gen as G
@@ -11790,148 +11090,9 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
             G._reached_without_a_condition(
                 code, base, base, base + 0x14, base + 0xc,
                 cond_branches={base + 0x8}),
-            "the block at 0x100c is bypassed by the 0x1004 halt on the "
-            "0x1000 fall-through, so it is not reached on every input and "
-            "the post-dominator premise refuses it")
-
-
-class TestTheMustSelectionsAreTheEdgesEveryPathCrosses(unittest.TestCase):
-    """`_source_selections_for_pc`: the source-condition edges that EVERY path
-    from the entry crosses to reach a pc. This is the MUST dual of
-    `TestTheReachedWalkIsPerPath`'s MAY walk, and it is the per-terminal input
-    the two-path disjunction needs: a call reached only when its selecting
-    edge is taken has that edge in its selections.
-
-    Built from real encodings, as the MAY tests are:
-
-        0x1000  CBZ x0, ->0x1008   (a SOURCE conditional, cond_branches)
-        0x1004  B   ->0x100c       (the fall-through arm, joins at 0x100c)
-        0x1008  NOP                (the taken arm, falls through to 0x100c)
-        0x100c  RET                (the join)
-
-    The fall-through arm is reached only via `(0x1000, False)` and the taken arm
-    only via `(0x1000, True)`: each arm's selection is exact. The join is reached
-    by BOTH arms, so every path to it crosses the condition but in no one
-    direction, and its must-set is empty — the intersection is what makes the
-    join forget the direction, which is the point of a MUST analysis.
-    """
-
-    @staticmethod
-    def _code():
-        from formal.arm64 import encode_cbz_xn, encode_b, encode_ret
-        nop = (0xd503201f).to_bytes(4, "little")
-        return (encode_cbz_xn(0x8, 0)        # 0x1000 -> 0x1008
-                + encode_b(0x2)              # 0x1004 -> 0x100c (word offset)
-                + nop                        # 0x1008 (falls into 0x100c)
-                + encode_ret())              # 0x100c
-
-    def test_each_arm_carries_its_own_direction(self):
-        import formal.arm64_proof_gen as G
-        base, code = 0x1000, self._code()
-        cond = {base}
-        self.assertEqual(
-            G._source_selections_for_pc(code, base, base, base + 0x10,
-                                        base + 0x4, cond_branches=cond),
-            frozenset({(base, False)}),
-            "the fall-through arm of the source conditional is selected by "
-            "its NOT-taken direction")
-        self.assertEqual(
-            G._source_selections_for_pc(code, base, base, base + 0x10,
-                                        base + 0x8, cond_branches=cond),
-            frozenset({(base, True)}),
-            "the taken arm is selected by the taken direction, not both")
-
-    def test_a_join_after_both_arms_forgets_the_direction(self):
-        import formal.arm64_proof_gen as G
-        base, code = 0x1000, self._code()
-        self.assertEqual(
-            G._source_selections_for_pc(code, base, base, base + 0x10,
-                                        base + 0xc, cond_branches={base}),
-            frozenset(),
-            "the join is reached through BOTH arms, so no edge is on every "
-            "path to it; the must-set must be the intersection, not the union")
-
-    def test_a_non_source_branch_adds_nothing(self):
-        import formal.arm64_proof_gen as G
-        base, code = 0x1000, self._code()
-        self.assertEqual(
-            G._source_selections_for_pc(code, base, base, base + 0x10,
-                                        base + 0xc, cond_branches=set()),
-            frozenset(),
-            "with no recorded source conditional the same shape selects "
-            "nothing: a branch that is the emitter's own structure is not a "
-            "fact about the data")
-
-    def test_an_unreached_pc_is_none(self):
-        import formal.arm64_proof_gen as G
-        base, code = 0x1000, self._code()
-        self.assertIsNone(
-            G._source_selections_for_pc(code, base, base, base + 0x10,
-                                        base + 0x20, cond_branches={base}),
-            "a pc outside the function's blocks is reached by no path")
-
-
-class TestTheTwoPathCallsSelectDisjointEdgesOnTheRealImage(unittest.TestCase):
-    """The must-selections the two-path disjunction needs, on a REAL image.
-
-    `TWO_OPAQUE_CALLS` (`if n > 0: printf(..) else: printf(..)`) WAS refused by
-    `_reached_without_a_condition` while no disjunction existed; the disjunction
-    over its two terminals is built from one fact per call: the source edge that
-    EVERY path to that call crosses. The synthetic encodings above prove the
-    analysis; this pins what it says for the shape the disjunction has to close,
-    measured on the compiled image the generator reads (`_proof_code_slice`, the
-    same bytes `compile_formal` hands `generate_proof`).
-
-    The two calls must each have a NON-EMPTY selection, and the two selections
-    must be DISJOINT and differ in direction on the one condition, so the
-    disjunction's two premises are the two arms of that condition and not one
-    premise twice. Built with `prove=False`, which runs no Lean.
-    """
-
-    SRC = TWO_OPAQUE_CALLS["two_opaque_calls"][0]
-
-    def test_each_call_is_selected_by_its_own_arm_of_the_condition(self):
-        import formal.build as fb
-        import formal.arm64_proof_gen as G
-        tmp = tempfile.mkdtemp(prefix="a2-two-path-selections-")
-        try:
-            srcp = os.path.join(tmp, "two.mojo")
-            with open(srcp, "w") as fh:
-                fh.write(self.SRC)
-            r = fb.compile_formal(srcp, arch="arm64",
-                                  output=os.path.join(tmp, "two.aout"),
-                                  prove=False, check=False)
-            info = r["info"]
-            code = fb._proof_code_slice(r["code"], info, r["binary"],
-                                        fb.default_format("arm64"))
-            base = info["base_addr"]
-            fe = info["labels"]["main"]
-            calls = [c for c in G._unfollowable_calls(code, base, fe, None)
-                     if c["kind"] == "opaque"]
-            cond = set(info.get("cond_branches") or ())
-            sels = {c["pc"]: G._source_selections_for_pc(
-                        code, base, fe, c["func_end"], c["pc"], cond)
-                    for c in calls}
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        self.assertEqual(len(calls), 2,
-                         f"the fixture must have two out-of-image calls: {calls}")
-        for pc, s in sels.items():
-            self.assertTrue(s, f"the call at {pc:#x} is reached by no path, or "
-                               f"by a path crossing no condition: {s}")
-        a, b = sels.values()
-        self.assertEqual(len(a), 1, f"one selecting edge per call: {a}")
-        self.assertEqual(len(b), 1, f"one selecting edge per call: {b}")
-        self.assertEqual(a & b, set(),
-                         "the two calls' selections must be disjoint, or one "
-                         "premise would be the other's")
-        (pa, ta), = a
-        (pb, tb), = b
-        self.assertEqual(pa, pb, "both calls are selected by the SAME condition")
-        self.assertNotEqual(ta, tb, "the two calls take OPPOSITE arms of it")
-        self.assertIn(pa, cond,
-                      "the selecting edge must be a SOURCE condition, not a "
-                      "branch the walk merely follows")
+            "the halt at 0x100c is on the fall-through of the source "
+            "conditional at 0x1008, so the premise is about the data and the "
+            "walk must refuse it")
 
 
 class TestAComparisonWithTheImmediateOnTheLeft(unittest.TestCase):
@@ -12581,24 +11742,15 @@ class TestExtendOptionCensus(unittest.TestCase):
                          f"{form} {dec}: expected name {expected_name!r}, got {name!r}")
 
     def test_all_options_all_ops_64bit(self):
-        """Every option 0-7 × add/sub/subs at 64-bit width is in the census.
-
-        Options 000-111 are modelled at 64-bit (UXTX on 86-88, unsigned
-        UXTB/UXTH/UXTW on 89-91, signed SXTB/SXTH/SXTW/SXTX on 92-94); the
-        32-bit forms are refused and named.
-        """
+        """Every option 0-7 × add/sub/subs at 64-bit width is in the census."""
         G = self._import_gen()
-        unsigned_rows = {"add": 89, "sub": 90, "subs": 91}
-        signed_rows = {"add": 92, "sub": 93, "subs": 94}
         for op, (model_idx, _name) in self._OP_META.items():
-            for opt_name, opt_val, srcw in self._OPTIONS:
+            for opt_name, _opt_val, srcw in self._OPTIONS:
                 form = f"{op} x0, x1, {srcw}2, {opt_name}"
                 if opt_name == "uxtx":
                     self._assert_modelled(G, form, model_idx)
-                elif opt_val <= 0x2:
-                    self._assert_modelled(G, form, unsigned_rows[op])
                 else:
-                    self._assert_modelled(G, form, signed_rows[op])
+                    self._assert_refused(G, form, _name)
 
     def test_uxtx_imm3_0_to_4_modelled(self):
         """64-bit UXTX imm3 0-4 → rows 86/87/88 with non-None _step_rhs."""
@@ -12617,14 +11769,11 @@ class TestExtendOptionCensus(unittest.TestCase):
             self._assert_refused(G, form, _name)
 
     def test_one_imm3_gt0_non_uxtx_per_op_refused(self):
-        """One imm3>0 32-bit signed-option spelling per op is refused (not dropped).
-
-        The 64-bit signed options are modelled now; the 32-bit forms are not,
-        so the still-refused imm3>0 spelling is 32-bit.
-        """
+        """One imm3>0 non-UXTX spelling per op is refused (not dropped)."""
         G = self._import_gen()
+        # use uxtw with #1 as a representative imm3>0 non-UXTX spelling
         for op, (_model_idx, _name) in self._OP_META.items():
-            form = f"{op} w0, w1, w2, sxtw #1"
+            form = f"{op} x0, x1, w2, uxtw #1"
             self._assert_refused(G, form, _name)
 
     def test_handcrafted_uxtx_imm3_7_claimed_caveat(self):
@@ -12663,11 +11812,9 @@ class TestExtendRefusalNamesTheOption(unittest.TestCase):
 
     # (spelling, expected `name`, option name, imm3, sf)
     CASES = (
-        ("add w0, w1, w2, sxtw", "ADD extended", "SXTW", 0, 0),
-        ("sub w0, w1, w2, sxtb #4", "SUB extended", "SXTB", 4, 0),
-        ("subs w0, w1, w2, sxth", "SUBS/CMP extended", "SXTH", 0, 0),
-        # ADDS sets S (bit 29) but not op (bit 30): it is NOT the SUBS/CMP row.
-        ("adds x0, sp, w1, uxtb", "ADDS extended", "UXTB", 0, 1),
+        ("add x0, x1, w2, uxtw", "ADD extended", "UXTW", 0, 1),
+        ("sub x0, x1, x2, sxtx #4", "SUB extended", "SXTX", 4, 1),
+        ("cmp x1, x2, sxtx", "SUBS/CMP extended", "SXTX", 0, 1),
         ("add w0, w1, w2, uxtx", "ADD extended", "UXTX", 0, 0),
     )
 

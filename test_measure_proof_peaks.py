@@ -35,15 +35,13 @@ def _fixture_record(stem="wide_expr"):
         "lean_version": "Lean (version 4.32.2)",
         "mem_limit_mb": 8192,
         "ran_at": "2026-11-23T00:00:00+00:00",
-        "text_sha256": "0" * 64,
     }
 
 
 class TestMeasureProofPeaksSchema(unittest.TestCase):
 
-    def test_stems_are_the_three_memory_ceiling_proofs_and_the_bridge_proof(self):
-        self.assertEqual(M.X86_STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
-        self.assertEqual(M.STEMS, M.X86_STEMS + ("bigbody_proof",))
+    def test_stems_are_the_three_memory_ceiling_proofs(self):
+        self.assertEqual(M.STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
 
     def test_dry_run_subprocess_exits_zero_with_m8192_per_stem(self):
         p = subprocess.run([sys.executable, HARNESS, "--dry-run"],
@@ -75,79 +73,6 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
             self.assertEqual(argv.index("--") + 1, argv.index("lean"))
         self.assertIn("-M 8192", buf.getvalue())
 
-    def test_wrapper_wall_limit_outlives_the_longest_proof(self):
-        """The memslot/memcap wrapper must not die at memcap's 20 min default.
-
-        The memory-ceiling proofs are the ones that cost more than the corpus's
-        1500 s proof bound (measured 1587 s and 2231 s). memcap's wall limit
-        always applies and defaults to 20 minutes, and a killed run still
-        prints `peak observed before the kill`, so without an explicit
-        `--minutes` the harness records a TRUNCATED peak as if it were real.
-        The wrapper's limit must be longer than the slowest measured proof and
-        shorter than this driver's own `MEASURE_WALL_S` timeout, so an
-        over-long run is reported by memcap with its peak instead of being
-        SIGKILLed by the driver with no figure.
-        """
-        argv = M.job_argv("wide_expr", "lean", "p.lean")
-        self.assertIn("--minutes", argv,
-                      "the memslot wrapper must lift memcap's 20 min default: %r"
-                      % (argv,))
-        minutes = float(argv[argv.index("--minutes") + 1])
-        self.assertGreater(minutes * 60.0, 2231.0,
-                           "wrapper limit %.1f min must exceed the slowest "
-                           "measured proof (2231 s)" % minutes)
-        self.assertLess(minutes * 60.0, M.MEASURE_WALL_S,
-                        "wrapper limit must sit inside the driver timeout, so "
-                        "memcap reports the peak rather than the driver "
-                        "SIGKILLing it")
-
-    def test_wrapper_timeout_is_refused_not_recorded(self):
-        """A wall-limit kill is not a measurement, and must not be recorded.
-
-        memcap prints `peak observed before the kill` on a TIMEOUT as well as
-        on a memory breach, and `procrun.memcap_verdict` reads that line as a
-        peak. Recording it would replace an unmeasured stem with a number that
-        is simply how far elaboration got.
-        """
-        timeout_output = (
-            "memcap: measure-wide_expr -- ceiling 8.0 GB across the process "
-            "tree, time limit 20.0 min\n"
-            "\nmemcap: TIMEOUT  ran 20.0 min > 20.0 min time limit -- killing "
-            "measure-wide_expr\n"
-            "memcap: peak observed before the kill: 5.6 GB\n"
-            "memcap: this is a TIME failure, not a verdict on the thing under "
-            "test -- the process was killed at its wall-clock limit before it "
-            "finished.\n")
-        with self.assertRaises(RuntimeError):
-            M.measured_peak_mb("wide_expr", timeout_output, 124, 1200.0)
-
-    def test_ceiling_breach_records_the_peak_reached(self):
-        """A memory BREACH is the measurement itself: the peak as reached."""
-        breach_output = (
-            "\nmemcap: BREACH  8.1 GB > 8.0 GB ceiling (101%), 1 procs -- "
-            "killing measure-wide_expr\n"
-            "memcap: peak observed before the kill: 8.1 GB\n")
-        self.assertEqual(M.measured_peak_mb("wide_expr", breach_output, 125,
-                                           60.0), 8294)
-
-    def test_normal_exit_reads_memcaps_done_line(self):
-        output = ("memcap: measure-wide_recv -- ceiling 8.0 GB across the "
-                  "process tree, time limit 149.0 min\n"
-                  "memcap: done, peak 6.2 GB across up to 3 procs (ceiling "
-                  "8.0 GB), child exit 0\n")
-        self.assertEqual(M.measured_peak_mb("wide_recv", output, 0, 300.0),
-                         6349)
-
-    def test_rejection_summary_names_the_error(self):
-        output = ("some preamble\n"
-                  "/tmp/x.lean:42:7: error: maximum heartbeats exceeded\n"
-                  "warning: declaration uses 'sorry'\n")
-        self.assertEqual(M.rejection_summary(output),
-                         "/tmp/x.lean:42:7: error: maximum heartbeats exceeded")
-        self.assertEqual(M.rejection_summary("two lines\nlast line\n"),
-                         "last line")
-        self.assertEqual(M.rejection_summary(""), "")
-
     def test_fixture_record_validates(self):
         tmp_base = os.environ.get("TMPDIR") or os.path.join(ROOT, ".tmp")
         os.makedirs(tmp_base, exist_ok=True)
@@ -168,34 +93,14 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
     def test_schema_rejects_bad_records(self):
         bad = {
             "missing field": {k: v for k, v in _fixture_record().items() if k != "ran_at"},
-            "missing fingerprint": {k: v for k, v in _fixture_record().items()
-                                    if k != "text_sha256"},
             "negative peak": dict(_fixture_record(), peak_rss_mb=-1),
             "float peak": dict(_fixture_record(), peak_rss_mb=1.5),
             "wrong ceiling": dict(_fixture_record(), mem_limit_mb=6144),
             "wrong stem": dict(_fixture_record(), stem="wide_recv"),
-            "malformed fingerprint": dict(_fixture_record(), text_sha256="nope"),
         }
         for label, rec in bad.items():
             with self.subTest(label), self.assertRaises(ValueError):
                 M.validate_record("wide_expr", rec)
-
-    def test_fingerprint_is_the_sha256_of_the_measured_text(self):
-        """The record's fingerprint is the text's sha256, and changes with it.
-
-        Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1 -- a record
-        used to carry only `ran_at`, the time it was WRITTEN, while the proof
-        text is generated when the run STARTS; a run that straddled a text
-        change recorded a stale peak that passed the freshness check. The
-        fingerprint ties the peak to the exact text measured.
-        """
-        import hashlib
-        text = "theorem t : 1 = 1 := by rfl\n"
-        self.assertEqual(M.text_sha256(text),
-                         hashlib.sha256(text.encode("utf-8")).hexdigest())
-        self.assertNotEqual(M.text_sha256(text), M.text_sha256(text + " "))
-        rec = dict(_fixture_record(), text_sha256=M.text_sha256(text))
-        M.validate_record("wide_expr", rec)
 
     def test_killed_or_refused_stem_keeps_its_returncode(self):
         # A ceiling kill or a Lean refusal is a real record, not a dropped one:

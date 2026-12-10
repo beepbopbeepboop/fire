@@ -4118,81 +4118,6 @@ def test_log_has_passes_screen_does_not():
     check('log: the plan is recorded', 'plan:' in text, 'no plan in the log')
 
 
-def test_a_non_clean_run_keeps_its_transcript_after_the_next_run():
-    """A failed run's transcript survives the NEXT run to the same log path.
-
-    Filed 2026-12-10: the gate filed `ptrreg` red, and by the time the doc
-    was worked `build/suite.log` held a later run, so the failure text --
-    the one thing that says which case failed -- was gone. A clean run may
-    keep overwriting the one rolling log; a run with a FAIL, ERROR,
-    TIMEOUT or RESOURCE verdict must leave a copy at a head-named sibling
-    path and announce it in the tail, where the rolling path is printed.
-    """
-    log_path = os.path.join(HERE, 'build', 'test-suite-preserve.log')
-    os.makedirs(os.path.dirname(log_path), exist_ok=True)
-    head = subprocess.run(['git', '-C', HERE, 'rev-parse', 'HEAD'],
-                          capture_output=True, text=True).stdout.strip()
-    preserved = os.path.join(
-        os.path.dirname(log_path),
-        f'test-suite-preserve-{head[:9] or "unknown"}.log')
-    for p in (log_path, preserved):
-        if os.path.exists(p):
-            os.unlink(p)
-    marker = 'PRESERVED-FAILURE-TEXT'
-    with Sandbox(good=dict(cmd=ok_cmd('print("fine")')),
-                 bad=dict(cmd=ok_cmd(f'print("{marker}"); raise SystemExit(1)'))):
-        # A clean run creates no preserved copy: the rolling log is the
-        # only transcript, exactly as before.
-        rc, _ = run(['good'], jobs=1, log=log_path, quiet=False)
-        check('transcript: a clean run passes', rc == 0, f'got {rc}')
-        check('transcript: a clean run creates no preserved copy',
-              not os.path.exists(preserved),
-              f'{preserved} exists after a clean run')
-        # The non-clean run: announced in the tail, present on disk, and
-        # carrying the failing job's output.
-        rc, out = run(['good', 'bad'], jobs=2, log=log_path, quiet=False)
-        check('transcript: the non-clean run still fails', rc == 1, f'got {rc}')
-        check('transcript: the preserved path is announced in the tail',
-              f'failure transcript preserved: {preserved}' in out, out[-400:])
-        text = open(preserved).read() if os.path.exists(preserved) else ''
-        check('transcript: the non-clean run leaves its transcript behind',
-              marker in text,
-              'no preserved copy, or it does not carry the failure output')
-        # The next run to the same path rewrites the rolling log (that is
-        # the behaviour that destroyed the evidence) ...
-        rc, out = run(['good'], jobs=1, log=log_path, quiet=False)
-        check('transcript: the following clean run passes', rc == 0, f'got {rc}')
-        check('transcript: ... and really did rewrite the rolling log',
-              marker not in open(log_path).read(),
-              'the rolling log still holds the old run, so its survival '
-              'below would prove nothing')
-        # ... but the preserved copy is untouched by it.
-        check('transcript: the preserved copy survives that next run',
-              marker in (open(preserved).read()
-                         if os.path.exists(preserved) else ''),
-              'the next run overwrote the only copy of the failure text')
-    # The naming, on the default path the gate actually uses, and the set
-    # of verdicts that trigger preservation (EXPECTED is a known failure
-    # the run already reports as clean, so it must not qualify).
-    naming = getattr(suite, '_preserved_log_path', None)
-    check('transcript: build/suite.log preserves to suite-<head9>.log',
-          naming is not None
-          and naming('build/suite.log', 'abc123def')
-          == 'build/suite-abc123def.log',
-          f'got {naming("build/suite.log", "abc123def") if naming else None!r}')
-    must = getattr(suite, '_transcript_must_survive', None)
-    check('transcript: FAIL/ERROR/TIMEOUT/RESOURCE trigger preservation',
-          must is not None and all(must({'x': s}) for s in
-                                   (suite.FAIL, suite.ERROR, suite.TIMEOUT,
-                                    suite.RESOURCE)),
-          'a verdict that destroys evidence must preserve it')
-    check('transcript: PASS/SKIP/EXPECTED/DISABLED do not',
-          must is not None and not any(must({'x': s}) for s in
-                                       (suite.PASS, suite.SKIP, suite.EXPECTED,
-                                        suite.DISABLED)),
-          'a clean verdict must not leave a preserved copy behind')
-
-
 # ── the result cache in front of the runner (checked_run.py) ───────────────
 #
 # `checked_run.py` decides whether a check re-runs or replays a recorded result,
@@ -5181,20 +5106,6 @@ UNREGISTERED = {
         'that x86-64 is a SUBSET of arm64 — the one divergence a per-backend '
         'test cannot see. Cheap (17.5 s, 0.1 GB measured) and green (4/4), so '
         'it wants registering rather than listing; the row is spelled out above.',
-    'test_formal_hoststatus_citations.py': 'The FAST half of the census\'s '
-        '`status docs cite hoststatus` property, imported from the census rather '
-        'than copied: the rule on synthetic sources (so a broken regex, or an '
-        'exemption reinstated for a module that no longer needs one, is red in '
-        '0.015 s instead of after 32 builds) and on the real `formal/hostmods` '
-        'corpus, including the two modules whose uncited status wording was the '
-        'rule\'s first real red. 12 cases, NO build, NO Lean, 0.015 s measured '
-        '2026-12-10 — cheap by CLAUDE.md\'s cost rule, so it wants REGISTERING '
-        'rather than this excuse; it is listed because this branch\'s task says '
-        'not to touch the registry. Exact next step: test(\'formal-hoststatus-'
-        'citations\', [PY, \'test_formal_hoststatus_citations.py\'], mem=\'tiny\', '
-        'extra=[\'test_formal_hoststatus_citations.py\', '
-        '\'test_formal_hostmods_census.py\', \'formal/hostmods\'], desc=...) in '
-        '`check` beside the census row, whenever that row lands.',
 
     # ── the encoders, differentially, against the platform assembler ──
     'test_arm64_emission.py': 'A hand count that the new arm64 instructions '
@@ -5344,6 +5255,15 @@ UNREGISTERED = {
         'it diagnosed nothing; RAISE stays informational. Not gated: it reads '
         'generator bug docs, which are few now, and a CFAIL is a real codegen '
         'defect tracked in its own bug doc.',
+    'test_closure_capture_shadows_function.py': 'The scoping rule behind a '
+        'closure capture: a free name the ENCLOSING function also binds is a '
+        'capture even when another module of the same compile defines a '
+        'function of that name — the rule, plus the four cases that must keep '
+        'behaving (a statement-level local, an enclosing parameter, a genuine '
+        'global that must NOT be captured, and an inner-declared name). Pure '
+        'AST analysis through Parser + discover_closures, no compile and no '
+        'gcc, so it costs about a tenth of a second; it wants a `check`-bucket '
+        'entry with `extra` naming this file.',
     'test_async_execution.py': 'Interpreter async/await execution, milestone '
         '3b. The compiled half of async is the `coro` bucket; this is the half '
         'that decides what the compiled half should agree with.',
@@ -5489,6 +5409,22 @@ UNREGISTERED = {
     'test_procrun.py': 'tools/procrun.py and tools/memcap.py: the RSS measurement, '
         'the tree kill and memcap\'s printed verdict, tested directly.',
     'test_zip_loop_target_rebind_regress.py': _BATCH_REGRESSION_REASON,
+
+    # The GIR builder / `Instr` body landing (GIR stages 2b and 3c) ran
+    # under a task that says not to register anything. Cheap (one small
+    # compile, ~0.4 s, no build), so it wants a bucket; listed here so the
+    # estate check can see the tree. It pins what a corpus diff cannot see:
+    # each builder shape renders exactly the C text the backend used to
+    # concatenate, `gen.body_lines` holds `Instr`, the `#line` stamping rule,
+    # and `types.type_named`'s spellings. Run directly:
+    # `python3 test_gir_builder.py`.
+    'test_gir_builder.py': 'The GIR builder (mojo/ir/build.py) and stage 3c '
+        '(`gen.body_lines` holds `Instr`): the statement shapes the backend '
+        'now builds instead of spelling as text, the `#line` stamping rule, '
+        'and the type-spelling bridge the builder needs. Unregistered because '
+        "this session's task says not to register anything; the corpus-wide "
+        'byte-identity oracle is `tools/pydiff_corpus` plus the ratchet in '
+        'test_type_string_ratchet.py.',
 
     # Landed with 313513c45 (2026-10-28, while this gate triage was running —
     # the estate re-baseline of the 46 above now has to account for it too):
@@ -7598,7 +7534,6 @@ def main():
                test_a_skipped_dep_skips_its_dependents,
                test_dependent_waits_for_the_whole_fanout,
                test_log_has_passes_screen_does_not,
-               test_a_non_clean_run_keeps_its_transcript_after_the_next_run,
                test_checked_run_key_covers_what_it_names,
                test_checked_run_replays_a_pass_and_reruns_a_failure,
                test_cached_spec_names_its_own_test,

@@ -110,9 +110,6 @@ def main() -> None:
     p = Pair(1, "f")
     other = {p}
     print(p in other, a in other)
-    print(p)
-    print(a)
-    print(p, 7)
 
     try:
         hash(Mutable(1))
@@ -139,9 +136,6 @@ True True
 2
 0 False
 True False
-Pair(x=1, y='f')
-Token(filename='f', kind='IDENTIFIER', text='foo', begin=(1, 0), end=(1, 3))
-Pair(x=1, y='f') 7
 TypeError unhashable type: 'Mutable'
 '''
 

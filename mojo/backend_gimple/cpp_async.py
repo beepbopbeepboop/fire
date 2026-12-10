@@ -38,7 +38,6 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_names
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.calls_shared import _variadic_param_shape
 import mojo.ir.build as build
 from mojo.middle.types import _FOREIGN_CALLABLES
 import mojo.middle.solvers as gimple_solvers
@@ -278,83 +277,6 @@ def _cpp_iterable_is_delegatable_generator_call(gen, iterable) -> bool:
     return False
 
 
-def _cpp_match_struct_tagged(gen, s, declared: dict, indent: str, names) -> list[Instr]:
-    """`match <name>:` where `<name>` is a STRUCT-tagged word (a `for` loop over a
-    generator that yields instances of several structs). Each `case C():` tests
-    the box's type tag and narrows `<name>` to `C *` for its body; `case _:` is
-    the wildcard. Only attribute reads of the narrowed name are compiled (see
-    cpp_core._cpx_member_expr); any other use of the name in the body is refused,
-    because the word is not a pointer until a class pattern has said which struct."""
-    name = s.subject.name
-    lines = []
-    for match_case in s.cases:
-        is_wildcard = not match_case.patterns or any(
-            isinstance(p, gimple_ctypes.IdentExpr) and p.name == '_' for p in match_case.patterns)
-        cls = None
-        if is_wildcard:
-            lines.append(gcc_._cpp_ir_line(indent, 'else'))
-        else:
-            p = match_case.patterns[0] if len(match_case.patterns) == 1 else None
-            if not (isinstance(p, gimple_ctypes.CallExpr) and isinstance(p.func, gimple_ctypes.IdentExpr)
-                    and not p.args and p.func.name in names):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"`match {name}:` over a value that holds instances of several "
-                    f"structs ({', '.join(sorted(names))}): only `case <Struct>():` "
-                    "for one of those structs, and `case _:`, are compiled")
-            cls = p.func.name
-            lines.append(gcc_._cpp_ir_line(
-                indent, 'if',
-                f"mojo_read_type_tag(mojo_box_ptr_word({name})) == "
-                f"(int64_t){gimple_exprtypes._struct_type_id(cls)}"))
-        if cls is not None:
-            _check_struct_tag_body(match_case.body, name)
-        prev_narrow = gen._cpp_struct_narrow.get(name)
-        prev_decl = declared.get(name)
-        if cls is not None:
-            # The body's own type inference sees `C *`, so `item.title` types as
-            # the field it is; the C name itself is still the word (see
-            # cpp_core._cpx_member_expr for the unboxing read).
-            gen._cpp_struct_narrow[name] = cls
-            declared[name] = f"{cls} *"
-        try:
-            for st in match_case.body:
-                lines.extend(gen._cpp_stmt(st, declared, indent + '    '))
-        finally:
-            if prev_narrow is None:
-                gen._cpp_struct_narrow.pop(name, None)
-            else:
-                gen._cpp_struct_narrow[name] = prev_narrow
-            if prev_decl is None:
-                declared.pop(name, None)
-            else:
-                declared[name] = prev_decl
-        lines.append(gcc_._cpp_ir_line(indent, 'end'))
-    return lines
-
-
-def _check_struct_tag_body(body, name: str) -> None:
-    """Refuse a `case C():` body that uses the struct-tagged `name` other than as
-    the object of an attribute read: a bare read, a method call on it, or passing it
-    on would read the box where a struct pointer is meant."""
-    nodes = [n for st in body for n in coro_mod._walk(st)]
-    field_objs = set()
-    method_objs = set()
-    for n in nodes:
-        if isinstance(n, gimple_ctypes.MemberExpr) and isinstance(n.obj, gimple_ctypes.IdentExpr) \
-                and n.obj.name == name:
-            field_objs.add(id(n.obj))
-        if (isinstance(n, gimple_ctypes.CallExpr) and isinstance(n.func, gimple_ctypes.MemberExpr)
-                and isinstance(n.func.obj, gimple_ctypes.IdentExpr) and n.func.obj.name == name):
-            method_objs.add(id(n.func.obj))
-    for n in nodes:
-        if isinstance(n, gimple_ctypes.IdentExpr) and n.name == name and (
-                id(n) not in field_objs or id(n) in method_objs):
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"`{name}` is read other than as `{name}.<field>` inside its "
-                "`case` body (a method call, or the whole value); only fields of the "
-                "matched struct are compiled")
-
-
 def _cpp_match_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     """`match subject: case p: ... case _: ...` inside a generator body.
     Lowers to a chain of if/else comparisons (switch-style equality),
@@ -364,10 +286,6 @@ def _cpp_match_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     (parsed as CallExpr) is approximated as a truthy-subject check with
     `x` bound to the subject — good enough for dataclasses._get_slots's
     `case None:` / `case str(slot):` idiom."""
-    if (isinstance(s.subject, gimple_ctypes.IdentExpr)
-            and s.subject.name in gen._cpp_struct_tagged_names):
-        return _cpp_match_struct_tagged(
-            gen, s, declared, indent, gen._cpp_struct_tagged_names[s.subject.name])
     subj = gen._cpp_expr(s.subject)
     lines = []
     for i, match_case in enumerate(s.cases):
@@ -381,16 +299,11 @@ def _cpp_match_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                 if isinstance(p, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(p.name):
                     conds.append(f"({subj} == 0)")
                 elif isinstance(p, gimple_ctypes.CallExpr) and isinstance(p.func, gimple_ctypes.IdentExpr):
-                    # class pattern `case C(x)`: bind the capture, and test the
-                    # type exactly as `isinstance(subject, C)` does. The class
-                    # pattern IS a type test; a truthiness check on the subject
-                    # answered "is non-null", so every value matched every case.
+                    # class pattern `case str(x)`: bind the capture, match if truthy
                     if p.args and isinstance(p.args[0], gimple_ctypes.IdentExpr):
                         declared[p.args[0].name] = 'int64_t'
                         lines.append(gcc_._cpp_assign_line(p.args[0].name, subj, indent))
-                    conds.append(gen._cpp_expr(gimple_ctypes.CallExpr(
-                        func=gimple_ctypes.IdentExpr('isinstance'),
-                        args=[s.subject, gimple_ctypes.IdentExpr(p.func.name)])))
+                    conds.append(f"({subj} != 0)")
                 else:
                     conds.append(f"({subj} == {gen._cpp_expr(p)})")
             cond = ' || '.join(conds)
@@ -479,31 +392,6 @@ def _cpp_tag_yield_sites(body_lines: list, tagged_bases=()):
     if len(kinds) < 2 or kinds == {'int64_t', '_Bool'}:
         return None
     return out
-
-
-def _cpp_tag_struct_yield_sites(body_lines: list):
-    """The body lines with every `co_yield /*Y:obj:<Struct>*/ (<expr>);` site boxed
-    as a STRUCT word (`mojo_box_from_ptr`, a kind-'o' box that carries the instance
-    pointer), for a generator whose yields are instances of two or more different
-    structs. Returns `(lines, sorted struct names)`, or None when the sites are not
-    all struct-instance sites or fewer than two struct names occur (a single struct
-    keeps its own `Struct *` promise and never reaches here)."""
-    names = set()
-    out = []
-    for ln in body_lines:
-        if 'co_yield' not in ln:
-            out.append(ln)
-            continue
-        m = _Y_SITE.search(ln.strip())
-        if m is None or not m.group(2).strip().startswith('obj:'):
-            return None
-        names.add(m.group(2).strip()[len('obj:'):])
-        indent = ln[:len(ln) - len(ln.lstrip())]
-        out.append(f"{indent}{m.group(1)}co_yield mojo_box_from_ptr("
-                   f"(int64_t)(intptr_t)({m.group(3)}));")
-    if len(names) < 2:
-        return None
-    return out, sorted(names)
 
 
 def _delegates_only_to_tagged(gen, fn) -> bool:
@@ -1282,20 +1170,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_str_word_locals = gcc_._cpp_str_word_polymorphic_locals(gen, fn, param_ctypes)
     # Locals of this unit that hold a TAGGED word (a generator's boxed slot
     # bound by a for loop or `x = next(g)`); see cpp_core._cpp_is_tagged_word_expr.
-    # Parameters the caller passes as DYNAMIC words (`_mojo_dynamic_params`, see
-    # `coro._lower_escaping_generators`): an escaping generator's captured name
-    # or an unannotated parameter no single call-site kind describes. A bool,
-    # float or str argument arrives boxed, and the word is only read back as its value by
-    # `mojo_repr_boxed` -- a `%lld` of the word prints `False` as `0`. So they
-    # are tagged exactly like a for-loop/`next()` local (see
-    # cpp_core._cpp_is_tagged_word_expr). `mojo_repr_boxed` renders a plain int
-    # word as itself, so an int argument prints as before.
-    gen._cpp_tagged_word_names = set(getattr(fn, '_mojo_dynamic_params', ()) or ())
-    # Locals of this unit that hold a STRUCT-tagged word (name -> struct names of
-    # its boxes), and the narrowing a `case C():` match puts in force for its body
-    # (name -> C). See cpp_core._cpp_mark_struct_tagged_word / cpp_async._cpp_match_stmt.
-    gen._cpp_struct_tagged_names = {}
-    gen._cpp_struct_narrow = {}
+    gen._cpp_tagged_word_names = set()
     gen._cpp_param_names = set(gimple_ctypes._as_str(_p[0]) for _p in (fn.params or []))
     # Include captured/extra parameters too (e.g. lifted async closures that
     # capture free function values from enclosing scopes), so that `_cpp_dyn_call_expr`
@@ -1351,7 +1226,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # is skipped, its call stays unresolved, and the whole generator falls
     # back to the honest refusal exactly as before.
     gen._cpp_nested_helper_syms = {}
-    gen._cpp_nested_helper_defaults = {}
     gen._cpp_closure_factory_names = set()
     nested_helper_lines: list[str] = _cpp_compile_nested_sync_helpers(
         gen, fn, base, declared, self_fields, struct_name)
@@ -1510,23 +1384,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         # only sites that are each a marked yield or such a delegate.
         _has_tagged_delegate = any(f"co_yield {_tb}_value(" in _bl
                                    for _bl in body_lines for _tb in _tagged_bases)
-        # A generator whose yields are instances of two or more DIFFERENT structs
-        # (the join in `_generator_yield_ctype` made its promise the int64_t word):
-        # box each site by its struct. The for-only consumer rule is checked last,
-        # because it walks the whole module.
-        _struct_tagged = (_cpp_tag_struct_yield_sites(body_lines)
-                          if gimple_ctypes.TypeLattice.is_word(value_ctype) and not has_tuple_yield else None)
-        if (_struct_tagged is not None
-                and not coro_mod._struct_tagged_consumers_ok(fn.name)):
-            _struct_tagged = None
-        _struct_tag_names = None
-        if _struct_tagged is not None:
-            body_lines = _struct_tagged[0]
-            value_ctype = 'int64_t'
-            gen._cpp_last_mixed_slots = True
-            _tagged_yield = True
-            _struct_tag_names = _struct_tagged[1]
-        elif ((value_ctype is None
+        if ((value_ctype is None
                 or (gimple_ctypes.TypeLattice.is_cstr(value_ctype)
                     and any('/*Y:bytes*/' in _bl for _bl in body_lines))
                 or any('/*Y:none*/' in _bl for _bl in body_lines)
@@ -1612,7 +1470,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         # must render it as a box (see cpp_core._cpp_is_tagged_word_expr),
         # and the api dict is the only record that crosses modules.
         gen._cpp_last_tagged_yield = _tagged_yield
-        gen._cpp_last_struct_tags = _struct_tag_names
         func_decls = list(gen._cpp_func_scope_decls)
         self_recursed = gen._cpp_gen_self_recursed
         fwd_delegates = list(gen._cpp_fwd_gen_delegates)
@@ -1629,7 +1486,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_str_word_locals = set()
         gen._cpp_module_global_ctypes = None
         gen._cpp_nested_helper_syms = {}
-        gen._cpp_nested_helper_defaults = {}
         gen._cpp_closure_factory_names = set()
         gen._cpp_gen_self_name = None
         gen._cpp_gen_self_base = None
@@ -1642,17 +1498,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_tuple_guarded_yields = None
         gen._cpp_gen_self_recursed = None
         gen._cpp_fwd_gen_delegates = None
-    # A STRUCT yield (`/*Y:obj:..*/`) can only sit in the int64_t word slot through
-    # the struct-tagged path above. If that path declined (a consumer outside a
-    # `for` loop), the promise is still int64_t and the unboxed struct pointer
-    # would not convert to it: refuse here rather than emit that C.
-    if (gimple_ctypes.TypeLattice.is_word(value_ctype) and _struct_tag_names is None
-            and any('/*Y:obj:' in _bl for _bl in body_lines)):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            f"{fn.name}: yields instances of two different structs, which is "
-            "only compiled when every consumer is a `for` loop over this "
-            "generator (a `list()`, `next()`, comprehension or `yield from` "
-            "would read the struct's box as a plain word)")
     # The cpp typer types a yield it cannot resolve as int64_t, and that
     # silently truncates a float or prints a bool as 1. The stack-switch
     # kind analysis knows the real kind, so the fallback refuses any yield
@@ -1925,20 +1770,11 @@ _SIG_WORD_CTYPES = frozenset({'int64_t', '_Bool', 'int', 'char *',
                               'MojoList *', 'MojoDict *', 'MojoSet *'})
 
 
-def _cpp_sig_default_word(gen, dv, is_double: bool = False,
-                          param_ctype=None) -> str | None:
+def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
     """C++ text of a parameter DEFAULT as an int64_t word, for a generator's
     runtime signature (`mojo_gen_sig_register`); None when the default is not
     one this can spell, which leaves the generator unregistered (calling it by
     value with keywords then raises a catchable TypeError rather than guessing).
-
-    `param_ctype` is the callee's declared C type for that slot. It matters
-    for exactly one default: `None`. A word parameter must receive the SAME
-    boxed word the direct-call padding passes (`mojo_box_none()`), not the
-    literal 0, because `mojo_word_is_none(0)` is FALSE — a callee testing
-    `x is None` (c_common/tables.py's `_normalize_fix_read`) otherwise takes
-    the `else: raise NotImplementedError(x)` arm. A pointer parameter keeps
-    the real NULL, matching `_null_default_pair` / `_default_expr_to_pair`.
     """
     if is_double:
         # The word is the double's bit pattern (`mojo_double_from_bits`).
@@ -1957,21 +1793,7 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False,
     if isinstance(dv, gimple_ctypes.BoolLiteral):
         return '1' if dv.value else '0'
     if isinstance(dv, gimple_ctypes.IdentExpr):
-        if dv.name == 'None':
-            # The direct-call padding (`_default_expr_to_pair`, the
-            # `is_none_type` arm) answers `mojo_box_none()` for a non-pointer
-            # slot and a typed NULL for a pointer one. Register the same word
-            # so every path pads the same value: a call that reaches this
-            # table (a local alias `f = g; f()`, a cross-module binding whose
-            # snapshot lost the defaults) and a direct `g()` cannot disagree.
-            # `_as_str`: on the self-hosted path a ctype read out of a list of
-            # pairs re-boxes to int64_t, and the bare `isinstance(str)` test
-            # would then miss a real pointer spelling.
-            _pc = gimple_ctypes._as_str(param_ctype) if param_ctype is not None else ''
-            if gimple_ctypes.TypeLattice.ends_with_star(_pc):
-                return '0'
-            return 'mojo_box_none()'
-        if dv.name == 'False':
+        if dv.name in ('None', 'False'):
             return '0'
         if dv.name == 'True':
             return '1'
@@ -2087,11 +1909,10 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
             break
     _words = []
     _has = []
-    for _i, _n in enumerate(_names):
+    for _n in _names:
         _has_def = bool(fn.param_has_default.get(_n)) if getattr(fn, 'param_has_default', None) else (_n in _defs)
         if _has_def:
-            _w = _cpp_sig_default_word(gen, _defs.get(_n), _isd[_i] == '1',
-                                       gimple_ctypes._as_str(param_ctypes[_i][1]))
+            _w = _cpp_sig_default_word(gen, _defs.get(_n), _isd[len(_words)] == '1')
             if _w is None:
                 return []
         else:
@@ -2314,7 +2135,6 @@ def _compile_nested_generator_closures(gen, outer_fn: gimple_ctypes.FunctionDef,
             'params': param_ctypes, 'captures': caps,
             'nested_name': inner.name,
             'tagged': gen._cpp_last_tagged_yield,
-            'struct_tags': getattr(gen, '_cpp_last_struct_tags', None),
             'tuple_slot_ctypes': getattr(gen, '_cpp_last_tuple_slot_ctypes', None),
             'mixed_slots': bool(getattr(gen, '_cpp_last_mixed_slots', False)),
         }
@@ -2452,14 +2272,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
     _known_structs = frozenset(gen.struct_field_types.keys())
     _self_ctype = f"{struct_name} *" if struct_name else None
     _trusted = gcc_._cpp_trusted_fn_return_types(gen)
-
-    def _helper_param_defaults(d: gimple_ctypes.FunctionDef, params: list) -> list:
-        """`[(param name, default AST node or None)]` for every parameter of
-        helper `d`, in signature order. The C signature has no default
-        arguments, so a call site that omits a slot needs the declared default
-        to pad it (`cpp_core._cpp_nested_helper_call_args`)."""
-        _dflts = getattr(d, 'param_defaults', None) or {}
-        return [(pn, _dflts.get(pn)) for pn, _ in params]
 
     def _infer_helper_param_ctypes(d: gimple_ctypes.FunctionDef):
         """Per-parameter ctype for nested helper `d`: its annotation when
@@ -2707,7 +2519,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         block.append("}")
         defs.extend(block)
         gen._cpp_nested_helper_syms[F.name] = csym
-        gen._cpp_nested_helper_defaults[F.name] = _helper_param_defaults(F, params_F)
         gen._cpp_closure_factory_names.add(F.name)
         reg_rettypes[F.name] = 'int64_t'
         return True
@@ -2777,7 +2588,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         block.append("}")
         defs.extend(block)
         gen._cpp_nested_helper_syms[d.name] = csym
-        gen._cpp_nested_helper_defaults[d.name] = _helper_param_defaults(d, params)
         reg_rettypes[d.name] = ret_ct if not gimple_ctypes.TypeLattice.is_void(ret_ct) else 'int64_t'
         return True
 
@@ -3816,34 +3626,17 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # read in the enclosing scope (see `_callable_value_symbol`); the
     # runtime's bound-method dispatch (`mojo_fnptr_call_N` /
     # `mojo_dyn_call`) already calls `fn(self, args...)`, so no runtime
-    # change is needed. Mutating captures (threaded by pointer) keep
-    # the bare `_start` value -- already refusing/misbehaving there
-    # today and not widened here.
-    #
-    # A VARIADIC own signature (`async def inner(*args, **kwds)`) is
-    # the exception that proves the rule above: generic dispatch feeds
-    # a bound method USER arguments positionally, but `_start` wants
-    # the PACKED pair, so `inner(20, 22)` through the word handed `20`
-    # to the `MojoList *` slot (contextlib inner part8). The word is
-    # therefore a `MojoVarargFn` instead: `_mojo_vararg_invoke` packs
-    # the tail itself and calls the trampoline
-    # `(env, fixed..., packed, k)` -- exactly the signature the
-    # trampoline already builds from `param_ctypes`. Detection reads
-    # the RAW `fn.params` names: `param_ctypes` strips the stars when
-    # it is built (`pn[1:]` / `pn[2:]`), so the previous guard here,
-    # which tested `param_ctypes` names for a leading `*`, could never
-    # fire. `n_fixed`/`kind` spell exactly as the GIMPLE path's lifted
-    # variadic lambda does (`emit_calls.py`): leading non-star
-    # parameters, then kind 0 (`*` only) / 1 (both) / 2 (`**` only).
-    # `_mojo_vararg_invoke` caps fixed parameters at 4, so a unit with
-    # more keeps today's bound-method emission rather than widening
-    # the runtime here.
+    # change is needed. Mutating captures (threaded by pointer) and a
+    # variadic own signature (the arity the dispatcher would use is
+    # the call site's, not the packed pair `_start` takes) keep the
+    # bare `_start` value -- both already refuse/misbehave there today
+    # and neither is widened here.
     _own_n = len(param_ctypes) - len(extra_captures or [])
-    _vararg_n_fixed, _vararg_kind = _variadic_param_shape(
-        [_pn for _pn, _pt in (fn.params or [])])
-    _own_variadic = _vararg_kind >= 0
-    _wrap_vararg = _own_variadic and _vararg_n_fixed <= 4
-    if extra_captures and not mut_capture_names and (not _own_variadic or _wrap_vararg):
+    _own_variadic = False
+    for _opn, _oct in param_ctypes[:_own_n]:
+        if gimple_ctypes._as_str(_opn).startswith('*'):
+            _own_variadic = True
+    if extra_captures and not mut_capture_names and not _own_variadic:
         _env_t = f"{base}_closure_env"
         _cap_sig_parts = []
         _env_field_lines = []
@@ -3879,10 +3672,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         lines.append(f'extern "C" void *{base}_make_closure ({", ".join(_cap_sig_parts)}) {{')
         lines.append(f"    {_env_t} *_e = new {_env_t};")
         lines.extend(_cap_assign_lines)
-        if _wrap_vararg:
-            lines.append(f"    return mojo_vararg_fn_new ((void *){base}_tramp, (void *)_e, {_vararg_n_fixed}, {_vararg_kind}, 1);")
-        else:
-            lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
+        lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
         lines.append("}")
     return '\n'.join(render_lines(lines)), value_ctype, base, [ct for _, ct in param_ctypes]
 

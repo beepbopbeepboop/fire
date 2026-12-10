@@ -60,7 +60,7 @@ from mojo.middle.loops_shared import (
     _try_const_fold_int, _tuple_elem_value, _tuple_unpack_slot_elems,
     _emit_starred_slot_from_cstr, _emit_starred_slot_from_value,
     _emit_starred_slot_list, starred_slot_index, starred_slot_name,
-    loop_elem_needs_kinded_read, enumerate_start_nodes,
+    loop_elem_needs_kinded_read, enumerate_start_node,
     ZipLongestFillRefusal,
 )
 
@@ -140,51 +140,25 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
         gen._safe_coerce_emit(step_t, 'int64_t', step_v, step_tmp)
         step_v = step_tmp
 
-    # Bignum mode, decided ONCE at loop entry (runtime fire_runtime.c's
-    # mojo_range_is_big): if any bound is an unbounded int, its word is a box
-    # address, and the plain int64 compare/add below would walk pointers. In
-    # that mode each condition and step goes through the exact word helpers
-    # instead. A plain loop takes the int64 blocks, unchanged.
-    _big_w = gen._rt_call('int', 'mojo_range_is_big', [ctr, stop_v, step_v])
-    big_t = gen._binop('_Bool', _big_w, '!=', '0')
-
-    bb_cond       = gen._new_bb()
-    bb_cond_plain = gen._new_bb()
-    bb_cond_big   = gen._new_bb()
-    bb_test       = gen._new_bb()
-    bb_body       = gen._new_bb()
-    bb_post       = gen._new_bb()
-    bb_post_plain = gen._new_bb()
-    bb_post_big   = gen._new_bb()
-    bb_after      = gen._new_bb()
-    cond_t = gen._new_temp('_Bool')
+    bb_cond  = gen._new_bb()
+    bb_body  = gen._new_bb()
+    bb_post  = gen._new_bb()
+    bb_after = gen._new_bb()
     gen._goto(bb_cond)
 
     gen._emit_label(bb_cond)
-    gen._cond_goto(big_t, bb_cond_big, bb_cond_plain)
-
-    gen._emit_label(bb_cond_plain)
     if dynamic_step:
         t_lt   = gen._new_temp('_Bool')
         t_gt   = gen._new_temp('_Bool')
         t_spos = gen._new_temp('_Bool')
-        plain_t = gen._new_temp('_Bool')
+        cond_t = gen._new_temp('_Bool')
         gen._binop_into(t_lt, f"{ctr}", '<', f"{stop_v}")
         gen._binop_into(t_gt, f"{ctr}", '>', f"{stop_v}")
         t_zero = gen._new_val('int64_t', "(int64_t)0")
         gen._binop_into(t_spos, f"{step_v}", '>', t_zero)
-        build.assign(gen, f'{plain_t}', f'{t_spos} ? {t_lt} : {t_gt}')
+        build.assign(gen, f'{cond_t}', f'{t_spos} ? {t_lt} : {t_gt}')
     else:
-        plain_t = gen._binop('_Bool', ctr, cond_op, f"{stop_v}")
-    gen._copy(cond_t, plain_t)
-    gen._goto(bb_test)
-
-    gen._emit_label(bb_cond_big)
-    _more_w = gen._rt_call('int', 'mojo_range_big_more', [ctr, stop_v, step_v])
-    gen._copy(cond_t, gen._binop('_Bool', _more_w, '!=', '0'))
-    gen._goto(bb_test)
-
-    gen._emit_label(bb_test)
+        cond_t = gen._binop('_Bool', ctr, cond_op, f"{stop_v}")
     gen._cond_goto(cond_t, bb_body, bb_after)
 
     gen._loop_depth += 1
@@ -220,18 +194,9 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     gen._goto(bb_post)
 
     gen._emit_label(bb_post)
-    gen._cond_goto(big_t, bb_post_big, bb_post_plain)
-
-    gen._emit_label(bb_post_plain)
     step_t = gen._binop('int64_t', ctr, '+', f"{step_v}")
     gen._copy(ctr, step_t)
     gen._goto(bb_cond)
-
-    gen._emit_label(bb_post_big)
-    _next_w = gen._rt_call('int64_t', 'mojo_range_big_next', [ctr, step_v])
-    gen._copy(ctr, _next_w)
-    gen._goto(bb_cond)
-
     gen._emit_label(bb_after)
 
 
@@ -1967,7 +1932,7 @@ def _gen_for_zip_longest(gen, node):
     # dereference.  Recorded per local for `_lower_MemberExpr`.
     gen._nullable_ptrs = getattr(gen, "_nullable_ptrs", set())
     for vn, (_ptr, elem) in zip(tgt_names, seqs):
-        force = gimple_ctypes._declared_as_other(gen, vn, elem)
+        force = _elem_name(gen.var_types.get(vn)) not in (None, elem)
         gen._declare_var(vn, elem, force=force)
         if "*" in str(elem):
             gen._nullable_ptrs.add(vn)
@@ -2236,7 +2201,7 @@ def _gen_for_zip(gen, node):
                      and not gimple_ctypes.TypeLattice.is_list(gimple_ctypes._var_of(gen, star_name)))
             gen._declare_var(star_name, 'MojoList *', force=force)
             return
-        force = gimple_ctypes._declared_as_other(gen, vn, elem)
+        force = _elem_name(gen.var_types.get(vn)) not in (None, elem)
         gen._declare_var(vn, elem, force=force)
 
     for _di in range(len(tgt_names)):
@@ -2350,9 +2315,9 @@ def _gen_for_enumerate(gen, node):
     # every `mojo_list_get_*` call); only the user-visible `cidx_var`
     # gets the start offset added.
     start_val = None
-    _start_nodes = enumerate_start_nodes(node.iterable)
-    if _start_nodes:
-        _, start_raw = gen.lower_expr(_start_nodes[0])
+    _start_node = enumerate_start_node(node.iterable)
+    if _start_node is not None:
+        _, start_raw = gen.lower_expr(_start_node)
         start_val = gen._cast('int64_t', start_raw)
 
     # PART 6 (2026-10-23, family S): `for i, byte in enumerate(s.bytes())` —
@@ -2475,7 +2440,7 @@ def _gen_for_enumerate(gen, node):
                 gimple_ctypes.TypeLattice.list_suffix(star_elem), 'int64_t'))
     elif not val_is_tuple:
         val_ctype = 'int64_t' if _kinded_elem else (elem if elem else 'int64_t')
-        force = gimple_ctypes._declared_as_other(gen, val_var, val_ctype)
+        force = _elem_name(gen.var_types.get(val_var)) not in (None, val_ctype)
         gen._declare_var(val_var, val_ctype, force=force)
         # An element of a sequence whose element kind nothing recorded is a
         # word of unknown kind (see `_dyn_word_locals`): `f'{ct}'` over
@@ -2524,7 +2489,7 @@ def _gen_for_enumerate(gen, node):
         for vi, vname in enumerate(tuple_vars):
             if vname == '_':
                 continue
-            force = gimple_ctypes._declared_as_other(gen, vname, pair_elem)
+            force = _elem_name(gen.var_types.get(vname)) not in (None, pair_elem)
             gen._declare_var(vname, pair_elem, force=force)
             # AFTER the declaration, never before: `force` mints a fresh
             # `_shadowN_<name>` C identifier and re-points `_c_names` at it,
@@ -2721,7 +2686,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 gen._declare_var(var, 'int64_t')
             _fl_ctype = _elem_name(gen.var_types.get(var)) or 'int64_t'
         _fl_retype = (not share_var_with_sibling_arm
-                      and gimple_ctypes._declared_as_other(gen, var, _fl_ctype))
+                      and _elem_name(gen.var_types.get(var)) not in (None, _fl_ctype))
         gen._declare_var(var, _fl_ctype, force=(var == shadow_name) or _fl_retype)
         # ...unless the iterated list records its OWN per-slot kinds, in which
         # case the target is the BOXED word `mojo_list_get_boxed` produces and
@@ -4081,7 +4046,7 @@ def _gen_for_set(gen, var: str, it_val: str, body: list, shadow_name: str | None
     # force=True mints a fresh C name and repoints `_c_names[var]` at it,
     # which is also the correct Python reading: after the second loop, x
     # holds the second loop's last element.
-    _retype = gimple_ctypes._declared_as_other(gen, var, _loop_ctype)
+    _retype = _elem_name(gen.var_types.get(var)) not in (None, _loop_ctype)
     gen._declare_var(var, _loop_ctype, force=(var == shadow_name) or _retype)
     # If it_val is int64_t (boxed pointer), cast to MojoSet * (matches dict path)
     if it_val in gen.var_types and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, it_val)):
@@ -4161,9 +4126,6 @@ def _gen_lifted_closure(gen, ci, outer_name: str = None) -> str:
     _sv_lit = gen._literal_storage
     _sv_lit_ct = gen._literal_storage_ctype
     _sv_scoped = gen._scoped_free_candidates
-    _sv_stracc = gen._str_accumulators
-    _sv_excfree = gen._exc_free_names
-    _sv_excfree_bare = gen._exc_free_bare
     _sv_armed = gen._scope_armed
     _sv_live = gen._scope_live
     _sv_live_depth = gen._scope_live_depth
@@ -4188,9 +4150,6 @@ def _gen_lifted_closure(gen, ci, outer_name: str = None) -> str:
     gen._literal_storage = _sv_lit
     gen._literal_storage_ctype = _sv_lit_ct
     gen._scoped_free_candidates = _sv_scoped
-    gen._str_accumulators = _sv_stracc
-    gen._exc_free_names = _sv_excfree
-    gen._exc_free_bare = _sv_excfree_bare
     gen._scope_armed = _sv_armed
     gen._scope_live = _sv_live
     gen._scope_live_depth = _sv_live_depth
@@ -4325,7 +4284,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
         match_param = node.params[0][0]
         _var_put(gen, match_param, 'char *')
 
-    if node.return_type:
+    if node.return_type is not None:
         ret_type = gen._resolve_type(node.return_type)
         # The SAME body-sensitive decision `gen_func` makes for a top-level
         # definition (see there): a `-> Tuple[...]` return whose body builds
@@ -4921,7 +4880,7 @@ def _gen_for_generator_iter(gen, var: str, gen_val: str, api: dict, body: list,
         # of `_gen_for_list`.
         gen._declare_var(var, vct,
                          force=(var == shadow_name)
-                         or gimple_ctypes._declared_as_other(gen, var, vct))
+                         or _elem_name(gen.var_types.get(var)) not in (None, vct))
 
     bb_cond  = gen._new_bb(); bb_body  = gen._new_bb()
     bb_post  = gen._new_bb(); bb_after = gen._new_bb()

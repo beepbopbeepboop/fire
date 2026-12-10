@@ -239,8 +239,8 @@ Carried over from the step 1 part 1 round (measured there at f9c83c88f,
 2026-11-11, deterministic across two runs; not re-measured since, and the
 step is doc-only). The command was
 `python3 tools/memslot.py --gb 8 --label tgbox-doc -- python3 test_gimple_generator_runner.py`,
-which gave `434 passed, 22 failed`. The 22 failures were pre-existing at that commit (the SUITE_gimplegenerators
-bug doc tracked them; it was deleted as fixed in 2d412d0ca):
+which gave `434 passed, 22 failed`. The 22 failures are pre-existing and tracked in
+`bugs/mid/SUITE_gimplegenerators.md`:
 
     cpp_coroutine_kwargs_lambda_str_value_refused
     cpp_coroutine_kwargs_lambda_value

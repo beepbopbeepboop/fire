@@ -24,7 +24,7 @@ from fire_compiler import (py_tokenize, Parser, FunctionDef, StructDef,
                           ComptimeVarStmt, CallExpr, BinaryOp, UnaryOp,
                           SubscriptExpr,
                           align_value_error, _expr_constraint_text, MemberExpr,
-                          ExprStmt, PassStmt, EllipsisLiteral, _ann_absent)
+                          ExprStmt, PassStmt, EllipsisLiteral)
 from mojo.middle import comptime as _comptime
 from mojo.middle.comptime import (eval_const, eval_const_bool_state, CONST_TRUE,
                                   CONST_FALSE, conforms_to, eval_const_int)
@@ -1730,15 +1730,13 @@ def _struct_is_conditionally_register_passable(sd):
     if not base_constraints:
         base_constraints = [(_as_str(b), '') for b in (getattr(sd, 'bases', []) or [])]
     for bname, wtext in base_constraints:
-        if _as_str(bname) == 'RegisterPassable' and not _ann_absent(wtext):
+        if _as_str(bname) == 'RegisterPassable' and _as_str(wtext):
             return True
     return False
 
 
 def _base_type_name(ann):
-    # `_ann_absent`, not `ann is None`: an absent annotation reaches here as
-    # the word 0 on the compiled path, and must not read as a type named '0'.
-    if _ann_absent(ann):
+    if ann is None:
         return ''
     s = _as_str(ann).strip()
     # strip common prefixes? not needed for simple cases
@@ -3985,24 +3983,7 @@ def _elab_signature(concrete_src: str, name: str):
     (see monomorphize.defined_return_ctype), not this source's signature."""
     for s in Parser(py_tokenize(concrete_src)).parse_module():
         if isinstance(s, FunctionDef) and s.name == name:
-            # `-> type_of(x)` names a PARAMETER, not a type (std.math's
-            # `exp`/`expm1`/`floor` family): `_mojo_type` reads it as an
-            # unknown type name and answers int64_t, so every elaborated
-            # call site declared the instance `extern int64_t ...` and
-            # read its `double` result from the wrong register (measured:
-            # `tanh`'s `var e = expm1(...)` int64_t, `tanh(1.0)` -> ~1.0).
-            # The concrete source already has the bracket arguments
-            # substituted into the parameter annotations, so resolve the
-            # name against THIS signature's own parameters.
-            _ret_ann = s.return_type
-            if isinstance(_ret_ann, str):
-                _tm = re.match(r'\s*type_of\(\s*([A-Za-z_]\w*)\s*\)\s*$', _ret_ann)
-                if _tm:
-                    for _pn, _pa in s.params or []:
-                        if _pn == _tm.group(1) and isinstance(_pa, str) and _pa:
-                            _ret_ann = _pa
-                            break
-            ret = _mojo_type(_ret_ann) if _ret_ann else None
+            ret = _mojo_type(s.return_type) if s.return_type else None
             if (isinstance(ret, str) and ret.startswith('MojoTuple_')
                     and not _body_builds_struct_tuple(
                             getattr(s, 'body', None))):
@@ -4063,15 +4044,8 @@ _SYMBOLS_CACHE: dict = {}
 class Elaborator:
     """Demand-driven, CAS-backed elaboration service."""
 
-    def __init__(self, gcc=None, arch: str = None):
-        # `arch` is the TARGET architecture of the compilation this elaborator
-        # serves (None means the host). It reaches every `mm.instantiate` call
-        # below, which builds the instance's objects for that target and keys
-        # them by it. The default keeps every existing constructor call — the
-        # tests, and any caller that only knows a host compile — exactly as it
-        # was.
+    def __init__(self, gcc=None):
         self.gcc = gcc
-        self.arch = arch
 
     def elaborate_generic_call(self, module_src: str, fn_name: str, type_args, arg_count: int | None = None,
                                arg_ctypes=None, origin_module: str | None = None,
@@ -4155,7 +4129,6 @@ class Elaborator:
         _imports = (_instance_import_text(module_src, concrete)
                     + _instance_comptime_text(module_src, concrete))
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
-                                                     arch=self.arch,
                                                      conformance_bases=_where_conformance_bases(module_src),
                                                      origin_module=origin_module,
                                                      generic_paths=generic_paths,
@@ -4234,7 +4207,6 @@ class Elaborator:
         # only declares them, so the caller must link them too.
         _deps: list = []
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
-                                                     arch=self.arch,
                                                      nested_defs=nested_defs,
                                                      renames=renames,
                                                      conformance_bases=_where_conformance_bases(module_src),
@@ -4904,42 +4876,8 @@ def _instance_import_text(module_src: str, body_src: str) -> str:
     otherwise bind to a weak stub. A generic call is written with brackets
     (`bitcast[...]`), and that call already resolves through the path it always
     took; importing its generic definition changes that resolution, so it is left
-    out.
-
-    A PascalCase name the body reads as a MEMBER BASE (`CurrentPlugin.exp_fn`,
-    `CurrentPlugin.tanh_fn[dtype, width].value()`) is kept for the same reason:
-    in an ordinary module that import is what registers the name as an imported
-    symbol, and the member read then lowers through the imported-class-attr
-    path. Dropping it made the isolated unit resolve the name as a bare module
-    marker instead, so the read fell to a runtime dispatch getattr that aborts
-    with `AttributeError: exp_fn` (CODEGEN_plugin_hook_comptime_if_not_folded)
-    where the same body in a normal module reads the unresolved-import stub.
-    Lowercase member bases are instance variables (`buffer.flush()`), not
-    imported types, so they stay out, as do bracketed generic callees above."""
-    out = ['from %s import %s' % (mod, ', '.join(parts))
-           for mod, parts in _instance_import_pairs(module_src, body_src)]
-    return ('\n'.join(out) + '\n\n') if out else ''
-
-
-def _member_base_names(body_src: str) -> set:
-    """The PascalCase names `body_src` reads as a member base (`Name.member`):
-    imported types and comptime type aliases (`CurrentPlugin.exp_fn`), as
-    opposed to lowercase instance variables (`buffer.flush()`), whose members
-    are instance state, not imports."""
-    return {n for n in re.findall(r'(?<![.\w])([A-Za-z_]\w*)\s*\.', body_src)
-            if n[:1].isupper()}
-
-
-def _instance_import_pairs(module_src: str, body_src: str) -> list:
-    """The home module's absolute imports an instance unit carries, as
-    `(module, [kept import parts])` in source order — the pairs
-    `_instance_import_text` renders, and the pairs `elab_intu` registers on
-    the caller generator when it materializes an instantiation in-TU (that
-    TU defines the instantiation, so it must resolve the home module's
-    member-base imports the same way the isolated unit does; both routes
-    consuming one narrowing keeps them from drifting apart)."""
+    out."""
     plain = set(re.findall(r'(?<![.\w])([A-Za-z_]\w*)\s*\(', body_src))
-    plain |= _member_base_names(body_src)
     out = []
     for stmt in _module_import_lines(module_src):
         m = re.match(r'^from\s+([\w.]+)\s+import\s+\(?([^)]*)\)?\s*$', stmt.replace('\n', ' '))
@@ -4951,12 +4889,11 @@ def _instance_import_pairs(module_src: str, body_src: str) -> list:
             if not part:
                 continue
             name = part.split(' as ')[0].strip()
-            _alias = part.rsplit(' as ', 1)[-1].strip() if ' as ' in part else name
-            if name in plain or _alias in plain:
+            if name in plain:
                 keep.append(part)
         if keep:
-            out.append((m.group(1), keep))
-    return out
+            out.append('from %s import %s' % (m.group(1), ', '.join(keep)))
+    return ('\n'.join(out) + '\n\n') if out else ''
 
 
 def _module_import_lines(module_src: str) -> list:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The whole-closure type solver (mojo/tsolve, bugs/mid/GIR_type_solver.md, section 4).
+"""The whole-closure type solver (mojo/tsolve, bugs/GIR_type_solver.md, section 4).
 
 Pure unit tests: no backend, no compile. Each `join` row, each `from_annotation`
 row, each `ret_ctype` row is checked; then small programs are summarized and
@@ -49,7 +49,7 @@ def _ret(files, name, mod='main', root='main'):
 
 
 class JoinTable(unittest.TestCase):
-    """bugs/mid/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
+    """bugs/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
 
     def test_bot_is_the_identity(self):
         self.assertIs(join(BOT, INT), INT)
@@ -82,7 +82,7 @@ class JoinTable(unittest.TestCase):
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
 
     def test_int_joined_with_float_is_float(self):
-        # Numeric promotion (bugs/mid/GIR_type_solver.md 2.1 rule 4, as amended by the
+        # Numeric promotion (bugs/GIR_type_solver.md 2.1 rule 4, as amended by the
         # S2 shadow measurement): Python promotes int op float to float, and the
         # backend emits `double` for both corpus rows that reach this join
         # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
@@ -128,7 +128,7 @@ class JoinTable(unittest.TestCase):
 
 
 class FromAnnotation(unittest.TestCase):
-    """bugs/mid/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
+    """bugs/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
 
     CLASSES = {'Tok': 'Tok'}
 
@@ -176,7 +176,7 @@ class FromAnnotation(unittest.TestCase):
 
 
 class LowerRows(unittest.TestCase):
-    """bugs/mid/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
+    """bugs/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
 
     class _Gen:
         def _resolve_type(self, name):
@@ -191,79 +191,6 @@ class LowerRows(unittest.TestCase):
                 (set_of(INT), 'MojoSet *'), (struct_of('Tok'), 'Tok *')]
         for t, c in rows:
             self.assertEqual(lower.ret_ctype(g, t), c, t.key)
-
-
-class NoneReturnShapes(unittest.TestCase):
-    """A solved `none` does not name a C return type on its own.
-
-    The backend emits `void` for a function that never produces a value (`pass`, a
-    bare `return`, or `return f()` where `f` is itself void) and the boxed word
-    `int64_t` for one whose `return` produces Python's `None` — both measured — and
-    it never ADOPTS `void` (`_is_boxable_ctype('void')` is False, so
-    `_return_disagreement('void', 'int64_t')` is `conflict`). Lowering every `none`
-    to `void` therefore froze a `void` that disagreed with the definition's own
-    measurement on an import-cycle back-edge. `Solution.ret_ctype` now lowers a
-    `none` answer by the SHAPE its return sites allow, and claims nothing when they
-    do not decide it."""
-
-    class _Gen:
-        def _resolve_type(self, name):
-            return name + ' *'
-
-    def _answer(self, src, name='f'):
-        """(C return type or None, why_none, the solved STy) for `name`."""
-        sol = _solve({'main': src})
-        return (sol.ret_ctype(self._Gen(), '/t/main.py', name),
-                sol.why_none('/t/main.py', name),
-                sol.ret_sty('/t/main.py', name))
-
-    def test_pure_fall_off_is_void(self):
-        self.assertEqual(self._answer('def f():\n    pass\n'),
-                         ('void', '', NONE))
-
-    def test_a_bare_return_is_void(self):
-        self.assertEqual(self._answer('def f():\n    return\n'),
-                         ('void', '', NONE))
-
-    def test_return_none_is_the_boxed_word(self):
-        self.assertEqual(self._answer('def f():\n    return None\n'),
-                         ('int64_t', '', NONE))
-
-    def test_a_fall_off_beside_return_none_is_the_word(self):
-        # `join_all(['int64_t', 'void'])` is the word, so the fall-off arm does not
-        # turn a None-returning body back into a void one (measured on the backend).
-        self.assertEqual(self._answer('def f(x):\n    if x:\n        return None\n'),
-                         ('int64_t', '', NONE))
-
-    def test_a_bare_return_beside_return_none_is_the_word(self):
-        self.assertEqual(self._answer('def f(x):\n    if x:\n        return\n    return None\n'),
-                         ('int64_t', '', NONE))
-
-    def test_a_method_returning_none_is_not_claimed(self):
-        # `list.sort()` returns None at the source level, but the backend types the
-        # return arm itself (measured: the boxed word); the solver does not reproduce
-        # that inference, so the cycle probe's `return items.sort()` must decline
-        # instead of freezing a `void` the definition's measurement calls a conflict.
-        self.assertEqual(self._answer('def f():\n    xs = [1]\n    return xs.sort()\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_variable_bound_to_none_is_not_claimed(self):
-        self.assertEqual(self._answer('def f():\n    x = None\n    return x\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_join_of_nones_is_not_claimed(self):
-        self.assertEqual(self._answer('def f(x):\n    return None if x else None\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_call_to_a_void_function_is_not_claimed(self):
-        # The backend measures `void` here (the call's own inferred return type is
-        # void), so answering the word would be a new conflict: decline instead.
-        self.assertEqual(self._answer('def f():\n    return g()\ndef g():\n    pass\n'),
-                         (None, 'none-shape', NONE))
-
-    def test_a_typed_return_keeps_its_own_lowering(self):
-        # The shape rule is consulted for a `none` answer only.
-        self.assertEqual(self._answer('def f():\n    return 3\n')[0], 'int64_t')
 
 
 class Origins(unittest.TestCase):
@@ -752,9 +679,71 @@ class TextArithmetic(unittest.TestCase):
         self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'float')
 
 
+class Repetition(unittest.TestCase):
+    """`x * n` where `x` is a str/list/tuple VARIABLE (not a literal): the result keeps the
+    repeated operand's type, whatever the multiplier is (it must be an int or the expression
+    raises) -- the solve-time form of `TextArithmetic`'s literal rule.
+
+    The summarizer joined the operands of every `*`, so `text * times` with `text` a str from
+    the call sites answered `dyn` (`join(str, int)`): the ERASED rows `params/04:repeat_text`
+    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/GIR_type_solver.md)."""
+
+    def test_a_str_variable_times_an_int_is_a_str(self):
+        # params/04_default_bool_flags.py `repeat_text`: the str arrives by call site,
+        # after the flow was first evaluated -- the answer waits, then resolves.
+        src = ('def repeat_text(text, times=1):\n'
+               '    out = text * times\n'
+               '    return out\n'
+               'def main():\n'
+               '    print(repeat_text("ab", 3))\n')
+        self.assertEqual(_ret({'main': src}, 'repeat_text'), 'str')
+
+    def test_str_times_int_annotated_is_a_str_either_way_round(self):
+        self.assertEqual(_ret({'main': 'def f(s: str, n: int):\n    return s * n\n'}, 'f'), 'str')
+        self.assertEqual(_ret({'main': 'def f(s: str, n: int):\n    return n * s\n'}, 'f'), 'str')
+
+    def test_a_parenthesised_str_sum_times_a_count_is_a_str(self):
+        # params/20_passthrough_helper.py `describe`: `(text + sep) * count`.
+        src = 'def describe(text: str, sep: str, count: int):\n    return (text + sep) * count\n'
+        self.assertEqual(_ret({'main': src}, 'describe'), 'str')
+
+    def test_a_str_times_an_unknown_multiplier_is_a_str(self):
+        # The determinate operand decides alone, as the literal rule already does
+        # (`'ab' * n`): any value the expression produces is a str.
+        self.assertEqual(_ret({'main': 'def f(s: str, n):\n    return s * n\n'}, 'f'), 'str')
+        self.assertEqual(_ret({'main': 'def f(s: str, b: bool):\n    return s * b\n'}, 'f'), 'str')
+
+    def test_a_list_times_an_int_is_the_same_list(self):
+        self.assertEqual(_ret({'main': 'def f(xs: list[int], n: int):\n    return xs * n\n'}, 'f'), 'list[int]')
+        self.assertEqual(_ret({'main': 'def f(xs: list[int], n: int):\n    return n * xs\n'}, 'f'), 'list[int]')
+
+    def test_a_tuple_times_an_int_is_a_list_of_its_slots(self):
+        # Repetition changes the arity by an unknown factor, so -- like a join of
+        # tuples of different arity -- the answer is the list of the joined slots.
+        src = 'def f(t: tuple[int, str], n: int):\n    return t * n\n'
+        self.assertEqual(_ret({'main': src}, 'f'), 'list[dyn]')
+
+    def test_augmented_repetition_keeps_the_str(self):
+        src = ('def rep(text, times=1):\n'
+               '    text *= times\n'
+               '    return text\n'
+               'def main():\n'
+               '    print(rep("ab", 2))\n')
+        self.assertEqual(_ret({'main': src}, 'rep'), 'str')
+
+    def test_numeric_multiplication_is_unchanged(self):
+        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a * b\n'}, 'f'), 'float')
+        self.assertEqual(_ret({'main': 'def f(a: int, b: int):\n    return a * b\n'}, 'f'), 'int')
+
+    def test_an_unknown_repeated_operand_is_not_decided(self):
+        # Nothing proves either operand: the term waits, and the answer is declined
+        # (the unknown-joins-wait rule), not a guess.
+        self.assertIsNone(_ret({'main': 'def f(x, n):\n    return x * n\n'}, 'f'))
+
+
 class IntFloatPromotion(unittest.TestCase):
     """The two S2 shadow-report rows the lattice decision was reserved for
-    (bugs/mid/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
+    (bugs/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
     where `join(int, float) = dyn` answered the boxed word (ERASED). Both
     corpus shapes, plus the ternary and annotation-union forms of the same join."""
 
@@ -791,7 +780,7 @@ class DiscardedCalls(unittest.TestCase):
     like `print`) is never evaluated, so the callee's params stayed `bot` and every type derived
     from them collapsed: `print(c.open(42))` left `open`'s param unknown and a field written from
     it stayed `none` where the honest answer is the join with the argument's type (the S2 corpus
-    run, bugs/mid/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
+    run, bugs/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
     evaluated; the sink variable it joins into is read by nothing."""
 
     _BOX = ('class Box:\n'
@@ -840,7 +829,7 @@ class DiscardedCalls(unittest.TestCase):
 
 
 class SpreadArguments(unittest.TestCase):
-    """A `*`/`**` spread in a call is not an argument of its own (bugs/mid/GIR_type_solver.md 2.3).
+    """A `*`/`**` spread in a call is not an argument of its own (bugs/GIR_type_solver.md 2.3).
 
     The parser puts a spread in the same `e.args` list as the positional expressions, and the
     summarizer flowed every entry as one argument: the spread got a positional parameter of its
@@ -1087,10 +1076,6 @@ class ShadowReportMatching(unittest.TestCase):
         self.assertEqual(c('list', 'MojoList *', 'int64_t'), 'refined')
         self.assertEqual(c('struct', 'STy *', 'char *'), 'refined')
         self.assertEqual(c('none', 'void', 'int'), 'entry')
-        # The backend never ADOPTS `void` (`_is_boxable_ctype('void')` is False, and
-        # `_return_disagreement('void', 'int64_t')` is `conflict`), so this row is one
-        # to work, not a refinement S3 will land.
-        self.assertEqual(c('none', 'void', 'int64_t'), 'conflict')
         self.assertEqual(c('str', 'char *', 'MojoList *'), 'conflict')
         self.assertEqual(c('int', 'int64_t', 'double'), 'conflict')
 

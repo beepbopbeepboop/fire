@@ -118,10 +118,10 @@ THREAD_INDEX_REGISTERS: dict[str, str] = {
 #: speciality code": upstream writes ``global_idx.x`` and this table says
 #: what that means on an NVIDIA device.
 #:
-#: They lower to the GENERATED INDEX REGISTERS in
-#: :data:`INDEX_SPECIAL_REGISTERS` (``__gid`` and friends), not to a PTX special
-#: register at the use site. The signature the host marshals against is the
-#: buffers and scalars only, so editing a body cannot change it.
+#: They lower to GENERATED KERNEL PARAMETERS carrying the index attributes
+#: (``.param .b32 __gid``), not to the bare register names. This keeps the
+#: ABI stable: editing a body cannot silently change the signature the host
+#: marshals against.
 INDEX_PARAM_NAMES: dict[str, str] = {
     'thread_idx': '__lid',
     'block_idx': '__bid',
@@ -131,27 +131,17 @@ INDEX_PARAM_NAMES: dict[str, str] = {
     'lane_id': '(__lid % 32)',
 }
 
-#: The index variables every generated kernel reads, as (register name,
-#: initialising PTX instruction). They are NOT kernel parameters: the host
-#: passes only the buffers and scalars (``device_glue_nvidia._mg_run``), so an
-#: index parameter in the ``.entry`` signature is an argument the driver never
-#: supplies. The emitter declares each register and initialises it from the
-#: hardware special registers in the kernel prologue, and emits them all
-#: unconditionally so the prologue is a function of the KERNEL, not of the
-#: body's current text. lane_id/warp_id are derived from __lid, not separate
-#: registers.
-INDEX_SPECIAL_REGISTERS: list[tuple[str, str]] = [
-    ('__lid', 'mov.u32 __lid, %tid.x;'),
-    ('__bid', 'mov.u32 __bid, %ctaid.x;'),
-    ('__grid', 'mov.u32 __grid, %nctaid.x;'),
-    ('__block', 'mov.u32 __block, %ntid.x;'),
-    # __gid = blockIdx.x * blockDim.x + threadIdx.x
-    # Must move special registers to regular registers first (PTX doesn't allow
-    # special registers as arithmetic operands)
-    ('__gid', 'mov.u32 %tmp_ctaid, %ctaid.x;\n'
-     'mov.u32 %tmp_ntid, %ntid.x;\n'
-     'mov.u32 %tmp_tid, %tid.x;\n'
-     'mad.lo.u32 __gid, %tmp_ctaid, %tmp_ntid, %tmp_tid;'),
+#: The index parameters every generated kernel carries, in signature order.
+#: Emitting all of them unconditionally keeps the signature a function of the
+#: KERNEL rather than of the body's current text.
+#: (internal name, PTX declaration). The two halves MUST agree.
+INDEX_PARAMS: list[tuple[str, str]] = [
+    ('__gid', '.param .b32 __gid'),
+    ('__bid', '.param .b32 __bid'),
+    ('__lid', '.param .b32 __lid'),
+    ('__grid', '.param .b32 __grid'),
+    ('__block', '.param .b32 __block'),
+    # NOTE: lane_id/warp_id are derived from __lid, not separate params
 ]
 
 
@@ -415,9 +405,7 @@ DEVICE_CMPOPS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 
 #: PTX version and target. Every generated kernel needs this.
-# Version 7.7 is the latest supported by CUDA 11.7's ptxas.
-# Target sm_70 is a reasonable baseline (Volta+) that runs on newer GPUs.
-PTX_PREAMBLE = ('.version 7.7\n'
+PTX_PREAMBLE = ('.version 7.8\n'
                 '.target sm_70\n'
                 '.address_size 64\n\n')
 

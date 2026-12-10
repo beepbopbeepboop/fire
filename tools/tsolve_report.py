@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import fire_compiler as N
 import ast_rewriter
 import gimple_codegen
-from mojo.tsolve import solve_closure
+from mojo.tsolve import solve_closure, lower
 from mojo.tsolve.summarize import ModuleFile
 from mojo.middle.funcs_shared import ClosureLoader, parse_module_file
 from mojo.middle.types import _safe_name
@@ -96,11 +96,7 @@ def build_solver_returns(root_path: str) -> dict:
     Uses the same ClosureLoader as the compiler to load all imported modules.
     
     Returns a dict mapping (module_path, func_name) -> solver return type (lowered to C).
-
-    Every answer goes through `Solution.ret_ctype`, the one place a solved type is
-    lowered (and the one place a `none` answer is declined when its return sites do
-    not decide between `void` and the boxed word), so this report cannot disagree
-    with what the backend will be told."""
+    """
     # Create a gen for the ClosureLoader (needed for module path lookup)
     gen = gimple_codegen.GimpleGen()
     gen._current_filename = root_path
@@ -113,16 +109,16 @@ def build_solver_returns(root_path: str) -> dict:
     sol = solve_closure(os.path.abspath(root_path), stmts, loader)
 
     results = {}
-    fake = FakeGen()
 
     for key, fs in sol.prog.fns.items():
-        # key is FuncKey: path + '\x1f' + name
-        path, name = key.split('\x1f', 1)
-        solver_ctype = sol.ret_ctype(fake, path, name)
-        if solver_ctype is None:
-            continue
-        results[(path, name)] = solver_ctype
-        SOLVER_KINDS[(path, name)] = sol.prog.vars[fs.ret].kind
+        if not fs.annotated_ret and fs.decidable:
+            t = sol.prog.vars[fs.ret]
+            if t.kind != 'bot' and not sol.has_bot_return(fs):
+                solver_ctype = lower.ret_ctype(FakeGen(), t)
+                # key is FuncKey: path + '\x1f' + name
+                path, name = key.split('\x1f', 1)
+                results[(path, name)] = solver_ctype
+                SOLVER_KINDS[(path, name)] = t.kind
 
     return results
 
@@ -312,23 +308,19 @@ def classify_mismatch(solver_kind: str, solver_ctype: str, backend_ctype: str) -
       function returning the boxed word.
     - `entry`: the C `main`, which must return `int` whatever the source function returns.
     - `conflict`: both sides committed to a concrete type and they differ (`char *` vs `MojoList *`, an int
-      vs a double): one of them is wrong, and these are the rows to work. This includes the solver's `void`
-      against a value-returning definition: the backend never ADOPTS `void` (`_is_boxable_ctype('void')`
-      is False, and `_return_disagreement('void', 'int64_t')` is `conflict`), so such a row is never a
-      refinement S3 will land. A solver `none` answer whose return sites do not decide between `void` and
-      the boxed word is not claimed at all, so it never reaches this function.
-    """
+      vs a double): one of them is wrong, and these are the rows to work."""
     if solver_kind == 'dyn':
         return 'erased'
     bset = set(backend_ctype.split(','))
-    if solver_ctype == 'void':
-        return 'entry' if bset == {'int'} else 'conflict'
     if bset == {'int64_t'}:
         return 'refined'
     if solver_kind == 'struct' and bset == {'char *'}:
         # A class instance returned as the generic pointer `char *` (the backend has no layout it can
         # name the class by); the solver's struct is the precise answer.
         return 'refined'
+    if solver_ctype == 'void' and bset == {'int'}:
+        # the C entry point: `int main(void)` is what the platform requires of a function returning nothing.
+        return 'entry'
     return 'conflict'
 
 

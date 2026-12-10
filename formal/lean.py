@@ -151,11 +151,9 @@ import time
 # step functions (`arm64_step`, `x86_step`), so build order puts it after `X86`
 # and there is nothing in it that could import `Specs`.
 LIBRARY_STEP_SHARDS = tuple(f"ProofLibSteps{i}" for i in range(1, 9))
-# `Extern` (the constructor contracts over a `CallView`) imports only `ProofLib`,
-# but `X86` imports it for the x86-64 instances, so it is built before `X86`.
 LIBRARY_MODULES = ("IEEE754", "ProofLib") + LIBRARY_STEP_SHARDS + (
-    "ProofLibSteps", "Extern", "X86", "work", "Refine", "Contracts",
-    "Peephole", "Specs", "Scaffold")
+    "ProofLibSteps", "X86", "work", "Refine", "Contracts",
+    "Peephole", "Extern", "Specs", "Scaffold")
 VERDICT_EXT = ".leanverdict"
 # Where a library module's own hole census is stored, beside the .olean it was
 # measured from and under the same key — so a cas HIT on the .olean is a hit on
@@ -385,7 +383,6 @@ LEAN_HEARTBEATS = 200000
 #: The other two stems exceed the ceiling and are filed as a separate bug.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
-    "list_literal_index": 6656,
 }
 #: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
 #: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored

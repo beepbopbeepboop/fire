@@ -185,28 +185,6 @@ def _force_cpp_coro():
         yield
 
 
-def _gxx_syntax_ok(cpp_code: str) -> bool:
-    """True iff `cpp_code` is accepted by `g++ -std=c++20 -fsyntax-only`
-    against the runtime headers. A text pin on the emitted call cannot see a
-    type mismatch the C++ compiler rejects, so companion-path tests compile
-    their output as well."""
-    import tempfile, subprocess
-    from build_config import find_gxx
-    cp = tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False)
-    cp.write(cpp_code); cp.close()
-    try:
-        r = subprocess.run([find_gxx(), '-std=c++20', '-fsyntax-only',
-                            f'-I{_RUNTIME_INC}', cp.name],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            for line in r.stderr.splitlines():
-                if 'error' in line:
-                    print(f"      {line}")
-        return r.returncode == 0
-    finally:
-        os.unlink(cp.name)
-
-
 def selfhost_emitted_return_type(module: str, struct: str, method: str) -> str:
     """The C return type of `<struct>.<method>`'s DEFINITION, as the codegen
     actually emits it when compiling `module` — or '' if there is none.
@@ -1853,90 +1831,6 @@ def test_raises(name: str, mojo_src: str, expected_substr: str):
             print(f"FAIL  {name}: wrong error: {e}")
             _FAIL += 1
         return
-    print(f"FAIL  {name}: expected an exception containing {expected_substr!r}, "
-          f"compile_to_gimple succeeded instead")
-    _FAIL += 1
-
-
-def test_imports_raise(name: str, main_src: str, sibling_src: str,
-                       expected_substr: str):
-    """`test_raises` for a program whose decorator is IMPORTED: `main_src`
-    imports the sibling module `mod` (written next to it as `mod.py`), and the
-    inline do_imports compile must refuse it with `expected_substr`. The
-    sibling is what the refusal needs in hand, so `compile_to_gimple` runs with
-    do_imports=True on a real file, not on a source string."""
-    global _PASS, _FAIL
-    with tempfile.TemporaryDirectory() as td:
-        with open(os.path.join(td, 'mod.py'), 'w') as fh:
-            fh.write(sibling_src)
-        entry = os.path.join(td, 'main.py')
-        with open(entry, 'w') as fh:
-            fh.write(main_src)
-        try:
-            compile_to_gimple(main_src, do_imports=True, filename=entry)
-        except Exception as e:
-            if expected_substr in str(e):
-                print(f"PASS  {name}")
-                _PASS += 1
-            else:
-                print(f"FAIL  {name}: wrong error: {e}")
-                _FAIL += 1
-            return
-    print(f"FAIL  {name}: expected an exception containing {expected_substr!r}, "
-          f"compile_to_gimple succeeded instead")
-    _FAIL += 1
-
-
-def test_imports_compile(name: str, main_src: str, sibling_src: str):
-    """The do_imports compile of `main_src` with the sibling `mod.py` must
-    succeed: the negative control for `test_imports_raise`."""
-    global _PASS, _FAIL
-    with tempfile.TemporaryDirectory() as td:
-        with open(os.path.join(td, 'mod.py'), 'w') as fh:
-            fh.write(sibling_src)
-        entry = os.path.join(td, 'main.py')
-        with open(entry, 'w') as fh:
-            fh.write(main_src)
-        try:
-            compile_to_gimple(main_src, do_imports=True, filename=entry)
-        except Exception as e:
-            print(f"FAIL  {name}: compile refused a decorator it must keep: {e}")
-            _FAIL += 1
-            return
-    print(f"PASS  {name}")
-    _PASS += 1
-
-
-def test_mojoc_imports_raise(name: str, main_src: str, pkg_src: str,
-                             expected_substr: str):
-    """`test_imports_raise` for a decorator whose package reaches the compile
-    only as a precompiled `.mojoc` signature artifact (`fire.py precompile`).
-    The package's sources are written to a scratch dir, the artifact is written
-    next to `main.py` as `mod.mojoc`, and the sources are then DELETED, so the
-    refusal can only read the def from the artifact."""
-    global _PASS, _FAIL
-    import shutil
-    from mojo.middle import mojoc_artifact
-    with tempfile.TemporaryDirectory() as td:
-        pkg_dir = os.path.join(td, 'src', 'mod')
-        os.makedirs(pkg_dir)
-        with open(os.path.join(pkg_dir, '__init__.mojo'), 'w') as fh:
-            fh.write(pkg_src)
-        mojoc_artifact.write_artifact(pkg_dir, os.path.join(td, 'mod.mojoc'))
-        shutil.rmtree(os.path.join(td, 'src'))
-        entry = os.path.join(td, 'main.py')
-        with open(entry, 'w') as fh:
-            fh.write(main_src)
-        try:
-            compile_to_gimple(main_src, do_imports=True, filename=entry)
-        except Exception as e:
-            if expected_substr in str(e):
-                print(f"PASS  {name}")
-                _PASS += 1
-            else:
-                print(f"FAIL  {name}: wrong error: {e}")
-                _FAIL += 1
-            return
     print(f"FAIL  {name}: expected an exception containing {expected_substr!r}, "
           f"compile_to_gimple succeeded instead")
     _FAIL += 1
@@ -6753,68 +6647,10 @@ def main():
                   "direct `Value___getitem__(v, ...)` call, not a string-index read")
             _FAIL += 1
             return
-        # The call TEXT is not the whole pin: the `-> Int` dispatch used to
-        # land in a `yield_value(char *)` slot, invalid C++ that the text
-        # check above cannot see. Compile the generated .cpp, as the sibling
-        # int-dispatch case does.
-        if not _gxx_syntax_ok(cpp_code):
-            print("FAIL  generator_struct_getitem_dispatch_via_cpp_path: the "
-                  "generated .cpp does not compile (a `-> Int` __getitem__ "
-                  "result must be typed as int64_t, not char *)")
-            _FAIL += 1
-            return
         print("PASS  generator_struct_getitem_dispatch_via_cpp_path")
         _PASS += 1
     _run_isolated(lambda: test_generator_struct_getitem_dispatch_via_cpp_path(),
                   'test_generator_struct_getitem_dispatch_via_cpp_path')
-
-    # The libpython.py shape: `ep['me_key']` on a gdb.Value-like struct that
-    # arrives as a generator PARAMETER (stack-switch refuses struct params, so
-    # this is the companion path's job). The subscript's `-> Int` slot must be
-    # typed int64_t, and the generated .cpp must compile.
-    def test_generator_struct_param_getitem_dispatch_via_cpp_path():
-        global _PASS, _FAIL
-        import gimple_codegen
-        src = """\
-struct Value:
-    var _k: Int
-    def __init__(out self, k: Int):
-        self._k = k
-    def __getitem__(self, name: String) -> Int:
-        return self._k
-
-def gen(v: Value):
-    yield v["me_key"]
-
-def main():
-    v = Value(7)
-    for x in gen(v):
-        print(x)
-"""
-        try:
-            with _force_cpp_coro():
-                _c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-                    src, do_imports=False, filename="gen_struct_param_getitem.py")
-        except Exception as e:
-            print(f"FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
-                  f"raised {type(e).__name__}: {e}")
-            _FAIL += 1
-            return
-        if "Value___getitem__(v, " not in cpp_code or "yield_value(char *" in cpp_code:
-            print("FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
-                  "expected a direct `Value___getitem__(v, ...)` call and an "
-                  "int64_t yield slot, not a char* one")
-            _FAIL += 1
-            return
-        if not _gxx_syntax_ok(cpp_code):
-            print("FAIL  generator_struct_param_getitem_dispatch_via_cpp_path: "
-                  "the generated .cpp does not compile")
-            _FAIL += 1
-            return
-        print("PASS  generator_struct_param_getitem_dispatch_via_cpp_path")
-        _PASS += 1
-    _run_isolated(lambda: test_generator_struct_param_getitem_dispatch_via_cpp_path(),
-                  'test_generator_struct_param_getitem_dispatch_via_cpp_path')
 
     # `int(x)` on a local whose type is a USER STRUCT that defines `__int__` is
     # the dunder protocol: the coroutine emitter must call the struct's own
@@ -6881,56 +6717,6 @@ def main():
         _PASS += 1
     _run_isolated(lambda: test_generator_struct_int_dispatch_via_cpp_path(),
                   'test_generator_struct_int_dispatch_via_cpp_path')
-
-    # The ORDINARY (non-coroutine) lowering of `int(x)` on a user struct that
-    # defines `__int__`: the dunder protocol, a call to the struct's own
-    # `__int__` C method (`mojo/backend_gimple/emit_calls.py`, `_lnc_int`).
-    # It fell through every arm of that function — a struct pointer is
-    # neither an int word nor a double — to the generic
-    # BUILTIN_VALUE_MAP['int'] = 'mojo_make_int' call, whose char* argument
-    # coercion parsed the struct's bytes as digits. Measured on master
-    # before the fix: `print(int(v))` over a `__int__`-bearing struct raises
-    # `ValueError: invalid literal for int() with base 10: '<struct bytes>'`
-    # where CPython prints the method's value. The coroutine emitter's test
-    # above never reaches this branch; this is the plain-function path.
-    # Real shape: libpython.py's `has_values = int(values)` on a gdb.Value.
-    # Build-and-run (the oracle is CPython's answer, 42), not a text check
-    # alone: the bug was a wrong VALUE, and a text-only pin is how the
-    # sibling cpp-path `__getitem__` dispatch came to be pinned on C that
-    # g++ rejects (see bugs/CODEGEN_cpp_companion_getitem_dispatch_yields_char_slot).
-    def test_int_dispatch_on_struct_ordinary_path():
-        global _PASS, _FAIL
-        src = """\
-struct Value:
-    var _k: Int
-    def __init__(out self, k: Int):
-        self._k = k
-    def __int__(self) -> Int:
-        return self._k + 5
-
-def f(v: Value) -> Int:
-    return int(v)
-
-def main():
-    print(f(Value(37)))
-"""
-        got, c_src, err = program_stdout(src)
-        if got != '42\n':
-            print(f"FAIL  int_dispatch_on_struct_ordinary_path: got {got!r}, "
-                  f"want '42\\n' (CPython's answer: __int__ returns _k + 5)"
-                  + (f"; {err[:400]}" if err else ""))
-            _FAIL += 1
-            return
-        if "Value___int__" not in c_src or "mojo_make_int" in c_src:
-            print("FAIL  int_dispatch_on_struct_ordinary_path: the value is "
-                  "right but the generated C does not show the dispatch call "
-                  "(or still routes through mojo_make_int)")
-            _FAIL += 1
-            return
-        print("PASS  int_dispatch_on_struct_ordinary_path")
-        _PASS += 1
-    _run_isolated(lambda: test_int_dispatch_on_struct_ordinary_path(),
-                  'test_int_dispatch_on_struct_ordinary_path')
 
     # A nested NON-capturing sync `def` referenced as a callee inside a
     # generator body IS compiled — as a standalone `static` C++ function
@@ -12447,119 +12233,6 @@ print(guarded(7))
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_decorator_from_an_imported_module_is_applied_at_runtime():
-        """A decorator that this module IMPORTS must still be applied.
-
-        Every spelling of the reference resolves to the same rebinding the
-        same-module case does: `from mod import twice`, `from mod import
-        twice as dbl`, `import mod` + `@mod.twice` (bare, factory and
-        stacked), and a dotted `import pkg.mod` + `@pkg.mod.twice`.
-
-        The module-attribute spellings were the silent half: `_gmi_is_
-        rebindable` looked a decorator up by its bare head, so `mod.twice`
-        matched neither the module scope nor `_gmi_imported_names`, the
-        decorator stayed on the `def`, and the binary called the UNDECORATED
-        body (`8` where CPython prints `16`). CPython is the oracle for each
-        case, so the expectation is the program's own answer.
-
-        The `from` spellings already rebound; they are here because the
-        imported-decorator fix had no regression test at all, which is how the
-        dotted sibling stayed broken."""
-        global _PASS, _FAIL
-        name = "decorator_from_an_imported_module_is_applied_at_runtime"
-        mod_src = '''\
-def twice(f):
-    def wrap(x):
-        return f(x) * 2
-    return wrap
-
-
-def scale(k):
-    def deco(f):
-        def wrap(x):
-            return f(x) * k
-        return wrap
-    return deco
-'''
-        cases = {
-            'from-import':
-                'from mod import twice\n\n@twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'aliased-from-import':
-                'from mod import twice as dbl\n\n@dbl\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'module-attribute':
-                'import mod\n\n@mod.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'aliased-module-attribute':
-                'import mod as m\n\n@m.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'module-attribute-factory':
-                'import mod\n\n@mod.scale(3)\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'module-attribute-stacked':
-                'import mod\n\n@mod.twice\n@mod.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'dotted-module-import':
-                'import pkg.mod\n\n@pkg.mod.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-        }
-        for label, src in cases.items():
-            # `import pkg.mod` binds the TOP-LEVEL package, so the module lives
-            # under `pkg/`; every other spelling imports the sibling `mod`.
-            if label == 'dotted-module-import':
-                files = {'main.py': src, 'pkg/__init__.py': '',
-                         'pkg/mod.py': mod_src}
-            else:
-                files = {'main.py': src, 'mod.py': mod_src}
-            with tempfile.TemporaryDirectory() as td:
-                for rel, body in files.items():
-                    fp = os.path.join(td, rel)
-                    os.makedirs(os.path.dirname(fp), exist_ok=True)
-                    with open(fp, 'w') as fh:
-                        fh.write(body)
-                entry = os.path.join(td, 'main.py')
-                # PYTHONPATH=td: running a script puts the SCRIPT'S directory
-                # on sys.path, and the dotted case's package is a sibling of
-                # it, exactly as the `p/p_main` tests note.
-                py = subprocess.run(
-                    [sys.executable, entry], capture_output=True, text=True,
-                    cwd=td, timeout=RUN_TIMEOUT_S,
-                    env=dict(os.environ, PYTHONPATH=td))
-                if py.returncode != 0 or not py.stdout:
-                    print(f"FAIL  {name} [{label}]: CPython on the same "
-                          f"program exited {py.returncode} printing "
-                          f"{py.stdout!r} ({py.stderr[:400]}) — the fixture is "
-                          f"wrong, not the compiler")
-                    _FAIL += 1
-                    return
-                c_src = gimple_codegen._run_pipeline(
-                    src, filename=entry, do_imports=True)[0]
-                c_file = os.path.join(td, 'case.c')
-                exe = os.path.join(td, 'case.exe')
-                with open(c_file, 'w') as fh:
-                    fh.write(c_src)
-                cc = subprocess.run(
-                    [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
-                    capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S,
-                    cwd=td)
-                if cc.returncode != 0:
-                    print(f"FAIL  {name} [{label}]: gcc -fgimple failed:\n"
-                          f"{cc.stderr[:1200]}")
-                    _FAIL += 1
-                    return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S, cwd=td)
-                if run.stdout != py.stdout:
-                    print(f"FAIL  {name} [{label}]: compiled printed "
-                          f"{run.stdout!r}, CPython printed {py.stdout!r} — "
-                          f"the decorator was not applied")
-                    _FAIL += 1
-                    return
-        print(f"PASS  {name}")
-        _PASS += 1
-
     def test_print_of_a_closure_value_is_not_a_decimal_address():
         global _PASS, _FAIL
         name = "print_of_a_closure_value_is_not_a_decimal_address"
@@ -12761,55 +12434,6 @@ print("%r" % p)
                       f"{dict(results)[bad[0]]!r}, CPython printed {want!r}")
                 _FAIL += 1
                 return
-        print(f"PASS  {name}")
-        _PASS += 1
-
-    def test_dataclass_instance_direct_print_value():
-        """`print(obj)` of a `@dataclass` instance prints its field dump.
-
-        A `@dataclass` synthesizes its repr at COMPILE time (the reflection
-        generated `_mojo_repr_<S>`), so the instance has no `__str__`/
-        `__repr__` for `_gen_print`'s dunder arm to find: its single-argument
-        form fell to the generic numeric tail and printed the instance
-        POINTER as a decimal, while `print([obj])` and `print(str(obj))`
-        printed the right text (they reach the dump through the container
-        element shim and the `str()` fallback). CPython on the same text is
-        the expectation, on BOTH pipelines, since `_gen_print`'s struct arm is
-        shared by them.
-        """
-        global _PASS, _FAIL
-        name = 'dataclass_instance_direct_print_value'
-        src = '''\
-from dataclasses import dataclass
-
-@dataclass(frozen=True)
-class P:
-    x: int
-    y: str
-
-a = P(1, "a")
-print(a)
-print(a, 7)
-print([a])
-print(str(a))
-'''
-        want = cpython_stdout(src)
-        if want is None:
-            print(f"FAIL  {name}: CPython cannot run the fixture")
-            _FAIL += 1
-            return
-        bad = []
-        for mode, runner in (('single-TU', program_stdout),
-                             ('link-mode', program_stdout_linked)):
-            got, _c_src, err = runner(src)
-            if got is None:
-                bad.append(f'{mode}: {err}')
-            elif got != want:
-                bad.append(f'{mode}: printed {got!r}, CPython printed {want!r}')
-        if bad:
-            print(f"FAIL  {name}: " + '; '.join(bad))
-            _FAIL += 1
-            return
         print(f"PASS  {name}")
         _PASS += 1
 
@@ -17115,7 +16739,6 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_self_delegating_generator_kind_ignores_its_own_yield_from(), 'test_self_delegating_generator_kind_ignores_its_own_yield_from')
     _run_isolated(lambda: test_user_defined_dunder_repr_is_called(), 'test_user_defined_dunder_repr_is_called (line 12700)')
     _run_isolated(lambda: test_user_defined_dunder_repr_value(), 'test_user_defined_dunder_repr_value (line 12701)')
-    _run_isolated(lambda: test_dataclass_instance_direct_print_value(), 'test_dataclass_instance_direct_print_value')
     _run_isolated(lambda: test_aliased_and_reexported_imports_resolve_to_the_defining_module(), 'test_aliased_and_reexported_imports_resolve_to_the_defining_module (line 12702)')
     _run_isolated(lambda: test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype(), 'test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype (line 12703)')
     _run_isolated(lambda: test_inlined_def_only_module_registers_no_toplevel_without_a_body(), 'test_inlined_def_only_module_registers_no_toplevel_without_a_body')
@@ -17154,7 +16777,6 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_print_of_a_closure_value_is_not_a_decimal_address(), 'test_print_of_a_closure_value_is_not_a_decimal_address (line 12725)')
     _run_isolated(lambda: test_decorator_rebinding_is_applied_at_runtime(), 'test_decorator_rebinding_is_applied_at_runtime')
     _run_isolated(lambda: test_decorator_in_a_compound_block_is_applied_at_runtime(), 'test_decorator_in_a_compound_block_is_applied_at_runtime')
-    _run_isolated(lambda: test_decorator_from_an_imported_module_is_applied_at_runtime(), 'test_decorator_from_an_imported_module_is_applied_at_runtime')
     _run_isolated(lambda: test_a_local_rebound_from_a_scalar_to_a_container_is_the_box(), 'test_a_local_rebound_from_a_scalar_to_a_container_is_the_box (line 12726)')
 
     # A `@deco def f` whose decorator returns a scalar rebinds `f` to a
@@ -17270,21 +16892,6 @@ def outer(n):
 
 print(outer(7))
 """, "returns int64_t (not callable)"), 'nested_scalar_decorator_rebind_is_refused')
-    # An IMPORTED decorator that returns a scalar is refused for the same
-    # reason the same-module one is: the rebind would make `step` a
-    # non-callable. The def lives in the sibling module, so the refusal reads
-    # it from the parsed module (see `_gmi_check_imported_scalar_rebinds`).
-    _imp_scalar_sib = 'def scalar(f):\n    return 99\n'
-    _run_isolated(lambda: test_imports_raise("imported_scalar_decorator_rebind_is_refused", "from mod import scalar\n\n@scalar\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", _imp_scalar_sib, "returns int64_t (not callable)"), 'imported_scalar_decorator_rebind_is_refused')
-    _run_isolated(lambda: test_imports_raise("imported_module_attr_scalar_decorator_is_refused", "import mod\n\n@mod.scalar\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", _imp_scalar_sib, "returns int64_t (not callable)"), 'imported_module_attr_scalar_decorator_is_refused')
-    _run_isolated(lambda: test_imports_raise("imported_aliased_scalar_decorator_factory_is_refused", "from mod import scale as s\n\n@s(3)\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", 'def scale(k):\n    return 99\n', "returns int64_t (not callable)"), 'imported_aliased_scalar_decorator_factory_is_refused')
-    # An imported decorator that hands its argument back is the identity on
-    # the def and must still compile, pinning that the refusal is narrow.
-    _run_isolated(lambda: test_imports_compile("imported_pass_through_decorator_still_compiles", "from mod import ident\n\n@ident\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", 'def ident(f):\n    return f\n'), 'imported_pass_through_decorator_still_compiles')
-    # The same refusal when the decorator's package reaches the compile only as
-    # a precompiled `.mojoc` artifact: its sources are deleted before the
-    # compile, so the def must come from the artifact's stored sources.
-    _run_isolated(lambda: test_mojoc_imports_raise("mojoc_imported_scalar_decorator_is_refused", "import mod\n\n@mod.scalar\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", "def scalar(f):\n    return 99\n", "returns int64_t (not callable)"), 'mojoc_imported_scalar_decorator_is_refused')
     # A decorated def inside a MODULE-level block is refused when the decorator
     # returns a DIFFERENT callable: the block's rebinding would change what a
     # call site sees, and the compiled path could silently leave it undecorated.
@@ -17388,17 +16995,9 @@ main()
     # (`_gen_lifted_closure` now fills `_inferred_var_types[ci.lifted_name]`),
     # so `info` is declared `int64_t` from the join over ALL its assignments
     # and `info = table[key]` stores the full boxed pointer with no cast. The
-    # `int info;` below is the truncated declaration whose absence is the bug.
-    #
-    # The `(int64_t)info` len()-subject cast this case used to pin is gone
-    # since the None-literal boxing fix (`_lower_NoneLiteral` in
-    # `mojo/backend_gimple/emit_exprs.py`, pinned by
-    # `test_gimple_none_literal_unboxed_positions.py`): `info = None` is now
-    # the boxed word, typed `int64_t`, so the subject copy into the len
-    # dispatch needs no cast (A/B on the parent base: `info = 0LL` +
-    # `_t8 = (int64_t)info` there, `info = _t2` (the None box) + a cast-free
-    # copy here; both route through the registries, and the program prints
-    # `3` either way). `mojo_len_word` below pins that dispatch instead.
+    # `(int64_t)info` must-have below is the `len()`-subject copy (still a
+    # cast, correctly), and `int info;` is the truncated declaration whose
+    # absence is the bug.
     #
     # Asserted as the emitted TEXT and not only as "it compiles": a `len()`
     # that stopped routing through the registries at all would also compile,
@@ -17422,7 +17021,7 @@ def main():
     t = {"a": [1, 2, 3]}
     print(outer("a", t))
 main()
-""", ["mojo_is_registered_bytes", "mojo_is_registered_dict", "mojo_len_word",
+""", ["mojo_is_registered_bytes", "mojo_is_registered_dict", "(int64_t)info",
       "int64_t info;"],
        ["int info;", "int64_t _t = info;"]), 'len_of_a_local_declared_from_None_is_cast_into_its_int64_t_copy')
 

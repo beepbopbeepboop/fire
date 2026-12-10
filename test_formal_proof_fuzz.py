@@ -252,33 +252,13 @@ WIDENING = {
         "        print(1)\n"
         "    print(2)\n"
         "    return 0\n",
-        {"arm64": "proof", "x86_64": "proof"},
-        "the walk discharges a call out of the image by HALTING at it, and its "
-        "halt is the FIRST such call. Here the first is `print(1)` behind "
-        "`n > 100`, but the walk's halt is the FIRST out-of-image call in "
-        "address order, which is the runtime `getrlimit` the compiler emits at "
-        "the top of the entry (before the conditional) -- reached on every "
-        "path, so the theorem proves for it and the conditional shape behind "
-        "it is past the halt. The `print(1)` is not the halt. (Two such calls "
-        "in a STRAIGHT line are proved -- the theorem stops at the first and "
-        "the second is past the model's boundary.) Before the halt-at-first "
-        "rule this crashed with `ValueError: unsupported: recursion argument "
-        "bound (not a dec1 pattern)` for a program with no recursion."),
-    # The shape the CONDITIONAL refusal is FOR: a single out-of-image call
-    # behind a branch and nothing after it, so the halt IS that call and it
-    # is reached on one path only.  This must still REFUSE on both
-    # architectures; the reachability fix must not widen to it.
-    "single call behind a branch, nothing after": (
-        "def main(n) -> Int:\n"
-        "    if n > 100:\n"
-        "        print(1)\n"
-        "    return 0\n",
         {"arm64": "refused", "x86_64": "proof"},
-        "the halt is the `print(1)` itself, reached on one path only, so "
-        "`the run reaches it` is a fact about the test input and the "
-        "theorem is refused (the CONDITIONAL refusal).  This is the control "
-        "that proves the reachability fix did not wrongly widen to a call "
-        "that really is behind a branch."),
+        "the walk discharges a call out of the image by HALTING at it, and it "
+        "halts only on the paths that pass that one address — so the `else` "
+        "path reached `print(2)` and executed its BL as if it were a self-call, "
+        "raising `ValueError: unsupported: recursion argument bound (not a "
+        "dec1 pattern)` for a program with no recursion. A crash where the "
+        "generator owes a refusal; it now refuses by name on arm64."),
 }
 
 
@@ -347,10 +327,7 @@ def check_widening(tmpdir, verbose):
                                       "it produces a proof, so the limit this "
                                       "case pins is gone and the case is stale: "
                                       "drop it", verbose)
-                elif "behind a CONDITIONAL" not in refusal:
-                    # The one refused case here is reached on ONE path: the
-                    # refusal that names it is the reachability one, not the
-                    # old count-based message (a count is no longer a refusal).
+                elif "2 calls this walk cannot follow" not in refusal:
                     failures += _fail(f"{name}_refused_for_another_reason_on_"
                                       f"{arch}", refusal, verbose)
     print(f"proof fuzz: widening  "

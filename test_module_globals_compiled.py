@@ -45,130 +45,16 @@ print(not_upper)
 
 # The text-into-int `globals()` store: a `globals()[k] = v` store whose value
 # is TEXT while the module global it names is an INT. CPython rebinds `N` to
-# the string and `print(N)` prints `N`. The compiled path stores each module
-# global in a single typed C field that cannot change type, so the store is
-# refused when it runs (the run-time key names `N`), not stored where the
-# field would keep answering with the old int.
+# the string and `print(N)` prints `N`; the compiled path cannot re-type a
+# global's single C field, so this store can never be lowered. The fix refuses
+# it at BUILD time (a diagnostic naming the store) instead of building and
+# then raising the first time the store runs.
 TEXT_INTO_INT = r'''
 N = 1
 d = {"N": "s"}
 for k in d:
     globals()[k] = k
 print(N)
-'''
-
-# The same store with a LITERAL key naming the int global: the key is known at
-# build time, so the store can never succeed and the BUILD is refused.
-LITERAL_TEXT_INTO_INT = r'''
-N = 1
-globals()["N"] = "s"
-print(N)
-'''
-
-# A run-time store of a NEW name, of three value kinds, read back by bare name
-# and enumerated through `globals()`. Before the overflow namespace these
-# aborted the binary with "creating a new module global at run time". It also
-# covers the two paths the module-scope store alone would not reach: a store
-# inside a FUNCTION body (the scan is module-wide, the namespace is the
-# module's), and the read of a name nobody created, which must be CPython's
-# `NameError` -- catchable, with its message -- and not the codegen's
-# placeholder 0.
-OVERFLOW_PROGRAM = r'''
-N = 1
-for k in ["alpha"]:
-    globals()[k] = 5
-for k in ["beta"]:
-    globals()[k] = "text"
-
-
-def setup():
-    for name in ["gamma"]:
-        globals()[name] = 2.5
-
-
-setup()
-print(N)
-print(alpha + 1)
-print(beta)
-print(alpha, beta, gamma)
-print(sorted(name for name in globals() if name in ("N", "alpha", "beta", "gamma")))
-try:
-    print(absent_name)
-except NameError as e:
-    print("NameError:", str(e))
-'''
-
-# `del globals()[k]` removes a module name, and nothing else. A name created
-# at run time (`a`, `b`) is deleted with a literal and a run-time key; the
-# bare read of it is then CPython's NameError. Deleting a name nobody bound
-# is KeyError, and the program goes on. Before the fix the deletion went to
-# the snapshot dict `globals()` returns, so `a` still read as 1 afterwards.
-DELETE_PROGRAM = r'''
-N = 1
-for k in ["a", "b"]:
-    globals()[k] = 1
-globals()["lit"] = 7
-print(a, b, lit)
-del globals()["a"]
-try:
-    print(a)
-except NameError as e:
-    print("gone:", str(e))
-for k in ["b"]:
-    del globals()[k]
-try:
-    print(b)
-except NameError as e:
-    print("gone:", str(e))
-try:
-    del globals()["absent"]
-except KeyError:
-    print("KeyError caught")
-print(lit, N)
-# A module-level `del` of an ordinary container: the statement is dropped by
-# the same top-level collector, so it stays in this program.
-items = [1, 2, 3]
-del items[0]
-print(items)
-print("still here")
-'''
-
-# `del globals()["N"]` for a name bound at compile time: that name is one
-# typed C field with no presence bit, so there is nothing to unbind. A
-# literal key is refused at BUILD time, not silently ignored.
-LITERAL_DEL_BOUND_NAME = r'''
-N = 1
-del globals()["N"]
-print(N)
-'''
-
-# The same run-time creation in an IMPORTED module: the helper stores a new
-# name into `globals()` at import time and reads it back in a function.
-# The imported module's `_toplev` struct is emitted by the importing
-# fragment's sibling-module preamble (guarded, first emission wins), so the
-# overflow field must be declared there as well as in the module's own block;
-# when it was not, the build failed with "'struct _<mod>_toplev' has no
-# member named '__mojo_globals_overflow'" (the compiled analyzer, whose
-# imported `lexer` stores into `globals()`, hit exactly this). The helper's
-# name sorts AFTER the entry module's fragment (`zzz_...`), which is what
-# puts the importing fragment's preamble first in the assembled file, as in
-# the analyzer (`analyzer` < `lexer`); with the helper sorting first, its
-# own block wins the guard and the missing preamble field is hidden.
-IMPORTED_OVERFLOW_HELPER = r'''
-seed = 1
-for k in ["made"]:
-    globals()[k] = 41
-
-
-def get_made():
-    return made + 1
-'''
-
-IMPORTED_OVERFLOW_MAIN = r'''
-import zzz_ovhelper
-
-print(zzz_ovhelper.get_made())
-print(zzz_ovhelper.seed)
 '''
 
 # `file:line:col: error:` — the shape of every gcc/codegen diagnostic that
@@ -261,18 +147,20 @@ def _build(src: str, exe: str, label: str):
         capture_output=True, text=True, cwd=HERE)
 
 
-def _case_text_into_int_refused_at_run_time(tmp: str) -> str | None:
-    """The text-into-int `globals()` store is refused when it RUNS, not stored.
+def _case_text_into_int_refused(tmp: str) -> str | None:
+    """The text-into-int `globals()` store is refused at BUILD time.
 
-    CPython rebinds `N` to the string (`print(N)` prints `N`). The compiled
-    path cannot re-type the single C field that holds `N`, so the store must
-    not be written into the overflow namespace (where the field would keep
-    answering `1`). The binary must stop with the refusal, before any output.
-    Returns None on success, else the failure.
+    CPython rebinds `N` to the string (`print(N)` prints `N`); the compiled
+    path stores each module global in a single typed C field that cannot change
+    type, so a text value for an int global can never be lowered. The fix
+    refuses the BUILD with a diagnostic naming the store, rather than building
+    and raising the first time the store runs. Returns None on success, else
+    the failure.
     """
     src = os.path.join(tmp, 'text_into_int.py')
     with open(src, 'w') as f:
         f.write(TEXT_INTO_INT)
+    # The premise: CPython really does rebind the name to the text.
     ref = subprocess.run([sys.executable, src], capture_output=True, text=True,
                          timeout=120)
     if ref.stdout != 'N\n':
@@ -283,86 +171,15 @@ def _case_text_into_int_refused_at_run_time(tmp: str) -> str | None:
     if os.path.exists(exe):
         os.remove(exe)
     build = _build(src, exe, 'module-globals-text-into-int')
-    if build.returncode != 0:
-        return (f'the text-into-int globals() store does not BUILD (a run-time '
-                f'key is refused when it runs, not at build): '
-                f'{(build.stdout + build.stderr)[-400:]!r}')
-    got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
-    if got.returncode == 0:
-        return ('the text-into-int store ran to completion: it must be refused, '
-                f'not stored (stdout {got.stdout!r})')
-    if 'rebinding a module global' not in got.stdout + got.stderr:
-        return ('the run-time refusal lacks the rebinding message: '
-                f'{(got.stdout + got.stderr)[:400]!r}')
-    if got.stdout.strip():
-        return f'output before the refusal: {got.stdout!r}'
-    return None
-
-
-def _case_literal_text_into_int_build_refused(tmp: str) -> str | None:
-    """A LITERAL key naming an int global cannot take a text value: the build
-    refuses it, because the store can never succeed. Returns None on success."""
-    src = os.path.join(tmp, 'literal_text_into_int.py')
-    with open(src, 'w') as f:
-        f.write(LITERAL_TEXT_INTO_INT)
-    exe = os.path.join(tmp, 'literal-text-into-int-bin')
-    if os.path.exists(exe):
-        os.remove(exe)
-    build = _build(src, exe, 'module-globals-literal-text-into-int')
     out = build.stdout + build.stderr
     if build.returncode == 0:
-        return ('the literal-key text-into-int globals() store BUILT; it must '
-                'be refused at build time')
+        return ('the text-into-int globals() store BUILT; it must be refused '
+                'at build time -- a compiled global is a single typed C field '
+                'and cannot be re-typed at run time')
     if os.path.exists(exe):
-        return 'a binary was produced for a refused program'
-    for frag in ('error:', 'globals()', 'cannot be compiled'):
-        if frag not in out:
-            return (f'the build refusal lacks the {frag!r} fragment: '
-                    f'{out[-400:]!r}')
-    return None
-
-
-def _case_del_globals_matches_cpython(tmp: str) -> str | None:
-    """`del globals()[k]` deletes the module name: the bare read after it is
-    NameError, a missing key is KeyError, and the output equals CPython's.
-    Returns None on success, else the failure."""
-    src = os.path.join(tmp, 'del_prog.py')
-    with open(src, 'w') as f:
-        f.write(DELETE_PROGRAM)
-    ref = subprocess.run([sys.executable, src], capture_output=True, text=True,
-                         timeout=120)
-    if ref.returncode != 0:
-        return f'CPython exit {ref.returncode}: {ref.stderr[:500]}'
-    exe = os.path.join(tmp, 'del-bin')
-    build = _build(src, exe, 'module-globals-del')
-    errs = _program_errors(build.stdout + build.stderr, src)
-    if build.returncode != 0 or errs:
-        return f'del build exit {build.returncode}: {errs[:1]}'
-    got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
-    if got.returncode != 0:
-        return f'del binary exit {got.returncode}: {(got.stdout + got.stderr)[:500]!r}'
-    if got.stdout != ref.stdout:
-        return ('del binary output differs from CPython:\n'
-                f'  cpython: {ref.stdout!r}\n  binary:  {got.stdout!r}')
-    return None
-
-
-def _case_literal_del_bound_name_build_refused(tmp: str) -> str | None:
-    """`del globals()["N"]` for a compile-time-bound name is refused at BUILD.
-    Returns None on success."""
-    src = os.path.join(tmp, 'literal_del_bound.py')
-    with open(src, 'w') as f:
-        f.write(LITERAL_DEL_BOUND_NAME)
-    exe = os.path.join(tmp, 'literal-del-bound-bin')
-    if os.path.exists(exe):
-        os.remove(exe)
-    build = _build(src, exe, 'module-globals-literal-del-bound')
-    out = build.stdout + build.stderr
-    if build.returncode == 0:
-        return ('the literal-key del of a bound module global BUILT; it must be '
-                'refused at build time')
-    if os.path.exists(exe):
-        return 'a binary was produced for a refused program'
+        return ('a binary was produced for a program the compiled path cannot '
+                'lower; the refusal must happen before any binary exists')
+    # The diagnostic must be a build-time error that names the store.
     for frag in ('error:', 'globals()', 'cannot be compiled'):
         if frag not in out:
             return (f'the build refusal lacks the {frag!r} fragment: '
@@ -373,27 +190,10 @@ def _case_literal_del_bound_name_build_refused(tmp: str) -> str | None:
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
-        bad = _case_text_into_int_refused_at_run_time(tmp)
+        bad = _case_text_into_int_refused(tmp)
         if bad:
             print(f'FAIL  test_module_globals_compiled  {bad}')
             return 1
-
-        bad = _case_literal_text_into_int_build_refused(tmp)
-        if bad:
-            print(f'FAIL  test_module_globals_compiled  {bad}')
-            return 1
-
-        bad = _case_del_globals_matches_cpython(tmp)
-        if bad:
-            print(f'FAIL  test_module_globals_compiled  {bad}')
-            return 1
-        print('PASS  del globals()[k] deletes the module name, matches CPython')
-
-        bad = _case_literal_del_bound_name_build_refused(tmp)
-        if bad:
-            print(f'FAIL  test_module_globals_compiled  {bad}')
-            return 1
-        print('PASS  literal del of a compile-time-bound global is refused at build time')
 
         src = os.path.join(tmp, 'globals_prog.py')
         with open(src, 'w') as f:
@@ -430,74 +230,7 @@ def main() -> int:
             return 1
 
         print('PASS  module-scope globals() matches CPython in the compiled path')
-        print('PASS  text-into-int globals() store is refused when it runs')
-        print('PASS  literal-key text-into-int globals() store is refused at build time')
-
-        # Run-time creation of module names: stored, read back by bare name,
-        # enumerated through globals(), with two value kinds.
-        ov_src = os.path.join(tmp, 'overflow_prog.py')
-        with open(ov_src, 'w') as f:
-            f.write(OVERFLOW_PROGRAM)
-        ov_ref = subprocess.run([sys.executable, ov_src], capture_output=True,
-                                text=True, timeout=120)
-        if ov_ref.returncode != 0:
-            print(f'FAIL  test_module_globals_compiled  overflow CPython exit '
-                  f'{ov_ref.returncode}: {ov_ref.stderr[:500]}')
-            return 1
-        ov_exe = os.path.join(tmp, 'overflow-bin')
-        ov_build = _build(ov_src, ov_exe, 'module-globals-overflow-build')
-        ov_errs = _program_errors(ov_build.stdout + ov_build.stderr, ov_src)
-        if ov_build.returncode != 0 or ov_errs:
-            print(f'FAIL  test_module_globals_compiled  overflow build exit '
-                  f'{ov_build.returncode}: {ov_errs[:1]}')
-            return 1
-        ov_got = subprocess.run([ov_exe], capture_output=True, text=True, timeout=60)
-        if ov_got.returncode != 0:
-            print(f'FAIL  test_module_globals_compiled  overflow binary exit '
-                  f'{ov_got.returncode}: {(ov_got.stdout + ov_got.stderr)[:500]!r}')
-            return 1
-        if ov_got.stdout != ov_ref.stdout:
-            print('FAIL  test_module_globals_compiled  overflow binary output differs '
-                  f'from CPython:\n  cpython: {ov_ref.stdout!r}\n  binary:  {ov_got.stdout!r}')
-            return 1
-        print('PASS  run-time globals() store of new names matches CPython')
-
-        # Run-time creation in an imported module: the sibling preamble's
-        # `_toplev` typedef must carry the overflow field too.
-        imp_dir = os.path.join(tmp, 'imported_overflow')
-        os.makedirs(imp_dir)
-        with open(os.path.join(imp_dir, 'zzz_ovhelper.py'), 'w') as f:
-            f.write(IMPORTED_OVERFLOW_HELPER)
-        imp_src = os.path.join(imp_dir, 'main.py')
-        with open(imp_src, 'w') as f:
-            f.write(IMPORTED_OVERFLOW_MAIN)
-        imp_ref = subprocess.run([sys.executable, imp_src], capture_output=True,
-                                 text=True, timeout=120, cwd=imp_dir)
-        if imp_ref.returncode != 0:
-            print(f'FAIL  test_module_globals_compiled  imported-overflow CPython '
-                  f'exit {imp_ref.returncode}: {imp_ref.stderr[:500]}')
-            return 1
-        imp_exe = os.path.join(imp_dir, 'imported-overflow-bin')
-        imp_build = _build(imp_src, imp_exe, 'module-globals-imported-overflow')
-        imp_errs = _program_errors(imp_build.stdout + imp_build.stderr, imp_src)
-        if imp_build.returncode != 0 or imp_errs:
-            _errlines = [ln for ln in (imp_build.stdout + imp_build.stderr).splitlines()
-                         if 'error:' in ln]
-            print(f'FAIL  test_module_globals_compiled  imported-overflow build '
-                  f'exit {imp_build.returncode}: {_errlines[:3]!r}')
-            return 1
-        imp_got = subprocess.run([imp_exe], capture_output=True, text=True,
-                                 timeout=60, cwd=imp_dir)
-        if imp_got.returncode != 0:
-            print(f'FAIL  test_module_globals_compiled  imported-overflow binary '
-                  f'exit {imp_got.returncode}: {(imp_got.stdout + imp_got.stderr)[:500]!r}')
-            return 1
-        if imp_got.stdout != imp_ref.stdout:
-            print('FAIL  test_module_globals_compiled  imported-overflow binary '
-                  f'output differs from CPython:\n  cpython: {imp_ref.stdout!r}\n'
-                  f'  binary:  {imp_got.stdout!r}')
-            return 1
-        print('PASS  run-time globals() store in an imported module matches CPython')
+        print('PASS  text-into-int globals() store is refused at build time')
         return 0
     finally:
         import shutil

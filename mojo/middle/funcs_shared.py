@@ -161,27 +161,6 @@ def _resolve_reexported_closure_func(gen, module: str, name: str, _depth: int = 
                     return _fn, _home
     return None, None
 
-def _inferred_param_entry(gen, fn_key, pname) -> str:
-    """`gen._inferred_param_types[fn_key][pname]` as a C type, or `''` when the
-    entry is absent OR blank (empty or whitespace-only).
-
-    The one absence rule every signature/prototype reader shares: a blank
-    entry is not a type, so the caller falls through to the same default
-    evidence a missing entry gets. Presence tests, not `.get(...)`, for the
-    compiled compiler's sake (see `_ipt_get` in module_gen.py)."""
-    _f: str = _as_str(fn_key)
-    _p: str = _as_str(pname)
-    if _f not in gen._inferred_param_types:
-        return ''
-    _tbl: dict = _as_dict(gen._inferred_param_types[_f])
-    if _p not in _tbl:
-        return ''
-    _v: str = _as_str(_tbl[_p])
-    if not _v.strip():
-        return ''
-    return _v
-
-
 def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> list:
     """C param-type list for a function/method.
     - **kwargs -> 'MojoDict *' (a real trailing parameter).
@@ -328,14 +307,14 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
             # the definition declared the inferred type -- the stage2 binary
             # then boxed `'__enter__'` to int64_t at every
             # `self._call_dunder(ctx, '__enter__')` the reference passed bare.
-            # A blank entry is absent (`_inferred_param_entry`): it falls
-            # through to `_param_ctype`'s default evidence, the same answer a
-            # missing entry gets, never `''` in the definition or prototype.
-            _msig_ct = ''
+            _msig_ct = None
             if _ann_absent(pt) and self_struct and hasattr(gen, '_inferred_param_types'):
-                _msig_ct = _inferred_param_entry(
-                    gen, f"{_as_str(self_struct)}_{_as_str(node.name)}", pn)
-            if _msig_ct:
+                _msig_key = f"{_as_str(self_struct)}_{_as_str(node.name)}"
+                if _msig_key in gen._inferred_param_types:
+                    _msig_tbl = _as_dict(gen._inferred_param_types[_msig_key])
+                    if pn in _msig_tbl:
+                        _msig_ct = _as_str(_msig_tbl[pn])
+            if _msig_ct is not None:
                 out.append(_msig_ct)
             else:
                 out.append(gen._param_ctype(pn, pt, node))
@@ -753,9 +732,13 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # `_ann_absent`: an absent annotation is the word 0 in the compiled compiler, so `ptype is None` never held
     # and every unannotated free-function parameter was int64_t at its definition (prototype said char *).
     if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
-        _ipt_v = _inferred_param_entry(gen, node.name, pname)
-        if _ipt_v:
-            ctype = _ipt_v
+        func_key: str
+        func_key = node.name
+        _ipt_fn = gen._inferred_param_types.get(func_key)
+        if _ipt_fn is not None and pname in _ipt_fn:
+            _ipt_v = _as_str(_ipt_fn[pname])
+            if len(_ipt_v) > 0:
+                ctype = _ipt_v
     # An UNANNOTATED generator parameter that usage inference could not type
     # takes the unanimous kind its call sites pass, when the whole-module
     # scan recorded one, instead of the generic int64_t box. coro's
@@ -1094,10 +1077,7 @@ def _resolved_export_entry(gen, module: str, name: str, info):
     if _fn.return_type:
         # The definer's own answer (see annotated_return_ctype).
         _ret = annotated_return_ctype(gen, _fn)
-    # The DEFINER's parameter types, not the importer's resolver's: a parameter typed with a class
-    # of `module` that this unit never imported would otherwise be the `int64_t` word, and the
-    # overload suffix (a hash of this list) would name a symbol the definer does not define.
-    _pts = _home_signature_ctypes(gen, module, _fn)
+    _pts = gen._signature_ctypes(_fn.params, _fn)
     _cparams = []
     for _i, _cpt in enumerate(_pts):
         _pn = (_fn.params or [])[_i][0] if _i < len(_fn.params or []) else ''
@@ -1252,8 +1232,6 @@ def register_imported_symbol(gen, name: str, info: dict,
             _home_ret = gen._func_return_type_for_call(_sk, None)
             if not (_home_ret and _home_ret.startswith('MojoTuple_')):
                 _c_ret = _home_ret if _home_ret else 'MojoList *'
-        _c_ret = _upgrade_home_struct_return(gen, _as_str(_info.get('module') or ''),
-                                             _as_str(name), _c_ret)
         gen.func_return_types[_sk] = _c_ret
     _c_params = _info.get('c_parameters')
     if write_param_types:
@@ -1266,12 +1244,6 @@ def register_imported_symbol(gen, name: str, info: dict,
         _fn_node = _info.get('fn_node')
         if _fn_params is not None:
             _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
-            _home_mod = _as_str(_info.get('module') or '')
-            if _home_mod:
-                # A class of the DEFINER's module this unit never imported must not fall to the
-                # `int64_t` word, or the overload suffix names a symbol the definer does not
-                # define.
-                _sentinel_pts = _upgrade_home_struct_params(gen, _home_mod, _fn_params, _sentinel_pts)
             gen.func_param_types[_sk] = [
                 gimple_ctypes.c_client_callable_ctype(t) for t in _sentinel_pts
             ]
@@ -1390,71 +1362,12 @@ def register_module_member_function(gen, module_name: str, member_name: str,
     return sub_ref, _raw
 
 
-def py_class_init_fields(sdef) -> list | None:
-    """The complete field list of a Python class whose layout is fully stated by
-    annotated stores in its `__init__`, as `VarDecl`s in layout order, else None.
-
-    An importer in a separate compile gets a FRESH parse of the class, whose
-    `fields` list is empty: the definer fills it in during its own compile
-    (`self.x: T = v` -> a typed slot), and only a whole-closure compile shares that
-    object. A struct pointer reads its fields by offset, so a PARTIAL field list would
-    read the wrong memory; the answer is therefore all or nothing. It is all when the
-    class has no base, an `__init__`, and every `self.<name>` store in any of its
-    methods names a field that `__init__` stores with an annotation. Anything else is
-    None, and the importer treats the class as opaque (dynamic attribute dispatch)."""
-    if getattr(sdef, 'bases', None):
-        return None
-    _init = None
-    for _m in sdef.methods:
-        if _as_str(_m.name) == '__init__':
-            _init = _m
-    if _init is None:
-        return None
-    _order: list = []
-    _anns: dict = {}
-    for _st in gimple_exprtypes._walk_ast(_init.body):
-        if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
-                and isinstance(_st.target.obj, IdentExpr) and _st.target.obj.name == 'self':
-            _fname = _as_str(_st.target.member)
-            _ann = _st.type_ann
-            if _ann is not None and isinstance(_ann, str) and _fname not in _anns:
-                _anns[_fname] = _ann
-                _order.append(_fname)
-    for _m in sdef.methods:
-        for _st in gimple_exprtypes._walk_ast(_m.body):
-            if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
-                    and isinstance(_st.target.obj, IdentExpr) \
-                    and _st.target.obj.name == 'self' \
-                    and _as_str(_st.target.member) not in _anns:
-                return None
-    return [VarDecl(name=_n, type_ann=_anns[_n], value=None) for _n in _order]
-
-
 def annotated_return_ctype(gen, fn_node) -> str:
     """The C return type of an ANNOTATED function, as its definer publishes it
     (the GIR type solver precision fix, 4.4): the annotation resolved by the backend, except a
     `MojoTuple_*` whose body builds a RUNTIME (list-backed) tuple literal is `MojoList *` (the
     by-value struct is only for a body that builds the struct). An importer's early decision and
     the definer's own record both call this, so the two cannot disagree by construction."""
-    # `-> type_of(x)` where `x` is a parameter (std.math's `exp`/`expm1`/
-    # `floor` family: `def expm1[dtype, width](x: SIMD[dtype, width]) ->
-    # type_of(x)`): `_resolve_type` alone reads `type_of(x)` as an unknown
-    # type name and answers the `int64_t` default, so the DEFINITION was
-    # emitted returning `int64_t` and every `return` coerced the real
-    # `double` result down to an integer (`expm1(-2.0)` -> 0 through
-    # `tanh`). Resolve the name against this function's own parameter
-    # annotations — `type_of(param)` IS that parameter's type.
-    _ret_ann = getattr(fn_node, 'return_type', None)
-    if isinstance(_ret_ann, str):
-        _m = re.match(r'\s*type_of\(\s*([A-Za-z_]\w*)\s*\)\s*$', _ret_ann)
-        if _m:
-            for _p in getattr(fn_node, 'params', None) or []:
-                try:
-                    _pname, _pann = _p
-                except (TypeError, ValueError):
-                    continue
-                if _pname == _m.group(1) and isinstance(_pann, str) and _pann:
-                    return gen._resolve_type(_pann)
     ret = gen._resolve_type(fn_node.return_type)
     if (isinstance(ret, str) and ret.startswith('MojoTuple_')
             and not _body_builds_struct_tuple(getattr(fn_node, 'body', None))):
@@ -2720,45 +2633,7 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
     them alike, and an importer has no `Name` typedef to spell).
     """
     pts = gen._signature_ctypes(fs.params, fs)
-    return _upgrade_home_struct_params(gen, module, fs.params, pts)
-
-
-def _upgrade_home_struct_return(gen, module: str, fname: str, c_ret):
-    """`c_ret` for a Python function whose return annotation names a class of its own module,
-    when the export scan answered the `int64_t` word (the importer never saw the class): the
-    same `struct Name *` the definer returns, so a local bound to the call is typed."""
-    # Only where definer and importers share one translation unit: separate per-module units
-    # agree on the word ABI, and typing the result there made a local's type depend on order.
-    if not gen.do_imports:
-        return c_ret
-    if not module or not isinstance(c_ret, str) or not gimple_ctypes.TypeLattice.is_word(c_ret):
-        return c_ret
-    _ue_path = gen._parsed_import(module)[0] or ''
-    if not _ue_path.endswith('.py'):
-        return c_ret
-    _ue_stmts = gen._parsed_import(module)[2] or []
-    for _ue_fn in _ue_stmts:
-        if isinstance(_ue_fn, gimple_ctypes.FunctionDef) and _as_str(_ue_fn.name) == fname:
-            _ue_ra = getattr(_ue_fn, 'return_type', None)
-            if isinstance(_ue_ra, str):
-                _ue_base = _ue_ra.split('[', 1)[0].strip()
-                for _ue_st in _ue_stmts:
-                    if isinstance(_ue_st, StructDef) and _as_str(_ue_st.name) == _ue_base:
-                        # A pointer to a class whose layout this unit does not have would make
-                        # every field access an "undefined type" error: register the layout
-                        # first, and keep the word when it cannot be derived.
-                        if gen._materialize_imported_struct(module, _ue_base, _ue_base):
-                            return 'struct ' + _ue_base + ' *'
-                        return c_ret
-            break
-    return c_ret
-
-
-def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
-    """`pts` (the C types of `params`, resolved by an importer) with each word parameter whose
-    annotation names a `struct` declared in `module` spelled `struct Name *`, as the definer
-    types it. `pts` comes back unchanged when it is not one entry per parameter."""
-    params = params or []
+    params = fs.params or []
     if len(pts) != len(params):
         return pts
     structs = set()
@@ -3730,7 +3605,7 @@ _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
 class ClosureLoader:
     """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/mid/GIR_type_solver.md, 2.3).
+    (bugs/GIR_type_solver.md, 2.3).
 
     It returns the file `_compile_imported_module` compiles for `ref`: the first
     existing candidate of `_module_candidate_paths_from`, the same lookup the compile

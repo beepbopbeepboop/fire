@@ -4803,27 +4803,6 @@ def main():
 main()
 """, "in g caller\n1 caller main\nin g caller\n2 caller main\n")
 
-    # A traceback read from an exception stays valid after many later raises:
-    # the runtime frees a superseded frame snapshot only when no `__traceback__`
-    # was read from it, so the frame kept here must still name its function.
-    test_gimple_stdout("gimple_traceback_frame_survives_later_raises", """\
-def keep():
-    try:
-        1/0
-    except ZeroDivisionError as e:
-        fr = e.__traceback__.tb_frame
-    return fr
-
-def main():
-    f = keep()
-    for i in range(1000):
-        try:
-            1/0
-        except ZeroDivisionError:
-            pass
-    print(f.f_code.co_name)
-""", "keep\n")
-
     # `frame.clear()`: an EXECUTING frame refuses (RuntimeError); a finished
     # one (a traceback frame kept past its function's return) clears. A frame
     # is an int64 word, so `.clear()` is recognised by where the receiver came
@@ -5033,131 +5012,6 @@ def main():
     print(j.go("abc"))
 main()
 """, "/t/d/abc.c\nTrue\n", filename='joinword.py')
-
-    # ROOT CAUSE (symptom: `os.path.join(self.attr, f"...")` dropped its first
-    # operand when `self.attr` was None-initialised and later bound to a str):
-    # `self.x = None` in `__init__` stored the shared None BOX into a field
-    # whose other store is a reference, while the field's `is None` test
-    # compared it with the NULL word (`mojo_box_word(None)` == 0). So the test
-    # was False after the field was bound, and `os.path.join` then read the
-    # box's bytes as a path. Stage 5c rule 1: a refs-only field stores None as
-    # the NULL word. Both spellings below must agree with CPython.
-    test_gimple_stdout("gimple_none_attribute_later_bound_to_str_literal", """\
-class J:
-    def __init__(self):
-        self.name = None
-    def go(self) -> bool:
-        if self.name is None:
-            self.name = "/t/d"
-        print(self.name)
-        print(self.name is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='nonefield.py')
-
-    test_gimple_stdout("gimple_none_field_identity_after_str_store_in_method", """\
-class K:
-    def __init__(self):
-        self.tag = None
-    def set_tag(self):
-        self.tag = "t"
-
-def main():
-    k = K()
-    print(k.tag is None)
-    k.set_tag()
-    print(k.tag, k.tag is None, k.tag is not None)
-main()
-""", "True\nt False True\n", filename='nonefield2.py')
-
-    # The GENERAL form of the arm above: a field's references-only class can
-    # come from a call RESULT, not only from a literal. `make` returns `str`,
-    # so its C return type (`char *`) proves the store is a reference. This
-    # went `unknown` before `value_class_of` read the callee's return type, so
-    # the field kept the None box and `self.p is None` was False -- the same
-    # wrong answer that made `os.path.join(self.attr, ...)` emit a control
-    # byte.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_str_call", """\
-def make(a: str, b: str) -> str:
-    return a + "/" + b
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = make("/t", "d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='callfield.py')
-
-    # `os.path.normpath` / `abspath` / `realpath` are the other `os.path`
-    # members `mojo.middle.exprtypes` types as `char *`; the references-only
-    # arm must know them too, or a field bound from one keeps the None box.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_normpath", """\
-import os
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = os.path.normpath("/t/./d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='normpathfield.py')
-
-    # An ANNOTATED parameter has no call-site observation (the annotation is
-    # the representation decision), so a `self.<f> = <param>` store used to be
-    # `unknown`: with `v: str` the field then stored the None BOX and
-    # `self.name is None` was False after `__init__`.
-    test_gimple_stdout("gimple_none_field_identity_after_param_store", """\
-class K:
-    def __init__(self):
-        self.name = None
-    def set_name(self, v: str):
-        self.name = v
-
-def main():
-    k = K()
-    print(k.name is None, k.name is not None)
-    k.set_name("abc")
-    print(k.name is None, k.name is not None)
-main()
-""", "True False\nFalse True\n", filename='paramstore.py')
-
-    # The scalar half of the same annotation arm: `v: int` proves a scalar
-    # store, so None beside it must be the BOX (rule 2), not the NULL word.
-    test_gimple_stdout("gimple_none_field_identity_after_annotated_int_param", """\
-class C:
-    def __init__(self):
-        self.n = None
-    def set(self, v: int):
-        self.n = v
-
-def main():
-    c = C()
-    print(c.n is None)
-    c.set(5)
-    print(c.n, c.n is None)
-main()
-""", "True\n5 False\n", filename='intparam.py')
 
     # Unpacking `(list, list, dict)` returned by a call read each slot with
     # `mojo_list_get_boxed`, which boxed the list slots: `out` then pointed at a
@@ -6607,116 +6461,6 @@ def main():
     print(total)
 """, "15300000\n", 40)
 
-    # The named-binding twin of the case above: `except Error as e` with `e`
-    # read only by `len(e)` inside the handler qualifies for the fall-through
-    # `mojo_exc_free` (ownership_destruct.analyze_exc_bindings), so the same
-    # per-raise leak is freed here too. (Before that free, this shape leaked
-    # one exception block + args list per raise, like the bare case: ~59 MB.)
-    test_gimple_bounded_memory("gimple_loop_scoped_containers_freed_on_named_exception_unwind", """\
-def boom(n: Int) raises:
-    if n % 3 == 0:
-        raise Error("boom")
-
-def scan(i: Int) -> Int:
-    var t = 0
-    try:
-        for k in range(4):
-            var l: List[Int] = []
-            l.append(k)
-            l.append(i)
-            boom(k + i)
-            t += len(l)
-    except Error as e:
-        t += len(e)
-    return t
-
-def main():
-    var total = 0
-    for i in range(150000):
-        total += scan(i)
-    print(total)
-""", "900000\n", 40)
-
-    # The other side of that analysis: a handler binding whose value is
-    # STORED (`kept.append(e)`) escapes the handler and must not be freed.
-    # The bounded probe runs under MallocScribble, and the churn allocations
-    # after each store reuse/scribble a wrongly-freed block, so a premature
-    # free changes the read-back text or crashes.
-    test_gimple_bounded_memory("gimple_exc_binding_stored_in_container_is_not_freed", """\
-def boom(n: Int) raises:
-    if n % 3 == 0:
-        raise Error("stored-boom")
-
-def main():
-    var kept: List[String] = []
-    var total = 0
-    for i in range(3000):
-        try:
-            boom(i)
-        except Error as e:
-            kept.append(e)
-        var junk: List[String] = []
-        for j in range(4):
-            junk.append("churn-churn-churn")
-        total += len(junk)
-    print(len(kept))
-    print(kept[0] + "|" + kept[1] + "|" + kept[999])
-    print(total)
-""", "1000\nstored-boom|stored-boom|stored-boom\n12000\n", 40)
-
-    # A bare `raise` inside a LATER handler, after an earlier bare handler
-    # freed its exception at fall-through: the re-raise must still propagate
-    # the second exception to the outer handler (the free clears the globals
-    # only when they still alias the freed block, and this handler's raise
-    # never reaches its own fall-through free).
-    test_gimple_stdout("gimple_bare_raise_in_later_handler_after_freed_handler", """\
-def boom1() raises:
-    raise Error("inner")
-
-def boom2() raises:
-    raise KeyError("second")
-
-def top():
-    var state = 0
-    try:
-        try:
-            boom1()
-        except:
-            state += 1
-        try:
-            boom2()
-        except:
-            raise
-    except:
-        state += 10
-    print(state)
-
-top()
-""", "11\n")
-
-    # The traceback-snapshot key must not survive a freed exception: the
-    # first (bare, freed) exception's block is the size class the second
-    # raise reuses, so a stale key would attach the FIRST traceback to the
-    # second exception. The chain read here is the second raise's own.
-    test_gimple_stdout("gimple_traceback_after_freed_exception_is_fresh", """\
-def leaf() raises:
-    raise KeyError("k2")
-
-def main():
-    try:
-        raise Error("first")
-    except:
-        pass
-    try:
-        leaf()
-    except KeyError as e:
-        tb = e.__traceback__
-        print(tb.tb_frame.f_code.co_name + ":" + str(tb.tb_lineno))
-        print(tb.tb_next.tb_frame.f_code.co_name + ":" + str(tb.tb_next.tb_lineno))
-
-main()
-""", "main:10\nleaf:2\n")
-
     # ── Solver widening + small-buffer lists (doc/MEMORY.html sections 3.B, 7).
     # Non-empty literals are stack-homed and freed per iteration; a local that
     # is only iterated, passed to callees that provably never keep it, or
@@ -7919,80 +7663,6 @@ def main():
             seen = seen + c
     print(seen)
 """, "100000\n(x[x{}x]) tokens\nacac\n", 60)
-
-    # Owned string accumulators (ownership_destruct.analyze_str_accumulators)
-    # free the value each `x = x + e` replaces. Each of these shapes lets the
-    # value escape or be read later, so it must NOT be freed: a wrong free
-    # changes the printed text, and the bounded-memory probe runs under
-    # MallocScribble, which scribbles freed memory. The same probe also covers
-    # the accumulators that DO qualify (the `build` loop, the `lit_only` store).
-    test_gimple_bounded_memory("gimple_str_accumulator_escapes_are_not_freed", """\
-def take_len(s: String) -> Int:
-    return len(s)
-
-def f1() -> String:
-    var out = String("a")
-    var y = out
-    out = out + "b"
-    out = out + "c"
-    return y + "|" + out
-
-def f2(n: Int) -> String:
-    var out = String("")
-    for i in range(n):
-        out = out + String(i)
-    var s = f"{out}"
-    out = out + "!"
-    return s + "/" + out
-
-def f3() -> String:
-    var out = String("")
-    for i in range(3):
-        out = out + "x"
-        var n = take_len(out)
-        out = out + String(n)
-    return out
-
-def f4() -> String:
-    var out = String("q")
-    out = out + out
-    out = out + "z"
-    return out
-
-def f5() -> String:
-    var out = String("")
-    for c in "abc":
-        out = out + c
-    var t = out.strip()
-    out = out + "-"
-    return t + out
-
-def build(n: Int) -> String:
-    var acc = "start"
-    var i = 0
-    while i < n:
-        if i % 2 == 0:
-            acc = acc + "e"
-        else:
-            acc = acc + "o"
-        if len(acc) > 12:
-            return acc + "!"
-        i += 1
-    return acc
-
-def main():
-    print(f1())
-    print(f2(4))
-    print(f3())
-    print(f4())
-    print(f5())
-    print(build(3))
-    print(build(20))
-    var total = 0
-    for k in range(20000):
-        total += len(build(k % 9))
-    print(total)
-""", "a|abc\n0123/0123!\nx1x3x5\nqqz\nabcabc-\nstarteoe\nstarteoeoeoeo!\n182215\n", 40)
 
     test_gimple_stdout("gimple_string_local_aliased_by_strip_or_str_is_not_freed", """\
 def work(n: Int, kept: List[String]) -> Int:
@@ -17245,7 +16915,6 @@ def main():
                   test_optional_int_param_none_check_keeps_its_none_arm,
                   test_dict_get_unknown_domain_into_a_list_local,
                   test_none_dict_slot_read_is_none,
-                  test_none_word_subscript_read_is_none,
                   test_global_dict_word_key_read_escapes_by_kind,
                   test_dict_word_key_identity_truth_and_double_eq_reads,
                   test_global_dict_read_keeps_its_value_kind,
@@ -17260,7 +16929,6 @@ def main():
                   test_and_chain_with_a_bool_call_on_a_class_defined_later,
                   test_repr_of_struct_union_return_results_and_their_list,
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
-                  test_struct_union_word_is_none_matches_cpython,
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
@@ -17271,9 +16939,6 @@ def main():
                   test_caught_exception_prints_its_message,
                   test_except_around_builtin_errors_matches_cpython,
                   test_empty_message_exception_str_repr_is_empty_string,
-                  test_except_as_args_matches_cpython,
-                  test_except_as_args_repr_is_tuple_matches_cpython,
-                  test_raise_call_message_matches_cpython,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
                   test_gimple_values_print_as_pointers_inside_containers,
@@ -17333,110 +16998,6 @@ def main():
     print(nested(0))
 main()
 """, filename='flow_finally.py')
-
-    # A `return` inside an `except` handler whose `try` has a `finally` must
-    # leave the exception stack exactly once. The handler's region was already
-    # left at the landing (`bb_exc` pops it), so a second `mojo_exc_pop` on the
-    # return walked `_mojo_exc_top` one level too low per call: the first call
-    # was right, and the second one died inside `mojo_raise`. Two calls are the
-    # minimum that shows the imbalance. The element read is `len`, not
-    # `kept[1]` — this case is about the exception stack, not element types.
-    # (A list filled from an `except ... as e` binding DID read its later
-    # elements as int — a separate defect, the empty-list initializer's
-    # annotation losing to the empty literal's storage-default element record;
-    # fixed and pinned by `gimple_list_element_from_except_binding` below.)
-    test_gimple_stdout("gimple_handler_return_with_finally_repeated_calls", """\
-def boom(n: Int) raises:
-    if n == 0:
-        raise Error("zero")
-    raise Error("one")
-
-def g(n: Int, kept: List[String]) -> Int:
-    try:
-        boom(n)
-    except Error as e:
-        kept.append(e)
-        return len(e) + 100
-    finally:
-        print("fin")
-    return 7
-
-def main():
-    var kept: List[String] = []
-    print(g(1, kept))
-    print(g(0, kept))
-    print(len(kept))
-""", "fin\n103\nfin\n104\n2\n")
-
-    # A `List[String]` bound to `[]` and filled only from a callee read its
-    # elements back as int: the empty literal's STORAGE-default element record
-    # (`_lower_list_literal` pins `'int64_t'` on every `[]`) outranked the
-    # binding's own `List[String]` annotation, so the subscript took
-    # `mojo_list_get_int_checked` and printed the string slots as pointer
-    # decimals. The `except ... as e` append is only the shape that hides it —
-    # the next case shows a plain literal append misreads the same way, and the
-    # two `g(kept)` calls are what keep `kept` off the stack-allocated path
-    # (which seeds the annotation correctly). FIXED: at the binding site the
-    # annotation now wins; the empty literal's default is not carried onto the
-    # name. The root cause was never the except-as binding.
-    test_gimple_stdout("gimple_list_element_from_except_binding", """\
-def boom(n: Int) raises:
-    raise Error("zero")
-
-def g(kept: List[String]):
-    try:
-        boom(0)
-    except Error as e:
-        kept.append(e)
-
-def main():
-    var kept: List[String] = []
-    g(kept)
-    g(kept)
-    print(kept[0] + "|" + kept[1])
-""", "zero|zero\n")
-
-    # The same defect with no `except` anywhere: the annotated empty-list
-    # declaration was the whole story.
-    test_gimple_stdout("gimple_list_element_annotated_empty_init_callee_filled", """\
-def g(kept: List[String]):
-    kept.append("a")
-
-def main():
-    var kept: List[String] = []
-    g(kept)
-    g(kept)
-    print(kept[0] + "|" + kept[1])
-""", "a|a\n")
-
-    # The float spellings `Double` and `Float` were absent from the scalar
-    # type table (`mojo/middle/types.py::_TYPE_MAP`), so they resolved to the
-    # int64 word: a `List[Double]` filled only from a callee read its doubles
-    # back as integer bit patterns (`9225623836668461056` is 2.5's bits), and
-    # scalar `Double` arithmetic was integer arithmetic (`2.5 * 2.0` printed
-    # 4). `Float64`/`Float32`/`float` were always correct.
-    test_gimple_stdout("gimple_list_double_elem_callee_filled", """\
-def fill(k: List[Double]):
-    k.append(2.5)
-
-def main():
-    var ds: List[Double] = []
-    fill(ds)
-    fill(ds)
-    print(ds[0] + ds[1])
-""", "5.0\n")
-
-    test_gimple_stdout("gimple_scalar_double_and_float_are_floats", """\
-def half(x: Double) -> Double:
-    return x / 2.0
-
-def main():
-    var a: Double = 2.5
-    print(a * 2.0)
-    print(half(a))
-    var f: Float = 3.0
-    print(f + 0.5)
-""", "5.0\n1.25\n3.5\n")
 
     test_gimple_matches_cpython("gimple_python_unpack_length_raises_value_error", """\
 def pair(text):
@@ -18592,36 +18153,6 @@ main()
 """)
 
 
-def test_none_word_subscript_read_is_none():
-    """`people[0]["tags"] is None` where the list element is read as a dyn
-    WORD (`mojo_list_get_boxed` on an 'o' container slot) and the dict
-    subscript therefore goes through `mojo_word_subscript`: its stored
-    `None` answers as the shared None box (non-zero), so the identity test
-    must ask the box's kind (`mojo_word_is_none`, via the maybe-none mark
-    the dyn subscript arm now sets). Without the mark both directions
-    were backwards -- the stored None read False and a stored int 0 read
-    True (`x == 0`). Corpus `containers/39_list_of_dicts` (regressed when
-    a dict element of a list literal began storing under the 'o' kind).
-    The append-built list pins the same read without the literal, and the
-    trailing lines pin the word's other consumers (concat, arithmetic,
-    ordering) staying themselves."""
-    test_gimple_matches_cpython("gimple_none_word_subscript_read_is_none", """\
-def main():
-    people = [{"name": "ann", "age": 0, "tags": None}]
-    print(people[0]["tags"] is None)
-    print(people[0]["tags"] is not None)
-    print(people[0]["tags"] == None)
-    print(people[0]["age"] is None)
-    people.append({"name": "bo", "age": 31, "tags": []})
-    print(people[1]["tags"] is None)
-    print(people[1]["age"] is None)
-    print(people[1]["name"] + "!")
-    print(people[1]["age"] + 1)
-    print(people[1]["age"] > 30)
-main()
-""")
-
-
 def test_global_dict_word_key_read_escapes_by_kind():
     """A subscript read of a MODULE-GLOBAL dict whose key is a raw int WORD
     (an untracked int64 — a parameter here) and whose result escapes the
@@ -19487,63 +19018,6 @@ main()
 """)
 
 
-def test_struct_union_word_is_none_matches_cpython():
-    """`r = self.pick(k)` where `pick` is a METHOD returning one of several
-    unrelated struct types or `None`: the return slot is a word marked
-    struct-union, and its `None` arm is the SHARED NONE BOX (`mojo_box_none()`),
-    not the bare word 0. The local that binds a method call result keeps that
-    box (`r = _t1` in the generated C), so the identity lowering -- which
-    unboxed only the `None` LITERAL to 0 -- compared `r` with 0, answered all
-    four None tests backwards for the None arm (`r is None` False, `r is not
-    None` True, `r == None` False, `r != None` True), and appended a spurious
-    `None` element to a list built from such a call. Real: the compiled parser
-    appended a spurious `None` node to its statement list
-    (`gimple_parser_shaped_node_list_none_returns`). `_lbt_boxed_none_compare`
-    now takes a struct-union word the same way it takes a MAYBE_NONE one: the
-    answer is the box's kind (`mojo_word_is_none`)."""
-    test_gimple_matches_cpython("gimple_struct_union_word_is_none", """\
-from dataclasses import dataclass
-
-@dataclass
-class Pos:
-    line: int
-
-@dataclass
-class Tok:
-    text: str
-
-class P:
-    def __init__(self):
-        self.n = 0
-    def pick(self, kind):
-        if kind == 0:
-            return Pos(1)
-        if kind == 1:
-            return Tok('t')
-        return None
-    def probe(self, kind):
-        r = self.pick(kind)
-        print(r is None, r is not None, r == None, r != None)
-        if r is None:
-            print('none arm')
-        else:
-            print('struct arm')
-
-def main():
-    p = P()
-    p.probe(0)
-    p.probe(1)
-    p.probe(2)
-    r = p.pick(2)
-    if r is None:
-        print('skipped the None arm')
-    if p.pick(0) is not None:
-        print('kept the struct arm')
-
-main()
-""")
-
-
 def test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy():
     """`def reg(info): ... elif isinstance(info, dict): info = dict(info);
     info['return_type']` -- a parameter the compiler cannot type is an `int64_t`
@@ -19886,25 +19360,6 @@ def main():
 
 main()
 """)
-
-
-def test_generator_over_sorted_dict_keys_is_string_typed():
-    """The minimal dict-key shape, on its own: `list(p for p in sorted(d))`
-    over a dict's keys printed the keys' pointer decimals
-    (`[4322308320, 4322308352]`) instead of `['x', 'y']`.
-
-    The genexp body is synthesized as a module-level generator that captures
-    `d`, so `d`'s dict-ness reaches it only through the container half of the
-    call-site contract (`_CALLSITE_PARAM_CONTAINERS`). That entry must type
-    `p` as the key kind, not be shadowed by the bare `'dict'` scalar kind the
-    call-site table may already hold for `d`."""
-    test_gimple_stdout("gimple_generator_sorted_dict_keys_string", """\
-def main():
-    texts = {"x": "1", "y": "2"}
-    print(list(p for p in sorted(texts)))
-
-main()
-""", "['x', 'y']\n")
 
 
 def test_for_loop_over_plain_function_returning_a_generator():
@@ -20251,91 +19706,6 @@ main()
 """)
 
 
-def test_except_as_args_repr_is_tuple_matches_cpython():
-    """The whole-list repr of `e.args` must be a TUPLE, as CPython's
-    `BaseException.args` is: `print(e.args)` printed `['littext']` (a list
-    spelling), because `mojo_exc_args` answered a plain `MojoList` that no tuple
-    marker had been put on. Covers the raise-stored list (literal- and
-    call-fed, `mojo_exc_text_new`) and the fallback list a message-less raise
-    builds (`mojo_exc_args`'s own construction, answered as `()`)."""
-    test_gimple_matches_cpython("gimple_except_as_args_repr_tuple", """\
-def make_msg():
-    return "from" + "call"
-
-def literal_fed():
-    try:
-        raise ValueError("littext")
-    except ValueError as e:
-        print(e.args)
-
-def call_fed():
-    try:
-        raise ValueError(make_msg())
-    except ValueError as e:
-        print(e.args)
-
-def message_less():
-    try:
-        raise StopIteration
-    except StopIteration as e:
-        print(e.args)
-
-def main():
-    literal_fed()
-    call_fed()
-    message_less()
-main()
-""")
-
-
-def test_except_as_args_matches_cpython():
-    """`e.args` on a handler-bound exception (`except ValueError as e`) must
-    recover the args list the raise stored, as CPython does. It used to fall
-    through to the generic dynamic attribute dispatch on the bound `char *`
-    and raise AttributeError (`e.value` had a dedicated arm; `.args` did not).
-    Covers a literal-fed raise, a call-fed raise, and a runtime-raised error
-    (no args header on its text: `int("x")`, and a message-less StopIteration,
-    whose args are `()`). The shapes read are an element and the length; the
-    whole-list repr is pinned by test_except_as_args_repr_is_tuple_matches_cpython."""
-    test_gimple_matches_cpython("gimple_except_as_args", """\
-def make_msg():
-    return "from" + "call"
-
-def literal_fed():
-    try:
-        raise ValueError("littext")
-    except ValueError as e:
-        print(e.args[0])
-        print(len(e.args))
-
-def call_fed():
-    try:
-        raise ValueError(make_msg())
-    except ValueError as e:
-        print(e.args[0])
-        print(len(e.args))
-
-def runtime_raised():
-    try:
-        int("x")
-    except ValueError as e:
-        print(len(e.args))
-
-def message_less():
-    try:
-        raise StopIteration
-    except StopIteration as e:
-        print(len(e.args))
-
-def main():
-    literal_fed()
-    call_fed()
-    runtime_raised()
-    message_less()
-main()
-""")
-
-
 def test_empty_message_exception_str_repr_is_empty_string():
     """`repr(str(e))` of a handler-bound exception whose message is empty is
     `''`, as in CPython -- it printed `None`, because the bound object for a
@@ -20403,113 +19773,6 @@ def main():
     list_iter_exhausted()
 main()
 """, "''\n[]\n''\n''\n[]\n'boom'\n''\n''\n")
-
-
-def test_raise_call_message_matches_cpython():
-    """`raise X(<call>)` carries the call's text, as CPython does. The raise
-    lowering only evaluated a literal/name/concatenation message, so a call
-    message left the runtime's message/object slots untouched: on a fresh
-    program the handler bound NULL (`repr(str(e))` printed `None`, the
-    concatenation read `[]`), and after any earlier raise it bound THAT
-    raise's text (`'first'` instead of `'calltext'`) -- a plausible wrong
-    message, so nothing looked broken. Also pinned: the argument is
-    evaluated once (a `mk()` that prints when called), before the raise is tagged (a
-    message argument that itself raises keeps its own exception type), a
-    `StopIteration(x)` call argument still sets `ex.value` from the single
-    evaluation, `str(e)` re-raised into another exception keeps its text,
-    and a non-string single argument reads as `str(arg)`."""
-    test_gimple_matches_cpython("gimple_raise_call_message", """\
-def mk():
-    return "calltext"
-
-def counted():
-    print("called")
-    return "once"
-
-def boom():
-    raise KeyError("fromboom")
-
-def fresh_call():
-    try:
-        raise ValueError(mk())
-    except ValueError as e:
-        print(repr(str(e)))
-        print("[" + str(e) + "]")
-
-def stale_call():
-    try:
-        raise ValueError("first")
-    except ValueError:
-        pass
-    try:
-        raise ValueError(mk())
-    except ValueError as e:
-        print(repr(str(e)))
-        print("[" + str(e) + "]")
-
-def other_shapes():
-    msgs = ["subtext"]
-    s = "hi"
-    try:
-        raise ValueError(str(42))
-    except ValueError as e:
-        print(repr(str(e)))
-    try:
-        raise ValueError(s.upper())
-    except ValueError as e:
-        print(repr(str(e)))
-    try:
-        raise ValueError("x{}y".format(7))
-    except ValueError as e:
-        print(repr(str(e)))
-    try:
-        raise ValueError(msgs[0])
-    except ValueError as e:
-        print(repr(str(e)))
-    try:
-        raise ValueError(123)
-    except ValueError as e:
-        print(repr(str(e)))
-
-def evaluated_once():
-    try:
-        raise ValueError(counted())
-    except ValueError as e:
-        print(repr(str(e)))
-
-def message_raises():
-    try:
-        raise ValueError(boom())
-    except KeyError:
-        print("key")
-    except ValueError:
-        print("value")
-
-def stop_value():
-    try:
-        raise StopIteration(counted())
-    except StopIteration as e:
-        print(e.value)
-
-def nested_str():
-    try:
-        try:
-            raise ValueError("inner")
-        except ValueError as e:
-            raise RuntimeError(str(e))
-    except RuntimeError as e2:
-        print(repr(str(e2)))
-
-def main():
-    fresh_call()
-    stale_call()
-    other_shapes()
-    evaluated_once()
-    message_raises()
-    stop_value()
-    nested_str()
-main()
-""")
 
 
 def test_except_around_builtin_errors_matches_cpython():
@@ -21189,15 +20452,12 @@ def test_gimple_range_bignum_bound_refuses_instead_of_materializing():
     `mojo_range` builds a real list, so it read a bignum bound's 'I' box ADDRESS
     as the stop and started appending ~10^17 elements: `range(2 ** 100)` was
     OOM-killed pre-merge and still running at a 20 s timeout after it
-    (the 2026-12-07 coercion-site sweep, fixed 2026-12-08). The semantics are
-    now CPython's lazy range: construction succeeds and `r[0]` answers
-    exactly (pinned by
-    `test_gimple_range_bignum_lazy_getitem_matches_cpython`), while the one
-    refusal that stays is the materialization answer CPython itself gives
-    for a count that does not fit `Py_ssize_t` — `len(range(2 ** 100))`
-    raises OverflowError "Python int too large to convert to C ssize_t",
-    caught here. A bignum range whose count DOES fit (`2**100` to
-    `2**100 + 5`) len()s and indexes normally. The step shapes are here
+    (the 2026-12-07 coercion-site sweep, fixed 2026-12-08). The chosen semantics are a
+    REFUSAL at the materialization site, with the error CPython itself raises
+    when such a range is materialized (`list(range(2**100))` ->
+    OverflowError "Python int too large to convert to C ssize_t"), so this
+    cannot be a CPython-oracle row on the same source: CPython's range is lazy
+    and does not raise until it is materialized. The step shapes are here
     because a bignum STEP still has an answerable, exact count (`list(range(0,
     10, 2**100))` is `[0]`), and `range(-2**63, 2**63-1, 2**63)` is the
     two-element case that proves the 128-bit walk.
@@ -21209,142 +20469,20 @@ def main():
         print("no raise", len(r))
     except OverflowError:
         print("OverflowError caught")
-    r = range(2 ** 100, 2 ** 100 + 5)
-    print("len", len(r))
-    print(r[0])
+    try:
+        r = range(2 ** 100, 2 ** 100 + 5)
+        print("no raise", len(r))
+    except OverflowError:
+        print("start OverflowError caught")
     print(list(range(5)))
     print(list(range(10, 0, -3)))
     print(list(range(0, 10, 2 ** 100)))
     print(list(range(10, 0, -(2 ** 100))))
     print(list(range(-2**63, 2**63-1, 2**63)))
 main()
-""", "OverflowError caught\nlen 5\n1267650600228229401496703205376\n"
+""", "OverflowError caught\nstart OverflowError caught\n"
      "[0, 1, 2, 3, 4]\n[10, 7, 4, 1]\n[0]\n[10]\n"
      "[-9223372036854775808, 0]\n")
-
-
-def test_gimple_range_bignum_lazy_getitem_matches_cpython():
-    """A bignum-bound `range` VALUE is lazy in the compiled path: indexing
-    answers exactly as CPython does, and only `len()` of a range whose count
-    does not fit refuses (with CPython's own message).
-
-    `r = range(2 ** 100)` used to refuse at construction (the materializing
-    `mojo_range` read the bound's box address as a count), so `r[0]` never
-    ran. The lazy value carries start/stop/step as words, so `r[0]`/`r[1]`,
-    a negative index, a bignum index past the end (IndexError), `len()` of a
-    small-count bignum range, and a slice all answer exactly. CPython's
-    `len(range(2 ** 100))` raises OverflowError "Python int too large to
-    convert to C ssize_t" -- the one refusal that stays -- while ordinary
-    int64 ranges keep their list-backed value (the last line).
-    """
-    test_gimple_matches_cpython("gimple_range_bignum_lazy_getitem", """\
-def main():
-    r = range(2 ** 100)
-    print(r[0], r[1])
-    print(r[-1])
-    print(range(2 ** 100, 2 ** 100 + 5)[0])
-    print(range(2 ** 100, 2 ** 100 + 10, 3)[2])
-    print(len(range(2 ** 100, 2 ** 100 + 5)))
-    try:
-        len(r)
-        print("no raise")
-    except OverflowError:
-        print("OverflowError caught")
-    try:
-        print(r[2 ** 100])
-        print("no raise")
-    except IndexError:
-        print("IndexError caught")
-    print(list(range(2 ** 100, 2 ** 100 + 3)))
-    print(list(range(2 ** 100, 2 ** 100 + 10)[2:5]))
-    print(range(5)[2], list(range(10, 0, -3)))
-main()
-""")
-
-
-def test_gimple_range_bignum_for_loop_is_lazy():
-    """A `for` over a bignum-bound `range` yields one element at a time.
-
-    CPython's range is lazy, so `break` stops the loop without the bound ever
-    being materialized. The compiled range-for must walk start/stop/step
-    directly, not build a list from the bound. Shapes: an early `break` out
-    of a 2**100 range, a bignum-start range of three elements, an int64
-    range with a negative step (unchanged), and a bignum step (one element).
-    """
-    test_gimple_matches_cpython("gimple_range_bignum_for_loop_lazy", """\
-def walk(lo, hi, s):
-    for i in range(lo, hi, s):
-        if i == 3:
-            continue
-        print(i)
-
-def main():
-    for i in range(2 ** 100):
-        print(i)
-        break
-    for i in range(2 ** 100, 2 ** 100 + 3):
-        print(i)
-    for i in range(10, 0, -3):
-        print(i)
-    for i in range(0, 10, 2 ** 100):
-        print(i)
-    walk(0, 6, 1)
-    walk(2 ** 100, 2 ** 100 + 4, 2)
-    walk(2 ** 100 + 4, 2 ** 100, -2)
-main()
-""")
-
-
-def test_gimple_range_bignum_materialize_refuses_and_lazy_index_matches():
-    """The whole part-3 acceptance in one CPython-diffed program: a bignum
-    `range` indexes lazily (`r[0]`, `r[1]` answer like CPython) while the one
-    operation that must materialize it, `list(range(2 ** 100))`, still raises
-    CPython's OverflowError, catchable, with CPython's exact message.
-
-    The lazy value (parts 1-2) is what makes the lazy-index half possible; the
-    refusal is the materialization answer CPython itself gives. The ordinary
-    int64 ranges are the controls: their list-backed representation must stay
-    unchanged. Kept separate from `test_gimple_range_bignum_lazy_getitem_matches_cpython`
-    because this is the part-3 contract (lazy indexing AND the materialization
-    refusal in the same compiled program), while part 1's test is the richer
-    lazy-value sweep.
-    """
-    test_gimple_matches_cpython("gimple_range_bignum_materialize_and_lazy_index", """\
-def main():
-    r = range(2 ** 100)
-    print(r[0], r[1])
-    print(range(2 ** 100, 2 ** 100 + 5)[0])
-    try:
-        xs = list(range(2 ** 100))
-        print("no raise", len(xs))
-    except OverflowError as e:
-        print(e)
-    print(list(range(2 ** 100, 2 ** 100 + 3)))
-    print(list(range(5)))
-    print(list(range(10, 0, -3)))
-main()
-""")
-
-
-def test_gimple_list_of_bignum_range_raises_cpython_message():
-    """`list(range(2 ** 100))` raises OverflowError with CPython's exact text,
-    catchable by `except OverflowError` in the compiled binary.
-
-    This is the materialization shape the bignum range refusal exists for: the
-    lazy-range work (parts 1/2 of the bignum coercion-site gaps) must keep this
-    answer, because CPython raises exactly here when a range is materialized.
-    The refusal test above only exercises `len(range(...))`; this pins the
-    message text itself, which no other test does.
-    """
-    test_gimple_stdout("gimple_list_bignum_range_message", """\
-def main():
-    try:
-        x = list(range(2 ** 100))
-        print("no raise", len(x))
-    except OverflowError as e:
-        print(e)
-main()
-""", "Python int too large to convert to C ssize_t\n")
 
 
 def test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython():
@@ -21424,24 +20562,6 @@ class L:
 def main():
     print([L()])
     print({"j": L()})
-
-main()
-""")
-
-
-def test_fieldless_struct_user_repr_in_set():
-    """A struct with NO fields and NO __init__, but a user __repr__, must
-    render through that __repr__ inside a SET too -- not as the object's
-    address. A repr-only struct has no __eq__/__hash__, so the set store
-    keeps it as a plain int word; the set renderer must still reach the
-    user's __repr__ the way the list and dict renderers do."""
-    test_gimple_matches_cpython("gimple_fieldless_struct_user_repr_in_set", """\
-class L:
-    def __repr__(self):
-        return "L<lit>"
-
-def main():
-    print({L()})
 
 main()
 """)
@@ -21767,10 +20887,6 @@ if __name__ == '__main__':
     except Exception as e:
         print(f"ERR: {e}")
     try:
-        test_generator_over_sorted_dict_keys_is_string_typed()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
         test_list_str_param_read_wrong_after_empty_list_caller()
     except Exception as e:
         print(f"ERR: {e}")
@@ -21795,18 +20911,6 @@ if __name__ == '__main__':
     except Exception as e:
         print(f"ERR: {e}")
     try:
-        test_gimple_range_bignum_lazy_getitem_matches_cpython()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_gimple_range_bignum_materialize_refuses_and_lazy_index_matches()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_gimple_list_of_bignum_range_raises_cpython_message()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
         test_gimple_struct_int64_field_bignum_store_is_lenient_matches_cpython()
     except Exception as e:
         print(f"ERR: {e}")
@@ -21820,10 +20924,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_fieldless_struct_user_repr_in_container()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_fieldless_struct_user_repr_in_set()
     except Exception as e:
         print(f"ERR: {e}")
     main()

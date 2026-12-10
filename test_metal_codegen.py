@@ -827,49 +827,6 @@ int main(void) {
 '''
 
 
-def _c_string_literal_value(ci: str, name: str) -> str:
-    """The text a C ``static const char *<name> = "..." "...";`` literal holds.
-
-    The emitter chunks long literals into adjacent C string pieces, so the
-    pieces are joined and then unescaped the way a C compiler would."""
-    m = re.search(re.escape(name) + r' =\s*((?:"(?:[^"\\]|\\.)*"\s*)+);', ci)
-    if m is None:
-        raise AssertionError(f'no string literal {name} in the generated .ci')
-    pieces = re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))
-    return ''.join(pieces).encode('latin-1').decode('unicode_escape')
-
-
-class TestNvidiaDeviceSidecarEmission(unittest.TestCase):
-    """`--gpu-target nvidia` puts PTX, not MSL, in the device sidecar.
-
-    The sidecar wraps whatever the module's device loop produced, so the loop
-    must pick the PTX emitter for the NVIDIA target. Before the fix it called
-    the Metal emitter unconditionally and the NVIDIA sidecar carried MSL text.
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        cls.ci = gctypes.compile_to_gimple(KERNEL_AND_CALLER, False,
-                                            'sidecar_nvidia.py', True, 'nvidia')
-
-    def test_ptx_is_embedded_as_the_device_source(self):
-        self.assertIn('_mg_ptx_source', self.ci)
-        self.assertNotIn('_mg_msl_source', self.ci)
-
-    def test_embedded_text_is_ptx_for_the_kernel_not_msl(self):
-        ptx = _c_string_literal_value(self.ci, '_mg_ptx_source')
-        self.assertIn('.target sm_', ptx)
-        self.assertIn('.entry vec_add(', ptx)
-        self.assertNotIn('metal_stdlib', ptx)
-        self.assertNotIn('kernel void', ptx)
-
-    def test_metal_target_still_embeds_msl(self):
-        ci = gctypes.compile_to_gimple(KERNEL_AND_CALLER, False,
-                                       'sidecar_metal.py', True, 'metal')
-        self.assertIn('_mg_msl_source', ci)
-        self.assertNotIn('_mg_ptx_source', ci)
-
-
 @unittest.skipUnless(sys.platform == 'darwin', 'Metal is macOS-only')
 class TestSidecarDispatchesOnRealGpu(unittest.TestCase):
     """Python -> MSL -> C string -> real Metal compiler -> real GPU, through

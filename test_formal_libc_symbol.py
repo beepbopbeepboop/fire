@@ -176,62 +176,127 @@ def records(text):
 
 
 def linked_dylibs(image_path):
-    """The dylib paths `image_path` links, in LC_LOAD_DYLIB order, as dyld opens them.
+    """The install names in `image_path`'s LC_LOAD_DYLIB commands.
 
     Needed because the image that makes the C call is not always the
     executable: `from os._syscalls import readdir` puts the call inside that
     MODULE's dylib, and the executable binds only `printf` and the module's
     mangled exports. Reading the wrong image's bind stream would assert nothing
     about `readdir` at all.
-
-    The LC_LOAD_DYLIB names are install names, and the formal ones are
-    `@rpath/<leaf>`: a name, not a file. They are expanded through the image's
-    own LC_RPATH entries by `macho_linker.expand_install_name`, the one reader
-    of those commands, so `bind_symbols` is handed the path dyld would open.
     """
     with open(image_path, "rb") as f:
         data = f.read()
     if struct.unpack_from("<I", data, 0)[0] != 0xFEEDFACF:
         raise ValueError(f"{image_path} is not a 64-bit Mach-O")
-    sys.path.insert(0, HERE)
-    from formal import macho_linker as ML
-    rpaths = ML.load_rpaths(data)
-    return [ML.expand_install_name(n, rpaths) for n in ML.load_dylib_names(data)]
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    off, names = 32, []
+    for _ in range(ncmds):
+        cmd, cmdsize, nameoff = struct.unpack_from("<III", data, off)
+        if cmd == 0x0C:                        # LC_LOAD_DYLIB
+            stop = data.index(b"\0", off + nameoff)
+            names.append(data[off + nameoff:stop].decode())
+        off += cmdsize
+    return names
 
 
-# ── the dyld import table, read back out of a built image ──────────────────
+# ── the dyld bind stream, read back out of a built image ───────────────────
+
+BIND_OPCODE_MASK = 0xF0
+BIND_IMMEDIATE_MASK = 0x0F
+BIND_OPCODE_DONE = 0x00
+BIND_OPCODE_SET_DYLIB_ORDINAL_IMM = 0x10
+BIND_OPCODE_SET_DYLIB_SPECIAL_IMM = 0x30
+BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM = 0x40
+BIND_OPCODE_SET_TYPE_IMM = 0x50
+BIND_OPCODE_SET_ADDEND_SLEB = 0x60
+BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB = 0x70
+BIND_OPCODE_ADD_ADDR_ULEB = 0x80
+BIND_OPCODE_DO_BIND = 0x90
+BIND_OPCODE_DO_BIND_ADD_ADDR_ULEB = 0xA0
+BIND_OPCODE_DO_BIND_ADD_ADDR_IMM_SCALED = 0xB0
+BIND_OPCODE_DO_BIND_ULEB_TIMES_SKIPPING_ULEB = 0xC0
+
 
 def bind_symbols(image_path):
-    """The C symbol names in `image_path`'s import table, in table order.
+    """The C symbol names in `image_path`'s classic dyld bind stream.
 
     Read out of the IMAGE rather than asked of the codegen, because the claim
     under test is about what the loader will look up: `formal/macho_linker.py`
-    writes the names into the LC_DYLD_CHAINED_FIXUPS imports table and dyld
-    prepends the Mach-O underscore when it resolves them, so this list is one
-    step from the `dlsym` that decides whether the image runs at all.
+    writes the names into the `LC_DYLD_INFO_ONLY` bind stream and dyld prepends
+    the Mach-O underscore when it resolves them, so this list is one step from
+    the `dlsym` that decides whether the image runs at all.
 
-    Decoded by `macho_linker.chained_imports`, the one definition of that
-    layout (the writer's and the reader's), rather than a third decoder here.
-    An image with no chained fixups yields []: its checks then report that it
-    binds none of the names they expect, which is a failure, not a skip.
+    A `ValueError` on an opcode this decoder does not implement, rather than a
+    skip: a linker that grew a new opcode would otherwise make this group
+    silently check less than it says it checks.
     """
     with open(image_path, "rb") as f:
         data = f.read()
     if struct.unpack_from("<I", data, 0)[0] != 0xFEEDFACF:
         raise ValueError(f"{image_path} is not a 64-bit Mach-O")
-    sys.path.insert(0, HERE)
-    from formal.macho_linker import chained_imports
+    ncmds = struct.unpack_from("<I", data, 16)[0]
+    off, bind_off, bind_size = 32, None, None
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmd == 0x80000022:                  # LC_DYLD_INFO_ONLY
+            bind_off, bind_size = struct.unpack_from("<II", data, off + 16)
+            break
+        off += cmdsize
+    if bind_off is None:
+        raise ValueError(f"{image_path} carries no LC_DYLD_INFO_ONLY, so it "
+                         f"binds nothing by a bind stream")
     names = []
-    for _ordinal, name in chained_imports(data):
-        # The table carries the Mach-O export name, which is the C name with
-        # dyld's one leading underscore (`macho_linker.macho_export_name`).
-        # The expectations below are C names, so that underscore is removed
-        # here, once, and a name without it is refused rather than compared.
-        if not name.startswith("_"):
-            raise ValueError(f"{image_path} imports {name!r}, which lacks the "
-                             f"Mach-O leading underscore")
-        names.append(name[1:])
+    i, end = bind_off, bind_off + bind_size
+    while i < end:
+        op = data[i]
+        i += 1
+        opcode, imm = op & BIND_OPCODE_MASK, op & BIND_IMMEDIATE_MASK
+        if opcode in (BIND_OPCODE_SET_DYLIB_ORDINAL_IMM,
+                      BIND_OPCODE_SET_DYLIB_SPECIAL_IMM,
+                      BIND_OPCODE_SET_TYPE_IMM):
+            continue                            # one byte, already consumed
+        if opcode == BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM:
+            i += 1                              # the trailing FLAGS byte
+            stop = data.index(b"\0", i)
+            names.append(data[i:stop].decode())
+            i = stop + 1
+            continue
+        if opcode in (BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB,
+                      BIND_OPCODE_ADD_ADDR_ULEB,
+                      BIND_OPCODE_DO_BIND_ADD_ADDR_ULEB):
+            i = _uleb_end(data, i)
+            continue
+        if opcode == BIND_OPCODE_SET_ADDEND_SLEB:
+            i = _sleb_end(data, i)
+            continue
+        if opcode in (BIND_OPCODE_DO_BIND, BIND_OPCODE_DONE):
+            continue
+        if opcode == BIND_OPCODE_DO_BIND_ADD_ADDR_IMM_SCALED:
+            i += 2
+            continue
+        if opcode == BIND_OPCODE_DO_BIND_ULEB_TIMES_SKIPPING_ULEB:
+            i = _uleb_end(data, i)
+            i = _uleb_end(data, i)
+            continue
+        raise ValueError(f"{image_path}: bind opcode 0x{op:02x} at "
+                         f"{i - 1} is not one this decoder implements")
     return names
+
+
+def _uleb_end(data, i):
+    while True:
+        byte = data[i]
+        i += 1
+        if not byte & 0x80:
+            return i
+
+
+def _sleb_end(data, i):
+    while True:
+        byte = data[i]
+        i += 1
+        if not byte & 0x80:
+            return i
 
 
 # ── 1. `table`: the decision, as a function ────────────────────────────────
