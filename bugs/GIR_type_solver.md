@@ -586,3 +586,10 @@ until then each stage has its own acceptance, in order:
     do not decide it (`FnSummary.none_shape`, `Solution.ret_ctype`,
     `lower.none_ret_ctype`; pinned by `test_tsolve.py::NoneReturnShapes` and
     `test_import_cycle_sigs.py`'s fourth case).
+
+### 2026-12-10
+`mojo/tsolve/*` now compiles module by module like the rest of the closure (see
+`bugs/hard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-10). The `AttributeError: key`
+crash in the self-hosted binary is believed to come from importers not knowing `STy`'s fields;
+`py_class_init_fields` now gives them the layout. Not re-run in a built binary yet. S3 erased rows and
+S4-S6 unchanged.
