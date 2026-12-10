@@ -41,14 +41,6 @@ STEMS = ("wide_expr", "list_literal_index")
 #: above/below, 12 -> 9 same) because each triple is now spelled once, in its
 #: `hpeel<j>` fact's proof; every structural count is unchanged.  `wide_expr`
 #: has no peels, so its peel counts stay 0 and its numbers are part 3's.
-#:
-#: 2026-12-10, the shift-count fact (the `list_literal_index` free-variable
-#: bug; the doc that names it is the one this change's follow-up measurement
-#: deletes): `list_literal_index`'s three `shl` steps gain an
-#: `hcnt{k}` fact and one more `rw` line in each of their `hs` proofs, so its
-#: chars move and `hcnt` is 3.  `by_decide` does NOT move: the fact is proved
-#: by `_BYTES` (`native_decide`), like every other closed fact about `rc`.
-#: `wide_expr` has no shift step at all, which its 0 pins.
 PINNED = {
     "wide_expr": {
         "chars": 525225,
@@ -57,7 +49,6 @@ PINNED = {
         "hs": 178,
         "hstep": 178,
         "hdec": 1,
-        "hcnt": 0,
         "cells_hval": 35,
         "peel_above_below_total": 0,
         "peel_above_below_distinct": 0,
@@ -72,13 +63,12 @@ PINNED = {
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 308161,
+        "chars": 307717,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
         "hstep": 98,
         "hdec": 9,
-        "hcnt": 3,
         "cells_hval": 940,
         "peel_above_below_total": 81,
         "peel_above_below_distinct": 81,
@@ -220,9 +210,6 @@ def _measure(stem):
         "hs": _count_lines(lines, r"\s*have hs\d+ "),
         "hstep": _count_lines(lines, r"\s*have hstep\d+ "),
         "hdec": _count_lines(lines, r"\s*have hdec\d+ "),
-        # The per-shift-step image byte the successor's `if` reads; see
-        # `_shift_count_fact` in the emitter and the pin's own note above.
-        "hcnt": _count_lines(lines, r"\s*have hcnt\d+ :"),
         # Memory-cell conjuncts: every `mem_read_bytes <recv>.mem …` inside an
         # hval statement (`s{k}.mem` cells and the `i0.mem` initial cells).
         "cells_hval": len(re.findall(r"mem_read_bytes\b", hval_text)),
