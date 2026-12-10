@@ -73,7 +73,7 @@ from mojo.middle.exprtypes import module_qualifier
 # again through `sys.modules[__name__]`, which the compiled compiler has no
 # `modules` attribute for: every compile in the self-hosted binary died with
 # `AttributeError: modules` before emitting anything.
-from mojo.middle.literal_bindings import binding_index, scope_index, unique_literal_value
+from mojo.middle.literal_bindings import binding_index, scope_index, scoped_calls, unique_literal_value
 _ENV = 'MOJO_CORO'
 _MODE = 'stackswitch'
 _OLD_MODE = 'cpp'
@@ -227,6 +227,13 @@ _SCALARISH = {'Int', 'Int64', 'Int32', 'Bool', 'String', 'StringLiteral', '', No
 
 _FLOAT_ANNS  = {'Float64', 'Float32', 'Float16', 'Float', 'float', 'Float64Literal'}
 _STRING_ANNS = {'String', 'StringLiteral', 'StringSlice', 'str'}
+# The spellings that SAY bool, for the moved-generator capture evidence in
+# `_is_bool_capture` alone. This set does not change `_ann_kind`'s policy
+# below (`bool` annotations stay kind 'i' there -- see the comment at
+# `_INT_ANNS`): it answers a different question, which annotation the moved
+# generator's leading capture parameter should carry so the backend's
+# `_param_ctype` declares it `_Bool` and `print` renders True/False.
+_BOOL_ANNS = {'Bool', 'bool'}
 _INT_ANNS    = {'Int', 'Int64', 'Int32', 'Int16', 'Int8', 'UInt', 'UInt64', 'UInt32',
                 'Bool', 'int', 'bool'}
 
@@ -7815,6 +7822,183 @@ def _is_str_capture(name: str, outer, outer_idx: dict) -> bool:
     return isinstance(val, N.StringLiteral) and not val.is_bytes
 
 
+def _ann_is_bool(ann) -> bool:
+    """Does this annotation SPELL bool (`bool` / `Bool`, as a bare string or
+    as a type node carrying that name)? The capture-evidence counterpart of
+    `_pa in _STRING_ANNS` in `_is_str_capture`, widened for the local-binder
+    arm where an annotation may still be a node (see `_ann_kind`)."""
+    if isinstance(ann, str):
+        return ann in _BOOL_ANNS
+    return getattr(ann, 'name', None) in _BOOL_ANNS
+
+
+def _provably_bool_expr(expr, enc, mod_index, enc_idx_cache) -> bool:
+    """Is `expr` syntactically guaranteed to evaluate to a bool (not merely
+    to a 0/1 int)? The evidence `_bool_param_callsites` accepts for one
+    argument passed to an unannotated parameter:
+
+      * a `True`/`False` literal, a comparison (`a == b`, ...), a `not x` --
+        the shapes whose Python result TYPE is bool by syntax, the same
+        ones `_literal_kind`/`_yield_kind` score 'b';
+      * a `bool(x)` / `Bool(x)` constructor call, which normalises any
+        argument to 0/1 (`_NUMERIC_CTORS` scores it 'b' too);
+      * a bare name whose ONE binder in its enclosing scope (`enc`, or the
+        module when `enc` is None) is a bool literal, or which is `enc`'s
+        own `bool`-annotated parameter with no second binder -- the
+        single-binder rule of `literal_bindings`, which is also what keeps
+        a rebind (`x = 5` after `x: bool`) from counting.
+
+    Anything else (a call result, a parameter of unknown annotation, a
+    name with two binders) is not evidence, and the caller keeps the
+    `object` capture it had."""
+    if isinstance(expr, N.BoolLiteral):
+        return True
+    if isinstance(expr, N.UnaryOp) and expr.op == 'not':
+        return True
+    if isinstance(expr, N.BinaryOp) and expr.op in _YIELD_CMP_OPS:
+        return True
+    if (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
+            and expr.func.name in ('bool', 'Bool')):
+        return True
+    if not isinstance(expr, N.IdentExpr):
+        return False
+    if enc is not None:
+        _idx = enc_idx_cache.get(id(enc))
+        if _idx is None:
+            _idx = scope_index(enc)
+            enc_idx_cache[id(enc)] = _idx
+        if len(_idx.get(expr.name, [])) == 1 and _idx[expr.name][0] is enc:
+            for _pn, _pa in enc.params:
+                if _pn.lstrip('*') == expr.name:
+                    return _ann_is_bool(_pa)
+            return False
+        _val = unique_literal_value(expr.name, _idx, mod_index)
+        return isinstance(_val, N.BoolLiteral)
+    _val = unique_literal_value(expr.name, {}, mod_index)
+    return isinstance(_val, N.BoolLiteral)
+
+
+def _callsite_arg_expr(node, pname: str, pi: int, outer):
+    """The expression `node` (a call to `outer`) passes for the parameter at
+    position `pi` named `pname`, or None when this call site cannot say:
+    a `*` spread reaches the position, a `**` spread stands where a keyword
+    would, or the argument is omitted and the parameter has no default.
+    An omitted argument WITH a default answers the default expression --
+    that is the value the callee receives. Mirrors the hole rules
+    `_scan_callsite_param_kinds` applies to the same spreads."""
+    _kw_expr = None
+    _kw_spread = False
+    for _kn, _kv in getattr(node, 'kwargs', []) or []:
+        if _kn == pname:
+            _kw_expr = _kv
+        elif _kn in ('*', '**'):
+            _kw_spread = True
+    _pos = []
+    _star_at = None
+    for _a in node.args or []:
+        if isinstance(_a, N.UnaryOp) and _a.op == '*':
+            _star_at = len(_pos)
+            break
+        if isinstance(_a, N.UnaryOp) and _a.op == '**':
+            _kw_spread = True
+            continue
+        _pos.append(_a)
+    if _kw_expr is not None:
+        return _kw_expr
+    if _kw_spread:
+        return None
+    if pi < len(_pos):
+        return _pos[pi]
+    if _star_at is not None:
+        return None
+    _defaults = getattr(outer, 'param_defaults', None) or {}
+    if pname in _defaults:
+        return _defaults[pname]
+    return None
+
+
+def _bool_param_callsites(outer, sources, names) -> set:
+    """The subset of the unannotated parameter `names` of `outer` for which
+    EVERY call to `outer` visible in `sources` (this module's statements
+    plus the import-closure statements `lower` was handed) passes a
+    provably-bool argument (`_provably_bool_expr`), with at least one such
+    call. A call through a spread, a call passing anything unprovable, or
+    no visible call at all disqualifies the name: an unseen caller could
+    still pass an int, and typing the capture `bool` would then render
+    that int as True/False. This is the same whole-module call-site
+    evidence `_scan_callsite_param_kinds` records into
+    `_PLAIN_CALLSITE_PARAM_KINDS` for ordinary defs -- recomputed here,
+    narrowly, because `_lower_escaping_generators` runs BEFORE that scan
+    populates the registry (and the registry at this point holds the
+    PREVIOUS module's tables, never this one's)."""
+    positions = {}
+    for _i in range(len(outer.params)):
+        _pn = outer.params[_i][0]
+        if not _pn.startswith('*') and _pn.lstrip('*') in names:
+            positions[_pn.lstrip('*')] = _i
+    if not positions:
+        return set()
+    seen = set()
+    bad = set()
+    enc_idx_cache = {}
+    for _src in sources:
+        if not _src:
+            continue
+        mod_index = binding_index(_src)
+        for _call, _enc in scoped_calls(_src):
+            _fn = _call.func
+            _matches = (isinstance(_fn, N.IdentExpr) and _fn.name == outer.name) or \
+                (isinstance(_fn, N.MemberExpr) and _fn.member == outer.name)
+            if not _matches:
+                continue
+            for _nm, _pi in positions.items():
+                _e = _callsite_arg_expr(_call, _nm, _pi, outer)
+                if _e is None:
+                    bad.add(_nm)
+                else:
+                    seen.add(_nm)
+                    if not _provably_bool_expr(_e, _enc, mod_index, enc_idx_cache):
+                        bad.add(_nm)
+    return seen - bad
+
+
+def _is_bool_capture(name: str, outer, outer_idx: dict, param_bool_ok: set) -> bool:
+    """Is the enclosing name `name` a bool, so that a moved generator must
+    take it as a `bool` parameter? The bool twin of `_is_str_capture`:
+
+      * `outer`'s own `bool`-annotated parameter -- but only with its
+        parameter binder as the name's ONE binder in `outer` (`_lower_escaping_
+        generators` already refuses to move a generator when the name is
+        rebound after the `def`; a rebind BEFORE it could store a non-bool,
+        so it disqualifies here too);
+      * an unannotated parameter every visible call site of `outer` passes
+        a provably-bool value for (`param_bool_ok`, from
+        `_bool_param_callsites`) -- the `def outer(showtb): ... outer(False)`
+        repro, where the binder is the parameter and the bool-ness lives at
+        the call sites;
+      * a local whose ONE binder in `outer`'s scope is a bool literal
+        (`showtb = False`), or carries a `bool` annotation.
+
+    Typing such a capture `object` made the caller hand the moved body a
+    plain 0/1 int64 word, and `print` rendered it `0`/`1` -- a silently
+    wrong result at exit 0. Any other capture keeps the `object` parameter
+    it always had."""
+    for _pn, _pa in outer.params:
+        if _pn.lstrip('*') == name:
+            if len(outer_idx.get(name, [])) != 1:
+                return False
+            if _ann_is_bool(_pa):
+                return True
+            return name in param_bool_ok
+    val = unique_literal_value(name, outer_idx, {})
+    if isinstance(val, N.BoolLiteral):
+        return True
+    _sites = outer_idx.get(name, [])
+    if len(_sites) == 1:
+        return _ann_is_bool(getattr(_sites[0], 'type_ann', None))
+    return False
+
+
 def _evidently_int_name(name: str, body: list) -> bool:
     """Does `body` use `name` in a way only an integer supports: a `range(...)`
     argument, an operand of arithmetic / comparison with an integer literal, or
@@ -7884,7 +8068,7 @@ def _desugar_attr_tuple_assign(stmts: list) -> None:
                         _walk_ast_invalidate(n)
 
 
-def _lower_escaping_generators(stmts: list) -> None:
+def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
     """A SYNC generator defined inside a plain function or method that reads the
     enclosing scope and cannot stay nested -- it ESCAPES as a value
     (`def make(k): def gen(n): yield n * k; return gen`), or the stack-switch
@@ -7995,6 +8179,29 @@ def _lower_escaping_generators(stmts: list) -> None:
             caps = set(((_used | _fs) - _own) & _bound)
             allgens[inner.name] = {'node': inner, 'ix': ix, 'escapes': escapes,
                                    'caps': caps, 'own': _own}
+        # Bool evidence for this owner's captures, computed once (the
+        # call-site scan walks the whole module, so only when a capture is
+        # an unannotated parameter that could need it). `outer_idx` is
+        # computed here rather than at the typing loop below because the
+        # move decision itself needs it: a generator capturing a provably
+        # bool name must move even when the stack-switch hoist would take
+        # it, because the hoist boxes the capture through the i64 cell
+        # (`_BOX_SHIMS['i']`, the one home for int-or-bool) and the moved
+        # body's read of that cell is a plain int64_t -- `print(flag)`
+        # rendered `0`/`1`. The moved form instead hands the generator a
+        # `bool` parameter (see the capture typing below).
+        outer_idx = scope_index(outer)
+        _bool_needed = set()
+        for _nm2, _c2 in allgens.items():
+            for _cn2 in _c2['caps']:
+                for _pn2, _pa2 in outer.params:
+                    if (_pn2.lstrip('*') == _cn2 and not _pn2.startswith('*')
+                            and not _ann_is_bool(_pa2)
+                            and len(outer_idx.get(_cn2, [])) == 1):
+                        _bool_needed.add(_cn2)
+        _bool_param_ok = _bool_param_callsites(
+            outer, [stmts] + list(closure_stmts), _bool_needed) \
+            if _bool_needed else set()
         # Which of them move: every escaping one, and a non-escaping one the
         # stack-switch hoist does not take (`_hoist_nested_sync_generator`'s own
         # conditions) or that a moved generator calls.
@@ -8010,7 +8217,12 @@ def _lower_escaping_generators(stmts: list) -> None:
             a3 = (plan is not None and (plan or uses_self)
                   and not (uses_self and (_generator_result_escapes(outer, nm)
                                           or _calls_in_nested_defs(outer, inner))))
-            if not a3 and not (uses_self and _generator_result_escapes(outer, nm)):
+            _bool_cap = False
+            for _cn3 in c['caps']:
+                if _is_bool_capture(_cn3, outer, outer_idx, _bool_param_ok):
+                    _bool_cap = True
+                    break
+            if (_bool_cap or not a3) and not (uses_self and _generator_result_escapes(outer, nm)):
                 # (a generator handed OUT of the method while holding `self`
                 # would outlive the receiver: that stays refused)
                 cand[nm] = c
@@ -8107,7 +8319,6 @@ def _lower_escaping_generators(stmts: list) -> None:
         for st in outer.body:
             if not (isinstance(st, N.FunctionDef) and st.name in cand):
                 _direct_calls(st, False)
-        outer_idx = scope_index(outer)
         for nm, c in cand.items():
             inner = c['node']
             caps = c['caps']
@@ -8131,11 +8342,26 @@ def _lower_escaping_generators(stmts: list) -> None:
                         _sn.name = '__esc_self'
                 _walk_ast_invalidate(inner)
             gen_def.params = []
+            _bool_caps_for_def = set()
             for cn in caps:
                 # A method's `self` keeps its struct type: the moved generator
                 # reads the object's fields through it.
                 if cn == 'self' and owner_struct:
                     gen_def.params.append(('__esc_self', owner_struct))
+                elif _is_bool_capture(cn, outer, outer_idx, _bool_param_ok):
+                    # Before `_evidently_int_name`: syntactic bool evidence
+                    # is proof, where evidently-int is a guess from use --
+                    # and a `_Bool` parameter still promotes correctly in
+                    # the arithmetic that guess was protecting, exactly as
+                    # a Python bool does. The `bool` annotation types the
+                    # trampoline (and the C++ companion's parameter); the
+                    # evidence set hung on the def below is what tells
+                    # `_lower_one` this parameter's body local and yield
+                    # kind are 'b' even on the escaping shape, where no
+                    # direct call site remains for the call-site scan to
+                    # learn the kind from.
+                    gen_def.params.append((cn, 'bool'))
+                    _bool_caps_for_def.add(cn)
                 elif _evidently_int_name(cn, inner.body):
                     gen_def.params.append((cn, None))
                 elif _is_str_capture(cn, outer, outer_idx):
@@ -8143,6 +8369,8 @@ def _lower_escaping_generators(stmts: list) -> None:
                 else:
                     gen_def.params.append((cn, 'object'))
             gen_def.params.extend(_dyn)
+            if _bool_caps_for_def:
+                gen_def._mojo_bool_capture_params = _bool_caps_for_def
             moved.append(gen_def)
             if not c['escapes']:
                 outer.body[c['ix']] = N.PassStmt(line=ln, col=col)
@@ -8359,7 +8587,7 @@ def lower(stmts: list, closure_stmts: list = (),
     _desugar_attr_tuple_assign(stmts)
     _lower_closing_withs(stmts)
     _lower_callable_choices(stmts)
-    _lower_escaping_generators(stmts)
+    _lower_escaping_generators(stmts, closure_stmts)
     _scan_value_used_functions(stmts)
     if not enabled():
         # The C++ backend (`MOJO_CORO=cpp`, the escape hatch) lowers nested
@@ -9971,6 +10199,20 @@ def _lower_one(fn: N.FunctionDef, meta: list,
                 else f'__mgco_{_cm_as_str(fn.name)}')
     body_name = f'{base}_body'
     env = _static_env(fn, struct_def)
+    # Captures a moved nested generator took as `bool` parameters
+    # (`_lower_escaping_generators`' `_mojo_bool_capture_params`): their
+    # bool-ness is syntactic evidence about the CAPTURE, recorded on the
+    # def because by the time this lowering runs the originating binder
+    # (a bool literal local of the enclosing def, or an unannotated
+    # parameter every call site passes a bool to) is nowhere reachable --
+    # and on the escaping shape no direct call site remains either. Seed
+    # the env with kind 'b' so a yielded capture takes the `_Bool` slot
+    # and the prologue below declares the parameter `_Bool`, instead of
+    # the `_ann_kind` answer for a `bool` annotation ('i': see the policy
+    # comment at `_INT_ANNS`), which renders `print(capture)` as 0/1.
+    _bool_caps = getattr(fn, '_mojo_bool_capture_params', None) or ()
+    for _bcn in _bool_caps:
+        env[_bcn] = 'b'
     kind, _ = _generator_value_kind(fn, env, _delegated_yield_kind)
     kind = kind or 'i'
 
@@ -9987,16 +10229,39 @@ def _lower_one(fn: N.FunctionDef, meta: list,
     # __mojo_gen_arg_d reader here.
     param_kinds = []
     for pname, pann in real_params:
-        k = _ann_kind(pann)
-        if k is None:
-            v = env.get(pname)
-            k = v if isinstance(v, str) else None
+        if _ann_is_bool(pann) or pname in _bool_caps:
+            # A `bool` ANNOTATION spells kind 'b' here, overriding
+            # `_ann_kind`'s 'i' for the same spelling: that mapping feeds
+            # the shared `_static_env` yield kinds and the capture boxes,
+            # where 'i' is the load-bearing answer (see `_INT_ANNS`), but
+            # the parameter's own BODY local is this function's business
+            # alone, and a `_Bool` local is what makes `print(param)`
+            # render True/False. The yield slot still reads `env` above,
+            # so `def g(x: bool): yield x` keeps its established slot.
+            k = 'b'
+        else:
+            k = _ann_kind(pann)
+            if k is None:
+                v = env.get(pname)
+                k = v if isinstance(v, str) else None
         param_kinds.append(k)
     prologue = []
     for i, (pname, _pann) in enumerate(real_params):
         if param_kinds[i] == 'd':
             prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann='Float64',
                                       value=_call('__mojo_gen_arg_d',
+                                                  [_c_ident(_CVAR),
+                                                   N.IntLiteral(value=arg_base + i)])))
+        elif param_kinds[i] == 'b':
+            # The bool twin of the 'd' arm: without it the parameter reads
+            # back from `__mojo_gen_arg` as a plain int64_t local (the
+            # inferred type of that call), and every use that renders the
+            # value -- `print(b)` above all -- prints 0/1 for a bool the
+            # call site provably passed. `_Bool` converts the 0/1 word
+            # losslessly, and promotes back to int in arithmetic exactly
+            # as a Python bool does.
+            prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann='Bool',
+                                      value=_call(ARG_SHIM,
                                                   [_c_ident(_CVAR),
                                                    N.IntLiteral(value=arg_base + i)])))
         else:
@@ -10029,6 +10294,8 @@ def _lower_one(fn: N.FunctionDef, meta: list,
         ct = _mojo_to_c_type(a)
         if gimple_ctypes.TypeLattice.is_word(ct) and pk == 'd':
             ct = 'double'          # unannotated param, kind from call sites
+        if gimple_ctypes.TypeLattice.is_word(ct) and pk == 'b':
+            ct = '_Bool'           # the 'b' twin of the arm above
         _real_ct.append(ct)
     c_params = _lead + _real_ct
     # Source parameter names, one per `c_params` slot in the same order (a
