@@ -44,6 +44,15 @@ The parent doc's Done-when — both stems elaborate to completion and no
 generated proof is rejected by the `-M` ceiling — is met for the stems that
 entered the table; a stem that did not fit keeps the parent doc open with the
 new measured numbers.
+## Status — part 1 (wide_expr), re-measured 2026-12-10
+
+Re-measured with the full 9000 s budget under the 8 GB memslot (the earlier
+1200 s stop was a tool background cap, not the proof; the run completed in
+5642 s): peak 7987 MB, returncode 1 (the proof exceeds the Lean `-M 8192`
+heap and does not complete). 7987 > 6554, so wide_expr does NOT fit and is
+absent from PROOF_MEMORY_MB. Gap: 7987 - 6554 = 1433 MB over the per-proof
+ceiling. The parent stays open. Part 2 (list_literal_index) is not yet
+re-measured.
 
 ## Done when
 
