@@ -122,3 +122,32 @@ measurement is committed.
   (the peak is the only accepted signal, so measuring each alone costs two
   ~40-minute runs). Do not re-measure the current text expecting a
   different peak.
+- 2026-12-10 (round 3, refinement of the plan; no emitter change landed).
+  - Pin drift fixed: `test_formal_x86_endtoend_hval_cost_baseline.py` was red
+    on master too (`wide_expr` pinned 488717 measured 488716; `list_literal_index`
+    pinned 307718 measured 307717), so both pins were one character high
+    at landing (c8dc72f59). Corrected to the measured values. The one-character
+    origin was not isolated; no emitter change is involved since 12-08.
+  - The lemma the Decision B split must respect (`lib/X86.lean`, ~3589):
+    `x86_exec_go_exit_step : 0 < fuel -> st.rip ≠ exit -> x86_step st code =
+    some st' -> x86_exec_go_exit st code exit fuel = x86_exec_go_exit st' code
+    exit (fuel - 1)`. The fuel is not a variable at the leaf: after j rewrites
+    it is the nested literal `100000 - 1 - … - 1`, and each `(by decide)` closes
+    its `0 < …`. So a block `have hblkK : x86_exec_go_exit s_a code exit F_a =
+    x86_exec_go_exit s_b code exit F_b := by rw [rules_a..b]` must spell F_a/F_b
+    as those nested literals (or as `100000 - a`, closed by the `rfl` that
+    `rw` tries). The state names `s_a`, `s_b` exist at every step (the walk's
+    `nxt = s%d`), but the leaf's `rules` list (`walk`'s `rules` argument, a list
+    of strings) carries no state names today, so the split needs the walk to
+    record `(rule, state_after)` pairs. Not yet done.
+  - Why no emitter change landed this round: the only acceptance signal is the
+    peak, and this round has no way to check that a split elaborates. A
+    rewrite of a 178-step chain into `have` blocks is not checked by any quick
+    test here (`formal-x86-endtoend` runs the whole corpus, and no small
+    program produces a >16-step path). Landing it unchecked would put unverified
+    Lean text on master. The next round must first land a small Lean check
+    that elaborates a split chain (block size forced to 2 on a short program)
+    under `memslot --gb 8`, then the block split at `wide_expr`, then the
+    integrator's one heavy `measure_proof_peaks.py wide_expr` run.
+  - The doc is not deleted. The fit line is still 6554 MB and the record is
+    7987 MB, so the bug is open.
