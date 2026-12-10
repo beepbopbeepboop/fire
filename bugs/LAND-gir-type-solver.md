@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-10 04:10:31: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 10 commit(s) ahead of master, 390 behind it; task started 2026-12-10 03:42:57)
   Branch: work/bug-gir-type-solver
   Conflicting files: bugs/GIR_type_solver.md
+- 2026-12-10 05:08:11: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 41 behind it; task started 2026-12-10 04:18:42)
+  Branch: work/bug-land-gir-type-solver
+  Conflicting files: bugs/GIR_type_solver.md
