@@ -49,6 +49,10 @@ def _key_of(a: STy) -> str:
     return a.key
 
 
+def _kind_of(a: STy) -> str:
+    return a.kind
+
+
 def _arg_key(args: list, i: int) -> str:
     # `.key` through a PARAMETER typed STy is a direct field read. On an untyped list element, and
     # on a local annotated `a: STy = args[i]` (which stays int64_t), the compiled compiler went
