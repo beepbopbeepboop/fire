@@ -2741,18 +2741,26 @@ def method_measured_ret(gen, node) -> str:
     return ret_type
 
 
+#: The protocol dunders whose OPERATOR lowering tags the call's result (S3). A dunder is
+#: reached by its operator, and an operator lowering that reads only the callee's MEASURED
+#: type for the expression it produces hands its consumer a word that prints as an address
+#: (`classes/25_getitem_method.py`'s `Pair.__getitem__`, before this was listed). `__getitem__`
+#: is the one whose lowering is audited: `emit_methods._lower_struct_subscript_dunder` takes
+#: the erased word as its ctype and tags it. Every other dunder (`__len__`, `__str__`, the
+#: operators) keeps its measured pointer until its own consumer is audited the same way.
+_ERASABLE_DUNDERS = frozenset({'__getitem__'})
+
+
 def method_erasable(name) -> bool:
     """Can a method of this name return the erased tagged word (S3, bugs/GIR_type_solver.md)?
 
-    A protocol dunder (`__getitem__`, `__len__`, ...) is reached by its operator, and the
-    operator's lowering reads the callee's measured type for the expression it produces,
-    not the call-site tag (`emit_methods._lower_struct_subscript_dunder` casts the word to
-    the measured `char *`). Erasing one would hand that consumer a word it prints as an
-    address (`classes/25_getitem_method.py`'s `Pair.__getitem__`). Until the operator
-    lowerings read the tag, a dunder keeps its measured pointer. A named method, which
-    `_lower_method_call` tags at its call site, is erasable."""
+    A named method is erasable: `_lower_method_call` tags its result at the call site. A
+    protocol dunder is erasable only when its operator lowering tags the result as well
+    (`_ERASABLE_DUNDERS`)."""
     n = _as_str(name)
-    return not (n.startswith('__') and n.endswith('__'))
+    if n.startswith('__') and n.endswith('__'):
+        return n in _ERASABLE_DUNDERS
+    return True
 
 
 def method_erased_word(gen, struct_name: str, node, path=None) -> bool:

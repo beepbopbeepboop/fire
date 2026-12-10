@@ -844,3 +844,35 @@ until then each stage has its own acceptance, in order:
     imported class constructor at all (`a.Queue() -- raises: module not compiled`, dynamic dispatch), so the
     importer-side erasure does not reach it and nothing there changes; its definer compiles to `char *` with no
     solver, consistently. Not verified beyond that reading.
+- 2026-12-10 (S3 erased for `__getitem__`: partial, landed. The corpus's last ERASED row is gone.) The
+  2026-12-10 entry above excluded every protocol dunder because the operator lowering read the callee's measured
+  pointer. `__getitem__` is the one dunder whose lowering is now audited, so it is erasable on its own:
+  - `emit_funcs._ERASABLE_DUNDERS = {'__getitem__'}`; `method_erasable` is now "named method, or a dunder in that
+    set". `__len__`, `__str__`, the operators keep their measured pointer (no corpus row needs them).
+  - `emit_methods._lower_struct_subscript_dunder`: when the `__getitem__` key (bare `Cls_m` or qualified C symbol)
+    is in `_ret_may_hold_mixed`, the read takes `int64_t` as its ctype (overriding the candidate's measured
+    `ret_type`, which the signature pass records from the inference and would otherwise win) and tags its result
+    boxed+tagged, as `emit_methods`' named-method path does. The consumer then renders it by kind:
+    `mojo_print(mojo_repr_boxed(_tN))`; `p[0] == "left"` compares through `mojo_box_word` (which unwraps a str box
+    to its pointer).
+  - Tests: `test_tsolve.py::MethodErasable` (named methods and `__getitem__` erasable; `__len__`, `__str__` not);
+    `test_tsolve.py::ErasedGetitemAdoption` (single module, the `Pair` probe: the ledger reads
+    `adopted Pair.__getitem__ solver=dyn measured=char *`, no `weak`/`conflict`, and the binary's stdout equals
+    python's). Before the change no `adopted` line is written for the dunder (`method_erasable` was False, so the
+    body was not passed), so the ledger assertion fails; after it passes.
+  - Run (under `tools/memslot.py --gb 8`): `test_tsolve.py` 163/163 OK; `ErasedGetitemAdoption` + `MethodErasable` OK.
+    The probe `tools/pydiff_corpus/classes/25_getitem_method.py` built with `fire.py build` prints exactly what
+    `python3 main.py` prints (the same 12 lines).
+  - Measured: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: **CONFLICT 0** (the gate), MATCH
+    296 -> 297, **ERASED 1 -> 0**, TOTAL SOLVER 573. Corpus C (`compile_to_gimple`, `do_imports=True`) changes only
+    for the programs that define an erasable `__getitem__` with a `dyn` row (the `classes/25` file).
+  - NOT done, and the next step: (1) the S3 Done-when is still open: delete the four `_gmp_infer_return_types*`
+    passes (they must be unused once every erasure is solver-driven; this needs a survey of their remaining callers
+    first). (2) The erased rows of the WHOLE closure (76 on `stage1/fire.ci`) and `bootstrap-verify`'s byte identity
+    are heavy and the integrator's. (3) `compile_stdlib.py` (FAILED `U` must not rise) and `build_stdlib_dylib.py`
+    (`skip` must not rise) are the integrator's: `__getitem__` is now erased in every stdlib class whose solver row is
+    `dyn` (e.g. a container's `__getitem__` that returns a value on one arm and raises or returns another kind on
+    the other), so a stdlib regression, if any, will be in exactly those classes. (4) The other protocol dunders
+    (`__len__`, `__str__`, `__iter__`, `__next__`, the operators) keep the measured pointer; each needs its own
+    consumer audit the same way before it is added to `_ERASABLE_DUNDERS`. Until a corpus row or a stdlib class
+    shows one, that audit is not forced.

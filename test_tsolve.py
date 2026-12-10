@@ -1340,20 +1340,19 @@ class ErasedAdoption(unittest.TestCase):
 
 
 class MethodErasable(unittest.TestCase):
-    """S3 `erased` for methods: a named method is erasable; a protocol dunder is not.
+    """S3 `erased` for methods: a named method is erasable; a protocol dunder is erasable
+    only where its operator lowering tags the result (`__getitem__`, see
+    `emit_funcs._ERASABLE_DUNDERS`). The rest keep their measured pointer: an operator that
+    reads the callee's measured type prints the word as an address (the corpus
+    `classes/25_getitem_method.py`, before `__getitem__` was audited)."""
 
-    A dunder is reached by its operator (`p[0]` lowers to `__getitem__` through
-    `_lower_struct_subscript_dunder`), whose result type is the callee's measured type,
-    not the call-site tag. Erasing one prints the word as an address (the corpus
-    `classes/25_getitem_method.py`), so it keeps its pointer until the operators read the tag.
-    """
-
-    def test_named_methods_are_erasable_and_dunders_are_not(self):
+    def test_named_methods_and_getitem_are_erasable_other_dunders_are_not(self):
         from mojo.backend_gimple import emit_funcs
         self.assertTrue(emit_funcs.method_erasable('dequeue'))
         self.assertTrue(emit_funcs.method_erasable('push'))
-        self.assertFalse(emit_funcs.method_erasable('__getitem__'))
+        self.assertTrue(emit_funcs.method_erasable('__getitem__'))
         self.assertFalse(emit_funcs.method_erasable('__len__'))
+        self.assertFalse(emit_funcs.method_erasable('__str__'))
 
 
 class ErasedMethodAdoption(unittest.TestCase):
@@ -1409,6 +1408,60 @@ class ErasedMethodAdoption(unittest.TestCase):
             with open(ledger) as f:
                 lines = f.read().splitlines()
         self.assertIn('adopted Queue.dequeue solver=dyn measured=char *', lines)
+        self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
+
+
+class ErasedGetitemAdoption(unittest.TestCase):
+    """S3 `erased` for `__getitem__` (bugs/GIR_type_solver.md, corpus `classes/25_getitem_method`).
+
+    `Pair.__getitem__` returns a str on one arm and an int on the other: the solver answers
+    `dyn`, the backend measured `char *`. The definer returns the tagged word, and the
+    subscript read `p[0]` takes it as its ctype and is tagged, so `print` renders it by
+    its kind. Before the change the read was cast to the measured pointer and printed as
+    an address; after it the ledger reads `adopted Pair.__getitem__ solver=dyn measured=char *`
+    and the output equals python's.
+    """
+
+    SOURCE = ('class Pair:\n'
+              '    def __init__(self, first, second):\n'
+              '        self.first = first\n'
+              '        self.second = second\n'
+              '    def __getitem__(self, index):\n'
+              '        if index == 0:\n'
+              '            return self.first\n'
+              '        if index == 1:\n'
+              '            return self.second\n'
+              '        raise IndexError("pair index out of range")\n'
+              'p = Pair("left", 2)\n'
+              'print(p[0])\n'
+              'print(p[1])\n'
+              'print(p[0] == "left")\n'
+              'try:\n'
+              '    print(p[2])\n'
+              'except IndexError:\n'
+              '    print("caught")\n')
+
+    def test_erased_getitem_is_adopted_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'main.py'), 'w') as f:
+                f.write(self.SOURCE)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            self.assertEqual(got.returncode, 0)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted Pair.__getitem__ solver=dyn measured=char *', lines)
         self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
 
 
