@@ -113,7 +113,7 @@ import mojo.middle.funcs_shared as funcs_shared
 from mojo.middle.calls_shared import _callable_value_symbol
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
-from mojo.middle.funcs_shared import _upgrade_home_struct_params
+from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
 from mojo.middle.funcs_shared import generator_home_spellings
 from mojo.middle.types import _TUPLE_ANN_BY_NAME, _unpack_target_leaf_names
 from mojo.middle.types import _BUILTIN_SCALAR_RET_CTYPES, _LIBM_FN_RETVALS
@@ -14227,7 +14227,7 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                             # definer does (`struct Name *`), the list the symbol was hashed from.
                             # An importer that never saw the class has it as the `int64_t` word, and
                             # the extern then conflicts with the definition in a whole-program unit.
-                            if (self._parsed_import(module)[0] or '').endswith('.py'):
+                            if self.do_imports and (self._parsed_import(module)[0] or '').endswith('.py'):
                                 for _hf in (self._parsed_import(module)[2] or []):
                                     if (isinstance(_hf, gimple_ctypes.FunctionDef)
                                             and _as_str(_hf.name) == _as_str(orig_name)):
@@ -14288,7 +14288,15 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                                 # that shape.
                                 if _tp == '...':
                                     break
-                            signature = (_m_sig.group(1) + '('
+                            _sig_head = _as_str(_m_sig.group(1))
+                            _rt_at = _sig_head.find(safe)
+                            if _rt_at > 0 and self.do_imports and (self._parsed_import(module)[0] or '').endswith('.py'):
+                                _rt_old = _sig_head[:_rt_at].strip()
+                                _rt_new = _as_str(_upgrade_home_struct_return(
+                                    self, module, _as_str(orig_name), _rt_old))
+                                if _rt_new != _rt_old:
+                                    _sig_head = _rt_new + ' ' + _sig_head[_rt_at:]
+                            signature = (_sig_head + '('
                                          + ', '.join(_new_parts) + ')')
                 if signature.startswith('MojoTuple_'):
                     # Part 4 (measured 2026-10-21 integration, `split`'s
