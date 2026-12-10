@@ -339,3 +339,33 @@ Still open: the tree-wide pin (343 run-budget sites in 160 files). Next
 largest unclaimed files are the `test_formal_*` 3s (`test_formal_dylib.py`,
 `test_formal_interop.py`, `test_formal_monomorph.py`, `test_formal_returned_frame.py`,
 `test_formal_sweep.py`), each with the same pin and a measured run.
+
+### Sixth round (2026-12-10): `test_formal_dylib.py` (suite `formal-dylib`)
+
+Landed:
+
+* `test_formal_dylib.py`: its 3 image runs (the `build_and_run` child, and the
+  `deep` shallow/past-budget children of the stack-floor test) now go through
+  `exec_budget.run_captured`. Its 2 `fire.py` compiles (`run_fire`, and the
+  `cli` helper in the x86_64 refusal row) keep a wall budget, but now name it
+  `BUILD_TIMEOUT = 600` (a compile is a wall budget on purpose; the same line
+  `NON_RUN_BUDGET_NAMES` draws). The local `RUN_TIMEOUT = 300` is gone: no
+  importer used it.
+* Pin `test_every_run_is_cpu_bounded` (first entry in `TESTS`), the same AST
+  walk as the other per-file pins. HEAD's file: `wall_timeout_lines` returns
+  `[241, 374, 1565, 2700, 2706]` (FAIL). This tree: `[]` (PASS).
+
+Measured (quick tests only, `memslot --gb 8`, peak 0.2 GB): the pin PASS;
+`test_exported_functions_execute` PASS and
+`test_a_dylib_export_traps_at_its_stack_floor` PASS, which are the two tests
+whose child runs now go through `run_captured`. The rest of the file was not
+run: it is 263 s and carries a Lean proof run, which is outside a quick test.
+
+Tree-wide count after this round (`exec_budget.py --census --run-budget`):
+**340 run-budget sites in 159 files** (was 343 in 160).
+
+Next step, unchanged: `test_formal_interop.py`, `test_formal_monomorph.py`,
+`test_formal_returned_frame.py`, `test_formal_sweep.py` (each 3 named run
+sites, each the same conversion plus its pin). The tree-wide pin still waits on
+the claimed `gimple*` / `formal-os` / `formal-admitted` / `formal-optional`
+files, which other lanes own.
