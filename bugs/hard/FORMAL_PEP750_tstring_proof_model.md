@@ -442,13 +442,13 @@ Measured (all under `tools/memslot.py`, arm64 Mach-O):
   declared width.
 
 **Not done — and why the doc stays**: the Done-when's arm64 half for the
-exact with-field source is blocked by a PRE-EXISTING framework limit that
-is not this bug's and is filed separately:
-`bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md`
-— two out-of-image calls in one entry ("ONE halt address cannot discharge
-them"), measured on master with two `print`s. The chain theorem the t-string
-work adds is emitted and Lean-checked for that shape; the full FILE cannot
-generate until that doc's disjunction work lands. Remaining after it: the
+exact with-field source was blocked by a PRE-EXISTING framework limit that
+is not this bug's: two out-of-image calls in one entry were refused ("ONE
+halt address cannot discharge them"), measured on master with two `print`s.
+That refusal is lifted by commit 4bc6a8084 (one halt address at the first
+out-of-image call; the later calls are stated as their own `BL` steps), so
+the with-field FULL arm64 file now generates with its chain theorem and no
+sorry in its text (its Lean typecheck is not yet run here). Remaining: the
 X86State constructor contracts (the x86 machine tie), content pinning for
 full `Template` equality (above), typed/nested-binding breadth, and the
 round-3 list's ELF runtime container.
@@ -485,5 +485,5 @@ Deliberately NOT parted, and still open here: `print(t)` repr walk; arm64 and
 x86_64 reads of `.conversion` and `.format_spec` (refused by name, honest);
 the x86_64 mirror of part 3 and part 4's member reads. ELF runtime build is filed
 on its own at `bugs/hard/FORMAL_elf_runtime_not_built.md`, not as a part, because
-it is a container program. The arm64 with-field full file stays blocked by
-`bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md`.
+it is a container program. The arm64 with-field full file was blocked by the straight-line two-call refusal,
+which commit 4bc6a8084 lifted (see the Not done paragraph above).
