@@ -385,7 +385,9 @@ def _extract_emit(args: list):
             continue
         remaining.append(a)
         i += 1
-    if emit is not None and emit not in _EMIT_KINDS:
+    # Truthiness, not `is not None`: in the self-hosted binary an untyped None is the erased
+    # word 0, which `is not None` takes for a value (`unknown --emit ''`).
+    if emit and emit not in _EMIT_KINDS:
         print(f"error: unknown --emit '{emit}' (expected one of: "
               f"{', '.join(_EMIT_KINDS)})", file=sys.stderr)
         sys.exit(2)
@@ -1654,7 +1656,7 @@ def main():
     # --target-accelerator and --emit choose what `build` produces. Every other
     # mode runs or dumps on the host and would silently ignore them, which is
     # the quiet host run these spellings exist to replace, so refuse them.
-    if (accelerator_given or emit is not None) and sys.argv[1:2] != ['build']:
+    if (accelerator_given or bool(emit)) and sys.argv[1:2] != ['build']:
         print(f"{_tool_name()}: --target-accelerator and --emit apply to `build` "
               "only; other modes run on the host", file=sys.stderr)
         sys.exit(2)
@@ -1662,7 +1664,7 @@ def main():
     # `--emit asm` writes PTX text and never a binary, so a sanitizer on the
     # same line would instrument nothing: refuse the combination instead of
     # answering an ASan request with an unsanitized artifact.
-    if sanitize is not None and emit is not None:
+    if sanitize and emit:
         print(f"error: --sanitize {sanitize} cannot be combined with "
               f"--emit {emit}: --emit produces no binary to instrument",
               file=sys.stderr)
@@ -1976,11 +1978,11 @@ def main():
     # formal.build (no driver, no gimple); 'gimple' uses the module-cache system
     # (link mode + per-import dylibs + CAS + reflection) with inline fallback.
     if build:
-        if backend != 'gimple' and (accelerator_given or emit is not None):
+        if backend != 'gimple' and (accelerator_given or bool(emit)):
             print(f"{_tool_name()} build: --target-accelerator and --emit need the "
                   f"gimple backend, not --backend={backend}", file=sys.stderr)
             sys.exit(2)
-        if emit is not None:
+        if emit:
             # `--emit asm`: the device kernels' PTX on stdout. Never a binary,
             # and never a run: the program is parsed and its kernels emitted.
             if gpu_target != 'nvidia':
