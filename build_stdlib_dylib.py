@@ -552,8 +552,13 @@ def compile_module_to_c(src: str, path: str, module_name: str,
     def _run():
         try:
             sys.setrecursionlimit(120000)
+            # MOJO_DYLIB_RELAXED=1: a generator/async function this backend cannot compile is
+            # stubbed (a weak symbol that prints "unavailable in compiled mode") instead of
+            # refusing the whole module, as the whole-closure compile does. Opt-in: a library
+            # build should still refuse and fall back to source.
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
-                            no_mangle=no_mangle, stdlib_mode=True)
+                            no_mangle=no_mangle, stdlib_mode=True,
+                            relaxed_imports=os.environ.get('MOJO_DYLIB_RELAXED') == '1')
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
             # pipeline does (`gen._source_text = mojo_src`). `module_gen`'s
