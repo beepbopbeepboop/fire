@@ -1796,29 +1796,36 @@ test('gimple', [PY, 'test_gimple.py'], cache=True, mem='tiny',
 # Registered here as `gimplerunner`/`gimplegenerators` (below, with `runner`
 # and the rest) rather than right after `gimple` — see that comment for the
 # full rationale and the `extra` cache-invalidation list.
-test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny', timeout=1800,
+test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny',
      # `exec_budget.py` is imported by the test file, so it belongs in the key:
      # without it, raising a budget replays a recorded PASS and the change never
      # runs. The runner's cache is content-addressed over exactly `extra`.
      extra=['test_runner.py', 'exec_budget.py', 'myinterpreter.py', 'fire.py',
             'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='compile-and-execute runner over a hand-written corpus',
-     disabled='bugs/gate-runner.md')
-# `timeout=1800` on `runner` and `modcache` (2026-09-30): both jobs had NO
-# suite-level timeout, so `spec.timeout or opts.timeout` was None and the only
-# hang detector anywhere was the test's own per-executable `subprocess` budget
-# -- 10 s in test_runner.py, 20 s in test_module_cache.py. Those binaries run
-# in milliseconds, so the budgets were pure slack, except under load: at -j18
-# with the machine-wide memslot queue, process startup alone exceeded 10 s and
-# BOTH jobs failed with a spurious `FAIL ... timed out after 10 seconds`. Both
-# pass standalone (runner 17/17, modcache 83/83), so it was never a miscompile.
+     desc='compile-and-execute runner over a hand-written corpus')
+# `runner` runs on `DEFAULT_JOB_TIMEOUT_S` (3600 s) rather than naming its own
+# 1800 (2026-12-09, bugs/gate-runner): its 102 s healthy pass, and the 726 s it
+# took on the loaded 8676ef1bd6 gate, are both far inside the default, while
+# the per-child bound that flaked there is now CPU time rather than wall clock
+# (`exec_budget.run_program`: 10 s of CPU is a wedge, and a starved child cannot
+# reach it; a 1500 s wall backstop only stops a child that consumes no CPU at
+# all). So load can no longer make this job red, and the job timeout is only
+# its outer, labelled hang detector -- 3600 s for a 102 s pass.
+#
+# `timeout=1800` on `modcache` (2026-09-30): the job had NO suite-level timeout,
+# so `spec.timeout or opts.timeout` was None and the only hang detector
+# anywhere was the test's own per-executable `subprocess` budget -- 20 s in
+# test_module_cache.py. Those binaries run in milliseconds, so the budget was
+# pure slack, except under load: at -j18 with the machine-wide memslot queue,
+# process startup alone exceeded 10 s and the job failed with a spurious
+# `FAIL ... timed out after 10 seconds`. It passes standalone (83/83), so it
+# was never a miscompile.
 #
 # The fix is layering, not forgiveness. The runner already treats a hang as a
 # FAILURE in its own class and tags it [TIMEOUT] (see the note above Verdict);
-# it just was not armed for these two. Now it is, and the inner budgets are
-# raised to sit far INSIDE it (60 s / 120 s), where they can no longer fire on
-# load but still stop a wedged child long before the job is killed. Nothing is
-# absorbed by an `expect=` marker: a real hang is still a red run.
+# it just was not armed for this job. Now it is, and the inner budget sits far
+# INSIDE it where it still stops a wedged child long before the job is killed.
+# Nothing is absorbed by an `expect=` marker: a real hang is still a red run.
 # `mem='tiny'` (4 GB), down from `module` (24): measured peak 0.3 GB, so the
 # ratchet assigns 0.3 x 1.5 = 0.45 GB and the smallest class that covers it is
 # the new floor. The reason it NAMED a class at all is unchanged and is the one
@@ -1952,8 +1959,7 @@ test('selfhost-struct-layout-map',
      [PY, 'test_selfhost_struct_layout_map_regression.py'], mem='tiny',
      desc='every field declared in fire_compiler.py has a row in the '
           'hardcoded struct_field_types map in module_gen.py, so the emitted '
-          'self-host C struct defines every member the closure reads',
-     disabled='bugs/gate-selfhost-struct-layout-map.md')
+          'self-host C struct defines every member the closure reads')
 test('presence-store-before-mint',
      [PY, 'test_presence_store_before_mint.py'], mem='tiny',
      desc='a field is not minted presence-tracked after a store of it was '
@@ -2274,8 +2280,7 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     desc='the stale-verdict report flags a wrong row and passes a right one',
-     disabled='bugs/gate-doc-refs-stale-verdicts.md')
+     desc='the stale-verdict report flags a wrong row and passes a right one')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')

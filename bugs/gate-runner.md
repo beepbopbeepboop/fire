@@ -56,6 +56,47 @@ Per the worker task ("a job that passes alone on master is a load problem,
 say so and stop"), this worker stopped here: the job stays `disabled=` and
 this doc stays as its switch; no code or registration was changed.
 
+## Fix (2026-12-09, worker bug-gate-runner-2): the bound was on the wrong axis
+
+The controller's decision among the three options below was "fix the root
+cause", and the root cause is not the number 120 — it is that a WALL-CLOCK
+budget for a run is a claim about the machine, and the gate's load is not
+bounded by anything the test can know. Raising 120 to any larger constant only
+moves the guess.
+
+A run's two relevant states are separable on CPU time, which load does not
+inflate:
+
+  * STARVED — alive but not scheduled. It accumulates CPU only as fast as it
+    gets service, so a CPU bound far above the healthy case is unreachable at
+    any system load. That is a fact about the machine and must not be reported
+    as a verdict on the compiled image.
+  * WEDGED — spinning in the image. It burns CPU as fast as the scheduler lets
+    it and reaches the CPU bound whatever the load. That is a real failure.
+
+Landed:
+
+  * `exec_budget.run_program` — runs one child under `RLIMIT_CPU` (the
+    kernel's own meter, SIGXCPU at the soft limit and SIGKILL at the hard one,
+    so a spun child cannot escape; the same mechanism `formal/lean.py` uses for
+    a proof) plus a 1500 s wall BACKSTOP that only stops a child which consumes
+    no CPU at all. It raises `BudgetExceeded` naming which bound fired and
+    whether that is a verdict on the image or on the machine.
+  * `test_runner.py` executes every corpus image through it (10 s of CPU is a
+    wedge; the corpus's healthy case is 0.01-0.15 s) instead of the 120 s wall
+    budget, and adds four harness self-tests that pin the behaviour, the
+    stopped-child case being the 2026-12-09 failure made deterministic.
+  * the `runner` registration drops `disabled=` and its own 1800 s timeout:
+    its 102 s healthy pass and 726 s loaded pass are inside
+    `DEFAULT_JOB_TIMEOUT_S` (3600), which is now only its outer, labelled hang
+    detector.
+
+## Done when
+
+`python3 tools/memslot.py --gb 8 --label x -- python3 test_runner.py` reports
+`21 passed, 0 failed` (the 17 corpus cases plus the four new harness cases),
+and the registry has no `runner` entry in the disabled section.
+
 ## Decision left to the controller
 
 The remaining work is a registration decision, not a code fix:
