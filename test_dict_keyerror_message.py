@@ -14,6 +14,12 @@ conversion (`mojo_int_str_transient`) produced. An int key therefore keeps its
 bare spelling (`KeyError: 5`), and every other key text is a str key and is
 quoted. Both halves are pinned here, against CPython, on the same text.
 
+The other key DOMAINS raise through their own spelling, and each has its own
+cases here: a bytes key is `repr(key)` (`b'y'`), a struct set element is the
+repr of the value asked for, and a word-keyed set element (an untyped
+parameter) is quoted or bare by its text. `del d[b'k']` on a PRESENT bytes key
+must delete it, not miss.
+
 Each program prints `str(e)` for one miss; stdout and exit status must equal
 CPython's. Run:  python3 test_dict_keyerror_message.py
 """
@@ -80,6 +86,88 @@ CASES = [
         '        s.remove("b")',
         "    except KeyError as e:",
         '        print("KeyError:", str(e))',
+        "")),
+
+    # `set.remove` of a missing struct element: CPython names the VALUE asked
+    # for, its repr `Pair(x=2, y='b')`. It used to name the type, `Pair`.
+    ("set-remove-struct-miss", _p(
+        "from dataclasses import dataclass",
+        "",
+        "@dataclass(frozen=True)",
+        "class Pair:",
+        "    x: int",
+        "    y: str",
+        "",
+        "def main() -> None:",
+        "    s = {Pair(1, 'a')}",
+        "    try:",
+        "        s.remove(Pair(2, 'b'))",
+        "    except KeyError as e:",
+        '        print("KeyError:", str(e))',
+        "")),
+
+    # `set.remove` through an UNTYPED parameter: the element is a word, and
+    # only its text says whether it is a str (quoted, CPython `KeyError: 'b'`)
+    # or an int (bare, CPython `KeyError: 2`). The str case printed `b`.
+    ("set-remove-word-str-miss", _p(
+        "def rm(s, x):",
+        "    s.remove(x)",
+        "",
+        "def main() raises:",
+        '    var s = {"a"}',
+        '    var t = ["b", 2]',
+        "    try:",
+        "        rm(s, t[0])",
+        "    except KeyError as e:",
+        '        print("KeyError:", str(e))',
+        "")),
+
+    ("set-remove-word-int-miss", _p(
+        "def rm(s, x):",
+        "    s.remove(x)",
+        "",
+        "def main() raises:",
+        "    var s = {1}",
+        '    var t = ["b", 2]',
+        "    try:",
+        "        rm(s, t[1])",
+        "    except KeyError as e:",
+        '        print("KeyError:", str(e))',
+        "")),
+
+    # A bytes key is its own domain, so its miss is `repr(key)`: CPython
+    # `KeyError: b'y'`. It used to print the bare text `y`.
+    ("subscript-bytes-miss", _p(
+        "def main() raises:",
+        "    var d = {}",
+        '    d[b"x"] = 1',
+        "    try:",
+        '        print(d[b"y"])',
+        "    except KeyError as e:",
+        '        print("KeyError:", str(e))',
+        "")),
+
+    # `del d[b'y']` on a missing bytes key: CPython `KeyError: b'y'`. It used
+    # to print `"b'y'"` (the repr spelled as text, then quoted as a str key).
+    ("del-bytes-miss", _p(
+        "def main() raises:",
+        "    var d = {}",
+        '    d[b"x"] = 1',
+        "    try:",
+        '        del d[b"y"]',
+        "    except KeyError as e:",
+        '        print("KeyError:", str(e))',
+        "")),
+
+    # `del d[b'x']` on a PRESENT bytes key must delete it. It used to raise
+    # KeyError: the deletion probed the str domain, which never holds it.
+    ("del-bytes-hit", _p(
+        "def main() raises:",
+        "    var d = {}",
+        '    d[b"x"] = 1',
+        '    d[b"z"] = 2',
+        '    del d[b"x"]',
+        '    print(len(d), d[b"z"])',
         "")),
 ]
 

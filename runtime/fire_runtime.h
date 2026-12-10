@@ -2051,6 +2051,7 @@ int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
  * 0)` made a missing key a silent no-op, so a `except KeyError:` handler
  * never ran. */
 void        mojo_dict_del_item(MojoDict *d, char *key);
+void        mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key);
 MojoDict   *mojo_dict_copy(MojoDict *d);
 MojoDict   *mojo_dict_union(MojoDict *a, MojoDict *b);  /* a | b */
 /* Store every (key, value) pair of `pairs` into an EXISTING dict — `d.update([(k,
@@ -2436,7 +2437,7 @@ int      mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
 void     mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
                                  char *type, void *eq);
 void     mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
-                                char *type, void *eq);
+                                char *type, void *eq, void *repr);
 /* The fresh spelling of the struct element in slot `idx` (`{Tok(...)}` via the
  * element-repr shim, or `<Tok object>` when the struct got no shim). ONE
  * implementation, read by the emitted `_mojo_repr_set`, the boxed-set arm and
