@@ -37,6 +37,9 @@ Failures still red: 1, 2, 8. Failure 8 has been split out (below).**
   model), and `run`'s one construction site passes `args` through. Measured:
   the `spctor` program builds on arm64 and prints `7 3 30`, which is CPython's
   `returncode`, `CalledProcessError.returncode` and `TimeoutExpired.timeout`.
+  Measured: `python3 test_formal_admitted.py` on this commit reports `subprocess
+  PASS` and `admitted contracts: PASS=25 FAIL=3` (was PASS=24 FAIL=4); the three
+  reds are 1, 2 and 8.
 - **Failure 8 (`subprocess-surface`: `spsurf-x86_64-run: the image did not
   build`) — NOT the same cause, split out.** On x86_64 the first admitted `run`
   row (`capture_output`, `text`, `timeout`, `cwd`, `check` given; the rest
