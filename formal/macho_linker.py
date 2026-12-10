@@ -815,6 +815,111 @@ def chained_imports(image: bytes) -> list:
     return out
 
 
+def load_commands(binary: bytes) -> list:
+    """(cmd, offset) for every load command in a Mach-O image, in order.
+
+    Total on purpose: a buffer too short to hold a header yields no commands
+    rather than raising, because the callers must be able to ANSWER "I cannot
+    read this image" — an exception here would surface as a `tool` verdict,
+    which says nothing about the file, where a stated reason says the image
+    could not be examined at all.
+    """
+    if len(binary) < 32:
+        return []
+    ncmds = struct.unpack_from("<I", binary, 16)[0]
+    off, out = 32, []
+    for _ in range(ncmds):
+        if off + 8 > len(binary):
+            break
+        cmd, cmdsize = struct.unpack_from("<II", binary, off)
+        if not cmdsize:
+            break                       # a zero cmdsize would loop forever
+        out.append((cmd, off))
+        off += cmdsize
+    return out
+
+
+def command_string(binary: bytes, off: int, header: int):
+    """The NUL-terminated string a load command carries, or None if it has none.
+
+    LC_LOAD_DYLIB and LC_RPATH both hold their string at a byte offset from the
+    start of the command (`name.offset` / `path.offset`). `header` is the size
+    of the command's fixed part, and a string that begins inside it is refused:
+    the offset is then not pointing at a string at all, and reading one from
+    there would invent a name.
+    """
+    str_off = struct.unpack_from("<I", binary, off + 8)[0]
+    start = off + str_off
+    if not off + header <= start < len(binary):
+        return None
+    end = binary.find(b"\0", start)
+    if end < 0:
+        return None
+    return binary[start:end].decode("utf-8", "replace")
+
+
+def load_dylib_names(binary: bytes) -> list:
+    """The LC_LOAD_DYLIB paths, in the image's own order.
+
+    Order is the whole point: this emitter writes libSystem first and the
+    linked formal libraries after it, and the bind stream's dylib ordinals are
+    1-based over exactly this list (ordinal 1 = libSystem, ordinal k+2 =
+    dylibs[k]). That is macho_linker.build_macho_executable_extern's own stated
+    contract, and the same one its dylib layout follows ("libSystem is 1, then
+    deps in the order recorded"), so there is no second numbering here to keep
+    in step with the linker's.
+
+    The names are returned as the image WRITES them. An `@rpath/` name is not
+    a path yet; `expand_install_name` is what turns it into one, and it is
+    done in one place (`_unresolved_imports`) so this stays the raw reader.
+    """
+    names = []
+    for cmd, off in load_commands(binary):
+        if cmd == LOAD_DYLIB_CMD:
+            # dylib_command: cmd, cmdsize, name.offset, …, then the name.
+            name = command_string(binary, off, 24)
+            if name is not None:
+                names.append(name)
+    return names
+
+
+def load_rpaths(binary: bytes) -> list:
+    """The LC_RPATH paths, in the image's own order (dyld's @rpath search order)."""
+    out = []
+    for cmd, off in load_commands(binary):
+        if cmd == RPATH_CMD:
+            # rpath_command: cmd, cmdsize, path.offset, then the path.
+            path = command_string(binary, off, 12)
+            if path is not None:
+                out.append(path)
+    return out
+
+
+def expand_install_name(name: str, rpaths: list) -> str:
+    """The path dyld would open for the install name `name`, as far as the bytes say.
+
+    An `@rpath/<rest>` install name is searched through the image's LC_RPATH
+    entries in order, and the first candidate that exists is the library —
+    dyld's own rule. When none exists, the first candidate is returned, so the
+    finding names a concrete path rather than the placeholder. A name with no
+    `@rpath/` prefix is returned unchanged.
+
+    `@loader_path` and `@executable_path` are NOT expanded here: they are the
+    location of the image itself, which these bytes do not carry. A name that
+    still begins with one of them is therefore not on disk as far as this
+    probe can say, and `_loadable_for` reports it unreadable — the honest
+    answer, rather than a guess at where the image was.
+    """
+    if not name.startswith("@rpath/"):
+        return name
+    rest = name[len("@rpath/"):]
+    candidates = [os.path.join(rp, rest) for rp in rpaths]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[0] if candidates else name
+
+
 def _assert_no_unclaimed_bytes(image: bytes, segments: list) -> None:
     """Every byte of the file must be claimed by some segment.
 
