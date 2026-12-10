@@ -2266,14 +2266,6 @@ def arm64_ext_unsigned (i opt : Nat) (s : Arm64State) : UInt64 :=
   let v := arm64_reg i s
   if opt = 0 then v &&& 0xff else if opt = 1 then v &&& 0xffff else v &&& 0xffffffff
 
-/-- The extended-register operand for the SIGNED options of the add/subtract
-extended-register class: option 100 (SXTB), 101 (SXTH), 110 (SXTW) sign-extend
-`Rm`'s low 8, 16 or 32 bits to 64, and 111 (SXTX) is the full 64-bit value.
-Only those four are modelled (rows 92-94); the shift by imm3 is applied by the
-caller. -/
-def arm64_ext_signed (i opt : Nat) (s : Arm64State) : UInt64 :=
-  let v := arm64_reg i s
-  if opt = 0 then t8s v else if opt = 1 then t16s v else if opt = 2 then t32s v else v
 
 /-- The 31 case, which is the definition: `arm64_reg_or_sp 31 s` IS `s.sp`. -/
 @[simp] theorem arm64_reg_or_sp_31 (s : Arm64State) :
@@ -2495,6 +2487,15 @@ def t16s (x : UInt64) : UInt64 :=
 def t32s (x : UInt64) : UInt64 :=
   let b := x &&& 0xffffffff
   if (b >>> 31) = 1 then b ||| (0xffffffff00000000 : UInt64) else b
+
+/-- The extended-register operand for the SIGNED options of the add/subtract
+extended-register class: option 100 (SXTB), 101 (SXTH), 110 (SXTW) sign-extend
+`Rm`'s low 8, 16 or 32 bits to 64, and 111 (SXTX) is the full 64-bit value.
+Only those four are modelled (rows 92-94); the shift by imm3 is applied by the
+caller. -/
+def arm64_ext_signed (i opt : Nat) (s : Arm64State) : UInt64 :=
+  let v := arm64_reg i s
+  if opt = 0 then t8s v else if opt = 1 then t16s v else if opt = 2 then t32s v else v
 /-- SXTW after SXTB/SXTH is a no-op: the narrower sign-extension already
     yields a fully sign-extended 64-bit value. -/
 theorem t32s_t8s (x : UInt64) : t32s (t8s x) = t8s x := by
