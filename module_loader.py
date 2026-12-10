@@ -959,9 +959,9 @@ class ModuleLoader:
     """Loads and caches Mojo modules from stdlib."""
 
     def __init__(self):
-        self.loaded_modules = {}  # module_path -> parsed AST
-        self.exported_symbols = {}  # (module, name) -> type_info
-        self._path_cache = {}  # absolute file path -> exports (see load_module_from_path)
+        self.loaded_modules: dict = {}  # module_path -> parsed AST
+        self.exported_symbols: dict = {}  # (module, name) -> type_info
+        self._path_cache: dict = {}  # absolute file path -> exports (see load_module_from_path)
 
     def can_resolve_module_path(self, module_name: str) -> bool:
         """Non-raising predicate mirroring `resolve_module_path`'s own

@@ -569,6 +569,19 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # float_literal_arg_erases_to_int64).
             gen._source_text = src
             _stmts = Parser(py_tokenize(src)).parse_module()
+            if path.endswith('.py'):
+                # The pipeline's own steps for a Python module (`_run_pipeline`): the A3
+                # stack-switch lowering turns each eligible generator into plain C in THIS
+                # module's own `.c`. Without it the generator goes to the C++20 emitter, whose
+                # definitions live in a second translation unit this path cannot link.
+                import gimple_codegen as _gc
+                _gc.gimple_gen_coro._PY_SRC[0] = True
+                _stmts, _coro_meta = _gc.gimple_gen_coro.lower(_stmts)
+                gen._closure_call_stmts = [_stmts]
+                _gc.gimple_gen_coro.register_abi_externs(gen)
+                if _coro_meta or _gc.gimple_gen_coro._NATIVE_FUTURE_CLASSES:
+                    _gc.gimple_gen_coro.register(gen, _coro_meta)
+                    _gc.grsl.publish_a3_generators(gen, _coro_meta)
             box['c'] = gen.gen_module(_stmts)
             # H2: publish what THIS unit actually emitted, for an importer's
             # extern/signature and for the refs-only word class (below).

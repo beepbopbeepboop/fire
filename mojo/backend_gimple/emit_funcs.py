@@ -500,12 +500,19 @@ def _gen_stmt_FromImportStmt(gen, node):
                     _fi_qual = _mlmod_fi.module_name_for_path(_fi_path)
             except Exception:
                 _fi_exports = None
+        _fi_exports_local = False
         if _fi_exports is None:
             try:
                 _fi_exports, _fi_qual = gen._local_sibling_module_exports(node.module)
+                _fi_exports_local = True
             except Exception:
                 _fi_exports = None
         _fi_info = (_fi_exports or {}).get(name)
+        if _fi_info and _fi_exports_local:
+            # A project sibling's export table is a TEXT scan, lossy for an unannotated
+            # parameter (`def f(a: str, loader)` scans as two parameters); the definer's own
+            # parse gives the list its symbol suffix hashes (`_resolved_export_entry`).
+            _fi_info = _resolved_export_entry(gen, node.module, name, _fi_info)
         # A function-body `from REEXPORTER import name` where REEXPORTER
         # only re-exports it (the package-`__init__.py` layout) hit the same
         # dead end the module-scope `_register_sym` did, and the same fix
@@ -665,8 +672,9 @@ def _gen_stmt_FromImportStmt(gen, node):
                         ]
                 if _fi_pts:
                     gen._imported_home_param_types[_pair_key(_fi_home, symbol_name)] = list(_fi_pts)
-            if symbol_name != name:
-                # The C symbol every call site under this alias is emitted
+            if symbol_name != name or gen._import_scope_stack:
+                # The C symbol every call site under this alias (or under a function-local
+                # import of the plain name) is emitted
                 # with, resolved HERE, inside the function-body scope whose
                 # `record_flat=False` home binding `_func_csym` reads. The
                 # module-level import-extern preamble runs after that scope
@@ -5635,9 +5643,15 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     # to emit a pointer type (`f"{ann} *"`), not a fully-populated dict,
     # so an in-progress registration is already good enough for them.
     gen.struct_field_types[local] = fields
-    for f in sdef.fields:
-        if not isinstance(f, gimple_ctypes.VarDecl):
-            continue
+    _decl_fields = [_f0 for _f0 in sdef.fields if isinstance(_f0, gimple_ctypes.VarDecl)]
+    if not _decl_fields:
+        # A Python class declares its layout through annotated `self.x: T` stores in `__init__`,
+        # which only the DEFINER's own compile turns into fields (a whole-closure compile
+        # shares the `StructDef`, so there the fields are already filled in). When every field
+        # is stated that way the layout is complete here; otherwise it stays as it was, no
+        # fields, and the class's layout is the definer's alone (see `py_class_init_fields`).
+        _decl_fields = py_class_init_fields(sdef) or []
+    for f in _decl_fields:
         # NOT `isinstance(f.type_ann, str)`: VarDecl.type_ann is hardcoded
         # ambiguous `int64_t` in struct_field_types (struct_boxed_fields
         # includes it), and `mojo_isinstance`/`mojo_isinstance_p` never
@@ -5988,7 +6002,7 @@ def _register_imported_structs(gen, stmts: list) -> None:
     # gets a struct via calling an IMPORTED FUNCTION, not the struct's
     # own constructor.
     _imported_name_to_module: dict = {}
-    for _ist in stmts:
+    for _ist in gimple_exprtypes._walk_ast(stmts):
         if isinstance(_ist, gimple_ctypes.FromImportStmt) and not getattr(_ist, 'wildcard', False):
             for _fip4 in (getattr(_ist, 'name_alias_strs', None) or []):
                 _inm = gimple_ctypes._fi_name(_fip4)
@@ -6022,6 +6036,14 @@ def _register_imported_structs(gen, stmts: list) -> None:
     for _node in gimple_exprtypes._walk_ast(stmts):
         _ctor_name = None
         _target_name = None
+        # An imported class called anywhere (`Loader().method(...)`, an argument) is constructed
+        # here too, not only one bound by an assignment: the call needs its layout either way.
+        # Only for a class of a Python module: a Mojo stdlib struct keeps the narrower rule.
+        if (isinstance(_node, gimple_ctypes.CallExpr) and isinstance(_node.func, gimple_ctypes.IdentExpr)
+                and _as_str(_node.func.name) in _imported_name_to_module
+                and _as_str(_node.func.name)[:1].isupper()
+                and _as_str(gen._parsed_import(_imported_name_to_module[_as_str(_node.func.name)])[0]).endswith('.py')):
+            _locally_constructed.setdefault(_as_str(_node.func.name), set())
         if isinstance(_node, gimple_ctypes.AssignStmt) and isinstance(_node.target, gimple_ctypes.IdentExpr):
             _target_name = _node.target.name
             _val = _node.value
@@ -6043,7 +6065,8 @@ def _register_imported_structs(gen, stmts: list) -> None:
             if _ret_struct:
                 _locally_constructed.setdefault(_ret_struct, set()).add(_target_name)
 
-    for st in stmts:
+    # A `from X import C` inside a function body names a class just as a top-level one does.
+    for st in gimple_exprtypes._walk_ast(stmts):
         if not (isinstance(st, gimple_ctypes.FromImportStmt) and not getattr(st, 'wildcard', False)):
             continue
         for _fip5 in (getattr(st, 'name_alias_strs', None) or []):

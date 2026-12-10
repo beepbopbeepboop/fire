@@ -1263,14 +1263,13 @@ def register_imported_symbol(gen, name: str, info: dict,
         _fn_params = _info.get('fn_params')
         _fn_node = _info.get('fn_node')
         if _fn_params is not None:
+            _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
             _home_mod = _as_str(_info.get('module') or '')
-            if _home_mod and _fn_node is not None:
-                # The DEFINER's parameter types: a class of that module this unit never
-                # imported must not fall to the `int64_t` word, or the overload suffix names a
-                # symbol the definer does not define.
-                _sentinel_pts = _home_signature_ctypes(gen, _home_mod, _fn_node, sentinel='...')
-            else:
-                _sentinel_pts = gen._signature_ctypes(_fn_params, _fn_node, sentinel='...')
+            if _home_mod:
+                # A class of the DEFINER's module this unit never imported must not fall to the
+                # `int64_t` word, or the overload suffix names a symbol the definer does not
+                # define.
+                _sentinel_pts = _upgrade_home_struct_params(gen, _home_mod, _fn_params, _sentinel_pts)
             gen.func_param_types[_sk] = [
                 gimple_ctypes.c_client_callable_ctype(t) for t in _sentinel_pts
             ]
@@ -1387,6 +1386,46 @@ def register_module_member_function(gen, module_name: str, member_name: str,
     else:
         _misses[_miss_key] = sub_ref
     return sub_ref, _raw
+
+
+def py_class_init_fields(sdef) -> list | None:
+    """The complete field list of a Python class whose layout is fully stated by
+    annotated stores in its `__init__`, as `VarDecl`s in layout order, else None.
+
+    An importer in a separate compile gets a FRESH parse of the class, whose
+    `fields` list is empty: the definer fills it in during its own compile
+    (`self.x: T = v` -> a typed slot), and only a whole-closure compile shares that
+    object. A struct pointer reads its fields by offset, so a PARTIAL field list would
+    read the wrong memory; the answer is therefore all or nothing. It is all when the
+    class has no base, an `__init__`, and every `self.<name>` store in any of its
+    methods names a field that `__init__` stores with an annotation. Anything else is
+    None, and the importer treats the class as opaque (dynamic attribute dispatch)."""
+    if getattr(sdef, 'bases', None):
+        return None
+    _init = None
+    for _m in sdef.methods:
+        if _as_str(_m.name) == '__init__':
+            _init = _m
+    if _init is None:
+        return None
+    _order: list = []
+    _anns: dict = {}
+    for _st in gimple_exprtypes._walk_ast(_init.body):
+        if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
+                and isinstance(_st.target.obj, IdentExpr) and _st.target.obj.name == 'self':
+            _fname = _as_str(_st.target.member)
+            _ann = _st.type_ann
+            if _ann is not None and isinstance(_ann, str) and _fname not in _anns:
+                _anns[_fname] = _ann
+                _order.append(_fname)
+    for _m in sdef.methods:
+        for _st in gimple_exprtypes._walk_ast(_m.body):
+            if isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr) \
+                    and isinstance(_st.target.obj, IdentExpr) \
+                    and _st.target.obj.name == 'self' \
+                    and _as_str(_st.target.member) not in _anns:
+                return None
+    return [VarDecl(name=_n, type_ann=_anns[_n], value=None) for _n in _order]
 
 
 def annotated_return_ctype(gen, fn_node) -> str:
@@ -2645,7 +2684,7 @@ def _resolve_test_relative_module(gen, module: str) -> str | None:
         d = parent
     return None
 
-def _home_signature_ctypes(gen, module: str, fs, sentinel=None) -> list:
+def _home_signature_ctypes(gen, module: str, fs) -> list:
     """`_signature_ctypes` of an IMPORTED function's own FunctionDef `fs`
     (defined in `module`), as the DEFINING unit would type it.
 
@@ -2659,11 +2698,15 @@ def _home_signature_ctypes(gen, module: str, fs, sentinel=None) -> list:
     (the tag spelling of the definer's `Name *`; `overload_suffix_for` hashes
     them alike, and an importer has no `Name` typedef to spell).
     """
-    if sentinel is None:
-        pts = gen._signature_ctypes(fs.params, fs)
-    else:
-        pts = gen._signature_ctypes(fs.params, fs, sentinel=sentinel)
-    params = fs.params or []
+    pts = gen._signature_ctypes(fs.params, fs)
+    return _upgrade_home_struct_params(gen, module, fs.params, pts)
+
+
+def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
+    """`pts` (the C types of `params`, resolved by an importer) with each word parameter whose
+    annotation names a `struct` declared in `module` spelled `struct Name *`, as the definer
+    types it. `pts` comes back unchanged when it is not one entry per parameter."""
+    params = params or []
     if len(pts) != len(params):
         return pts
     structs = set()
