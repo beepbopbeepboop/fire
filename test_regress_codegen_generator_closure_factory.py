@@ -322,3 +322,53 @@ def test_nested_generator_struct_is_reflected_in_c_unit():
     for sname in ('Table', 'Section'):
         assert f'static int64_t _mojo_getattr_{sname} (' in ci, (
             f'{sname} is built in the generator but has no reflection dispatch in the C unit')
+
+
+# A class pattern in a nested generator's `match` is a TYPE TEST: `case Section():`
+# must answer whether the subject IS a Section (isinstance), not whether it is
+# non-null. Before this, the C++ lowering emitted `if ((item != 0))`, so every
+# Table matched `case Section():` and printed "section" (CPython prints "other").
+# Bug: bugs/CODEGEN_generator_mixed_struct_yield_types.md (the match consumer).
+CLASS_PATTERN_SRC = (
+    'class Table:\n'
+    '    def __init__(self, title: str):\n'
+    '        self.title = title\n'
+    '\n'
+    'class Section:\n'
+    '    def __init__(self, title: str):\n'
+    '        self.title = title\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_items(base: int):\n'
+    '        for i in range(2):\n'
+    '            yield Table("table")\n'
+    '\n'
+    '    def consume():\n'
+    '        for item in iter_items(0):\n'
+    '            match item:\n'
+    '                case Section():\n'
+    '                    print("section")\n'
+    '                case _:\n'
+    '                    print("other")\n'
+    '            yield 0\n'
+    '\n'
+    '    for _ in consume():\n'
+    '        pass\n'
+    '\n'
+    'outer()\n')
+
+
+def test_generator_match_struct_class_pattern_is_type_test():
+    from build_config import find_gxx
+    cpp = _compile_cpp(CLASS_PATTERN_SRC)
+    # The non-null truthiness test is the wrong answer; it must be gone.
+    assert '(item != 0)' not in cpp, cpp
+    with tempfile.NamedTemporaryFile('w', suffix='.cpp', delete=False) as f:
+        f.write(cpp)
+    try:
+        r = subprocess.run([find_gxx(), '-std=c++20', '-fsyntax-only',
+                            f'-I{_RUNTIME_INC}', f.name],
+                           capture_output=True, text=True)
+    finally:
+        os.unlink(f.name)
+    assert r.returncode == 0, r.stderr

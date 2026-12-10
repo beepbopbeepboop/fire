@@ -51,6 +51,47 @@ outer()
 
 Expected (CPython): `table table 0` then `section section 1`.
 
+## Done when
+
+`test_regress_codegen_generator_closure_factory.py` (the nested snippet above,
+the Step-6 shape of the plan): `compile_to_gimple_with_cpp` emits `iter_items`
+as a boxed tagged-word coroutine, the companion `.cpp` passes `-fsyntax-only`,
+and the program prints `table table 0` / `section section 1`. NOT yet met.
+
+## Status (2026-12-09, round 3: step 0 answered; class-pattern miscompile fixed)
+
+### Landed this round
+
+- **Step 0 answered (measured).** A TOP-LEVEL generator never gets a C++ unit:
+  `def gen(n): for i in range(n): yield i*2` gives `cpp_len 0` with or without a
+  top-level consumer, and its gimple uses the A3 stack-switch shim (`__mgco_`,
+  `gen_start`). A NESTED generator in `outer()` does get a C++ unit. So the C++
+  path serves nested generators; the nested quick-test shape is correct, and a
+  top-level snippet must not be used as a quick test.
+- **Separate silent miscompile, fixed.** `cpp_async._cpp_match_stmt` lowered a
+  class pattern `case C():` / `case C(x):` as a truthiness test
+  (`if ((item != 0))`), so every non-null subject matched every class case. On
+  master, a nested generator whose consumer does `case Section(): print("section")
+  case _: print("other")` over a `Table` yield printed `section` (CPython: `other`).
+  It now lowers through the same `isinstance` expression the C++ path already
+  uses (`cpp_core.py` isinstance lowering: static type, else
+  `mojo_read_type_tag` MRO-aware compare), so the emitted condition is
+  `mojo_read_type_tag((int64_t)(item)) == <Section id>`.
+  Pinned by `test_generator_match_struct_class_pattern_is_type_test` in
+  `test_regress_codegen_generator_closure_factory.py` (fails on master, passes now).
+  `fire.py run` on the same program prints `other` twice, as CPython does.
+
+### Still open (the mixed-struct JOIN, Steps 1-5 above, unchanged)
+
+The reproducer still REFUSES (`iter_items` has a mixed `Table`/`Section` yield
+join and no tagged struct word). The quick test in `## Done when` is not yet
+met. Next step is Step 1 (`coro.py:_yield_kind` `o:<Struct>` kind) together with
+Steps 2-4 in one change: a half-landed kind or join would change the refusal
+reason with no runtime box, and produce invalid C. Step 4 is now simpler: the
+consumer's `case <Struct>()` already lowers correctly through the isinstance
+path, so the tagged consumer needs the word to be unboxed to a struct pointer
+(and a `mojo_isinstance` of a boxed struct box), not a new class-pattern lowering.
+
 ## Status (2026-12-09, round 2: measured, planning guide; nothing landed)
 
 ### Measured state (master, `compile_to_gimple_with_cpp` / `_run_pipeline`, `do_imports=False`, under `tools/memslot.py --gb 8`)

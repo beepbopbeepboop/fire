@@ -299,11 +299,16 @@ def _cpp_match_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                 if isinstance(p, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(p.name):
                     conds.append(f"({subj} == 0)")
                 elif isinstance(p, gimple_ctypes.CallExpr) and isinstance(p.func, gimple_ctypes.IdentExpr):
-                    # class pattern `case str(x)`: bind the capture, match if truthy
+                    # class pattern `case C(x)`: bind the capture, and test the
+                    # type exactly as `isinstance(subject, C)` does. The class
+                    # pattern IS a type test; a truthiness check on the subject
+                    # answered "is non-null", so every value matched every case.
                     if p.args and isinstance(p.args[0], gimple_ctypes.IdentExpr):
                         declared[p.args[0].name] = 'int64_t'
                         lines.append(gcc_._cpp_assign_line(p.args[0].name, subj, indent))
-                    conds.append(f"({subj} != 0)")
+                    conds.append(gen._cpp_expr(gimple_ctypes.CallExpr(
+                        func=gimple_ctypes.IdentExpr('isinstance'),
+                        args=[s.subject, gimple_ctypes.IdentExpr(p.func.name)])))
                 else:
                     conds.append(f"({subj} == {gen._cpp_expr(p)})")
             cond = ' || '.join(conds)
