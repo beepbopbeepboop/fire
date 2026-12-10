@@ -18,6 +18,7 @@ so the two architectures cannot drift apart on the parts that must match.
 """
 
 import hashlib
+import os
 import struct
 
 
@@ -33,7 +34,7 @@ DYLD_CHAINED_FIXUPS_CMD = 0x80000034
 DYLD_EXPORTS_TRIE_CMD = 0x80000033
 SYMTAB_CMD = 0x02
 DYSYMTAB_CMD = 0x0B
-SOURCE_VERSION_CMD = 0x1A
+SOURCE_VERSION_CMD = 0x2A
 FUNCTION_STARTS_CMD = 0x2B
 DATA_IN_CODE_CMD = 0x29
 # LC_RPATH is a REQUIRED dyld command (LC_REQ_DYLD, 0x80000000 | 0x1C). Without
@@ -41,7 +42,7 @@ DATA_IN_CODE_CMD = 0x29
 # as 0x1C is silently ignored, and the probe's reader could not see it either.
 RPATH_CMD = 0x8000001C
 CODE_SIGNATURE_CMD = 0x1D
-ROUTINES_64_CMD = 0x11
+ROUTINES_64_CMD = 0x1a
 
 # Chained fixups constants
 DYLD_CHAINED_FIXUPS_FORMAT = 0
@@ -265,12 +266,12 @@ NOEXTERN_SIZEOFCMDS = 72 + 152 + 72 + 48 + DYLINKER_CMDSIZE + 24 + 24 + 24
 # + LOAD_DYLIB(libSystem, 56) + BUILD_VERSION(24) + MAIN(24) + SOURCE_VERSION(16)
 # + FUNCTION_STARTS(16) + DATA_IN_CODE(16)
 # + LC_DYLD_CHAINED_FIXUPS(16) + LC_DYLD_EXPORTS_TRIE(16)
-# + LC_ROUTINES_64(32)
-# + LC_RPATH(libSystem, 20)
+# + LC_ROUTINES_64(72)
+# + LC_RPATH(/usr/lib, 24)   # libSystem; real dirs for formal dylibs are added
 # + LC_SEGMENT_64 for __DATA (72+80=152)
-# = 1084
+# = 1128
 # RPATH is added per formal dylib, not in base.
-EXTERN_SIZEOFCMDS = 1084
+EXTERN_SIZEOFCMDS = 1128
 
 # The `__DATA` segment is now always emitted (to match chained fixups starts array).
 # Its segment command (72) plus one section header (80).
@@ -576,24 +577,67 @@ def dylib_command_size(install_name: str) -> int:
     return (24 + len(install_name.encode("utf-8")) + 1 + 7) & ~7
 
 
-def extern_entry_offset(dylib_install_names=(), has_globals: bool = False) -> int:
+def rpath_command_size(path: str) -> int:
+    """sizeofcmds of an LC_RPATH whose path string is `path` (no NUL in it)."""
+    return (12 + len(path.encode("utf-8")) + 1 + 3) & ~3
+
+
+def rpath_entries(dylibs) -> list:
+    """The LC_RPATH paths an extern executable needs, in emission order.
+
+    libSystem is linked by absolute path but still gets `/usr/lib` so the
+    image carries the same search entry ld64 would; each formal dylib gets the
+    directory it is actually installed in — its `path` when the caller knows
+    it, else the directory of an absolute `install_name`. A bare `@rpath/<name>`
+    with no file location is not resolved here: the caller must pass the built
+    dylib's path, and inventing a directory would reproduce the bug this
+    replaces (the old emitter wrote the literal string `@rpath`, which names
+    no directory). Duplicate directories collapse to one command.
+    """
+    entries = ["/usr/lib"]
+    for d in dylibs:
+        if isinstance(d, dict):
+            name = d.get("install_name") or ""
+            path = d.get("path")
+        else:
+            name, path = d, None
+        loc = path if path else name
+        if loc and os.path.isabs(loc):
+            entries.append(os.path.dirname(os.path.abspath(loc)))
+    out = []
+    for e in entries:
+        if e not in out:
+            out.append(e)
+    return out
+
+
+def extern_entry_offset(dylibs=(), has_globals: bool = False) -> int:
     """File offset of the entry point for the extern executable layout.
 
     The no-dependency case is the historical constant; each linked dylib adds
-    one LC_LOAD_DYLIB and one LC_RPATH to the load-command list, which pushes
-    the entry point down (the code has to start after the whole list, with room
-    for the LC_CODE_SIGNATURE codesign appends). The codegen needs this BEFORE
-    it emits, because the entry offset decides the base address every ADRP and
-    relative branch is computed against — hence a function rather than a
-    constant.
+    one LC_LOAD_DYLIB and one or more LC_RPATH commands to the load-command
+    list, which pushes the entry point down (the code has to start after the
+    whole list, with room for the LC_CODE_SIGNATURE codesign appends). The
+    codegen needs this BEFORE it emits, because the entry offset decides the
+    base address every ADRP and relative branch is computed against — hence a
+    function rather than a constant.
+
+    `dylibs` is the same list the linker takes: dicts with `install_name` and
+    optionally `path`, or bare install-name strings. The RPATH entries are
+    derived from the same facts (`rpath_entries`), so this and the emitter
+    agree on the header size without either of them re-deriving the layout.
 
     `has_globals` adds the `__DATA` segment's load command, for the same reason
-    and with the same consequence: it moves the entry point, so the codegen has
-    to know it before emitting and the linker has to use the same value."""
-    extra = sum(dylib_command_size(n) for n in dylib_install_names)
-    # Each dylib also adds an RPATH command (20 bytes for @rpath)
-    rpath_size = len(dylib_install_names) * 20
-    return executable_entry_offset(EXTERN_SIZEOFCMDS + extra + rpath_size)
+    and with the same consequence: it moves the entry point, so the codegen
+    has to know it before emitting and the linker has to use the same value."""
+    extra = sum(dylib_command_size((d.get("install_name") or "")
+                if isinstance(d, dict) else d)
+                for d in dylibs)
+    rpath_size = sum(rpath_command_size(p) for p in rpath_entries(dylibs))
+    # EXTERN_SIZEOFCMDS carries one 24-byte LC_RPATH for /usr/lib; swap it
+    # for the real entries.
+    base = EXTERN_SIZEOFCMDS - rpath_command_size("/usr/lib")
+    return executable_entry_offset(base + rpath_size + extra)
 
 
 def _chained_fixups_info(external_syms: list[str], dylib_of: dict = None,
@@ -1030,8 +1074,7 @@ def build_macho_executable_extern(
     dylibs = list(dylibs or [])
     gblob = _globals_blob(globals_image)
     has_globals = bool(gblob)
-    entryoff = extern_entry_offset([d["install_name"] for d in dylibs],
-                                   has_globals=has_globals)
+    entryoff = extern_entry_offset(dylibs, has_globals=has_globals)
     external_syms = sorted(external_syms)
     n = len(external_syms)
     stub_file = (entryoff + len(code) + 3) & ~3
@@ -1062,9 +1105,12 @@ def build_macho_executable_extern(
     got_base_vm = TEXT_BASE + data_file
     dylib_sizes = [dylib_command_size(d["install_name"]) for d in dylibs]
     dylib_total = sum(dylib_sizes)
-    # Each linked dylib adds one RPATH command (20 bytes for @rpath)
-    rpath_size = len(dylibs) * 20
-    sizeofcmds = (EXTERN_SIZEOFCMDS + sum(dylib_sizes) + rpath_size
+    # The rpath commands name the directories the dependencies are actually
+    # in (see `rpath_entries`); their sizes are not a fixed 20 bytes, and the
+    # header size and entry offset both follow from them.
+    rpath_list = rpath_entries(dylibs)
+    rpath_size = sum(rpath_command_size(p) for p in rpath_list)
+    sizeofcmds = (EXTERN_SIZEOFCMDS - rpath_command_size("/usr/lib") + rpath_size + sum(dylib_sizes)
         + (DATA_SIZEOFCMDS if has_globals else 0))
     # The extern layout emits 14 load commands (PAGEZERO, TEXT, DATA_CONST,
     # LINKEDIT, LOAD_DYLINKER, UUID, SYMTAB, DYSYMTAB,
@@ -1079,7 +1125,7 @@ def build_macho_executable_extern(
     # UUID, SYMTAB, DYSYMTAB, LOAD_DYLIB libSystem, BUILD_VERSION, MAIN,
     # SOURCE_VERSION, FUNCTION_STARTS, DATA_IN_CODE,
     # LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_ROUTINES_64, LC_RPATH libSystem)
-    ncmds = 19 + len(dylibs) * 2
+    ncmds = 18 + len(rpath_list) + len(dylibs)
     # File must be large enough for __LINKEDIT segment (aligned to PAGE_SIZE)
     # Pre-compute chained fixups and exports trie sizes to allocate enough space
     chained_fixups = _chained_fixups_info(external_syms, dylib_of)
@@ -1087,7 +1133,7 @@ def build_macho_executable_extern(
     n_formal_dylibs = len(dylibs)
     imports_count = 1 + n_formal_dylibs
     imports_size = imports_count * 4
-    starts_size = 16
+    starts_size = 20
     imports_offset = 28 + starts_size
     symbols_offset = imports_offset + imports_size
     exports_trie_len = 28 + starts_size + imports_size + 2
@@ -1170,6 +1216,12 @@ def build_macho_executable_extern(
         data_vm = GLOBALS_VM
         data_file = data_file + data_size  # after DATA_CONST
         data_size = PAGE_SIZE
+        # __LINKEDIT starts after this page, not on top of it: the old value
+        # was computed before the dummy __DATA was placed, so the two segments
+        # claimed the same file bytes and dyld refused the image.
+        linkedit_file = data_file + data_size
+        if len(file) < linkedit_file + linkedit_filesize:
+            file.extend(b"\0" * (linkedit_file + linkedit_filesize - len(file)))
         o = _write_data_segment(file, o, data_vm, data_file, data_size, b"\0" * PAGE_SIZE)
 
     # __LINKEDIT
@@ -1182,7 +1234,7 @@ def build_macho_executable_extern(
     n_formal_dylibs = len(dylibs)
     imports_count = 1 + n_formal_dylibs
     imports_size = imports_count * 4
-    starts_size = 16
+    starts_size = 20
     imports_offset = 28 + starts_size
     symbols_offset = imports_offset + imports_size
     exports_trie_len = 28 + starts_size + imports_size + 2
@@ -1204,6 +1256,10 @@ def build_macho_executable_extern(
 
     # LC_DYLD_CHAINED_FIXUPS - required on macOS 15+ for code signing
     # This is the modern format required on macOS 15+
+    #
+    # The command is the 16-byte dyld shape: the blob's absolute file offset
+    # and its size. Everything else (rebase/bind, seg_count, inline_seg_count)
+    # lives in the blob header, which `_chained_fixups_info` writes in full.
     chained_fixups_off = linkedit_file  # the chained fixups open __LINKEDIT
     patch(o + 0, "<I", DYLD_CHAINED_FIXUPS_CMD)
     patch(o + 4, "<I", 16)
@@ -1219,7 +1275,7 @@ def build_macho_executable_extern(
     n_formal_dylibs = len(dylibs)
     imports_count = 1 + n_formal_dylibs
     imports_size = imports_count * 4
-    starts_size = 16  # 4 segments * 4 bytes
+    starts_size = 20  # 4 segments * 4 bytes
     imports_offset = 28 + 16
     symbols_offset = imports_offset + imports_size
     exports_trie_len = 28 + 16 + imports_size + 2  # header + starts + imports + null terminators
@@ -1358,36 +1414,32 @@ def build_macho_executable_extern(
     patch(o + 8, "<Q", 0)
     o += 16
 
-    # LC_RPATH (for @rpath support in linked dylibs)
-    # Add one for the formal dylib path
-    for d in dylibs:
-        rpath = "@rpath"
-        rpath_name = rpath.encode("utf-8") + b"\0"
-        rpath_cmdsize = (12 + len(rpath_name) + 3) & ~3
+    # LC_RPATH entries: one for the directories the linked dylibs live in,
+    # plus /usr/lib for libSystem. Each names a real directory, so an
+    # `@rpath/<name>` install name resolves the way dyld's own search does.
+    for rp in rpath_list:
+        rpath_name = rp.encode("utf-8") + b"\0"
+        rpath_cmdsize = rpath_command_size(rp)
         patch(o + 0, "<I", RPATH_CMD)
         patch(o + 4, "<I", rpath_cmdsize)
         patch(o + 8, "<I", 12)  # path offset
         file[o + 12 : o + 12 + len(rpath_name)] = rpath_name
         o += rpath_cmdsize
 
-    # LC_RPATH for libSystem (required for libSystem.dylib)
-    rpath = "@rpath"
-    rpath_name = rpath.encode("utf-8") + b"\0"
-    rpath_cmdsize = (12 + len(rpath_name) + 3) & ~3
-    patch(o + 0, "<I", RPATH_CMD)
-    patch(o + 4, "<I", rpath_cmdsize)
-    patch(o + 8, "<I", 12)  # path offset
-    file[o + 12 : o + 12 + len(rpath_name)] = rpath_name
-    o += rpath_cmdsize
-
     # LC_ROUTINES_64 (required for macOS 15+)
-    # Minimal header: init_address=0, init_module=0, reserved=0
+    # routines_command_64: cmd, cmdsize, init_address, init_module,
+    # reserved1..6 — 72 bytes, not the 32-byte LC_ROUTINES (32-bit) shape.
     patch(o + 0, "<I", ROUTINES_64_CMD)
-    patch(o + 4, "<I", 32)
-    patch(o + 8, "<Q", 0)  # init_address
+    patch(o + 4, "<I", 72)
+    patch(o + 8, "<Q", 0)   # init_address
     patch(o + 16, "<Q", 0)  # init_module
-    patch(o + 24, "<Q", 0)  # reserved
-    o += 32
+    patch(o + 24, "<Q", 0)  # reserved1
+    patch(o + 32, "<Q", 0)  # reserved2
+    patch(o + 40, "<Q", 0)  # reserved3
+    patch(o + 48, "<Q", 0)  # reserved4
+    patch(o + 56, "<Q", 0)  # reserved5
+    patch(o + 64, "<Q", 0)  # reserved6
+    o += 72
 
     # LC_FUNCTION_STARTS (empty for now)
     patch(o + 0, "<I", FUNCTION_STARTS_CMD)
