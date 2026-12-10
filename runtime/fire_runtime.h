@@ -2710,6 +2710,20 @@ int64_t mojo_len(int obj);
 int64_t mojo_len_word(int64_t v);   /* len() of a word of unknown kind */
 void *mojo_range(int64_t start, int64_t stop);
 void *mojo_range3(int64_t start, int64_t stop, int64_t step);
+/* Lazy range VALUES: `mojo_range`/`mojo_range3` return one of these
+ * (behind the same `void *`) when a bound is an unbounded int or the
+ * element count does not fit int64_t, instead of a MojoList. The list
+ * entry points (len/get/slice/...) recognize the record through
+ * `mojo_is_lazy_range` and answer from it exactly; `mojo_range_len`
+ * raises CPython's OverflowError when the count does not fit Py_ssize_t,
+ * which is what stops a materialization before it builds anything. */
+void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step);
+int64_t mojo_range_len(void *r);
+int64_t mojo_range_get(void *r, int64_t i);
+int mojo_is_lazy_range(int64_t w);
+char *mojo_range_repr(void *r);   /* fresh heap string; caller frees */
+int mojo_range_contains_words(int64_t start, int64_t stop, int64_t step, int64_t v);
+int mojo_range_contains_double_words(int64_t start, int64_t stop, int64_t step, double v);
 /* Counted range-for with an unbounded-int bound (emit_loops._gen_for_range):
  * decided once per loop entry, then the exact per-step helpers. */
 int mojo_range_is_big(int64_t start, int64_t stop, int64_t step);
