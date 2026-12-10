@@ -22110,8 +22110,8 @@ def _c_export_name(macho_name: str):
     not one.
 
     A Mach-O symbol is its C name with a leading underscore — that underscore is
-    dyld's, and `_bind_info` says so where it takes the C spelling back off
-    before writing the bind stream. So `_mojo_strlen` is `mojo_strlen`.
+    dyld's, and `macho_export_name` says so: the import table carries the C
+    spelling as given. So `_mojo_strlen` is `mojo_strlen`.
 
     Exactly ONE leading underscore. C++ template instantiations and the rest of
     what the mangler emitted are `__ZNSt...`, i.e. two, and there is no C

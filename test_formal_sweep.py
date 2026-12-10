@@ -490,7 +490,7 @@ class TestDyldProbe(unittest.TestCase):
         #
         # The parent has to be a module whose own NAME begins with an underscore,
         # because that is the only place one survives: `abi_module_name` flattens
-        # the dots (`a.b` -> `a_b`) and `macho_linker._bind_info` takes OFF the
+        # the dots (`a.b` -> `a_b`) and the classic bind writer (since removed) took OFF the
         # single leading underscore of the C name when it writes the bind stream.
         # So a prefix of `_pkg__helper` exports `_pkg__helper_twice_…`, binds
         # `_pkg__helper_twice_…` (leading underscore), and `lstrip("_")` turns
