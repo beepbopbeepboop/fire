@@ -875,6 +875,8 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_range': ['void *', 'int64_t', 'int64_t'],
     'mojo_range3': ['void *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_range_big_more': ['int', 'int64_t', 'int64_t', 'int64_t'],
+    'mojo_range_contains_words': ['int', 'int64_t', 'int64_t', 'int64_t', 'int64_t'],
+    'mojo_range_contains_double_words': ['int', 'int64_t', 'int64_t', 'int64_t', 'double'],
     'mojo_range_big_next': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_range_is_big': ['int', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_re_call': ['int64_t', 'int64_t', 'char *', 'MojoList *', 'MojoDict *'],

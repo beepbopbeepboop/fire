@@ -10710,33 +10710,63 @@ def _membership_container_type(gen, right_node) -> str | None:
 
 def _lower_in_range(gen, x_val: str, range_args: list,
                     negate: bool) -> tuple[str, str]:
-    if len(range_args) == 1:
-        _, n_val = gen.lower_expr(range_args[0])
-        t1 = gen._new_temp('_Bool')
-        t2 = gen._new_temp('_Bool')
-        t3 = gen._new_temp('_Bool')
-        gen._binop_into(t1, x_val, '>=', '0')
-        gen._binop_into(t2, x_val, '<', n_val)
-        gen._binop_into(t3, t1, '&', t2)
-    elif len(range_args) == 2:
-        _, a_val = gen.lower_expr(range_args[0])
-        _, b_val = gen.lower_expr(range_args[1])
-        t1 = gen._new_temp('_Bool')
-        t2 = gen._new_temp('_Bool')
-        t3 = gen._new_temp('_Bool')
-        gen._binop_into(t1, x_val, '>=', a_val)
-        gen._binop_into(t2, x_val, '<', b_val)
-        gen._binop_into(t3, t1, '&', t2)
+    """`x in range(...)` without building the range value.
+
+    The plain two-compare spelling is only sound when every operand is a
+    PROVEN plain int word (`_word_is_int_word`): a bound or needle that is
+    an unbounded int travels as an 'I' box, whose word is a heap address,
+    and comparing addresses answered membership by allocation luck
+    (`(2**100 + 2) in range(2**100, 2**100 + 5)` was False); a float needle
+    compared in double lost the exact conversion; and a three-argument
+    range answered False unconditionally. Everything outside the proven
+    spelling goes through the runtime's bounds-taking membership helpers
+    (`mojo_range_contains_words` / `_double_words`), which answer from the
+    same exact quotient a built lazy range does — step included — in
+    O(limbs), never by materializing the range."""
+    bounds = [gen.lower_expr(a) for a in range_args[:3]]
+    if not bounds:
+        bounds = [('int64_t', '0')]   # `range()`: no bounds to lower; the
+        # word path below answers False for the empty range (the arity
+        # error itself is the ordinary range() call's business).
+    if len(bounds) == 1:
+        start_v, stop_v, step_v = '0', bounds[0][1], '1'
+    elif len(bounds) == 2:
+        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], '1'
     else:
-        # Skip emitting comment to avoid GIMPLE global-passing issues
-        t3 = gen._new_val('_Bool', "0")
-    if negate:
-        ti = gen._new_temp('int')
-        tn = gen._new_temp('_Bool')
-        build.assign(gen, f'{ti}', f'(int) {t3}')
-        gen._binop_into(tn, ti, '==', '0')
-        return '_Bool', tn
-    return '_Bool', t3
+        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], bounds[2][1]
+    proven_plain = (len(bounds) < 3
+                    and gen._word_is_int_word(x_val)
+                    and all(gen._word_is_int_word(v) for _, v in bounds))
+    if proven_plain:
+        t1 = gen._new_temp('_Bool')
+        t2 = gen._new_temp('_Bool')
+        t3 = gen._new_temp('_Bool')
+        gen._binop_into(t1, x_val, '>=', start_v)
+        gen._binop_into(t2, x_val, '<', stop_v)
+        gen._binop_into(t3, t1, '&', t2)
+        if negate:
+            ti = gen._new_temp('int')
+            tn = gen._new_temp('_Bool')
+            build.assign(gen, f'{ti}', f'(int) {t3}')
+            gen._binop_into(tn, ti, '==', '0')
+            return '_Bool', tn
+        return '_Bool', t3
+    needle_t = gimple_ctypes.TypeLattice.is_double(
+        gimple_ctypes._var_of(gen, x_val)) or gimple_ctypes.TypeLattice.is_c_float(
+        gimple_ctypes._var_of(gen, x_val))
+    if needle_t:
+        res = gen._rt_call('int', 'mojo_range_contains_double_words',
+                           [gen._cast('int64_t', start_v),
+                            gen._cast('int64_t', stop_v),
+                            gen._cast('int64_t', step_v),
+                            gen._cast('double', x_val)])
+    else:
+        res = gen._rt_call('int', 'mojo_range_contains_words',
+                           [gen._cast('int64_t', start_v),
+                            gen._cast('int64_t', stop_v),
+                            gen._cast('int64_t', step_v),
+                            gen._cast('int64_t', x_val)])
+    return _in_question_result(gen, res, negate)
 
 
 def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str, str]:
