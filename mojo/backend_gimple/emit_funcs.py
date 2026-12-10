@@ -6042,7 +6042,7 @@ def _register_imported_structs(gen, stmts: list) -> None:
         if (isinstance(_node, gimple_ctypes.CallExpr) and isinstance(_node.func, gimple_ctypes.IdentExpr)
                 and _as_str(_node.func.name) in _imported_name_to_module
                 and _as_str(_node.func.name)[:1].isupper()
-                and _as_str(gen._parsed_import(_imported_name_to_module[_as_str(_node.func.name)])[0]).endswith('.py')):
+                and (gen._parsed_import(_imported_name_to_module[_as_str(_node.func.name)])[0] or '').endswith('.py')):
             _locally_constructed.setdefault(_as_str(_node.func.name), set())
         if isinstance(_node, gimple_ctypes.AssignStmt) and isinstance(_node.target, gimple_ctypes.IdentExpr):
             _target_name = _node.target.name
