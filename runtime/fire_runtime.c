@@ -1741,6 +1741,58 @@ void mojo_str_register(char *s) {
     _pr_add(&_reg_str, (uint64_t)(uintptr_t)s);
 }
 
+/* Release an exception text block built by `mojo_exc_text_new`, for the one
+ * caller that provably holds the block's only reference: a handler fall-through
+ * whose bound name (or bare handler, which binds nothing) `ownership_destruct.
+ * analyze_exc_bindings` / `analyze_bare_exc_handlers` proved cannot escape --
+ * see `_emit_except_handler` in emit_stmts.py, the only emitter.
+ * CODEGEN_bounded_memory_rss_over_limit measured the leak this closes: one
+ * block (plus its args list) per handled raise, linear in the raise count.
+ *
+ * Only a block carrying the exc-text header is freed. Everything else a
+ * handler can bind -- a runtime-raised plain strdup'd message, a static
+ * literal, a struct exception instance -- is a no-op here: its storage is
+ * not exclusively this block's, and freeing it would corrupt the owner.
+ * The header check is gated on alignment first (the block is malloc'd,
+ * 16-byte aligned, with the 24-byte header in front of the text, so a real
+ * exc text is 8 mod 16; a plain malloc'd string is 16-aligned and is
+ * refused before any out-of-bounds read of the bytes in front of it --
+ * the same read `mojo_exc_args` makes, made safe here).
+ *
+ * Clearing, before the free:
+ *   1. the `_reg_str` entry (`_pr_del`), or a later allocation reusing this
+ *      address is misclassified as a registered string;
+ *   2. `_mojo_exc_obj` / `_mojo_exc_msg` if they alias the block, or a later
+ *      bare re-raise reads freed memory;
+ *   3. the traceback snapshot key (`_mojo_tb_key_obj` / `_mojo_tb_key_msg`)
+ *      if it names the block, or a new exception allocated at this address
+ *      matches the stale key and inherits the wrong traceback snapshot.
+ * The snapshot array itself is untouched: `_mojo_tb_snapshot` frees a
+ * superseded unexported snapshot on the next raise, and an exported one is
+ * handed out by `mojo_traceback` and may be held by the program.
+ *
+ * The `args` LIST struct is freed with the block (codegen's analysis proves
+ * no `e.args` reference escapes the handler either), but its ELEMENTS are
+ * deliberately leaked: an element can be a shared or static string (the
+ * raise-site message copy is the common case, but nothing in this API
+ * promises every caller built the list that way), and freeing a borrowed
+ * element is a use-after-free. Leaking a small string beats corrupting a
+ * live one; element ownership is a separate, caller-side question. */
+void mojo_exc_free(char *text) {
+    if (!text) return;
+    if (((uintptr_t)text & 15u) != 8u) return;   /* not an exc-text block */
+    _MojoExcTextHdr *h = (_MojoExcTextHdr *)(text - sizeof(_MojoExcTextHdr));
+    if (h->magic != MOJO_EXC_TEXT_MAGIC) return;
+    MojoList *args = h->args;
+    if (_mojo_exc_obj == (void *)text) _mojo_exc_obj = NULL;
+    if (_mojo_exc_msg == text) _mojo_exc_msg = NULL;
+    if (_mojo_tb_key_obj == (void *)text) _mojo_tb_key_obj = NULL;
+    if (_mojo_tb_key_msg == text) _mojo_tb_key_msg = NULL;
+    _pr_del(&_reg_str, (uint64_t)(uintptr_t)text);
+    if (args) mojo_list_free(args);
+    free(h);
+}
+
 /* A STATIC C literal the runtime hands back as a Mojo `str` (a type name such
  * as "bool", "NoneType"). It is neither a heap block nor codegen-pooled, so
  * `mojo_boxed_is_str` can only recognise it by the registry: register it when

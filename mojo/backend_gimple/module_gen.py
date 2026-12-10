@@ -18356,7 +18356,6 @@ def gen_module_impl(self, stmts: list):
     # masking them behind an unrelated module failure. Conservative by
     # construction (see device_select.validate_enqueue_arguments).
     _gmi_device_select.validate_enqueue_arguments(stmts)
-    _gmi_device_select.validate_nvidia_compile_info(stmts)
 
     # Increment 3 (doc/GPU_OFFLOAD_PLAN.html): synthesise a device function
     # for a recognised parallel loop nest, so ordinary Python offloads with
