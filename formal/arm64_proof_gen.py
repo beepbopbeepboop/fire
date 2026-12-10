@@ -10385,6 +10385,23 @@ def _bl_is_same_image_call(words: dict, pc: int, func_entry: int,
     return tgt is not None and tgt != pc and func_entry <= tgt < end
 
 
+def _bl_is_bounded_stop_call(words: dict, pc: int, by_start: dict) -> bool:
+    """True when the `BL` at `pc` returns into a bounded stop: its fall-through
+    block is the straight-line `SYS_exit` tail, so the call never comes back.
+
+    ONE rule, read by `_unfollowable_calls` (which does not count such a `BL`
+    at all) and by `_callee_calls` (which must not count it as a call out of
+    the image when it judges a callee a straight-line leaf).  A second copy of
+    this test is a second answer: the leaf scan counted the trap arm's `BL`
+    while `_unfollowable_calls` skipped it, and `main -> helper (n*2)` was
+    refused as "calls OUT of the image" for a call the run never returns from.
+    `by_start` is the block partition of the walked range, keyed by start pc.
+    """
+    nxt = by_start.get(pc + 4)
+    return nxt is not None and _is_svc_exit(words, nxt["instrs"][-1],
+                                            frozenset(by_start))
+
+
 def _unfollowable_calls(code: bytes, base: int, func_entry: int,
                         func_end: int) -> list:
     """Every `BL` in `[func_entry, func_end)` the CFG walk cannot follow, in
@@ -10437,7 +10454,6 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         end = func_end
     blocks = _cfg_blocks(words, func_entry, end)
     by_start = {b["start"]: b for b in blocks}
-    leaders = frozenset(by_start)
     out = []
     for pc in sorted(p for p in words if func_entry <= p < end - 4):
         if _step_branch_index(words[pc]) != 15:       # 15 = BL
@@ -10445,8 +10461,7 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         tgt = _branch_target(words, pc)
         if tgt is None or tgt == func_entry:
             continue                                   # self-call: contracted
-        nxt = by_start.get(pc + 4)
-        if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
+        if _bl_is_bounded_stop_call(words, pc, by_start):
             continue                                   # bounded stop: no return
         # The kind is `_bl_is_same_image_call`'s answer -- the ONE rule for
         # "same image or not", which `_same_image_call_plan`'s again/outside
@@ -10473,6 +10488,27 @@ def _walk_range(words: dict, func_entry: int, func_end=None) -> int:
         return func_end
     rets = [pc for pc, w in words.items() if w == 0xd65f03c0 and pc >= func_entry]
     return max(rets) + 4 if rets else 0
+
+
+def _callee_calls(words: dict, callee: int, func_entry: int,
+                  end: int, by_start: dict) -> tuple:
+    """`(again, outside)`: the `BL`s in `[callee, end)` the walk must account
+    for, split by `_bl_is_same_image_call` -- `again` calls back into this
+    image (recursion), `outside` calls out of it.  A `BL` into a bounded stop
+    is not counted in either (`_bl_is_bounded_stop_call`: the run ends there,
+    and `_unfollowable_calls` does not count it either).  One split, read by
+    both of the plan's refusals, so the recursion refusal and the out-of-image
+    refusal cannot disagree about which `BL` is which.  `by_start` is the block
+    partition of `[func_entry, end)`, keyed by start pc."""
+    again, outside = [], []
+    for pc in sorted(words):
+        if not (callee <= pc < end) or _step_branch_index(words[pc]) != 15:
+            continue
+        if _bl_is_bounded_stop_call(words, pc, by_start):
+            continue
+        (again if _bl_is_same_image_call(words, pc, func_entry, end)
+         else outside).append(pc)
+    return again, outside
 
 
 def _same_image_call_plan(code: bytes, base: int, func_entry: int,
@@ -10514,6 +10550,25 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
     if not intra:
         return {}, ""
     where = ", ".join(f"{c['pc']:#x} -> {c['target']:#x}" for c in intra)
+    blocks = _cfg_blocks(words, func_entry, end)
+    by_start = {b["start"]: b for b in blocks}
+    starts = set(by_start)
+    # Recursion is decided BEFORE the duplicate-target check: a self-call makes
+    # its callee a target of two `BL`s (the caller's and its own), so the
+    # duplicate check would otherwise name the recursion "two call sites of
+    # one callee", a different defect than the one the callee has.  The
+    # recursive callee's own `BL` back into the image is the answer, read by
+    # `_callee_calls` -- the same split the inner scan below reads.
+    for c in intra:
+        again, _ = _callee_calls(words, c["target"], func_entry, end, by_start)
+        if again:
+            return None, (
+                f"the callee at {c['target']:#x} is not a straight-line leaf, "
+                f"because it calls back into this image at "
+                f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
+                f"not a return-address map: the frame bound and the fuel "
+                f"descent of the recursion contract would have to be re-proved "
+                f"for a second function")
     targets = [c["target"] for c in intra]
     if len(set(targets)) != len(targets):
         return None, (
@@ -10521,8 +10576,6 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             f"of them target the same callee: its blocks would be entered from "
             f"two call sites, so one return address does not serve them and the "
             f"block certificates cannot be told apart")
-    blocks = _cfg_blocks(words, func_entry, end)
-    starts = {b["start"] for b in blocks}
     plan = {}
     for c in intra:
         if not (func_entry <= c["target"] < end):
@@ -10534,41 +10587,20 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             return None, (
                 f"the callee's entry {c['target']:#x} is not a block start of the "
                 f"walk, so no certificate would exist for its first run")
-        inner = [pc for pc, w in words.items()
-                 if c["target"] <= pc < end and _step_branch_index(w) == 15]
-        if inner:
-            # Two different things, and the refusal must not call both of them
-            # RECURSION: a `BL` back into THIS IMAGE is a call the walk would have
-            # to follow again (and its frame bound and fuel descent with it), while
-            # a `BL` out of it is a call the model stops at — which is the
-            # halt-address family's own question, decided by `_unfollowable_calls`
-            # above. Saying "recursion" about a `printf` sends a reader after a
-            # program that has none.  The split reads `_bl_is_same_image_call`,
-            # the ONE rule: an UNLINKED `BL` (a `printf`, whose relocation the
-            # linker fills) targets a word outside the image, so it is an
-            # OUT-of-image call, not one back into this image.
-            again, outside = [], []
-            for pc in inner:
-                (again if _bl_is_same_image_call(words, pc, func_entry, end)
-                 else outside).append(pc)
-            what = []
-            if again:
-                what.append(
-                    f"it calls back into this image at "
-                    f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
-                    f"not a return-address map: the frame bound and the fuel "
-                    f"descent of the recursion contract would have to be re-proved "
-                    f"for a second function")
-            if outside:
-                what.append(
-                    f"it calls OUT of the image at "
-                    f"{', '.join(hex(p) for p in outside)}, so the run stops there "
-                    f"and the theorem becomes reachability of that call — which "
-                    f"the callee's own return address cannot also be, because the "
-                    f"two answers are about different terminals")
+        # A `BL` back into THIS IMAGE was refused as recursion above, so what
+        # is left here is a `BL` out of it: the call the model stops at, which
+        # is the halt-address family's own question, decided by
+        # `_unfollowable_calls`. Saying "recursion" about a `printf` sends a
+        # reader after a program that has none.
+        _, outside = _callee_calls(words, c["target"], func_entry, end, by_start)
+        if outside:
             return None, (
                 f"the callee at {c['target']:#x} is not a straight-line leaf, "
-                f"because " + "; and ".join(what))
+                f"because it calls OUT of the image at "
+                f"{', '.join(hex(p) for p in outside)}, so the run stops there "
+                f"and the theorem becomes reachability of that call — which "
+                f"the callee's own return address cannot also be, because the "
+                f"two answers are about different terminals")
         if not any(b["kind"] == "ret" and b["start"] < c["target"] for b in blocks):
             return None, (
                 f"the caller has no return of its own before {c['target']:#x}, so "
