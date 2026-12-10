@@ -3555,8 +3555,10 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
      expect='3 of 68, each a filed bug and none a regression: three are the '
             'per-process `-M 6144` ceiling in `FORMAL_x86_endtoend_memory_ceiling` '
             '(wide_expr and wide_recv, the case this marker named since '
-            '2026-10-05, and list_literal_index, which hits kernel memory '
-            'consumption). Measured 2026-11-19 with the imul ModRM, group3 walk, '
+            '2026-10-05, and list_literal_index, whose 2026-12-10 re-measure '
+            'ended in a Lean elaboration error at 4915 MB, not a memory ceiling: '
+            'see `FORMAL_x86_endtoend_list_literal_index_free_variables`). '
+            'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
