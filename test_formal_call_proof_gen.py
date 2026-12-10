@@ -9183,10 +9183,6 @@ class TestDec1PathContext(unittest.TestCase):
 EXPECTED_CFG_LEAF_SITES = {
     # the eight the trust audit's table named
     "walk-terminal",
-    # the compositional walk's (`_gen_wp_walk`) own terminal, added with the
-    # walk itself (06b35f103): the one closed value-flow goal `W_0 init`
-    # reduces to.
-    "wp-walk-terminal",
     "dec-while-back-edge-decrement",
     "dec-while-back-edge-frame-slot",
     "runs-ret-x0",
@@ -9298,7 +9294,7 @@ class TestCfgLeafCensus(unittest.TestCase):
 
         `formal/examples` as a whole is 50 files and each build compiles and
         links an image; this takes the shapes that are cheap and that between
-        them reach seven of the eighteen sites -- a recursion (the `runs-*`
+        them reach seven of the seventeen sites -- a recursion (the `runs-*`
         sites and the terminal), a `while n != 0` (the back edge the overflow
         flip left without a loop contract, plus its terminals), and a plain
         leaf (the frame-contract terminal).  Before the flip the `while`
