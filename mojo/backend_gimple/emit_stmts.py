@@ -2301,7 +2301,18 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             raise RuntimeError(
                 f"internal: copy of a tagged for-loop target into {tname!r} "
                 f"did not keep the box (source {_copy_src!r})")
-        if _keep_tagged_box:
+        if _keep_tagged_box and gen._in_toplevel_gen and _as_str(tname) in gen._global_var_types:
+            # A module-level store into a module GLOBAL keeps the box in the
+            # global's own field (the global-store branch below writes it).
+            # Declaring a local here as well made the name two storages: the
+            # store went to `_root_globals.<name>` while every later bare read
+            # of the name resolved to the stray local, which was never
+            # assigned (CODEGEN_none_literal_unboxed_positions: a toplevel
+            # `x = [None][0]` printed a raw address). So no local is declared;
+            # the global is recorded as box-holding and each read of it is
+            # marked a box by `_lie_global_window`.
+            gen._box_global_names.add(_as_str(tname))
+        elif _keep_tagged_box:
             if tname not in gen.var_types:
                 gen._declare_var(tname, 'int64_t')
             _tn = gen._cname(tname)

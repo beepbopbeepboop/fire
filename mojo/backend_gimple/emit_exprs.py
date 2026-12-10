@@ -1379,6 +1379,13 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # store-time element type. Keyed by the temp, which is unique per gen, so
     # a same-named local in another function is never touched.
     gen._global_read_src[t] = _as_str(name)
+    if _as_str(name) in gen._box_global_names:
+        # A box-holding global (see `_gen_stmt_AssignStmt`'s toplevel store):
+        # the read is the box, so consumers render it by kind
+        # (`mojo_repr_boxed`) and test it as None (`mojo_word_is_none`),
+        # exactly as a box-holding local's read is.
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
     # Use the overridden actual type (set during global store, e.g.
     # a MojoDict* stored in an int64_t global field) if available,
     # falling back to the declared gtype.
