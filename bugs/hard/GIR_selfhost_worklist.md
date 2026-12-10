@@ -3,14 +3,12 @@
 One line per failing class. Fix one, check it, delete the line. Delete this file when empty.
 Context: `GIR_selfhost_compiled_output_diverges.md`. Harness: `/tmp/gcdev/prog/cmp_one.sh`
 (MOJOC=binary), corpus `tools/pydiff_corpus`, 293 programs.
-Measured with mojoc24: 170 SAME, 110 DIFF, 13 crash (mojoc21 was 67/81/145).
+Measured with mojoc31: 184 SAME, 106 DIFF, 3 crash (mojoc21 was 67/81/145).
 
-Fixed in source, awaiting a rebuild to confirm (mojoc25):
-- 110 DIFF, mostly module-level `NAME = <literal>` lowered as `TODO unknown expr NoneType`: ast_rewriter.try_rewrite now returns the term itself (`is None` never matched the erased None).
-- 3 segfault in typed `except` (`sorted(set)` of an empty set): emit_stmts descendant list.
-- 7 `tsolve: no fixpoint` (list-typed vars in a cycle): `sty.same_key` text compare instead of pointer compare.
-- `d.pop(k)` RuntimeError (containers/21): `_dflt_given` flag in emit_methods.
-- `object is not subscriptable` (funcs/28): `arg_pairs: list` annotation in emit_calls.
+Open crashes:
+- containers/34 segfault (`mojo_set_sorted(NULL)` in typed except; descendant-list fix landed in source, still crashes: re-trace on mojoc31).
+- funcs/28 `object is not subscriptable`: `arg_pairs: list` annotation landed, still crashes; next suspect the one-pair path in `lower_call_args`.
+- params/41: refused by the Python reference too (mutable kw-only default on a generator); not a self-host bug, needs the `_mojo_dflt_` cell design in /tmp/gcdev/patches/c4.md.
 
 Open, untraced (agent notes in /tmp/gcdev/patches/*.md):
 - repr of containers holding None/bool use the generic `_mojo_repr_list` instead of `mojo_repr_list_kinds` (`_RuntimeKinded` list-subclass tag lost compiled): strings/17, strings/19, strings/20.

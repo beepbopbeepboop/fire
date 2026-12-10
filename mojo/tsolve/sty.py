@@ -53,20 +53,21 @@ def _kind_of(a: STy) -> str:
     return a.kind
 
 
-def same_key(a: STy, b: STy) -> bool:
-    """Do two STy values spell the same type? A TEXT compare, not an identity compare: a scalar's key
-    is an interned string, but a list/dict/tuple key is built fresh on every join, and the compiled
-    compiler compared the two `char *` results of `_key_of(..) != _key_of(..)` by ADDRESS, so a
-    list-typed variable in a cycle never reached a fixpoint (`tsolve: no fixpoint`)."""
-    # Compare the typed FIELDS directly. `ka = a.key; ka == kb` through untyped locals lowered to a
-    # `char *` ADDRESS compare in the compiled compiler (disassembly: `cmp x1, x0`, no `mojo_cstr_cmp`),
-    # while `a.key == b.key` on typed STy parameters lowers to `mojo_cstr_cmp` (as `join` relies on).
-    # An `if` condition, not `return a.key == b.key`: disassembly of the binary showed the returned
-    # comparison lowered to a bare address compare (`cmp x1, x0`) while the same comparison in
-    # `join`'s `if` lowers to `mojo_cstr_cmp`.
-    if a.key == b.key:
+def _str_eq(x: str, y: str) -> bool:
+    """Text equality of two strings. The operands are typed `str` PARAMETERS on purpose: the compiled
+    compiler lowers `a.key == b.key` (two struct fields) and `ka == kb` (untyped locals) to a `char *`
+    ADDRESS compare (`cmp x1, x0`), which is never true for two equal keys built separately, while a
+    comparison of typed `str` parameters goes through `mojo_cstr_cmp`."""
+    if x == y:
         return True
     return False
+
+
+def same_key(a: STy, b: STy) -> bool:
+    """Do two STy values spell the same type? Text compare: a scalar's key is interned but a
+    list/dict/tuple key is built fresh on every join, so an address compare never reaches a
+    fixpoint (`tsolve: no fixpoint`)."""
+    return _str_eq(_key_of(a), _key_of(b))
 
 
 def _arg_key(args: list, i: int) -> str:
@@ -173,7 +174,7 @@ def join(a: STy, b: STy) -> STy:
         return b
     if b.kind == 'bot':
         return a
-    if a.key == b.key:
+    if _str_eq(_key_of(a), _key_of(b)):
         return cap(a)
     # 2. `None` joined with a nullable pointer is that pointer (None is NULL).
     if a.kind == 'none' or b.kind == 'none':
