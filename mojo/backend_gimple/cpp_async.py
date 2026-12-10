@@ -1282,15 +1282,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_str_word_locals = gcc_._cpp_str_word_polymorphic_locals(gen, fn, param_ctypes)
     # Locals of this unit that hold a TAGGED word (a generator's boxed slot
     # bound by a for loop or `x = next(g)`); see cpp_core._cpp_is_tagged_word_expr.
-    # Parameters the caller passes as DYNAMIC words (`_mojo_dynamic_params`, see
-    # `coro._lower_escaping_generators`): an escaping generator's captured name
-    # or an unannotated parameter no single call-site kind describes. A bool,
-    # float or str argument arrives boxed, and the word is only read back as its value by
-    # `mojo_repr_boxed` -- a `%lld` of the word prints `False` as `0`. So they
-    # are tagged exactly like a for-loop/`next()` local (see
-    # cpp_core._cpp_is_tagged_word_expr). `mojo_repr_boxed` renders a plain int
-    # word as itself, so an int argument prints as before.
-    gen._cpp_tagged_word_names = set(getattr(fn, '_mojo_dynamic_params', ()) or ())
+    gen._cpp_tagged_word_names = set()
     # Locals of this unit that hold a STRUCT-tagged word (name -> struct names of
     # its boxes), and the narrowing a `case C():` match puts in force for its body
     # (name -> C). See cpp_core._cpp_mark_struct_tagged_word / cpp_async._cpp_match_stmt.

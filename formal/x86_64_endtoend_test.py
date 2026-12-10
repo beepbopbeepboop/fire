@@ -539,6 +539,18 @@ _FORMS = {
     "ret": ("x86_step_ret", False, ["rip", "b0"]),
 }
 
+#: The successor of a `shl`/`shr`/`sar` by an immediate, which is ONE string for
+#: all three because the model puts the operation in an ARGUMENT of
+#: `x86_shift_post` rather than in the shape of the state update.  Quoting the
+#: function is not a style preference: its own `if k = 0 then … else …` cannot
+#: reduce while `k` is a symbolic `code (m + 3) &&& 63`, so an inlined successor
+#: and the model's step are two records that differ in every flag field — a
+#: `Type mismatch` with both printed and neither naming the field.  See
+#: `_SUCCS["shift_imm8:shl"]`.
+_SHIFT_SUCC = ("{ x86_shift_post $s ($rm + x86_rex_b $rex) $digit "
+               "(x86_get_reg $s ($rm + x86_rex_b $rex)) $sh with "
+               "rip := $next }")
+
 #: The successor of a memory-operand LOAD through a displacement, for BOTH
 #: displacement widths.  `$disp` is the decoded number and `$next` is the literal
 #: address after the instruction, so a disp8 and a disp32 load differ only in the
@@ -769,10 +781,7 @@ _SUCCS = {
     #
     # `$digit` is the `/digit` field (4 shl, 5 shr, 7 sar) and `$k` the count
     # read out of the byte at `m + 3` and MASKED, which is what the instruction
-    # means — not a pre-computed number.  The same byte through the same mask
-    # (`_shift_count`) is what the walk states about the image, because the
-    # LEMMA's conclusion leaves the count symbolic while this template does
-    # not: see `_shift_count_fact`.
+    # means — not a pre-computed number.
     "shift_imm8:shl":
         "{ x86_shift_post $s ($rm + x86_rex_b $rex) $digit "
         "(x86_get_reg $s ($rm + x86_rex_b $rex)) $k with rip := $next }",
@@ -1057,19 +1066,6 @@ _UNKNOWN_FORM_HINT = {
 }
 
 
-def _shift_count(raw):
-    """The immediate shift count: the byte at `m + 3`, MASKED to six bits.
-
-    ONE definition, read by both halves of the same statement: the decoder
-    substitutes the literal into the successor template (`_SUCCS`), and the
-    walk states it about the image so the step equation it derives from the
-    lemma carries the literal too (see `_shift_count_fact`).  The mask is what
-    the instruction means — `x86_shift_post`'s `k` is this byte through this
-    same mask — and not a clamp; see the `_SUCCS` shift rows.
-    """
-    return raw[3] & 63
-
-
 def _resolve(form, raw, addr, prev, k, cases=(), hs_in=None,
              length=1, rip=None, code_name="rc", fs_path=()):
     """`(call, succ)` for one instruction: the step lemma applied at `addr`, and
@@ -1346,7 +1342,7 @@ def _resolve(form, raw, addr, prev, k, cases=(), hs_in=None,
         # a literal the definition reduces to the one branch that runs and the
         # record update is untouched.
         extra_succ = {"$rex": str(rex), "$rm": str(rm), "$digit": str(digit),
-                      "$k": str(_shift_count(raw))}
+                      "$k": str(raw[3] & 63)}
     elif form in ("mov_r64_rm64_reg", "mov_rm64_r64_reg", "alu_rr:add",                "alu_rr:sub", "alu_rr:cmp", "alu_rr:test", "alu_rr:and",
                 "alu_rr:or", "alu_rr:xor"):
         rex, modrm = raw[0], raw[2]
@@ -3561,39 +3557,6 @@ _MEM_FACT_TYPES = {
 _PLACEHOLDER = re.compile(r"\$([A-Za-z][A-Za-z0-9_]*)")
 
 
-def _shift_count_fact(node):
-    """`(address, count)` of the image byte a shift step's successor reads, or None.
-
-    `x86_step_shl_imm8`/`_shr`/`_sar` conclude with the model's own
-
-        x86_shift_post s (…) digit (…) ((code (m + 3)).toNat &&& 63)
-
-    so the step equation the walk derives from the lemma carries the count as a
-    READ OF THE IMAGE while `_SUCCS` — and every place the emitter spells the
-    successor itself — carries the literal.  `x86_shift_post` branches on
-    `k = 0`, so every projection out of that successor is an `ite` whose
-    condition is the symbolic read, and the fact `emit_value_facts` states for
-    the step is left as
-
-        (if (rc (m + 3)).toNat &&& 63 = 0 then { … } else { … }).rax = 0
-
-    which `simp` cannot close: it distributes the projection through the record
-    update but not through the `ite`.  `decide` then refuses the goal outright
-    — "Expected type must not contain free variables" — because a branch of the
-    `ite` still mentions the predecessor state, even though the proposition is
-    closed.  Measured on `list_literal_index` steps 39, 59 and 85; the first of
-    them failed the whole file at its `hval40` fact.
-
-    So the walk states the byte once per shift step and rewrites the lemma's
-    conclusion with it before deriving the step equation, which is the shape
-    `_SUCCS` already assumes and the shape every later projection needs.  It
-    claims nothing about the model that `rc`'s own definition does not say.
-    """
-    if not node.form.startswith("shift_imm8:"):
-        return None
-    return node.addr, _shift_count(node.raw)
-
-
 def _register_only(node):
     """Does this step write no memory, so its `hmem` fact is the one to state?
 
@@ -4465,26 +4428,10 @@ def emit_terminates(path, chain_block=None):
         emit("obtain \u27e8%s, h%d\u27e9 : \u2203 t, x86_step %s rc = some t :="
              % (nxt, k, state))
         emit("  \u27e8_, hstep%d\u27e9" % k)
-        # **A shift's count is stated about the IMAGE, because the lemma leaves
-        # it symbolic and the successor cannot reduce while it is.**  See
-        # `_shift_count_fact`; this is the one place the two spellings of the
-        # same successor (the lemma's and `_SUCCS`'s) are reconciled, and it is
-        # done BEFORE the equation is derived so that every fact downstream —
-        # the value facts, the memory fact's application, the next step's `rip`
-        # condition — sees the literal `_SUCCS` states.  One closed fact per
-        # shift step, and nothing per citing fact.
-        cnt = _shift_count_fact(node)
-        if cnt is not None:
-            addr, value = cnt
-            emit("have hcnt%d : (rc (%d + 3)).toNat &&& 63 = %d := by"
-                 % (k, addr, value))
-            emit("  " + _BYTES)
         # The RHS is inferred from `hstep{k}` so it is the lemma's successor,
         # not our `succ` string — for the same reason `hstep`'s type is.
         emit("have hs%d := by" % (k + 1))
         emit("  rw [h%d] at hstep%d" % (k, k))
-        if cnt is not None:
-            emit("  rw [hcnt%d] at hstep%d" % (k, k))
         emit("  exact Option.some.inj hstep%d" % k)
         # If this FORM writes only registers -- read off `_STORE_FORMS`, not off
         # the walk's write list, which a store at an unknown address CLEARS --

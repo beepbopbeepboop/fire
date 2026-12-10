@@ -52,23 +52,3 @@ linker placed in the same image and that is a straight-line leaf, modelling
 it as a leaf step instead of refusing.  Whichever, pin it by turning the two
 merge rows green (they are the test) and keeping the `if n > 100: print(1)`
 control refusing (its halt is a true extern, not an in-image helper).
-
-## Verified 2026-12-10 (the precise blocker, measured)
-
-The callee `0x1000689dc` is **not** in the compiled object's code slice at all.
-On the two merge-row fixtures (`a local in a condition`, `a second parameter in
-a condition`), the object slice is only `0xa64` bytes (`0x100000680` +
-`0xa64`); the callee sits at `base + 0x6835c` = `0x1000689dc`, i.e. it lives in
-the **linked runtime image**, not the compiled object.  It is not in
-`extern_calls` (those are the true externs `printf`/`fflush`/`getrlimit`), so it
-is not a PLT/extern — it is a runtime helper the linker resolved into the image.
-The walk (`_same_image_call_plan` → `_unfollowable_calls` → `_bl_is_same_image_call`)
-scopes to `[func_entry, _walk_range(...))`, and `_walk_range` ends at the last
-`RET` in the object slice (`0x10000092c`), so the callee is outside the range
-the walk decomposes and is classified "opaque".  There is no runtime-helper
-model and no runtime code available to the walk (the runtime library is not a
-separate disassemblable file in this setup), so the doc's option (b) "model a
-straight-line leaf" needs either the runtime image or a runtime-helper model —
-both are outside what the walk currently has.  This is why the two merge rows
-still refuse by *this* bug and not by the reachability one, and why the
-reachability fix (committed) is correct while these two rows remain blocked.

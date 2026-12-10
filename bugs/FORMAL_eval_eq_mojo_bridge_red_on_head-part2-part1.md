@@ -1,0 +1,144 @@
+# FORMAL: nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3)
+
+Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`
+(step 4's remainder after rounds 11-15 landed the walk). Depends on nothing.
+Part 2 (peak measurement + ceiling registration) depends on this part.
+
+## Goal
+
+Replace the inline frame-step simps in the nested walk with named per-block
+carry lemmas declared once, so the kernel checks small lemma applications at
+each arm instead of re-proving memory address disequalities inside every
+continuation. Measured on this tree (generation only): the generated
+`bigbody_proof.lean` (1 275 244 bytes, 17 468 lines) contains 11 copies of
+
+    simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add,
+      mem_read_after_write_u64, mem_read_after_write_u64_ne,
+      mem_read_two_writes_same, ...]
+
+all inside the `bigbody_cont_1`..`bigbody_cont_6` declarations and the
+universal theorem. Round 13 measured Lean's 6144 MB ceiling firing at
+`cont_1` + the theorem (peak 6.1 GB): the elaboration cost is these frame
+steps, not the declaration sizes (`cont_1` is the smallest cont at
+13 299 bytes). Round 14 names this frame-step simp as the shrink candidate.
+
+## Acceptance
+
+- Generated `bigbody_proof.lean` contains zero inline frame-step simps of the
+  form above in the `*_cont_*` declarations and the universal theorem; each
+  former site cites a top-level lemma declared once per block.
+- Generated `bigbody_proof.lean` bytes do not grow past the baseline the
+  worker re-measures on its base tree (1 275 244 bytes today).
+- The other fixtures (`ifonly`, `elif3`, `condassign`) still generate, and
+  the landed Done-when pin
+  `TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`
+  still passes.
+- Out of scope, by the landed design: shapes the walk planners decline
+  (loops, calls, contracts, short-circuit branches, range-loop heads, svc
+  assumptions, multi-arg entries) keep the DFS; `lib/Refine.lean`'s
+  `walk_sound`/`block_refines` stubs are not needed (round 11: the walk emits
+  `rec1_glue_gen`/`go_exit_step` applications) and must not be implemented
+  here.
+
+## Done when
+
+New pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
+in `test_formal_eval_eq_mojo_bridge.py` (added in this part). Run:
+
+    python3 test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps
+
+Generation only (measured 0.3 GB / ~5 s for the bridge fixtures). It asserts
+no `simp (disch := omega)` frame-step text remains in the `bigbody_cont_*`
+or universal declarations and that each carry cites a declared lemma. Red on
+today's generator (11 sites), green after.
+
+## Notes
+
+- Emitter sites: `_emit_nested_conts` and the nested theorem body in
+  `formal/arm64_proof_gen.py` (find by name; line numbers drift). The x30
+  carry is over the ret block's exit state under an opaque entry state, with
+  `sp` (register 31) a per-merge literal making every address closed
+  (round 11 design); the existing `{S}_frame_x{R}` facts cover condition
+  registers only and do not cover the epilogue's x30-from-memory restore.
+- Secondary verification for the worker's report (not the Done-when): the
+  `seq2` nested-walk Lean witness
+  `TestTheNestedMergeWalkTypechecks` under `tools/memslot.py --gb 8`.
+  `bigbody`'s own Lean verdict stays the integrator's heavy run (part 2).
+- If a site provably cannot be named, stop at PARTIAL with the measurement
+  recorded; do not weaken the pin to match the inline simp.
+
+## Status
+
+### 2026-12-10 -- planning round (no generator change landed)
+
+**Measurement (current tree, generation only, `formal/arm64_proof_gen.py`).**
+`python3 tools/memslot.py --gb 8 -- python3` over `test_formal_eval_eq_mojo_bridge.PROGRAMS`
+(0.2 GB peak, 4 files): `bigbody_proof.lean` = 1 275 244 bytes (baseline
+confirmed), `ifonly`/`condassign`/`elif3` generate. The inline frame-step simp
+(`simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add, ...]`) occurs
+**11** times, all in the cont lemmas, **0** in `eval_eq_mojo` / its per-leaf
+siblings:
+
+- `bigbody_cont_6` (L16153): 1, the ret block's `hfr_{R_bi}` in
+  `_ret_and_terminal` (`hfr` over the state `st`; emitter `_ret_and_terminal`,
+  ~L16256-16261).
+- `bigbody_cont_5..cont_1` (L16645, L16789, L16932, L17068, L17197): 2 each,
+  one per arm, the `hfr` inside the `hx30_c` block of `_emit_cont_arm`
+  (~L16429-16437).
+
+**What each site actually proves.** The ret block's epilogue reads x30 as a
+single memory word: `bigbody_b40_qT5` is `mem_read_u64 (qS5 st).mem
+((qS5 st).sp + 8)` (the `ldp x29, x30` restore), and `qS6`/`qT6` only set pc.
+So each site's `(S_qS6 E).x30 = (S_qS6 st).x30` reduces to: `E.sp = st.sp`
+(no arm writes sp) and `E.mem` read at `sp+8` equals `st.mem` read at `sp+8`.
+The `E` of an arm is a chain of per-block states (`{S}_b{bi}_qT{k}` over `st`,
+or the `{ s_N with pc := ... }` form in the unfolded text), each block
+contributing at most one store at an sp-relative literal address. The
+disequalities `addr_store ≠ sp+8` are linear in the opaque sp, which is why
+omega discharges them. The inline simp therefore re-derives, at every arm,
+the same per-block mem-frame facts.
+
+**Decision.** Name them per block. Land a top-level per-block lemma and cite
+it, instead of re-simping at each site.
+
+**Implementation plan.**
+
+1. In `formal/arm64_proof_gen.py`, emit once per block `bi` of the walk
+   (next to the existing per-block `{S}_b{bi}_eq` / `_adv` emitters) a lemma
+   `{S}_b{bi}_mem_frame`: for an entry state `s` with `s.pc = <start_bi>` and
+   the block's single store (if any) at address `A_bi`, and a read address
+   `A` with `A ≠ A_bi` (omega-checkable over sp), `((post_bi s).mem read A) =
+   (s.mem read A)`, and `(post_bi s).sp = s.sp`. Proof: the block's own
+   `_eq`/`_adv` lemma plus `mem_read_after_write_u64_ne`. The statement is
+   stated once per block, not once per arm.
+2. Compose: replace the 11 inline sites with a chain of `rw`/`exact` of the
+   per-block lemmas, in order along the arm chain (`_emit_chain_steps` already
+   yields the block sequence). Sites to change: `_ret_and_terminal` `hfr_`
+   (~L16256) and `_emit_cont_arm` `hx30_c`/`hfr` (~L16429-16437).
+3. Keep the `x30` side condition and `hjump_` derivation unchanged; only the
+   frame equality's proof changes.
+4. Verify byte growth: `bigbody_proof.lean` should stay at or under
+   1 275 244 bytes (per-block lemmas are emitted once each; the 11 simps go).
+5. Secondary check: `TestTheNestedMergeWalkTypechecks` under
+   `python3 tools/memslot.py --gb 8 -- python3 test_formal_eval_eq_mojo_bridge.py
+   TestTheNestedMergeWalkTypechecks` (Lean, seq2 fixture). `bigbody`'s own
+   Lean run stays the integrator's heavy job (part 2).
+
+**Pin test (not committed in this round, to avoid a red test in the tree).**
+Add to `TestBridgeSimpset` in `test_formal_eval_eq_mojo_bridge.py`:
+
+    def test_the_frame_carries_are_named_not_inline_simps(self):
+        text = _read(self.proofs["bigbody"])
+        # For every `bigbody_cont_*` and the universal theorem (via
+        # `_lemmas(text, "bigbody")` and `_theorem_block`): assert no
+        # "simp (disch := omega) [UInt64.toNat_sub" remains, and that each
+        # frame carry cites a declared `bigbody_b{bi}_mem_frame` lemma.
+
+The pin currently fails with 11 occurrences; it is the red that step 2 must
+turn green. Do not weaken it.
+
+**Open decision for the next round (not a blocker).** Whether the per-block
+lemma's read address is `sp+8` only, or the general `mem_read` for any
+arm-written address. The walk's frame reads are `sp+8` and `sp+0` (x29/x30
+restore). Recommended: state it for the two frame offsets the ret block
+reads, since those are the only reads the carries need.

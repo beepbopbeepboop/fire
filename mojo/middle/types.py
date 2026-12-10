@@ -29,6 +29,7 @@ import mlir
 import regex_compile
 from generated_dispatch import _SIGNED as _GD_SIGNED, _UNSIGNED as _GD_UNSIGNED, _FLOAT as _GD_FLOAT, _BIN_OPS as _GD_BIN_OPS, _CMP_OPS as _GD_CMP_OPS, _STMT_DISPATCH, _EXPR_DISPATCH
 import mojo.ir.types as gir_types
+from mojo.ir.types import Type as _IrType
 
 
 def _as_type(t):
@@ -39,7 +40,7 @@ def _as_type(t):
     of the backend still passes strings. Text goes through `spelled()`, so
     no predicate's answer changes for a string input.
     """
-    if isinstance(t, gir_types.Type):
+    if isinstance(t, _IrType):
         return t
     return gir_types.spelled(t)
 
@@ -59,7 +60,7 @@ def _elem_stored(gen, name: str):
     if name not in gen._elem_types:
         return None
     v = gen._elem_types[name]
-    if isinstance(v, gir_types.Type):
+    if isinstance(v, _IrType):
         return v
     if v is None:
         return None
@@ -84,7 +85,7 @@ def _elem_type_of(gen, name: str):
     the backend.
     """
     v = _elem_stored(gen, name)
-    if isinstance(v, gir_types.Type):
+    if isinstance(v, _IrType):
         return v
     if not v or v == 'unknown':
         return gir_types.type_named('int64_t')
@@ -112,7 +113,7 @@ def _var_put(gen, name: str, value) -> None:
     if value is None:
         gen.var_types.pop(name, None)
         return
-    if isinstance(value, gir_types.Type):
+    if isinstance(value, _IrType):
         gen.var_types[name] = value
         return
     if isinstance(value, str):
@@ -135,7 +136,7 @@ def _var_of(gen, name: str, default=None):
     False for an undeclared name) are preserved exactly: `None` stays `None`.
     """
     v = gen.var_types.get(name, default)
-    if v is None or isinstance(v, gir_types.Type):
+    if v is None or isinstance(v, _IrType):
         return v
     if isinstance(v, str):
         if not v:
@@ -194,6 +195,14 @@ def captures_dict(captures: list) -> dict:
     return out
 
 
+def _type_spelling(t: _IrType) -> str:
+    """The C spelling of a `Type`. Annotated PARAMETER, not a local: the
+    compiled compiler reads `.name` off an untyped receiver through a dynamic
+    getattr (the box, not the string), so the receiver's class has to be on
+    the function signature for `.name` to lower as a field read."""
+    return _as_str(t.name)
+
+
 def _elem_name(elem) -> str:
     """The C spelling of a value that may be a `Type` or a string.
 
@@ -202,31 +211,12 @@ def _elem_name(elem) -> str:
     spelling-defaulted scope merge, or a `Type`-unaware AST literal. `.name`
     is the exact inverse of `type_named` for the spellings the tables hold,
     so every text edge takes this rather than guessing."""
-    # The Type test and the `.name` read both live in mojo/ir/types.py, where
-    # `Type` is a bare name (see `type_spelling_of`). Doing the isinstance here
-    # as `gir_types.Type` made it False in the self-hosted compiler, and the
-    # Type object then went down the text path below and came out as the box
-    # pointer read as a string ("Z(" in a lambda's parameter list).
-    _sp = gir_types.type_spelling_of(elem)
-    if _sp:
-        return _sp
+    if isinstance(elem, _IrType):
+        # Typed view. Without this branch taken, the untyped `elem` falls to
+        # `_as_str`, which hands back the box pointer read as a string
+        # ("Z\x03(", the `Z( w` lambda parameter in the self-hosted .ci).
+        return _type_spelling(elem)
     return _as_str(elem)
-
-
-def _declared_as_other(gen, name: str, ctype) -> bool:
-    """True iff `name` is already declared in `gen.var_types` as a C type other
-    than `ctype` -- a rebind that needs a fresh C variable (`force=`).
-
-    An absent name is not a retype. Written as a membership test rather than
-    `_elem_name(gen.var_types.get(name)) not in (None, ctype)`: in the
-    self-hosted binary an absent key's `.get()` is the erased word 0, which is
-    not `None`, so the first loop over a name read as a retype and minted a
-    `_shadowN_<name>` duplicate of the variable it had just declared (funcs/19,
-    params/33). `ctype` may be a spelling or a `Type`; `_elem_name` answers the
-    spelling for either, so the comparison is always between two spellings."""
-    if name not in gen.var_types:
-        return False
-    return _elem_name(gen.var_types[name]) != _elem_name(ctype)
 
 
 def _elem_put(gen, name: str, value) -> None:
@@ -251,7 +241,7 @@ def _elem_put(gen, name: str, value) -> None:
     if value is None:
         gen._elem_types.pop(name, None)
         return
-    if isinstance(value, gir_types.Type):
+    if isinstance(value, _IrType):
         gen._elem_types[name] = value
         return
     if isinstance(value, str):
@@ -404,7 +394,7 @@ class TypeLattice:
     def is_pointer(cls, t) -> bool:
         if not t:
             return False
-        if isinstance(t, gir_types.Type):
+        if isinstance(t, _IrType):
             return t.is_pointer()
         # Keep the structural test on raw text: `spelled()` normalises
         # `char*` to `char *` and answers OPAQUE, which would change this
@@ -446,7 +436,7 @@ class TypeLattice:
         function-pointer spellings that merely contain a `*`."""
         if not t:
             return False
-        if isinstance(t, gir_types.Type):
+        if isinstance(t, _IrType):
             return t.ends_in_star()
         # One definition, shared with `Type.ends_in_star`: a trailing `*` is a
         # pointer however it is spaced. The old `endswith(' *')` rejected the
@@ -1119,7 +1109,7 @@ class TypeLattice:
                 or cls.is_u16(ctype) or cls.is_u8(ctype)):
             return '%u'
         return '%d'
-_TYPE_MAP: dict[str | None, str] = {'Int': 'int64_t', 'Int8': 'int8_t', 'Int16': 'int16_t', 'Int32': 'int32_t', 'Int64': 'int64_t', 'UInt': 'uint64_t', 'UInt8': 'uint8_t', 'UInt16': 'uint16_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t', 'Float16': '__fp16', 'Float32': 'float', 'Float64': 'double', 'Float': 'double', 'Double': 'double', 'float': 'double', 'Bool': '_Bool', 'bool': '_Bool', 'String': 'char *', 'str': 'char *', 'List': 'MojoList *', 'list': 'MojoList *', 'Dict': 'MojoDict *', 'dict': 'MojoDict *', 'Set': 'MojoSet *', 'set': 'MojoSet *', 'Str': 'MojoStr *', 'bytes': 'MojoBytes *', 'bytearray': 'MojoBytes *', 'memoryview': 'MojoMemoryView *', 'None': 'void', 'object': 'int64_t'}
+_TYPE_MAP: dict[str | None, str] = {'Int': 'int64_t', 'Int8': 'int8_t', 'Int16': 'int16_t', 'Int32': 'int32_t', 'Int64': 'int64_t', 'UInt': 'uint64_t', 'UInt8': 'uint8_t', 'UInt16': 'uint16_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t', 'Float16': '__fp16', 'Float32': 'float', 'Float64': 'double', 'float': 'double', 'Bool': '_Bool', 'bool': '_Bool', 'String': 'char *', 'str': 'char *', 'List': 'MojoList *', 'list': 'MojoList *', 'Dict': 'MojoDict *', 'dict': 'MojoDict *', 'Set': 'MojoSet *', 'set': 'MojoSet *', 'Str': 'MojoStr *', 'bytes': 'MojoBytes *', 'bytearray': 'MojoBytes *', 'memoryview': 'MojoMemoryView *', 'None': 'void', 'object': 'int64_t'}
 
 
 def type_map_has(name: str) -> bool:
@@ -3122,12 +3112,6 @@ def _join_import_member(mod: str, name: str) -> str:
         return mod + name
     return f'{mod}.{name}'
 
-# Every spelling of a NUL character in a literal's text, as one token. `\\\\`
-# is matched first so a doubled backslash followed by `0` is not an escape.
-_NUL_SPELLING = re.compile(
-    r'\\\\|\x00|\\x00|\\u0{4}|\\U0{8}|\\N\{NULL\}|\\0{1,3}(?![0-7])')
-
-
 def _c_escape(s: str) -> str:
     """Escape a Mojo string-literal's content for the body of a C string literal.
 
@@ -3144,12 +3128,6 @@ def _c_escape(s: str) -> str:
     `\\N{NAME}` has NO C spelling, so it is decoded here through
     `fire_compiler.decode_c_escapes` (the tree's one decoder) and its bytes are
     emitted directly; an unknown name raises, as CPython's own lookup does."""
-    # A str holds its NUL as C0 80 (modified UTF-8, see the runtime's
-    # `mojo_str_put_n`): a C string cannot hold a 0 byte, and every `char *`
-    # reader stops at one, so `"\\x00"` was an empty string and
-    # `len("a\\x00b")` was 1. Each spelling of U+0000 becomes the two octal
-    # escapes of C0 80, which C never runs on into a following digit.
-    s = _NUL_SPELLING.sub(lambda m: m.group(0) if m.group(0) == '\\\\' else '\\300\\200', s)
     known = set('ntr"\\\'0abfv')
     out = []
     i, n = (0, len(s))

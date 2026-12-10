@@ -2134,15 +2134,10 @@ void        mojo_raise_file_not_found(char *path);
  * missing key, matching real Python's `"...%(k)s..." % {}` behavior. */
 void        mojo_raise_key_error(char *key);
 /* The same KeyError for a missing STR key, with the message repr-quoted as
- * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`), and `e.args` the key
- * unquoted. Use this, not mojo_raise_key_error, whenever the key is a str.
- * An INT key goes through mojo_raise_key_error_int and the None key through
- * mojo_raise_key_error_none, so their args hold the int / None themselves. The
- * bare mojo_raise_key_error is for a key whose spelling the caller made and
- * whose type it cannot name (a struct's type name). */
+ * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`). Use this, not
+ * mojo_raise_key_error, whenever the key is a str; the bare form is for a
+ * key whose spelling the caller already made (an int, None). */
 void        mojo_raise_key_error_str(char *key);
-void        mojo_raise_key_error_int(int64_t key);
-void        mojo_raise_key_error_none(void);
 void        mojo_raise_name_error(char *name);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
@@ -3374,6 +3369,10 @@ char *mojo_regex_sub_fn(const ReNode *prog, const ReRange *ranges, const ReClass
                          char *(*callback)(void *, char *), void *env, char *src);
 char *mojo_regex_sub_str(const ReNode *prog, const ReRange *ranges, const ReClassInfo *classinfo,
                           int root, int ngroups, char *repl, char *src);
+
+/* Heap allocator for the formal backend — wrapper around libc malloc.
+ * Exported so the formal backend can allocate closure environments. */
+__attribute__((used)) void *heap_malloc(int64_t size);
 
 /* Heap allocator for the formal backend — wrapper around libc malloc.
  * Exported so the formal backend can allocate closure environments. */

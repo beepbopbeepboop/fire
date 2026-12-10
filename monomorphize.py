@@ -17,14 +17,12 @@ module's `instantiate()`.
 import hashlib
 import json
 import os
-import platform
 import re
 import tempfile
 import subprocess
 import sys
 
 import cas
-import target_arch
 from build_config import find_gcc, find_gxx
 from gimple_codegen import GimpleGen
 from fire_compiler import py_tokenize, Parser
@@ -1279,30 +1277,7 @@ def _instance_import_modules(import_text: str) -> list:
     return out
 
 
-def _target_extra_flags(arch) -> tuple:
-    """The flags that move an object compile to `arch`, beyond the host's.
-
-    `()` for `arch=None` and for the host's own arch, so every key and argv
-    that has no foreign target is exactly the one it was before the target
-    existed. A foreign arch on Darwin adds `-arch <arch>` (the same rule
-    `build_stdlib_dylib` uses for the dylib). A foreign arch OFF Darwin is
-    refused: `arch_flags` is empty there, and an empty tuple would build the
-    HOST's object under a key that claims the foreign target.
-    """
-    if arch is None:
-        return ()
-    want = target_arch.normalize_arch(arch)
-    if want == target_arch.normalize_arch(None):
-        return ()
-    if platform.system() != 'Darwin':
-        raise ValueError(
-            f"monomorphize: cannot build generic instances for {want!r} on "
-            f"{platform.system()}: only the host architecture is supported "
-            f"off Darwin")
-    return target_arch.arch_flags(arch)
-
-
-def _instance_module_object(gen, module: str, gcc: str, flags: tuple):
+def _instance_module_object(gen, module: str, gcc: str):
     """The CAS object for `module` compiled STANDALONE, or None.
 
     An isolated instantiation unit carries only its home module's import LINES,
@@ -1334,7 +1309,7 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple):
     try:
         key = cas.instantiation_key(
             'instance-module-object\x1f' + module + '\x1f' + str(src_path),
-            {}, None, gcc, flags)
+            {}, None, gcc, _OBJ_FLAGS)
     except Exception:
         return None
     if key in _INSTANCE_MODULE_OBJECTS:
@@ -1343,14 +1318,13 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple):
     def build():
         import build_stdlib_dylib as _bsd
         _c = _bsd.compile_module_to_c(src_text, src_path,
-                                      module.replace('.', '_'),
-                                      arch=getattr(gen, '_target_arch', None))
+                                      module.replace('.', '_'))
         _wd = tempfile.mkdtemp(prefix='mojo_modobj_')
         _cf = os.path.join(_wd, 'm.c')
         _of = os.path.join(_wd, 'm.o')
         with open(_cf, 'w') as _f:
             _f.write(_c)
-        subprocess.run([gcc, *flags, '-c', '-o', _of, _cf], check=True)
+        subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', _of, _cf], check=True)
         with open(_of, 'rb') as _f:
             return _f.read()
 
@@ -1394,8 +1368,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 renames: list = None, conformance_bases: dict = None,
                 origin_module: str = None, generic_paths: dict = None,
                 links_out: list = None, import_text: str = '',
-                generic_struct_paths: dict = None,
-                arch: str = None) -> tuple:
+                generic_struct_paths: dict = None) -> tuple:
     """Instantiate template_src for type_args, via the shared CAS.
     Returns (mangled_name, object_path_or_None, hit, cpp_object_path_or_None)
     — both object results are PATHS into the CAS (cas.get_or_build's own
@@ -1439,13 +1412,6 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     the same reasoning as `_sibling_fingerprints`, because a changed struct
     source changes the unit's meaning without changing its text.
 
-    `arch` is the TARGET architecture the instance's objects are built for
-    (`target_arch.normalize_arch` spelling; None means the host). The host arch
-    and None produce exactly the flags and key they always did. A foreign arch
-    adds `-arch <arch>` to every object compile this call makes (the unit's
-    object, its `.cpp.o`, and each sibling-module object it links) and is folded
-    into the CAS key, so a foreign object never shares an entry with the host's.
-
     `cpp_object_path` is non-None exactly when the instantiated template
     contains a nested `async def`/generator this codegen compiles to a real
     C++20 coroutine translation unit (GimpleGen.generated_cpp, populated by
@@ -1473,12 +1439,6 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     see bugs/CODEGEN_comptime_bracket_parametrized_function_calls_
     silently_wrong.md's test_tracing.mojo analysis)."""
     gcc = gcc or find_gcc()
-    # The target: `arch=None` / the host arch keep `_OBJ_FLAGS` exactly (see
-    # `_target_extra_flags`); a foreign arch is folded into the key and into
-    # every compile that produces this instance's objects.
-    _extra = _target_extra_flags(arch)
-    _obj_flags = _OBJ_FLAGS + _extra
-    _cpp_flags = _CPP_FLAGS + _extra
     # Check where clause constraints before instantiation
     try:
         import elaborate as _elab
@@ -1572,7 +1532,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         _nested_extra = (_nested_extra, ('imports', import_text))
         concrete = import_text + concrete
     key = cas.instantiation_key(template_src, type_args, comptime_args, gcc,
-                                _obj_flags, extra=_nested_extra)
+                                _OBJ_FLAGS, extra=_nested_extra)
 
     _log = os.environ.get('MOJO_ELAB_LOG')
     if _log:
@@ -1661,8 +1621,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # cannot see it. The top-level function needs no qualifier either and
         # is protected by `no_mangle` below, so `''` changes nothing about it
         # (`empty_Int` measures identical before and after).
-        gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled},
-                        arch=arch)
+        gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled})
         gen._current_filename = mfile
         # Compiling a monomorphized instantiation elaborates every method body
         # in the concrete struct, including `@__allow_legacy_custom_self_type`
@@ -1717,7 +1676,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # unit declares. Appended here, before the `.links` sidecar is written,
         # so the caller links them transitively like any other dependency.
         for _imod in _instance_import_modules(import_text):
-            _iobj = _instance_module_object(gen, _imod, gcc, _obj_flags)
+            _iobj = _instance_module_object(gen, _imod, gcc)
             if _iobj and _iobj not in gen._link_objects:
                 gen._link_objects.append(_iobj)
         _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
@@ -1759,7 +1718,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         _cc = None
         _seen_err: list = []
         for _attempt in range(_OBJ_ATTEMPTS):
-            _cc = subprocess.run([gcc, *_obj_flags, '-c', '-o', ofile, cfile],
+            _cc = subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', ofile, cfile],
                                  capture_output=True, text=True)
             if _cc.returncode == 0:
                 break
@@ -1776,7 +1735,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
             cppofile = os.path.join(wd, _fname + '_async.o')
             with open(cppfile, 'w') as f:
                 f.write(gen.generated_cpp)
-            subprocess.run([gxx, *_cpp_flags, '-c', '-o', cppofile, cppfile], check=True)
+            subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', cppofile, cppfile], check=True)
             with open(cppofile, 'rb') as f:
                 _cpp_bytes['data'] = f.read()
         with open(ofile, 'rb') as f:
