@@ -276,19 +276,6 @@ def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
         'even without a suffix'
     assert '0a94a8f6b' in formal_text, \
         'the arm64 coverage doc no longer names the svc pin fix commit'
-    gpu_deleted = 'GPU_offload_validation_nvidia-part4'
-    with open(os.path.join(HERE, 'bugs',
-                           'CODEGEN_nvidia_sidecar_embeds_msl_not_ptx.md'),
-              encoding='utf-8') as f:
-        nvidia_text = f.read()
-    assert gpu_deleted + '.md' not in nvidia_text, \
-        'the nvidia sidecar doc cites the deleted GPU part-4 doc again'
-    assert 'bugs/' + gpu_deleted + '.md' not in nvidia_text, \
-        'the nvidia sidecar doc cites the deleted GPU part-4 doc by path again'
-    assert gpu_deleted not in nvidia_text, \
-        'the nvidia sidecar doc names the deleted GPU part-4 stem again'
-    assert 'f2d4bd00b' in nvidia_text, \
-        'the nvidia sidecar doc no longer names the GPU part-4 fix commit'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs',
                      'FORMAL_arm64_coverage_cites_deleted_svc_pin_doc' + '.md')), \

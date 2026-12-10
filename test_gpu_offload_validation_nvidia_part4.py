@@ -105,7 +105,10 @@ class TestNvptxEmitterFloat8(unittest.TestCase):
     def test_float32_control_still_emits_ptx(self) -> None:
         ptx = emit_nvidia.emit_kernel(_parse(FLOAT32_KERNEL)[0])
         self.assertIn(".entry kern", ptx)
-        self.assertIn("st.f32", ptx)
+        # A real store: address-space-qualified, through a computed
+        # address. (The bare `st.f32 [out]` spelling this asserted before
+        # was the invalid-PTX shape CODEGEN_nvidia_sidecar... documents.)
+        self.assertIn("st.global.f32", ptx)
 
 
 class TestMslEmitterFloat8Parity(unittest.TestCase):

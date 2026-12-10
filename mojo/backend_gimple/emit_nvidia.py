@@ -79,6 +79,21 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._reg_counter = 0
         # Label counter for control flow
         self._label_counter = 0
+        # Every allocated temporary, %rN -> PTX type. PTX requires a
+        # `.reg` declaration for every register before use; this table is
+        # what `emit_function` renders them from. A register allocated but
+        # never recorded here is an undeclared register in the output.
+        self._regs: dict[str, str] = {}
+        # Parameter name -> register holding its value. PTX parameters live
+        # in .param space and cannot be read as operands directly; they are
+        # materialised once by `ld.param` into these registers and the body
+        # only ever touches the registers.
+        self._param_regs: dict[str, str] = {}
+        # The `ld.param` lines that materialise the parameters, emitted at
+        # the top of the body before any statement can read them.
+        self._param_loads: list[str] = []
+        # (continue label, break label) per enclosing loop, innermost last.
+        self._loop_stack: list[tuple[str, str]] = []
 
     # -- output helpers ----------------------------------------------------
 
@@ -86,9 +101,18 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self.lines.append('    ' * self._ind + text)
 
     def _new_reg(self, ptx_type: str) -> str:
-        """Allocate a new virtual register."""
+        """Allocate a new virtual register, recording its declared type.
+
+        The recording is load-bearing: `emit_function` renders one
+        `.reg <type> <name>;` line per entry, and a temporary missing from
+        the table would be used in the body without ever being declared --
+        which ptxas rejects. Callers always pass the logical PTX type
+        (`.b32`, `.f32`, `.pred`, `.u64`); instruction type modifiers are
+        derived from it at the emission site (see `_instr_type`).
+        """
         reg = f'%r{self._reg_counter}'
         self._reg_counter += 1
+        self._regs[reg] = ptx_type
         return reg
 
     def _new_label(self, prefix: str = 'L') -> str:
@@ -133,7 +157,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, CompareChain):
             return '.pred'
         if isinstance(node, TernaryExpr):
-            return self._type_of(node.then_expr)
+            return self._type_of(node.then_val)
         if isinstance(node, SubscriptExpr):
             # A subscript's type is the pointed-to type of its base. Asking
             # the param table rather than guessing is what keeps
@@ -173,9 +197,10 @@ class NvidiaEmitter(Float8DeviceRefusals):
             nm = _as_str(node.name)
             # A generated index parameter is a ``.b32``, which is an INTEGER;
             # defaulting it to float would put the 2^24 precision cliff on
-            # every global index.
+            # every global index. The parameter's own declared width is the
+            # answer (an ``Int64`` is `.b64`, not `.b32`).
             if nm in self._ptypes and self._ptypes[nm] in nops._PTX_INT_SPELLINGS:
-                return '.b32'
+                return self._ptypes[nm]
             return self._ltypes.get(nm, '.f32')
         if isinstance(node, MemberExpr):
             # ``global_idx.x`` and friends: an index, so an integer. Asking
@@ -188,6 +213,166 @@ class NvidiaEmitter(Float8DeviceRefusals):
 
     def _bind(self, name: str, ptx_type: str) -> None:
         self._ltypes[name] = ptx_type
+
+    # -- type helpers ------------------------------------------------------
+    #
+    # The emitter's logical types are `.b8/.b16/.b32/.b64` for integers,
+    # `.f16/.f32/.f64` for floats and `.pred`. PTX instruction type
+    # modifiers are NOT the logical types for integer arithmetic: `add`,
+    # `setp`, `mul` and friends take `.s32`/`.u32`-style modifiers, and
+    # `add.b32` / `setp.ge.b32` are rejected by ptxas. Register
+    # DECLARATIONS, loads and stores do take the `.b` spellings. These
+    # helpers are the one place the two views are translated, so no call
+    # site spells an instruction modifier by hand.
+
+    #: Logical integer type -> the signed instruction modifier PTX spells
+    #: arithmetic and comparisons with.
+    _SIGNED = {'.b8': '.s8', '.b16': '.s16', '.b32': '.s32', '.b64': '.s64'}
+
+    #: Logical type -> size in bytes (element strides, address arithmetic).
+    _SIZE = {'.b8': 1, '.b16': 2, '.b32': 4, '.b64': 8,
+             '.f16': 2, '.f32': 4, '.f64': 8, '.pred': 1}
+
+    def _instr_type(self, ptx_t: str) -> str:
+        """Instruction modifier spelling for a logical type."""
+        return self._SIGNED.get(ptx_t, ptx_t)
+
+    def _common_type(self, a: str, b: str) -> str:
+        """The logical type an operation on `a` and `b` computes in.
+
+        Width rules PTX forces: both operands of one instruction must
+        carry the instruction's type, so a `.b32` against a `.b64` cannot
+        be emitted as written -- the narrower side is widened (see
+        `_widen`) to this type first. Float beats int (a comparison
+        against a float literal must not truncate it), wider beats
+        narrower within a family.
+        """
+        if a == b:
+            return a
+        floats = {'.f64': 3, '.f32': 2, '.f16': 1}
+        ints = {'.b64': 4, '.b32': 3, '.b16': 2, '.b8': 1}
+        if a in floats and b in floats:
+            return a if floats[a] >= floats[b] else b
+        if a in floats:
+            return a
+        if b in floats:
+            return b
+        if a in ints and b in ints:
+            return a if ints[a] >= ints[b] else b
+        return '.f32'
+
+    def _widen(self, expr: str, from_t: str, to_t: str) -> str:
+        """Convert `expr` (logical type `from_t`) to logical type `to_t`.
+
+        Emits a `cvt` and returns the new register when the types differ;
+        returns the operand unchanged when they already agree. Literals
+        pass through: an immediate takes the instruction's type by
+        position, so `setp.ge.s32 %p, tid, 8` needs no conversion of `8`.
+        """
+        if from_t == to_t or expr is None:
+            return expr
+        res = self._new_reg(to_t)
+        sfx = lambda t: self._SIGNED.get(t, t).lstrip('.')
+        self._emit(f'cvt.{sfx(to_t)}.{sfx(from_t)} {res}, {expr};')
+        return res
+
+    def _elem_type(self, base_node) -> str:
+        """Element type of the buffer `base_node` names (a `.param` type)."""
+        if isinstance(base_node, IdentExpr):
+            pt = self._ptypes.get(_as_str(base_node.name))
+            if pt and pt.endswith('*'):
+                return pt[:-1].strip().split()[-1]
+        return '.f32'
+
+    def _address(self, base_node, index_node) -> tuple[str, str]:
+        """Byte address of `base[index]`, as a `.u64` register, plus the
+        element type. Emits the address arithmetic: widen the index, scale
+        by the element size, add to the buffer base the `ld.param`
+        materialised. This is the computation the old emitter skipped by
+        writing `base[idx]` text into the output, which is not PTX.
+        """
+        elem = self._elem_type(base_node)
+        base = self._expr(base_node)
+        idx = self._expr(index_node)
+        idx_t = self._type_of(index_node)
+        if idx_t != '.b64':
+            idx64 = self._new_reg('.u64')
+            self._emit(f'cvt.u64.{self._instr_type(idx_t).lstrip(".")} '
+                       f'{idx64}, {idx};')
+            idx = idx64
+        size = self._SIZE.get(elem, 4)
+        if size != 1:
+            off = self._new_reg('.u64')
+            self._emit(f'mul.lo.u64 {off}, {idx}, {size};')
+            idx = off
+        addr = self._new_reg('.u64')
+        self._emit(f'add.u64 {addr}, {base}, {idx};')
+        return addr, elem
+
+    def _setp(self, cmp_op: str, lexpr: str, lty: str,
+              rexpr: str, rty: str) -> str:
+        """`setp` for one comparison; returns the `.pred` register."""
+        ct = self._common_type(lty, rty)
+        left = self._widen(lexpr, lty, ct)
+        right = self._widen(rexpr, rty, ct)
+        pred = nops.DEVICE_CMPOPS[cmp_op]
+        ptx_pred = {'<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge',
+                    '==': 'eq', '!=': 'ne'}[pred]
+        res = self._new_reg('.pred')
+        self._emit(f'setp.{ptx_pred}.{self._instr_type(ct).lstrip(".")} '
+                   f'{res}, {left}, {right};')
+        return res
+
+    def _binop_values(self, op: str, lexpr: str, lty: str,
+                      rexpr: str, rty: str) -> tuple[str, str]:
+        """One arithmetic PTX instruction over already-evaluated operands.
+
+        Returns (result register, logical result type). The instruction
+        modifier is the signed spelling for add/sub/mul/div/rem/shr and
+        the logical `.b` spelling for the bitwise ops and `shl`, which is
+        how PTX spells each family; `mul` on integers also needs its
+        `.lo` part (the low half is what C's `*` computes).
+        """
+        ct = self._common_type(lty, rty)
+        left = self._widen(lexpr, lty, ct)
+        right = self._widen(rexpr, rty, ct)
+        ptx_op = nops.DEVICE_BINOPS[op]
+        res = self._new_reg(ct)
+        if ct.startswith('.f'):
+            self._emit(f'{ptx_op}.{ct.lstrip(".")} {res}, {left}, {right};')
+        elif ptx_op in ('and', 'or', 'xor', 'shl'):
+            self._emit(f'{ptx_op}.{ct.lstrip(".")} {res}, {left}, {right};')
+        elif ptx_op == 'mul':
+            self._emit(f'mul.lo.{self._instr_type(ct).lstrip(".")} '
+                       f'{res}, {left}, {right};')
+        else:
+            self._emit(f'{ptx_op}.{self._instr_type(ct).lstrip(".")} '
+                       f'{res}, {left}, {right};')
+        return res, ct
+
+    def _cond_reg(self, node) -> str:
+        """A `.pred` register holding `node`'s truth value.
+
+        `@p bra` (and `selp`) take a predicate REGISTER. A comparison
+        already evaluates to one; anything else -- a `.b32`/`.b8` flag, a
+        bool literal -- is compared against zero into a fresh predicate.
+        The old emitter wrote the condition's expression text straight
+        into the `@!...` slot, which put e.g. the literal `True` (not
+        PTX at all) or a bare `.b32` register where a predicate belongs.
+        """
+        expr = self._expr(node)
+        ty = self._type_of(node)
+        if ty == '.pred' and (expr.startswith('%')
+                              or expr in self._ltypes
+                              or expr in self._param_regs):
+            return expr
+        ct = self._common_type(ty, '.b32') if ty != '.pred' else '.b32'
+        val = self._widen(expr, ty, ct) if ty != '.pred' else expr
+        zero = '0.0' if ct.startswith('.f') else '0'
+        res = self._new_reg('.pred')
+        self._emit(f'setp.ne.{self._instr_type(ct).lstrip(".")} '
+                   f'{res}, {val}, {zero};')
+        return res
 
     # -- entry point -------------------------------------------------------
 
@@ -221,8 +406,17 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._emit(sig)
         self._emit('{')
         self._ind = 1
+        # Every register the body may name is declared here, before any use:
+        # the temporaries allocated during emission and the body's own
+        # scalar locals. A scalar local is a `.reg`, not a `.local` --
+        # `.local` allocates local-memory storage that then needs explicit
+        # loads and stores, which is not the model this emitter walks.
+        for reg, t in self._regs.items():
+            self._emit(f'.reg {t} {reg};')
         for name, t in self._ltypes.items():
-            self._emit(f'.local {t} {name};')
+            self._emit(f'.reg {t} {name};')
+        for load in self._param_loads:
+            self._emit(load)
         self._ind = 1
         self.lines.extend(body)
         self._ind = 0
@@ -231,7 +425,6 @@ class NvidiaEmitter(Float8DeviceRefusals):
 
     def _signature(self) -> str:
         parts = []
-        n_bufs = 0
         for pname, _ptype in self.params:
             pname = _as_str(pname)
             # Kernel arguments are scalars or global/const pointers by
@@ -243,14 +436,25 @@ class NvidiaEmitter(Float8DeviceRefusals):
             ptx_t = self._param_type(pname, _ptype)
             self._ptypes[pname] = ptx_t
             if ptx_t.endswith('*'):
-                # A buffer argument: the address space is part of the type
-                # and the index binds it.
-                _bidx = n_bufs
-                n_bufs += 1
-                parts.append(f'.param {ptx_t} {pname}')
+                # A buffer argument. PTX has no pointer type in a `.param`
+                # declaration: a kernel pointer argument IS a 64-bit global
+                # address, declared `.param .global .u64 <name>` -- the
+                # `.global .f32 *` shape this rendered before is not valid
+                # `.param` syntax and ptxas rejects the module. The element
+                # type stays in `_ptypes` (that is what loads/stores are
+                # typed by); only the declaration is the address.
+                space = ptx_t.split()[0]
+                parts.append(f'.param {space} .u64 {pname}')
+                reg = self._new_reg('.u64')
+                self._param_regs[pname] = reg
+                self._param_loads.append(f'ld.param.u64 {reg}, [{pname}];')
             else:
-                # A SCALAR kernel argument is passed by value in a register.
+                # A SCALAR kernel argument is passed by value.
                 parts.append(f'.param {ptx_t} {pname}')
+                reg = self._new_reg(ptx_t)
+                self._param_regs[pname] = reg
+                self._param_loads.append(
+                    f'ld.param{ptx_t} {reg}, [{pname}];')
         # The index parameters, unconditionally. A kernel's parallelism IS
         # its index space, so these are not optional decoration -- and
         # emitting all of them always keeps the signature a function of the
@@ -258,6 +462,9 @@ class NvidiaEmitter(Float8DeviceRefusals):
         for _pname, _decl in nops.INDEX_PARAMS:
             self._ptypes[_pname] = '.b32'
             parts.append(_decl)
+            reg = self._new_reg('.b32')
+            self._param_regs[_pname] = reg
+            self._param_loads.append(f'ld.param.b32 {reg}, [{_pname}];')
         kw = '.entry ' if self.kernel else '.func '
         return f'{kw}{self.name}({", ".join(parts)})'
 
@@ -301,6 +508,22 @@ class NvidiaEmitter(Float8DeviceRefusals):
             raise NvidiaUnsupported(
                 f'kernel {self.name}: parameter {pname!r} is {ann!r}, which '
                 f'resolves to the C type {c_type!r} and has no PTX equivalent.')
+        if ann.strip() == 'Int' and ptx_t == '.b64':
+            # Width contract: the host wrapper narrows `Int` to 4 bytes
+            # (`device_glue_nvidia._SCALAR_WIDTH['Int'] == ('int32_t', 4)`,
+            # the same narrowing Metal does) and hands the driver a pointer
+            # to those 4 bytes. A `.b64` declaration here would make the
+            # driver read 8 bytes -- 4 of them whatever followed the value
+            # in memory. The declaration must match the bytes actually
+            # handed over, so `Int` is `.b32` on the device too. (`Int64`
+            # is not narrowed: the host hands over 8 bytes for it.)
+            ptx_t = '.b32'
+        if ann.strip() == 'Bool' and ptx_t == '.pred':
+            # Same contract, other end: the host hands over one byte for a
+            # Bool (`('int8_t', 1)`), and `.pred` is not a legal kernel
+            # parameter type in PTX besides. Declared `.b8`; a condition
+            # materialises a predicate from it (see `_cond_reg`).
+            ptx_t = '.b8'
         if ptx_t.endswith('*'):
             # A pointer is NOT just a pointer on a device: the address
             # space is part of the type and conflating them is silent. The
@@ -325,30 +548,56 @@ class NvidiaEmitter(Float8DeviceRefusals):
             tgt, val = st.target, st.value
             self._f8_check_store(self._f8_target_ctype(tgt), val)
             if isinstance(tgt, SubscriptExpr):
-                obj = self._expr(tgt.obj)
-                idx = self._expr(tgt.index)
-                val_expr = self._expr(val)
-                self._emit(f'st.{self._type_of(val).lstrip(".")} [{obj}], {val_expr};')
+                # `buf[i] = v`: compute the element address, then a real
+                # store. The value is widened to the element type first --
+                # storing a `.b32` register with `st.global.f32` would be
+                # a type error ptxas rejects.
+                addr, elem = self._address(tgt.obj, tgt.index)
+                val_expr = self._widen(self._expr(val), self._type_of(val),
+                                        elem)
+                self._emit(f'st.global.{elem.lstrip(".")} [{addr}], {val_expr};')
             else:
                 lhs = self._lvalue(tgt)
+                val_t = self._type_of(val)
                 if isinstance(tgt, IdentExpr):
-                    self._bind(lhs, self._type_of(val))
-                self._emit(f'mov.{self._type_of(val).lstrip(".")} {lhs}, {self._expr(val)};')
+                    self._bind(lhs, val_t)
+                val_expr = self._expr(val)
+                self._emit(f'mov.{val_t.lstrip(".")} {lhs}, {val_expr};')
         elif isinstance(st, AugAssignStmt):
-            cur = self._expr(st.target)
-            op = _as_str(st.op)
+            # The parser spells the operator `+=`, `*=` etc.; DEVICE_BINOPS
+            # keys the bare operator. (The float8 refusal runs first, on
+            # the operands, so its wording is unaffected.)
+            op = _as_str(st.op).rstrip('=')
             self._f8_check_operation(st.target, st.value)
             if op not in nops.DEVICE_BINOPS:
                 raise NvidiaUnsupported(
                     f'kernel {self.name}: augmented {op!r} has no PTX form.')
-            ptx_op = nops.DEVICE_BINOPS[op]
-            val_expr = self._expr(st.value)
-            ty = self._type_of(st.target).lstrip('.')
-            self._emit(f'{ptx_op}.{ty} {cur}, {cur}, {val_expr};')
+            # The result must land somewhere: a subscript target is
+            # load -> op -> store through a computed address; a local is
+            # op -> `mov` back into its register. The old form wrote the
+            # operation onto the target's expression text (for a buffer,
+            # `add.f32 in0[tid], ...` -- not an instruction at all).
+            if isinstance(st.target, SubscriptExpr):
+                addr, elem = self._address(st.target.obj, st.target.index)
+                cur = self._new_reg(elem)
+                self._emit(f'ld.global.{elem.lstrip(".")} {cur}, [{addr}];')
+                val_expr = self._expr(st.value)
+                res, _ct = self._binop_values(op, cur, elem, val_expr,
+                                               self._type_of(st.value))
+                res = self._widen(res, _ct, elem)
+                self._emit(f'st.global.{elem.lstrip(".")} [{addr}], {res};')
+            else:
+                lhs = self._lvalue(st.target)
+                cur_t = self._type_of(st.target)
+                val_expr = self._expr(st.value)
+                res, _ct = self._binop_values(op, lhs, cur_t, val_expr,
+                                               self._type_of(st.value))
+                res = self._widen(res, _ct, cur_t)
+                self._emit(f'mov.{cur_t.lstrip(".")} {lhs}, {res};')
         elif isinstance(st, IfStmt):
             else_label = self._new_label('Lelse')
             end_label = self._new_label('Lend')
-            cond = self._expr(st.condition)
+            cond = self._cond_reg(st.condition)
             self._emit(f'@!{cond} bra {else_label};')
             self._ind += 1
             for s in (getattr(st, 'then_body', None) or []):
@@ -376,20 +625,30 @@ class NvidiaEmitter(Float8DeviceRefusals):
             start_label = self._new_label('Lwhile')
             end_label = self._new_label('Lwend')
             self._emit(f'{start_label}:')
-            cond = self._expr(st.condition)
+            cond = self._cond_reg(st.condition)
             self._ind += 1
             self._emit(f'@!{cond} bra {end_label};')
-            for s in (st.body or []):
-                self._stmt(s)
+            self._loop_stack.append((start_label, end_label))
+            try:
+                for s in (st.body or []):
+                    self._stmt(s)
+            finally:
+                self._loop_stack.pop()
             self._ind -= 1
             self._emit(f'bra {start_label};')
             self._emit(f'{end_label}:')
         elif isinstance(st, ForStmt):
             self._for(st)
         elif isinstance(st, ContinueStmt):
-            self._emit('bra %continue_label;')  # requires loop context
+            if not self._loop_stack:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: `continue` outside a loop.')
+            self._emit(f'bra {self._loop_stack[-1][0]};')
         elif isinstance(st, BreakStmt):
-            self._emit('bra %break_label;')  # requires loop context
+            if not self._loop_stack:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: `break` outside a loop.')
+            self._emit(f'bra {self._loop_stack[-1][1]};')
         else:
             raise NvidiaUnsupported(
                 f'kernel {self.name}: statement {type(st).__name__} has no '
@@ -425,21 +684,32 @@ class NvidiaEmitter(Float8DeviceRefusals):
         # the 2^24 precision cliff on every trip count.
         if isinstance(st.target, (IdentExpr, str)):
             self._bind(var, '.b32')
-        # PTX loop structure with labels
+        # PTX loop structure with labels. The bound's type comes from its
+        # own expression (a `.b64` Int64 bound against the `.b32` index is
+        # widened by `_setp`, not compared across widths), and the
+        # increment is a fresh register moved back, since PTX arithmetic
+        # is three-address.
         loop_start = self._new_label('Lfor')
         loop_end = self._new_label('Lfend')
+        stop_t = self._type_of(it.args[-2] if len(it.args) == 3 else it.args[0]) \
+            if len(it.args) != 2 else self._type_of(it.args[1])
+        step_t = self._type_of(it.args[2]) if len(it.args) == 3 else '.b32'
         self._emit(f'mov.b32 {var}, {start};')
         self._emit(f'{loop_start}:')
-        # Condition: var < stop
-        cond_reg = self._new_reg('.pred')
-        self._emit(f'setp.lt.s32 {cond_reg}, {var}, {stop};')
+        cond_reg = self._setp('<', var, '.b32', stop, stop_t)
         self._emit(f'@!{cond_reg} bra {loop_end};')
         self._ind += 1
-        for s in (st.body or []):
-            self._stmt(s)
+        self._loop_stack.append((loop_start, loop_end))
+        try:
+            for s in (st.body or []):
+                self._stmt(s)
+        finally:
+            self._loop_stack.pop()
         self._ind -= 1
-        # Increment
-        self._emit(f'add.s32 {var}, {var}, {step};')
+        # Increment, widening the step to the index width.
+        step_v = self._widen(step, step_t, '.b32')
+        inc, _ct = self._binop_values('+', var, '.b32', step_v, '.b32')
+        self._emit(f'mov.b32 {var}, {inc};')
         self._emit(f'bra {loop_start};')
         self._emit(f'{loop_end}:')
 
@@ -465,7 +735,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, FloatLiteral):
             return _ptx_float_literal(node.value)
         if isinstance(node, BoolLiteral):
-            return 'True' if node.value else 'False'
+            return '1' if node.value else '0'
         if isinstance(node, NoneLiteral):
             return '0'
         if isinstance(node, StringLiteral):
@@ -475,11 +745,14 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, MemberExpr):
             return self._member(node)
         if isinstance(node, SubscriptExpr):
-            base = self._expr(node.obj)
-            idx = self._expr(node.index)
-            # PTX array access: base + idx * element_size
-            # For simplicity, we assume the emitter handles this via load/store
-            return f'{base}[{idx}]'
+            # A load: compute the element address, then `ld.global` into a
+            # fresh register of the element type. Returning the address
+            # expression text (`base[idx]`) as the old code did puts
+            # non-PTX text wherever a value belongs.
+            addr, elem = self._address(node.obj, node.index)
+            res = self._new_reg(elem)
+            self._emit(f'ld.global.{elem.lstrip(".")} {res}, [{addr}];')
+            return res
         if isinstance(node, UnaryOp):
             return self._unary(node)
         if isinstance(node, BinaryOp):
@@ -487,15 +760,29 @@ class NvidiaEmitter(Float8DeviceRefusals):
         if isinstance(node, CompareChain):
             return self._compare(node)
         if isinstance(node, TernaryExpr):
-            return (f'({self._expr(node.condition)} ? {self._expr(node.then_expr)}'
-                    f' : {self._expr(node.else_expr)})')
+            # PTX `selp`: select on a predicate register. The C ternary
+            # spelling emitted here before is not PTX.
+            cond = self._cond_reg(node.condition)
+            ty = self._type_of(node.then_val)
+            a = self._widen(self._expr(node.then_val),
+                            self._type_of(node.then_val), ty)
+            b = self._widen(self._expr(node.else_val),
+                            self._type_of(node.else_val), ty)
+            res = self._new_reg(ty)
+            self._emit(f'selp.{self._instr_type(ty).lstrip(".")} '
+                       f'{res}, {a}, {b}, {cond};')
+            return res
         if isinstance(node, CallExpr):
             return self._call(node)
         raise NvidiaUnsupported(
             f'kernel {self.name}: expression {type(node).__name__} has no PTX lowering yet.')
 
     def _ident(self, name: str) -> str:
-        if name in self._ptypes or name in self._ltypes:
+        # A parameter reads as the register its `ld.param` loaded into --
+        # the parameter name itself is not an operand in PTX.
+        if name in self._param_regs:
+            return self._param_regs[name]
+        if name in self._ltypes:
             return name
         # An undeclared bare name is a global. On a device there are no
         # globals to read -- a ``.const`` address space is a kernel
@@ -527,7 +814,9 @@ class NvidiaEmitter(Float8DeviceRefusals):
                         raise NvidiaUnsupported(
                             f'kernel {self.name}: {base}.{member} -- a GPU '
                             'index has three components, x, y and z.')
-                    return idx
+                    # `idx` names the generated index PARAMETER; the body
+                    # reads the register that parameter was loaded into.
+                    return self._param_regs.get(idx, idx)
                 ti = nops.thread_index_register(member)
                 if ti is not None:
                     return ti
@@ -545,42 +834,47 @@ class NvidiaEmitter(Float8DeviceRefusals):
         return f'{self._expr(obj)}.{member}'
 
     def _unary(self, node: UnaryOp) -> str:
+        # Every form emits its instruction and returns the RESULT REGISTER.
+        # The previous spelling returned the whole instruction text
+        # (`neg.f32 %r1, x;`), which callers then embedded as an operand --
+        # `mov.f32 y, neg.f32 %r1, x;;` is not PTX.
         op = _as_str(node.op)
         operand = self._expr(node.operand)
-        ty = self._type_of(node.operand).lstrip('.')
+        oty = self._type_of(node.operand)
         if op == '-':
-            if ty.startswith('f'):
-                return f'neg.{ty} {self._new_reg(ty)}, {operand};'
-            return f'neg.s32 {self._new_reg(".b32")}, {operand};'
+            res = self._new_reg(oty)
+            self._emit(f'neg.{self._instr_type(oty).lstrip(".")} {res}, {operand};')
+            return res
         if op == '+':
             return operand
         if op == 'not':
-            return f'not.pred {self._new_reg(".pred")}, {operand};'
+            res = self._new_reg('.pred')
+            self._emit(f'not.pred {res}, {operand};')
+            return res
         if op == '~':
-            return f'not.b32 {self._new_reg(".b32")}, {operand};'
+            res = self._new_reg(oty)
+            self._emit(f'not.{oty.lstrip(".")} {res}, {operand};')
+            return res
         raise NvidiaUnsupported(f'kernel {self.name}: unary {op!r} has no PTX form.')
 
     def _binary(self, node: BinaryOp) -> str:
         op = _as_str(node.op)
         left = self._expr(node.left)
         right = self._expr(node.right)
+        lty = self._type_of(node.left)
+        rty = self._type_of(node.right)
         if op in nops.DEVICE_CMPOPS:
-            ty = self._type_of(node.left).lstrip('.')
-            pred = nops.DEVICE_CMPOPS[op]
-            # Map C comparison to PTX setp
-            ptx_pred = {'<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge',
-                        '==': 'eq', '!=': 'ne'}[pred]
-            result_reg = self._new_reg('.pred')
-            self._emit(f'setp.{ptx_pred}.{ty} {result_reg}, {left}, {right};')
-            return result_reg
+            return self._setp(op, left, lty, right, rty)
         if op not in nops.DEVICE_BINOPS:
             raise NvidiaUnsupported(f'kernel {self.name}: binary {op!r} has no PTX form.')
         self._f8_check_operation(node.left, node.right)
-        ptx_op = nops.DEVICE_BINOPS[op]
-        ty = self._type_of(node.left).lstrip('.')
-        result_reg = self._new_reg(ty)
-        self._emit(f'{ptx_op}.{ty} {result_reg}, {left}, {right};')
-        return result_reg
+        # Python `/` on integers is float division; PTX `div` on `.f32`
+        # operands is the honest spelling of it, and on integers it is
+        # truncated division -- `_type_of` already resolves `/` to the
+        # operand type the language gives it, and `_binop_values` widens
+        # both sides to one width.
+        res, _ct = self._binop_values(op, left, lty, right, rty)
+        return res
 
     def _compare(self, node: CompareChain) -> str:
         """``a < b < c`` is CHAINED in Python, which PTX/C do not have.
@@ -597,13 +891,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
                 raise NvidiaUnsupported(f'kernel {self.name}: comparison {o!r} has no PTX form.')
             left = self._expr(ops[i])
             right = self._expr(ops[i + 1])
-            ty = self._type_of(ops[i]).lstrip('.')
-            pred = nops.DEVICE_CMPOPS[o]
-            ptx_pred = {'<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge',
-                        '==': 'eq', '!=': 'ne'}[pred]
-            result_reg = self._new_reg('.pred')
-            self._emit(f'setp.{ptx_pred}.{ty} {result_reg}, {left}, {right};')
-            terms.append(result_reg)
+            terms.append(self._setp(o, left, self._type_of(ops[i]),
+                                    right, self._type_of(ops[i + 1])))
         if not terms:
             raise NvidiaUnsupported(f'kernel {self.name}: empty comparison chain.')
         # Chain with and
