@@ -726,6 +726,7 @@ class _Summarizer:
         fs.ret = self.prog.new_var(name + '.ret')
         if not cls and _is_cast_helper(node):
             fs.cast_ty = sty.from_annotation(node.return_type, names)
+            fs.is_cast = True
         if node.return_type:
             fs.annotated_ret = True
             self.prog.pin_ann(fs.ret, node.return_type, names)
@@ -1659,7 +1660,7 @@ class _Summarizer:
         fs = self.prog.fns.get(key)
         if fs is None:
             return const_term(sty.DYN)
-        if fs.cast_ty is not None and len(args) == 1 and len(kwvals) == 0:
+        if fs.is_cast and len(args) == 1 and len(kwvals) == 0:
             # A cast helper hands its argument back with the type it names (4.2h).
             return Term('cast', fs.cast_ty, -1, '', [args[0]], [])
         self._feed(fs, 0, args + kwvals, [''] * len(args) + names)

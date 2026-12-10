@@ -19212,7 +19212,7 @@ def gen_module_impl(self, stmts: list):
             self._stripped_generic_fns = list(_stripped_generic_fns)
             self._signature_check_generic_fns = [
                 s for s in _stripped_generic_fns
-                if len(_dup_defs.get(s.name, ())) <= 1]
+                if len(_dup_defs.get(s.name, [])) <= 1]
             stmts = [s for s in stmts
                      if not (isinstance(s, FunctionDef) and id(s) in _local_generic_ids)]
             for _sgf in _stripped_generic_fns:
