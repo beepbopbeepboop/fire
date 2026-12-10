@@ -20,3 +20,11 @@ the rest of the tree uses.
 this rule (e.g. `fcntl.mojo`), then add the citation (or reword) in `heap.mojo`
 and `strings.mojo`. Then run `python3 test_formal_hostmods_census.py` — all four
 tests must pass. Do not add the files to an exemption list.
+
+## Done when
+
+`python3 test_formal_hoststatus_citations.py` passes — the fast regression that
+pins the `status docs cite hoststatus` rule itself on synthetic sources and on
+the real corpus, including the two files above — and
+`python3 test_formal_hostmods_census.py` reports `PASS=4 FAIL=0` (106/106 rows).
+This doc is deleted in the commit where both hold.
