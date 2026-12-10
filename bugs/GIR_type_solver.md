@@ -582,10 +582,50 @@ until then each stage has its own acceptance, in order:
     do not decide it (`FnSummary.none_shape`, `Solution.ret_ctype`,
     `lower.none_ret_ctype`; pinned by `test_tsolve.py::NoneReturnShapes` and
     `test_import_cycle_sigs.py`'s fourth case).
-- 2026-12-09 (branch catch-up): `bugs/GIR_type_solver_freeze_void.md`'s fix (master `01179824f`, the solved-`none`
-  lowered by return SHAPE) is cherry-picked onto this branch as `373ff326e`, not rebased. Its one conflict was this
-  Status section, resolved to master's text; the freeze_void doc is deleted with that commit. Named tests on the branch:
+- 2026-12-09 (branch catch-up): the void-freeze fix (master `01179824f`, the solved-`none` lowered by return
+  SHAPE) is cherry-picked onto this branch as `373ff326e`, not rebased. Its one conflict was this Status section,
+  resolved to master's text; the separate record of that bug is deleted with that commit. Named tests on the branch:
   `test_tsolve.py::NoneReturnShapes` 9/9 OK under `memslot --gb 8`; `test_import_cycle_sigs.py` (the fourth, `voidfreeze`-shape
   case) run under `memslot --gb 8`, `PASS` (`import-cycle back-edge: ... a decided `none` freezes no void`). `dangling_doc_refs.py --ratchet` clean.
   This doc stays open: its Done-when is S6, and the S3 `erased` adoption and the deletion of the four
   `_gmp_infer_return_types*` passes are still unlanded and need a whole-closure `bootstrap-verify` run.
+- 2026-12-09 (S3 erased: planning round, no code landed). The next S3 step is the `erased` class: the solver
+  says `dyn` (boxed word) and the backend emits a pointer, so the definition must return the word. Measured on
+  this branch: `python3 tools/tsolve_report.py -v --corpus tools/pydiff_corpus` exit 0, MATCH 289, CONFLICT 0,
+  REFINED 0, ERASED 8, ENTRY 276, SOLVER ONLY 0, NOT EMITTED 0, TOTAL SOLVER 573. The 8 ERASED rows:
+  `classes/11_queue_class.py:Queue.dequeue` (`char *`), `classes/25_getitem_method.py:Pair.__getitem__`
+  (`char *`), `params/29_return_type_by_path.py:type_name` (`char *`), and five closure factories returning
+  `MojoBoundMethod *`: `funcs/01 make_greeter`, `funcs/02 make_counter`, `funcs/03 make_adder`,
+  `funcs/04 make_accumulator`, `params/28 compose`. The closure-wide count (76 at the 2026-12-09 entry above)
+  is not re-measured: `stage1/fire.ci` is absent in this worktree, so it needs the owner's bootstrap artifact.
+  - Decision needed (the one the report already names): is the erased return the boxed word for every
+    pointer-measured definition whose solver row is `dyn`, or only when every return site is a boxable value?
+    Reading (a) matches the report's classifier text ("S3 returns the boxed word"); reading (b) keeps the
+    closure factories on their pointer and erases only the `char *` pair. Recommendation: (a), because the
+    solver's `dyn` is the honest answer and a pointer ctype over it is the disagreement S3 exists to remove.
+  - Implementation plan (for the next round):
+    1. `emit_funcs._adopt_solver_refinement`: add an `erased` arm. When the solver row is `dyn` (its ctype
+       `int64_t`) and `measured` is `_is_boxable_ctype`, return `int64_t` and log `adopted ... solver=dyn`.
+       Keep the `refined` arm and the `weak`/`conflict`/annotated/unsolved returns unchanged. The gating
+       call is `_return_disagreement(solver, measured)`, so `erased` needs its own predicate, not a new value
+       in `_return_disagreement` (that function is the shared lattice the ledger reads).
+    2. Body emission: `gen_func` sets `gen.func_ret_type` from the adopted type (emit_funcs.py:5050,
+       `_gen_struct_method` at 6789). With a word return, `emit_stmts.py` must box a pointer `return x` to the
+       word. Check the boxing arm near emit_stmts.py:4715-4730 and the bare-return path at 4564; the
+       multi-kind (`_multi_kind_return_funcs`) and boxed-container (`_word_is_boxed_container`) branches
+       already handle a word return, so the erased pointer should take the plain `mojo_box_word` route.
+    3. Callers: a call site reads the callee's recorded return ctype (`_home_def_return_types`). Those callers
+       must unbox the word where they used the pointer (the `MojoBoundMethod *` call `make_adder(2)(3)` and
+       `Queue.dequeue`'s uses in the corpus). This is the part a quick test cannot clear on its own.
+  - Tests that prove it (none exist yet):
+    - `test_tsolve.py::ErasedAdoption`: a two-module import-cycle program whose back-edge calls
+      `make_adder`/`compose` and uses the result; the ledger reads `adopted ... solver=... measured=MojoBoundMethod *`
+      (or the dyn spelling), and the program's stdout equals CPython's. Before the change this test must
+      fail (the ledger line is absent) and after it pass.
+    - `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: CONFLICT 0 must hold, ERASED must fall
+      from 8 to 0, and MATCH must rise by the same count. Any drop in MATCH is a regression to explain.
+    - Named heavy checks for the owner or integrator, NOT run here: `compile_stdlib.py` (FAILED `U` must not
+      rise), `build_stdlib_dylib.py` (`skip` count must not rise), and `bootstrap-verify` (the stage trees stay
+      byte-identical). The closure's erased rows (76) move with it and need `stage1/fire.ci` to measure.
+  - Not done in this round: no code change. The branch is 165 commits behind master (master already has
+    `01179824f`, `79f190599`, `ad0348049`, `6daccaed9`, `17a1de787`); the integrator will reconcile that.
