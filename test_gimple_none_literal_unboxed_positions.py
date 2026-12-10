@@ -17,7 +17,11 @@ reading a toplevel box global, a direct toplevel `x = None`, a
 `global`-declared `x = None`, and a function-local name that shares a
 toplevel global's name (`x = None; return x` beside a toplevel
 `x = [None][0]`). The unpack / chained / ternary / copy / container-name /
-negative-index global shapes ride along.
+negative-index global shapes ride along. The converse shape rides along
+too (`align_like`): a direct `args = None` into a name the join declares a
+container pointer, where None is the NULL pointer, not the box — the
+tagged-bind refusal in `_gen_stmt_AssignStmt` rejected that module
+outright until the store was recognised as the plain-word spelling.
 
 It must build with `fire.py build`, run, and print exactly what CPython
 prints. The output is compared line for line, so a position that prints 0, a
@@ -111,6 +115,22 @@ def read_ng():
     print(ng is None)
 
 
+def align_like(dec):
+    # A direct `args = None` into a name the join declares a container
+    # pointer (`args = dec` below): the pointer slot's None is NULL, not
+    # the tagged box (which refused the whole module at the tagged-bind
+    # refusal in _gen_stmt_AssignStmt — fire_compiler.py's
+    # _validate_align_decorators is this shape). Prints -1/True for the
+    # None path and the list length for the list path.
+    args = None
+    if isinstance(dec, list):
+        args = dec
+    print(args is None)
+    if args is None:
+        return -1
+    return len(args)
+
+
 print(f())
 print(f() is None)
 print(g())
@@ -170,6 +190,8 @@ print(ng)
 print(ng is None)
 read_ng()
 local_scope()
+print(align_like(None))
+print(align_like([1, 2]))
 '''
 
 

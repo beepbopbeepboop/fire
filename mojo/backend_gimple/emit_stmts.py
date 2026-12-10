@@ -2309,6 +2309,26 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _decl_t_before is not None
             and gimple_ctypes.TypeLattice.ends_in_star(str(_decl_t_before))
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_decl_t_before) or gimple_ctypes.TypeLattice.is_cstr(_decl_t_before)))
+        if (_unboxable_ptr and not _box_holding
+                and gen._is_none_literal(node.value)):
+            # A DIRECT `x = None` into a pointer-declared name is the NULL
+            # spelling in that slot, not a tagged-generator claim on it:
+            # `_lower_NoneLiteral`'s temp is bind-tagged (the word-destination
+            # keep-box rule above needs that), but a `MojoList *` slot cannot
+            # hold the box, and the name's other stores (`args = dec.args`
+            # beside `args = None` in `Parser._validate_align_decorators`)
+            # stopped the whole module
+            # compiling at the refusal below. Replace the value with the
+            # plain word 0 the pre-boxing lowering emitted (`info = 0LL`):
+            # the store coerces it to the NULL pointer, exactly as before,
+            # and a word-typed destination never reaches here (`_var_of`
+            # above already refused keep-box for a pointer declaration).
+            # A pointer GLOBAL field needs no conversion: its branches
+            # below route through `_safe_coerce_emit`, which unwraps a
+            # boxed word to 0 before casting to the pointer type.
+            v = gen._new_val('int64_t', '0')
+            vtype = 'int64_t'
+            _tagged_bind = False
         if _tagged_bind and _unboxable_ptr and not _box_holding:
             raise RuntimeError(
                 f"{tname!r}: a name bound to a container or pointer value "
