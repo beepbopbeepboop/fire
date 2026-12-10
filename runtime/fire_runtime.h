@@ -2709,6 +2709,11 @@ int64_t mojo_len(int obj);
 int64_t mojo_len_word(int64_t v);   /* len() of a word of unknown kind */
 void *mojo_range(int64_t start, int64_t stop);
 void *mojo_range3(int64_t start, int64_t stop, int64_t step);
+/* Counted range-for with an unbounded-int bound (emit_loops._gen_for_range):
+ * decided once per loop entry, then the exact per-step helpers. */
+int mojo_range_is_big(int64_t start, int64_t stop, int64_t step);
+int mojo_range_big_more(int64_t cur, int64_t stop, int64_t step);
+int64_t mojo_range_big_next(int64_t cur, int64_t step);
 void *mojo_enumerate(void *iterable);
 void *mojo_zip(void *a, void *b);
 /* `zip(a,b)` with the two inputs' element kinds known statically (the pair's

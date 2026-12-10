@@ -140,25 +140,51 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
         gen._safe_coerce_emit(step_t, 'int64_t', step_v, step_tmp)
         step_v = step_tmp
 
-    bb_cond  = gen._new_bb()
-    bb_body  = gen._new_bb()
-    bb_post  = gen._new_bb()
-    bb_after = gen._new_bb()
+    # Bignum mode, decided ONCE at loop entry (runtime fire_runtime.c's
+    # mojo_range_is_big): if any bound is an unbounded int, its word is a box
+    # address, and the plain int64 compare/add below would walk pointers. In
+    # that mode each condition and step goes through the exact word helpers
+    # instead. A plain loop takes the int64 blocks, unchanged.
+    _big_w = gen._rt_call('int', 'mojo_range_is_big', [ctr, stop_v, step_v])
+    big_t = gen._binop('_Bool', _big_w, '!=', '0')
+
+    bb_cond       = gen._new_bb()
+    bb_cond_plain = gen._new_bb()
+    bb_cond_big   = gen._new_bb()
+    bb_test       = gen._new_bb()
+    bb_body       = gen._new_bb()
+    bb_post       = gen._new_bb()
+    bb_post_plain = gen._new_bb()
+    bb_post_big   = gen._new_bb()
+    bb_after      = gen._new_bb()
+    cond_t = gen._new_temp('_Bool')
     gen._goto(bb_cond)
 
     gen._emit_label(bb_cond)
+    gen._cond_goto(big_t, bb_cond_big, bb_cond_plain)
+
+    gen._emit_label(bb_cond_plain)
     if dynamic_step:
         t_lt   = gen._new_temp('_Bool')
         t_gt   = gen._new_temp('_Bool')
         t_spos = gen._new_temp('_Bool')
-        cond_t = gen._new_temp('_Bool')
+        plain_t = gen._new_temp('_Bool')
         gen._binop_into(t_lt, f"{ctr}", '<', f"{stop_v}")
         gen._binop_into(t_gt, f"{ctr}", '>', f"{stop_v}")
         t_zero = gen._new_val('int64_t', "(int64_t)0")
         gen._binop_into(t_spos, f"{step_v}", '>', t_zero)
-        build.assign(gen, f'{cond_t}', f'{t_spos} ? {t_lt} : {t_gt}')
+        build.assign(gen, f'{plain_t}', f'{t_spos} ? {t_lt} : {t_gt}')
     else:
-        cond_t = gen._binop('_Bool', ctr, cond_op, f"{stop_v}")
+        plain_t = gen._binop('_Bool', ctr, cond_op, f"{stop_v}")
+    gen._copy(cond_t, plain_t)
+    gen._goto(bb_test)
+
+    gen._emit_label(bb_cond_big)
+    _more_w = gen._rt_call('int', 'mojo_range_big_more', [ctr, stop_v, step_v])
+    gen._copy(cond_t, gen._binop('_Bool', _more_w, '!=', '0'))
+    gen._goto(bb_test)
+
+    gen._emit_label(bb_test)
     gen._cond_goto(cond_t, bb_body, bb_after)
 
     gen._loop_depth += 1
@@ -194,9 +220,18 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     gen._goto(bb_post)
 
     gen._emit_label(bb_post)
+    gen._cond_goto(big_t, bb_post_big, bb_post_plain)
+
+    gen._emit_label(bb_post_plain)
     step_t = gen._binop('int64_t', ctr, '+', f"{step_v}")
     gen._copy(ctr, step_t)
     gen._goto(bb_cond)
+
+    gen._emit_label(bb_post_big)
+    _next_w = gen._rt_call('int64_t', 'mojo_range_big_next', [ctr, step_v])
+    gen._copy(ctr, _next_w)
+    gen._goto(bb_cond)
+
     gen._emit_label(bb_after)
 
 

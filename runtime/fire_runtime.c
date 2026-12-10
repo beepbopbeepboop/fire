@@ -23590,6 +23590,43 @@ static void _range_append_big_step(MojoList *l, int64_t start, int64_t stop,
     }
 }
 
+/* ── counted `for` over range(): the bignum mode ────────────────────────────
+ *
+ * A range-for (emit_loops._gen_for_range) is a counted loop over int64 words.
+ * A bound that is an unbounded int is an 'I' box, so its WORD is a heap
+ * address: the plain int64 compare and add then run on pointers, and the loop
+ * visits garbage (`for i in range(2**100): break` was fine only because the
+ * first iteration happens before any compare; `range(2**100, 2**100+3)` ran
+ * ~4e9 iterations). CPython's range iterates lazily and exactly, so the loop
+ * decides ONCE at entry whether any bound is an unbounded int
+ * (`mojo_range_is_big`); when it is, the counter is a word that may be a
+ * box and every compare and step goes through the exact word arithmetic
+ * (`mojo_cmp_word` / `mojo_add_words`). A plain loop never calls these, so a
+ * range whose bounds all fit the word keeps the int64 loop unchanged. */
+int mojo_range_is_big(int64_t start, int64_t stop, int64_t step)
+{
+    return _bi_word_is_big(start) || _bi_word_is_big(stop) || _bi_word_is_big(step);
+}
+
+/* 1 while the counter `cur` is still inside [.., stop) for a positive step
+ * (or (stop, ..] for a negative one). CPython's answer for a zero step is
+ * ValueError, raised here rather than looping forever. */
+int mojo_range_big_more(int64_t cur, int64_t stop, int64_t step)
+{
+    int s = mojo_cmp_word(step, 0);
+    if (s == 0) {
+        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
+        return 0;  /* unreached */
+    }
+    return s > 0 ? mojo_cmp_word(cur, stop) < 0 : mojo_cmp_word(cur, stop) > 0;
+}
+
+/* The next counter value: exact, and a box once the sum leaves the word. */
+int64_t mojo_range_big_next(int64_t cur, int64_t step)
+{
+    return mojo_add_words(cur, step);
+}
+
 void *mojo_range3(int64_t start, int64_t stop, int64_t step) {
     MojoList *l;
     int64_t n;
