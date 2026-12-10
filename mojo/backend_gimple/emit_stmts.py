@@ -1321,7 +1321,19 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
             gen._dict_key_types[tname] = gen._dict_key_types[v]
     elif gimple_ctypes.TypeLattice.is_list(vtype):
         if v in gen._elem_types:
-            _elem_put(gen, tname, gen._elem_types[v])
+            # An EMPTY literal (`seen = []`) is a storage default, not evidence
+            # of the element type. When the global already has one on record
+            # (a function's append refined it: `global seen` / lambda appends,
+            # recorded in `_global_elem_types` by `_refine_list_elem`), the
+            # store keeps that record; otherwise the module-level read takes
+            # the int walker over the string pointers appended later. The
+            # toplevel store is lowered after the function bodies, so the
+            # refinement is already on record when it runs.
+            if (tname in gen._global_elem_types and value_node is not None
+                    and _is_empty_container_literal(value_node)):
+                _elem_put(gen, tname, gen._global_elem_types[tname])
+            else:
+                _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
     if v in gen._actual_types:

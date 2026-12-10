@@ -5299,8 +5299,9 @@ class GimpleGen:
                            kwargs: list = None) -> tuple:
         return gmp._lower_dict_method(self, ov, method, args, kwargs)
     def _lower_list_method(self, ov: str, method: str, args: list,
-                           kwargs: list = None) -> tuple:
-        return gmp._lower_list_method(self, ov, method, args, kwargs)
+                           kwargs: list = None, recv_global=None) -> tuple:
+        return gmp._lower_list_method(self, ov, method, args, kwargs,
+                                      recv_global=recv_global)
     def _lower_set_method(self, ov: str, method: str, args: list) -> tuple:
         return gmp._lower_set_method(self, ov, method, args)
     def _lower_pointer_method(self, ov: str, ot: str, method: str, args: list) -> tuple:
