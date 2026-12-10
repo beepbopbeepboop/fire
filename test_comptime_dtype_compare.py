@@ -118,6 +118,8 @@ def test_bit_width_of_folds_the_dtype_name_width():
     assert ce.eval_const(_cond('bit_width_of[DType.float32]()'), {}, None) == 32
     assert ce.eval_const(_cond('bit_width_of[float8_e4m3fn]()'), {}, None) == 8
     assert ce.eval_const(_cond('bit_width_of[.float64]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[Float8_E4M3FN]()'), {}, None) == 8
+    assert ce.eval_const(_cond('bit_width_of[DType.int]()'), {}, None) == 64
 
 
 def test_bit_width_of_platform_width_and_declines():
@@ -132,6 +134,18 @@ def test_bit_width_of_platform_width_and_declines():
     assert ce.eval_const(_cond('bit_width_of[Index]()'), {}, None) == 64
     assert ce.eval_const(_cond('bit_width_of[Bool]()'), {}, None) is None
     assert ce.eval_const(_cond('bit_width_of[NotAType]()'), {}, None) is None
+    # The raw lowercase spellings reach `_PLATFORM_WIDTH_DTYPES` /
+    # `_DTYPE_BOOL` as stored, without the scalar-name map the
+    # capitalised spellings pass through; every bool alias declines.
+    # (Adapted from the rescue branch cbd393a9c, which pinned these
+    # spellings against `_bit_width_of_index` directly.)
+    assert ce.eval_const(_cond('bit_width_of[int]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[uint]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[index]()'), {}, None) == 64
+    assert ce.eval_const(_cond('bit_width_of[bool]()'), {}, None) is None
+    assert ce.eval_const(_cond('bit_width_of[Boolean]()'), {}, None) is None
+    assert ce.eval_const(_cond('bit_width_of[boolean]()'), {}, None) is None
+    assert ce.eval_const(_cond('bit_width_of[DType.bool]()'), {}, None) is None
     assert _fold('bit_width_of[Float64]() <= 32', {}) is False
     assert _fold('bit_width_of[Int8]() <= 32', {}) is True
     assert _fold('bit_width_of[Bool]() <= 32', {}) is None
@@ -142,6 +156,12 @@ def test_bit_width_of_bound_dtype_parameter_folds():
     assert ce.eval_const(_cond('bit_width_of[dtype]()'),
                          {'dtype': 'DType.float64'}, None) == 64
     assert _fold('bit_width_of[dtype]() <= 32', {'dtype': 'DType.float32'}) is True
+    # A bound bool declines through the binding too, and a bound
+    # platform-width alias folds to the host width.
+    assert ce.eval_const(_cond('bit_width_of[dtype]()'),
+                         {'dtype': 'bool'}, None) is None
+    assert ce.eval_const(_cond('bit_width_of[dtype]()'),
+                         {'dtype': 'int'}, None) == 64
 
 
 if __name__ == '__main__':

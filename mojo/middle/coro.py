@@ -7858,7 +7858,7 @@ def _provably_bool_expr(expr, enc, mod_index, enc_idx_cache) -> bool:
     if isinstance(expr, N.BinaryOp) and expr.op in _YIELD_CMP_OPS:
         return True
     if (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
-            and expr.func.name in ('bool', 'Bool')):
+            and _NUMERIC_CTORS.get(expr.func.name) == 'b'):
         return True
     if not isinstance(expr, N.IdentExpr):
         return False
