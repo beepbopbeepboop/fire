@@ -13370,16 +13370,22 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # pair is set aside and read by parameter name below.
     _dstar_at = -1
     _kwp = None
+    # `_has_kwp` is the presence flag: an untyped `None` is the word 0, so
+    # `_kwp is not None` is unreliable in the compiled compiler (it read true
+    # for a call with no `**` spread and subscripted the absent pair, funcs/28
+    # `add3(*args)` -> "object is not subscriptable").
+    _has_kwp = False
     for _ai in range(_nargs):
         _an = node.args[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _an.op == '**':
             _dstar_at = _ai
             if _ai < len(arg_pairs):
                 _kwp = arg_pairs[_ai]
+                _has_kwp = True
     _kwnames = None
-    if _kwp is not None:
+    if _has_kwp:
         _kwnames, _ = _callee_slot_layout(gen, fname_raw, len(expected_params))
-        if _kwnames is None or not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
+        if not _kwnames or not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
             return arg_pairs
     for _ai in range(_nargs):
         if _ai == _dstar_at:
@@ -13427,7 +13433,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         _dv = None
         if _dflts and 0 <= _pos - _first_dflt < len(_dflts):
             _dv = _dflts[_pos - _first_dflt][1]
-        if _kwp is not None and _kwnames is not None and _pos < len(_kwnames):
+        if _has_kwp and _kwnames and _pos < len(_kwnames):
             # `describe(text, *args, **kwargs)`: the parameter's keyword may
             # come from the FORWARDED dict, which no compile-time binding can
             # see. Ask the dict at run time, and fall back to the default when
@@ -13472,7 +13478,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                          (f"({_ptype}){_dval}"
                           if not gimple_ctypes.TypeLattice.is_word(_ptype)
                           else f"(int64_t){_dval}"))
-        if _kwp is not None and _kwnames is not None and _pos < len(_kwnames):
+        if _has_kwp and _kwnames and _pos < len(_kwnames):
             gen._goto(_bb_done2)
             gen._emit_label(_bb_done2)
         gen._goto(f"{_bb_merge}")
