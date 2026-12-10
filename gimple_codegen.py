@@ -3414,7 +3414,6 @@ class GimpleGen:
         # existing inline `do_imports` path and all suites are unaffected.
         self.link_imports: bool = link_imports
         self._link_import_decl_list: list = []
-        self._guessed_container_reads: set = set()
         # Dylibs the program must link, recorded by `import` as it resolves each
         # module to its dylib (the loader binds the symbols at load). Deduped.
         self._link_dylibs: list = []
@@ -6210,6 +6209,8 @@ class GimpleGen:
         return gex._lower_FloatLiteral(self, node)
     def _lower_BoolLiteral(self, node) -> tuple[str, str]:
         return gex._lower_BoolLiteral(self, node)
+    def _lower_NoneLiteral(self, node) -> tuple[str, str]:
+        return gex._lower_NoneLiteral(self, node)
     def _lower_EllipsisLiteral(self, node) -> tuple[str, str]:
         return gex._lower_EllipsisLiteral(self, node)
 

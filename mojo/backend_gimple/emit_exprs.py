@@ -184,6 +184,10 @@ def lower_expr(gen, node) -> tuple[str, str]:
         return gen._lower_FloatLiteral(node)
     elif isinstance(node, gimple_ctypes.BoolLiteral):
         return gen._lower_BoolLiteral(node)
+    elif isinstance(node, gimple_ctypes.NoneLiteral) or (
+            isinstance(node, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_none_type(node.name)):
+        return gen._lower_NoneLiteral(node)
     elif isinstance(node, gimple_ctypes.EllipsisLiteral):
         return gen._lower_EllipsisLiteral(node)
     elif isinstance(node, gimple_ctypes.DottedLiteral):
@@ -413,6 +417,19 @@ def _lower_FloatLiteral(gen, node) -> tuple[str, str]:
 
 def _lower_BoolLiteral(gen, node) -> tuple[str, str]:
     return 'int', ('1' if node.value else '0')
+
+
+def _lower_NoneLiteral(gen, node) -> tuple[str, str]:
+    """Lower a None literal to the shared None box (`mojo_box_none()`).
+    
+    The None word is a tagged word (int64_t) that renders as None when printed,
+    and correctly compares as None in identity checks. A bare integer 0 would
+    print as 0 and compare falsely in `is None` checks.
+    """
+    t = gen._call_expr('int64_t', 'mojo_box_none', [])
+    gen._word_mark_boxed(t)
+    gen._word_mark_tagged(t)
+    return 'int64_t', t
 
 
 def _lower_EllipsisLiteral(gen, node) -> tuple[str, str]:
@@ -4803,10 +4820,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         if _boxed_ft is None and gen._known_field_elem_type(node.member):
             _boxed_ft = ('MojoSet *' if node.member in gen._set_elem_fields
                          else 'MojoList *')
-        # Whatever container kind was found by attribute NAME alone (the receiver here has no
-        # static class) is a guess about the receiver's own field, not its declared type.
-        _boxed_guess = (_boxed_ft is not None
-                        and _boxed_ft in gimple_ctypes._CONTAINER_KIND_TYPES)
         raw = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
                               [('void *', vp), ('char *', f'"{node.member}"')])
         if _boxed_ft is not None and not gimple_ctypes.TypeLattice.is_word(_boxed_ft):
@@ -4816,13 +4829,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 t = gen._new_temp(_boxed_ft)
                 gen._cast_into(f"{t}", _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
-            if _boxed_guess:
-                # The container kind is a name-based GUESS (the attribute is a list on some
-                # classes and a dict on others), not the receiver's declared type: a store
-                # into a local the source annotated with another container kind
-                # (`methods: dict = cs.methods`) reinterprets the real value instead of
-                # raising `cannot coerce` (`_sce_simple_emit`).
-                gen._guessed_container_reads.add(_as_str(t))
             return _boxed_ft, t
         gen._word_mark_dyn(raw)
         return 'int64_t', raw
@@ -4901,10 +4907,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         if _boxed_ft is None and gen._known_field_elem_type(node.member):
             _boxed_ft = ('MojoSet *' if node.member in gen._set_elem_fields
                          else 'MojoList *')
-        # Whatever container kind was found by attribute NAME alone (the receiver here has no
-        # static class) is a guess about the receiver's own field, not its declared type.
-        _boxed_guess = (_boxed_ft is not None
-                        and _boxed_ft in gimple_ctypes._CONTAINER_KIND_TYPES)
         if (_boxed_ft is None and gen._is_except_as_member_target(node.obj)
                 and node.member in gen._except_attr_str_fields):
             # `err.filename` (a caught exception object's dynamically-set
@@ -4938,13 +4940,6 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 t = gen._new_temp(_boxed_ft)
                 gen._cast_into(f"{t}", _boxed_ft, raw)
             _boxed_propagate_container_elems(gen, node.member, _boxed_ft, t)
-            if _boxed_guess:
-                # The container kind is a name-based GUESS (the attribute is a list on some
-                # classes and a dict on others), not the receiver's declared type: a store
-                # into a local the source annotated with another container kind
-                # (`methods: dict = cs.methods`) reinterprets the real value instead of
-                # raising `cannot coerce` (`_sce_simple_emit`).
-                gen._guessed_container_reads.add(_as_str(t))
             return _boxed_ft, t
         if (gimple_ctypes.TypeLattice.is_c_int(ot) or gimple_ctypes.TypeLattice.is_char(ot)):
             ov = gen._cast('int64_t', f"{ov}")
