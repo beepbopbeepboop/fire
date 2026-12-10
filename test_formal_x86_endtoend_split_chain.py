@@ -14,7 +14,9 @@ of B steps.  Two checks:
    step rewrite of the unsplit form is still cited exactly once.
 2. Lean (real elaboration of a small program, `ifonly`, with B = 2): the split
    text elaborates with no error.  The unsplit text is the baseline and must
-   elaborate too, so a failure here is the split's fault.
+   elaborate too, so a failure here is the split's fault.  Run at B = 2 (many
+   small runs) and at B = 16, the block size `CHAIN_BLOCK` gives `wide_expr`,
+   which `ifonly` (25 steps at its leaf) also cuts into two runs.
 
 Before `chain_block` existed the keyword is a TypeError, so check 1 fails.
 """
@@ -32,13 +34,14 @@ import formal.x86_64_endtoend_test as E
 
 EXAMPLE = os.path.join(HERE, "formal", "examples", "ifonly.mojo")
 BLOCK = 2
+BLOCKS = (2, 16)
 
 
 class TestSplitChain(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.plain = E.emit_terminates(EXAMPLE)
+        cls.plain = E.emit_terminates(EXAMPLE, chain_block=None)
         cls.split = E.emit_terminates(EXAMPLE, chain_block=BLOCK)
 
     def test_default_is_unchanged(self):
@@ -58,12 +61,18 @@ class TestSplitChain(unittest.TestCase):
                 self.assertIn(line.rstrip(",").strip(), self.split)
 
     def test_split_chain_elaborates_in_lean(self):
+        for block in BLOCKS:
+            with self.subTest(block=block):
+                text = E.emit_terminates(EXAMPLE, chain_block=block)
+                self._assert_elaborates(text, block)
+
+    def _assert_elaborates(self, text, block):
         E.ensure_lean_ready()
         tmp = tempfile.mkdtemp(prefix="split-chain-")
         try:
-            path = os.path.join(tmp, "split_chain.lean")
+            path = os.path.join(tmp, "split_chain_%d.lean" % block)
             with open(path, "w") as f:
-                f.write(self.split)
+                f.write(text)
             env = dict(os.environ, LEAN_PATH=E.LEAN_PATH)
             p = subprocess.run([E.LEAN_BIN, path], env=env,
                                capture_output=True, text=True,

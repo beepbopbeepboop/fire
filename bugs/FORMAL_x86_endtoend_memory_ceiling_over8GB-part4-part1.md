@@ -187,3 +187,25 @@ measurement is committed.
   `python3 tools/measure_proof_peaks.py wide_expr` (integrator, alone under
   memslot). Option A (hoisting the shared simp set) is still not done. The doc
   stays open: the peak still says 7987 MB, which does not fit 6554 MB.
+- 2026-12-10 (round 5, Decision B landed for `wide_expr`; peak NOT re-measured).
+  - `formal/x86_64_endtoend_test.py`: new `CHAIN_BLOCK = {"wide_expr": 16}`.
+    `emit_terminates(path, chain_block=None)` now falls back to the stem's entry
+    when no block is passed, so the corpus, `measure_proof_peaks.py` and the
+    cost pins all emit the same text. Other stems are unchanged
+    (`test_default_is_unchanged` still holds for `ifonly`).
+  - `wide_expr` text: 488716 -> 525225 chars, 62 `have hblk` runs (the 178-step
+    chain in 16-step blocks plus the closing `rw`). `PINNED["wide_expr"]["chars"]`
+    updated to 525225; every other pinned count is unchanged.
+  - Lean check: `test_formal_x86_endtoend_split_chain.py` now elaborates `ifonly`
+    at B=2 AND B=16 (`ifonly`'s 25-step leaf is cut into two runs at 16, the
+    size `wide_expr` uses). 3 tests OK under `memslot --gb 8`, peak 1.7 GB.
+    Also green: `hmem_named_once`, `fork_hval`, `test_formal_lean_proof_memory_ceiling`.
+  - NOT verified: `wide_expr`'s own Lean elaboration of the split text (heavy,
+    integrator's), and its peak. `formal/proof_memory_peaks.json` is still the
+    7987 MB record from before this split, so it is stale for the new text.
+    Next, in order: (1) integrator runs `python3 tools/measure_proof_peaks.py
+    wide_expr` alone under memslot; (2) if it still exceeds 6554 MB, option A
+    (hoist the shared simp set) is next, and the block size (16) is a tunable
+    in `CHAIN_BLOCK`; (3) if the peak fits, enter `PROOF_MEMORY_MB` and update
+    the `formal-x86-endtoend` count per the Acceptance section above.
+  - The doc stays open.

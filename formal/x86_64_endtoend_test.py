@@ -4032,6 +4032,15 @@ def _emit_leaf_rw(emit, steps, tail, exit_addr, block):
     emit("rw [%s]" % ",\n    ".join(names + tail))
 
 
+#: Per-stem block size for the closing `rw` (see `_emit_leaf_rw`).  Keyed by the
+#: example's stem so every caller that emits a stem's termination text (the
+#: corpus, `measure_proof_peaks.py`, the cost pins) gets the same text.
+#: `wide_expr` is the Decision B target: its 178-step chain is cut into 16-step
+#: `have` runs so the simp proofs of one run are released before the next.
+#: Its peak is unmeasured with the split (the integrator measures it).
+CHAIN_BLOCK = {"wide_expr": 16}
+
+
 def emit_terminates(path, chain_block=None):
     """For EVERY input, the model runs this image to the exit pc.
 
@@ -4049,6 +4058,9 @@ def emit_terminates(path, chain_block=None):
     joins the `simp` sets, so a step after a fork resolves its `rip` from the
     branch's own successor equation.
     """
+    if chain_block is None:
+        chain_block = CHAIN_BLOCK.get(
+            os.path.splitext(os.path.basename(path))[0])
     code, info, insns, shapes = _plan(path)
     base, entry = info["base_addr"], info["func_offset"]
     root = _tree(code, info, shapes)
