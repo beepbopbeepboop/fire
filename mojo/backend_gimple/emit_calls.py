@@ -1344,7 +1344,7 @@ def _lower_generator_next(gen, av: str, api: dict) -> tuple[str, str]:
     gen._emit_label(bb_exhausted)
     gen._emit_generator_pending_exc_check(av, base, False, bb_stopiter)
     gen._emit_label(bb_stopiter)
-    gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
     _stop_value_attach(gen, av, base)
     gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
@@ -1424,7 +1424,7 @@ def _lower_generator_send(gen, node: gimple_ctypes.CallExpr, av: str, api: dict)
     gen._emit_label(bb_exhausted)
     gen._emit_generator_pending_exc_check(av, api['base'], False, bb_stopiter)
     gen._emit_label(bb_stopiter)
-    gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
     _stop_value_attach(gen, av, api['base'])
     gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
@@ -1482,7 +1482,7 @@ def _lower_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str, api: dict
     # flag, which is what makes the caller's `except` see it.
     gen._emit_generator_pending_exc_check(av, api['base'], False, bb_stopiter)
     gen._emit_label(bb_stopiter)
-    gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
     _stop_value_attach(gen, av, api['base'])
     gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
@@ -3439,6 +3439,44 @@ def _lc_sum_one(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'int64_t', gen._call_expr('int64_t', 'mojo_sum', [('void *', acast)])
 
 
+def _struct_hash_value(gen, ht: str, hv: str):
+    """Call the struct's own `__hash__` on the already-lowered `(ht, hv)`, or
+    return None when the type is not a struct or defines no `__hash__`.
+
+    The one spelling of "a struct's value hash", shared by the `hash(x)`
+    builtin and the set-element path (a set slot for a struct element stores
+    the value hash the struct defines). The 1-parameter form is the Python
+    `__hash__(self) -> Int`; the 2-parameter form is Mojo's hasher protocol
+    (`__hash__(self, hasher)`), which finishes through `mojo_hasher_finish`.
+    """
+    _sn_hash = (gimple_exprtypes._struct_name_of(ht)
+                if isinstance(ht, str)
+                and gimple_ctypes.TypeLattice.ends_in_star(ht) else '')
+    if not _sn_hash or '__hash__' not in gen._struct_method_names.get(_sn_hash, ()):
+        return None
+    _csym = None
+    for _cand in (gen._struct_method_csym(_sn_hash, '__hash__', ''),
+                  f'{_sn_hash}___hash__',
+                  f'{_sn_hash}__hash__'):
+        if (_cand in gen.func_return_types
+                or _cand in gen.func_param_types
+                or _cand in getattr(gen, '_KNOWN_SIGS', {})):
+            _csym = _cand
+            break
+    if _csym is None:
+        _csym = gen._struct_method_csym(_sn_hash, '__hash__', '')
+    _params = (gen.func_param_types.get(_csym)
+               or gen.func_param_types.get(f'{_sn_hash}___hash__') or [])
+    if len(_params) >= 2:
+        _hv = gen._call_expr('int64_t', 'mojo_hasher_new', [])
+        gen._emit_call('void', '', _csym, [(ht, hv), ('int64_t', _hv)])
+        return gen._call_expr('int64_t', 'mojo_hasher_finish', [('int64_t', _hv)])
+    # `__hash__(self) -> Int`. This arm used to be missing: the value fell
+    # through to `mojo_hash(<pointer>)`, so a dataclass's own value hash was
+    # never consulted and `hash(x)` was an address hash.
+    return gen._call_expr('int64_t', _csym, [(ht, hv)])
+
+
 def _lc_hash(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`hash(x)`.
 
@@ -3449,25 +3487,9 @@ def _lc_hash(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (gimple_ctypes.TypeLattice.is_str(ht) or gimple_ctypes.TypeLattice.is_cstr(ht)):
         hv = gen._stringify_value(ht, hv) if not gimple_ctypes.TypeLattice.is_cstr(ht) else hv
         return 'int64_t', gen._call_expr('int64_t', 'mojo_hash_str', [('char *', hv)])
-    _sn_hash = gimple_exprtypes._struct_name_of(ht) if isinstance(ht, str) and gimple_ctypes.TypeLattice.ends_in_star(ht) else ''
-    if _sn_hash and '__hash__' in gen._struct_method_names.get(_sn_hash, ()):
-        _csym = None
-        for _cand in (gen._struct_method_csym(_sn_hash, '__hash__', ''),
-                      f'{_sn_hash}___hash__',
-                      f'{_sn_hash}__hash__'):
-            if (_cand in gen.func_return_types
-                    or _cand in gen.func_param_types
-                    or _cand in getattr(gen, '_KNOWN_SIGS', {})):
-                _csym = _cand
-                break
-        if _csym is None:
-            _csym = gen._struct_method_csym(_sn_hash, '__hash__', '')
-        _params = gen.func_param_types.get(_csym) or gen.func_param_types.get(f'{_sn_hash}___hash__') or []
-        # hasher-based __hash__(self, hasher)
-        if len(_params) >= 2:
-            _hv = gen._call_expr('int64_t', 'mojo_hasher_new', [])
-            gen._emit_call('void', '', _csym, [(ht, hv), ('int64_t', _hv)])
-            return 'int64_t', gen._call_expr('int64_t', 'mojo_hasher_finish', [('int64_t', _hv)])
+    _hv_hash = _struct_hash_value(gen, ht, hv)
+    if _hv_hash is not None:
+        return 'int64_t', _hv_hash
     return 'int64_t', gen._call_expr('int64_t', 'mojo_hash', [('int64_t', gen._to_int64(ht, hv))])
 
 
@@ -5275,6 +5297,11 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
             # `Set[Int](1, 2, 3)` in test/collections/test_set — the
             # pre-fix loop evaluated the arguments and DROPPED them,
             # silently constructing an empty set).
+            if (gimple_ctypes.TypeLattice.ends_in_star(at)
+                    and ginf.emit_set_add_struct(gen, t, at, av)):
+                if t not in gen._elem_types:
+                    _elem_put(gen, t, at)
+                continue
             ginf.note_set_elem_kind(gen, t, ginf.set_elem_kind_byte(_as_str(at)))
             if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
                 gen._rt_void('mojo_set_add_int', [t, f"{av}"])
@@ -6438,7 +6465,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `next(it)` / `next(it, default)` on a resumable list-iterator local
     # (bound earlier by `it = iter(<list>)`, tracked in `_list_iter_cursor`).
     # Reads the element at the shared cursor and advances it; exhaustion
-    # raises a real tagged StopIteration via the SAME mojo_exc_type_set()/
+    # raises a real tagged StopIteration via the SAME mojo_exc_set_empty()/
     # mojo_raise() path `raise StopIteration` and next()-on-a-generator use
     # (so an enclosing `except StopIteration:` catches it), unless a 2nd
     # `default` argument opts out — real Python `next(it, default)` semantics.
@@ -8369,7 +8396,7 @@ def _lower_next_iter_cursor(gen, node, rec, args) -> tuple[str, str]:
         dt, dv = gen.lower_expr(args[1])
         gen._safe_coerce_emit(dt, vct, dv, result)
     else:
-        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+        gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
         gen._rt_void('mojo_raise', [])
     gen._goto(bb_merge)
     gen._emit_label(bb_merge)
@@ -8433,7 +8460,7 @@ def _lower_next_over_comprehension(gen, node: gimple_ctypes.CallExpr) -> tuple[s
         dt, dv = gen.lower_expr(node.args[1])
         gen._safe_coerce_emit(dt, elem, dv, result)
     else:
-        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+        gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
         gen._rt_void('mojo_raise', [])
         # `mojo_raise()` does not return, but the merge block below still
         # needs `result` definitely-assigned on every incoming edge for
@@ -8524,7 +8551,7 @@ def _lower_next_iter_container(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
         dt, dv = gen.lower_expr(node.args[1])
         gen._safe_coerce_emit(dt, elem, dv, result)
     else:
-        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id('StopIteration')}"])
+        gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
         gen._rt_void('mojo_raise', [])
         # mojo_raise() does not return, but the merge block still needs
         # `result` definitely-assigned on every incoming edge for GIMPLE's
@@ -9390,16 +9417,8 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
     # slot types of a list of tuples ride along, so `for k, v in sorted(
     # d.items(), key=...)` unpacks with the same accessors `for k, v in
     # d.items()` does.
-    if av in gen._dict_items_val_elems:
-        gen._dict_items_val_elems[res] = gen._dict_items_val_elems[av]
-    # ...and the KEY half of the pair shape, on the same route: slot 0's
-    # accessor is decided from these two sets (`_tuple_unpack_slot_elems`), so
-    # a keyed sort of an int- or tuple-keyed `.items()` list must carry them or
-    # the unpack reads an integer key as a `char *`.
-    if av in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(res)
-    if av in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(res)
+    # (`carry_dict_items_pair_shape`: the value half and both key sets, as one.)
+    ginf.carry_dict_items_pair_shape(gen, res, av)
     if av in gen._nested_elem_types:
         gen._nested_elem_types[res] = gen._nested_elem_types[av]
     return 'MojoList *', res
@@ -9674,8 +9693,9 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             # above) and `sorted([(...)])` (a literal, told MOJO_KIND_LIST)
             # both sorted. CPython orders pairs lexicographically, which is
             # exactly the container compare MOJO_KIND_LIST selects.
-            if av in gen._dict_items_val_elems:
-                _ekind = gimple_ctypes.TypeLattice.slot_kind_const('l')
+            _pair_kind = ginf.dict_items_sort_kind(gen, av)
+            if _pair_kind is not None:
+                _ekind = _pair_kind
             t = gen._call_expr('MojoList *', 'mojo_sorted_kind',
                                [(at, av), ('int', _ekind)])
     # sorted() only reorders — the result keeps the input's element /
@@ -9689,12 +9709,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # the result as ONE record — value type and key sets together, the same
     # propagation the keyed path above does. Carrying the value half alone
     # would re-create the str-keyed misread of a tuple/bool key slot.
-    if av in gen._dict_items_val_elems:
-        gen._dict_items_val_elems[t] = gen._dict_items_val_elems[av]
-    if av in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(t)
-    if av in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(t)
+    ginf.carry_dict_items_pair_shape(gen, t, av)
     return 'MojoList *', t
 
 
@@ -10232,6 +10247,11 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
     # hash the word, never find the source, and the copy lost its element type
     # (`a == list((1, 2, 3))` compared with the 'unknown elements' code).
     _copy_src: str = ''
+    # The source's `.items()` pair shape, for BOTH constructors: a list OR a
+    # tuple of pairs is still a list of the same pairs. `_copy_src` cannot
+    # stand in for it -- it is list-only, because a tuple must be MARKED after
+    # the fill, and the `mojo_list_copy` shortcut returns before any mark.
+    _items_src: str = ''
     if kind == 'list' or kind == 'tuple':
         _ct, _cv = gen.lower_expr(_arg0)
         if gimple_ctypes.TypeLattice.is_list(_ct):
@@ -10241,6 +10261,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # itself with this ctype.
             _var_put(gen, _cv, _ct)
             _arg0 = gimple_ctypes.IdentExpr(_cv, node.line, node.col)
+            _items_src = _cv
             if kind == 'list':
                 _copy_src = _cv
         elif ((gen._get_actual_type(_ct, _cv) or _ct)
@@ -10278,6 +10299,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
         _cp = gen._call_expr('MojoList *', 'mojo_list_copy',
                              [('MojoList *', _copy_src)])
         gen._word_mark_slot_kinds(_cp)
+        ginf.carry_dict_items_pair_shape(gen, _cp, _items_src)
         return 'MojoList *', _cp
     gen.temp_counter += 1
     var = f"_ctor_elem{gen.temp_counter}"
@@ -10296,6 +10318,11 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
     compr = gimple_ctypes.Comprehension(kind=_compr_kind, element=gimple_ctypes.IdentExpr(var, node.line, node.col),
                            generators=[synth_gen], line=node.line, col=node.col)
     res_type, res = gen._lower_comprehension(compr)
+    # The comprehension rebuilds the pairs into a FRESH list, and its element
+    # record says nothing about them being `.items()` pairs: the pair shape is
+    # the source's, so it is copied across by hand (`list(d.items())` used to
+    # sort by pair POINTERS, kind 0, for every key domain).
+    ginf.carry_dict_items_pair_shape(gen, res, _items_src)
     # The two hand-offs below are on disjoint kinds — `_copy_src` is only
     # ever set for 'list' (see above), the marker only for 'tuple' — so
     # neither order could be observed; they are written kinds-alphabetical
@@ -14314,10 +14341,29 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
 
 
 def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
-    """`int(x)` with one argument: parses the digits of a value the type tracking knows is a boxed string, converts through the value's ctype otherwise, and drops stale tracked types.
+    """`int(x)` with one argument: dispatches a user struct's own `__int__`, parses the digits of a value the type tracking knows is a boxed string, converts through the value's ctype otherwise, and drops stale tracked types.
 
     One arm of `_lower_named_call`, which tests the condition and calls this."""
     at, av = arg_pairs[0]
+    # `int(obj)` where obj is a user struct that DEFINES `__int__` is the
+    # dunder protocol: a call to that struct's own `__int__` C method (the
+    # gdb.Value shape of Tools/gdb/libpython.py, `has_values = int(values)`;
+    # the coroutine emitters already dispatch it -- cpp_core.py's `int` arm).
+    # Checked FIRST because a pointer matches none of the arms below (a
+    # struct pointer is neither an int word nor a double), so without this
+    # the call fell through to the generic BUILTIN_VALUE_MAP['int'] =
+    # 'mojo_make_int' path, whose char* argument coercion parsed the
+    # struct's bytes as digits -- measured on master: a build of
+    # `print(int(v))` over a `__int__`-bearing struct raises
+    # `ValueError: invalid literal for int() with base 10: '<struct bytes>'`
+    # where CPython answers the method's value. Mirrors the `len(obj)` ->
+    # `__len__` dispatch in `_lower_builtin_len`.
+    if gimple_ctypes.TypeLattice.ends_in_star(at) and at[:-2] in gen.struct_field_types:
+        _isn = at[:-2]
+        if gen._struct_defines_method(_isn, '__int__'):
+            import mojo.backend_gimple.emit_funcs as _gef
+            _isym = _gef._struct_method_csym(gen, _isn, '__int__', '')
+            return 'int64_t', gen._call_expr('int64_t', _isym, [(at, av)])
     # A var statically declared int64_t but _actual_types-tracked as
     # 'char *' holds a BOXED STRING (e.g. a tuple-unpack slot typed by
     # the loop machinery's int64_t convention while the runtime value
@@ -17298,6 +17344,20 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])
         gen._word_mark_dyn(_wt)
+        # The result's None is BOXED here, never the bare 0: a list slot's
+        # None comes back as its 'n' box (`mojo_list_get_boxed`) and a dict
+        # slot's as the shared None box (`mojo_dict_subscript_boxed`, kind
+        # 4). Marking maybe-none routes `x is None`/`x == None` through
+        # `mojo_word_is_none`, which asks the box's kind; without it the
+        # identity test compared the word with 0 and answered backwards
+        # both ways -- a stored None (a non-zero box) read False and a
+        # stored int 0 read True -- for `people[0]["tags"] is None` on a
+        # list of dicts read as a dyn word (containers/39_list_of_dicts,
+        # regressed when a dict element of a list literal started storing
+        # under the 'o' container kind and its reads went through this
+        # arm). The same mark every other container-slot read arm sets
+        # (the boxed read below, the untyped-elem read, `_note_dict_slot_read`).
+        gen._word_mark_maybe_none(_wt)
         return 'int64_t', _wt
     # A TAGGED word (`_tagged_word_vals`: the result of a float+pointer
     # mixed return, or a kind-mixed yield) may hold a list/tuple, a str,

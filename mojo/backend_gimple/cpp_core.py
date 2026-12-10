@@ -3716,7 +3716,7 @@ def _cpx_ident_expr(gen, e) -> Ex:
     # exist (`struct _root_toplev has no member named 'on_exit'`).
     if (gen._cpp_declared is not None
             and e.name not in gen._cpp_declared):
-        _aa_base = ((gen._async_api or {}).get(e.name) or {}).get('base')
+        _aa_base = ((getattr(gen, '_async_api', None) or {}).get(e.name) or {}).get('base')
         if _aa_base:
             return ex_text(f"(int64_t)(intptr_t)(void *){_aa_base}_start")
     if (gen._cpp_declared is not None
@@ -4497,6 +4497,21 @@ def _cpx_binary_op(gen, e) -> Ex:
                 [_cpp_instr('decl', f"int64_t _l = (int64_t)(intptr_t)({gen._cpp_expr(e.left)})"),
                  _cpp_instr('return', _cpp_brace_ex('_W', [f"mojo_truthy_word(_l) ? _l : "
                                               f"(int64_t)(intptr_t)(char *)({gen._cpp_expr(e.right)})"], True))])
+    if e.op in ('and', 'or'):
+        # The left operand of `and`/`or` read as an UNTYPED word (a parameter, or
+        # a member read off one) has a kind only the runtime knows: a boxed None
+        # is a NON-ZERO pointer, so the bare `a && b` / `a || b` took `None` for
+        # true. `def it(root, suffix=None)`: `if suffix and not isinstance(suffix,
+        # str):` then ran `mojo_iter_word(None)` and raised "object is not
+        # iterable" (a generator called through a callable parameter with suffix=None).
+        # `_cpp_untyped_word_truth` is the same answer the `not` / `if` / ternary
+        # paths already give such an operand (`mojo_truthy_word`).
+        _and_or_l = gen._cpp_expr(e.left)
+        _and_or_lt = _cpp_untyped_word_truth(gen, e.left, _and_or_l)
+        if _and_or_lt != _and_or_l:
+            return _paren_ex(ex_bin(ex_text(_and_or_lt),
+                                    '&&' if e.op == 'and' else '||',
+                                    ex_text(f"({gen._cpp_expr(e.right)})")))
     if e.op == '%':
         _pf = _cpp_percent_format(gen, e)
         if _pf is not None:
@@ -5605,6 +5620,62 @@ def _cpx_call_member(gen, e) -> Ex:
     return _cpp_call_ex(f"{obj}.{e.func.member}", [args_text])
 
 
+def _cpp_immutable_constant_default(node) -> bool:
+    """True when a parameter default is an immutable constant whose value is
+    the same wherever it is evaluated: a number, bool, None or string literal,
+    optionally signed. A mutable default (`[]`, `{}`) or a default that reads a
+    name is not, because it is evaluated afresh on each execution of the
+    enclosing `def` and so cannot be reproduced at another call site."""
+    if isinstance(node, UnaryOp) and node.op in ('-', '+'):
+        node = node.operand
+    return isinstance(node, (IntLiteral, FloatLiteral, BoolLiteral, NoneLiteral,
+                             StringLiteral))
+
+
+def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
+    """Argument list for a call to nested helper `fname`, which
+    `_cpp_compile_nested_sync_helpers` compiled into a `static` C function with
+    EVERY parameter in its signature and no default arguments.
+
+    `args` is the lowered positional argument list. An omitted trailing slot is
+    padded with the parameter's declared default, lowered here in the caller's
+    body; that is exact only for an immutable constant (see
+    `_cpp_immutable_constant_default`). A slot with no default, or with a
+    non-constant default, refuses honestly rather than emitting a short call
+    that g++ rejects. Keyword arguments are refused: the C signature is
+    positional, and the call had no way to map them, so the old lowering
+    silently dropped them. Padding is done here rather than in the lift pass
+    because only the caller's scope is available to lower the default."""
+    if getattr(e, 'kwargs', None):
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            f"a call to the nested helper {fname!r} with a keyword argument "
+            "is not supported in a compiled generator/coroutine body (the "
+            "helper's C signature is positional, so the keyword cannot be "
+            "mapped to a parameter)")
+    slots = (getattr(gen, '_cpp_nested_helper_defaults', None) or {}).get(fname)
+    if slots is None:
+        return list(args)
+    if len(args) > len(slots):
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            f"a call to the nested helper {fname!r} passes {len(args)} "
+            f"positional arguments but it takes {len(slots)}")
+    out = list(args)
+    for pn, dflt in slots[len(args):]:
+        if dflt is None:
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                f"a call to the nested helper {fname!r} omits parameter "
+                f"{pn!r}, which has no default")
+        if not _cpp_immutable_constant_default(dflt):
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                f"a call to the nested helper {fname!r} omits parameter "
+                f"{pn!r}, whose default is not an immutable constant; a "
+                "nested def's default is evaluated afresh each time the "
+                "enclosing def runs, which a call in a compiled "
+                "generator/coroutine body cannot reproduce")
+        out.append(_cpp_call_arg_expr(gen, dflt))
+    return out
+
+
 def _cpx_call_ident(gen, e) -> Ex:
     """The IdentExpr-callee arm of _cpx_call_expr (extracted, unchanged body).
 
@@ -5971,7 +6042,15 @@ def _cpx_call_ident(gen, e) -> Ex:
                     # `stack.pop()` case.
                     _fmts.append("mojo_is_registered_list((int64_t)({v}))")
                 elif _tn == 'str':
-                    _fmts.append("mojo_boxed_is_str((int64_t)({v}))")
+                    # `mojo_isinstance_p` (type_id 4) is the one runtime
+                    # verdict the plain path uses: it unwraps a kind-'p'
+                    # STRING BOX first (`mojo_box_from_str`, the form a str
+                    # argument takes when it reaches an untyped word
+                    # parameter), then asks `mojo_boxed_is_str` of the text.
+                    # `mojo_boxed_is_str` alone rejects every box, so a
+                    # boxed "x" was not a str here and `not isinstance(s,
+                    # str)` took the tuple()/iter branch on a string.
+                    _fmts.append("mojo_isinstance_p((int64_t)({v}), 4)")
                 else:
                     _fmts.append('0')
         # `_as_str` each entry: `_fmts` holds string constants that
@@ -6875,7 +6954,7 @@ def _cpx_call_ident(gen, e) -> Ex:
     # calling any module-level function here.
     _nhs = getattr(gen, '_cpp_nested_helper_syms', None)
     if _nhs and fname in _nhs:
-        return _cpp_call_ex(_nhs[fname], args)
+        return _cpp_call_ex(_nhs[fname], _cpp_nested_helper_call_args(gen, fname, e, args))
     # `ast_rewriter.py`'s idiom-rewrite rules (os.environ.get/[]/
     # `in`, platform.system()/machine(), subprocess.run(...) and
     # its .returncode/.stdout/.stderr, sys.stdin.read()) all lower
@@ -8169,6 +8248,74 @@ def _cpx_await_expr(gen, e) -> Ex:
         f"{type(target).__name__ if target is not None else 'bare await'})")
 
 
+def _cpx_ternary_expr(gen, e) -> Ex:
+    """Ternary expression in _cpp_expr: a None-or-list-literal branch, a word-beside-pointer join, or the plain conditional.
+
+    One arm of `_cpp_expr_ex`, which tests the condition and calls this."""
+    # `None if c else []` (Lib/os.py `_fwalk`'s `entries`): a list display
+    # branch is a real `MojoList *` (a bare `{}` is not an expression), and
+    # beside the other branch's word both travel as int64_t.
+    if any(isinstance(b, gimple_ctypes.ListExpr) and not b.elements
+           for b in (e.then_val, e.else_val)):
+        def _tb(b):
+            if isinstance(b, gimple_ctypes.ListExpr) and not b.elements:
+                return "(int64_t)(intptr_t)mojo_list_new()"
+            return f"(int64_t)({gen._cpp_expr(b)})"
+        return _paren_ex(_cpp_cond_ex(ex_text(gen._cpp_expr(e.condition)), ex_text(_tb(e.then_val)), ex_text(_tb(e.else_val))))
+    # A WORD arm beside a POINTER arm (`kinds = KIND.DECLS if kinds is
+    # None else KIND.DECLS & set(kinds)` when the class attribute is
+    # read through the run-time class table, so it is an int64_t word):
+    # C++ has no common type for the two, so carry the pointer arm as the
+    # same `(int64_t)(intptr_t)` word every other container-as-word site
+    # uses. `_cpp_expr_static_ctype` answers the same way, so the target
+    # local's conversion agrees with this emission.
+    _tj = _cpp_ternary_word_join(
+        _cpp_expr_static_ctype(gen, e.then_val),
+        _cpp_expr_static_ctype(gen, e.else_val))
+    if _tj is not None:
+        _tv = gen._cpp_expr(e.then_val)
+        _ev = gen._cpp_expr(e.else_val)
+        if gimple_ctypes.TypeLattice.ends_in_star(
+                _cpp_expr_static_ctype(gen, e.then_val)):
+            _tv = f"(int64_t)(intptr_t)({_tv})"
+        else:
+            _ev = f"(int64_t)(intptr_t)({_ev})"
+        return _paren_ex(_cpp_cond_ex(
+            ex_text(_cpp_untyped_word_truth(gen, e.condition, gen._cpp_expr(e.condition))),
+            ex_text(_tv), ex_text(_ev)))
+    return _paren_ex(_cpp_cond_ex(ex_text(_cpp_untyped_word_truth(gen, e.condition, gen._cpp_expr(e.condition))),
+                                  ex_text(gen._cpp_expr(e.then_val)), ex_text(gen._cpp_expr(e.else_val))))
+
+
+def _cpx_comprehension_expr(gen, e) -> Ex:
+    """Comprehension in _cpp_expr: a list, dict or set built by a loop over an iterable, with its guards.
+
+    One arm of `_cpp_expr_ex`, which tests the condition and calls this."""
+    # `[<elem> for <target> in <iterable> if <cond> ...]` / `{<elem>
+    # for <target> in <iterable> if <cond> ...}` as a value, with
+    # exactly ONE `for` clause (nested/multi-clause comprehensions --
+    # `for a in x for b in y`, `for a in x for b in a`, both real but
+    # rarer -- aren't attempted here, same "only the confirmed shape"
+    # narrowing this emitter uses throughout). Previously an honest
+    # empty-MojoList stub (a loop-as-expression had no representation
+    # at all in this emitter); now a real loop via
+    # `_cpp_build_container_from_iterable`, which also backs the
+    # `list(<iterable>)`/`set(<iterable>)` CallExpr cases below.
+    # `dict`/`generator`-kind Comprehensions still fall through to
+    # the refusal after this (a dict comprehension needs a MojoDict*
+    # accumulator this helper doesn't build yet; a bare generator
+    # expression used as a plain value is the same `list(...)`-like
+    # shape but not yet worth widening this helper for, no confirmed
+    # real occurrence).
+    if e.kind in ('list', 'set') and len(e.generators) == 1:
+        g0 = e.generators[0]
+        return (gen._cpp_build_container_from_iterable(
+            e.kind, g0.iterable, g0.target, e.element, g0.conditions))
+    gimple_ctypes._debug_note('stubbed operation',
+                               f'generator-body {e.kind} comprehension (unsupported shape)')
+    return ex_text("mojo_list_new ()")
+
+
 def _cpp_expr_ex(gen, e):
     # An operand registered by _cpp_guard_none_operand lowers to its guarded
     # word (the identity check keeps a recycled id from matching a new node).
@@ -8201,39 +8348,7 @@ def _cpp_expr_ex(gen, e):
     if isinstance(e, gimple_ctypes.UnaryOp):
         return _cpx_unary_op(gen, e)
     if isinstance(e, gimple_ctypes.TernaryExpr):
-        # `None if c else []` (Lib/os.py `_fwalk`'s `entries`): a list display
-        # branch is a real `MojoList *` (a bare `{}` is not an expression), and
-        # beside the other branch's word both travel as int64_t.
-        if any(isinstance(b, gimple_ctypes.ListExpr) and not b.elements
-               for b in (e.then_val, e.else_val)):
-            def _tb(b):
-                if isinstance(b, gimple_ctypes.ListExpr) and not b.elements:
-                    return "(int64_t)(intptr_t)mojo_list_new()"
-                return f"(int64_t)({gen._cpp_expr(b)})"
-            return _paren_ex(_cpp_cond_ex(ex_text(gen._cpp_expr(e.condition)), ex_text(_tb(e.then_val)), ex_text(_tb(e.else_val))))
-        # A WORD arm beside a POINTER arm (`kinds = KIND.DECLS if kinds is
-        # None else KIND.DECLS & set(kinds)` when the class attribute is
-        # read through the run-time class table, so it is an int64_t word):
-        # C++ has no common type for the two, so carry the pointer arm as the
-        # same `(int64_t)(intptr_t)` word every other container-as-word site
-        # uses. `_cpp_expr_static_ctype` answers the same way, so the target
-        # local's conversion agrees with this emission.
-        _tj = _cpp_ternary_word_join(
-            _cpp_expr_static_ctype(gen, e.then_val),
-            _cpp_expr_static_ctype(gen, e.else_val))
-        if _tj is not None:
-            _tv = gen._cpp_expr(e.then_val)
-            _ev = gen._cpp_expr(e.else_val)
-            if gimple_ctypes.TypeLattice.ends_in_star(
-                    _cpp_expr_static_ctype(gen, e.then_val)):
-                _tv = f"(int64_t)(intptr_t)({_tv})"
-            else:
-                _ev = f"(int64_t)(intptr_t)({_ev})"
-            return _paren_ex(_cpp_cond_ex(
-                ex_text(_cpp_untyped_word_truth(gen, e.condition, gen._cpp_expr(e.condition))),
-                ex_text(_tv), ex_text(_ev)))
-        return _paren_ex(_cpp_cond_ex(ex_text(_cpp_untyped_word_truth(gen, e.condition, gen._cpp_expr(e.condition))),
-                                      ex_text(gen._cpp_expr(e.then_val)), ex_text(gen._cpp_expr(e.else_val))))
+        return _cpx_ternary_expr(gen, e)
     if isinstance(e, gimple_ctypes.BinaryOp):
         return _cpx_binary_op(gen, e)
     if isinstance(e, gimple_ctypes.CompareChain):
@@ -8242,29 +8357,7 @@ def _cpp_expr_ex(gen, e):
         pairs = [f"{{{gen._cpp_expr(k)}, {gen._cpp_expr(v)}}}" for k, v in e.pairs]
         return ex_text('{' + ', '.join(pairs) + '}')
     if isinstance(e, gimple_ctypes.Comprehension):
-        # `[<elem> for <target> in <iterable> if <cond> ...]` / `{<elem>
-        # for <target> in <iterable> if <cond> ...}` as a value, with
-        # exactly ONE `for` clause (nested/multi-clause comprehensions --
-        # `for a in x for b in y`, `for a in x for b in a`, both real but
-        # rarer -- aren't attempted here, same "only the confirmed shape"
-        # narrowing this emitter uses throughout). Previously an honest
-        # empty-MojoList stub (a loop-as-expression had no representation
-        # at all in this emitter); now a real loop via
-        # `_cpp_build_container_from_iterable`, which also backs the
-        # `list(<iterable>)`/`set(<iterable>)` CallExpr cases below.
-        # `dict`/`generator`-kind Comprehensions still fall through to
-        # the refusal after this (a dict comprehension needs a MojoDict*
-        # accumulator this helper doesn't build yet; a bare generator
-        # expression used as a plain value is the same `list(...)`-like
-        # shape but not yet worth widening this helper for, no confirmed
-        # real occurrence).
-        if e.kind in ('list', 'set') and len(e.generators) == 1:
-            g0 = e.generators[0]
-            return (gen._cpp_build_container_from_iterable(
-                e.kind, g0.iterable, g0.target, e.element, g0.conditions))
-        gimple_ctypes._debug_note('stubbed operation',
-                                   f'generator-body {e.kind} comprehension (unsupported shape)')
-        return ex_text("mojo_list_new ()")
+        return _cpx_comprehension_expr(gen, e)
     if isinstance(e, gimple_ctypes.SetExpr):
         # A SET LITERAL AS A VALUE is a `MojoSet *`, not a C++ braced list.
         # `{a, b}` is only valid in an INITIALIZER; in an expression position
@@ -9061,9 +9154,15 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # boxes each site by this marker (a TAGGED-word value slot);
         # otherwise it is just a comment.
         _yexpr = s.value.value
+        # The site is typed with the same struct/method context
+        # `_gen_cpp_generator_unit` types the promise slot with, so a
+        # `v[key]` dispatched to a struct's `__getitem__` is tagged by the
+        # method's return type, not as the str-key convention.
         _ysite = gimple_exprtypes._infer_simple_expr_ctype(
             _yexpr, declared, getattr(gen, '_cpp_gen_self_fields', None),
-            gen._async_api) or 'unresolved'
+            gen._async_api,
+            known_structs=frozenset(gen.struct_field_types.keys()),
+            method_return_types=gen.func_return_types) or 'unresolved'
         _yexpr_cpp = gen._cpp_expr(_yexpr)
         _ytag = {'char *': 'str', 'double': 'dbl', '_Bool': 'bool',
                  'int64_t': 'int', 'MojoBytes *': 'bytes'}.get(_ysite, 'other')   # no raw `*` in a comment
@@ -10793,10 +10892,38 @@ def _cpp_stmt(gen, s: object, declared: dict, indent: str) -> list[Instr]:
             gen._cpp_loop_region_marks = marks
         marks.append(len(_finally_regions(gen)))
         try:
-            return _cpp_stmt_dispatch(gen, s, declared, indent)
+            return gen._cpp_stmt_dispatch(s, declared, indent)
         finally:
             marks.pop()
-    return _cpp_stmt_dispatch(gen, s, declared, indent)
+    return gen._cpp_stmt_dispatch(s, declared, indent)
+
+
+def _cps_comptime_var_stmt() -> list[Instr]:
+    """ComptimeVarStmt in _cpp_stmt: a compile-time-only binding, so it lowers to no statement.
+
+    One arm of `_cpp_stmt_dispatch`, which tests the condition and calls this."""
+    # `comptime NAME = <value>` inside an async/generator coroutine
+    # body -- test_tracing.mojo's own real shape (`comptime s1 =
+    # "ENABLED: ..." if enabled else "DISABLED: ..."`, feeding a
+    # `with Trace[level](s1, s2):` guard `_cpp_with_stmt` already
+    # elides ENTIRELY as a no-op intrinsic -- see that method's own
+    # docstring -- so `s1`/`s2` are never actually evaluated at
+    # all here). Comptime values are compile-time-only by
+    # definition (no runtime code either way -- mirrors the
+    # ordinary GIMPLE path's identical `_gen_stmt_ComptimeVarStmt`
+    # treatment), but THIS narrow scalar-only (int64_t/double/
+    # _Bool) coroutine-body model has no representation for a
+    # STRING comptime value at all (this repro's own shape) and no
+    # comptime-folding evaluator of its own (unlike the ordinary
+    # path's `self._comptime_vals`/`_eval_const`) -- so this is a
+    # deliberate, narrow no-op skip, not a real fold: if `s.target`
+    # were ever actually REFERENCED later as a plain identifier
+    # (impossible in the with-elision shape above, since the whole
+    # guard expression that would read it is never evaluated),
+    # `_cpp_expr`'s own name resolution would raise its own honest
+    # "unsupported identifier" refusal there -- never a silent
+    # wrong value.
+    return []
 
 
 def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Instr]:
@@ -10846,28 +10973,7 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
     if isinstance(s, MultiAssignStmt):
         return _cps_multi_assign_stmt(gen, s, declared, indent)
     if isinstance(s, ComptimeVarStmt):
-        # `comptime NAME = <value>` inside an async/generator coroutine
-        # body -- test_tracing.mojo's own real shape (`comptime s1 =
-        # "ENABLED: ..." if enabled else "DISABLED: ..."`, feeding a
-        # `with Trace[level](s1, s2):` guard `_cpp_with_stmt` already
-        # elides ENTIRELY as a no-op intrinsic -- see that method's own
-        # docstring -- so `s1`/`s2` are never actually evaluated at
-        # all here). Comptime values are compile-time-only by
-        # definition (no runtime code either way -- mirrors the
-        # ordinary GIMPLE path's identical `_gen_stmt_ComptimeVarStmt`
-        # treatment), but THIS narrow scalar-only (int64_t/double/
-        # _Bool) coroutine-body model has no representation for a
-        # STRING comptime value at all (this repro's own shape) and no
-        # comptime-folding evaluator of its own (unlike the ordinary
-        # path's `self._comptime_vals`/`_eval_const`) -- so this is a
-        # deliberate, narrow no-op skip, not a real fold: if `s.target`
-        # were ever actually REFERENCED later as a plain identifier
-        # (impossible in the with-elision shape above, since the whole
-        # guard expression that would read it is never evaluated),
-        # `_cpp_expr`'s own name resolution would raise its own honest
-        # "unsupported identifier" refusal there -- never a silent
-        # wrong value.
-        return []
+        return _cps_comptime_var_stmt()
     if isinstance(s, (GlobalStmt, NonlocalStmt)):
         return []  # global declarations are compile-time-only in generators
     if isinstance(s, (ImportStmt, FromImportStmt)):

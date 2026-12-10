@@ -5,12 +5,17 @@ This pins the remaining divergence down to the builtin "match_stmt"
 case: when both paths (python fire.py --dump and compiled mojoc --dump)
 produce byte-identical .ci files, the bug is fixed.
 
+A missing `mojoc` is a FAILURE, not a skip: a skip here would report green
+for a case that was never compared, which is exactly the silent pass this
+test exists to prevent. Build the compiler first (`make mojoc`).
+
 Usage: python3 test_ab_native_regression.py
 """
-import sys
 import os
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 
 
 def test_regression_pins_match_stmt():
@@ -18,31 +23,24 @@ def test_regression_pins_match_stmt():
 
     Runs test_ab_native.test_inline_source("match_stmt", ...) which
     compiles the same source through the python path and native (mojoc)
-    path and compares .ci files byte-for-byte.  If mojoc is not available
-    the test reports SKIP (no failure).
+    path and compares .ci files byte-for-byte.
     """
-    try:
-        import test_ab_native
-    except ModuleNotFoundError:
-        # Can't import test_ab_native without it being on path; skip.
-        print("SKIP: test_ab_native not on path; cannot verify match_stmt parity.")
-        return
+    import test_ab_native
 
-    # Only test the match_stmt case from the builtin corpus.
+    if not os.path.exists(test_ab_native.MOJOC):
+        raise AssertionError(
+            f"FAIL: {test_ab_native.MOJOC} not found; the match_stmt parity "
+            "check cannot run. Build it with `make mojoc`.")
+
     source = test_ab_native.BUILTIN_TESTS["match_stmt"]
-    try:
-        result = test_ab_native.test_inline_source("match_stmt", source)
-    except FileNotFoundError as e:
-        # mojoc not found — the test cannot run, which is fine; skip.
-        print(f"SKIP: {e}")
-        return
+    result = test_ab_native.test_inline_source("match_stmt", source)
 
-    if result:
-        print("PASS: match_stmt .ci files are IDENTICAL (byte-parity).")
-    else:
-        # Before fix this was FAIL; after fix it must pass.
-        assert False, ("FAIL: match_stmt diverged between python and native "
-                        "backends (see the deleted bug doc for ab-native).")
+    if not result:
+        raise AssertionError(
+            "FAIL: match_stmt diverged between python and native backends "
+            "(the ab-native match_stmt parity regression; fixed on master by "
+            "787ef5621 and 8e1ecaa44).")
+    print("PASS: match_stmt .ci files are IDENTICAL (byte-parity).")
 
 
 if __name__ == '__main__':

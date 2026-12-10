@@ -641,6 +641,7 @@ void *      mojo_exc_obj_get(void);
 /* Exception type tag (see fire_runtime.c for the dispatch rationale). */
 extern int64_t _mojo_exc_type;
 void    mojo_exc_type_set(int64_t type_id);
+void    mojo_exc_set_empty(int64_t type_id);
 int64_t mojo_exc_type_get(void);
 
 /* ── Cleanup-thunk registry (doc/OWNERSHIP_MODEL.md, exception-handling
@@ -778,6 +779,11 @@ typedef struct {
 typedef struct { int64_t type; char *msg; MojoList *args; } MojoExc;
 char *mojo_str_dup_registered(char *s);
 char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args);
+/* Release a `mojo_exc_text_new` block (text + header + args list struct, not
+ * the list's elements) when codegen has proved the handler's reference is the
+ * only one (ownership_destruct.analyze_exc_bindings). A no-op for any pointer
+ * that is not such a block. See the definition in fire_runtime.c. */
+void mojo_exc_free(char *text);
 MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args);
 MojoList *mojo_exc_args(void *obj);
 
@@ -1148,6 +1154,10 @@ int mojo_list_contains_mixed_int(MojoList *l, int64_t v);
 /* `x in <list>` for a double needle over a str / kind-mixed list (the float
  * counterpart of mojo_list_contains_mixed_int; see the definition). */
 int mojo_list_contains_mixed_double(MojoList *l, double v);
+/* `x in <list>` when the list's element type is double (codegen-known): the
+ * int and double needle forms; see the definitions. */
+int mojo_list_contains_int_in_double_list(MojoList *l, int64_t v);
+int mojo_list_contains_double_in_double_list(MojoList *l, double v);
 /* `x in <list>` for an int64_t needle of unknown kind (str/int/None/float). */
 int mojo_list_contains_word(MojoList *l, int64_t w);
 /* `None in <list>` for a non-str list: a None slot is the one the kinds
@@ -1959,6 +1969,8 @@ int64_t     mojo_dict_subscript_int(MojoDict *d, char *key);
 double      mojo_dict_subscript_double(MojoDict *d, char *key);
 char *mojo_dict_subscript_str(MojoDict *d, char *key);
 int64_t     mojo_dict_subscript_boxed(MojoDict *d, char *key);
+int64_t     mojo_globals_overflow_get_boxed(MojoDict *ov, char *name);
+void        mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov);
 int64_t     mojo_dict_get_int_or(MojoDict *d, char *key, int64_t dflt);
 int64_t     mojo_dict_get_or_tagged(MojoDict *d, char *key, int64_t dflt);   /* d.get(key, dflt) on a mixed dict: the entry tagged by kind, or dflt (boxed by its kind) */   /* d.get(key, dflt) on an int-valued dict: the value, or dflt when absent (one lookup) */
 int64_t     mojo_dict_subscript_tagged(MojoDict *d, char *key);   /* d[key] with every kind boxed, for an identity test against None */
@@ -2113,6 +2125,7 @@ void        mojo_raise_file_not_found(char *path);
  * used by runtime dict-keyed %-formatting (mojo_str_format_dict) on a
  * missing key, matching real Python's `"...%(k)s..." % {}` behavior. */
 void        mojo_raise_key_error(char *key);
+void        mojo_raise_name_error(char *name);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
  * mojo_raise_key_error above (typed via the class-name CRC32 tag).
@@ -2315,7 +2328,8 @@ void           mojo_dict_iter_free(MojoDictIter *it);
  * live at once for that one shape, and iteration, repr and the set
  * operations read the word back. */
 typedef struct {
-    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None */
+    int     tag;   /* -1 = empty, 0 = int, 1 = str, 2 = bytes, 3 = None,
+                    * 4 = struct value (val_i is its _SetStructElem *) */
     int32_t seq;   /* insertion order; see mojo_set_order_indices */
     int64_t val_i;
     char   *val_s;
@@ -2388,6 +2402,34 @@ void     mojo_set_remove_word(MojoSet *s, int64_t w);
 void     mojo_set_add_word(MojoSet *s, int64_t w);
 int      mojo_set_contains_word(MojoSet *s, int64_t w);
 void     mojo_set_discard_word(MojoSet *s, int64_t w);
+
+/* ── Struct-valued elements (set tag 4) ────────────────────────────────────
+ * A user struct is a set element by VALUE: two instances are the same member
+ * when the struct's own `__hash__` values agree and its own `__eq__` says
+ * so. The codegen supplies both — `_mojo_struct_eq_<S>` is a typed wrapper
+ * around the concrete `__eq__` symbol, `hash` is that struct's own
+ * `__hash__` result, and `repr` its element-repr shim (NULL for a struct
+ * that gets none). `type` is the struct's NAME and is the element's domain:
+ * a probe only ever calls `eq` across slots of the same type, so one type's
+ * comparator can never read another type's layout.
+ *
+ * The eq/repr parameters are `void *` for the same reason
+ * `mojo_list_set_elem_repr`'s is: the only legal spelling of a function
+ * pointer in this codegen's generated C is the `_funcptr_<name>` static,
+ * which is a `void *`. */
+void     mojo_set_add_struct(MojoSet *s, void *ptr, int64_t hash,
+                             char *type, void *eq, void *repr);
+int      mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
+                                  char *type, void *eq);
+void     mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
+                                 char *type, void *eq);
+void     mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
+                                char *type, void *eq);
+/* The fresh spelling of the struct element in slot `idx` (`{Tok(...)}` via the
+ * element-repr shim, or `<Tok object>` when the struct got no shim). ONE
+ * implementation, read by the emitted `_mojo_repr_set`, the boxed-set arm and
+ * `mojo_set_print`, so a set of struct values never prints an address. */
+char    *mojo_set_struct_slot_repr(MojoSet *s, int64_t idx);
 
 int64_t *mojo_set_order_indices(MojoSet *s);
 
@@ -2623,6 +2665,10 @@ char *mojo_str_cat(char *a, char *b);
  * N-1 buffers per printed container; see mojo_str_cat_free's own comment in
  * fire_runtime.c. `b` is untouched, so a shared static on the right is safe. */
 char *mojo_str_cat_free(char *a, char *b);
+/* A malloc'd copy of `s` the caller owns and may free (NULL reads as ""). See
+ * mojo_str_own's comment in fire_runtime.c: the owned-string-accumulator
+ * lowering's declaration uses it so the first value is never a static literal. */
+char *mojo_str_own(char *s);
 char *mojo_str_from_int(int64_t v);
 /* `printf` a pointer through a caller-owned format — the `<function f at
  * 0x...>` spelling `print(f)` needs, because a function value is a `void *`

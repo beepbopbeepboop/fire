@@ -780,7 +780,21 @@ def test_every_declaration_is_seen():
     # pre-existing unledgered landing(s) are included in the 1003 (the same
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
-    for header, want in (('fire_runtime.h', 1025),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 1026),   # --fix writes the live figure
+    # 1025 -> 1026 (2026-12-09, the empty-message exception raise): ONE name,
+    # `mojo_exc_set_empty` (`int64_t` in, void out -- word-shaped), the type tag
+    # plus the empty message and object every message-less StopIteration/raise
+    # now sets. The word figure moved 557 -> 558 and the total 1145 -> 1146;
+    # `--fix` wrote every quoted figure from the scan.
+    # FOR THE INTEGRATOR: the 1026 above is measured on this branch's base
+    # (c8527e7e6, live 1025) + this one name. Master past that base adds SEVEN
+    # more declarations -- the `in`-membership pair
+    # (`mojo_list_contains_int_in_double_list`, `..._double_in_double_list`)
+    # and the five `mojo_set_*_struct` entry points -- so the MERGED header's
+    # live figure is 1033, and a clean merge of the 1026 line would leave this
+    # job red by seven, none of them this branch's. Re-derive the figure with
+    # `python3 test_runtime_header_scan.py --fix` on the merged tree; the job
+    # is `disabled=` by bugs/gate-rthdrscan.md meanwhile.
     # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
     # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
     # `double` in -- word-shaped by the live rule, the exact `int(float)`

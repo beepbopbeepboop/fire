@@ -1226,6 +1226,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # is skipped, its call stays unresolved, and the whole generator falls
     # back to the honest refusal exactly as before.
     gen._cpp_nested_helper_syms = {}
+    gen._cpp_nested_helper_defaults = {}
     gen._cpp_closure_factory_names = set()
     nested_helper_lines: list[str] = _cpp_compile_nested_sync_helpers(
         gen, fn, base, declared, self_fields, struct_name)
@@ -1486,6 +1487,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_str_word_locals = set()
         gen._cpp_module_global_ctypes = None
         gen._cpp_nested_helper_syms = {}
+        gen._cpp_nested_helper_defaults = {}
         gen._cpp_closure_factory_names = set()
         gen._cpp_gen_self_name = None
         gen._cpp_gen_self_base = None
@@ -2273,6 +2275,14 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
     _self_ctype = f"{struct_name} *" if struct_name else None
     _trusted = gcc_._cpp_trusted_fn_return_types(gen)
 
+    def _helper_param_defaults(d: gimple_ctypes.FunctionDef, params: list) -> list:
+        """`[(param name, default AST node or None)]` for every parameter of
+        helper `d`, in signature order. The C signature has no default
+        arguments, so a call site that omits a slot needs the declared default
+        to pad it (`cpp_core._cpp_nested_helper_call_args`)."""
+        _dflts = getattr(d, 'param_defaults', None) or {}
+        return [(pn, _dflts.get(pn)) for pn, _ in params]
+
     def _infer_helper_param_ctypes(d: gimple_ctypes.FunctionDef):
         """Per-parameter ctype for nested helper `d`: its annotation when
         that resolves to a supported scalar/string/container ctype, else
@@ -2519,6 +2529,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         block.append("}")
         defs.extend(block)
         gen._cpp_nested_helper_syms[F.name] = csym
+        gen._cpp_nested_helper_defaults[F.name] = _helper_param_defaults(F, params_F)
         gen._cpp_closure_factory_names.add(F.name)
         reg_rettypes[F.name] = 'int64_t'
         return True
@@ -2588,6 +2599,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         block.append("}")
         defs.extend(block)
         gen._cpp_nested_helper_syms[d.name] = csym
+        gen._cpp_nested_helper_defaults[d.name] = _helper_param_defaults(d, params)
         reg_rettypes[d.name] = ret_ct if not gimple_ctypes.TypeLattice.is_void(ret_ct) else 'int64_t'
         return True
 
