@@ -25363,7 +25363,11 @@ def gen_module_impl(self, stmts: list):
                                    ExprStmt, IfStmt, WhileStmt, ForStmt,
                                    TryStmt, WithStmt, PassStmt,
                                    BreakStmt, ContinueStmt, ReturnStmt,
-                                   RaiseStmt, AssertStmt, VarDecl)):
+                                   RaiseStmt, AssertStmt, VarDecl, DelStmt)):
+                # DelStmt: a module-level `del` is a statement the module body
+                # runs, like the others here. It was missing from this list, so
+                # every top-level `del` was dropped with only a debug note
+                # (`del globals()[k]` at module scope never ran).
                 toplevel_stmts.append(stmt)
             elif isinstance(stmt, ComptimeVarStmt):
             # PART 6 (2026-10-23, family S): a module-level comptime
