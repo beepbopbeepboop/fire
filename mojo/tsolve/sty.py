@@ -58,11 +58,10 @@ def same_key(a: STy, b: STy) -> bool:
     is an interned string, but a list/dict/tuple key is built fresh on every join, and the compiled
     compiler compared the two `char *` results of `_key_of(..) != _key_of(..)` by ADDRESS, so a
     list-typed variable in a cycle never reached a fixpoint (`tsolve: no fixpoint`)."""
-    ka = a.key
-    kb = b.key
-    if len(ka) != len(kb):
-        return False
-    return ka == kb
+    # Compare the typed FIELDS directly. `ka = a.key; ka == kb` through untyped locals lowered to a
+    # `char *` ADDRESS compare in the compiled compiler (disassembly: `cmp x1, x0`, no `mojo_cstr_cmp`),
+    # while `a.key == b.key` on typed STy parameters lowers to `mojo_cstr_cmp` (as `join` relies on).
+    return a.key == b.key
 
 
 def _arg_key(args: list, i: int) -> str:
