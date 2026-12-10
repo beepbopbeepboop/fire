@@ -551,6 +551,34 @@ CASES = [
         "    print(2 in ds)",
         "    print(1.5 in ds)",
         "    return 0")),
+    # An EMPTY literal records `int64_t` as its element type (the answer
+    # `_infer_list_elem_type` gives for no elements), and appending a float
+    # to it left that record in place: `1 in ds` then took the int view and
+    # word-compared the needle against the slot's double bits, answering
+    # False for `ds = []; ds.append(1.0)` where CPython's `==` says True
+    # (CODEGEN_empty_list_pins_int_elem_then_append_double). The float
+    # needle was already True (it falls to the per-slot mixed compare), so
+    # both needles are pinned here. The second case is the doc's own check
+    # on the fix's reading: a list that holds an int AGAIN after the float
+    # append must keep answering both domains from its kinds row.
+    ("int-needle-empty-then-append-double", _p(
+        "def main() -> Int:",
+        "    var ds = []",
+        "    ds.append(1.0)",
+        "    print(1 in ds)",
+        "    print(1.0 in ds)",
+        "    print(2 in ds)",
+        "    return 0")),
+    ("int-needle-empty-append-double-then-int", _p(
+        "def main() -> Int:",
+        "    var ds = []",
+        "    ds.append(1.0)",
+        "    ds.append(2)",
+        "    print(1 in ds)",
+        "    print(2 in ds)",
+        "    print(2.0 in ds)",
+        "    print(1.5 in ds)",
+        "    return 0")),
     # The FLOAT needle over the same promoted list: a double needle was
     # bit-compared against an int slot's word, so `1.0 in [1, 2.5]` was False.
     # `-0.0 in [0.0]` pins the double-list compare as floating equality (CPython
