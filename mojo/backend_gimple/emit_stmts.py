@@ -5704,6 +5704,14 @@ def _gen_stmt_DelStmt(gen, node):
                         type(target).__name__)
             build.comment(gen, f"/* TODO: del {type(target).__name__} not supported */")
             continue
+        # `del globals()[key]` at module scope: a deletion through the module's
+        # namespace, not through the snapshot dict `globals()` returns. Must run
+        # before the generic subscript path, which would delete from that
+        # temporary snapshot and leave the module binding in place (silently).
+        # See `emit_infra.lower_module_globals_delitem`.
+        if ginf.is_module_globals_call(gen, target.obj):
+            ginf.lower_module_globals_delitem(gen, target)
+            continue
         ot, ov = gen.lower_expr(target.obj)
         if isinstance(target.index, gimple_ctypes.SliceExpr):
             start_v, stop_v = gen._lower_slice_bounds(target.index)

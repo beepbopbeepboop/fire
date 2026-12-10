@@ -11842,6 +11842,61 @@ def lower_module_globals_setitem(gen, node) -> None:
         build.end_block(gen)
 
 
+def lower_module_globals_delitem(gen, node) -> None:
+    """`del globals()[key]` at module scope -> a name check, then the module's
+    overflow namespace. The mirror of `lower_module_globals_setitem`.
+
+    The module's globals are a live view: a deletion must remove the module
+    binding, not a key from the snapshot `globals()` reads as a temporary
+    (`lower_module_globals_read`), which is what the generic subscript path
+    did, silently. `key` is a run-time string, so:
+
+    * a key that names a bound name is refused. That name is a single typed C
+      field with no presence bit, so there is nothing to clear, and removing
+      it silently would leave the field answering with the old value. A
+      LITERAL key is refused at build time; a run-time key is refused when it
+      runs, as `lower_module_globals_setitem` refuses a re-typing store;
+    * any other key is a run-time name: it is removed from the overflow
+      namespace (`mojo_dict_del_item`). That runtime call raises `KeyError`
+      on a miss, which is CPython's answer, and a NULL namespace (no run-time
+      store has created it yet, or the module has none) is a miss too. The
+      bare-name read of the removed name then raises `NameError`
+      (`mojo_globals_overflow_get_boxed`).
+    """
+    if isinstance(node.index, gimple_ctypes.SliceExpr):
+        raise RuntimeError(
+            'error: del globals()[slice] cannot be compiled: the module namespace '
+            'is a mapping, and CPython refuses a slice key at run time (TypeError).')
+    _kt, _kv = gen.lower_expr(node.index)
+    _kc, _key = gen._char_to_cstr(_kt, _kv, True, True)
+    _bound = []
+    for _name in module_globals_bound_names(gen):
+        _lit = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(_name)))
+        _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_key}", _lit])
+        _bound.append((_name, gen._cmp(_cmp, '==', '0')))
+    if isinstance(node.index, gimple_ctypes.StringLiteral):
+        _lit_key = _as_str(getattr(node.index, 'value', ''))
+        if _lit_key in [_n for _n, _ in _bound]:
+            raise RuntimeError(
+                'error: del globals()[' + repr(_lit_key) + '] cannot be compiled: '
+                'the module global ' + _lit_key + ' is a single typed C field with no '
+                'presence bit, and the compiled path cannot delete a global at run '
+                'time (CPython unbinds the name).')
+    # Computed before any `if` is opened: `_new_val` emits where it is called.
+    for _name, _cond in _bound:
+        build.if_block(gen, _cond)
+        gen._rt_void('mojo_raise_not_implemented',
+                     ['"del globals()[name]: deleting a module global of the compiled '
+                      'module is not supported by the compiled path"'])
+        build.end_block(gen)
+    if module_has_overflow_dict(gen):
+        _ov = gen._new_val('MojoDict *', _mg_overflow_field_ref(gen))
+    else:
+        _ov = '(MojoDict *)0'
+    gen._emit_call('void', '', 'mojo_dict_del_item',
+                   [('MojoDict *', _ov), (_kc, _key)])
+
+
 def _repr_boxed_container(gen, value: str):
     """`repr()` of a container held in an `int64_t` box whose KIND is not
     statically known, as a `char *` temp.

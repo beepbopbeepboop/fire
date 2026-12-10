@@ -98,6 +98,50 @@ except NameError as e:
     print("NameError:", str(e))
 '''
 
+# `del globals()[k]` removes a module name, and nothing else. A name created
+# at run time (`a`, `b`) is deleted with a literal and a run-time key; the
+# bare read of it is then CPython's NameError. Deleting a name nobody bound
+# is KeyError, and the program goes on. Before the fix the deletion went to
+# the snapshot dict `globals()` returns, so `a` still read as 1 afterwards.
+DELETE_PROGRAM = r'''
+N = 1
+for k in ["a", "b"]:
+    globals()[k] = 1
+globals()["lit"] = 7
+print(a, b, lit)
+del globals()["a"]
+try:
+    print(a)
+except NameError as e:
+    print("gone:", str(e))
+for k in ["b"]:
+    del globals()[k]
+try:
+    print(b)
+except NameError as e:
+    print("gone:", str(e))
+try:
+    del globals()["absent"]
+except KeyError:
+    print("KeyError caught")
+print(lit, N)
+# A module-level `del` of an ordinary container: the statement is dropped by
+# the same top-level collector, so it stays in this program.
+items = [1, 2, 3]
+del items[0]
+print(items)
+print("still here")
+'''
+
+# `del globals()["N"]` for a name bound at compile time: that name is one
+# typed C field with no presence bit, so there is nothing to unbind. A
+# literal key is refused at BUILD time, not silently ignored.
+LITERAL_DEL_BOUND_NAME = r'''
+N = 1
+del globals()["N"]
+print(N)
+'''
+
 # The same run-time creation in an IMPORTED module: the helper stores a new
 # name into `globals()` at import time and reads it back in a function.
 # The imported module's `_toplev` struct is emitted by the importing
@@ -278,6 +322,54 @@ def _case_literal_text_into_int_build_refused(tmp: str) -> str | None:
     return None
 
 
+def _case_del_globals_matches_cpython(tmp: str) -> str | None:
+    """`del globals()[k]` deletes the module name: the bare read after it is
+    NameError, a missing key is KeyError, and the output equals CPython's.
+    Returns None on success, else the failure."""
+    src = os.path.join(tmp, 'del_prog.py')
+    with open(src, 'w') as f:
+        f.write(DELETE_PROGRAM)
+    ref = subprocess.run([sys.executable, src], capture_output=True, text=True,
+                         timeout=120)
+    if ref.returncode != 0:
+        return f'CPython exit {ref.returncode}: {ref.stderr[:500]}'
+    exe = os.path.join(tmp, 'del-bin')
+    build = _build(src, exe, 'module-globals-del')
+    errs = _program_errors(build.stdout + build.stderr, src)
+    if build.returncode != 0 or errs:
+        return f'del build exit {build.returncode}: {errs[:1]}'
+    got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    if got.returncode != 0:
+        return f'del binary exit {got.returncode}: {(got.stdout + got.stderr)[:500]!r}'
+    if got.stdout != ref.stdout:
+        return ('del binary output differs from CPython:\n'
+                f'  cpython: {ref.stdout!r}\n  binary:  {got.stdout!r}')
+    return None
+
+
+def _case_literal_del_bound_name_build_refused(tmp: str) -> str | None:
+    """`del globals()["N"]` for a compile-time-bound name is refused at BUILD.
+    Returns None on success."""
+    src = os.path.join(tmp, 'literal_del_bound.py')
+    with open(src, 'w') as f:
+        f.write(LITERAL_DEL_BOUND_NAME)
+    exe = os.path.join(tmp, 'literal-del-bound-bin')
+    if os.path.exists(exe):
+        os.remove(exe)
+    build = _build(src, exe, 'module-globals-literal-del-bound')
+    out = build.stdout + build.stderr
+    if build.returncode == 0:
+        return ('the literal-key del of a bound module global BUILT; it must be '
+                'refused at build time')
+    if os.path.exists(exe):
+        return 'a binary was produced for a refused program'
+    for frag in ('error:', 'globals()', 'cannot be compiled'):
+        if frag not in out:
+            return (f'the build refusal lacks the {frag!r} fragment: '
+                    f'{out[-400:]!r}')
+    return None
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
@@ -290,6 +382,18 @@ def main() -> int:
         if bad:
             print(f'FAIL  test_module_globals_compiled  {bad}')
             return 1
+
+        bad = _case_del_globals_matches_cpython(tmp)
+        if bad:
+            print(f'FAIL  test_module_globals_compiled  {bad}')
+            return 1
+        print('PASS  del globals()[k] deletes the module name, matches CPython')
+
+        bad = _case_literal_del_bound_name_build_refused(tmp)
+        if bad:
+            print(f'FAIL  test_module_globals_compiled  {bad}')
+            return 1
+        print('PASS  literal del of a compile-time-bound global is refused at build time')
 
         src = os.path.join(tmp, 'globals_prog.py')
         with open(src, 'w') as f:
