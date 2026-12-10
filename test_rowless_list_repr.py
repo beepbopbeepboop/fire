@@ -167,6 +167,31 @@ CASES = {
         "    print(seen)\n"
         "g()\n"
     ),
+    # Non-literal argument (CODEGEN_lambda_param_type_from_callback_call_site,
+    # Next step 2): `cb(name)` passes the VARIABLE `name`, whose one binder in
+    # f's scope is a string literal. The callee receives that literal's value,
+    # so the lambda's parameter is `char *` exactly as for `cb('x')`.
+    'global-list-lambda-callback-name': (
+        "seen = []\n"
+        "def f(cb):\n"
+        "    name = 'x'\n"
+        "    cb(name)\n"
+        "def g():\n"
+        "    global seen\n"
+        "    f(lambda x: seen.append(x))\n"
+        "g()\n"
+        "print(seen)\n"
+    ),
+    'local-list-lambda-callback-name': (
+        "def f(cb):\n"
+        "    name = 'x'\n"
+        "    cb(name)\n"
+        "def g():\n"
+        "    seen = []\n"
+        "    f(lambda x: seen.append(x))\n"
+        "    print(seen)\n"
+        "g()\n"
+    ),
 }
 
 
