@@ -19711,10 +19711,14 @@ def test_empty_message_exception_str_repr_is_empty_string():
     `''`, as in CPython -- it printed `None`, because the bound object for a
     message-less raise was a NULL `char *` and `repr` of a `char *` spells NULL
     as None. The concatenation `"[" + str(e) + "]"` already read NULL as `""`,
-    which is why the two shapes disagreed. Covers a compiled bare
-    `raise StopIteration` (and `raise ValueError`) and a runtime-raised
-    StopIteration from `next()` on an exhausted iterator. The non-empty
-    message keeps printing its text."""
+    which is why the two shapes disagreed. Covers every producer of a
+    message-less StopIteration/raise that `mojo_exc_set_empty` serves: a
+    compiled bare `raise StopIteration` (and `raise ValueError`), the
+    zero-argument constructor `raise StopIteration()`, a generator's exhaustion
+    on `next()`, and a list iterator's exhaustion. The last two used to answer
+    the PREVIOUS raise's text (the runtime's slots were only ever overwritten),
+    so a "boom" raise before them is what pins the stale-text half of the bug.
+    The non-empty message keeps printing its text."""
     test_gimple_stdout("gimple_empty_message_exception_str_repr", """\
 def bare_stop():
     try:
@@ -19729,13 +19733,30 @@ def bare_value():
     except ValueError as e:
         print(repr(str(e)))
 
+def empty_parens():
+    try:
+        raise StopIteration()
+    except StopIteration as e:
+        print(repr(str(e)))
+        print("[" + str(e) + "]")
+
 def with_text():
     try:
         raise StopIteration("boom")
     except StopIteration as e:
         print(repr(str(e)))
 
-def exhausted():
+def gen_exhausted():
+    def g():
+        yield 1
+    it = g()
+    next(it)
+    try:
+        next(it)
+    except StopIteration as e:
+        print(repr(str(e)))
+
+def list_iter_exhausted():
     it = iter([1])
     next(it)
     try:
@@ -19746,10 +19767,12 @@ def exhausted():
 def main():
     bare_stop()
     bare_value()
+    empty_parens()
     with_text()
-    exhausted()
+    gen_exhausted()
+    list_iter_exhausted()
 main()
-""", "''\n[]\n''\n'boom'\n''\n")
+""", "''\n[]\n''\n''\n[]\n'boom'\n''\n''\n")
 
 
 def test_except_around_builtin_errors_matches_cpython():
