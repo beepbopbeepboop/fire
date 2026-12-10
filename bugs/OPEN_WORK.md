@@ -71,7 +71,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_bridge_bigbody_image_pins_stale.md` | **unclaimed** | three `bigbody` image pins in `test_formal_eval_eq_mojo_bridge.py` are stale on master |
 | `bugs/FORMAL_same_image_plan_regress_file_stale.md` | **unclaimed** | `test_regress_9570_same_image_plan.py` is stale — 2 of its 3 rows are red on master, before any 2026-12-09 change |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
 
