@@ -1952,8 +1952,7 @@ test('selfhost-struct-layout-map',
      [PY, 'test_selfhost_struct_layout_map_regression.py'], mem='tiny',
      desc='every field declared in fire_compiler.py has a row in the '
           'hardcoded struct_field_types map in module_gen.py, so the emitted '
-          'self-host C struct defines every member the closure reads',
-     disabled='bugs/gate-selfhost-struct-layout-map.md')
+          'self-host C struct defines every member the closure reads')
 test('presence-store-before-mint',
      [PY, 'test_presence_store_before_mint.py'], mem='tiny',
      desc='a field is not minted presence-tracked after a store of it was '
