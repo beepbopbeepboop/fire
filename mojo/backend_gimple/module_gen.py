@@ -2161,9 +2161,10 @@ def _reflect_struct_names(self) -> list:
     Ordering here is load-bearing beyond determinism: it drives the struct
     walk order, hence the `_str_pool` intern order, hence every `_slit_N` in
     the output."""
-    _cached = getattr(self, '_reflect_structs_cache', None)
-    if _cached is not None:
-        return _cached
+    # A flag, not `getattr(.., None) is not None`: the erased None word makes that test true, so the
+    # first call returned the missing cache (an empty list) and every reflection helper was dropped.
+    if getattr(self, '_reflect_structs_ready', False):
+        return self._reflect_structs_cache
     _es_str = set()
     for _esx in self._emitted_structs:
         _es_str.add(_as_str(_esx))
@@ -2192,6 +2193,7 @@ def _reflect_struct_names(self) -> list:
             _rs_names.append(_ern)
 
     self._reflect_structs_cache = _rs_names
+    self._reflect_structs_ready = True
     return _rs_names
 
 
@@ -2212,15 +2214,15 @@ def _reflect_emitted_names(self) -> list:
 
     Cached for `_reflect_struct_names`'s reason: the forward-declaration pass
     and the definition pass must agree exactly."""
-    _cached = getattr(self, '_reflect_emitted_cache', None)
-    if _cached is not None:
-        return _cached
+    if getattr(self, '_reflect_emitted_ready', False):
+        return self._reflect_emitted_cache
     _out = []
     for _rsn in _reflect_struct_names(self):
         if (len(self.struct_field_types.get(_rsn, {})) > 0
                 or gimple_exprtypes.struct_has_user_repr(self, _rsn)):
             _out.append(_rsn)
     self._reflect_emitted_cache = _out
+    self._reflect_emitted_ready = True
     return _out
 
 
@@ -6458,7 +6460,7 @@ def _gmi_specialize_literal_kind_clones(stmts: list) -> list:
         if isinstance(_s, FunctionDef) and _as_str(_s.name) in _plans:
             _cn = _as_str(_s.name)
             for _kd in sorted(_clone_names[_cn]):
-                _clone = copy.deepcopy(_s)
+                _clone = gimple_gen_coro._deep_copy_stmt(_s)
                 _clone.name = _clone_names[_cn][_kd]
                 _walk_ast_invalidate(_clone)
                 _out.append(_clone)
@@ -16977,6 +16979,16 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         # an untyped word and the unpack below was dynamic.
         self._field_elem_types.setdefault('FunctionDef', {})['params'] = 'MojoList *'
         self._field_nested_elem_types.setdefault('FunctionDef', {})['params'] = 'char *'
+        # LambdaExpr.params mirrors FunctionDef.params: each element is a
+        # (pname, default) 2-tuple, a MojoList at the C level. Without the OUTER
+        # element type, `for _pn, _pd in node.params` in _lower_LambdaExpr
+        # (emit_calls.py: the synthetic-param loop, the bound-name walk and the
+        # capture loop) unpacks an untyped word, so the names are garbage on the
+        # self-hosted path: the lambda's own `p` is seen as a free variable and
+        # gets an env struct (`main_lambda_1_env { MojoList * p; }`) and its C
+        # parameter list is mangled (`(main_lambda_1_env * _env, Z( p)`). This is
+        # the inferred mechanism; the table gap itself is certain.
+        self._field_elem_types.setdefault('LambdaExpr', {})['params'] = 'MojoList *'
         self._field_nested_elem_types.setdefault('LambdaExpr', {})['params'] = 'char *'
 
         self.struct_nullable_container_fields['SubscriptExpr'] = {'attrs', 'kw_names'}
@@ -19219,7 +19231,7 @@ def gen_module_impl(self, stmts: list):
             self._stripped_generic_fns = list(_stripped_generic_fns)
             self._signature_check_generic_fns = [
                 s for s in _stripped_generic_fns
-                if len(_dup_defs.get(s.name, ())) <= 1]
+                if len(_dup_defs.get(s.name, [])) <= 1]
             stmts = [s for s in stmts
                      if not (isinstance(s, FunctionDef) and id(s) in _local_generic_ids)]
             for _sgf in _stripped_generic_fns:
@@ -21762,13 +21774,13 @@ def gen_module_impl(self, stmts: list):
           genuinely decidable contributes, so the vote is never won by the
           site that happened to be walked first.
         """
-        if isinstance(a, gimple_ctypes.SetExpr):
+        if isinstance(a, SetExpr):
             return 'MojoSet *'
-        if isinstance(a, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+        if isinstance(a, (ListExpr, TupleExpr)):
             return 'MojoList *'
-        if isinstance(a, gimple_ctypes.DictExpr):
+        if isinstance(a, DictExpr):
             return 'MojoDict *'
-        if isinstance(a, gimple_ctypes.IdentExpr):
+        if isinstance(a, IdentExpr):
             _n = _gmi_as_str(a.name)
             # `it = iter(<list>)` handed to a function is a runtime iterator WORD
             # in the caller (see itcursor), not the list: no container evidence.

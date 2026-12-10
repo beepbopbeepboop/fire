@@ -1035,6 +1035,19 @@ def _gen_stmt_ComptimeVarStmt(gen, node):
                     gen._comptime_vals[_ct_target] = _aliased
     if isinstance(_ct_node.value, gimple_ctypes.ListExpr):
         gen._comptime_list_asts[_ct_target] = _ct_node.value
+    elif (isinstance(_ct_node.value, gimple_ctypes.CallExpr)
+            and isinstance(_ct_node.value.func, gimple_ctypes.IdentExpr)
+            and _as_str(_ct_node.value.func.name) == 'List'
+            and len(_ct_node.value.args or []) == 1
+            and not (_ct_node.value.kwargs or [])
+            and isinstance(_ct_node.value.args[0], gimple_ctypes.ListExpr)):
+        # `comptime coefficients = List([...])` (std.math._exp_taylor): the
+        # same comptime list in constructor-call dress. Record the inner
+        # list AST so a later slice of the name (`coefficients[:]`,
+        # `coefficients[:8]`) can render to its concrete elements — without
+        # it the bracket argument of `polynomial_evaluate[...]` rendered to
+        # '' and the call stubbed to 0 in the isolated instance.
+        gen._comptime_list_asts[_ct_target] = _ct_node.value.args[0]
     return
 
 
@@ -1159,6 +1172,50 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     gen.gen_stmt(s)
                 gen._close_block_scope(_bscope)
                 i += step
+            if _ct_saved[0]:
+                gen._comptime_vals[node.target] = _ct_saved[1]
+            else:
+                gen._comptime_vals.pop(node.target, None)
+            return
+    elif (isinstance(node.iterable, gimple_ctypes.CallExpr)
+            and isinstance(node.iterable.func, gimple_ctypes.IdentExpr)
+            and node.iterable.func.name == 'reversed'
+            and len(node.iterable.args or []) == 1
+            and isinstance(node.iterable.args[0], gimple_ctypes.CallExpr)
+            and isinstance(node.iterable.args[0].func, gimple_ctypes.IdentExpr)
+            and node.iterable.args[0].func.name == 'range'):
+        # `comptime for i in reversed(range(...))` (std.math.polynomial's
+        # `_horner_evaluate`: `reversed(range(num_coefficients - 2))`): the
+        # range arm above matches only a bare `range(...)`, so this spelling
+        # fell through every arm to the emit-nothing drop and the Horner
+        # loop ran ZERO iterations — only the seed `fma` survived, and
+        # `exp(1.0)` printed 1.0 through `max(..., xc)`. Same const-int
+        # arities as the range arm, values reversed, then the identical
+        # unroll emission (declare, save/restore the comptime binding).
+        _rargs = node.iterable.args[0].args
+        _rivals = [gen._eval_const_int(a) for a in _rargs]
+        _rvals = None
+        if len(_rivals) == 1 and _rivals[0] is not None:
+            _rvals = list(range(0, _rivals[0]))
+        elif len(_rivals) == 2 and all(v is not None for v in _rivals):
+            _rvals = list(range(_rivals[0], _rivals[1]))
+        elif (len(_rivals) == 3 and all(v is not None for v in _rivals)
+                and _rivals[2] != 0):
+            _rvals = list(range(_rivals[0], _rivals[1], _rivals[2]))
+        if _rvals is not None:
+            _rvals.reverse()
+            if node.target not in gen.var_types:
+                gen._declare_var(node.target, 'int64_t')
+            dst = _elem_name(gen.var_types.get(node.target)) or 'int64_t'
+            _ct_saved = (node.target in gen._comptime_vals,
+                         gen._comptime_vals.get(node.target))
+            for i in _rvals:
+                gen._safe_coerce_emit('int', dst, str(i), node.target)
+                gen._comptime_vals[node.target] = i
+                _bscope = gen._open_block_scope()
+                for s in node.body:
+                    gen.gen_stmt(s)
+                gen._close_block_scope(_bscope)
             if _ct_saved[0]:
                 gen._comptime_vals[node.target] = _ct_saved[1]
             else:
