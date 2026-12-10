@@ -1379,11 +1379,19 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # store-time element type. Keyed by the temp, which is unique per gen, so
     # a same-named local in another function is never touched.
     gen._global_read_src[t] = _as_str(name)
-    if _as_str(name) in gen._box_global_names:
+    if (_as_str(name) in gen._box_global_names
+            and gimple_ctypes.TypeLattice.is_word(ctype)
+            and not gimple_ctypes.TypeLattice.ends_in_star(gtype)):
         # A box-holding global (see `_gen_stmt_AssignStmt`'s toplevel store):
         # the read is the box, so consumers render it by kind
         # (`mojo_repr_boxed`) and test it as None (`mojo_word_is_none`),
-        # exactly as a box-holding local's read is.
+        # exactly as a box-holding local's read is. Guarded on the field
+        # being the word itself with a non-pointer semantic type: a
+        # lazy-singleton global seeded from its `x = None` initialiser but
+        # later retyped to a container pointer keeps its field in the
+        # `int64_t` box the container convention uses, and marking THAT
+        # read a box would hand container consumers a pointer bit pattern
+        # to read by kind.
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
     # Use the overridden actual type (set during global store, e.g.

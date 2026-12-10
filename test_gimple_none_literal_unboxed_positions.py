@@ -10,9 +10,14 @@ field while a stray local of the same name shadowed every later read, so
 `print(x)` and `x is None` read the uninitialised local.
 
 The program below sweeps each position and prints it beside an `is None`
-test. Not covered here, and left in the bug doc: a FUNCTION body reading a
-toplevel box global (functions are lowered before the toplevel body), and a
-function-local name that shares a toplevel global's name.
+test, including the two shapes that needed the box-global set decided in
+the Phase 1.7 pre-pass (functions are lowered before the toplevel body, so
+a set filled by the toplevel store reached them too late): a FUNCTION body
+reading a toplevel box global, a direct toplevel `x = None`, a
+`global`-declared `x = None`, and a function-local name that shares a
+toplevel global's name (`x = None; return x` beside a toplevel
+`x = [None][0]`). The unpack / chained / ternary / copy / container-name /
+negative-index global shapes ride along.
 
 It must build with `fire.py build`, run, and print exactly what CPython
 prints. The output is compared line for line, so a position that prints 0, a
@@ -51,6 +56,61 @@ def local_scope():
     print(a is None, b is None)
 
 
+def read_gx():
+    print(gx)
+    print(gx is None)
+
+
+def read_gt():
+    print(gt)
+    print(gt is None)
+
+
+def read_xn():
+    print(xn)
+    print(xn is None)
+
+
+def shadow_x():
+    x = None
+    return x
+
+
+def set_gx_none():
+    global gx
+    gx = None
+
+
+def read_ub():
+    print(ub)
+    print(ub is None)
+
+
+def read_ca():
+    print(ca)
+    print(ca is None)
+
+
+def read_tg():
+    print(tg)
+    print(tg is None)
+
+
+def read_cp():
+    print(cp)
+    print(cp is None)
+
+
+def read_le():
+    print(le)
+    print(le is None)
+
+
+def read_ng():
+    print(ng)
+    print(ng is None)
+
+
 print(f())
 print(f() is None)
 print(g())
@@ -65,6 +125,50 @@ t = (1, None)[1]
 print(t)
 print(t is None)
 print(None)
+gx = [None][0]
+read_gx()
+gt = (1, None)[1]
+read_gt()
+xn = None
+print(xn)
+print(xn is None)
+read_xn()
+x = [None][0]
+print(shadow_x())
+print(shadow_x() is None)
+print(x)
+print(x is None)
+set_gx_none()
+print(gx)
+print(gx is None)
+read_gx()
+ua, ub = (1, None)
+print(ub)
+print(ub is None)
+read_ub()
+ca = cb = None
+print(ca)
+print(cb)
+print(ca is None, cb is None)
+read_ca()
+tg = None if True else 1
+print(tg)
+print(tg is None)
+read_tg()
+src = [None][0]
+cp = src
+print(cp)
+print(cp is None)
+read_cp()
+L = [None]
+le = L[0]
+print(le)
+print(le is None)
+read_le()
+ng = [1, None][-1]
+print(ng)
+print(ng is None)
+read_ng()
 local_scope()
 '''
 
