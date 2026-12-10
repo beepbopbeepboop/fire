@@ -1036,6 +1036,10 @@ char *mojo_exc_text_new(int64_t type, char *msg, MojoList *args) {
     h->magic = MOJO_EXC_TEXT_MAGIC;
     h->type = type;
     h->args = args;
+    /* `BaseException.args` is a tuple in CPython, so the stored list carries the
+     * tuple marker: `print(e.args)` spells it `('msg',)`, and a mutating call on
+     * it is refused like any tuple's. The raise site has finished appending. */
+    mojo_mark_as_tuple(args);
     char *text = blk + sizeof(_MojoExcTextHdr);
     if (msg) memcpy(text, msg, n);
     text[n] = '\0';
@@ -1054,6 +1058,7 @@ MojoList *mojo_exc_args(void *obj) {
     }
     MojoList *l = mojo_list_new();
     if (obj && *(char *)obj) mojo_list_append_str(l, (char *)obj);
+    mojo_mark_as_tuple(l);  /* args is a tuple, as above */
     return l;
 }
 
