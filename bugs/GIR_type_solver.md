@@ -582,3 +582,10 @@ until then each stage has its own acceptance, in order:
     do not decide it (`FnSummary.none_shape`, `Solution.ret_ctype`,
     `lower.none_ret_ctype`; pinned by `test_tsolve.py::NoneReturnShapes` and
     `test_import_cycle_sigs.py`'s fourth case).
+- 2026-12-09 (branch catch-up): `bugs/GIR_type_solver_freeze_void.md`'s fix (master `01179824f`, the solved-`none`
+  lowered by return SHAPE) is cherry-picked onto this branch as `373ff326e`, not rebased. Its one conflict was this
+  Status section, resolved to master's text; the freeze_void doc is deleted with that commit. Named tests on the branch:
+  `test_tsolve.py::NoneReturnShapes` 9/9 OK under `memslot --gb 8`; `test_import_cycle_sigs.py` (the fourth, `voidfreeze`-shape
+  case) run under `memslot --gb 8`, `PASS` (`import-cycle back-edge: ... a decided `none` freezes no void`). `dangling_doc_refs.py --ratchet` clean.
+  This doc stays open: its Done-when is S6, and the S3 `erased` adoption and the deletion of the four
+  `_gmp_infer_return_types*` passes are still unlanded and need a whole-closure `bootstrap-verify` run.
