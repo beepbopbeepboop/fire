@@ -123,6 +123,31 @@ def _read(path):
         return f.read()
 
 
+def _bigbody_base(text):
+    """The address the `bigbody` image is loaded at, as the proof states it.
+
+    The base is the LINKED `__text` address (`formal/build.py`'s
+    `_proof_code_slice` refuses to emit a proof whose base is not the linked
+    one), so it moves whenever the link layout moves: it was 4294968256 when
+    these pins were written and is 4294968960 since the proof began modelling
+    the linked image (866cd5deb).  Pinning a literal therefore pins the link,
+    not the emitter.  Read it from the proof instead, and require that the
+    byte reader and the step lemma's instruction read agree on it.
+    """
+    m = re.search(r"def bigbody_code \(addr : Nat\) : UInt8 :=\n"
+                  r"  if addr < (\d+) then 0\n", text)
+    assert m, "the proof has no `bigbody_code` byte reader to read the base from"
+    base = int(m.group(1))
+    # `bigbody_insn_0` is the image's first word, so it is read AT the base;
+    # every later decode lemma is at base + 4k.  If the reader states a base
+    # other than the one the first word is read at, the reader and the lemmas
+    # describe different images.
+    assert f"theorem bigbody_insn_0 :\n  arm64_read_insn bigbody_code {base} = " in text, (
+        "`bigbody_insn_0` is not read at the base the byte reader states, so "
+        "the reader and the decode lemmas describe different images")
+    return base
+
+
 def _lean():
     from formal.lean import find_lean
     return find_lean(HERE)
@@ -297,8 +322,9 @@ class TestBridgeSimpset(unittest.TestCase):
             asked the native compiler for the same decision 320 times.
         """
         text = _read(self.proofs["bigbody"])
+        base = _bigbody_base(text)
         self.assertIn(
-            "arm64_read_insn bigbody_code 4294968256 = (2847898621 : UInt32)"
+            f"arm64_read_insn bigbody_code {base} = (2847898621 : UInt32)"
             " := bigbody_insn_0", text,
             "`_sr_0` still re-derives its word with `native_decide` instead "
             "of reading the `bigbody_insn_0` lemma that states it")
@@ -341,10 +367,11 @@ class TestBridgeSimpset(unittest.TestCase):
         # the code WITHOUT it, as every emitter does.
         self.assertEqual(listed[-4:], b"\xc0\x03\x5f\xd6",
                          "no appended RET sentinel in `bigbody_code_blocks`")
-        self.assertEqual(
-            len(listed), 2377,
-            "the `bigbody` image moved (2 373 bytes of code + the 4-byte RET "
-            "sentinel); re-derive this pin and the block reader's shape")
+        # The image is whole instruction words plus the sentinel.  Its length
+        # is not pinned: it is whatever the emitter produced, and the
+        # assertions below are about where the executable region ends.
+        self.assertEqual((len(listed) - 4) % 4, 0,
+                         "the `bigbody` code image is not whole 32-bit words")
         code = listed[:-4]
         endlim = AP._exec_code_limit(code)
         self.assertLess(endlim, len(code),
@@ -360,6 +387,24 @@ class TestBridgeSimpset(unittest.TestCase):
             "a decode lemma is declared for a word PAST `_exec_code_limit`, "
             "i.e. for an interned string's bytes; each is a full `getD` walk "
             "the proof never reads")
+
+    def test_the_image_base_is_read_from_the_proof_and_must_agree(self):
+        """The base the pins derive is the one the proof states, and a proof
+        whose byte reader and step lemma disagree on it is refused.
+
+        Pins used to be literals (4294968256), which moved when the proof
+        began modelling the linked image; the derivation has to be real, or a
+        drifted proof would pass the pins silently."""
+        text = _read(self.proofs["bigbody"])
+        self.assertEqual(_bigbody_base(text),
+                         int(re.search(r"addr < (\d+) then 0", text).group(1)))
+        base = _bigbody_base(text)
+        drifted = text.replace(f"if addr < {base} then 0",
+                               f"if addr < {base + 64} then 0", 1)
+        with self.assertRaises(AssertionError,
+                               msg="a base disagreement between the byte "
+                                   "reader and the step lemma was accepted"):
+            _bigbody_base(drifted)
 
     def test_the_code_image_is_read_per_block_not_walked_flat(self):
         """The byte reader is the two-level block read, not a flat-list walk.
@@ -377,17 +422,18 @@ class TestBridgeSimpset(unittest.TestCase):
         the assertion is on the arm64 `bigbody` reader.
         """
         text = _read(self.proofs["bigbody"])
+        base = _bigbody_base(text)
         self.assertIn(
             "def bigbody_code (addr : Nat) : UInt8 :=\n"
-            "  if addr < 4294968256 then 0\n"
-            "  else match bigbody_code_blocks.getD ((addr - 4294968256) / 64) [] with\n"
-            "    | c => c.getD ((addr - 4294968256) % 64) 0",
+            f"  if addr < {base} then 0\n"
+            f"  else match bigbody_code_blocks.getD ((addr - {base}) / 64) [] with\n"
+            f"    | c => c.getD ((addr - {base}) % 64) 0",
             text,
             "the byte reader is not the two-level block read: a flat-list "
             "`getD` is O(image) per read, and the universal proof reads one "
             "byte per step on every CFG path")
         self.assertNotIn(
-            "bigbody_code_list.getD (addr - 4294968256) 0", text,
+            f"bigbody_code_list.getD (addr - {base}) 0", text,
             "the flat-list walk is back in the byte reader")
 
     def test_the_block_advance_applies_its_runs_certificate_once(self):

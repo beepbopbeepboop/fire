@@ -1255,8 +1255,9 @@ when the walk lands and is still not asserted here because the DFS still emits
 - Walk pin: 1 xfailed; `--runxfail` fails on the intended count assertion only.
 - Whole bridge file `-k "not BridgeTypechecks"`: 33 passed, 7 skipped, 1 xfailed,
   3 failed. The 3 failures are pre-existing on pure master `cbdb0aebb` (same 3,
-  32 passed, on a `git archive` of it) — stale `bigbody` image constants, filed as
-  `bugs/FORMAL_bridge_bigbody_image_pins_stale.md`, not a regression here.
+  32 passed, on a `git archive` of it) — stale `bigbody` image constants (the
+  literal link base, moved by 866cd5deb), since fixed by deriving the pins from the
+  proof; not a regression here.
 - Lean witness: the regenerated `ifonly` proof (one cited `_cond`) checks fresh via
   `check_proof_cached`: `ok=True, sorries=0`, 1.9 GB peak. The full
   `TestBridgeTypechecks` corpus verdict remains the integrator's `formal_sweep`.
