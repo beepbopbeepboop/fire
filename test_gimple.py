@@ -6718,6 +6718,56 @@ def main():
     _run_isolated(lambda: test_generator_struct_int_dispatch_via_cpp_path(),
                   'test_generator_struct_int_dispatch_via_cpp_path')
 
+    # The ORDINARY (non-coroutine) lowering of `int(x)` on a user struct that
+    # defines `__int__`: the dunder protocol, a call to the struct's own
+    # `__int__` C method (`mojo/backend_gimple/emit_calls.py`, `_lnc_int`).
+    # It fell through every arm of that function — a struct pointer is
+    # neither an int word nor a double — to the generic
+    # BUILTIN_VALUE_MAP['int'] = 'mojo_make_int' call, whose char* argument
+    # coercion parsed the struct's bytes as digits. Measured on master
+    # before the fix: `print(int(v))` over a `__int__`-bearing struct raises
+    # `ValueError: invalid literal for int() with base 10: '<struct bytes>'`
+    # where CPython prints the method's value. The coroutine emitter's test
+    # above never reaches this branch; this is the plain-function path.
+    # Real shape: libpython.py's `has_values = int(values)` on a gdb.Value.
+    # Build-and-run (the oracle is CPython's answer, 42), not a text check
+    # alone: the bug was a wrong VALUE, and a text-only pin is how the
+    # sibling cpp-path `__getitem__` dispatch came to be pinned on C that
+    # g++ rejects (see bugs/CODEGEN_cpp_companion_getitem_dispatch_yields_char_slot).
+    def test_int_dispatch_on_struct_ordinary_path():
+        global _PASS, _FAIL
+        src = """\
+struct Value:
+    var _k: Int
+    def __init__(out self, k: Int):
+        self._k = k
+    def __int__(self) -> Int:
+        return self._k + 5
+
+def f(v: Value) -> Int:
+    return int(v)
+
+def main():
+    print(f(Value(37)))
+"""
+        got, c_src, err = program_stdout(src)
+        if got != '42\n':
+            print(f"FAIL  int_dispatch_on_struct_ordinary_path: got {got!r}, "
+                  f"want '42\\n' (CPython's answer: __int__ returns _k + 5)"
+                  + (f"; {err[:400]}" if err else ""))
+            _FAIL += 1
+            return
+        if "Value___int__" not in c_src or "mojo_make_int" in c_src:
+            print("FAIL  int_dispatch_on_struct_ordinary_path: the value is "
+                  "right but the generated C does not show the dispatch call "
+                  "(or still routes through mojo_make_int)")
+            _FAIL += 1
+            return
+        print("PASS  int_dispatch_on_struct_ordinary_path")
+        _PASS += 1
+    _run_isolated(lambda: test_int_dispatch_on_struct_ordinary_path(),
+                  'test_int_dispatch_on_struct_ordinary_path')
+
     # A nested NON-capturing sync `def` referenced as a callee inside a
     # generator body IS compiled — as a standalone `static` C++ function
     # emitted ahead of the coroutine `{impl}` — and the whole module

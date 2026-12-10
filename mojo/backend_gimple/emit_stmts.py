@@ -686,6 +686,12 @@ def _gen_stmt_VarDecl(gen, node):
         gen._layout_hint = layout
     if node.value is not None:
         vtype, v = gen.lower_expr(node.value)
+        # An owned string accumulator (ownership_destruct.analyze_str_accumulators)
+        # starts from a heap copy of its literal, so the reassignments that free
+        # what they replace never free static text (ginf.str_accumulator_store).
+        if (isinstance(node.name, str) and _as_str(node.name) in gen._str_accumulators
+                and gimple_ctypes.TypeLattice.is_cstr(vtype)):
+            v = ginf.str_accumulator_value(gen, v)
         # A `var`-declared name bound to more than one scalar kind in this
         # function is the int64_t box, exactly as its plain-assignment twin
         # (`ginf.mixed_scalar_locals`): box the initializer by its kind.
@@ -1321,7 +1327,19 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
             gen._dict_key_types[tname] = gen._dict_key_types[v]
     elif gimple_ctypes.TypeLattice.is_list(vtype):
         if v in gen._elem_types:
-            _elem_put(gen, tname, gen._elem_types[v])
+            # An EMPTY literal (`seen = []`) is a storage default, not evidence
+            # of the element type. When the global already has one on record
+            # (a function's append refined it: `global seen` / lambda appends,
+            # recorded in `_global_elem_types` by `_refine_list_elem`), the
+            # store keeps that record; otherwise the module-level read takes
+            # the int walker over the string pointers appended later. The
+            # toplevel store is lowered after the function bodies, so the
+            # refinement is already on record when it runs.
+            if (tname in gen._global_elem_types and value_node is not None
+                    and _is_empty_container_literal(value_node)):
+                _elem_put(gen, tname, gen._global_elem_types[tname])
+            else:
+                _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
     if v in gen._actual_types:
@@ -1954,6 +1972,11 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         ('int64_t', gen._to_int64(_fv_t, _fv_v))])
         return
     vtype, v = gen.lower_expr(node.value)
+    if (isinstance(node.target, gimple_ctypes.IdentExpr)
+            and _as_str(node.target.name) in gen._str_accumulators):
+        # Reassigning an owned string accumulator: free the value it replaces
+        # (ginf.str_accumulator_store). The store below is unchanged.
+        v = ginf.str_accumulator_store(gen, node.target, vtype, v)
     if isinstance(node.target, gimple_ctypes.IdentExpr):
         # `_as_str`: the `.name` field is an untyped word on the self-hosted
         # path, and as a `var_types` key it must be the canonical `char *`
@@ -7724,61 +7747,120 @@ def _gen_stmt_RaiseStmt(gen, node):
     # when `e` was originally raised (and copied onto it in the handler
     # below) is still live in the runtime slot; leave it alone.
 
+    # Evaluate the message argument ONCE, before tagging the exception:
+    # CPython evaluates the constructor argument first, so a call message
+    # (`raise ValueError(mk())`, `str(e)`, `"...".format(...)`, a subscript)
+    # runs before the raise is tagged, and an exception raised BY that
+    # evaluation keeps its own type instead of being tagged as this one.
+    # The lowered value is reused for `StopIteration(x)`'s value word below
+    # rather than lowering the argument a second time (a call message with
+    # side effects would otherwise run twice).
+    #
+    # Which messages are evaluated: for a plain exception class, ANY
+    # expression shape -- the result type is checked before use (below),
+    # which is what the old literal/name/concatenation gate approximated by
+    # shape. For a struct-field class the old shapes only are kept: its
+    # object slot is meant to hold an instance, and evaluating an arbitrary
+    # call there is what reached never-lowered code in
+    # `std/python/python_object`'s `raise Error(String.format(...,
+    # _get_type_name(self)))` (a gcc int-from-pointer error). A struct
+    # class keeps that behaviour exactly; builtin exceptions (the shapes
+    # `str(e)` is read through `char *`) take the general path.
+    _struct_exc = False
+    if exc_name and exc_name in gen.struct_field_types \
+            and len(gen.struct_field_types[exc_name]) > 0:
+        _struct_exc = True
+    _old_msg_shape = isinstance(
+        msg_arg, (gimple_ctypes.StringLiteral, gimple_ctypes.IdentExpr,
+                  gimple_ctypes.BinaryOp))
+    _orig_t = ''
+    _orig_v = ''
+    _msg_v = ''
+    _has_text = False
+    if msg_arg is not None and (not _struct_exc or _old_msg_shape
+                                or exc_name == 'StopIteration'):
+        _orig_t, _orig_v = gen.lower_expr(msg_arg)
+        if gimple_ctypes.TypeLattice.is_cstr(_orig_t):
+            _msg_v = _orig_v
+            _has_text = True
+        elif not _struct_exc and (
+                gen._is_none_literal(msg_arg)
+                or gimple_ctypes.TypeLattice.is_tstr_template(_orig_t)
+                or gimple_ctypes.TypeLattice.is_tstr_interpolation(_orig_t)
+                or gimple_ctypes.TypeLattice.is_bool(_orig_t)
+                or gimple_ctypes.TypeLattice.is_int_word(_orig_t)
+                or gimple_ctypes.TypeLattice.is_c_int(_orig_t)
+                or gimple_ctypes.TypeLattice.is_i8(_orig_t)
+                or gimple_ctypes.TypeLattice.is_i16(_orig_t)
+                or gimple_ctypes.TypeLattice.is_i32(_orig_t)
+                or gimple_ctypes.TypeLattice.is_u8(_orig_t)
+                or gimple_ctypes.TypeLattice.is_u16(_orig_t)
+                or gimple_ctypes.TypeLattice.is_u32(_orig_t)
+                or gimple_ctypes.TypeLattice.is_uword(_orig_t)
+                or gimple_ctypes.TypeLattice.is_fp16(_orig_t)
+                or gimple_ctypes.TypeLattice.is_double(_orig_t)
+                or gimple_ctypes.TypeLattice.is_c_float(_orig_t)
+                or gimple_ctypes.TypeLattice.is_bytes(_orig_t)
+                or gimple_ctypes.TypeLattice.is_memoryview(_orig_t)
+                or gimple_ctypes.TypeLattice.is_list(_orig_t)
+                or gimple_ctypes.TypeLattice.is_set(_orig_t)
+                or gimple_ctypes.TypeLattice.is_dict(_orig_t)
+                or (gimple_ctypes.TypeLattice.ends_in_star(_orig_t)
+                    and gimple_exprtypes._struct_name_of(_orig_t)
+                    in gen.struct_field_types)):
+            # A non-string single argument: CPython's `str(e)` is
+            # `str(arg)`, which is `_stringify_value`'s contract. Restricted
+            # to the types that helper spells with a dedicated branch --
+            # the scalar/bytes/container spellings and, for a struct type
+            # this compile registered, its `__str__`/`__repr__` dispatch --
+            # so an unregistered pointer message drops to the empty text
+            # below instead of a guess.
+            _msg_v = gen._stringify_value(_orig_t, _orig_v, msg_arg)
+            _has_text = True
     if exc_name:
-        # A raise with NO message (`raise StopIteration`, `raise ValueError()`)
+        # A raise with NO usable message text (`raise StopIteration`,
+        # `raise ValueError()`, or a message that yielded no text above)
         # still needs an exception object: the handler binds it as the empty
         # text. Setting only the type left the object and message slots holding
         # whatever the previous raise set, so `str(e)` read stale text, or NULL
         # printed as `None`. A struct-field class (its object is an instance,
         # built below / bound as that struct) keeps the type-only path.
-        _struct_exc = (exc_name in gen.struct_field_types
-                       and len(gen.struct_field_types[exc_name]) > 0)
-        if msg_arg is None and not _struct_exc:
+        if not _has_text and not _struct_exc:
             gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id(exc_name)}"])
         else:
             gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(exc_name)}"])
     if exc_name == 'StopIteration' and isinstance(val, gimple_ctypes.CallExpr) and len(val.args) == 1:
         # `raise StopIteration(x)`: `ex.value` is x (set AFTER the type, which clears it).
-        _sv_t, _sv_v = gen.lower_expr(val.args[0])
-        if not gimple_ctypes.TypeLattice.is_double(_sv_t):
-            gen._void_call('mojo_exc_value_set', [('int64_t', gen._to_int64(_sv_t, _sv_v))])
-    # The message shapes whose lowering was already exercised: a literal (incl.
-    # an f-string), a name, a concatenation. A CALL message (`String.format(...)`,
-    # `str(e)`) is not lowered here: evaluating it exposed latent type
-    # mismatches in code that had never been lowered (std/python/python_object's
-    # `_get_type_name` call: a gcc int-from-pointer error), so a call message
-    # keeps carrying no text, as before.
-    if isinstance(msg_arg, (gimple_ctypes.StringLiteral, gimple_ctypes.IdentExpr,
-                            gimple_ctypes.BinaryOp)):
-        mt, mv = gen.lower_expr(msg_arg)
-        if gimple_ctypes.TypeLattice.is_cstr(mt):
-            # The message must OUTLIVE the raise. An f-string / concatenation is
-            # a fresh heap temp (and a message held in a local is owned by its
-            # frame), and the unwind that follows `mojo_raise` frees both -- so
-            # `str(e)` / `e.args[0]` read freed memory (garbage text, or empty).
-            # The exception object and the runtime's message slot get their own
-            # registered copy. Any expression is handled, not just a literal or
-            # a name: `raise X(f"...")` and `raise X(a + b)` carried no message
-            # at all before.
-            mv = gen._call_expr('char *', 'mojo_str_dup_registered', [('char *', mv)])
-            # Build exception object with args list (root cause: args must travel with object)
-            args_list = gen._new_temp('MojoList *')
-            gen._rt_into(args_list, 'mojo_list_new', [])
-            gen._rt_void('mojo_list_append_str', [args_list, mv])
-            # A STRING in both arms: `_exc_type_id` is an int and "0" is a str,
-            # which the compiled compiler joins into one slot, so `str(type_tag)`
-            # below read a number as text and crashed in `new_val`.
-            type_tag: str = "0"
-            if exc_name:
-                type_tag = f"{gen._exc_type_id(exc_name)}"
-            # The object is the message text with the args list in a header
-            # before it (`mojo_exc_text_new`), so the handler's bound `e` is the
-            # string every consumer expects and `e.args` is still reachable.
-            exc_text = gen._call_expr('char *', 'mojo_exc_text_new',
-                                      [('int64_t', gen._new_val('int64_t', type_tag)), ('char *', mv),
-                                       ('MojoList *', args_list)])
-            gen._rt_void('mojo_exc_obj_set', [exc_text])
-            gen._rt_void('mojo_exc_msg_set', [exc_text])
+        if _orig_t and not gimple_ctypes.TypeLattice.is_double(_orig_t):
+            gen._void_call('mojo_exc_value_set', [('int64_t', gen._to_int64(_orig_t, _orig_v))])
+    if _has_text:
+        # The message must OUTLIVE the raise. An f-string / concatenation is
+        # a fresh heap temp (and a message held in a local is owned by its
+        # frame), and the unwind that follows `mojo_raise` frees both -- so
+        # `str(e)` / `e.args[0]` read freed memory (garbage text, or empty).
+        # The exception object and the runtime's message slot get their own
+        # registered copy. Any expression is handled, not just a literal or
+        # a name: `raise X(f"...")` and `raise X(a + b)` carried no message
+        # at all before.
+        mv = gen._call_expr('char *', 'mojo_str_dup_registered', [('char *', _msg_v)])
+        # Build exception object with args list (root cause: args must travel with object)
+        args_list = gen._new_temp('MojoList *')
+        gen._rt_into(args_list, 'mojo_list_new', [])
+        gen._rt_void('mojo_list_append_str', [args_list, mv])
+        # A STRING in both arms: `_exc_type_id` is an int and "0" is a str,
+        # which the compiled compiler joins into one slot, so `str(type_tag)`
+        # below read a number as text and crashed in `new_val`.
+        type_tag: str = "0"
+        if exc_name:
+            type_tag = f"{gen._exc_type_id(exc_name)}"
+        # The object is the message text with the args list in a header
+        # before it (`mojo_exc_text_new`), so the handler's bound `e` is the
+        # string every consumer expects and `e.args` is still reachable.
+        exc_text = gen._call_expr('char *', 'mojo_exc_text_new',
+                                  [('int64_t', gen._new_val('int64_t', type_tag)), ('char *', mv),
+                                   ('MojoList *', args_list)])
+        gen._rt_void('mojo_exc_obj_set', [exc_text])
+        gen._rt_void('mojo_exc_msg_set', [exc_text])
 
     gen._rt_void('mojo_raise', [])
 

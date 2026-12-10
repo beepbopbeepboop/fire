@@ -427,6 +427,22 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
         return wrap(term, name) if wrap else term
 
     if isinstance(st, (Assign, AugAssign, VarDecl)):
+        # A DEAD t-string binding binds nothing in the word flow: its value is
+        # a Template (a heap object no `UInt64` term can name), and the
+        # binding is stated instead as a `Template`-valued model term —
+        # `_tstring_template_plan` emits it, and the machine is linked to it
+        # by the constructor contracts' post-extern theorem.  The tag is
+        # `_tstring_dead_bindings`' and it is the ONE place this rule lives:
+        # all four `_bind_one` call sites (`_stmts_go`, `_stmts_go_t`,
+        # `_cond_nodes`, `_collect_conds_t`) get it through this binder, so
+        # the model's fold and the condition collectors cannot disagree about
+        # what the binding is — the same disease this function's own
+        # docstring records, prevented the same way.  An UNTAGGED t-string
+        # binding (the target is read somewhere, or the binding is nested in
+        # a branch or loop) falls through to `render`, which refuses: there
+        # is still no word for a Template a value flow reads.
+        if getattr(st, _TSTRING_DEAD_ATTR, False):
+            return env
         name = _target_name(st)
         env_of = env
         if isinstance(st, AugAssign):
@@ -439,6 +455,272 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             value = st.value
         return {**env, name: value_of(value, name)}
     return env
+
+
+# ── t-string bindings as Template terms ─────────────────────────────────────
+#
+# A t-string's value is a `Template` (PEP 750): a heap object the runtime
+# constructors build (`mojo_interpolation_new` per field, then
+# `mojo_template_new` over the two pointer arrays — both emitters, both
+# architectures).  A `UInt64` term cannot name it, which is why `_expr_go`
+# refuses a t-string in VALUE position and always did.  What a DEAD binding
+# (`t = t"..."` whose `t` is never read) can have is a `Template`-valued
+# model term of its own — `def <fn>_template_<i> ... : Template :=
+# mojo_template_new ...` — with the machine linked to it by the constructor
+# contracts in `lib/Extern.lean` (`TemplateNewReturns` /
+# `InterpolationNewReturns`, discharged per program by
+# `_gen_template_post_extern_chains`).  The pieces below are that mechanism:
+# the deadness analysis, the term builder, and the tag `_bind_one` reads.
+
+#: The per-statement tag `_tstring_dead_bindings` sets and `_bind_one` reads.
+#: A private attribute on the AST node (fire_compiler nodes are plain
+#: dataclasses), because the four `_bind_one` call sites all hold the STATEMENT
+#: and none of them holds the function the deadness analysis needs.
+_TSTRING_DEAD_ATTR = "_formal_dead_tstring"
+
+#: The memo key holding `_tstring_dead_bindings`' result on the function node.
+_TSTRING_MEMO_ATTR = "_formal_tstring_dead"
+
+#: A part's conversion character as its `Conversion` constructor (ProofLib).
+#: `tstring_build_refusal` has already refused every other spelling at build
+#: time; the map is asked rather than re-derived so the two cannot disagree.
+_TSTRING_CONV_LEAN = {"": "Conversion.none", "r": "Conversion.repr",
+                      "s": "Conversion.str", "a": "Conversion.ascii"}
+
+
+def _lean_string_lit(text: str) -> str:
+    """`text` as a Lean 4 string literal — the part, not a lookalike.
+
+    The t-string parts are DECODED text (the same reading
+    `fire_compiler.decoded_literal` gives an f-string segment), so a part can
+    carry a quote, a backslash or a newline, and a Lean literal has to escape
+    them or it is not the part any more.  A control character Lean has no
+    escape for is a REFUSAL rather than a guess: the literal must be the part,
+    and a part the model cannot spell is a Template it cannot honestly name.
+    """
+    out = ['"']
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ord(ch) < 0x20:
+            raise NotImplementedError(
+                f"model: a t-string part carries the control character "
+                f"U+{ord(ch):04X}, which a Lean string literal has no escape "
+                f"for; the Template's literal chunk must be the part, so it "
+                f"is refused rather than re-spelled")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _is_tstring(node) -> bool:
+    """Whether `node` is a t-string literal — the parser's `TstringLiteral`.
+    The class is named once here, through the same predicate the emitters and
+    the pipeline refusal use (`formal.model.strings.is_tstring_literal`)."""
+    from formal import model as M
+    return M.is_tstring_literal(node)
+
+
+def _tstring_binding_target(st):
+    """`(name, tstring node)` when `st` is a top-level binding whose value is
+    a t-string, else None.  `Assign` and `VarDecl` only: an `AugAssign`'s
+    value is not a binding of the t-string (`t += t"..."` is arithmetic on a
+    Template, which the codegen refuses), and a binding NESTED in a branch or
+    loop is not here — `_bind_one` folds only the statement list it is handed,
+    and the mechanism's deadness analysis is the top-level body's."""
+    if isinstance(st, (Assign, VarDecl)):
+        value = getattr(st, "value", None)
+        if _is_tstring(value):
+            return _target_name(st), value
+    return None
+
+
+def _name_read_in(stmts, name, except_stmt=None) -> bool:
+    """Whether `name` is READ anywhere in `stmts` — any `IdentExpr` node with
+    that name, outside `except_stmt`.
+
+    Targets count as reads: an `AugAssign`'s target is read by the
+    augmentation, and a later binding's target is a name the word flow turns
+    over.  The conservative direction is the only safe one here: an answer of
+    "read" costs a refusal (the behaviour before this mechanism existed), and
+    an answer of "dead" that is wrong would drop a binding the model's answer
+    depends on."""
+    from formal import model as M
+    for st in stmts:
+        if st is except_stmt:
+            continue
+        for node in M.iter_nodes(st):
+            if isinstance(node, Var) and getattr(node, "name", None) == name:
+                return True
+    return False
+
+
+def _tstring_dead_bindings(fn):
+    """fn's DEAD top-level t-string bindings, as `(stmt, name, node)` triples.
+
+    A binding is dead when its target is never read as a value anywhere in
+    the function body (outside the binding statement itself) — the word flow
+    never observes the Template, so dropping the binding from the fold and
+    stating it as a `Template` term loses nothing the model's answer needs.
+    Memoized on the function node, and it TAGS each dead statement
+    (`_TSTRING_DEAD_ATTR`), which is how `_bind_one` — and through it all
+    four of its call sites — sees the rule without any of them holding the
+    function.  Idempotent: a second call re-tags the same statements and
+    returns the same triples."""
+    memo = getattr(fn, _TSTRING_MEMO_ATTR, None)
+    if memo is not None:
+        return memo
+    out = []
+    binds = []
+    for st in (getattr(fn, "body", None) or []):
+        b = _tstring_binding_target(st)
+        if b is not None:
+            binds.append((st, b[0], b[1]))
+    for st, name, node in binds:
+        if _name_read_in(fn.body, name, except_stmt=st):
+            continue
+        try:
+            setattr(st, _TSTRING_DEAD_ATTR, True)
+        except Exception:
+            # A host whose nodes refuse attribute-setting gets no tag, and an
+            # untagged binding is the pre-mechanism refusal — the honest
+            # direction, so this is not silently swallowed into a wrong pass.
+            continue
+        out.append((st, name, node))
+    try:
+        setattr(fn, _TSTRING_MEMO_ATTR, out)
+    except Exception:
+        pass
+    return out
+
+
+def _template_def_text(fname, idx, target, params, strings, interp_parts):
+    """The `Template`-valued model term for one dead t-string binding.
+
+    `interp_parts` entries carry `term` (the field's value term, over the
+    entry's parameter binders — the same rendering the word flow uses),
+    `expr`/`spec` (the part texts, interned by the emitter as UTF-8 runs)
+    and `conv` (the source conversion character).  The argument order of
+    `mojo_interpolation_new` is ProofLib's: value, expression, conversion,
+    format_spec — note the parts list keeps `(expr_text, spec, conv)` and the
+    two are NOT in the same order."""
+    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
+    strs = "[" + ", ".join(_lean_string_lit(s) for s in strings) + "]"
+    interps = "[" + ", ".join(
+        "mojo_interpolation_new %s %s %s %s"
+        % (p["term"], _lean_string_lit(p["expr"]),
+           _TSTRING_CONV_LEAN[p["conv"]], _lean_string_lit(p["spec"]))
+        for p in interp_parts) + "]"
+    return (
+        f"/-- The Template denoted by `{fname}`'s t-string binding "
+        f"`{target} = t\"...\"`: the model term for the object the machine "
+        f"builds via the runtime constructors (`mojo_interpolation_new` per "
+        f"field, `mojo_template_new` over the two arrays).  A `UInt64` word "
+        f"cannot name a heap object, so this is where the binding lives in "
+        f"the model: as a `Template` term, with the machine linked to it by "
+        f"the constructor contracts' post-extern theorem "
+        f"(`{fname}_post_extern_template_*`, lib/Extern.lean).  The binding "
+        f"is DEAD — `{target}` is never read — which is why `{fname}_go`'s "
+        f"word flow does not carry it; a read of it is refused, as before. -/\n"
+        f"def {fname}_template_{idx}{sig} : Template :=\n"
+        f"  mojo_template_new {strs}\n"
+        f"    {interps}")
+
+
+def _model_entry_env(tc, params):
+    """The environment `_gen_go`'s fold starts from: the parameter binders,
+    t-wrapped at their declared widths for the typed model.
+
+    One definition because two readers need it to agree: `_gen_go`'s typed
+    branch folds from it, and the machine-side Template chain
+    (`_gen_template_post_extern_chains`) renders the SAME field terms through
+    the SAME environment — a chain that rendered a field in a different env
+    than the model that emitted its `Template` def would state the two halves
+    of one program about different values."""
+    if tc and tc.get("typed"):
+        vtypes = (tc or {}).get("vtypes") or {}
+        return {p: _t_wrap(p, vtypes.get(p) or DEFAULT_INT_TYPE) for p in params}
+    return {p: p for p in params}
+
+
+def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
+    """`(chunks, infos)` — the Template model terms for fn's DEAD top-level
+    t-string bindings, and the per-binding parts behind them.
+
+    `chunks` are the Lean definition texts (`_gen_go` emits them beside
+    `<fn>_go`); `infos[i]` is the structured form of chunk i — target, the
+    PEP 750 split, and per-field `(expr_text, spec, conv, value term)` —
+    which is what the machine-side chain (`_gen_template_post_extern_chains`)
+    instantiates the constructor contracts with.  The two must agree, and
+    they do because both read this one function's output: the def names are
+    `<fn>_template_<i>` in `infos` order.
+
+    The environment fold mirrors `_stmts_go`'s: `_bind_one` over the
+    statements up to each binding (a tagged dead binding binds nothing — the
+    tag is what `_bind_one` itself reads), stopping at the first `Return`
+    because `_stmts_go` short-circuits there too.  A field expression the
+    renderer refuses propagates: the Template would hold a value the model
+    cannot name, and the refusal is the pre-mechanism behaviour.
+    """
+    from formal import model as M
+    params = [p[0] for p in (fn.params or [])]
+    param = params[0] if params else "n"
+    vtypes = (tc or {}).get("vtypes") or {}
+    call_types = (tc or {}).get("call_types") or {}
+    typed = bool(tc and tc.get("typed"))
+    render = _expr_go_t if typed else _expr_go
+    dead = {(id(st)): (name, node)
+            for st, name, node in _tstring_dead_bindings(fn)}
+    env = dict(env0) if env0 is not None else {p: p for p in params}
+    chunks, infos = [], []
+    for st in (fn.body or []):
+        if isinstance(st, Return):
+            break
+        key = id(st)
+        if key in dead:
+            name, node = dead[key]
+            refusal = M.tstring_build_refusal(node)
+            if refusal is not None:
+                # The build refused this shape before the image existed, so
+                # reaching here means a caller bypassed the pipeline; the
+                # refusal is the same one the emitters raise.
+                raise NotImplementedError(refusal)
+            strings, interps = M.tstring_template_parts(node)
+            interp_parts = []
+            for expr_text, spec, conv in interps:
+                if conv not in _TSTRING_CONV_LEAN:
+                    raise NotImplementedError(
+                        f"model: a t-string field carries the conversion "
+                        f"`!{conv}`, which has no `Conversion` constructor "
+                        f"to cite in the Template term")
+                field = M.tstring_expr_node(expr_text, node)
+                term = render(field, param, env, vtypes, call_types, scope)
+                interp_parts.append({"expr": expr_text, "spec": spec,
+                                     "conv": conv, "term": term})
+            chunks.append(_template_def_text(fn.name, len(chunks), name,
+                                             params, strings, interp_parts))
+            infos.append({"target": name, "node": node, "strings": strings,
+                          "interps": interp_parts})
+            continue
+        if typed:
+            env = _bind_one(env, st, param, _expr_go_t, vtypes, call_types,
+                            scope,
+                            wrap=lambda term, n: _t_wrap(
+                                term, vtypes.get(n) or DEFAULT_INT_TYPE)
+                            if isinstance(st, VarDecl) else term)
+        else:
+            env = _bind_one(env, st, param, _expr_go, vtypes, call_types,
+                            scope)
+    return chunks, infos
 
 
 def _call_name(e) -> str:
@@ -523,13 +805,14 @@ def _known_string_length(arg, scope=None, term=None):
                     is_strlit = True
             except Exception:
                 pass
-        if not is_strlit:
-            try:
-                if hasattr(F, 'TstringLiteral') and isinstance(arg, F.TstringLiteral):
-                    is_strlit = True
-            except Exception:
-                pass
-        if not is_strlit and type(arg).__name__ in ('StringLiteral', 'String', 'TstringLiteral'):
+        # A TstringLiteral is NOT a string whose length is known: its value
+        # is a Template, not text (CPython's Template has no `len()` at
+        # all), even though the codegen now builds one. Left unanswered
+        # (None) so the caller refuses.
+        if type(arg).__name__ == 'TstringLiteral' or (
+                hasattr(F, 'TstringLiteral') and isinstance(arg, F.TstringLiteral)):
+            return None
+        if not is_strlit and type(arg).__name__ in ('StringLiteral', 'String'):
             is_strlit = True
         if is_strlit:
             try:
@@ -1131,6 +1414,11 @@ def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
     """
     out = []
     base = {param: param} if env is None else env
+    # The dead-t-string tag, read through `_bind_one` below: this walk folds
+    # the same binding statements the model's fold does, so it must see the
+    # same rule about what binds nothing.  Idempotent and memoized on `fn`,
+    # so a call after `_gen_go`'s is free.
+    _tstring_dead_bindings(fn)
 
     def walk(stmts, env):
         for st in stmts:
@@ -1593,8 +1881,33 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
     if isinstance(e, String):
         return _str_addr_term(e, scope)
     if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
-        # Template string (PEP 750): model as the address of its Template object.
-        return _str_addr_term(e, scope)
+        # REFUSED in VALUE position, and that is still the honest answer:
+        # a t-string's value is a Template (PEP 750), a heap object the
+        # runtime constructors build, and a `UInt64` term cannot name it.
+        # What changed since this refusal was written: a DEAD binding
+        # (`t = t"..."` whose `t` is never read) is now stated as a
+        # `Template`-valued model term (`<fn>_template_*`, built by
+        # `mojo_template_new`/`mojo_interpolation_new` — see
+        # `_tstring_template_plan`), and the machine is linked to that term
+        # by the constructor contracts' post-extern theorem
+        # (`_gen_template_post_extern_chains`, lib/Extern.lean).  A READ of
+        # the binding is still refused by the word flow — there is no word
+        # for the pointer — and a VALUE position (`return t"..."`, an
+        # argument, an operand) has no binding to fall back on. Answering
+        # its address (the pre-refusal behaviour) stated a theorem about the
+        # placeholder text. The typed twin (`_expr_go_t`) and the AST bridge
+        # (`_expr_ast`) refuse the same way, so no renderer of this
+        # expression can fabricate.
+        raise NotImplementedError(
+            "model: a t-string literal in VALUE position has no value in the "
+            "semantic model. Its value is a Template object (PEP 750): a heap "
+            "object the runtime constructors build, which this UInt64 model "
+            "cannot name as a term. A DEAD binding of it (`t = t\"...\"` whose "
+            "`t` is never read) is stated instead as a Template-valued model "
+            "term, with the machine linked through the constructor contracts "
+            "(lib/Extern.lean); a value position has no such term to fall "
+            "back on, so it is refused rather than modelled as an address or "
+            "zero")
     if isinstance(e, Unary):
         op = _expr_go(e.operand, param, env, vtypes, call_types, scope)
         is_float = False
@@ -2275,6 +2588,26 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
                     f"model: a FloatLiteral has no value in the semantic model")
     if isinstance(e, String):
         return _str_addr_term(e, scope)
+    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        # The typed twin of `_expr_go`'s refusal, and the arm whose
+        # ABSENCE was a fabrication hole: without it a t-string fell
+        # through every arm below to the trailing `(0 : UInt64)`, so a
+        # typed function binding `t = t"n={k}"` modelled its Template
+        # as the number zero — a proven statement about a value no
+        # image holds. Same reason, same refusal — with the same update
+        # `_expr_go`'s carries: a DEAD binding is now stated as a
+        # `Template`-valued model term (`_tstring_template_plan` renders
+        # the fields through THIS renderer), and a value position or a
+        # read still has no word for the pointer.
+        raise NotImplementedError(
+            "typed model: a t-string literal in VALUE position has no value "
+            "in the semantic model. Its value is a Template object (PEP 750), "
+            "a heap object the runtime constructors build, which this UInt64 "
+            "model cannot name as a term. A DEAD binding of it is stated "
+            "instead as a Template-valued model term (the fields render "
+            "through this typed renderer), with the machine linked through "
+            "the constructor contracts (lib/Extern.lean); a value position "
+            "has no such term to fall back on")
     if isinstance(e, Unary):
         op = _expr_go_t(e.operand, param, env, vtypes, call_types, scope)
         t = infer_expr(e, vtypes, call_types)
@@ -2474,6 +2807,9 @@ def _collect_conds_t(fn, param: str, env: dict, vtypes: dict,
     the environment as an argument here.
     """
     conds = []
+    # The dead-t-string tag, for the same reason `_cond_nodes` asks it: this
+    # typed walk folds the same binding statements through the same `_bind_one`.
+    _tstring_dead_bindings(fn)
 
     def walk(stmts, env):
         for s in stmts:
@@ -2989,10 +3325,20 @@ def _gen_go(fn, tc: dict = None) -> list:
             and _dec1_pattern(fn) is None and _dec_while_pattern(fn) is None
             and _count_self_calls(fn) < 2):
         vtypes, call_types = tc["vtypes"], tc["call_types"]
-        tenv = {p: _t_wrap(p, vtypes.get(p) or DEFAULT_INT_TYPE) for p in params}
+        tenv = _model_entry_env(tc, params)
+        # The DEAD t-string bindings' Template terms, from the one plan both
+        # this branch and the machine-side chain read.  The bindings themselves
+        # bind nothing in the fold (`_bind_one` reads the tag), so the word
+        # flow is unchanged; the terms are stated beside it.
+        tpl_chunks, _tpl_infos = _tstring_template_plan(
+            fn, tc, _scope_of(tc), env0=tenv)
         body = _stmts_go_t(fn.body, param, tenv, fname, vtypes, call_types,
                            loop_counter, helpers, _scope_of(tc))
+        # After `<fname>_go`, for the same reason the untyped path gives:
+        # the file's section header is a docstring and must attach to the
+        # first declaration.
         helpers.append(f"def {fname}_go{sig} : UInt64 :=\n  {body}")
+        helpers.extend(tpl_chunks)
         return helpers
     if _dec_while_pattern(fn) is not None:
         _require_one_param(fname, params)
@@ -3070,11 +3416,23 @@ def _gen_go(fn, tc: dict = None) -> list:
         ]
         helpers.append("\n\n".join(parts))
         return helpers
+    # The DEAD t-string bindings' Template terms, from the one plan both this
+    # path and the machine-side chain read.  The bindings themselves bind
+    # nothing in the fold (`_bind_one` reads the tag), so the word flow is
+    # unchanged; the terms are stated beside it.  Computed BEFORE the fold so
+    # a field the renderer refuses aborts the model here, as the binding's own
+    # refusal always did.
+    tpl_chunks, _tpl_infos = _tstring_template_plan(fn, tc, _scope_of(tc))
     body = _stmts_go(fn.body, param, env, fname, loop_counter, helpers,
                      (tc or {}).get("vtypes"), (tc or {}).get("call_types"),
                      _scope_of(tc))
     kw = "def" if not _is_recursive(fn) else "partial def"
     helpers.append(f"{kw} {fname}_go{sig} : UInt64 :=\n  {body}")
+    # The Template terms go AFTER `<fname>_go`: the file's section header
+    # (`/-- Mojo semantics: ... -/`) is a docstring, and a docstring must
+    # attach to the first declaration — putting a self-docstring'd Template
+    # def first would orphan the header and the file would not parse.
+    helpers.extend(tpl_chunks)
     return helpers
 
 
@@ -3859,6 +4217,25 @@ def _expr_ast(e, scope=None) -> str:
         # §"Why closing it is not a patch" item 1, and the reason this is a
         # refusal rather than a library edit.
         raise NotImplementedError(_ternary_ast_gap_message())
+    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
+        # The bridge's half of `_expr_go`'s refusal: `MojoExpr` has no
+        # Template constructor, and the trailing `MojoExpr.int 0` below
+        # would state the bridge about a DIFFERENT program (one whose
+        # t-string is the number zero) — the fabrication the ternary arm
+        # above refuses for the same reason. Raising drops the bridge
+        # for this function. The model's own side has moved on — a DEAD
+        # t-string binding is now stated as a `Template`-valued term —
+        # but the bridge's vocabulary has not: `MojoExpr` is ProofLib's
+        # AST, and adding a Template constructor there invalidates every
+        # cached proof verdict, which is the ternary arm's own recorded
+        # reason for refusing rather than editing the library. So a
+        # function with a t-string binding keeps its bridge omitted,
+        # correctly, even when its model is complete.
+        raise NotImplementedError(
+            "eval_eq_mojo: `MojoExpr` has no Template form, so a t-string "
+            "literal cannot be stated in the AST model the bridge "
+            "cross-checks against; the bridge is omitted for this "
+            "function")
     return "MojoExpr.int 0"
 
 
@@ -4119,6 +4496,24 @@ def _ast_model_cannot_state(fn) -> str:
 
     if statements(getattr(fn, "body", None) or []):
         return "a conditional expression (`MojoExpr` has no conditional form)"
+    # A t-string literal ANYWHERE in the body: `_expr_ast` refuses it
+    # (`MojoExpr` has no Template form), and this probe is the bridge's
+    # gate — a refusal found HERE omits the bridge AND its `eval_eq_mojo`
+    # section together, while the same refusal found inside `_stmts_ast`
+    # at the `ast_def` build site escapes it as a build failure.  The
+    # model's side of a dead t-string binding is complete (its `Template`
+    # term is stated beside `<fn>_go`); the bridge's vocabulary is not,
+    # and that is a `lib/ProofLib.lean` change (a new `MojoExpr`
+    # constructor invalidates every cached proof verdict), not a probe
+    # change.  A binding the model DROPS (a dead one) is still rendered
+    # by `_stmts_ast`, which does not read the tag, so the probe asks
+    # about every t-string node, dead or not.
+    from formal import model as M
+    for node in M.iter_nodes(getattr(fn, "body", None) or []):
+        if M.is_tstring_literal(node):
+            return ("a t-string literal (`MojoExpr` has no Template form; "
+                    "the model states the binding as a `Template` term "
+                    "instead)")
     return ""
 
 
@@ -9990,6 +10385,23 @@ def _bl_is_same_image_call(words: dict, pc: int, func_entry: int,
     return tgt is not None and tgt != pc and func_entry <= tgt < end
 
 
+def _bl_is_bounded_stop_call(words: dict, pc: int, by_start: dict) -> bool:
+    """True when the `BL` at `pc` returns into a bounded stop: its fall-through
+    block is the straight-line `SYS_exit` tail, so the call never comes back.
+
+    ONE rule, read by `_unfollowable_calls` (which does not count such a `BL`
+    at all) and by `_callee_calls` (which must not count it as a call out of
+    the image when it judges a callee a straight-line leaf).  A second copy of
+    this test is a second answer: the leaf scan counted the trap arm's `BL`
+    while `_unfollowable_calls` skipped it, and `main -> helper (n*2)` was
+    refused as "calls OUT of the image" for a call the run never returns from.
+    `by_start` is the block partition of the walked range, keyed by start pc.
+    """
+    nxt = by_start.get(pc + 4)
+    return nxt is not None and _is_svc_exit(words, nxt["instrs"][-1],
+                                            frozenset(by_start))
+
+
 def _unfollowable_calls(code: bytes, base: int, func_entry: int,
                         func_end: int) -> list:
     """Every `BL` in `[func_entry, func_end)` the CFG walk cannot follow, in
@@ -10042,7 +10454,6 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         end = func_end
     blocks = _cfg_blocks(words, func_entry, end)
     by_start = {b["start"]: b for b in blocks}
-    leaders = frozenset(by_start)
     out = []
     for pc in sorted(p for p in words if func_entry <= p < end - 4):
         if _step_branch_index(words[pc]) != 15:       # 15 = BL
@@ -10050,8 +10461,7 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         tgt = _branch_target(words, pc)
         if tgt is None or tgt == func_entry:
             continue                                   # self-call: contracted
-        nxt = by_start.get(pc + 4)
-        if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
+        if _bl_is_bounded_stop_call(words, pc, by_start):
             continue                                   # bounded stop: no return
         # The kind is `_bl_is_same_image_call`'s answer -- the ONE rule for
         # "same image or not", which `_same_image_call_plan`'s again/outside
@@ -10078,6 +10488,27 @@ def _walk_range(words: dict, func_entry: int, func_end=None) -> int:
         return func_end
     rets = [pc for pc, w in words.items() if w == 0xd65f03c0 and pc >= func_entry]
     return max(rets) + 4 if rets else 0
+
+
+def _callee_calls(words: dict, callee: int, func_entry: int,
+                  end: int, by_start: dict) -> tuple:
+    """`(again, outside)`: the `BL`s in `[callee, end)` the walk must account
+    for, split by `_bl_is_same_image_call` -- `again` calls back into this
+    image (recursion), `outside` calls out of it.  A `BL` into a bounded stop
+    is not counted in either (`_bl_is_bounded_stop_call`: the run ends there,
+    and `_unfollowable_calls` does not count it either).  One split, read by
+    both of the plan's refusals, so the recursion refusal and the out-of-image
+    refusal cannot disagree about which `BL` is which.  `by_start` is the block
+    partition of `[func_entry, end)`, keyed by start pc."""
+    again, outside = [], []
+    for pc in sorted(words):
+        if not (callee <= pc < end) or _step_branch_index(words[pc]) != 15:
+            continue
+        if _bl_is_bounded_stop_call(words, pc, by_start):
+            continue
+        (again if _bl_is_same_image_call(words, pc, func_entry, end)
+         else outside).append(pc)
+    return again, outside
 
 
 def _same_image_call_plan(code: bytes, base: int, func_entry: int,
@@ -10119,6 +10550,25 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
     if not intra:
         return {}, ""
     where = ", ".join(f"{c['pc']:#x} -> {c['target']:#x}" for c in intra)
+    blocks = _cfg_blocks(words, func_entry, end)
+    by_start = {b["start"]: b for b in blocks}
+    starts = set(by_start)
+    # Recursion is decided BEFORE the duplicate-target check: a self-call makes
+    # its callee a target of two `BL`s (the caller's and its own), so the
+    # duplicate check would otherwise name the recursion "two call sites of
+    # one callee", a different defect than the one the callee has.  The
+    # recursive callee's own `BL` back into the image is the answer, read by
+    # `_callee_calls` -- the same split the inner scan below reads.
+    for c in intra:
+        again, _ = _callee_calls(words, c["target"], func_entry, end, by_start)
+        if again:
+            return None, (
+                f"the callee at {c['target']:#x} is not a straight-line leaf, "
+                f"because it calls back into this image at "
+                f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
+                f"not a return-address map: the frame bound and the fuel "
+                f"descent of the recursion contract would have to be re-proved "
+                f"for a second function")
     targets = [c["target"] for c in intra]
     if len(set(targets)) != len(targets):
         return None, (
@@ -10126,8 +10576,6 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             f"of them target the same callee: its blocks would be entered from "
             f"two call sites, so one return address does not serve them and the "
             f"block certificates cannot be told apart")
-    blocks = _cfg_blocks(words, func_entry, end)
-    starts = {b["start"] for b in blocks}
     plan = {}
     for c in intra:
         if not (func_entry <= c["target"] < end):
@@ -10139,41 +10587,20 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             return None, (
                 f"the callee's entry {c['target']:#x} is not a block start of the "
                 f"walk, so no certificate would exist for its first run")
-        inner = [pc for pc, w in words.items()
-                 if c["target"] <= pc < end and _step_branch_index(w) == 15]
-        if inner:
-            # Two different things, and the refusal must not call both of them
-            # RECURSION: a `BL` back into THIS IMAGE is a call the walk would have
-            # to follow again (and its frame bound and fuel descent with it), while
-            # a `BL` out of it is a call the model stops at — which is the
-            # halt-address family's own question, decided by `_unfollowable_calls`
-            # above. Saying "recursion" about a `printf` sends a reader after a
-            # program that has none.  The split reads `_bl_is_same_image_call`,
-            # the ONE rule: an UNLINKED `BL` (a `printf`, whose relocation the
-            # linker fills) targets a word outside the image, so it is an
-            # OUT-of-image call, not one back into this image.
-            again, outside = [], []
-            for pc in inner:
-                (again if _bl_is_same_image_call(words, pc, func_entry, end)
-                 else outside).append(pc)
-            what = []
-            if again:
-                what.append(
-                    f"it calls back into this image at "
-                    f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
-                    f"not a return-address map: the frame bound and the fuel "
-                    f"descent of the recursion contract would have to be re-proved "
-                    f"for a second function")
-            if outside:
-                what.append(
-                    f"it calls OUT of the image at "
-                    f"{', '.join(hex(p) for p in outside)}, so the run stops there "
-                    f"and the theorem becomes reachability of that call — which "
-                    f"the callee's own return address cannot also be, because the "
-                    f"two answers are about different terminals")
+        # A `BL` back into THIS IMAGE was refused as recursion above, so what
+        # is left here is a `BL` out of it: the call the model stops at, which
+        # is the halt-address family's own question, decided by
+        # `_unfollowable_calls`. Saying "recursion" about a `printf` sends a
+        # reader after a program that has none.
+        _, outside = _callee_calls(words, c["target"], func_entry, end, by_start)
+        if outside:
             return None, (
                 f"the callee at {c['target']:#x} is not a straight-line leaf, "
-                f"because " + "; and ".join(what))
+                f"because it calls OUT of the image at "
+                f"{', '.join(hex(p) for p in outside)}, so the run stops there "
+                f"and the theorem becomes reachability of that call — which "
+                f"the callee's own return address cannot also be, because the "
+                f"two answers are about different terminals")
         if not any(b["kind"] == "ret" and b["start"] < c["target"] for b in blocks):
             return None, (
                 f"the caller has no return of its own before {c['target']:#x}, so "
@@ -15406,6 +15833,241 @@ def _gen_strlen_post_extern(name, code, base, li, bl, tgt, s_call, n, addr, cont
     return "\n".join(L)
 
 
+def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
+                                     scope, func_entry, func_end):
+    """The per-program post-extern Template theorems, next to the strlen one.
+
+    For each `mojo_template_new` call site in the ENTRY function, this states
+    `<name>_post_extern_template_<k>`: GIVEN each `mojo_interpolation_new`
+    call that fills the site's array returned per its contract (the
+    `InterpolationNewReturns` hypothesis, at the state the machinery's own
+    `<name>_pre_<i>` definition pins), GIVEN the straight-line image code
+    between the calls ran (`arm64_exec_go_exit` hypotheses — image
+    instructions, which the model steps; a segment carrying any OTHER extern
+    call is skipped, because the model cannot step out of the image and the
+    chain would be a fiction), and GIVEN `mojo_template_new` returned per its
+    contract, THEN the returned word is a `TemplateAt` witness for
+    `<name>_template_<k>` — the model term `_gen_go` emitted beside
+    `<name>_go`.  The conclusion is the last hypothesis's own `res` field
+    read through the definition: no `sorry`, and no fabrication — every fact
+    about the callee is a named hypothesis in the shape `lib/Extern.lean`
+    states contracts.
+
+    The site-to-term mapping is by ORDER and gated three ways, because the
+    emitter publishes no link from a `BL` to the t-string that invented it:
+    the site count must equal the dead-binding count (a t-string built in a
+    branch, in a callee, or read rather than dead-bound has a constructor
+    site this plan does not term), each site's segment between the previous
+    `mojo_template_new` and it must be exactly its field-count many
+    `mojo_interpolation_new` calls, and every part text must be in the
+    image's intern table (`scope.str_addrs`).  A site that fails a gate is
+    skipped with a NOTE rather than mapped by guesswork — the generic extern
+    theorems still cover every call.
+
+    The two pointer arrays' frame addresses stay THEOREM BINDERS: they are
+    X29-relative frame storage whose offsets are the emitter's (`_emit_tstring`
+    reserves them in the blob area), and nothing publishes them, so the
+    theorem states the consequence for whatever addresses the call was handed
+    — which is the honest maximum without emitter surgery, and the contracts'
+    argument fields make the binders discharging-instantiable on the real
+    machine.
+    """
+    from formal import model as M
+    params = [p[0] for p in (fn.params or [])]
+    _, infos = _tstring_template_plan(fn, tc, scope,
+                                      env0=_model_entry_env(tc, params))
+    if not infos:
+        return ""
+    sites = [c for c in extern_calls
+             if c["sym"] == M.TSTRING_TEMPLATE_HELPER
+             and func_entry <= c["addr"] < func_end]
+    if len(sites) != len(infos):
+        return (
+            f"/- NO Template chains: {len(sites)} `mojo_template_new` call "
+            f"site(s) in the entry, but {len(infos)} DEAD top-level t-string "
+            f"binding(s) with `Template` terms.  The site-to-term mapping is "
+            f"not 1:1 — a t-string built in a branch, in a callee, or read "
+            f"rather than dead-bound has a constructor site this plan does "
+            f"not term — so no chain is emitted rather than one mapped by "
+            f"guesswork.  The generic extern theorems still cover every "
+            f"call. -/\n")
+    try:
+        words = {base + j: int.from_bytes(code[j:j + 4], "little")
+                 for j in range(0, len(code) - len(code) % 4, 4)}
+    except Exception:
+        words = {}
+    str_addrs = dict(getattr(scope, "str_addrs", None) or {})
+    out, notes = [], []
+    prev_idx = -1
+    for k, site in enumerate(sites):
+        j = _site_index(extern_calls, site)
+        seg = extern_calls[prev_idx + 1:j]
+        prev_idx = j
+        info = infos[k]
+        interps = info["interps"]
+        dirty = sorted({c["sym"] for c in seg
+                        if c["sym"] != M.TSTRING_INTERPOLATION_HELPER})
+        if dirty or len(seg) != len(interps):
+            notes.append(
+                f"/- NO Template chain for `{name}_template_{k}` "
+                f"(`{info['target']}`): the calls between the previous "
+                f"`mojo_template_new` and this site's are "
+                f"{[c['sym'] for c in seg]} — "
+                + (f"not all `mojo_interpolation_new` ({', '.join(dirty)} "
+                   f"also runs out of the image, and the model cannot step "
+                   f"that), so "
+                   if dirty else "not exactly the site's field count, so ")
+                + "the chain's segment would be a fiction.  Skipped, with "
+                  "the generic extern theorems covering the call. -/")
+            continue
+        addrs, missing = [], []
+        for p in interps:
+            ea = str_addrs.get(p["expr"])
+            sa = str_addrs.get(p["spec"])
+            if ea is None or sa is None:
+                missing.append(p["expr"] if ea is None else p["spec"])
+            addrs.append((ea, sa))
+        if missing:
+            miss = ", ".join(repr(m) for m in missing)
+            notes.append(
+                f"/- NO Template chain for `{name}_template_{k}`: the "
+                f"intern table has no address for {miss}, so the constructor "
+                f"call's argument register cannot be stated.  Skipped rather "
+                f"than fabricated. -/")
+            continue
+        out.append(_template_chain_text(
+            name, k, params, info, interps, addrs, seg, site, extern_calls,
+            words, base, code))
+    text = "\n\n".join(out)
+    if notes:
+        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
+    return text
+
+
+def _template_chain_text(name, k, params, info, interps, addrs, seg, site,
+                         extern_calls, words, base, code):
+    """One `<name>_post_extern_template_<k>` theorem's text.
+
+    The hypothesis chain: each interpolation call's contract at the state the
+    machinery pins (the first at the emitted `<name>_pre_<i>` definition,
+    each later one at the previous `arm64_exec_go_exit` step's result), one
+    stepping hypothesis per call into the next (`mojo_interpolation_new` or
+    the `mojo_template_new` site itself), then the template constructor's
+    contract at the state the last step lands on.  A field-less t-string has
+    no interpolation calls and no steps: its theorem is the template
+    contract alone at the site's own emitted pre-state.
+    """
+    def _tgt_of(bl):
+        try:
+            t = _branch_target(words, bl)
+        except Exception:
+            t = None
+        return t if t is not None else base + len(code)
+
+    def _interp_term(p):
+        return ("mojo_interpolation_new %s %s %s %s"
+                % (p["term"], _lean_string_lit(p["expr"]),
+                   _TSTRING_CONV_LEAN[p["conv"]], _lean_string_lit(p["spec"])))
+
+    binders = " ".join(f"({p} : UInt64)" for p in params)
+    app = " ".join(params)
+    m = len(interps)
+    # State binders: s_i<r> = each interp call's return state, s_p<r> = the
+    # stepped state at interp r's BL (r >= 1), s_mid = the state at the
+    # template site's BL, s_ret = the template call's return state.  A
+    # field-less t-string has no interp calls and no stepped state: the
+    # theorem's only state binder is the return.
+    st_binders = [f"s_i{r}" for r in range(m)]
+    st_binders += [f"s_p{r}" for r in range(1, m)]
+    if m:
+        st_binders += ["s_mid"]
+    st_binders += ["s_ret"]
+    L = []
+    L.append(
+        f"/-- Step: the machine's Template for `{name}`'s t-string binding "
+        f"`{info['target']}`, tied to the model term `{name}_template_{k}`.\n"
+        f"    The two constructors live outside the image, so this is "
+        f"conditional on\n"
+        f"    their contracts (`lib/Extern.lean`): GIVEN each "
+        f"`mojo_interpolation_new`\n"
+        f"    call returned the `InterpolationAt` record for the model's "
+        f"term, GIVEN the\n"
+        f"    straight-line image code between the calls ran (`hstep*` — "
+        f"image instructions,\n"
+        f"    which the model steps), and GIVEN `mojo_template_new` returned "
+        f"per its\n"
+        f"    contract, THEN the returned word is a `TemplateAt` witness for "
+        f"the model's\n"
+        f"    arguments.  The conclusion is the last hypothesis's own `res` "
+        f"field read\n"
+        f"    through the definition — no `sorry`.  The two pointer arrays' "
+        f"frame\n"
+        f"    addresses are binders: they are X29-relative frame storage "
+        f"whose offsets\n"
+        f"    are the emitter's, and the theorem states the consequence for "
+        f"whatever\n"
+        f"    addresses the call was handed. -/\n")
+    head = f"theorem {name}_post_extern_template_{k}"
+    if binders:
+        head += f" {binders}"
+    head += (f" (strs_addr interps_addr : Nat)\n"
+             f"    ({' '.join(st_binders)} : Arm64State)\n")
+    L.append(head)
+    for r, p in enumerate(interps):
+        ea, sa = addrs[r]
+        bl = seg[r]["addr"]
+        retpc = bl + 4
+        tgt = _tgt_of(bl)
+        if r == 0:
+            # The first interp call's pre-state: the machinery's own emitted
+            # definition for this very call site (the state at its `BL`).
+            i_first = _site_index(extern_calls, seg[r])
+            s = ("{ %s_pre_%d with x30 := UInt64.ofNat %d, pc := %d }"
+                 % (name, i_first, retpc, tgt))
+        else:
+            s = "{ s_p%d with x30 := UInt64.ofNat %d, pc := %d }" % (r, retpc, tgt)
+        L.append(
+            f"    (h_i{r} : InterpolationNewReturns\n"
+            f"      ({s} : Arm64State)\n"
+            f"      s_i{r} {p['term']} {ea} {sa}\n"
+            f"      ({_interp_term(p)}))")
+        nxt_bl = (seg[r + 1]["addr"] if r + 1 < m else site["addr"])
+        nxt = (f"s_p{r + 1}" if r + 1 < m else "s_mid")
+        L.append(
+            f"    (hstep{r} : arm64_exec_go_exit s_i{r} {name}_code "
+            f"{nxt_bl} 200000 = some {nxt})")
+    bl_T = site["addr"]
+    retpc_T = bl_T + 4
+    tgt_T = _tgt_of(bl_T)
+    if m == 0:
+        s_T = ("{ %s_pre_%d with x30 := UInt64.ofNat %d, pc := %d }"
+               % (name, _site_index(extern_calls, site), retpc_T, tgt_T))
+    else:
+        s_T = "{ s_mid with x30 := UInt64.ofNat %d, pc := %d }" % (retpc_T, tgt_T)
+    strs_lit = "[" + ", ".join(_lean_string_lit(s) for s in info["strings"]) + "]"
+    interps_lit = "[" + ", ".join(_interp_term(p) for p in interps) + "]"
+    L.append(
+        f"    (h_T : TemplateNewReturns\n"
+        f"      ({s_T} : Arm64State)\n"
+        f"      s_ret strs_addr interps_addr\n"
+        f"      {strs_lit} {interps_lit}) :\n"
+        f"    TemplateAt s_ret.mem s_ret.x0.toNat "
+        f"({name}_template_{k}{' ' + app if app else ''}) := by\n"
+        f"  exact h_T.res")
+    return "\n".join(L)
+
+
+def _site_index(extern_calls, call):
+    """The position of `call` in `extern_calls` — the index
+    `_gen_extern_test` named the emitted `<name>_pre_<i>` definition after,
+    so a chain's first hypothesis cites the state the machinery already
+    defines for this very call site.  Identity, not `==`: two entries that
+    compare equal would be two call sites, and the pre-def is per site."""
+    for i, c in enumerate(extern_calls):
+        if c is call:
+            return i
+    raise ValueError("template chain: call site not in the program's extern list")
+
 
 def _strlen_len_info(fn, scope, call_ast=None):
     """For a strlen/len call whose argument is a known string literal (direct
@@ -17011,6 +17673,34 @@ def generate_arm64_proof(prog, code, info) -> str:
         raise NotImplementedError(
             "externs declared but no call sites recorded (codegen gap): run test unsupported")
 
+    # The t-string Template chains, beside the extern machinery they hang
+    # off: one `<fn>_post_extern_template_<k>` per `mojo_template_new` call
+    # site in the ENTRY function, conditional on the constructor contracts
+    # in lib/Extern.lean.  The entry's range ends at the next FUNCTION's
+    # label above it — not at any label: `main_sf1_ok`-shaped labels sit
+    # INSIDE the entry's own code, and cutting there excluded the very call
+    # sites the chains are about (measured: a field-less t-string's single
+    # `mojo_template_new` BL landed past `main_sf1_ok` and the site count
+    # came out zero).  Function labels only, else the image end; the
+    # chain's own gates (count, segment, intern table) refuse anything they
+    # cannot state.
+    _fn_lbls = sorted(a for f in (prog.functions or [])
+                      for a in [info["labels"].get(f.name)]
+                      if isinstance(a, int))
+    _tpl_func_entry = info["labels"].get(func_name, base_addr)
+    _tpl_lbls = sorted(a for a in _fn_lbls if a > _tpl_func_entry)
+    _tpl_func_end = _tpl_lbls[0] if _tpl_lbls else base_addr + len(code)
+    _template_chains = ""
+    if extern_calls:
+        _template_chains = _gen_template_post_extern_chains(
+            func_name, code, base_addr, extern_calls, fn, tc, _vscope,
+            _tpl_func_entry, _tpl_func_end)
+    # The section, pre-spaced: empty for every program without a chain, so
+    # the generated file stays BYTE-IDENTICAL for them — the verdict cache
+    # is content-addressed, and "inert elsewhere" has to mean the bytes are
+    # the same bytes, not "the same theorems with two more blank lines".
+    _template_section = ("\n" + _template_chains + "\n") if _template_chains else ""
+
     # **The decode lemmas cover the EXECUTABLE region only, not the string
     # data.**  `_exec_code_limit` is that boundary and its docstring carries the
     # measurement: the whole `__TEXT` section has every interned string appended
@@ -17500,9 +18190,12 @@ def generate_arm64_proof(prog, code, info) -> str:
             + "\n\n".join(_narrow_lemmas) + "\n")
 
     # `Extern` also carries the generic walk lemmas a bounded loop contract
-    # composes (`runs_seq`, `mid_seq`, `subs_one_no_overflow`).
+    # composes (`runs_seq`, `mid_seq`, `subs_one_no_overflow`), and the
+    # Template constructor contracts (`TemplateNewReturns`,
+    # `InterpolationNewReturns`, `TemplateAt`) a t-string program's chain
+    # states its hypotheses over.
     _extern_imp = ("import Extern\n"
-                   if (_needs_extern_import
+                   if (_needs_extern_import or _template_chains
                        or "subs_one_no_overflow" in str(universal_section)) else "")
     return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}
@@ -17530,7 +18223,7 @@ set_option linter.unusedVariables false
 {code_defs}
 
 {run_test}
-
+{_template_section}
 /-- Per-instruction decode lemmas: each address decodes to the emitted word. -/
 {decode_lemmas}
 

@@ -5431,6 +5431,19 @@ def _compute_owned_free_candidates(fn, funcs: dict = None, structs: dict = None)
         # leak, unchanged) rather than raise through gen_func.
         return set()
 
+def _compute_str_accumulators(fn) -> set:
+    """The owned string accumulators of `fn` (ownership_destruct.analyze_str_
+    accumulators: a string local built up by `x = x + e` whose previous value
+    the reassignment may free), or an empty set if `fn` is not eligible. Same
+    fail-open contract as its siblings: an analysis error keeps today's leak
+    and never a free."""
+    if not _is_free_eligible_function(fn):
+        return set()
+    try:
+        return ownership_destruct.analyze_str_accumulators(fn)
+    except Exception:
+        return set()
+
 def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs: dict = None) -> set:
     """The locals of `fn` that are owned by a LOOP BODY rather than the whole
     function (ownership_destruct.analyze_scoped_locals), or an empty set if

@@ -1250,6 +1250,14 @@ def _count_name(node, name: str) -> int:
             return 1
         if '{' in node and name in node:
             return 1
+        # A comma-joined binding list (`var x, y = ...` stores the name as
+        # "x,y"; a tuple `for` target can be stored the same way). Without
+        # this, `x` was never counted as bound there, so a same-named second
+        # binding looked like the only one.
+        if ',' in node:
+            for piece in node.split(','):
+                if piece.strip() == name:
+                    return 1
         return 0
     n = 0
     if isinstance(node, (list, tuple)):
@@ -2217,6 +2225,104 @@ def _collect_key_views(node, name: str, keyvars: list) -> bool:
         if not _collect_key_views(getattr(node, f.name), name, keyvars):
             return False
     return True
+
+
+def _sacc_decl_value_ok(value) -> bool:
+    """A declaration may start a string accumulator from a plain string literal
+    or from `String(<plain string literal>)`, the two spellings a string local
+    is written with. Both are static text, which is why the declaration copies
+    the value to the heap (`mojo_str_own`) instead of aliasing it."""
+    if isinstance(value, N.CallExpr):
+        if not (isinstance(value.func, N.IdentExpr) and value.func.name == 'String'
+                and len(value.args) == 1 and not value.kwargs):
+            return False
+        value = value.args[0]
+    return (isinstance(value, N.StringLiteral) and not value.is_interpolated
+            and not value.is_bytes and not value.is_tstring)
+
+
+def _sacc_qualifies(fn: N.FunctionDef, name: str) -> bool:
+    """Whether `name`, declared by a top-level `var` of `fn`, is a string
+    accumulator: every mention of it in the whole body is one of the shapes
+    below, and there is at least one reassignment.
+
+      * the declaration itself (the only binding);
+      * `name = name + e`, where `e` does not mention `name`;
+      * an operand of a read-only binary operator (`+`, `==`, ...), which
+        returns a new value and keeps no reference to its operands;
+      * `return name`, which transfers the value to the caller;
+      * an argument of `len(...)` / `print(...)`, which keep nothing.
+
+    Counting is over-inclusive on purpose (`_count_name`): anything the walk
+    does not recognise, including a mention inside a nested `def`, a lambda,
+    an f-string, a `for` target or a `del`, makes the total exceed the
+    recognised count and disqualifies the name. Over-freeing is a use-after-
+    free, so the rule errs toward keeping a value alive."""
+    body = fn.body
+    total = _count_name(body, name)
+    decls = 0
+    accumulates = 0
+    sanctioned = 0
+    for node in _walk_names(body):
+        if isinstance(node, N.VarDecl):
+            if _count_name(node.name, name) > 0:
+                decls += 1
+                sanctioned += 1
+        elif isinstance(node, N.AssignStmt):
+            tgt = node.target
+            if isinstance(tgt, N.IdentExpr) and tgt.name == name:
+                v = node.value
+                if (not node.is_alias and isinstance(v, N.BinaryOp) and v.op == '+'
+                        and isinstance(v.left, N.IdentExpr) and v.left.name == name
+                        and _count_name(v.right, name) == 0):
+                    accumulates += 1
+                    # The target only; the left operand is counted as a read-
+                    # only operand of the `+` below.
+                    sanctioned += 1
+        elif isinstance(node, N.BinaryOp):
+            if node.op in _READ_ONLY_BINOPS:
+                for side in (node.left, node.right):
+                    if isinstance(side, N.IdentExpr) and side.name == name:
+                        sanctioned += 1
+        elif isinstance(node, N.ReturnStmt):
+            if isinstance(node.value, N.IdentExpr) and node.value.name == name:
+                sanctioned += 1
+        elif isinstance(node, N.CallExpr):
+            if isinstance(node.func, N.IdentExpr) and node.func.name in ('len', 'print'):
+                for arg in node.args:
+                    if isinstance(arg, N.IdentExpr) and arg.name == name:
+                        sanctioned += 1
+    return decls == 1 and accumulates >= 1 and total == sanctioned
+
+
+def analyze_str_accumulators(fn: N.FunctionDef) -> set:
+    """The local string names of `fn` that are OWNED ACCUMULATORS: a string
+    built up by reassignment (`out = out + ch` in a loop) that the function
+    owns outright, so each reassignment may free the value it replaces.
+
+    Only a top-level `var name = <string literal>` (or `String(<literal>)`)
+    declaration qualifies a name, and `_sacc_qualifies` decides the rest. The
+    declaration runs once, before any use, so the name is bound on every path
+    that reaches a use; parameters are excluded, as in `_scan_function`.
+
+    Codegen (emit_stmts / emit_infra) then keeps the invariant the free relies
+    on: the declaration copies its literal to the heap, and every later store
+    frees the previous value. A name in this set is never freed at function
+    exit: a `return name` hands it to the caller, and any other exit path
+    keeps today's leak, which is the safe direction."""
+    params = set()
+    for pname, _ in fn.params:
+        params.add(pname.lstrip('*'))
+    out = set()
+    for stmt in fn.body:
+        if not isinstance(stmt, N.VarDecl) or not isinstance(stmt.name, str):
+            continue
+        name = stmt.name
+        if name in params or not _sacc_decl_value_ok(stmt.value):
+            continue
+        if _sacc_qualifies(fn, name):
+            out.add(name)
+    return out
 
 
 def analyze_module(stmts: list):

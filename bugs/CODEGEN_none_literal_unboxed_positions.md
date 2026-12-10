@@ -78,7 +78,8 @@ None word is `mojo_box_none()` everywhere.
 
 - `boxed_capture_none_store` (`mojo/backend_gimple/emit_infra.py`, used from
   `emit_stmts.py`) boxes a literal None stored into a heap-boxed word cell —
-  landed for the nonlocal-optional raise (`bugs/CODEGEN_globals_subscript_store_new_module_global.md`).
+  landed for the nonlocal-optional raise (commit `d1dc1b738`, found while
+  fixing the `globals()` store bug whose doc is deleted with that fix).
   The mechanism to reuse; the positions this doc names do not reach it.
 - The deleted `CODEGEN_a_none_held_in_an_int64_local...` doc was the
   membership/needle shape (None in a set/dict needle read as int 0), fixed on

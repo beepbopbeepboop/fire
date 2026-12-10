@@ -1993,6 +1993,12 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
     # `not in gen.var_types`, and this adds no var_types entry).
     if name in gen._module_alias_names:
         return 'int64_t', gen._new_val('int64_t', '0')
+    # A module with a run-time `globals()[k] = v` store: a name that is
+    # neither bound in the module nor a local answers from the module's
+    # overflow namespace (CODEGEN_globals_subscript_store_new_module_global).
+    # Before the placeholder, which would have read such a name as 0.
+    if ginf.module_has_overflow_dict(gen):
+        return ginf.lower_module_overflow_read(gen, name)
     # Unknown identifier (compile-time param, undeclared external, etc.).
     # Emit a placeholder so GCC doesn't see an undeclared reference.
     t = gen._new_temp('int64_t')
@@ -4433,6 +4439,15 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         gen._word_mark_dyn(_ev)
         return 'int64_t', _ev
 
+    # `ex.args` of a name bound by `except ... as ex`: the args list the raise stored in
+    # the exception object's header (`mojo_exc_text_new`). The bound value is the text
+    # itself, so the receiver `ov` is passed through as the object pointer. Without this
+    # arm `.args` fell through to dynamic attribute dispatch on the `char *` and raised
+    # AttributeError.
+    if node.member == 'args' and gen._is_except_as_member_target(node.obj):
+        _av = gen._call_expr('MojoList *', 'mojo_exc_args', [('void *', ov)])
+        return 'MojoList *', _av
+
     # .value on char * (StringLiteral.value, kgen.string.value) → identity, the string itself
     if node.member == 'value' and gimple_ctypes.TypeLattice.is_cstr(ot):
         t = gen._new_val('char *', f"{ov}")
@@ -5359,7 +5374,17 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         # selecting the boxed 0 because `best` was read as a bare word).
         _rmaybox = (isinstance(_rq, str) and gimple_ctypes.TypeLattice.is_word(_rq)
                     and gen._word_may_be_box(_as_str(gen._quick_type(node.right) or '')))
-        if _mixed_word or _bytes_mix or _lmaybox:
+        # A word-typed and/or result is the SELECTED operand, and that operand
+        # may be a word whose kind only the runtime knows (a None box is a
+        # non-zero pointer). The left operand's truth is already asked from the
+        # runtime above, whether or not it is marked dyn, so the result must be
+        # asked the same way when the `if` / `while` tests it. Otherwise
+        # `if a and b:` with `a=None` (an A3 generator parameter, a plain
+        # int64_t local from `__mojo_gen_arg`) tested the box with a raw `!= 0`
+        # and took the true arm. CODEGEN_a3_generator_default_none_param_is_truthy.
+        _word_result = (gimple_ctypes.TypeLattice.is_word(res_type)
+                        and (_lword or _rword))
+        if _mixed_word or _bytes_mix or _lmaybox or _word_result:
             gen._word_mark_dyn(result)
         bb_short = gen._new_bb()
         bb_eval_right = gen._new_bb()

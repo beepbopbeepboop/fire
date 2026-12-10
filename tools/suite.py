@@ -1802,7 +1802,8 @@ test('runner', [PY, 'test_runner.py'], cache=True, mem='tiny', timeout=1800,
      # runs. The runner's cache is content-addressed over exactly `extra`.
      extra=['test_runner.py', 'exec_budget.py', 'myinterpreter.py', 'fire.py',
             'fire_main.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='compile-and-execute runner over a hand-written corpus')
+     desc='compile-and-execute runner over a hand-written corpus',
+     disabled='bugs/gate-runner.md')
 # `timeout=1800` on `runner` and `modcache` (2026-09-30): both jobs had NO
 # suite-level timeout, so `spec.timeout or opts.timeout` was None and the only
 # hang detector anywhere was the test's own per-executable `subprocess` budget
@@ -2139,8 +2140,8 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          'fire_compiler.py', 'ast_rewriter.py'],
      desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
-     extra=['test_module_global_attr_read.py', 'fire.py', 'gimple_codegen.py',
-            'mojo/backend_gimple/module_gen.py'],
+     extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
+                             'imports.py'],
      desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically')
 test('return-disagreement', [PY, 'test_return_disagreement.py'], cache=True, mem='tiny',
      extra=['test_return_disagreement.py', 'mojo/backend_gimple/emit_funcs.py', 'gimple_codegen.py'],

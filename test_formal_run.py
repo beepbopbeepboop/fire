@@ -2801,7 +2801,7 @@ CASES = [
      "    k = 7\n"
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
-     "refuse:a t-string literal", None),
+     "refuse:a Template value", None),
     # The GUARD, and it is the half that could have gone the other way: an
     # ordinary string that happens to CONTAIN braces and a quote is still an
     # ordinary string, and a rule that matched on text instead of on the prefix
@@ -2897,7 +2897,90 @@ CASES = [
      "    k = 7\n"
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
-     "refuse:its `{name}` is a TEMPLATE, which is `str.format`", None),
+     "refuse:a Template value", None),
+    # …and the t-string in VALUE position, bound to a name and printed
+    # through it — the shape the proof-model bug is about. The parser hands
+    # this one a `TstringLiteral` node, not the interpolated `StringLiteral`
+    # the refusal above asks about, so it used to BUILD and print the
+    # emitters' placeholder text `n={k}` on both architectures. The refusal
+    # is asked over the module (`refuse_interpolated_literals`), so the
+    # position cannot matter — which is what this row pins.
+    ("tstring_used_as_a_value_is_refused",
+     "def main(n):\n"
+     "    k = 7\n"
+     "    t = t\"n={k}\"\n"
+     "    printf(\"[%s]\\n\", t)\n"
+     "    return 0\n",
+     "refuse:a Template value", None),
+    # A field-less t-string is still a Template (zero interpolations), not
+    # the plain literal a field-less f-string folds into, so it is refused
+    # as TEXT too rather than folded — `fold_interpolated_literal` already
+    # declines it, and this row is the other half of that sentence.
+    ("tstring_with_no_field_is_still_a_template",
+     "def main(n):\n"
+     "    t = t\"hello\"\n"
+     "    printf(\"[%s]\\n\", t)\n"
+     "    return 0\n",
+     "refuse:a Template value", None),
+    # ── a t-string AS A VALUE builds a real Template ─────────────────────
+    #
+    # The rows above refuse a Template used AS TEXT (`%s` dereferences its
+    # operand, and a Template struct is not a `char *`). Used as a value it
+    # now BUILDS: both emitters evaluate each interpolation, call
+    # `mojo_interpolation_new`/`mojo_template_new` (linked into formal
+    # images from `runtime/fire_runtime.c`), and the word is the Template
+    # pointer. The field's side effect is the observable: `bump` runs, in
+    # order, and the Template is truthy. Before this, the pipeline refused
+    # every t-string in every position, in the value position with the
+    # placeholder-text miscompile behind it (see the bug doc's Status).
+    ("tstring_used_as_a_value_builds_and_evaluates_its_field",
+     "def bump(n):\n"
+     "    printf(\"b%d@@\", n)\n"
+     "    return n + 1\n"
+     "def main(n):\n"
+     "    t = t\"n={bump(n)}\"\n"
+     "    printf(\"[%d:%d]\", n, 1 if t else 0)\n"
+     "    return 0\n", 0, "b10@@[10:1]"),
+    # A field-less t-string builds too: a Template with zero interpolations,
+    # not the plain literal a field-less f-string folds into.
+    ("tstring_with_no_field_builds",
+     "def main(n):\n"
+     "    t = t\"hello\"\n"
+     "    printf(\"%d\", 1 if t else 0)\n"
+     "    return 0\n", 0, "1"),
+    # A number conversion of a Template reads its pointer as a number —
+    # refused by name, the way `%d` of a container is.
+    ("tstring_number_conversion_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", t)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    # Member/subscript/len on a Template have no lowering yet (the C struct
+    # fields are not a formal blob), and must REFUSE by name rather than
+    # read the struct's first word as a count or a `char *`.
+    ("tstring_member_access_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.strings[0])\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_len_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", len(t))\n"
+     "    return 0\n",
+     "refuse:Template", None),
+     # The same member read through the LITERAL itself, not a name: the
+     # literal-base refusal grouped `TstringLiteral` with `StringLiteral`
+     # and called `.strings` a bound string method. A Template's fields
+     # are real fields with no lowering yet — refused by name (as a
+     # Template), in the same words the bound-name row above gets.
+     ("tstring_literal_member_is_refused_as_a_template",
+     "def main(n):\n"
+     "    printf(\"[%s]\", (t\"n={n}\").strings)\n"
+     "    return 0\n",
+     "refuse:Template", None),
     # The advice is GONE, and this row is why: it was measured wrong, not
     # merely unhelpful. CPython's `print` puts a `sep` between its operands, so
     # "Print the parts as separate operands" on `f"n={n}"` with `n = 7` gives
@@ -26191,7 +26274,20 @@ def check_interpolated_literal_census(verbose=False):
                     continue      # a file this parser cannot read is a sweep fact
                 scanned += 1
                 for node in _TYPE_VALUE_MODEL.iter_nodes(stmts):
-                    if not _TYPE_VALUE_MODEL.is_interpolated_literal(node):
+                    # Both shapes of "a literal whose text is not its value":
+                    # the interpolated `StringLiteral` an f-string arrives
+                    # as, and the `TstringLiteral` node a t-string arrives
+                    # as. Asked only the first, this census counted zero
+                    # t-strings in a corpus holding 40 of them (in 23 stdlib
+                    # files) and the row below failed on a fact it could not
+                    # read — the same node-shape blind spot that let the
+                    # build refusal walk past every t-string (see
+                    # `model.strings.is_tstring_literal`). A TstringLiteral's
+                    # `.value` reconstructs its `t"""…"""` spelling, which
+                    # is what the segment reader and the `is_t` prefix test
+                    # below already parse.
+                    if not (_TYPE_VALUE_MODEL.is_interpolated_literal(node)
+                            or _TYPE_VALUE_MODEL.is_tstring_literal(node)):
                         continue
                     spelled = getattr(node, "value", "")
                     try:
