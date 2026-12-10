@@ -5444,6 +5444,30 @@ def _compute_str_accumulators(fn) -> set:
     except Exception:
         return set()
 
+def _compute_exc_free_names(fn) -> set:
+    """The handler-bound names of `fn` whose exception object may be freed at
+    the handler's fall-through exit (ownership_destruct.analyze_exc_bindings),
+    or an empty set if `fn` is not eligible. Same fail-open contract as its
+    siblings: an analysis error keeps today's leak and never a free."""
+    if not _is_free_eligible_function(fn):
+        return set()
+    try:
+        return ownership_destruct.analyze_exc_bindings(fn)
+    except Exception:
+        return set()
+
+def _compute_exc_free_bare(fn) -> set:
+    """The `id()`s of `fn`'s nameless handlers (bare `except:` / typed with
+    no `as`) whose exception object may be freed at fall-through
+    (ownership_destruct.analyze_bare_exc_handlers), or an empty set if `fn`
+    is not eligible. Same fail-open contract as its siblings."""
+    if not _is_free_eligible_function(fn):
+        return set()
+    try:
+        return ownership_destruct.analyze_bare_exc_handlers(fn)
+    except Exception:
+        return set()
+
 def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs: dict = None) -> set:
     """The locals of `fn` that are owned by a LOOP BODY rather than the whole
     function (ownership_destruct.analyze_scoped_locals), or an empty set if

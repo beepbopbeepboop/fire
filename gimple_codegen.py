@@ -3387,6 +3387,8 @@ class GimpleGen:
         self._literal_storage_ctype: str = ''
         self._scoped_free_candidates: set = set()
         self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
+        self._exc_free_names: set = set()  # handler binds whose exception may be freed at fall-through
+        self._exc_free_bare: set = set()  # id()s of nameless handlers likewise (analyze_bare_exc_handlers)
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
