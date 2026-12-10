@@ -811,6 +811,7 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._emit('.reg .u64 %q_src;')
         self._emit('.reg .u64 %q_dst;')
         self._emit('.reg .f32 %val;')
+        self._emit('.reg .u64 %shared_base;')
         self._emit('ld.param.u64 %S, [S];')
         self._emit('ld.param.u64 %q, [q];')
         self._emit('ld.param.u64 %o, [o];')
@@ -823,8 +824,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
         
         # Shared memory for q vector (max 4096 bytes = 1024 floats)
         self._emit('.shared .b8 q_s[4096];')
-        # Precompute shared memory base address using cvta.to.shared
-        self._emit('cvta.to.shared %shared_base, q_s;')
+        # Precompute shared memory base address
+        self._emit('mov.u64 %shared_base, q_s;')
         
         # Load q into shared memory (coalesced)
         self._emit('mov.u32 %tid, %lid;')
