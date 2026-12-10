@@ -5106,6 +5106,20 @@ UNREGISTERED = {
         'that x86-64 is a SUBSET of arm64 — the one divergence a per-backend '
         'test cannot see. Cheap (17.5 s, 0.1 GB measured) and green (4/4), so '
         'it wants registering rather than listing; the row is spelled out above.',
+    'test_formal_hoststatus_citations.py': 'The FAST half of the census\'s '
+        '`status docs cite hoststatus` property, imported from the census rather '
+        'than copied: the rule on synthetic sources (so a broken regex, or an '
+        'exemption reinstated for a module that no longer needs one, is red in '
+        '0.015 s instead of after 32 builds) and on the real `formal/hostmods` '
+        'corpus, including the two modules whose uncited status wording was the '
+        'rule\'s first real red. 12 cases, NO build, NO Lean, 0.015 s measured '
+        '2026-12-10 — cheap by CLAUDE.md\'s cost rule, so it wants REGISTERING '
+        'rather than this excuse; it is listed because this branch\'s task says '
+        'not to touch the registry. Exact next step: test(\'formal-hoststatus-'
+        'citations\', [PY, \'test_formal_hoststatus_citations.py\'], mem=\'tiny\', '
+        'extra=[\'test_formal_hoststatus_citations.py\', '
+        '\'test_formal_hostmods_census.py\', \'formal/hostmods\'], desc=...) in '
+        '`check` beside the census row, whenever that row lands.',
 
     # ── the encoders, differentially, against the platform assembler ──
     'test_arm64_emission.py': 'A hand count that the new arm64 instructions '
