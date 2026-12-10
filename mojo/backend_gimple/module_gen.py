@@ -5749,15 +5749,73 @@ def _subst_ident_tree(node, mapping: dict):
 _GMI_NONCALLABLE_DECORATOR_RET = frozenset({'int64_t', 'double', '_Bool', 'char *'})
 
 
-def _gmi_decorator_head(dec):
-    """The name a decorator resolves to, or None when it is not a bare-name or
-    factory-call spelling. `@deco` is stored as the bare string `"deco"`;
-    `@deco(x)` as a CallExpr whose callee is the IdentExpr `deco`."""
+def _gmi_name_path(expr):
+    """The dotted-name parts an IdentExpr/MemberExpr chain spells, or None.
+
+    `mod.twice` is `MemberExpr(IdentExpr('mod'), 'twice')` and answers
+    `['mod', 'twice']`; a bare `twice` answers `['twice']`; anything that is
+    not a plain attribute chain (`mod[0].deco`, `get_mod().deco`) answers
+    None, because no name-keyed table can answer for it."""
+    _parts = []
+    while isinstance(expr, MemberExpr):
+        _member = _as_str(expr.member)
+        if not _member:
+            return None
+        _parts.append(_member)
+        expr = expr.obj
+    if not isinstance(expr, IdentExpr):
+        return None
+    _root = _as_str(expr.name)
+    if not _root:
+        return None
+    _parts.append(_root)
+    _parts.reverse()
+    return _parts
+
+
+def _gmi_decorator_path(dec):
+    """The dotted-name parts a decorator spelling resolves to, or None.
+
+    `@deco` is stored as the bare string `"deco"` and `@mod.deco` as the bare
+    string `"mod.deco"`; `@deco(x)` as a CallExpr whose callee is the
+    IdentExpr `deco`, and `@mod.deco(x)` as a CallExpr over a MemberExpr."""
     if isinstance(dec, str):
-        return dec
-    if isinstance(dec, CallExpr) and isinstance(dec.func, IdentExpr):
-        return dec.func.name
+        _parts = [p for p in dec.split('.') if p]
+        return _parts or None
+    if isinstance(dec, CallExpr):
+        return _gmi_name_path(dec.func)
     return None
+
+
+def _gmi_decorator_head(dec):
+    """The name a decorator resolves to, or None when it is not a bare-name,
+    dotted-name or factory-call spelling. For a dotted decorator the answer is
+    the dotted name (`@mod.deco` -> `"mod.deco"`), which is what the
+    same-module scope lookup needs to MISS: a local `deco` is not `mod.deco`."""
+    _parts = _gmi_decorator_path(dec)
+    return '.'.join(_parts) if _parts else None
+
+
+def _gmi_decorator_root(dec):
+    """The first component of the decorator's dotted name (`mod` for
+    `@mod.deco`), or None. It is the name the import statement binds."""
+    _parts = _gmi_decorator_path(dec)
+    return _parts[0] if _parts else None
+
+
+def _gmi_name_expr(dotted: str, line: int, col: int):
+    """The IdentExpr/MemberExpr `dotted` spells: `mod.twice` ->
+    `MemberExpr(IdentExpr('mod'), 'twice')`.
+
+    A dotted decorator is stored as the bare STRING `"mod.deco"`, so the
+    rebinding statement has to rebuild the attribute access; an
+    `IdentExpr("mod.deco")` would name a local variable with a dot in it and
+    lower to an unresolved symbol."""
+    _parts = [p for p in dotted.split('.') if p]
+    _node = IdentExpr(_parts[0], line=line, col=col)
+    for _p in _parts[1:]:
+        _node = MemberExpr(obj=_node, member=_p, line=line, col=col)
+    return _node
 
 
 def _gmh_attr_only_identity_param(fn) -> str:
@@ -5917,7 +5975,8 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
 
 
 def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
-    _head = _gmi_decorator_head(dec)
+    _parts = _gmi_decorator_path(dec)
+    _head = '.'.join(_parts) if _parts else None
     if _head is None or _head == def_name:
         return False
     _ANNOTATION_DECORATORS = frozenset({
@@ -5930,7 +5989,16 @@ def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
         return False
     if _head in scope:
         return True
-    if _head in getattr(gen, '_gmi_imported_names', set()):
+    _imported = getattr(gen, '_gmi_imported_names', set())
+    if _head in _imported:
+        return True
+    # `@mod.deco` — a decorator reached THROUGH an imported module. `deco` is
+    # not a name this module imported, but `mod` is, and the decoration is a
+    # module-qualified call `mod.deco(f)`, which the call machinery already
+    # resolves for any other `mod.deco(...)` call site. Before this, the dotted
+    # spelling was not rebindable and the decorator was silently left on the
+    # def, so the binary called the UNDECORATED function.
+    if len(_parts) > 1 and _parts[0] in _imported:
         return True
     return False
 
@@ -6081,12 +6149,12 @@ def _gmi_rebind_stmt(self, s, scope: dict, at_module: bool) -> list:
         # Innermost-first: `@a @b def f` is `f = a(b(f_undecorated))`.
         _rb_value = IdentExpr(_rb_head.name, line=s.line, col=s.col)
         for _rb_dec in reversed(_rb_applied):
-            _rb_callee = IdentExpr(_rb_dec, line=s.line, col=s.col) if isinstance(_rb_dec, str) else _rb_dec
+            _rb_callee = _gmi_name_expr(_rb_dec, s.line, s.col) if isinstance(_rb_dec, str) else _rb_dec
             _rb_value = CallExpr(func=_rb_callee, args=[_rb_value], line=s.line, col=s.col)
         # Imported decorators return closures typed as MojoBoundMethod *;
         # store the result as the int64_t function value the global holds.
         _rb_imported_applied = any(
-            (d if isinstance(d, str) else _gmi_decorator_head(d)) in getattr(self, '_gmi_imported_names', set())
+            _gmi_decorator_root(d) in getattr(self, '_gmi_imported_names', set())
             for d in _rb_applied)
         if _rb_imported_applied:
             _rb_value = gimple_ctypes.CastExpr('int64_t', _rb_value, line=s.line, col=s.col)
@@ -18556,11 +18624,31 @@ def gen_module_impl(self, stmts: list):
                 _al = _na[1] if isinstance(_na, (tuple, list)) and len(_na) > 1 else None
                 _imported_names.add(_al if _al else _nm)
         elif isinstance(_s, ImportStmt):
-            _al = _s.alias
-            _imported_names.add(_al if _al else _s.module.split('.')[-1])
-            if _s.extra:
-                for _em, _ea in _s.extra:
-                    _imported_names.add(_ea if _ea else _em.split('.')[-1])
+            # The name `import a.b` binds is the TOP-LEVEL PACKAGE `a` (Python's
+            # rule, and the same first component `_emit_imported_global_
+            # accessors` registers a dotted module's members under). Recording
+            # the LAST component made a dotted decorator `@a.b.deco`
+            # unrecognizable, so it was left on the `def` and the binary called
+            # the UNDECORATED function.
+            #
+            # The bound names come from the shared `_import_local_names`
+            # (alias-or-module per target, read off the node directly) rather
+            # than by unpacking `_import_targets(_s)`: on the self-hosted path
+            # an unpacked tuple's None alias slot boxes to a stray pointer, so
+            # `alias if alias else ...` picks garbage and the bound name is
+            # lost (the failure `_import_local_names`'s docstring records).
+            # That helper answers the full dotted module for an unaliased
+            # `import a.b`, so take its first component here -- built
+            # character by character, not sliced or split: a sliced string's
+            # hash is corrupted on the self-hosted path (`_fi_name`'s lesson),
+            # and these names are only ever used as set members.
+            for _im_name in gimple_ctypes._import_local_names(_s):
+                _im_dot = _im_name.find('.')
+                _im_bound = ''
+                for _ci in range(_im_dot if _im_dot >= 0 else len(_im_name)):
+                    _im_bound += _im_name[_ci]
+                if _im_bound:
+                    _imported_names.add(_im_bound)
     self._gmi_imported_names = _imported_names
     # Two `from M import X` of one name from different modules is an error at
     # module scope too (modular's import_ambiguous). Raised before anything is
