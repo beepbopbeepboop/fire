@@ -85,7 +85,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_libc_symbol_group_binding_opens_rpath_names.md` | **unclaimed** | FORMAL libc-symbol test: group_binding opens an `@rpath/` install name as a file |
 | `bugs/FORMAL_macho_emitter_rpath_literal_at_rpath.md` | **unclaimed** | FORMAL linker: LC_RPATH is written as the literal string `@rpath`, which names no directory |
 | `bugs/FORMAL_macho_load_routines_64_cmd_size.md` | **unclaimed** | FORMAL mach-O: the executable's LC_ROUTINES_64 load command has the wrong command id and size |
-| `bugs/FORMAL_x86_64_dylib_initializer_offset_from_mach_header.md` | **unclaimed** | FORMAL x86-64 dylib: a module body's initializer offset is measured from the wrong base |
 | `bugs/FORMAL_x86_64_extern_executable_overlapping_segments.md` | **unclaimed** | FORMAL x86-64 extern executable: __DATA and __LINKEDIT claim the same file bytes |
 
 ### `formal/x86_64_proof_gen` — 1 document, 1 claimed
