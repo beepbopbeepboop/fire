@@ -44,7 +44,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_conditional_call_after_a_merge_is_falsely_refused.md` | `formal-conditional-call-after-a-merge [me]` | a call after an `if`/`else` MERGE is refused as "behind a CONDITIONAL" |
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` | `bug-mid-formal-eval-eq-mojo-bridge-red-o-2` | FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg` |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` | `bug-mid-formal-eval-eq-mojo-bridge-red-o-2` | FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg` |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head.md` | **unclaimed** | `test_formal_eval_eq_mojo_bridge.py` is red on head (5 failures) |
