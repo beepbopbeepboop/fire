@@ -4433,6 +4433,15 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         gen._word_mark_dyn(_ev)
         return 'int64_t', _ev
 
+    # `ex.args` of a name bound by `except ... as ex`: the args list the raise stored in
+    # the exception object's header (`mojo_exc_text_new`). The bound value is the text
+    # itself, so the receiver `ov` is passed through as the object pointer. Without this
+    # arm `.args` fell through to dynamic attribute dispatch on the `char *` and raised
+    # AttributeError.
+    if node.member == 'args' and gen._is_except_as_member_target(node.obj):
+        _av = gen._call_expr('MojoList *', 'mojo_exc_args', [('void *', ov)])
+        return 'MojoList *', _av
+
     # .value on char * (StringLiteral.value, kgen.string.value) → identity, the string itself
     if node.member == 'value' and gimple_ctypes.TypeLattice.is_cstr(ot):
         t = gen._new_val('char *', f"{ov}")

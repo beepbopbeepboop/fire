@@ -16939,6 +16939,7 @@ def main():
                   test_caught_exception_prints_its_message,
                   test_except_around_builtin_errors_matches_cpython,
                   test_empty_message_exception_str_repr_is_empty_string,
+                  test_except_as_args_matches_cpython,
                   test_raise_call_message_matches_cpython,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
@@ -19703,6 +19704,54 @@ def main():
     print(not r)
     print(bool(""))
     print(bool("0"))
+main()
+""")
+
+
+def test_except_as_args_matches_cpython():
+    """`e.args` on a handler-bound exception (`except ValueError as e`) must
+    recover the args list the raise stored, as CPython does. It used to fall
+    through to the generic dynamic attribute dispatch on the bound `char *`
+    and raise AttributeError (`e.value` had a dedicated arm; `.args` did not).
+    Covers a literal-fed raise, a call-fed raise, and a runtime-raised error
+    (no args header on its text: `int("x")`, and a message-less StopIteration,
+    whose args are `()`). The shapes read are an element and the length; the
+    whole-list repr is a separate gap (args prints as a list, not a tuple)."""
+    test_gimple_matches_cpython("gimple_except_as_args", """\
+def make_msg():
+    return "from" + "call"
+
+def literal_fed():
+    try:
+        raise ValueError("littext")
+    except ValueError as e:
+        print(e.args[0])
+        print(len(e.args))
+
+def call_fed():
+    try:
+        raise ValueError(make_msg())
+    except ValueError as e:
+        print(e.args[0])
+        print(len(e.args))
+
+def runtime_raised():
+    try:
+        int("x")
+    except ValueError as e:
+        print(len(e.args))
+
+def message_less():
+    try:
+        raise StopIteration
+    except StopIteration as e:
+        print(len(e.args))
+
+def main():
+    literal_fed()
+    call_fed()
+    runtime_raised()
+    message_less()
 main()
 """)
 
