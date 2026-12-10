@@ -444,13 +444,17 @@ class TrieNode:
         self.edge_paths: dict[str, object] = {} # str key -> path (list of field names), to re-check against a term
         self.gpath: dict[str, object] = {}      # '.'-joined path -> path, one entry per DISTINCT path of this node's edges
         self.wild = None     # TrieNode, if any rule has a wildcard at this position
+        # Whether `wild` is set. `wild is None` is NOT usable self-hosted: the field holds an erased None
+        # word that the compiled `is None` test never matches, so build_trie never allocated the wildcard
+        # child and walked into the None box (the startup crash in _list_raw_push).
+        self.has_wild = False
         self.rules = []
         # Root only, set by build_trie: True when every edge is a node-TYPE test on the term itself
         # (`|TYPE:<code>`) and there is no wildcard and no rule at the root, so a term whose type
         # code is not in `type_codes` can match nothing and candidate_rules may answer without
         # building a discriminator for it.
         self.type_only = False
-        self.type_codes: list[int] = []
+        self.type_codes = []
 
 
 def _path_str(path):
@@ -613,8 +617,9 @@ def build_trie(rules: list):
             kind = _as_str(discs[_di][1])
             value = _as_str(discs[_di][2])
             if kind == 'WILD':
-                if node.wild is None:
+                if not node.has_wild:
                     node.wild = TrieNode()
+                    node.has_wild = True
                 node = node.wild
             else:
                 # Inlined `_edge_key`/`_token_str`, not a call: passing
@@ -644,11 +649,14 @@ def build_trie(rules: list):
                     node.edge_paths[key] = path
                 node = node.edges[key]
         node.rules.append(rule)
-    _only = root.wild is None and len(root.rules) == 0 and len(root.edges) > 0
-    _codes: list[int] = []
+    _only = (not root.has_wild) and len(root.rules) == 0 and len(root.edges) > 0
+    # Untyped list and `_as_str` keys: a typed `list[int]` local plus a raw dict-key iteration crashes
+    # in `_list_raw_push` once self-hosted (every program died at startup in this loop).
+    _codes = []
     for _ek in root.edges:
-        if _ek.startswith('|TYPE:'):
-            _codes.append(int(_ek[6:]))
+        _eks = _as_str(_ek)
+        if _eks.startswith('|TYPE:'):
+            _codes.append(int(_eks[6:]))
         else:
             _only = False
     root.type_only = _only
@@ -721,7 +729,7 @@ def candidate_rules(term, trie):
                         nxt.append(child)
                         if len(child.rules) > 0:
                             found = found + child.rules
-            if node.wild is not None:
+            if node.has_wild:
                 nxt.append(node.wild)
                 if len(node.wild.rules) > 0:
                     found = found + node.wild.rules
@@ -735,7 +743,12 @@ _MAX_REWRITES_PER_NODE = 4
 
 
 def try_rewrite(term, trie):
-    """Return a replacement node if some rule fully matches `term`, else None."""
+    """Return a replacement node if some rule fully matches `term`, else `term` ITSELF.
+
+    "No rule applies" is `term`, not None: the one caller tests `replacement is node`, which
+    holds on a pointer in the compiled compiler, whereas `replacement is None` never matched the
+    erased None word there, so a module-level `v = 7` had its literal replaced by the None box
+    (`TODO: unknown expr NoneType`, `_root_globals.v = 0`)."""
     for rule in candidate_rules(term, trie):
         bindings = match_pattern(rule.pattern, term, {})
         if bindings is None:
@@ -743,7 +756,7 @@ def try_rewrite(term, trie):
         if not rule.guard(bindings):
             continue
         return rule.build(bindings)
-    return None
+    return term
 
 
 def _rewrite_assign_stmt(node, trie):
@@ -797,7 +810,7 @@ def _rewrite_node(node, trie):
     count = 0
     while count < _MAX_REWRITES_PER_NODE:
         replacement = try_rewrite(node, trie)
-        if replacement is None or replacement is node:
+        if replacement is node:
             break
         node = replacement
         if not dataclasses.is_dataclass(node):

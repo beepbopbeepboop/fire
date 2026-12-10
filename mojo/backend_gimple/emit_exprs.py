@@ -5589,11 +5589,11 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     # Scoped tightly (plain char* slice target, no step, other operand a
     # plain char*) so it only ever fires for the shape it was measured
     # against, not a broad speculative rewrite of slice comparisons.
-    if node.op in ('==', '!=') and isinstance(node.left, gimple_ctypes.SliceExpr) and node.left.step is None:
+    if node.op in ('==', '!=') and isinstance(node.left, gimple_ctypes.SliceExpr) and not node.left.step:
         fast = gen._try_lower_slice_region_eq(node.left, node.right, negate=(node.op == '!='))
         if fast is not None:
             return fast
-    if node.op in ('==', '!=') and isinstance(node.right, gimple_ctypes.SliceExpr) and node.right.step is None:
+    if node.op in ('==', '!=') and isinstance(node.right, gimple_ctypes.SliceExpr) and not node.right.step:
         fast = gen._try_lower_slice_region_eq(node.right, node.left, negate=(node.op == '!='))
         if fast is not None:
             return fast
@@ -6230,8 +6230,14 @@ def _const_int_fold_text(gen, node) -> str:
     _digits = _t[1:] if _t.startswith('-') else _t
     if _digits == '' or not _digits.isdigit():
         return ''
-    _n = int(_t)
-    if not (-0x8000000000000000 <= _n <= 0x7FFFFFFFFFFFFFFF):
+    # Range-check the DECIMAL TEXT, never `int(_t)`: in the compiled path the
+    # text of a big value (2 ** 100) round-trips through int() as a 64-bit
+    # wrap (to 0 here), which passed the bound and emitted the unbounded
+    # literal as a native `1267650600228229401496703205376LL`, so
+    # `(2 ** 100) & 255` was computed as native C (min/big_int_bitwise).
+    # Equal-length digit strings compare in numeric order, so this is exact.
+    _lim = '9223372036854775808' if _t.startswith('-') else '9223372036854775807'
+    if len(_digits) > 19 or (len(_digits) == 19 and _digits > _lim):
         return ''
     return _t
 
@@ -12092,11 +12098,28 @@ def refs_only_locals(gen) -> set:
             _globals = getattr(gen, '_global_var_types', None) or {}
             _params = ginf.cur_func_param_set(gen)
             for _nm in classes:
-                _ks = classes[_nm]
+                # `_as_set`: `classes` is a dict of sets, but the compiled
+                # dict read erases the value to int64_t, so `_ks <= {...}`
+                # raised "'<=' not supported between 'int' and 'set'" for
+                # every plain int local read (`m = n; print(m)`), which
+                # silently turned f"{n}" into the literal text "{n}".
+                _ks = _as_set(classes[_nm])
                 if (_nm in bad or _nm in annotated or _nm in _globals
                         or _nm in _params):
                     continue
-                if _ks and _ks <= {'none', 'refs'}:
+                # Every kind in the set is 'none' or 'refs' -- spelled as a
+                # loop, not `_ks <= {...}`: the self-hosted compiler lowers
+                # the set-subset `<=` on an untyped dict value as an ordering
+                # compare of an int word against a set, which raises (caught
+                # by the f-string interpolation try, so `f"{v}"` came out as
+                # the literal text "{v}"). Same spelling as infra_infer's
+                # `_kinds_within`.
+                _all_refs = bool(_ks)
+                for _kk in _ks:
+                    if _as_str(_kk) not in ('none', 'refs'):
+                        _all_refs = False
+                        break
+                if _all_refs:
                     out.add(_nm)
     gen._refs_only_names = out
     return out
@@ -12505,10 +12528,10 @@ def _lower_dict_literal(gen, node: gimple_ctypes.DictExpr) -> tuple[str, str]:
         # raised this on every input including an empty file and wrote a
         # 0-byte `.ci` at exit 0 — `test_selfhost.py`'s
         # `run_produced_binary` red with no gcc error anywhere.
-        _spread = gimple_exprtypes._dict_literal_spread_operand(key_expr)
-        if _spread is None:
+        if not gimple_exprtypes._is_dict_spread_pair(key_expr):
             _emit_dict_pair_store(gen, t, key_expr, val_expr)
             continue
+        _spread = gimple_exprtypes._dict_literal_spread_operand(key_expr)
         # `mojo_dict_update` re-inserts each live pair under its own
         # keykind/kind, which is what keeps a spread's contents addressable by
         # the same reads a literal store would have made them (the same

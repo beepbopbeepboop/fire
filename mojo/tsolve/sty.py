@@ -53,6 +53,18 @@ def _kind_of(a: STy) -> str:
     return a.kind
 
 
+def same_key(a: STy, b: STy) -> bool:
+    """Do two STy values spell the same type? A TEXT compare, not an identity compare: a scalar's key
+    is an interned string, but a list/dict/tuple key is built fresh on every join, and the compiled
+    compiler compared the two `char *` results of `_key_of(..) != _key_of(..)` by ADDRESS, so a
+    list-typed variable in a cycle never reached a fixpoint (`tsolve: no fixpoint`)."""
+    ka = a.key
+    kb = b.key
+    if len(ka) != len(kb):
+        return False
+    return ka == kb
+
+
 def _arg_key(args: list, i: int) -> str:
     # `.key` through a PARAMETER typed STy is a direct field read. On an untyped list element, and
     # on a local annotated `a: STy = args[i]` (which stays int64_t), the compiled compiler went

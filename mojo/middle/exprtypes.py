@@ -2295,6 +2295,23 @@ def _dict_literal_spread_operand(key_expr):
     return None
 
 
+def _is_dict_spread_pair(key_expr) -> bool:
+    """True when a dict-literal pair is a `**spread` pair.
+
+    The DECISION half of `_dict_literal_spread_operand`, as a real bool. The
+    operand helper returns None for an ordinary pair, and `is None` / `is not
+    None` on that return is not reliable on the self-hosted path: the erased
+    None comes back as the word 0 and tests the wrong way, so every ordinary
+    `{k: v}` pair was skipped as a spread (dict value types were never
+    sampled, and `{"a": "x"}` lowered to an empty dict plus a bogus
+    `mojo_dict_update(d, NULL)` -- `containers/22_dict_setdefault_update.py`).
+    Callers that only need the yes/no ask this instead.
+    """
+    if isinstance(key_expr, UnaryOp) and key_expr.op == '**':
+        return True
+    return False
+
+
 def dict_value_kind(gen, node):
     """The kind a dict VALUE node stores under, or None when the node does not say.
 
@@ -2377,7 +2394,7 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
     it recorded `int64_t` for a dict whose real values are strings.
     """
     for _pair in (pairs or ()):
-        if _dict_literal_spread_operand(_pair[0]) is not None:
+        if _is_dict_spread_pair(_pair[0]):
             continue
         _vt = _elem_name(gen._quick_type(_pair[1]))
         if _vt in _FLOAT_TYPES:
@@ -2422,7 +2439,7 @@ def dict_literal_val_ctype(gen, pairs) -> str:
     kind = None
     saw_none = False
     for _pair in (pairs or ()):
-        if _dict_literal_spread_operand(_pair[0]) is not None:
+        if _is_dict_spread_pair(_pair[0]):
             continue
         _vk = dict_value_kind(gen, _pair[1])
         if _vk == 'none':

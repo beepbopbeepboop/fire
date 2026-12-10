@@ -3732,7 +3732,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _rhs_b = gen._rt_call('MojoBytes *', 'mojo_bytes_from_list', [f"{v}"])
             else:
                 _rhs_b = gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(vtype, v))
-            if stgt.step is None:
+            if not stgt.step:
                 start_v, stop_v = gen._lower_slice_bounds(stgt)
                 gen._rt_void('mojo_bytearray_splice', [f"{obj_v}", f"{start_v}", f"{stop_v}", f"{_rhs_b}"])
                 return
@@ -3744,7 +3744,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # Python too (splices in the dict's keys) — DESIGN.html R1/R5,
         # shares _materialize_as_list with the tuple/list-unpack targets.
         rhs = gen._materialize_as_list(vtype, v)
-        if stgt.step is None:
+        if not stgt.step:
             # `x[:] = y` / `x[a:b] = y` — a real element-shifting splice
             # (delete [start:stop), insert y's elements at start, grow or
             # shrink). Shares `_lower_slice_bounds` (and thus the exact
@@ -3770,13 +3770,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # matters for the sign of `k` (Python's slice.indices rules).
             step_t, step_v = gen.lower_expr(stgt.step)
             step64 = gen._to_int64(step_t, step_v)
-            if stgt.start is not None:
+            if stgt.start:
                 st_t, st_v = gen.lower_expr(stgt.start)
                 start64 = gen._to_int64(st_t, st_v)
                 has_start = '1'
             else:
                 start64, has_start = '0', '0'
-            if stgt.stop is not None:
+            if stgt.stop:
                 sp_t, sp_v = gen.lower_expr(stgt.stop)
                 stop64 = gen._to_int64(sp_t, sp_v)
                 has_stop = '1'
@@ -8465,7 +8465,7 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     gen._emit_label(bb_ok)
 
 
-def _gen_stmt_TryStmt(gen, node):
+def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
     # See _reset_func's own comment on `_func_used_setjmp` -- this
     # function's body is about to emit a real `setjmp`, so whichever
     # enclosing `__GIMPLE`-tagged emitter (_gen_struct_method /
@@ -8705,13 +8705,19 @@ def _gen_stmt_TryStmt(gen, node):
             # OR the equality check across every known descendant's tag,
             # not just the handler's own type.
             handler_name = gen._handler_exc_name(h)
-            descendant_names = set()
+            # A list with explicit de-duplication, not `set()` + `|=` + `sorted(set)`: the compiled
+            # compiler lowered that empty set to a NULL and `sorted` segfaulted in `mojo_set_sorted`
+            # for every typed `except` handler.
+            descendant_list = []
             for _hn in gen._handler_exc_all_names(h):
-                descendant_names |= gen._exc_descendants.get(_hn, {_hn})
-            if len(descendant_names) == 0:
-                descendant_names = {handler_name}
+                for _dn in gen._exc_descendants.get(_hn, [_hn]):
+                    _dn = _as_str(_dn)
+                    if _dn not in descendant_list:
+                        descendant_list.append(_dn)
+            if len(descendant_list) == 0:
+                descendant_list.append(_as_str(handler_name))
             is_match = None
-            for dname in sorted(descendant_names):
+            for dname in sorted(descendant_list):
                 tid = gen._exc_type_id(dname)
                 tid_t = gen._new_temp('int64_t')
                 gen._cast_into(tid_t, 'int64_t', f"{tid}")
