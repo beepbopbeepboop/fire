@@ -104,7 +104,8 @@ specs, lemmas, and any Template value on the machine.
 Not done (the real fix, in order):
 1. Formal codegen (arm64 AND x86_64) must build a Template object for a
    `TstringLiteral` instead of interning the placeholder text. Needs the runtime
-   struct/constructor from `bugs/RUNTIME_PEP750_Template_Interpolation.md`.
+   struct/constructor (the runtime's `Template` / `Interpolation` objects and
+   the `mojo_template_new` / `mojo_interpolation_new` entry points).
 2. Proof model: model that Template value (a term over `Template.mk strings
    interps`), and state `mojo_template_new` as its spec in `lib/ProofLib.lean`.
 3. Then remove the refusal guard added above and replace its test with a
@@ -439,13 +440,13 @@ Measured (all under `tools/memslot.py`, arm64 Mach-O):
   declared width.
 
 **Not done — and why the doc stays**: the Done-when's arm64 half for the
-exact with-field source is blocked by a PRE-EXISTING framework limit that
-is not this bug's and is filed separately:
-`bugs/FORMAL_arm64_universal_theorem_cannot_discharge_two_out_of_image_calls.md`
-— two out-of-image calls in one entry ("ONE halt address cannot discharge
-them"), measured on master with two `print`s. The chain theorem the t-string
-work adds is emitted and Lean-checked for that shape; the full FILE cannot
-generate until that doc's disjunction work lands. Remaining after it: the
+exact with-field source was blocked by a PRE-EXISTING framework limit that
+is not this bug's: two out-of-image calls in one entry were refused ("ONE
+halt address cannot discharge them"), measured on master with two `print`s.
+That refusal is lifted by commit 4bc6a8084 (one halt address at the first
+out-of-image call; the later calls are stated as their own `BL` steps), so
+the with-field FULL arm64 file now generates with its chain theorem and no
+sorry in its text (its Lean typecheck is not yet run here). Remaining: the
 X86State constructor contracts (the x86 machine tie), content pinning for
 full `Template` equality (above), typed/nested-binding breadth, and the
 round-3 list's ELF runtime container.
