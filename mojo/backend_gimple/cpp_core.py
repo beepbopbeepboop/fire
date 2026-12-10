@@ -3010,7 +3010,14 @@ def _cpp_boxed_list_literal_expr(gen, lit) -> Ex:
         elif isinstance(el, gimple_ctypes.StringLiteral):
             parts.append(f" mojo_list_append_str({tmp}, {gen._cpp_expr(el)});")
         else:
-            parts.append(f" mojo_list_append_int({tmp}, (int64_t)({gen._cpp_expr(el)}));")
+            # An exception class/instance element boxes as its word
+            # (see `_cpp_async_exc_arg_word`): `_cpp_expr` answers the
+            # None word for a class and the raw message literal for a
+            # constructor call, neither of which is the `int64_t` box
+            # this append stores.
+            _excw = _cpp_async_exc_arg_word(gen, el)
+            _ev = _excw if _excw is not None else gen._cpp_expr(el)
+            parts.append(f" mojo_list_append_int({tmp}, (int64_t)({_ev}));")
     lam = Ex('lambda')
     lam.text = 'MojoList *'
     lam.body = [_cpp_instr('decl', f"MojoList *{tmp} = mojo_list_new ()"),
@@ -7638,6 +7645,33 @@ def _coawait_ex(a) -> Ex:
     return e
 
 
+def _cpp_async_exc_arg_word(gen, arg):
+    """The `int64_t` WORD text for an exception-CLASS or exception-
+    CONSTRUCTOR argument bound to a word-typed async impl parameter, or
+    None when `arg` is not one of those shapes.
+
+    A compiled async method's parameters are words (`int64_t` per
+    parameter in the impl signature), but `_cpp_expr` lowers a bare
+    exception class (`ValueError`) to the undeclared-name word
+    `(int64_t)0` — the None word, so the callee's `typ is None` test
+    branches wrong — and an exception constructor
+    (`ValueError("boom")`) to its raw message literal, which g++
+    rejects where a word is expected. Both shapes box the way the
+    sync path and `_cpp_athrow_exc_parts` already box them in this
+    backend: a class is its stable `(int64_t)<exc tag>` word, an
+    instance is its message as a tagged string word
+    (`mojo_box_from_str`, the sync call path's spelling). A name bound
+    to a declared local is a variable, not a class reference, and is
+    left to the ordinary lowering."""
+    if (isinstance(arg, gimple_ctypes.IdentExpr)
+            and arg.name not in (gen._cpp_declared or {})
+            and gen._is_exc_class_name(arg.name)):
+        return f"(int64_t){gen._exc_type_id(arg.name)}"
+    if _cpp_exc_ctor_value(gen, arg):
+        return gimple_exprtypes._cpp_word_of_kind('char *', gen._cpp_expr(arg))
+    return None
+
+
 def _cpp_async_star_word_list_expr(gen, word_texts) -> str:
     """The `MojoList *` packing already-rendered int64_t WORD texts.
 
@@ -7752,15 +7786,35 @@ def _cpp_async_call_args(gen, args, api, receiver: str | None = None,
             _spreads.append(_kv)
         else:
             _named_kw.append((_kn, _kv))
+    _params_all = api.get('params') or []
+
+    def _arg_text(_a, _slot):
+        """`_a`'s C text for impl slot `_slot`. An exception class /
+        constructor argument bound to a WORD-typed slot boxes as its
+        word (`_cpp_async_exc_arg_word`) instead of `_cpp_expr`'s None
+        word / raw message literal; a slot typed otherwise (a `char *`
+        message parameter) keeps the plain `_cpp_expr` text."""
+        _w = _cpp_async_exc_arg_word(gen, _a)
+        if _w is not None:
+            _tct = _params_all[_slot] if 0 <= _slot < len(_params_all) else None
+            if isinstance(_tct, (list, tuple)):
+                _tct = _tct[1] if len(_tct) > 1 else None
+            if _tct is None or (gimple_ctypes.TypeLattice.is_word(_tct)
+                                and not gimple_ctypes.TypeLattice.ends_in_star(_tct)):
+                return _w
+        return gen._cpp_expr(_a)
+
     if not _named_kw and not _spreads and kwslot is None:
         if star is None:
-            return ', '.join(lead + [gen._cpp_expr(a) for a in _pos_args])
+            return ', '.join(lead + [_arg_text(a, len(lead) + i)
+                                     for i, a in enumerate(_pos_args)])
         n_fixed = star - len(lead)
         if n_fixed < 0 or len(_pos_args) < n_fixed:
             raise gimple_exprtypes._UnsupportedAsyncShape(
                 "the positional arguments do not reach a compiled async callee's "
                 "`*args` slot")
-        fixed = [gen._cpp_expr(a) for a in _pos_args[:n_fixed]]
+        fixed = [_arg_text(a, len(lead) + i)
+                 for i, a in enumerate(_pos_args[:n_fixed])]
         return ', '.join(lead + fixed + [_cpp_async_star_list_expr(gen, _pos_args[n_fixed:])])
     if _spreads and kwslot is None:
         raise gimple_exprtypes._UnsupportedAsyncShape(
@@ -7818,7 +7872,7 @@ def _cpp_async_call_args(gen, args, api, receiver: str | None = None,
         elif kwslot is not None and _si == kwslot:
             _out.append(_cpp_async_kwargs_dict_expr(gen, _extra_kw, _spreads))
         elif _si in _bound:
-            _out.append(gen._cpp_expr(_bound[_si]))
+            _out.append(_arg_text(_bound[_si], _si))
         else:
             raise gimple_exprtypes._UnsupportedAsyncShape(
                 "a required parameter of a compiled async callee is not "
