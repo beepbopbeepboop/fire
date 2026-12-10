@@ -225,3 +225,45 @@ Next round (executes A; no further investigation needed for this step):
 4. Quick tests: `python3 test_await_imported_class_ctor.py` (Done-when),
    plus `python3 test_await_captured_callable.py` for the same-module ctor
    regression. Integrator gate: `skip <module>:` count must not rise.
+
+### Status (2026-12-09, later): option A is unreachable as written — decision needed
+
+Re-check before any code change. The "inline the stdlib class" plan above
+assumes `contextlib` is a source module the compiler can resolve. It is not:
+
+- `imports.resolve_source('contextlib')` → `None`.
+- `module_loader.ModuleLoader().resolve_module_path('contextlib')` →
+  `ValueError: Only stdlib and test imports supported` (contextlib is not under
+  `STDLIB_PATH`, `new-modular/Mojo/stdlib`, and there is no `std/contextlib*`).
+- `module_loader.host_shim_source('contextlib')` → `None`. The only in-tree
+  contextlib is `formal/hostmods/contextlib.mojo` (formal proofs, `nullcontext`
+  only), not a runtime shim.
+- `emit_resolve.py` answers a bare CPython stdlib name from the embedded
+  `is_stdlib_module` table, i.e. OPAQUE. That is why the plain-function path
+  lowers `AsyncExitStack()` to `_lower_opaque_ctor`, not to a struct.
+
+So the measured 0.74 s / 132 KB reading was for a hand-copied TU, which the
+real import path never produces. The `_dep_sources_texts` stdlib skip is also
+irrelevant, because `contextlib` never reaches that scan. Option A needs a
+NEW resolver for CPython `Lib/` sources, which the existing design deliberately
+does not have. Option B needs a dylib reflection table for a module that is not
+built into any dylib. Neither is a one-line lookup fix.
+
+### Decision needed (controller / user)
+
+Where does `contextlib.AsyncExitStack` come from for the compiler?
+
+1. **Hand-port a runtime shim `std/contextlib.mojo`** (the established
+   host-module pattern). Write `AsyncExitStack`/`_BaseExitStack` in Mojo the
+   compiler can compile. Then the existing stdlib path applies: stdlib-dylib
+   `skip <module>:` and stdlib-syntax gates. Part 2 (`push_async_callback`,
+   `__aenter__`, `__aexit__`) is then ordinary Mojo methods. Biggest, cleanest.
+2. **New CPython-source resolver** for allowlisted `Lib/` modules, inlined into
+   the TU (the measured option A). Needs a resolver, a CAS fingerprint of the
+   CPython source, and a rule for when inlining duplicates a symbol.
+3. **Keep the refusal** and retarget the Done-when test at the refusal text.
+   The doc's acceptance is then rewritten, not met.
+
+Under 1 this round would land the shim plus Part 1 ctor recognition. Under 2 it
+would land the resolver first. Under 3 it would land only the test change. No
+code is changed in this round.
