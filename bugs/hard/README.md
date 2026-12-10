@@ -24,3 +24,4 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
 | `LAND-codegen-bignum-coercion-site-gaps.md` | see doc | workers |
+| `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | see doc | workers |

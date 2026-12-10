@@ -3,7 +3,7 @@
 Part 4 of 4 of the split replan of
 `bugs/hard/LAND-codegen-bignum-coercion-site-gaps.md` (the LAND decision for
 branch `work/bug-codegen-bignum-coercion-site-gaps`). The underlying sweep is
-`bugs/CODEGEN_bignum_coercion_site_gaps.md`.
+`bugs/mid/CODEGEN_bignum_coercion_site_gaps.md`.
 
 ## Goal
 
