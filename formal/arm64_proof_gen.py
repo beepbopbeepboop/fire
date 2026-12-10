@@ -15946,49 +15946,92 @@ def _gen_strlen_post_extern(name, code, base, li, bl, tgt, s_call, n, addr, cont
 
 def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
                                      scope, func_entry, func_end):
-    """The per-program post-extern Template theorems, next to the strlen one.
+    """The per-program post-extern Template theorems, next to the strlen one (arm64).
 
-    For each `mojo_template_new` call site in the ENTRY function, this states
-    `<name>_post_extern_template_<k>`: GIVEN each `mojo_interpolation_new`
-    call that fills the site's array returned per its contract (the
-    `InterpolationNewReturns` hypothesis, at the state the machinery's own
-    `<name>_pre_<i>` definition pins), GIVEN the straight-line image code
-    between the calls ran (`arm64_exec_go_exit` hypotheses — image
-    instructions, which the model steps; a segment carrying any OTHER extern
-    call is skipped, because the model cannot step out of the image and the
-    chain would be a fiction), and GIVEN `mojo_template_new` returned per its
-    contract, THEN the returned word is a `TemplateAt` witness for
-    `<name>_template_<k>` — the model term `_gen_go` emitted beside
-    `<name>_go`.  The conclusion is the last hypothesis's own `res` field
-    read through the definition: no `sorry`, and no fabrication — every fact
-    about the callee is a named hypothesis in the shape `lib/Extern.lean`
-    states contracts.
+    For each `mojo_template_new` site `_template_chain_sites` maps to a t-string
+    binding, this states `<name>_post_extern_template_<k>`: GIVEN each
+    `mojo_interpolation_new` call that fills the site's array returned per its
+    contract (the `InterpolationNewReturns` hypothesis, at the state the machinery's
+    own `<name>_pre_<i>` definition pins), GIVEN the straight-line image code between
+    the calls ran (`arm64_exec_go_exit` hypotheses), and GIVEN `mojo_template_new`
+    returned per its contract, THEN the returned word is a `TemplateAt` witness for
+    `<name>_template_<k>`.  The conclusion is the last hypothesis's own `res` field
+    read through the definition: no `sorry`, and no fabrication — every fact about
+    the callee is a named hypothesis in the shape `lib/Extern.lean` states contracts.
 
-    The site-to-term mapping is by ORDER and gated three ways, because the
-    emitter publishes no link from a `BL` to the t-string that invented it:
-    the site count must equal the dead-binding count (a t-string built in a
-    branch, in a callee, or read rather than dead-bound has a constructor
-    site this plan does not term), each site's segment between the previous
-    `mojo_template_new` and it must be exactly its field-count many
-    `mojo_interpolation_new` calls, and every part text must be in the
-    image's intern table (`scope.str_addrs`).  A site that fails a gate is
-    skipped with a NOTE rather than mapped by guesswork — the generic extern
-    theorems still cover every call.
+    The two pointer arrays' frame addresses stay THEOREM BINDERS: they are X29-relative
+    frame storage whose offsets are the emitter's, and nothing publishes them.
+    """
+    pre, notes, sites = _template_chain_sites(
+        name, extern_calls, fn, tc, scope, func_entry, func_end)
+    if pre:
+        return pre
+    params = [p[0] for p in (fn.params or [])]
+    try:
+        words = {base + j: int.from_bytes(code[j:j + 4], "little")
+                 for j in range(0, len(code) - len(code) % 4, 4)}
+    except Exception:
+        words = {}
+    out = [_template_chain_text(
+               name, s["k"], params, s["info"], s["interps"], s["addrs"],
+               s["seg"], s["site"], extern_calls, words, base, code)
+           for s in sites]
+    text = "\n\n".join(out)
+    if notes:
+        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
+    return text
 
-    The two pointer arrays' frame addresses stay THEOREM BINDERS: they are
-    X29-relative frame storage whose offsets are the emitter's (`_emit_tstring`
-    reserves them in the blob area), and nothing publishes them, so the
-    theorem states the consequence for whatever addresses the call was handed
-    — which is the honest maximum without emitter surgery, and the contracts'
-    argument fields make the binders discharging-instantiable on the real
-    machine.
+
+def _template_entry_bounds(info, prog, func_name, base_addr, code):
+    """The `[entry, end)` range the Template chain gates scan for `mojo_template_new`
+    sites, for either backend.
+
+    The entry's range ends at the next FUNCTION's label above it, not at any label:
+    `main_sf1_ok`-shaped labels sit INSIDE the entry's own code, and cutting there
+    excluded the very call sites the chains are about (measured: a field-less
+    t-string's single `mojo_template_new` BL landed past `main_sf1_ok` and the site
+    count came out zero).  The chain's own gates (count, segment, intern table)
+    refuse anything they cannot state.
+    """
+    fn_lbls = sorted(a for f in (prog.functions or [])
+                     for a in [info["labels"].get(f.name)]
+                     if isinstance(a, int))
+    entry = info["labels"].get(func_name, base_addr)
+    lbls = sorted(a for a in fn_lbls if a > entry)
+    end = lbls[0] if lbls else base_addr + len(code)
+    return entry, end
+
+
+def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_end):
+    """The ARCHITECTURE-NEUTRAL half of the post-extern Template chains: which
+    `mojo_template_new` call site is which t-string binding, and whether that mapping
+    passes its gates.  Both backends call this; the per-architecture text is
+    rendered from its result (`_template_chain_text` here, the x86-64 renderer in
+    `formal/x86_64_proof_gen.py`).
+
+    For each `mojo_template_new` call site in the ENTRY function this decides the
+    site's binding (`info`), its interpolation calls (`interps`), the calls between
+    the previous site and this one (`seg`), and the intern-table addresses of its
+    parts (`addrs`).  The site-to-term mapping is by ORDER and gated three ways,
+    because the emitter publishes no link from a `BL` to the t-string that invented
+    it: the site count must equal the dead-binding count (a t-string built in a
+    branch, in a callee, or read rather than dead-bound has a constructor site this
+    plan does not term), each site's segment between the previous `mojo_template_new`
+    and it must be exactly its field-count many `mojo_interpolation_new` calls, and
+    every part text must be in the image's intern table (`scope.str_addrs`).  A site
+    that fails a gate is skipped with a NOTE rather than mapped by guesswork — the
+    generic extern theorems still cover every call.
+
+    Returns `(pre, notes, sites)`: `pre` is a whole-chain refusal text (the count
+    gate), "" otherwise; `notes` are the per-site NO-chain comments; `sites` are dicts
+    `{k, site, info, interps, seg, addrs}`, one per site that passed every gate.
     """
     from formal import model as M
     params = [p[0] for p in (fn.params or [])]
     _, infos = _tstring_template_plan(fn, tc, scope,
                                       env0=_model_entry_env(tc, params))
     if not infos:
-        return ""
+        return "", [], []
     sites = [c for c in extern_calls
              if c["sym"] == M.TSTRING_TEMPLATE_HELPER
              and func_entry <= c["addr"] < func_end]
@@ -16001,14 +16044,9 @@ def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
             f"rather than dead-bound has a constructor site this plan does "
             f"not term — so no chain is emitted rather than one mapped by "
             f"guesswork.  The generic extern theorems still cover every "
-            f"call. -/\n")
-    try:
-        words = {base + j: int.from_bytes(code[j:j + 4], "little")
-                 for j in range(0, len(code) - len(code) % 4, 4)}
-    except Exception:
-        words = {}
+            f"call. -/\n", [], [])
     str_addrs = dict(getattr(scope, "str_addrs", None) or {})
-    out, notes = [], []
+    notes, out = [], []
     prev_idx = -1
     for k, site in enumerate(sites):
         j = _site_index(extern_calls, site)
@@ -16046,13 +16084,9 @@ def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
                 f"call's argument register cannot be stated.  Skipped rather "
                 f"than fabricated. -/")
             continue
-        out.append(_template_chain_text(
-            name, k, params, info, interps, addrs, seg, site, extern_calls,
-            words, base, code))
-    text = "\n\n".join(out)
-    if notes:
-        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
-    return text
+        out.append({"k": k, "site": site, "info": info, "interps": interps,
+                    "seg": seg, "addrs": addrs})
+    return "", notes, out
 
 
 def _template_chain_text(name, k, params, info, interps, addrs, seg, site,
@@ -17795,12 +17829,8 @@ def generate_arm64_proof(prog, code, info) -> str:
     # came out zero).  Function labels only, else the image end; the
     # chain's own gates (count, segment, intern table) refuse anything they
     # cannot state.
-    _fn_lbls = sorted(a for f in (prog.functions or [])
-                      for a in [info["labels"].get(f.name)]
-                      if isinstance(a, int))
-    _tpl_func_entry = info["labels"].get(func_name, base_addr)
-    _tpl_lbls = sorted(a for a in _fn_lbls if a > _tpl_func_entry)
-    _tpl_func_end = _tpl_lbls[0] if _tpl_lbls else base_addr + len(code)
+    _tpl_func_entry, _tpl_func_end = _template_entry_bounds(
+        info, prog, func_name, base_addr, code)
     _template_chains = ""
     if extern_calls:
         _template_chains = _gen_template_post_extern_chains(

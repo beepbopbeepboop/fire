@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-formal-pep750-tstring-proof-model-pa-2` (task `bug-formal-pep750-tstring-proof-model-pa-2`; its tip is also saved as `refs/archive/work/bug-formal-pep750-tstring-proof-model-pa-2`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 2 commit(s) ahead of master, 30 behind it; task started 2026-12-09 23:49:32
-**Original work:** Fix the bug in bugs/FORMAL_PEP750_tstring_proof_model-part2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
+**Original work:** Fix the bug in the PEP 750 x86_64 machine-side Template tie (part 2 of the t-string proof model; landed by commit 3c6440635) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
 **Original claims:** bug:FORMAL_PEP750_tstring_proof_model-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
