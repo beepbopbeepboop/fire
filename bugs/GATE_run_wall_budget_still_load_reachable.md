@@ -63,7 +63,8 @@ is a load-reachability bet; the CPU-bound run is the local answer.
 
 ## Status (2026-12-10)
 
-**Partial: one suite converted, the rest still open.**
+**Partial: two suites converted (`gimple-async-runner`, `formal-argparse`), the
+rest still open.**
 
 Landed:
 
@@ -79,15 +80,26 @@ Landed:
   file's own AST and fails on any call passing a run budget as a wall
   `timeout=`. Measured: HEAD version 7 sites (FAIL), worktree 0 (PASS).
 
-Still open (AST count, `timeout=RUN_TIMEOUT_S`/`RUN_TIMEOUT` as a keyword):
-371 sites across 164 files. The largest:
+* `test_formal_argparse.py` (suite `formal-argparse`): all 6 child runs (the
+  compiled argparse images and the CPython oracle) go through a local
+  `run_bounded` -> `exec_budget.run_program`, which returns the same
+  `CompletedProcess` shape so no assertion changed. Pin
+  `test_every_run_is_cpu_bounded` (AST walk; the only wall `timeout=` allowed is
+  `COMPILE_TIMEOUT_S`). Measured: the pin on HEAD's file reports 6 wall run
+  sites (FAIL); the worktree reports 0. `python3 test_formal_argparse.py`
+  under `memslot --gb 8`: 11 PASS, 0 FAIL, peak 0.7 GB.
+
+Still open (AST count, `timeout=RUN_TIMEOUT_S`/`RUN_TIMEOUT` as a keyword,
+recounted 2026-12-10 after the argparse conversion): 365 sites across 163
+files. The largest:
 
     test_gimple.py                          59
     test_gimple_generator_runner.py         12   (suite gimplegenerators; gate-claimed, not touched)
     test_gimple_runner.py                   11   (suite gimplerunner)
     test_formal_run.py                      10
     test_formal_os.py                        7
-    test_formal_argparse.py                  6
+    test_formal_imports.py                   5
+    test_formal_admitted.py                  4
 
 Each file must be sized from its own healthy worst case (the CPU budget is
 still the shared `RUN_CPU_BUDGET_S`, 10 s, which the async rows fit with a wide
