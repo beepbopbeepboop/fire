@@ -7685,6 +7685,80 @@ def main():
     print(seen)
 """, "100000\n(x[x{}x]) tokens\nacac\n", 60)
 
+    # Owned string accumulators (ownership_destruct.analyze_str_accumulators)
+    # free the value each `x = x + e` replaces. Each of these shapes lets the
+    # value escape or be read later, so it must NOT be freed: a wrong free
+    # changes the printed text, and the bounded-memory probe runs under
+    # MallocScribble, which scribbles freed memory. The same probe also covers
+    # the accumulators that DO qualify (the `build` loop, the `lit_only` store).
+    test_gimple_bounded_memory("gimple_str_accumulator_escapes_are_not_freed", """\
+def take_len(s: String) -> Int:
+    return len(s)
+
+def f1() -> String:
+    var out = String("a")
+    var y = out
+    out = out + "b"
+    out = out + "c"
+    return y + "|" + out
+
+def f2(n: Int) -> String:
+    var out = String("")
+    for i in range(n):
+        out = out + String(i)
+    var s = f"{out}"
+    out = out + "!"
+    return s + "/" + out
+
+def f3() -> String:
+    var out = String("")
+    for i in range(3):
+        out = out + "x"
+        var n = take_len(out)
+        out = out + String(n)
+    return out
+
+def f4() -> String:
+    var out = String("q")
+    out = out + out
+    out = out + "z"
+    return out
+
+def f5() -> String:
+    var out = String("")
+    for c in "abc":
+        out = out + c
+    var t = out.strip()
+    out = out + "-"
+    return t + out
+
+def build(n: Int) -> String:
+    var acc = "start"
+    var i = 0
+    while i < n:
+        if i % 2 == 0:
+            acc = acc + "e"
+        else:
+            acc = acc + "o"
+        if len(acc) > 12:
+            return acc + "!"
+        i += 1
+    return acc
+
+def main():
+    print(f1())
+    print(f2(4))
+    print(f3())
+    print(f4())
+    print(f5())
+    print(build(3))
+    print(build(20))
+    var total = 0
+    for k in range(20000):
+        total += len(build(k % 9))
+    print(total)
+""", "a|abc\n0123/0123!\nx1x3x5\nqqz\nabcabc-\nstarteoe\nstarteoeoeoeo!\n182215\n", 40)
+
     test_gimple_stdout("gimple_string_local_aliased_by_strip_or_str_is_not_freed", """\
 def work(n: Int, kept: List[String]) -> Int:
     var t = 0

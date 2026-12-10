@@ -37,86 +37,101 @@ loop shows up as RSS proportional to the iteration count.
 
 ## Next step
 
-1. Run each program with the iteration count halved and doubled and record
-   peak RSS. If RSS scales with iterations, it is a leak: find the allocation
-   that is not released in the loop body (the case's name names the
-   suspected path) and fix it in codegen or the runtime.
-2. If RSS is flat, the limit is wrong; raise it with a measured baseline and
-   a comment, and do not special-case the input.
+Both cases were measured as real leaks (scaling with N), so the limits stay. Case B is
+fixed (see Status). The next step is case A's plan, steps (a)-(d) in the Status section.
 
-## Status (2026-12-09): both cases are real leaks; partial fix landed, neither case passes yet
+## Status (2026-12-09, round 2): case B FIXED; case A open, with a verified plan
 
 Measured slope, peak RSS of the exact program in each test (`compile_mojo_to_gimple_exe`
-+ the `test_gimple_bounded_memory` probe), at half / base / double the iteration count:
++ the `test_gimple_bounded_memory` probe), at half / base / double the iteration count
+(round 1; case B re-measured after round 2):
 
 | case | 1/2 N | N | 2N | per-iteration |
 |---|---|---|---|---|
-| `gimple_loop_scoped_containers_freed_on_exception_unwind` (N=150000) | 28.0 MB | 51.5 MB | 97.0 MB | ~0.3 KB, linear: **a leak** |
-| `gimple_char_concat_never_frees_shared_character` (N=100000) | 78.4 MB | 155.4 MB | 309.5 MB | ~1.5 KB, linear: **a leak** |
+| `gimple_loop_scoped_containers_freed_on_exception_unwind` (N=150000) | 28.0 MB | 51.5 MB | 97.0 MB | ~0.3 KB, linear: **a leak** (open) |
+| `gimple_char_concat_never_frees_shared_character` (N=100000) | 78.4 MB | 155.4 MB → **12.9 MB** | 309.5 MB | was ~1.5 KB, now flat (fixed) |
 
-Both scale with N, so the limits are not the problem. Raising them would hide a leak.
+Both scaled with N before the fixes, so the limits were never the problem.
 
-### Case A: exception-object lifetime (root cause; NOT fixed)
+### Case B: string accumulator (FIXED, round 2)
 
-Every `raise` in the compiled path allocates a fresh exception that nothing frees
-(`mojo/backend_gimple/emit_stmts.py` ~7775 and ~8070 build it; `runtime/fire_runtime.c`
-`mojo_exc_text_new` ~line 1030):
+Landed as an owned-string-accumulator rule, the one the round-1 plan recommended:
 
-- a `_MojoExcTextHdr` + text block from `malloc` (`mojo_exc_text_new`), and its
-  `mojo_str_register` entry in `_reg_str`;
-- the `args` `MojoList` (`mojo_list_new` + `mojo_list_append_str`), owned by the header;
-- the `mojo_str_dup_registered` copy of the message.
+- `ownership_destruct.analyze_str_accumulators` / `_sacc_qualifies`: a string local
+  declared by a top-level `var x = <literal>` (or `String(<literal>)`) is an accumulator
+  when EVERY mention of `x` in the body is one of: the declaration, `x = x + e` (with `e`
+  not mentioning `x`), an operand of a read-only binary operator, `return x`, or an argument
+  of `len`/`print`. Any other mention (alias, f-string, method receiver, iteration,
+  call argument, nested def, plain reassignment, tuple rebinding) disqualifies the name.
+  Counting is `_count_name`'s over-inclusive walk, so an unrecognised use can only disqualify.
+- `_count_name` (the shared counter) now also counts a comma-joined binding list
+  (`var x, y`), which it previously missed. That was a latent hole, and it is closed for
+  every analysis that uses the counter, not only this one.
+- Codegen (`emit_stmts.py`, `emit_infra.py`): the declaration copies its literal to the heap
+  (`mojo_str_own`, new in `runtime/fire_runtime.c`); each reassignment copies a non-fresh
+  new value, then frees the value it replaces after the cat and before the store
+  (`str_accumulator_store`). The set is per function (`_reset_scope_state`,
+  `begin_function`), reset for lifted closures and struct methods, and saved and restored
+  around a lifted closure like `_scoped_free_candidates`.
+- Verified: the repro's stdout is unchanged, peak RSS 12.9 MB under `MallocScribble`;
+  edge-case programs (alias, f-string, call argument, self-concatenation, `strip()`,
+  iteration) print the same text as CPython and generate no free for the disqualified name;
+  the positive shapes (`while` loop, early `return`, `==`/`len` reads) free only the
+  replaced value and match an independent Python model. Fixtures: `test_ownership_destruct.py`
+  `STR_ACC_CASES` (11 cases, all pass); compiled-path regression:
+  `gimple_str_accumulator_escapes_are_not_freed` in `test_gimple_runner.py`.
 
-`mojo_exc_obj_set` / `mojo_exc_msg_set` overwrite the global pointer on the next raise, and
-the handler's bound `e` (`emit_stmts.py` ~7930, ~8638) is a plain copy of that pointer, so
-nothing knows when the old exception is dead. The test's `boom()` raises once per `scan()`
-call (4 consecutive `k` always hit a multiple of 3), so this is one exception per iteration,
-which accounts for the measured ~0.3 KB.
+### Case A: exception-object lifetime (OPEN; the plan below was verified against the code)
 
-**Landed in this round (partial, real):** the traceback frame snapshot leak. `_mojo_tb_snapshot`
-(`runtime/fire_runtime.c`) malloc'd a copy of the live frame stack on every new exception and
-never freed the previous one. It now frees the superseded snapshot unless `mojo_traceback`
-exported a pointer into it (`_mojo_tb_snap_exported`). That leak only exists in modules that
-instrument frames (`_frames_mods`, `emit_methods.py`), so it does NOT move case A's RSS
-(measured 51.5 -> 50.0 MB; the program does not instrument frames). Pinned by
-`gimple_traceback_frame_survives_later_raises` (`test_gimple_runner.py`), which checks a frame
-read from `e.__traceback__` stays valid across 1000 later raises. That test passes before and
-after the change: it guards against over-freeing, it cannot fail on the leak.
+Every `raise` allocates a fresh exception text block: `mojo_exc_text_new`
+(`runtime/fire_runtime.c` ~1030) mallocs a `_MojoExcTextHdr` (magic, type, `args`) followed by
+the message bytes, registers the text in `_reg_str`, and the global setters
+`mojo_exc_obj_set` / `mojo_exc_msg_set` keep raw pointers to it. A handler's `e` is a plain
+copy of `mojo_exc_obj_get()` (`emit_stmts.py` ~7941, `bound` temp). Nothing frees the block,
+so each raise leaks one block plus its `args` list.
 
-**Decision needed for case A's real fix:** when may the runtime free an exception object?
-- (1) Copy-on-bind plus free-on-handler-exit: the handler's `e` becomes an owned copy (header
-  and args copied with it), the runtime's exception is freed when the handler exits. Sound
-  only if `e` is an owned string local whose escape the ownership analysis can see.
-- (2) Ownership analysis on `e` directly (`ownership_destruct.py`, the owned-string-local
-  rules): free `e`'s exception at the end of its scope when it does not escape, leave it
-  registered when it does. Same args/header handling.
-Recommended: (2). It reuses the existing owned-local machinery instead of adding a copy on
-every bind. Next step: add an `except ... as e` case to `ownership_destruct.py` (escape =
-stored, appended, returned, passed to a non-proven callee), then free through a new
-`mojo_exc_free` that releases the header, args list and registry entry together.
+Round 2 read the code and recorded the hazards a free must handle, so they are not
+rediscovered:
 
-### Case B: string accumulator never frees its previous value (root cause; NOT fixed)
+1. **Registry**: `_reg_str` is a `_PtrReg` and has `_pr_del` (`fire_runtime.c` ~1630). The
+   free must `_pr_del` the text, or a later allocation at the same address is misclassified
+   as a registered string.
+2. **Raw globals**: `_mojo_exc_obj` and `_mojo_exc_msg` must be NULLed if they alias the
+   block, or a later bare re-raise reads freed memory.
+3. **Traceback snapshot key**: `_mojo_tb_snapshot` (~815) reuses the snapshot when
+   `_mojo_exc_obj == _mojo_tb_key_obj && _mojo_exc_msg == _mojo_tb_key_msg`. A freed address
+   reused by a new exception would match a stale key and attach the wrong traceback. The free
+   must clear `_mojo_tb_key_obj` / `_mojo_tb_key_msg` when they name the block.
+4. **`args`**: the list's elements can be static literals (`Error("boom")` passes its message
+   as an element), so freeing the list's strings is unsafe. Plan: free the header and text only
+   and leak the `args` list until its element ownership is known. That keeps some of the leak
+   but never frees a shared string.
+5. **Handler exits**: `return`, `break`, `continue` and the `finally` landing pads all leave
+   the handler. Plan: free only on the fall-through exit, which is the one the test exercises.
+   The other exits keep today's leak, the safe direction.
 
-Generated C for `rebuild` (from `gimple_codegen.compile_to_gimple_with_cpp` on the test source):
+Plan, in order:
 
-    out = _slit_10000;                      /* static literal "" */
-    ...
-    ch = mojo_char_at_str_cp(text, i);
-    out = mojo_str_cat(out, ch);            /* old `out` never freed */
+- (a) `runtime/fire_runtime.c`: `void mojo_exc_free(char *text)`, covering hazards 1-4
+  (text and header only). Declare it in `fire_runtime.h`, then regenerate
+  `mojo/middle/rt_sigs.py` with `tools/gen_rt_sigs.py`.
+- (b) `ownership_destruct.py`: `analyze_exc_bindings(fn)`, using `_sacc_qualifies`'s
+  shape: the handler's `e` may only appear as `print(e)` or a read-only operand in its handler
+  body, must not be mentioned outside that body, and must not be assigned, returned, stored,
+  passed, raised, or read as `str(e)` (which is the identity on a string, so it aliases).
+  Wire it through `infra_infer.py` next to `_compute_str_accumulators`.
+- (c) `emit_stmts.py` (`_gen_stmt_TryStmt`'s handler binding, ~7941) and the handler
+  fall-through in the same function: emit `mojo_exc_free(bound)` only for a candidate `e` and
+  only on the fall-through exit.
+- (d) Tests, which must exist before (c) is called done: the named bounded case
+  (`gimple_loop_scoped_containers_freed_on_exception_unwind`, N=150000, limit 40), a stdout test
+  where a handler's `e` is stored (`kept.append(e)`) and read after the loop (must not be freed),
+  a bare `raise` inside a later handler after a freed one, and a fixture case in
+  `test_ownership_destruct.py` for each shape in (b).
 
-`_emit_str_cat` (`mojo/backend_gimple/emit_infra.py` ~4404) already has `free_left`/`free_right`,
-used only for operands that are provably fresh temporaries (`_is_fresh_operand`,
-`emit_exprs.py` ~8643-8725). A reassigned LOCAL is not covered: `out` is initialised to a
-static literal (must never be freed), and it escapes through `return out`, so the owned-local
-rules (`ownership_destruct.py`) do not treat it as owned. Two parts are needed:
-1. `out` must hold only heap values: either copy the literal (`mojo_str_dup`) on bind, or track
-   a per-assignment "old value is owned" bit.
-2. On reassignment of an owned string local, free the old value before the store (its only
-   reference is `out`, proven by the same no-escape analysis), and transfer ownership on
-   `return out`.
-Next step: a small owned-string-accumulator rule in `ownership_destruct.py` covering
-`x = x + <expr>` in a loop body, lowering `mojo_str_cat` with `free_left=True` when `x` is owned.
-`CODEGEN_bounded_memory_rss_over_limit`'s named test is the regression for it.
+Not done this round: (a)-(d). Nothing in case A is changed in code yet; the traceback partial
+from round 1 (`_mojo_tb_snapshot` frees a superseded unexported snapshot, pinned by
+`gimple_traceback_frame_survives_later_raises`) stays as it is.
 
 ### Done when
 

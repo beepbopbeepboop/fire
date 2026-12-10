@@ -1075,6 +1075,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_str_lstrip': ['char *', 'char *'],
     'mojo_str_lstrip_chars': ['char *', 'char *', 'char *'],
     'mojo_str_new': ['MojoStr *', 'char *'],
+    'mojo_str_own': ['char *', 'char *'],
     'mojo_str_partition': ['MojoList *', 'char *', 'char *'],
     'mojo_str_print': ['void', 'MojoStr *'],
     'mojo_str_register': ['void', 'char *'],

@@ -3376,6 +3376,7 @@ class GimpleGen:
         self._literal_storage: str = ''        # see emit_infra.emit_container_new
         self._literal_storage_ctype: str = ''
         self._scoped_free_candidates: set = set()
+        self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []

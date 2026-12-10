@@ -15522,6 +15522,19 @@ char *mojo_str_cat(char *a, char *b) {
     return result;
 }
 
+/* A malloc'd copy of `s` that the caller owns and may free (NULL reads as "").
+ * The string-accumulator lowering (ownership_destruct.analyze_str_accumulators)
+ * gives its local a heap value up front: a string literal is static storage,
+ * and the local's later reassignments free the value they replace, so the
+ * first value must never be a literal. */
+char *mojo_str_own(char *s) {
+    if (!_mojo_cstr_ptr_ok(s)) s = "";
+    size_t n = strlen(s);
+    char *r = malloc(n + 1);
+    if (r) memcpy(r, s, n + 1);
+    return r;
+}
+
 char *mojo_path_join(char *base, char *name) {
     /* posixpath.join(a, b): an absolute `b` replaces `a`; otherwise `a` and `b`
      * are joined with exactly one '/', and an EMPTY `b` still adds the trailing
