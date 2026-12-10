@@ -860,6 +860,7 @@ MEASURED_PEAK_GB = {
     'tsolve':                                 (0.05, 'estimated'),  # pure unit tests, no compile
     'gimple-lint':                            (0.50, 'measured'),  # 10 s; four --dump children, the largest (myinterpreter.py) 0.5 GB
     'type-string-ratchet':                    (0.05, 'estimated'),  # a text scan, well under 1 s
+    'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
     'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
@@ -2746,6 +2747,16 @@ test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=T
      extra=['test_type_lattice_predicates.py', 'mojo/middle/types.py',
             'tools/type_string_codemod.py'],
      desc='GIR stage-4 type-lattice predicates over mojo/middle/types.py (pure Python)')
+# The GIR builder's own pins: statement-shape rendering, the terminal flag, the
+# #line rule, and one COMPILED function's whole lowered body. Registered
+# 2026-12-10 after its compiled-body pin was found stale -- it was in NO
+# bucket, so 74a87cd62 (2026-12-06, bare `Int` leaving the fixed-width
+# evidence set) moved that body from a native `total + i` to the
+# `mojo_add_words`/`mojo_box_word` helper shape and nothing ran the file to
+# say so. Same gap the `gimplerunner` registration above describes.
+test('gir-builder', [PY, 'test_gir_builder.py'], cache=True, mem='tiny',
+     extra=GIMPLE_SOURCES + ['test_gir_builder.py'],
+     desc='GIR builder statement shapes, the #line rule and one compiled body')
 
 # ── The self-hosted BINARY's own compiled codegen ───────────────────────────
 # Everything here runs a mojoc process, so everything is capped, and
@@ -5847,6 +5858,7 @@ BUCKETS['check'].append('mojoc-synthetic-signature-default')
 # registrations above say what each one reads.
 BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
 BUCKETS['check'].append('type-lattice-predicates')
+BUCKETS['check'].append('gir-builder')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')
