@@ -22117,6 +22117,37 @@ def macho_dylib_exports(path: str) -> dict:
     return out
 
 
+def _c_identifier(name: str):
+    """`name` if it is a C identifier a client can spell, else None.
+
+    The ONE rule for "is this export name bindable", shared by the two container
+    readers so they cannot come to disagree about it. `_c_export_name` has
+    already taken off the single underscore dyld adds and an ELF `.dynsym` name
+    is the C spelling as-is, so both callers arrive here with a C NAME and the
+    question below is the whole of the filter.
+
+    Two things are refused even though they are made of legal identifier
+    characters. A name starting with a digit is not an identifier at all. A name
+    starting with TWO underscores is what the C++ mangler emits (`__ZNSt...`),
+    and there is no C declaration to bind it to: a program calls a name it
+    spelled, and no program spells
+    `__ZNSt3vectorIiNS_9allocatorIiEEE9push_backERKi`. Listing one would widen
+    the map with names nothing can ask for, and would make the bind audit wave
+    through a dangling call whose name happened to be mangled. This is the
+    clause `_c_export_name` applies before it strips dyld's underscore; an ELF
+    name reaches here as-is, so the same clause is what refuses the mangled
+    shape there.
+    """
+    if not name or name[0].isdigit():
+        return None
+    if name.startswith("__"):
+        return None
+    for ch in name:
+        if not (ch.isalnum() or ch == "_") or ord(ch) > 127:
+            return None
+    return name
+
+
 def _c_export_name(macho_name: str):
     """The C identifier a Mach-O export name spells, or None for a name that is
     not one.
@@ -22125,22 +22156,52 @@ def _c_export_name(macho_name: str):
     dyld's, and `macho_export_name` says so: the import table carries the C
     spelling as given. So `_mojo_strlen` is `mojo_strlen`.
 
-    Exactly ONE leading underscore. C++ template instantiations and the rest of
-    what the mangler emitted are `__ZNSt...`, i.e. two, and there is no C
-    declaration to bind them to: a program calls a name it spelled, and no
-    program spells `__ZNSt3vectorIiNS_9allocatorIiEEE9push_backERKi`. Listing
-    them would widen the map with names nothing can ask for, and would make the
-    bind audit wave through a dangling call whose name happened to be mangled.
+    Exactly ONE leading underscore, and what is left has to be a C identifier
+    (`_c_identifier`, which also refuses the `__ZNSt...` mangled shape).
     """
     if not macho_name.startswith("_") or macho_name.startswith("__"):
         return None
-    name = macho_name[1:]
-    for ch in name:
-        if not (ch.isalnum() or ch == "_") or ord(ch) > 127:
-            return None
-    if not name or name[0].isdigit():
-        return None
-    return name
+    return _c_identifier(macho_name[1:])
+
+
+def _dylib_export_c_names(path: str) -> list:
+    """The C names the shared object at `path` EXPORTS, sorted, read from the
+    file.
+
+    The container decides the reader, and the container is four bytes of MAGIC
+    read from the file (`_container_family`) rather than the host platform: a
+    caller that asked for the other OS's container must not be answered by this
+    host's parser, and the two formats are not interchangeable — a Mach-O
+    reader handed an ELF image parses an export trie that is not there and
+    reports a library with no exports at all, which is the one silent wrong
+    answer a manifest must never record.
+
+    The two readers are already independent readers of their own artifact
+    (`macho_dylib_exports`, `formal/elf.py::elf_dylib_exports`); this function
+    only chooses between them and applies the one filter for both. The
+    underscore step is per-container and is why the choice cannot be inside the
+    filter: dyld prefixes the C name, an ELF `.dynsym` name IS the C name, so
+    stripping one from an ELF name would turn `mojo_strlen` into `ojo_strlen`.
+    """
+    family = _container_family(path)
+    if family == "macho":
+        out = []
+        for macho_name in sorted(macho_dylib_exports(path)):
+            name = _c_export_name(macho_name)
+            if name is not None:
+                out.append(name)
+        return out
+    if family == "elf":
+        # Lazy, like `_globals_vm`'s import: `formal.elf` and this module are
+        # both large and the edge is only needed on the ELF branch.
+        from formal import elf as _elf
+        exported = _elf.elf_dylib_exports(path)
+        return [name for name in sorted(exported)
+                if _c_identifier(name) is not None]
+    raise FormalBuildError(
+        f"{path} is neither a Mach-O nor an ELF image ({family} magic), so "
+        f"there is no export table to read: a manifest built from it would "
+        f"name symbols nothing can bind")
 
 
 def runtime_manifest(dylib: str) -> str:
@@ -22154,12 +22215,18 @@ def runtime_manifest(dylib: str) -> str:
     `_dylib_syms` and `_audit_bound_symbols`, which is three places to keep in
     step for the sake of a list that is already in the file.
 
-    The `exports` are the trie's ordinary exports, and each one's `signature`
+    The `exports` are the library's ordinary exports, and each one's `signature`
     is filled in from the runtime header when `model.runtime_abi` declares it.
     A name the dylib exports that no header declares is still exported — it is
     real and a client can bind it — with an empty signature, because inventing
     one would be the kind of plausible-looking wrong answer this whole mechanism
     exists to avoid.
+
+    The export table is read from whichever container the FILE is, by its magic
+    (`_dylib_export_c_names`), not by the host: the Mach-O reader parses an
+    export trie and the ELF reader a `.dynsym`, and each returns nothing useful
+    on the other's image. `symbol` is the C spelling for both — the Mach-O name
+    less dyld's underscore, the ELF dynamic-symbol name as it stands.
 
     Idempotent, and safe to race: the dylib's own name is content-addressed
     (`runtime_dylib`'s docstring), so two processes that agree write byte-equal
@@ -22169,10 +22236,7 @@ def runtime_manifest(dylib: str) -> str:
     import json
     abi = M.runtime_abi()
     exports = []
-    for macho_name in sorted(macho_dylib_exports(dylib)):
-        name = _c_export_name(macho_name)
-        if name is None:
-            continue
+    for name in _dylib_export_c_names(dylib):
         entry = abi.get(name)
         exports.append({
             "module": "mojo_runtime",
