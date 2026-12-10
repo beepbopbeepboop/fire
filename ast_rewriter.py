@@ -450,7 +450,7 @@ class TrieNode:
         # code is not in `type_codes` can match nothing and candidate_rules may answer without
         # building a discriminator for it.
         self.type_only = False
-        self.type_codes: list[int] = []
+        self.type_codes = []
 
 
 def _path_str(path):
@@ -645,10 +645,13 @@ def build_trie(rules: list):
                 node = node.edges[key]
         node.rules.append(rule)
     _only = root.wild is None and len(root.rules) == 0 and len(root.edges) > 0
-    _codes: list[int] = []
+    # Untyped list and `_as_str` keys: a typed `list[int]` local plus a raw dict-key iteration crashes
+    # in `_list_raw_push` once self-hosted (every program died at startup in this loop).
+    _codes = []
     for _ek in root.edges:
-        if _ek.startswith('|TYPE:'):
-            _codes.append(int(_ek[6:]))
+        _eks = _as_str(_ek)
+        if _eks.startswith('|TYPE:'):
+            _codes.append(int(_eks[6:]))
         else:
             _only = False
     root.type_only = _only
