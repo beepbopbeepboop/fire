@@ -1090,3 +1090,74 @@ design for it, so the next round does not re-derive them:
 - The new pin: red on the `git archive HEAD` tree, green here.
 - The three test files above.
 - The doc is NOT deleted: the Done-when test still fails on `bigbody`.
+
+## Status 2026-12-09 (round 11, `bug-mid-formal-eval-eq-mojo-bridge-red-o-3`):
+## the walk covers a merge whose arm is an unconditional `b`; the nested merge is still the DFS
+
+Real partial fix (output 2).  Round 10's first increment refused every `b`-kind
+arm, which is the one-line refusal its own comment called "the next increment's".
+That refusal was not a property of the walk: an `if`/`else` whose `else` (or
+`then`) arm ends in a `b` to the merge is the same terminal-at-merge shape, and
+the whole `if c: x = 1 / else: x = 0; return x` family kept the per-path DFS.
+
+### What landed (`formal/arm64_proof_gen.py`, `_plan_terminal_walk` and `_emit_walk_body`)
+
+- `_plan_terminal_walk`'s arm chains follow `seq` AND `b` blocks (through
+  `_walk_next`, the same successor the entry path uses); the arm-kind check
+  accepts `seq`/`b`.  Everything else in the gate is unchanged: the convergence
+  must still be the ret block, the plan must still cover exactly `_reach_i`, and
+  a branch below the merge is still refused.
+- `_emit_arm`: a `b` block on an arm path emits its edge with `_emit_b_edge`
+  (the same text `_walk_entry` uses), and the state after it is the merge's
+  state by construction, so `hpc_c` is `by rfl` there instead of the `seq`
+  run's `hpc_s_*`.
+
+### Measured
+
+- Probe (`ifelse`: `if n > 0: x = 1 / else: x = 0; return x`): the pre-change
+  planner refused it (block 2 is the source `cbz`, its fall arm is block 3, a
+  `b` to the ret block 5; no `_cont_1`, `h_adv_0/2/3/4/5`).  Post-change:
+  `ifelse_cont_1` declared, `have h_adv_5` count 1, `exact ifelse_cont_1 n`
+  count 2.
+- Lean, fresh `check_proof_cached`-equivalent (`formal.lean.check_proof`, no
+  cache), 0 sorries (`proof_census`: `n_sorries=0`): `ifelse` ok=True 16.4 s,
+  `ifelse_rev` (the `b` on the other arm) ok=True 14.1 s, `ifelse_ret`
+  (`x = 0` then an `if` with a non-zero else value) ok=True 30.0 s.  Peak 2.0 GB.
+- Corpus, generation only (`compile_formal(prove=True, check=False)`), this
+  tree vs `git archive HEAD`, all 100 `formal/examples/*.mojo`: 76 emit a proof
+  and 18 are refused identically by both trees; 0 of the 76 proofs differ
+  byte-for-byte.  `condassign` and `ifonly2` still carry `_cont_1` (round 10's
+  increment is untouched).  So no corpus proof changes; the widening is reached
+  only by the `b`-armed shape, which the corpus does not contain.
+
+### Tests
+
+- New `TestBridgeSimpset::test_a_branch_arm_that_ends_in_b_shares_the_continuation`
+  (generation only): asserts `ifelse_b_arm_cont_1` exists with the
+  `(hx30 : (…_b5_qS4 st).x30` hypothesis, `have h_adv_5 ` once, both arms cite
+  the lemma, `have hs_3 : arm64_step` once (the `b` arm's edge is in its arm),
+  `have hpc_c : ` twice.  RED on `git archive HEAD` with the new test file
+  (`'ifelse_b_arm_cont_1' not found`), GREEN here.
+- New `TestABranchArmThatIsAnUnconditionalBranchTypechecks` (Lean-gated, skipped
+  without `lib/ProofLib.olean`): the fresh kernel verdict above, 0 sorries.  Its
+  own class, not a `PROGRAMS` entry, so the per-program pins are unchanged.
+- `test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks"` =>
+  `44 passed, 1 deselected, 1 xfailed, 134 subtests` (the xfailed is the
+  Done-when test; `bigbody` is still red, so the marker stays).
+- `test_formal_call_proof_gen.py -k "UniversalWalk or walk or FlagLemma or
+  flag_lemma or both_shapes or every_hcond or lemma_is_the_one"` => `14 passed`.
+- `test_formal_proof_shape.py` => `28 passed`.
+
+### What still has to happen (unchanged from round 10 except as noted)
+
+1. The NESTED merge (`bigbody`: six merges, each continuation contains the next
+   branch) is the work that remains.  Round 10's design is still the plan:
+   carry the branch-selected values across merges, nested `_cont_k` lemmas
+   emitted deepest-first, the `x30`/sp side condition via `arm64_reg 31 st =
+   UInt64.ofNat L`, the trap-`bl` guard closures reusable inside a cont bullet.
+   The `b`-arm widening above was one of its prerequisites (bigbody's then-arms
+   are `b`-kind) and is now done; the `bl` guard closure and the nested `_cont`
+   emission are not.
+2. A two-sequential-`if` fixture (two merges, Lean-checkable at ~2 GB) is still
+   the kernel witness for the nested mechanism before `bigbody` goes text-only.
+3. The doc stays: the Done-when test is red on `bigbody`.

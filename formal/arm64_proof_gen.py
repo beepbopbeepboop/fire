@@ -13618,7 +13618,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             return None
 
         def _arm_blocks(target_pc):
-            """(path, end): the seq blocks from a branch target and the block
+            """(path, end): the seq/b blocks from a branch target and the block
             the chain converges at.  (None, None) when the target is not an
             in-image reachable block, the chain leaves the image, or it loops.
             """
@@ -13631,10 +13631,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 seen_local.add(cur)
                 if cur not in _reach_i:
                     return None, None
-                b = blocks[cur]
-                if b["kind"] == "seq":
+                if blocks[cur]["kind"] in ("seq", "b"):
                     path.append(cur)
-                    cur = start_to_bi.get(b["instrs"][-1] + 4)
+                    cur = _walk_next(cur)
                     if cur is None:
                         return None, None
                     continue
@@ -13700,13 +13699,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         M_bi = tc_end
         if M_bi in seen or M_bi == C_bi:
             return None
-        # The arms must be disjoint, disjoint from the entry path, and
-        # straight-line (a `b` arm edge is the next increment's; refusing it
-        # keeps this one small).
+        # The arms must be disjoint and disjoint from the entry path.  An arm
+        # is a chain of seq blocks and unconditional `b` edges (the `else` arm
+        # of `if c: x = 1 else: x = 0` is a `b` to the merge); a branch below
+        # the merge is the nested-merge shape and is refused by the convergence
+        # check below.
         if set(tp) & seen or set(fp) & seen or set(tp) & set(fp):
             return None
-        if any(blocks[i]["kind"] != "seq" for i in tp) or \
-                any(blocks[i]["kind"] != "seq" for i in fp):
+        if any(blocks[i]["kind"] not in ("seq", "b") for i in tp) or \
+                any(blocks[i]["kind"] not in ("seq", "b") for i in fp):
             return None
         # The convergence block must BE the return block: this increment's
         # continuation below the merge is the ret advance plus the terminal,
@@ -13952,8 +13953,14 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     fuel_M = _f
                     h.append(f"hsid_{bi}")
                     d.extend(dn)
+                    if blocks[bi]["kind"] == "b":
+                        # The `b` edge sets the pc to its target, so the
+                        # state after it is at the merge by construction.
+                        st, fuel_M = _emit_b_edge(bi, st, fuel_M, IND)
                 E = st
-                hpc_proof = f"hpc_s_{path[-1]}"
+                hpc_proof = (f"hpc_s_{path[-1]}"
+                             if blocks[path[-1]]["kind"] == "seq"
+                             else "by rfl")
             else:
                 hpc_proof = "by rfl"
             R_bi = plan["R_bi"]

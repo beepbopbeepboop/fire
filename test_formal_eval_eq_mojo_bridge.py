@@ -826,6 +826,46 @@ class TestBridgeSimpset(unittest.TestCase):
                                  f"{name}: the walk engaged on a shape the "
                                  f"planner refuses")
 
+    def test_a_branch_arm_that_ends_in_b_shares_the_continuation(self):
+        """An `else` arm that ends in an unconditional `b` joins the walk.
+
+        `if n > 0: x = 1 / else: x = 0` compiles so that the fall arm is a
+        `b`-kind block (its edge is the `b` to the merge), not a `seq` chain.
+        The planner refused every `b` arm, so this shape kept the per-path DFS
+        and the block below the merge was advanced once per arm.  Now the arm
+        walks its `b` edge (the same `_emit_b_edge` the entry path uses) and
+        the merge's continuation is ONE lemma, cited by both arms.
+
+        Red on the pre-change planner: no `_cont_1` and `have h_adv_5 ` twice.
+        The fixture is generated here rather than added to `PROGRAMS`, so the
+        per-program pins above keep their population.
+        """
+        src = ("def ifelse_b_arm(n):\n"
+               "    if n > 0:\n"
+               "        x = 1\n"
+               "    else:\n"
+               "        x = 0\n"
+               "    return x\n")
+        proof, err = _generate(self.tmp, src, "ifelse_b_arm")
+        self.assertIsNone(err, f"the fixture did not generate: {err}")
+        text = _read(proof)
+        thms = _lemmas(text, "ifelse_b_arm_cont")
+        self.assertIn("ifelse_b_arm_cont_1", thms,
+                      "the `b`-armed merge did not plan the shared walk")
+        stmt = thms["ifelse_b_arm_cont_1"]
+        self.assertIn("(hx30 : (ifelse_b_arm_b5_qS4 st).x30", stmt.split(":= by", 1)[0],
+                      "the continuation is not stated over the return block")
+        self.assertEqual(text.count("have h_adv_5 "), 1,
+                         "the block below the merge is advanced once per arm")
+        self.assertEqual(text.count("exact ifelse_b_arm_cont_1 n "), 2,
+                         "the merge's two arms do not both cite the lemma")
+        # The `b` arm's own edge is emitted inside its arm, once.
+        self.assertEqual(text.count("have hs_3 : arm64_step"), 1,
+                         "the `b` arm's edge is not emitted in its arm")
+        # Each arm establishes the merge's pc over its own state; after a
+        # `b` edge that is by construction, not by a run fact.
+        self.assertEqual(text.count("have hpc_c : "), 2)
+
     # Known red, pinned.  The universal walk is still the per-leaf DFS in
     # `_gen_universal_e2e_cfg`, so every block's `hcond_{bi}` and `h_adv_{bi}`
     # is re-spelled once per CFG path through it: measured on `bigbody`, the
@@ -906,6 +946,51 @@ class TestBridgeTypechecks(unittest.TestCase):
             with self.subTest(program=name):
                 self.assertTrue(ok, f"{name}: {detail}")
                 self.assertEqual(n, 0, f"{name}: the proof admits {n} `sorry`")
+
+
+class TestABranchArmThatIsAnUnconditionalBranchTypechecks(unittest.TestCase):
+    """The `b`-armed walk's Lean verdict, fresh: the kernel accepts the shared
+    continuation when one arm reaches the merge by an unconditional `b`.
+
+    Its own class, not a `PROGRAMS` entry: the fixture is one more Lean run
+    (about 16 s, 2 GB) that only this shape needs, and the per-program pins
+    above iterate `PROGRAMS` and should not pay for it.
+    """
+
+    SRC = ("def ifelse(n):\n"
+           "    if n > 0:\n"
+           "        x = 1\n"
+           "    else:\n"
+           "        x = 0\n"
+           "    return x\n")
+
+    @classmethod
+    def setUpClass(cls):
+        lean = _lean()
+        if not lean or not os.path.isfile(
+                os.path.join(HERE, "lib", "ProofLib.olean")):
+            raise unittest.SkipTest(
+                "no Lean / no lib/ProofLib.olean: skipping the typecheck. "
+                "Run `make prooflib` (or `python3 tools/suite.py prooflib`) "
+                "first.")
+        from formal.lean import check_proof_cached
+        cls.tmp = tempfile.mkdtemp(prefix="bridge-barm-")
+        p, err = _generate(cls.tmp, cls.SRC, "ifelse_b_arm")
+        cls.err = err
+        cls.result = None
+        if p is not None:
+            cls.result = check_proof_cached(p, repo_root=HERE)
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, "tmp"):
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_shared_continuation_typechecks_with_no_sorries(self):
+        self.assertIsNone(self.err, f"the fixture did not generate: {self.err}")
+        ok, detail, _cached, n = self.result
+        self.assertTrue(ok, f"Lean rejected the `b`-armed walk: {detail}")
+        self.assertEqual(n, 0, f"the proof admits {n} `sorry`")
 
 
 # One program per side of `_eval_eq_conds_tactic`'s split.  `constcond` is a
