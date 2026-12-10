@@ -1093,6 +1093,33 @@ class TestBridgeSimpset(unittest.TestCase):
                             f"{name}: `{stem}_{bi}` is emitted {n} times, "
                             f"once per CFG path through block {bi}")
 
+    def test_the_walk_has_one_planner_the_disabled_wp_walk_is_gone(self):
+        """The compositional walk has ONE planner: the live `_plan_*_walk` chain.
+
+        The disabled `_gen_wp_walk` (its threshold `_WP_MIN_PATHS = 10 ** 9`
+        was unreachable, so it never ran) and every helper that existed only
+        for it are retired, together with its `wp-walk-terminal` CFG leaf.
+        Pinned two ways: the retired names are absent from the generator
+        module, and the shape the live chain owns still generates (`bigbody`'s
+        `_cont_` chain), so the removal did not take the walk with it."""
+        import formal.arm64_proof_gen as pg
+        retired = ["_gen_wp_walk", "_WP_MIN_PATHS", "_wp_cond_text",
+                   "_via_prog_default", "_WP_MEM_LEMMAS", "_ARM64_STATE_FIELDS"]
+        still_there = [n for n in retired if hasattr(pg, n)]
+        self.assertEqual(
+            still_there, [],
+            f"the disabled compositional walk's names are still defined in "
+            f"formal/arm64_proof_gen.py: {still_there}")
+        self.assertNotIn(
+            "wp-walk-terminal", _read(PROOF_GEN),
+            "the `wp-walk-terminal` CFG leaf is still emitted or registered "
+            "in the generator, though its planner is gone")
+        text = _read(self.proofs["bigbody"])
+        self.assertIn(
+            "bigbody_cont_", text,
+            "`bigbody` no longer declares its `_cont_` chain: the live walk "
+            "planner did not survive the removal")
+
 
 class TestBridgeTypechecks(unittest.TestCase):
     """The bridge must actually close, with no hole left behind."""
