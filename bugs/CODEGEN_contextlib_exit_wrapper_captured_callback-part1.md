@@ -189,3 +189,39 @@ So the stdlib class adds roughly 100 KB of GIMPLE text per TU that uses it.
 
 Not measured: the gcc compile of the emitted C, and the final binary size.
 The next round must take that before the cost of option A is settled.
+
+### Measurement (2026-12-09, gcc cost of the inlined TU)
+
+Same inlined TU as above (`.tmp/inline.mojo`, 3.15 contextlib source extracted
+with `ast`, `contextlib.py` lines for `_lookup_special`, `_sentinel`,
+`_BaseExitStack`, `AsyncExitStack`). Front end: 0.71 s, 0.1 GB,
+`ci` 131,576 bytes, companion `cpp` 17,006 bytes.
+
+- `gcc-mp-15 -fgimple -O0 -g0 -I runtime -fPIC -x c inline.ci -c`: 0.73 s wall,
+  50,360-byte object. The `.ci` must be fed with `-x c`; without it gcc
+  treats the file as a linker input and emits no object.
+- `g++-mp-15 -std=c++20 -I runtime -c inline.cpp`: 1.27 s wall, 17,592-byte object.
+
+Total extra per TU that uses the class: about 2.0 s wall, about 68 KB of
+object code, before linking. Nothing else measured (binary size after link is
+still open, and is the integrator's to confirm).
+
+Reading: this is small enough for option A. The recommendation is now
+settled as **A**; option B needs a new exported-layout artifact and is not
+justified by a cost that is this low. Option C stays the fallback only if the
+CAS/skip-count gate in the integrator run rejects A.
+
+Next round (executes A; no further investigation needed for this step):
+1. `gimple_codegen.py` `_dep_sources_texts` (~7973): stop skipping the stdlib
+   module when the importing module names it, so its sources are fingerprinted
+   and its classes reach `struct_field_types` (confirm with the `do_imports=True`
+   repro: the refusal should disappear for the ctor).
+2. `cpp_core.py` `_cpp_is_struct_ctor_call` (389-398) and the caller (~6512)
+   then recognise `AsyncExitStack` as a struct ctor with no change to the
+   same-module path.
+3. Part 2: `push_async_callback`, `__aenter__`, `__aexit__` on the foreign
+   class. The Done-when test needs this, so it is in the same landing if the
+   refusals say so; otherwise file it as the next part and stop there.
+4. Quick tests: `python3 test_await_imported_class_ctor.py` (Done-when),
+   plus `python3 test_await_captured_callable.py` for the same-module ctor
+   regression. Integrator gate: `skip <module>:` count must not rise.
