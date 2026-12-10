@@ -6219,6 +6219,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
                            [('MojoList *', res), ('int64_t', ev)])
             gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(res)
+            gen._word_mark_runtime_kinded(res)
             return
         if gimple_ctypes.TypeLattice.is_word(et) and (gen._word_is_dyn(ev)
                                 or gen._is_dyn_word(None, ev)):
@@ -6230,6 +6231,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
                            [('MojoList *', res), ('int64_t', ev)])
             gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(res)
+            gen._word_mark_runtime_kinded(res)
             return
         suf = gimple_ctypes.TypeLattice.list_suffix(et)
         ev_cast = gen._cast_for_list(et, ev, suf)

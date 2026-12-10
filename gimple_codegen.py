@@ -601,6 +601,7 @@ _SELFHOST_SIGS = {
     'WordFacts_bind_box': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_bind_tagged': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_has_slot_kinds': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
+    'WordFacts_is_runtime_kinded': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_is_boxed_container': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_is_dyn': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_is_struct_union': ('_Bool', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
@@ -613,6 +614,7 @@ _SELFHOST_SIGS = {
     'WordFacts_mark_struct_union': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_int_word': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_slot_kinds': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
+    'WordFacts_mark_runtime_kinded': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_mark_tagged': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_unmark_int_word': ('void', ['WordFacts *', 'char *'], 'mojo_middle_valueinfo'),
     'WordFacts_snapshot': ('MojoDict *', ['WordFacts *'], 'mojo_middle_valueinfo'),
@@ -6816,6 +6818,8 @@ class GimpleGen:
         return self._words.is_int_word(name)
     def _word_has_slot_kinds(self, name: str) -> bool:
         return self._words.has_slot_kinds(name)
+    def _word_is_runtime_kinded(self, name: str) -> bool:
+        return self._words.is_runtime_kinded(name)
     def _word_is_boxed_container(self, name: str) -> bool:
         return self._words.is_boxed_container(name)
     def _word_mark_boxed(self, name: str) -> None:
@@ -6846,6 +6850,8 @@ class GimpleGen:
         self._words.unmark_int_word(name)
     def _word_mark_slot_kinds(self, name: str) -> None:
         self._words.mark_slot_kinds(name)
+    def _word_mark_runtime_kinded(self, name: str) -> None:
+        self._words.mark_runtime_kinded(name)
     def _word_mark_boxed_container(self, name: str) -> None:
         self._words.mark_boxed_container(name)
     def _word_carry(self, dst: str, src: str) -> None:

@@ -45,6 +45,7 @@ def _gen(rav, elem, nested, have_kinds):
         _nested_elem_types=({rav: nested} if nested is not None else {}),
         _tuple_slot_types={},
         _word_has_slot_kinds=lambda name: have_kinds and name == rav,
+        _word_is_runtime_kinded=lambda name: False,
     )
 
 
@@ -96,6 +97,7 @@ def test_absent_nested_key_is_not_a_value():
         _nested_elem_types=_TruthyMiss(),
         _tuple_slot_types={},
         _word_has_slot_kinds=lambda name: False,
+        _word_is_runtime_kinded=lambda name: False,
     )
     got = emit_infra._list_repr_fn(gen, 'xs')
     assert got not in ('mojo_repr_list_pairs', 'mojo_repr_list_pairs_d',
