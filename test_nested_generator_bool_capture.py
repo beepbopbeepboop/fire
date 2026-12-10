@@ -24,11 +24,21 @@ Shapes pinned, each compared against CPython:
   * yield-only: the captured bool is the generator's only yielded value
     (a generator that also yields an int widens its value slot to int64_t
     -- the deliberate mixed int/bool decision in `_generator_value_kind`
-    -- so that shape is not asserted here).
+    -- so that shape is not asserted here);
+  * ctor: every call site passes a `bool(x)` constructor call -- the
+    `_provably_bool_expr` ctor branch, `_NUMERIC_CTORS.get(name) == 'b'`
+    -- so the capture is bool and prints False/True. This pins
+    fcb0d4866's ratchet fix (which replaced the census-counted
+    `in ('bool', 'Bool')` tuple test with that lookup) as semantically
+    unchanged; `_check_ctor_table` below pins the `Bool` spelling the
+    same way, which a CPython-compared program cannot spell, and pins
+    the `_provably_bool_expr` branch directly (see there for why an
+    end-to-end case alone no longer isolates it).
 Two guards pin the evidence rule from the other side: an unannotated
-parameter every call site passes an INT to still prints as an int, and
-a parameter rebound to `5` before the nested def prints `5` (the
-single-binder rule keeps the rebind from counting as a bool).
+parameter every call site passes an INT to still prints as an int, an
+`int(x)` constructor argument (scores 'i', not 'b') likewise prints as
+an int, and a parameter rebound to `5` before the nested def prints
+`5` (the single-binder rule keeps the rebind from counting as a bool).
 """
 import os
 import subprocess
@@ -164,6 +174,34 @@ SRC_REBIND_GUARD = (
     'outer(True)\n'
 )
 
+SRC_CTOR_BOOL = (
+    'def outer(showtb):\n'
+    '    label = "L"\n'
+    '    def gen():\n'
+    '        yield 0\n'
+    '        print("restore", label, showtb)\n'
+    '    for v in gen():\n'
+    '        print(v)\n'
+    '\n'
+    '\n'
+    'outer(bool(0))\n'
+    'outer(bool(2))\n'
+)
+
+SRC_CTOR_INT_GUARD = (
+    'def outer(n):\n'
+    '    label = "L"\n'
+    '    def gen():\n'
+    '        yield 0\n'
+    '        print("restore", label, n)\n'
+    '    for v in gen():\n'
+    '        print(v)\n'
+    '\n'
+    '\n'
+    'outer(int(0))\n'
+    'outer(int(2))\n'
+)
+
 SRC_YIELD_ONLY = (
     'def outer(showtb):\n'
     '    def gen():\n'
@@ -179,7 +217,36 @@ SRC_YIELD_ONLY = (
 CASES = {'direct': SRC_DIRECT, 'escape': SRC_ESCAPE, 'local': SRC_LOCAL,
          'annotated': SRC_ANNOTATED, 'int_guard': SRC_INT_GUARD,
          'rebind_guard': SRC_REBIND_GUARD, 'yield_only': SRC_YIELD_ONLY,
-         'mixed_direct': SRC_MIXED_DIRECT, 'mixed_escape': SRC_MIXED_ESCAPE}
+         'mixed_direct': SRC_MIXED_DIRECT, 'mixed_escape': SRC_MIXED_ESCAPE,
+         'ctor_bool': SRC_CTOR_BOOL, 'ctor_int_guard': SRC_CTOR_INT_GUARD}
+
+
+def _check_ctor_table() -> str | None:
+    """The `Bool` spelling, which no CPython-compared program above can
+    spell: fcb0d4866 replaced `name in ('bool', 'Bool')` with
+    `_NUMERIC_CTORS.get(name) == 'b'`, so both spellings must still
+    score 'b' (and `int` must not).
+
+    Also pin `_provably_bool_expr`'s ctor branch itself, on a fabricated
+    `name(...)` call. The end-to-end `ctor_bool` case no longer isolates
+    that branch on current master: with the branch's `'b'` broken to
+    `'z'` (measured, reverted), the capture falls back to a dynamic word
+    and the mixed-case printing still renders `False`/`True`, while a
+    direct call answers False for `bool(...)`. A CPython-compared
+    program also cannot spell `Bool(...)`, so the fabricated call is
+    the only pin for that spelling's branch."""
+    import fire_compiler as N
+    from mojo.middle.coro import _NUMERIC_CTORS, _provably_bool_expr
+    for name, want_b in (('bool', True), ('Bool', True), ('int', False)):
+        if (_NUMERIC_CTORS.get(name) == 'b') != want_b:
+            return (f'ctor table: _NUMERIC_CTORS.get({name!r}) == '
+                    f'{_NUMERIC_CTORS.get(name)!r}, want_b={want_b}')
+        got = _provably_bool_expr(N.CallExpr(N.IdentExpr(name), []),
+                                  None, {}, {})
+        if got != want_b:
+            return (f'ctor branch: _provably_bool_expr({name}(...)) == '
+                    f'{got}, want {want_b}')
+    return None
 
 
 def run_case(name: str, src_text: str, tmp: str) -> str | None:
@@ -211,6 +278,9 @@ def run_case(name: str, src_text: str, tmp: str) -> str | None:
 
 def main() -> int:
     failures = []
+    msg = _check_ctor_table()
+    if msg:
+        failures.append(msg)
     with tempfile.TemporaryDirectory(dir=os.path.join(HERE, '.tmp')) as tmp:
         for name, text in CASES.items():
             msg = run_case(name, text, tmp)
@@ -221,8 +291,8 @@ def main() -> int:
             print('FAIL:', m)
         return 1
     print('PASS: nested generator reads an enclosing bool (direct, escape, '
-          'local, annotated, mixed bool/int call sites, yield-only; int and '
-          'rebind guards)')
+          'local, annotated, mixed bool/int call sites, yield-only, '
+          'bool-ctor; int, int-ctor and rebind guards; Bool/bool ctor branch)')
     return 0
 
 
