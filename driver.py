@@ -223,7 +223,7 @@ def compile_program(input_file, src, output=None, run=True,
     objflags = ('-fgimple', '-fPIC', f'-I{RUNTIME}') + flags
     asan_cc = ''
     link_flags = ()
-    if sanitize is not None:
+    if sanitize:
         if sanitize != 'address':
             raise ValueError(f"unsupported sanitizer: {sanitize!r}")
         asan_cc = find_asan_cc()
@@ -248,7 +248,7 @@ def compile_program(input_file, src, output=None, run=True,
     # it calls.
     c_code, dylibs, objects, cpp_code, needs_cxx = compile_linked(
         src, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
-    if sanitize is not None:
+    if sanitize:
         if needs_cxx:
             # The companion/generic C++ objects are built by g++ (find_gxx),
             # i.e. against libstdc++, while the ASan runtime and the final
@@ -355,7 +355,7 @@ def compile_program(input_file, src, output=None, run=True,
     # CAS key and the program key must record, and what `_build` must run.
     client_cc = gcc
     link_driver = find_gxx() if needs_cxx else gcc
-    if sanitize is not None:
+    if sanitize:
         client_cc = asan_cc
         link_driver = asan_cc
     target = os.path.abspath(output or os.path.splitext(os.path.basename(input_file))[0])
