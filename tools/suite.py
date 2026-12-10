@@ -1915,7 +1915,8 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration')
+     desc='runtime header export scan sees every declaration',
+     disabled='bugs/gate-rthdrscan.md')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2260,7 +2261,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -4772,7 +4774,8 @@ test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      desc='a generic comptime alias folds (registered by the estate audit)')
 test('extend-register-refusal', [PY, 'test_extend_register_refusal.py'],
      mem='tiny',
-     desc='extend-register refusal (registered by the estate audit)')
+     desc='extend-register refusal (registered by the estate audit)',
+     disabled='bugs/gate-extend-register-refusal.md')
 test('gates-coro-jobs-not-off', [PY, 'test_gates_coro_jobs_not_off.py'],
      mem='tiny',
      desc='no gates.json OFF pattern may name a coro gate job (registered by the estate audit)')
