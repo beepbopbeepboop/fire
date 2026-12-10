@@ -16939,6 +16939,7 @@ def main():
                   test_caught_exception_prints_its_message,
                   test_except_around_builtin_errors_matches_cpython,
                   test_empty_message_exception_str_repr_is_empty_string,
+                  test_raise_call_message_matches_cpython,
                   test_del_missing_dict_key_raises_matches_cpython,
                   test_unpack_from_a_list_of_mixed_tuples_keeps_each_slot_type,
                   test_gimple_values_print_as_pointers_inside_containers,
@@ -19773,6 +19774,113 @@ def main():
     list_iter_exhausted()
 main()
 """, "''\n[]\n''\n''\n[]\n'boom'\n''\n''\n")
+
+
+def test_raise_call_message_matches_cpython():
+    """`raise X(<call>)` carries the call's text, as CPython does. The raise
+    lowering only evaluated a literal/name/concatenation message, so a call
+    message left the runtime's message/object slots untouched: on a fresh
+    program the handler bound NULL (`repr(str(e))` printed `None`, the
+    concatenation read `[]`), and after any earlier raise it bound THAT
+    raise's text (`'first'` instead of `'calltext'`) -- a plausible wrong
+    message, so nothing looked broken. Also pinned: the argument is
+    evaluated once (a `mk()` that prints when called), before the raise is tagged (a
+    message argument that itself raises keeps its own exception type), a
+    `StopIteration(x)` call argument still sets `ex.value` from the single
+    evaluation, `str(e)` re-raised into another exception keeps its text,
+    and a non-string single argument reads as `str(arg)`."""
+    test_gimple_matches_cpython("gimple_raise_call_message", """\
+def mk():
+    return "calltext"
+
+def counted():
+    print("called")
+    return "once"
+
+def boom():
+    raise KeyError("fromboom")
+
+def fresh_call():
+    try:
+        raise ValueError(mk())
+    except ValueError as e:
+        print(repr(str(e)))
+        print("[" + str(e) + "]")
+
+def stale_call():
+    try:
+        raise ValueError("first")
+    except ValueError:
+        pass
+    try:
+        raise ValueError(mk())
+    except ValueError as e:
+        print(repr(str(e)))
+        print("[" + str(e) + "]")
+
+def other_shapes():
+    msgs = ["subtext"]
+    s = "hi"
+    try:
+        raise ValueError(str(42))
+    except ValueError as e:
+        print(repr(str(e)))
+    try:
+        raise ValueError(s.upper())
+    except ValueError as e:
+        print(repr(str(e)))
+    try:
+        raise ValueError("x{}y".format(7))
+    except ValueError as e:
+        print(repr(str(e)))
+    try:
+        raise ValueError(msgs[0])
+    except ValueError as e:
+        print(repr(str(e)))
+    try:
+        raise ValueError(123)
+    except ValueError as e:
+        print(repr(str(e)))
+
+def evaluated_once():
+    try:
+        raise ValueError(counted())
+    except ValueError as e:
+        print(repr(str(e)))
+
+def message_raises():
+    try:
+        raise ValueError(boom())
+    except KeyError:
+        print("key")
+    except ValueError:
+        print("value")
+
+def stop_value():
+    try:
+        raise StopIteration(counted())
+    except StopIteration as e:
+        print(e.value)
+
+def nested_str():
+    try:
+        try:
+            raise ValueError("inner")
+        except ValueError as e:
+            raise RuntimeError(str(e))
+    except RuntimeError as e2:
+        print(repr(str(e2)))
+
+def main():
+    fresh_call()
+    stale_call()
+    other_shapes()
+    evaluated_once()
+    message_raises()
+    stop_value()
+    nested_str()
+main()
+""")
 
 
 def test_except_around_builtin_errors_matches_cpython():
